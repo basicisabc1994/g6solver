@@ -204,6 +204,10 @@ G6 adapts at three levels, and each level is reachable over MCP:
     not yet on the Research page. The coding study registered there is a separate study that has not run yet.
   - **The meta-harness.** In its first study, the gate approved one change, which raised held-out success on one
     dataset of four from 10 of 60 to 42 of 60. Pooled over all four, the result is inconclusive.
+  - **An earlier worked example.** In October 2026, before the review-and-repair loop, we gave Claude Code ten
+    recent, real bugs with G6 over MCP. G6 reproduced no defect, and six of the ten patches failed the maintainers'
+    tests; a second round with G6's own model proposing checks found none either.
+    [All ten runs](https://github.com/basicisabc1994/g6solver/blob/main/validation/worked_examples/RESULTS.md).
   - **Everything published,** misses included, is on the [Research](site/docs/research.md) page.
 
   So it would be wrong to say G6 does not help. The gains point the same way, but they have not yet been confirmed
@@ -445,31 +449,11 @@ scope for 0.3.0.
 | `using-g6` routing to every tool | `implemented`. No routing session run yet |
 | Learning from failures: the library of learned checking methods and G6's model of itself (`g6_failure_record`, `g6_distill_*`, `g6_library*`, `g6_self_model`) | `implemented`. Not yet measured: the distillation study has not run |
 | Research runner (`g6_research_*`) | `wired-but-inert`: off until research authority is turned on and a host runner is attached |
-| G6 maintains its own repository through its self-improvement loop | `aspirational`: the loop runs but pushes nothing; pull requests are designed, and being built in the open |
+| G6 maintains its own repository through its self-improvement loop | `aspirational`: the loop runs but pushes nothing; opening pull requests is designed |
 
 Until a pre-registered study says otherwise, treat G6 as careful engineering, not as a proven uplift. The studies run
 so far, including how G6 with its default settings compares with one direct model call, are on the
 [Research](site/docs/research.md) page, as a worked example.
-
-## What happened when we tried it
-
-We gave Claude Code with Claude Sonnet 5.5 ten recent, real bugs in black, pydantic, starlette, click, attrs and
-fastapi, with G6 over MCP. G6 reproduced no defect. Six of the ten patches failed the maintainers' tests: G6 asked for
-more evidence, accepted the patch within the checks the agent stated, or raised an alarm that turned out to be false.
-We fixed what it taught us. That is G6 today: a careful, isolated check of what your agent states, not yet a defect
-finder. A second round turned on G6's own model, also Claude Sonnet 5.5, in every review of the same ten bugs: it
-proposed 51 checks, and none found a defect. Five of the ten new patches failed the maintainers' tests. Every run,
-with its plan fixed before the first one, is in
-[validation/worked_examples](https://github.com/basicisabc1994/g6solver/blob/main/validation/worked_examples/RESULTS.md).
-
-## G6 maintaining G6, in public
-
-We're building a loop in which G6 maintains its own GitHub repository. It finds where G6 falls short, has Claude Code
-and Codex work on the biggest gap in isolated containers, checks every change with G6's own review, and opens a pull
-request. A maintainer reviews and merges every change. Everything is public: the code, the decisions, the evidence and
-the agents' transcripts. It's an open experiment in self-improvement infrastructure for AI agents, and we'll report
-what it shows, including if it doesn't help. The loop works only on G6 itself. Read
-[the design](https://github.com/basicisabc1994/g6solver/blob/main/docs/superpowers/specs/2026-10-29-self-improvement-loop-design.md).
 
 ## Develop
 
