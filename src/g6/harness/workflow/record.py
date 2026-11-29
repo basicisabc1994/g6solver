@@ -139,7 +139,7 @@ class Event:
         if not isinstance(self.kind, str) or not re.fullmatch(r"[a-z][a-z0-9_]{0,63}", self.kind):
             raise EventRefused("an event's kind is a short lower-case name")
         try:
-            datetime.strptime(self.at, TIME_FORMAT)
+            parsed_at = datetime.strptime(self.at, TIME_FORMAT)
         except (TypeError, ValueError):
             raise EventRefused("an event's time is UTC, to the second") from None
         if not isinstance(self.provenance, str) or self.provenance not in PROVENANCE:
@@ -157,6 +157,8 @@ class Event:
 
         typed = self.kind in REGISTRY and "w_version" in self.data
         if typed and (validate(self.kind, self.data) or self.observed
+                      or self.sources != (workflow_source(self.project),)
+                      or parsed_at.strftime(TIME_FORMAT) != self.at
                       or any(name not in envelope_missing(self.kind) for name in self.missing)
                       or any(not accepts("H", ref.id) for ref in self.refs)):
             raise EventRefused("a typed event follows its closed data and envelope contract")

@@ -1,6 +1,6 @@
 # Workflow record: storage policy
 
-Policy version: `workflow-storage.v3`. A change to any period or rule below is a new version.
+Policy version: `workflow-storage.v4`. A change to any period or rule below is a new version.
 
 ## What this covers
 
@@ -55,9 +55,20 @@ including its `.part`. Its closed body holds only schema and session identity, e
 task/run identities (task digest and integer representation of the 32-hex run id). It contains no event bodies.
 The existing whole-file helper writes it under the session writer gate before reservation and append; crashes can
 only overstate the count and bytes. A conservative 16 bytes per event covers chain-position growth by concurrent
-sessions. Damaged or missing accounting for a nonzero index is refused, never rebuilt from unrelated tasks.
+sessions. The reservation helper writes valid accounting before advancing the index. Without supplied accounting,
+it acquires the writer gate and charges one no-append position, preserving bytes and touched runs. An index
+ahead of accounting, including missing accounting, represents reserved positions without events: the writer charges
+the positions conservatively, preserves their gaps and permits later facts and an incomplete close. Malformed
+accounting is refused; it is never rebuilt from unrelated tasks.
 An accounting file left by a crash before the first index write ages from its own mtime, with the same 180-day
 period; cleanup removes it even though no index exists yet.
+Cleanup deletes the index before its accounting and skips the accounting path if that pair has already gone.
+Successful task deletion reports `deleted`. A failed index removal leaves accounting in place and task
+deletion reports `incomplete`, never `deleted`. Expiry reads project session times once, updates that snapshot
+when it removes a run, and defers indexes changed since that scan began. It keeps session files if the snapshot
+cannot read a run. Damaged orphan files remain for explicit deletion when their ownership cannot be established.
+Ordinary typed facts stop permanently after the storage marker; only reserve markers and a close follow.
+Writer-made budget anchors and storage markers use the writer's provenance and time and no refused artifact digest.
 See [the typed event contract](workflow_typed_contract.md) for field types, sequence gaps and bounds.
 
 `corrections.json` is yours: you write it, G6 reads it when asked and never writes it. G6 removes it only when you

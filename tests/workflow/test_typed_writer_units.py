@@ -32,9 +32,11 @@ def memory_writer(monkeypatch):
         assert state["next_seq"] == event.data["seq"] + 1
         events.append(event)
         return True
+    from tests.workflow.kit import event as make_event
+    start = make_event(RUN, "run_started")
     record = SimpleNamespace(project=PROJECT, root=Path("unused"), append=append,
                              run_chain=lambda *args: SimpleNamespace(exists=lambda: True,
-                                 entries=lambda: [{"id": e.event_id, "body": e.to_body()} for e in events]))
+                                 entries=lambda: [{"id": e.event_id, "body": e.to_body()} for e in [start, *events]]))
     def lock(path):
         log.append("lock")
         return nullcontext()
@@ -111,8 +113,8 @@ def test_append_failure_leaves_gap_and_close_cannot_claim_complete(memory_writer
     close.update(inventories_complete=True, meter_complete=True, event_count=2, turn_count=0, entry_count=0)
     result = tw.append_typed(record, TASK, RUN, "session_close", session_id=SESSION, phase="unknown", data=close)
     assert result.status == "written" and "sequence_gap" in result.missing
-    assert events[-1].data["inventories_complete"] is False
-    assert events[-1].data["meter_complete"] is False and state["closed"] is True
+    assert "sequence_gap" in events[-1].missing
+    assert events[-1].data["meter_complete"] is True and state["closed"] is True
 
 
 @pytest.mark.parametrize("bound", ["events", "storage"])
@@ -292,7 +294,9 @@ def test_append_reads_target_once_and_never_unrelated_runs(memory_writer, monkey
             reads.append((task, run))
             if task != TASK:
                 raise tw.RecordUnreadable("damaged unrelated run")
-            return []
+            from tests.workflow.kit import event as make_event
+            start = make_event(run, "run_started", task=task)
+            return [{"id": start.event_id, "body": start.to_body()}]
         return SimpleNamespace(exists=lambda: True, entries=entries)
     monkeypatch.setattr(record, "run_chain", chain)
     monkeypatch.setattr(record, "tasks", lambda: (TASK, "e" * 64), raising=False)
@@ -382,7 +386,7 @@ def test_storage_ids_use_a_native_namespace_callers_cannot_supply(memory_writer,
         assert entry.event_id == event_id(RUN, entry.kind, "workflow." + label + ":" + SESSION)
 
 
-def test_incomplete_close_retry_with_stored_data_settles_index(memory_writer):
+def test_incomplete_close_retry_cannot_change_supplied_flags(memory_writer):
     record, events, state, log = memory_writer
     payload = {"turn_count": 1, "entry_count": 0, "event_count": 1,
                "inventories_complete": True, "meter_complete": True, "end": "normal"}
@@ -392,4 +396,266 @@ def test_incomplete_close_retry_with_stored_data_settles_index(memory_writer):
     payload.update(inventories_complete=False, meter_complete=False)
     result = tw.append_typed(record, TASK, RUN, "session_close", session_id=SESSION, phase="unknown", data=payload,
                              occurrence_id=first.occurrence_id)
-    assert result.status == "duplicate" and state["closed"] is True
+    assert result.missing == ("retry_mismatch",) and state["closed"] is False
+
+
+def test_identical_incomplete_close_retry_preserves_the_callers_flags(memory_writer):
+    # V-1: rewriting either supplied completeness flag loses retry identity.
+    record, events, state, _ = memory_writer
+    payload = dict(turn_count=0, entry_count=0, event_count=99,
+                   inventories_complete=True, meter_complete=True, end="normal")
+    first = tw.append_typed(record, TASK, RUN, "session_close", session_id=SESSION, phase="unknown", data=payload)
+    assert first.status == "written" and "count_mismatch" in first.missing
+    retry = tw.append_typed(record, TASK, RUN, "session_close", session_id=SESSION, phase="unknown", data=payload,
+                            occurrence_id=first.occurrence_id)
+    assert retry.status == "duplicate" and len(events) == 1
+    changed = {**payload, "meter_complete": False}
+    assert tw.append_typed(record, TASK, RUN, "session_close", session_id=SESSION, phase="unknown", data=changed,
+                           occurrence_id=first.occurrence_id).missing == ("retry_mismatch",)
+
+
+def test_retry_precedes_clock_bound_but_new_occurrence_still_has_bound(memory_writer, monkeypatch):
+    # V-2/W07: lookup must precede the future bound, but supplied at remains retry identity.
+    record, events, state, _ = memory_writer
+    monkeypatch.setattr(tw, "now", lambda: at(300))
+    first = send(record, at=at(300))
+    monkeypatch.setattr(tw, "now", lambda: at())
+    assert send(record, at=at(300), occurrence_id=first.occurrence_id).status == "duplicate"
+    assert send(record, at=at(301), occurrence_id=first.occurrence_id).missing == ("retry_mismatch",)
+    assert send(record, at=at(300)).missing == ("envelope_invalid",)
+    assert state["next_seq"] == 1
+
+
+def test_empty_run_refused_before_reservation(memory_writer, monkeypatch):
+    # V-3: existence without a run_started entry must spend nothing.
+    record, events, state, log = memory_writer
+    monkeypatch.setattr(record, "run_chain", lambda *args: SimpleNamespace(exists=lambda: True, entries=lambda: []))
+    assert send(record).missing == ("envelope_invalid",)
+    assert events == [] and state["next_seq"] == 0 and "reserve" not in log and "append" not in log
+
+
+@pytest.mark.parametrize("sources", [("notes.txt",), (workflow_source(PROJECT), "notes.txt"),
+    (workflow_source(PROJECT), workflow_source(PROJECT)), (workflow_source("f" * 64),)])
+def test_typed_event_sources_are_exactly_the_writer_source(sources):
+    # V-4: neither free names, duplicates nor another project's source belongs here.
+    with pytest.raises(EventRefused):
+        Event(PROJECT, TASK, RUN, "c" * 64, "hook_observed", at(), "host_observed", sources, "", "",
+              data=sample("hook_observed"))
+
+
+@pytest.mark.parametrize("stamp", ["2026-9-1T3:4:5Z", "2026-11-01t09:00:00z", "\u0662\u0660\u0662\u0666-11-01T09:00:00Z"])
+def test_typed_event_itself_requires_canonical_time_and_legacy_keeps_its_rule(stamp):
+    # V-5: strptime alone admits these three noncanonical spellings.
+    with pytest.raises(EventRefused):
+        Event(PROJECT, TASK, RUN, "c" * 64, "hook_observed", stamp, "host_observed",
+              (workflow_source(PROJECT),), "", "", data=sample("hook_observed"))
+    legacy = Event(PROJECT, TASK, RUN, "c" * 64, "hook_observed", stamp, "host_observed",
+                   ("historical.name",), "", "", data={})
+    assert legacy.at == stamp
+
+
+def test_index_ahead_of_accounting_recovers_as_charged_gaps(memory_writer, monkeypatch):
+    # V-6/W08: accepting the mismatch without conservative reconciliation understates reservations.
+    record, events, state, _ = memory_writer
+    state["next_seq"] = 2
+    charges = []
+    reserve = tw.reserve_sequence
+    def charged(*args, accounting):
+        charges.append(dict(accounting))
+        return reserve(*args, accounting=accounting)
+    monkeypatch.setattr(tw, "reserve_sequence", charged)
+    assert send(record).seq == 2
+    assert charges[0]["event_count"] == 3
+    close = dict(turn_count=0, entry_count=0, event_count=2,
+                 inventories_complete=True, meter_complete=True, end="normal")
+    result = tw.append_typed(record, TASK, RUN, "session_close", session_id=SESSION, phase="unknown", data=close)
+    assert result.status == "written" and "sequence_gap" in result.missing and state["closed"]
+
+
+def test_unappended_default_reservation_leaves_gap_and_allows_incomplete_close(memory_writer, monkeypatch):
+    # V-6: the real helper must charge a no-append reservation without making the writer unusable.
+    from g6.harness.workflow import session_store as ss
+    import json
+    record, events, state, _ = memory_writer
+    usage = tw.load_accounting(record, SESSION)
+    def write(path, text):
+        (usage if path.name.endswith(".usage.json") else state).update(json.loads(text))
+    monkeypatch.setattr(ss, "admit", lambda path: None)
+    monkeypatch.setattr(ss, "_locked", lambda path: nullcontext())
+    monkeypatch.setattr(ss, "load_session", lambda *args: dict(state))
+    monkeypatch.setattr(ss, "load_accounting", lambda *args: dict(usage))
+    monkeypatch.setattr(ss, "write_whole", write)
+    monkeypatch.setattr(tw, "load_accounting", lambda *args: dict(usage))
+    monkeypatch.setattr(tw, "reserve_sequence", ss.reserve_sequence)
+    assert send(record).seq == 0
+    charged_bytes, runs = usage["new_bytes"], list(usage["runs"])
+    assert ss.reserve_sequence(record, SESSION, TASK) == 1
+    assert usage["event_count"] == 2 and usage["new_bytes"] == charged_bytes and usage["runs"] == runs
+    assert send(record).seq == 2
+    close = dict(turn_count=0, entry_count=0, event_count=3,
+                 inventories_complete=True, meter_complete=True, end="normal")
+    result = tw.append_typed(record, TASK, RUN, "session_close", session_id=SESSION, phase="unknown", data=close)
+    assert result.status == "written" and "sequence_gap" in result.missing and state["closed"]
+    assert [e.data["seq"] for e in events] == [0, 2, 3]
+
+
+def test_storage_marker_stops_smaller_facts_but_allows_reserved_markers_and_close(memory_writer, monkeypatch):
+    # V-13: a smaller subsequent fact must not reopen the ordinary allowance.
+    record, events, state, _ = memory_writer
+    monkeypatch.setattr(tw, "MAX_BYTES", tw.RESERVE_BYTES + 5000)
+    monkeypatch.setattr(tw, "_new_bytes", lambda *args: 6000)
+    assert send(record).missing == ("storage_limit",)
+    monkeypatch.setattr(tw, "_new_bytes", lambda *args: 1)
+    # Enlarge only the ordinary cap to isolate the durable stop from arithmetic.
+    monkeypatch.setattr(tw, "MAX_BYTES", tw.MAX_BYTES + 50000)
+    assert send(record).missing == ("storage_limit",) and len(events) == 2
+    marker = {k: v for k, v in sample("limit_reached").items() if k not in tw.schema.COMMON}
+    assert tw.append_typed(record, TASK, RUN, "limit_reached", session_id=SESSION,
+                           phase="unknown", data=marker).status == "written"
+    close = dict(turn_count=0, entry_count=0, event_count=4,
+                 inventories_complete=True, meter_complete=True, end="normal")
+    assert "storage_limit" in tw.append_typed(record, TASK, RUN, "session_close", session_id=SESSION,
+                                              phase="unknown", data=close).missing
+
+
+def test_writer_markers_have_own_provenance_time_and_no_refused_call_digests(memory_writer, monkeypatch):
+    # V-17: dataclasses.replace must not attribute a writer marker to a person/refused artifact.
+    record, events, state, _ = memory_writer
+    monkeypatch.setattr(tw, "now", lambda: at(300))
+    monkeypatch.setattr(tw, "MAX_BYTES", tw.RESERVE_BYTES + 1)
+    result = send(record, provenance="person_confirmed", at=at(), baseline_sha256="d" * 64,
+                  artifact_sha256="e" * 64, invocation_id="f" * 64, elapsed_ms=123,
+                  refs=(Ref("manifest", "b" * 64, "c" * 64),))
+    assert result.missing == ("storage_limit",) and len(events) == 2
+    for marker in events:
+        assert marker.provenance == "host_observed" and marker.at == at(300)
+        assert marker.baseline_sha256 == marker.artifact_sha256 == "" and marker.refs == ()
+        assert "invocation_id" not in marker.data and "elapsed_ms" not in marker.data
+
+
+@pytest.mark.parametrize("kind,missing", [("hook_observed", "storage_limit"), ("budget_snapshot", "terminal_event")])
+def test_missing_envelope_names_are_specific_to_the_kind(kind, missing):
+    # S07/S08: neither arbitrary optional names nor another kind's incomplete code belongs here.
+    with pytest.raises(EventRefused):
+        Event(PROJECT, TASK, RUN, "c" * 64, kind, at(), "host_observed", (workflow_source(PROJECT),),
+              "", "", data=sample(kind), missing=(missing,))
+
+
+def test_noncurrent_version_cannot_fall_back_to_legacy_validation():
+    # R01: a version key selects typed validation even when its value is not 1.
+    with pytest.raises(EventRefused):
+        Event(PROJECT, TASK, RUN, "c" * 64, "hook_observed", at(), "host_observed", (workflow_source(PROJECT),),
+              "", "", data={**sample("hook_observed"), "w_version": 2, "label": "planted prose"})
+
+
+def test_two_sessions_in_one_run_have_independent_scans():
+    # W16: the production scanner must exclude the other session, including its bytes and seq.
+    from tests.workflow.kit import event
+    own = event(RUN, "hook_observed", "own", data={**sample("hook_observed"), "session_id": SESSION, "seq": 0})
+    other = event(RUN, "hook_observed", "other", data={**own.data, "session_id": "d" * 64, "seq": 0})
+    rows = [{"body": e.to_body()} for e in (own, other)]
+    assert REAL_HELD(None, SESSION, {(TASK, RUN): rows}) == ([own], tw._line_bytes(rows[0]))
+    assert REAL_HELD(None, "d" * 64, {(TASK, RUN): rows}) == ([other], tw._line_bytes(rows[1]))
+
+
+@pytest.mark.parametrize("bound", ["events", "bytes"])
+def test_close_cannot_spend_beyond_either_absolute_bound(memory_writer, monkeypatch, bound):
+    # W13: even the final close is subject to the absolute caps.
+    record, events, state, _ = memory_writer
+    assert send(record).status == "written"
+    if bound == "events":
+        monkeypatch.setattr(tw, "MAX_EVENTS", 1)
+    else:
+        monkeypatch.setattr(tw, "MAX_BYTES", 1016 + 1000 + 15)
+    payload = dict(turn_count=0, entry_count=0, event_count=2,
+                   inventories_complete=True, meter_complete=True, end="normal")
+    result = tw.append_typed(record, TASK, RUN, "session_close", session_id=SESSION, phase="unknown", data=payload)
+    assert result.missing == ("append_failed",) and state["next_seq"] == 1 and len(events) == 1
+
+
+def test_external_marker_preserves_half_byte_reserve(memory_writer, monkeypatch):
+    # W12: a marker fitting MAX_BYTES but spending the close's half-reserve is refused.
+    record, events, state, _ = memory_writer
+    assert send(record).status == "written"
+    monkeypatch.setattr(tw, "MAX_BYTES", tw.RESERVE_BYTES + 5000)
+    monkeypatch.setattr(tw, "_new_bytes", lambda record, event, *args: 40000 if event.kind == "limit_reached" and
+                            "storage_limit" not in event.missing else 1000)
+    payload = {k: v for k, v in sample("limit_reached").items() if k not in tw.schema.COMMON}
+    result = tw.append_typed(record, TASK, RUN, "limit_reached", session_id=SESSION, phase="unknown", data=payload)
+    assert result.missing == ("storage_limit",)
+    assert [e.kind for e in events] == ["hook_observed", "budget_snapshot", "limit_reached"]
+    assert "storage_limit" in events[-1].missing
+
+
+def test_duplicate_reserved_positions_are_refused(memory_writer):
+    # W23: both positions are below next_seq; only the uniqueness guard can refuse them.
+    record, events, state, _ = memory_writer
+    assert send(record).status == send(record).status == "written"
+    import dataclasses
+    events[1] = dataclasses.replace(events[1], data={**events[1].data, "seq": 0})
+    assert send(record).missing == ("session_invalid",) and state["next_seq"] == 2
+
+
+def test_every_append_charges_chain_position_growth_margin(memory_writer, monkeypatch):
+    # W01: accounting includes the 16 bytes even when the cached sequence has only one digit.
+    record, events, state, _ = memory_writer
+    charges = []
+    reserve = tw.reserve_sequence
+    def charged(*args, accounting):
+        charges.append(accounting.copy())
+        return reserve(*args, accounting=accounting)
+    monkeypatch.setattr(tw, "reserve_sequence", charged)
+    assert send(record).status == "written"
+    assert charges[0]["new_bytes"] == 1016
+
+
+def test_marker_bound_includes_growth_margin(memory_writer, monkeypatch):
+    # W24: one byte short of marker + margin cannot append the marker.
+    record, events, state, _ = memory_writer
+    payload = {k: v for k, v in sample("budget_snapshot").items() if k not in tw.schema.COMMON}
+    assert tw.append_typed(record, TASK, RUN, "budget_snapshot", session_id=SESSION,
+                           phase="unknown", data=payload).status == "written"
+    monkeypatch.setattr(tw, "_new_bytes", lambda *args: 64521)
+    monkeypatch.setattr(tw, "MAX_BYTES", 1016 + 64521 + 15)
+    assert send(record).missing == ("append_failed",) and len(events) == 1
+
+
+def test_marker_bound_uses_bytes_after_its_new_budget_anchor(memory_writer, monkeypatch):
+    # W20: the anchor fits, but anchor + marker does not; stale pre-anchor bytes admit too much.
+    record, events, state, _ = memory_writer
+    monkeypatch.setattr(tw, "MAX_BYTES", 66000)
+    monkeypatch.setattr(tw, "_new_bytes", lambda record, event, *args: 65000 if event.kind == "limit_reached" else 3000)
+    assert send(record).missing == ("append_failed",)
+    assert [e.kind for e in events] == ["budget_snapshot"] and state["next_seq"] == 1
+
+
+def test_ordinary_bound_includes_chain_position_margin(memory_writer, monkeypatch):
+    # W24: the fact fits only if its 16-byte growth allowance is wrongly dropped.
+    record, events, state, _ = memory_writer
+    monkeypatch.setattr(tw, "MAX_BYTES", tw.RESERVE_BYTES + 1015)
+    assert send(record).missing == ("storage_limit",)
+    assert [e.kind for e in events] == ["budget_snapshot", "limit_reached"]
+
+
+@pytest.mark.parametrize("kind,refs", [("competence_tally", ()),
+    ("hook_observed", (Ref("manifest", "b" * 64, "c" * 64),))])
+def test_release_base_reader_refuses_new_source_fields_and_ref_kinds(memory_writer, monkeypatch, kind, refs):
+    # Read-only git show: demonstrate the older reader's limit using an event this branch's writer produced.
+    import subprocess
+    import sys
+    from types import ModuleType
+    record, events, state, _ = memory_writer
+    payload = {k: v for k, v in sample(kind).items() if k not in tw.schema.COMMON}
+    assert tw.append_typed(record, TASK, RUN, kind, session_id=SESSION, phase="unknown", data=payload,
+                           refs=refs).status == "written"
+    old = ModuleType("g6.harness.workflow._w5_release_reader")
+    monkeypatch.setitem(sys.modules, old.__name__, old)
+    source = subprocess.run(["git", "show", "1744ed40:src/g6/harness/workflow/record.py"],
+                            check=True, capture_output=True).stdout
+    exec(compile(source, "1744ed40/record.py", "exec"), old.__dict__)
+    reader = old.ProjectRecord.__new__(old.ProjectRecord)
+    reader.tasks = lambda: (TASK,)
+    reader.runs = lambda task: (RUN,)
+    reader.run_chain = record.run_chain
+    with pytest.raises(old.EventRefused):
+        reader.events()

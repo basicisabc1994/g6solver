@@ -115,6 +115,8 @@ def _limit(record: ProjectRecord, event: Event, events: list[Event], size: int, 
     """One storage marker, inside the reserve. No truncation and no fabricated execution measurements."""
     if any(e.kind == "limit_reached" and "storage_limit" in e.missing for e in events):
         return
+    # These are writer observations, independent of the refused caller's attribution, artifacts and clock.
+    writer_envelope = dict(at=now(), provenance="host_observed", baseline_sha256="", artifact_sha256="", refs=())
     budgets = [e for e in events if e.kind == "budget_snapshot"]
     next_seq = event.data["seq"]
     if budgets:
@@ -123,10 +125,10 @@ def _limit(record: ProjectRecord, event: Event, events: list[Event], size: int, 
         # A storage limit may be the first fact of a session. Establish an explicitly incomplete budget anchor;
         # zero execution placeholders are missing, never measurements. No execution cap is enforced here.
         budget_id = event_id(event.run, "budget_snapshot", "workflow.storage_budget:" + event.data["session_id"])
-        data = {k: v for k, v in event.data.items() if k in schema.COMMON}
+        data = {k: event.data[k] for k in ("w_version", "session_id", "seq", "phase")}
         data.update(scope="session", meter_id=digest(["workflow.storage", event.data["session_id"]]),
                     max_requests=0, max_seconds=0, max_runs=0, requests=0, runs=0, seconds=0, complete=False)
-        budget = dataclasses.replace(event, kind="budget_snapshot", event_id=budget_id, data=data, refs=(),
+        budget = dataclasses.replace(event, **writer_envelope, kind="budget_snapshot", event_id=budget_id, data=data,
                          missing=("execution_meter_unavailable", *schema.missing_fields("budget_snapshot", data)))
         if usage["event_count"] + 2 > MAX_EVENTS or size + _new_bytes(record, budget, entries) + 16 + 4096 > MAX_BYTES:
             raise _StorageLimit
@@ -134,12 +136,12 @@ def _limit(record: ProjectRecord, event: Event, events: list[Event], size: int, 
         next_seq = written.data["seq"] + 1
         events = [*events, written]
         size = usage["new_bytes"]
-    data = {k: v for k, v in event.data.items() if k in schema.COMMON}
+    data = {k: event.data[k] for k in ("w_version", "session_id", "seq", "phase")}
     data.update(budget_event=budget_id, category=category, position=len(events) if category == "events" else size,
                 cap=MAX_EVENTS - RESERVE_EVENTS if category == "events" else MAX_BYTES - RESERVE_BYTES,
                 action="partial", meter_source="g6")
-    marker = dataclasses.replace(event, kind="limit_reached", event_id=event_id(
-        event.run, "limit_reached", "workflow.storage_limit:" + event.data["session_id"]), data=data, refs=(),
+    marker = dataclasses.replace(event, **writer_envelope, kind="limit_reached", event_id=event_id(
+        event.run, "limit_reached", "workflow.storage_limit:" + event.data["session_id"]), data=data,
         missing=("storage_limit", *schema.missing_fields("limit_reached", data)))
     marker = dataclasses.replace(marker, data={**marker.data, "seq": next_seq})
     if usage["event_count"] >= MAX_EVENTS or size + _new_bytes(record, marker, entries) + 16 > MAX_BYTES:
@@ -188,7 +190,7 @@ def append_typed(record: ProjectRecord, task: str, run: str, kind: str, *, sessi
         clock = datetime.strptime(clock_text, TIME_FORMAT)
         stamp = clock_text if at is None else at
         parsed = datetime.strptime(stamp, TIME_FORMAT)
-        if parsed.strftime(TIME_FORMAT) != stamp or parsed > clock + timedelta(seconds=60):
+        if parsed.strftime(TIME_FORMAT) != stamp:
             return WriteResult("missing", ident, occurrence, missing=("envelope_invalid",))
         event = Event(project=record.project, task=task, run=run, event_id=ident, kind=kind, at=stamp,
                       provenance=provenance, sources=(workflow_source(record.project),),
@@ -206,6 +208,8 @@ def append_typed(record: ProjectRecord, task: str, run: str, kind: str, *, sessi
             runs = {(t, f"{r:032x}") for t, r in usage["runs"]} | {(task, run)}
             chains = {pair: record.run_chain(*pair).entries() for pair in runs}
             target = chains[task, run]
+            if not target:
+                return WriteResult("missing", ident, occurrence, missing=("envelope_invalid",))
             events, actual_bytes = _held(record, session_id, chains)
             for entry in target:
                 if entry["id"] == ident:
@@ -225,6 +229,8 @@ def append_typed(record: ProjectRecord, task: str, run: str, kind: str, *, sessi
                         stage = "append"
                         close_session(record, session_id, task)
                     return WriteResult("duplicate", ident, occurrence, previous.data["seq"], previous.missing)
+            if parsed > clock + timedelta(seconds=60):
+                return WriteResult("missing", ident, occurrence, missing=("envelope_invalid",))
             stage = "lock"
             with _locked(path):
                 stage = "session"
@@ -232,19 +238,21 @@ def append_typed(record: ProjectRecord, task: str, run: str, kind: str, *, sessi
             positions = [e.data["seq"] for e in events]
             if len(set(positions)) != len(positions) or any(seq >= state["next_seq"] for seq in positions):
                 return WriteResult("missing", ident, occurrence, missing=("session_invalid",))
-            if state["next_seq"] > usage["event_count"]:
-                return WriteResult("missing", ident, occurrence, missing=("session_invalid",))
-            usage["event_count"] = max(usage["event_count"], len(events))
+            # An index ahead of accounting names reserved positions without events, never a dead session.
+            usage["event_count"] = max(usage["event_count"], state["next_seq"], len(events))
             usage["new_bytes"] = max(usage["new_bytes"], actual_bytes)
             usage["runs"] = [[t, int(r, 16)] for t, r in sorted(runs)]
             size = usage["new_bytes"]
             if state["closed"] or any(e.kind == "session_close" for e in events):
                 return WriteResult("missing", ident, occurrence, missing=("session_closed",))
+            if kind not in ("session_close", "limit_reached") and any(
+                    e.kind == "limit_reached" and "storage_limit" in e.missing for e in events):
+                return WriteResult("missing", ident, occurrence, missing=("storage_limit",))
             event = dataclasses.replace(event, data={**payload, "seq": state["next_seq"]})
             incomplete = _incomplete(events, state["next_seq"], payload) if kind == "session_close" else ()
             if incomplete:
-                event = dataclasses.replace(event, data={**event.data, "inventories_complete": False, "meter_complete": False},
-                                missing=(*incomplete, *event.missing))
+                # Preserve the caller's data for exact retry identity. These codes override completeness claims.
+                event = dataclasses.replace(event, missing=(*incomplete, *event.missing))
             stage = "read"
             addition = _new_bytes(record, event, target) + 16
             # External limit markers may use part of the reserve. Keep room for the writer's storage anchor,

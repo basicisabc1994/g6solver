@@ -18,6 +18,10 @@ _DOC = Path(__file__).resolve().parents[2] / "docs" / "product_global_specs" / "
 _FILE_NAME = re.compile(r"(\.(jsonl|json|head|lock|part|tmp|new)|RECORD\.md)\Z")    # RECORD.md: the readable export (rc030-card)
 
 
+def test_session_cleanup_rule_has_a_new_policy_revision():
+    assert policy.POLICY_VERSION == "workflow-storage.v4"
+
+
 def _strings(path: Path) -> set[str]:
     """Every string constant in a module that is not a docstring: where a file name would have to be written."""
     tree = ast.parse(path.read_text(encoding="utf-8"))

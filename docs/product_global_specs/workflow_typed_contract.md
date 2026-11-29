@@ -42,6 +42,13 @@ A Ref grants neither a read nor disclosure.
 The Event itself enforces these rules for any registered kind carrying `w_version`: exactly integer 1,
 closed data, no `observed`, only that kind's optional names and writer incomplete codes in `missing`, and digest
 reference ids. The record's numeric rules still apply to every number; a version key cannot lift the integer cap.
+Typed `sources` is exactly the one-element tuple `(workflow_source(project),)`: `workflow:<project digest>`.
+No other source, duplicate source or free name is accepted. Typed `at` has exactly the canonical UTC spelling
+`%Y-%m-%dT%H:%M:%SZ`, including when an Event is constructed directly. The other envelope fields stay closed:
+project, task and event id are digests; run is 32 lowercase hex digits; provenance is one of the existing five
+literals; baseline and artifact digests are empty or H; refs are at most 50 known kinds with H ids and H digests;
+observed is empty; missing uses only the kind's optional names and its allowed incomplete codes. The envelope
+schema is still exactly `workflow.event.v1`, and the kind and data must pass the registry together.
 Events without `w_version` keep their historical rules. A search of the release base 1744ed40 found no event
 carrying that key.
 
@@ -51,9 +58,12 @@ written or duplicate event. The writer catches validation, lock, decoder and sto
 caller's result to modify. A failed reservation or append returns missing; an append that failed after reservation
 does not reuse the position. Host interruption and process termination retain normal host semantics.
 `written` means the record append returned True. The target run must already exist under this task, checked
-before write admission or session creation. A False append is `append_failed`, never `written`.
+before write admission or session creation; its chain must contain a run before any position is reserved.
+A False append is `append_failed`, never `written`.
 Caller `at` must equal its own parse-and-render in the record's UTC format (`%Y-%m-%dT%H:%M:%SZ`) and be no later
-than the writer's clock plus 60 seconds; noncanonical, empty and further-future values are `envelope_invalid`.
+than the writer's clock plus 60 seconds for a new occurrence; noncanonical, empty and further-future new values
+are `envelope_invalid`. Retry lookup precedes that bound: a matching stored time remains a duplicate even after
+the writer's clock has moved backwards. A changed supplied time is `retry_mismatch`.
 
 Omit `occurrence_id` to mint a new host occurrence. Save the returned digest and pass it on retry: a retry finds
 the existing id before reserving another position. Identical calls without that id are separate occurrences.
@@ -62,8 +72,9 @@ original session, run, kind and occurrence id. Before reservation the target cha
 another session's or historical event returns `event_id_conflict`; this session's equal event is `duplicate`.
 Changed data or caller-supplied envelope fields return `retry_mismatch` without overwrite or reservation. Within
 data, only `seq` is ignored. Writer-derived envelope `missing` names are ignored; when `at` is omitted, its
-writer-generated value is ignored too. An incomplete close must be retried with the stored incomplete flags;
-otherwise its data differs from the stored fact and is refused.
+writer-generated value is ignored too. A close preserves the caller's supplied completeness flags for exact retry
+identity. Writer-derived `sequence_gap`, `count_mismatch` or `storage_limit` makes the close incomplete regardless
+of those flags. Retry the original call; changing either supplied flag returns `retry_mismatch`.
 
 Digest preimages are explicit where this writer makes them:
 
@@ -90,7 +101,7 @@ precede the session writer gate, then the short sequence lock. Under that lock t
 flushes and syncs the increment before append. The sequence lock is released before the existing run-chain writer
 locks the chain. No model work occurs under a lock. The writer gate serialises concurrent typed writers across
 runs and tasks, including bounds accounting. Sequence gaps remain visible. A close with gaps, a storage limit or
-inconsistent declared event/entry/turn counts is stored with incomplete flags and closed missing codes.
+inconsistent declared event/entry/turn counts is stored with closed missing codes that override completeness flags.
 `event_count` includes the closing event; turn and entry counts count `turn_open` and `entry_started` events.
 Closing the index prevents later fresh events; retries still return the stored event.
 The scan counts only registered, valid version-1 events; old-style and invalid entries do not count as typed facts.
@@ -102,21 +113,30 @@ The list contains no duplicate identities and at most 20,000 pairs. The decoder 
 Under the writer gate, the existing whole-file helper syncs accounting before the index increment and append.
 It charges each attempted new event and its bytes before append, so a crash can overstate usage, never understate.
 It also charges 16 extra bytes per event to cover growth of the chain position if another session writes between
-the scan and append. A nonzero index without accounting is refused (`session_invalid`); the writer does not guess
-which other runs a pre-accounting session touched. Cost if wrong: that old session needs a new session identity.
+the scan and append. `reserve_sequence(record, session_id, task)` acquires the writer gate and charges one reserved
+position without an event, preserving bytes and touched runs. With `accounting=body`, the caller holds the gate;
+the body must be valid and cover the next position. Both forms sync accounting before the index.
+If the index is ahead of accounting (including missing
+accounting), the writer conservatively charges those positions as reservations without events. It never reuses
+them; later facts and an incomplete close can follow. No missing event bytes are invented or unrelated runs read.
 If a crash leaves accounting before the first index write, orphan accounting ages from its own mtime.
 An append reads each listed run and the target at most once beyond the existing record append's own read; it
-never scans unrelated tasks. Accounting has exactly the index's lifetime and is removed with it.
+never scans unrelated tasks. Accounting has exactly the index's lifetime and is removed with it. Cleanup skips an
+accounting path already removed with its index; successful task deletion reports `deleted`, failed removal `incomplete`.
 
 Bounds are 20,000 new events and 8 MiB of new bytes per session across runs and tasks. Byte accounting includes
 the complete existing JSON ledger lines and LF separators for new session events, including envelope and chain
 fields. Historical events do not consume the new allowance. The last 100 events and 64 KiB are reserved for
 limit/end/missing markers. External limit markers may use part of that reserve; three positions and half the byte
 reserve remain for a storage budget anchor, storage marker and close. Ordinary facts stop at the ordinary bound.
+Once the writer's storage marker exists, ordinary facts remain refused even if a smaller fact would fit; only
+reserve limit markers and the close may follow. Retries of already stored facts still return duplicate.
 One `limit_reached` records omitted facts with `storage_limit`, and a later close stays incomplete. When no budget
 anchor exists, the writer records an incomplete `budget_snapshot` with `execution_meter_unavailable`: its zero
-execution fields are missing placeholders, not measured zero usage or execution caps. Storage enforcement uses
-only the event/byte limits above. No settlements are merged into invented aggregates: an omitted settlement is
+execution fields are missing placeholders, not measured zero usage or execution caps. Writer markers have
+`host_observed` provenance and the writer's current time, empty baseline/artifact digests,
+no refs, invocation id or elapsed time from the refused call. Their session, phase and identities locate the limit.
+Storage enforcement uses only the event/byte limits above. No settlements are merged into invented aggregates: an omitted settlement is
 missing. `storage_limit` is returned only after its marker exists. If the reserve itself cannot fit the marker,
 the result is `append_failed`; disk and lock failures likewise retain their failure codes.
 
@@ -134,3 +154,32 @@ authenticity, supply absent token meters, or establish check quality or oracle t
 need trustworthy external observations; matching recorded counts alone cannot establish that observation coverage.
 Session lock files may remain until project deletion. The static writer inventory checks for an admission call
 in a function; it does not establish that call's order relative to writes.
+
+V-7: The byte bound binds first; the smallest events stop a session near 7,000, so 20,000 is an unreachable ceiling.
+Cost: callers cannot plan for 20,000 stored events even with minimal facts.
+
+V-9: A damaged run anywhere in the project prevents expiry from removing session files whose references are unknown.
+Cost: expired indexes and accounting may remain until the damaged run is explicitly removed.
+
+V-10: A damaged run once touched by a session stops later typed writes for that session, including in another task.
+Cost: the caller receives `record_unreadable` until that listed run is removed; the touched-run list does not shrink.
+
+V-11: Sessions racing for one event id can both pass lookup; the loser reserves a position and gets `append_failed`.
+Cost: the losing session has a gap, rather than a pre-reservation `event_id_conflict`; nothing is reported written.
+
+V-15: Unreadable orphan accounting and malformed indexes are retained because cleanup cannot establish ownership.
+Cost: automatic expiry may keep those small files indefinitely; explicit project deletion can remove them.
+
+V-16: A valid typed event appended outside `append_typed` with an unissued position makes that session invalid.
+Cost: every G6 package must use `append_typed`; later calls otherwise return `session_invalid`.
+
+V-14: The kind table is add-only: later changes may add kinds, optional fields and literals, never withdraw or tighten one.
+Cost: stored events are checked on read, so tightening the table can make existing runs unreadable.
+
+Measured cost: each append re-reads its run file; the second review measured about 1 second at 5,000 events.
+Cost: concurrent writers of one session can time out on the 5-second lock from about that size.
+
+Callers must keep a session's typed events far below the bound until a later change removes the per-append re-read.
+The release-base reader can refuse this branch's new `source` fields and new Ref kinds; older copies cannot be
+assumed to read these runs. A power loss after a rename not synced to the directory can still leave an index behind
+its chain (`session_invalid`); this stage does not heal unissued positions. A second worktree has its own sequence.

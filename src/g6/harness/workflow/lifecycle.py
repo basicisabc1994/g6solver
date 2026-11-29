@@ -220,7 +220,8 @@ def _session_times(record: ProjectRecord) -> dict[str, list[str]]:
 
 
 def _remove_sessions(record: ProjectRecord, *, task: str = "", moment: datetime | None = None,
-                     before: dict[str, list[str]] | None = None) -> int:
+                     before: dict[str, list[str]] | None = None,
+                     snapshot: tuple[dict[str, list[str]] | None, datetime] | None = None) -> int:
     """A shared index stays while any retained task refers to it. Orphan reservations age from file mtime."""
     from g6.harness.workflow.session_store import load_accounting, load_session
 
@@ -228,9 +229,11 @@ def _remove_sessions(record: ProjectRecord, *, task: str = "", moment: datetime 
     if not folder.is_dir():
         return 0
     try:
-        retained = _session_times(record)
+        retained = _session_times(record) if snapshot is None else snapshot[0]
     except (RecordUnreadable, EventRefused):
         return 0  # unreadable retained tasks may still refer to any session
+    if retained is None:
+        return 0  # the expiry snapshot could not read retained tasks
     removed = 0
     for path in sorted(folder.glob("*" + policy.SESSION_SUFFIX)):
         orphan_usage = path.name.endswith(policy.SESSION_ACCOUNTING)
@@ -239,12 +242,14 @@ def _remove_sessions(record: ProjectRecord, *, task: str = "", moment: datetime 
             continue
         try:
             index = path.with_name(session + policy.SESSION_SUFFIX)
-            if orphan_usage and os.path.lexists(index):
-                continue  # the index owns this pair's deletion
+            if orphan_usage and (os.path.lexists(index) or not os.path.lexists(path)):
+                continue  # the index owns this pair; its usage may already be gone from this directory snapshot
             with _locked(path.with_name(session + policy.SESSION_WRITER)):
-                if session in _session_times(record):
+                if snapshot is None and session in _session_times(record):
                     continue
                 with _locked(index):
+                    if snapshot is not None and datetime.fromtimestamp(path.stat().st_mtime, UTC) >= snapshot[1]:
+                        continue  # changed since the expiry scan began: defer to the next expiry
                     if orphan_usage:
                         tasks = {pair[0] for pair in load_accounting(record, session)["runs"]}
                         body = {"current_task": next(iter(tasks)) if len(tasks) == 1 else ""}
@@ -265,10 +270,14 @@ def _remove_sessions(record: ProjectRecord, *, task: str = "", moment: datetime 
                             policy.RETENTION_DAYS["sessions"] * 86400)
                     if eligible:
                         usage = path.with_name(session + policy.SESSION_ACCOUNTING)
-                        removed += _remove([usage, path.with_name(session + policy.SESSION_ACCOUNTING + policy.PART),
-                                            index, path.with_name(session + policy.SESSION_SUFFIX + policy.PART)])
+                        removed += _remove([index, path.with_name(session + policy.SESSION_SUFFIX + policy.PART),
+                                            usage, path.with_name(session + policy.SESSION_ACCOUNTING + policy.PART)])
             # Locks are sidecars, never evidence. Leave them in place if another writer might be waiting on them.
-        except (RecordUnreadable, OSError, ValueError, TypeError):
+        except OSError:
+            if task:
+                raise  # delete must report incomplete, and accounting still follows a successfully removed index
+            continue
+        except (RecordUnreadable, ValueError, TypeError):
             continue
     return removed
 
@@ -327,10 +336,12 @@ def expire(project: str, *, now: datetime | None = None) -> dict:
     """Remove what is past its period under the storage policy: a chained file goes whole once its newest entry is
     past the period for its kind; the export and old receipts likewise. One receipt when anything was removed."""
     record, moment, removed = ProjectRecord(project), _now(now), 0
+    snapshot_at = _now(None)
     try:
         session_times = _session_times(record)
     except (RecordUnreadable, EventRefused):
-        session_times = {}
+        session_times = None
+    retained = {session: list(times) for session, times in (session_times or {}).items()}
 
     def old(entries_at: list[str], kind: str) -> bool:
         return bool(entries_at) and _age_days(max(entries_at), moment) > policy.RETENTION_DAYS[kind]
@@ -340,8 +351,16 @@ def expire(project: str, *, now: datetime | None = None) -> dict:
         for run_file in sorted((folder / "runs").glob("*" + policy.RUN_SUFFIX)) if (folder / "runs").is_dir() else ():
             run = run_file.name.removesuffix(policy.RUN_SUFFIX)
             try:
-                if old([e.at for e in record.events(task=task, run=run)], "events"):
+                events = record.events(task=task, run=run)
+                if old([e.at for e in events], "events"):
                     removed += _remove(_run_files(record, task, run))
+                    for event in events:
+                        session = event.data.get("session_id")
+                        if (type(event.data.get("w_version")) is int and event.data["w_version"] == 1
+                                and isinstance(session, str) and session in retained and event.at in retained[session]):
+                            retained[session].remove(event.at)
+                            if not retained[session]:
+                                del retained[session]
             except (RecordUnreadable, EventRefused):
                 continue                            # a part G6 cannot read is left for the person to delete
         try:
@@ -353,7 +372,8 @@ def expire(project: str, *, now: datetime | None = None) -> dict:
         removed += _expire_chain_files(record, name, kind, moment)
     removed += _drop_export(record, moment)
     _prune(record)
-    removed += _remove_sessions(record, moment=moment, before=session_times)
+    removed += _remove_sessions(record, moment=moment, before=session_times,
+        snapshot=(retained if session_times is not None else None, snapshot_at))
     try:
         kept = [row for row in receipts(project) if _age_days(row["at"], moment) <= policy.RETENTION_DAYS["receipts"]]
         if len(kept) != len(receipts(project)):

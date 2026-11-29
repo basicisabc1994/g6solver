@@ -2,6 +2,7 @@
 """The five-field session sequence index; no event bodies and no model work under its lock."""
 from __future__ import annotations
 
+from contextlib import nullcontext
 from pathlib import Path
 
 from g6.core.ledger import canonical
@@ -15,6 +16,7 @@ from g6.workforce.receipt_store import _locked
 SESSION_SCHEMA = "workflow_session_v1"
 _FIELDS = {"schema", "session_id", "next_seq", "current_task", "closed"}
 ACCOUNTING_SCHEMA = "workflow_session_usage_v1"
+_RESERVATION_ONLY = object()
 
 
 class SessionRefused(ValueError):
@@ -64,6 +66,12 @@ def load_accounting(record: ProjectRecord, session_id: str) -> dict:
     if path.stat().st_size > 4 * 1024 * 1024:
         raise SessionRefused("session_invalid")
     body = json_value(path.read_text(encoding="utf-8"), object_pairs_hook=_unique)
+    _check_accounting(body, session_id)
+    return body
+
+
+def _check_accounting(body: object, session_id: str) -> None:
+    """The same closed body is required at decoding and reservation."""
     if (type(body) is not dict or set(body) != {"schema", "session_id", "event_count", "new_bytes", "runs"}
             or body["schema"] != ACCOUNTING_SCHEMA or body["session_id"] != session_id
             or not accepts("U", body["event_count"]) or not accepts("U", body["new_bytes"])
@@ -75,27 +83,36 @@ def load_accounting(record: ProjectRecord, session_id: str) -> dict:
             raise SessionRefused("session_invalid")
     if len({(p[0], p[1]) for p in body["runs"]}) != len(body["runs"]):
         raise SessionRefused("session_invalid")
-    return body
 
 
-def reserve_sequence(record: ProjectRecord, session_id: str, task: str, *, accounting: dict | None = None) -> int:
-    """Durably reserve BEFORE append. Caller holds the writer gate; release this lock before a run-chain lock.
+def reserve_sequence(record: ProjectRecord, session_id: str, task: str, *,
+                     accounting: dict | object = _RESERVATION_ONLY) -> int:
+    """Durably reserve BEFORE append. Supplied accounting requires the caller to hold the writer gate.
 
     Artifact/loop locks precede the writer gate, then this sequence lock. A failure after this write leaves a gap.
-    No retries silently fill a gap. No model work occurs while any of these locks is held.
+    Without accounting, acquire the gate and charge one no-append position, preserving bytes and touched runs.
+    Release this lock before a run-chain lock. No retries fill a gap; no model work occurs under these locks.
     """
+    reservation_only = accounting is _RESERVATION_ONLY
+    if not reservation_only:
+        _check_accounting(accounting, session_id)
     path = session_path(record, session_id)
     admit(path)
-    with _locked(path):
+    with (_locked(path.with_name(session_id + policy.SESSION_WRITER)) if reservation_only else nullcontext()), _locked(path):
         body = load_session(record, session_id, task)
         if body["closed"]:
             raise SessionRefused("session_closed")
         seq = body["next_seq"]
         if seq == MAX_U:
             raise SessionRefused("sequence_exhausted")
-        if accounting is not None:
-            # Both are durable before append. A crash between these writes can only overstate usage.
-            write_whole(path.with_name(session_id + policy.SESSION_ACCOUNTING), canonical(accounting) + "\n")
+        if reservation_only:
+            accounting = load_accounting(record, session_id)
+            accounting = {**accounting, "event_count": max(accounting["event_count"], seq) + 1}
+            _check_accounting(accounting, session_id)
+        if accounting["event_count"] <= seq:
+            raise SessionRefused("session_invalid")
+        # Both are durable before append. A crash between these writes can only overstate usage.
+        write_whole(path.with_name(session_id + policy.SESSION_ACCOUNTING), canonical(accounting) + "\n")
         write_whole(path, canonical({**body, "next_seq": seq + 1, "current_task": task}) + "\n")
         return seq
 

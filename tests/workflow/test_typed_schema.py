@@ -79,3 +79,7 @@ def test_new_refs_are_opaque_digests_only(kind):
             Ref(kind, ident, "b" * 64)
     with pytest.raises(EventRefused):
         Ref("unknown_kind", "a" * 64, "b" * 64)
+# S06: the version is a literal, not a positive counter.
+@pytest.mark.parametrize("version", [2, 17])
+def test_version_is_exactly_one(version):
+    assert schema().validate("hook_observed", {**sample("hook_observed"), "w_version": version}) == ("field_type",)

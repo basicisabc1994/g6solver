@@ -134,7 +134,7 @@ def test_threads_get_unique_increasing_positions_and_failed_append_leaves_gap(ho
     closed.update(turn_count=0, entry_count=0, event_count=14, inventories_complete=True, meter_complete=True)
     result = send(record, run, kind="session_close", data=closed)
     assert "sequence_gap" in result.missing
-    assert record.events()[-1].data["inventories_complete"] is False
+    assert "sequence_gap" in record.events()[-1].missing
 
 
 @pytest.mark.parametrize("bound", ["events", "storage"])
@@ -157,7 +157,7 @@ def test_bound_writes_limit_inside_reserve_and_close_stays_incomplete(home, monk
     closed = sample("session_close")
     closed.update(inventories_complete=True, meter_complete=True, event_count=len(record.events()))
     assert send(record, run, kind="session_close", data=closed).status == "written"
-    assert record.events()[-1].data["inventories_complete"] is False
+    assert "storage_limit" in record.events()[-1].missing
 
 
 def test_session_policy_body_and_shared_task_deletion(home):
