@@ -44,8 +44,7 @@ These replies carry `completion_state`; discovery replies such as `g6_components
 - **Local-first and open.** No telemetry and no server of ours. Data goes only to the model you choose, and to a
   cloud model only with your grant ([consent](#use-it)).
 - **Small parts.** 40 components in the core harness, each usable on its own, extensions that join the library one at
-  a time, and 11 bundles that package them for one problem each.
-
+  a time, and 11 bundles that package them for one problem each (intended as worked examples/illustrations not capabilities).
 ## Design guarantees, and what they depend on
 
 G6's design follows the arguments in the [essays](https://g6solver.com/essays/). The guarantees they give are
