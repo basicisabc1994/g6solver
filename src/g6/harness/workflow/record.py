@@ -35,6 +35,8 @@ SCHEMA = "workflow.event.v1"
 PROVENANCE = ("host_observed", "person_confirmed", "attributed_label", "model_inference", "rule_derived")
 ORIGINS = ("loop_session", "review_job", "tool_calls")   # tool_calls: a task's calls that belong to no one review
 REF_KINDS = ("review", "loop_state", "question", "receipt", "report")
+TYPED_REF_KINDS = ("process_artifact", "inventory", "manifest", "calibration", "memory_entry", "candidate")
+REF_KINDS += TYPED_REF_KINDS
 RUN_STARTED = "run_started"
 ANNOTATION_KINDS = ("annotation", "supersession")
 MAX_TEXT = 200          # the longest string an event holds: a code, an id or a short label, never a document
@@ -86,6 +88,8 @@ class Ref:
         if self.kind not in REF_KINDS or not isinstance(self.id, str) or not _NAME.match(self.id) \
                 or not isinstance(self.sha256, str) or not _HEX64.match(self.sha256):
             raise EventRefused("a reference names a known kind, an id and a SHA-256")
+        if self.kind in TYPED_REF_KINDS and not _HEX64.fullmatch(self.id):
+            raise EventRefused("a new reference id is an opaque digest")
 
 
 def _small(value: Any, depth: int = 0) -> bool:
@@ -150,10 +154,17 @@ class Event:
         if not isinstance(self.data, Mapping) or len(self.data) > MAX_ITEMS:
             raise EventRefused("an event's data is a small mapping")
         for key, value in self.data.items():
+            # These tables contain closed literal `source` fields and finite N counts beyond _small's integer
+            # range. Admit only the registered value; historical validation and envelopes stay as they were.
+            from g6.harness.workflow.typed_schema import REGISTRY, accepts
+
+            registered = self.data.get("w_version") == 1 and key in REGISTRY.get(self.kind, {}) and accepts(
+                REGISTRY[self.kind][key], value)
             if not isinstance(key, str) or not re.fullmatch(r"[a-z][a-z0-9_]{0,63}", key) or key in TEXT_KEYS:
-                raise EventRefused("an event's data uses short field names, and none that would hold text: "
-                                   "task, patch, output and answer text stay in the artefact a reference points to")
-            if not _small(value):
+                if not (key == "source" and registered):
+                    raise EventRefused("an event's data uses short field names, and none that would hold text: "
+                                       "task, patch, output and answer text stay in the artefact a reference points to")
+            if not registered and not _small(value):
                 raise EventRefused(f"an event's data holds codes, counts, seconds, ids and digests of at most "
                                    f"{MAX_TEXT} characters, never a document")
         object.__setattr__(self, "data", dict(self.data))
