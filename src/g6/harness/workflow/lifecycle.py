@@ -213,7 +213,8 @@ def _session_times(record: ProjectRecord) -> dict[str, list[str]]:
     times: dict[str, list[str]] = {}
     for event in record.events():
         session = event.data.get("session_id")
-        if event.data.get("w_version") == 1 and isinstance(session, str) and _HEX64.fullmatch(session):
+        if type(event.data.get("w_version")) is int and event.data["w_version"] == 1 \
+                and isinstance(session, str) and _HEX64.fullmatch(session):
             times.setdefault(session, []).append(event.at)
     return times
 
@@ -221,7 +222,7 @@ def _session_times(record: ProjectRecord) -> dict[str, list[str]]:
 def _remove_sessions(record: ProjectRecord, *, task: str = "", moment: datetime | None = None,
                      before: dict[str, list[str]] | None = None) -> int:
     """A shared index stays while any retained task refers to it. Orphan reservations age from file mtime."""
-    from g6.harness.workflow.session_store import load_session
+    from g6.harness.workflow.session_store import load_accounting, load_session
 
     folder = record.root / policy.SESSIONS
     if not folder.is_dir():
@@ -232,16 +233,27 @@ def _remove_sessions(record: ProjectRecord, *, task: str = "", moment: datetime 
         return 0  # unreadable retained tasks may still refer to any session
     removed = 0
     for path in sorted(folder.glob("*" + policy.SESSION_SUFFIX)):
-        session = path.name.removesuffix(policy.SESSION_SUFFIX)
+        orphan_usage = path.name.endswith(policy.SESSION_ACCOUNTING)
+        session = path.name.removesuffix(policy.SESSION_ACCOUNTING if orphan_usage else policy.SESSION_SUFFIX)
         if not _HEX64.fullmatch(session) or session in retained:
             continue
         try:
+            index = path.with_name(session + policy.SESSION_SUFFIX)
+            if orphan_usage and os.path.lexists(index):
+                continue  # the index owns this pair's deletion
             with _locked(path.with_name(session + policy.SESSION_WRITER)):
                 if session in _session_times(record):
                     continue
-                with _locked(path):
-                    body = load_session(record, session, task or "0" * 64)
-                    if body["current_task"] in record.tasks() and body["current_task"] != task:
+                with _locked(index):
+                    if orphan_usage:
+                        tasks = {pair[0] for pair in load_accounting(record, session)["runs"]}
+                        body = {"current_task": next(iter(tasks)) if len(tasks) == 1 else ""}
+                    else:
+                        body = load_session(record, session, task or "0" * 64)
+                    index_time = datetime.fromtimestamp(path.stat().st_mtime, UTC)
+                    young = moment is not None and (moment - index_time).total_seconds() < (
+                        policy.RETENTION_DAYS["sessions"] * 86400)
+                    if body["current_task"] in record.tasks() and body["current_task"] != task and (task or young):
                         continue
                     if task:
                         eligible = body["current_task"] == task or session in (before or {})
@@ -252,7 +264,9 @@ def _remove_sessions(record: ProjectRecord, *, task: str = "", moment: datetime 
                         eligible = moment is not None and (moment - newest).total_seconds() > (
                             policy.RETENTION_DAYS["sessions"] * 86400)
                     if eligible:
-                        removed += _remove([path, path.with_name(path.name + policy.PART)])
+                        usage = path.with_name(session + policy.SESSION_ACCOUNTING)
+                        removed += _remove([usage, path.with_name(session + policy.SESSION_ACCOUNTING + policy.PART),
+                                            index, path.with_name(session + policy.SESSION_SUFFIX + policy.PART)])
             # Locks are sidecars, never evidence. Leave them in place if another writer might be waiting on them.
         except (RecordUnreadable, OSError, ValueError, TypeError):
             continue

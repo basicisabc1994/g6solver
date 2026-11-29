@@ -14,6 +14,7 @@ from g6.workforce.receipt_store import _locked
 
 SESSION_SCHEMA = "workflow_session_v1"
 _FIELDS = {"schema", "session_id", "next_seq", "current_task", "closed"}
+ACCOUNTING_SCHEMA = "workflow_session_usage_v1"
 
 
 class SessionRefused(ValueError):
@@ -55,7 +56,29 @@ def load_session(record: ProjectRecord, session_id: str, task: str) -> dict:
     return body
 
 
-def reserve_sequence(record: ProjectRecord, session_id: str, task: str) -> int:
+def load_accounting(record: ProjectRecord, session_id: str) -> dict:
+    """Closed conservative counters and touched identities, read under the writer gate; no event bodies."""
+    path = session_path(record, session_id).with_name(session_id + policy.SESSION_ACCOUNTING)
+    if not plain(path):
+        return dict(schema=ACCOUNTING_SCHEMA, session_id=session_id, event_count=0, new_bytes=0, runs=[])
+    if path.stat().st_size > 4 * 1024 * 1024:
+        raise SessionRefused("session_invalid")
+    body = json_value(path.read_text(encoding="utf-8"), object_pairs_hook=_unique)
+    if (type(body) is not dict or set(body) != {"schema", "session_id", "event_count", "new_bytes", "runs"}
+            or body["schema"] != ACCOUNTING_SCHEMA or body["session_id"] != session_id
+            or not accepts("U", body["event_count"]) or not accepts("U", body["new_bytes"])
+            or type(body["runs"]) is not list or len(body["runs"]) > 20_000):
+        raise SessionRefused("session_invalid")
+    for pair in body["runs"]:
+        if (type(pair) is not list or len(pair) != 2 or not accepts("H", pair[0])
+                or type(pair[1]) is not int or not 0 <= pair[1] < 2**128):
+            raise SessionRefused("session_invalid")
+    if len({(p[0], p[1]) for p in body["runs"]}) != len(body["runs"]):
+        raise SessionRefused("session_invalid")
+    return body
+
+
+def reserve_sequence(record: ProjectRecord, session_id: str, task: str, *, accounting: dict | None = None) -> int:
     """Durably reserve BEFORE append. Caller holds the writer gate; release this lock before a run-chain lock.
 
     Artifact/loop locks precede the writer gate, then this sequence lock. A failure after this write leaves a gap.
@@ -70,6 +93,9 @@ def reserve_sequence(record: ProjectRecord, session_id: str, task: str) -> int:
         seq = body["next_seq"]
         if seq == MAX_U:
             raise SessionRefused("sequence_exhausted")
+        if accounting is not None:
+            # Both are durable before append. A crash between these writes can only overstate usage.
+            write_whole(path.with_name(session_id + policy.SESSION_ACCOUNTING), canonical(accounting) + "\n")
         write_whole(path, canonical({**body, "next_seq": seq + 1, "current_task": task}) + "\n")
         return seq
 

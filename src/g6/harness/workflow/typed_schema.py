@@ -9,6 +9,7 @@ from types import MappingProxyType
 
 MAX_ITEMS = 50
 MAX_U = 2**53 - 1
+MAX_N_FLOAT = float(MAX_U)
 REASONS = frozenset({"unknown_kind", "data_type", "item_limit", "unknown_key", "required_key", "field_type"})
 _HEX = re.compile(r"[0-9a-f]{64}\Z")
 COMMON = MappingProxyType(dict(field.split(":", 1) for field in (
@@ -97,9 +98,11 @@ def accepts(spec: str, value: object) -> bool:
     if spec == "B":
         return type(value) is bool
     if spec == "N":
-        return type(value) is int and value >= 0 or type(value) is float and value >= 0 and math.isfinite(value)
+        return (type(value) is int and 0 <= value <= MAX_U or type(value) is float
+                and math.isfinite(value) and math.copysign(1.0, value) > 0 and 0 <= value <= MAX_N_FLOAT)
     if spec == "P":
-        return type(value) is float and math.isfinite(value) and 0 <= value <= 1
+        return (type(value) is float and math.isfinite(value) and 0 <= value <= 1
+                and not (value == 0 and math.copysign(1.0, value) < 0))
     if spec == "H[]":
         return type(value) in (list, tuple) and len(value) <= MAX_ITEMS and all(accepts("H", v) for v in value)
     return type(value) is str and spec.startswith("E[") and value in spec[2:-1].split(",")
@@ -126,6 +129,18 @@ def validate(kind: str, data: Mapping) -> tuple[str, ...]:
 def missing_fields(kind: str, data: Mapping) -> tuple[str, ...]:
     """Absent optional field names, in registry order (all names come from the registry)."""
     return tuple(k for k, spec in REGISTRY[kind].items() if spec.endswith("?") and k not in data)
+
+
+def envelope_missing(kind: str) -> frozenset[str]:
+    """Closed optional names and writer-owned incomplete flags for typed envelopes."""
+    names = {k for k, spec in REGISTRY[kind].items() if spec.endswith("?")}
+    if kind == "session_close":
+        names.update(("sequence_gap", "count_mismatch", "storage_limit"))
+    elif kind == "budget_snapshot":
+        names.add("execution_meter_unavailable")
+    elif kind == "limit_reached":
+        names.add("storage_limit")
+    return frozenset(names)
 
 
 __all__ = ["COMMON", "REGISTRY", "REASONS", "validate", "missing_fields"]

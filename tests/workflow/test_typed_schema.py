@@ -51,7 +51,15 @@ def test_numeric_and_collection_boundaries(kind):
             for bad in (0, 1, 1.01):
                 assert module.validate(kind, {**good, key: bad})
         if spec == "N":
-            assert module.validate(kind, {**good, key: 10**400}) == ()
+            assert module.validate(kind, {**good, key: 10**400}) == ("field_type",)
+            assert module.validate(kind, {**good, key: 2**53 - 1}) == ()
+            assert module.validate(kind, {**good, key: float(2**53)}) == ("field_type",)
+        if spec in ("N", "P"):
+            assert module.validate(kind, {**good, key: -0.0}) == ("field_type",)
+        if spec == "P":
+            assert module.validate(kind, {**good, key: -0.5}) == ("field_type",)
+        if spec == "H":
+            assert module.validate(kind, {**good, key: "A" * 64}) == ("field_type",)
         if spec == "H[]":
             assert module.validate(kind, {**good, key: ["a" * 64] * 50}) == ()
             assert module.validate(kind, {**good, key: ["a" * 64] * 51}) == ("item_limit",)

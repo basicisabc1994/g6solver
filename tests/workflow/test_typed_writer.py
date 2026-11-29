@@ -19,6 +19,10 @@ def writer():
     return typed_writer
 
 
+def test_line_accounting_includes_lf():
+    assert writer()._line_bytes({}) == 3
+
+
 def setup_record():
     record = ProjectRecord(PROJECT)
     return record, started(record)
@@ -186,3 +190,31 @@ def test_session_expiry_and_project_deletion(home):
     assert send(record, started(record, "new")).status == "written"
     lifecycle.delete(PROJECT, scope="project", by="person")
     assert not path.exists()
+
+
+def test_future_timestamp_cannot_keep_a_run_past_expiry(home, monkeypatch):
+    record, run = setup_record()
+    monkeypatch.setattr(writer(), "now", lambda: T0.strftime("%Y-%m-%dT%H:%M:%SZ"))
+    assert send(record, run, at="9999-12-31T23:59:59Z").missing == ("envelope_invalid",)
+    lifecycle.expire(PROJECT, now=T0 + timedelta(days=181))
+    assert record.runs(TASK) == ()
+    assert not writer().session_path(record, SESSION).exists()
+
+
+def test_chain_reads_are_two_for_target_one_for_touched_and_zero_for_unrelated(home, monkeypatch):
+    from g6.harness.workflow import _store
+    record, run = setup_record()
+    other = started(record, "second", task=OTHER_TASK)
+    untouched = started(record, "third", task="e" * 64)
+    assert send(record, run).status == "written"
+    assert writer().append_typed(record, OTHER_TASK, other, "hook_observed", session_id=SESSION, phase="unknown",
+                                data={"event": "stop", "input_schema": "valid"}).status == "written"
+    seen, real = [], _store.ChainLedger
+    def counting(path, *args, **kwargs):
+        seen.append(path)
+        return real(path, *args, **kwargs)
+    monkeypatch.setattr(_store, "ChainLedger", counting)
+    assert send(record, run).status == "written"
+    assert seen.count(record.run_chain(TASK, run).path) == 2
+    assert seen.count(record.run_chain(OTHER_TASK, other).path) == 1
+    assert record.run_chain("e" * 64, untouched).path not in seen

@@ -1,6 +1,6 @@
 # Workflow record: storage policy
 
-Policy version: `workflow-storage.v2`. A change to any period or rule below is a new version.
+Policy version: `workflow-storage.v3`. A change to any period or rule below is a new version.
 
 ## What this covers
 
@@ -33,6 +33,7 @@ period; an older entry in a file still in use is not read once it is past its pe
 |---|---|---|
 | `events`: what G6 observed in a run | 180 days | `tasks/<task-id>/runs/<run-id>.jsonl` |
 | `sessions`: the typed event sequence index | 180 days | `sessions/<session-id>.json` |
+| `sessions`: conservative typed event accounting, removed with the index | 180 days | `sessions/<session-id>.usage.json` |
 | `annotations`: your corrections | 180 days | `tasks/<task-id>/annotations.jsonl` |
 | `decisions`: suggestions you adopted, dismissed or reopened | 365 days | `decisions.jsonl`, `tasks/<task-id>/decisions.jsonl` |
 | `feedback`: opt-in, invitations and what you answered | 180 days | `feedback.jsonl` |
@@ -44,9 +45,19 @@ Each is removed with the file it stands beside.
 
 The session `.json` file contains only `schema`, `session_id`, `next_seq`, `current_task` and `closed`.
 Its lifetime runs from the newest session event, or from the last index write for an orphan reservation with no
-recorded event. A retained task's reference keeps a shared session index until that task's events expire. Project
+recorded event. A retained task's reference keeps a shared session index until that task's events expire. A current
+task with no retained session events keeps its index at expiry only while the index itself is younger than
+180 days. An emptied task folder still awaiting pruning cannot keep its own index after task deletion. Project
 deletion removes the index; task deletion removes it only when no retained task refers to the session. The short
 writer gate has only a `.lock` sidecar. A lock that another writer might be waiting on stays until project deletion.
+The `.usage.json` accounting file has the same lifetime and deletion rule as the index and is removed with it,
+including its `.part`. Its closed body holds only schema and session identity, event and byte counters, and touched
+task/run identities (task digest and integer representation of the 32-hex run id). It contains no event bodies.
+The existing whole-file helper writes it under the session writer gate before reservation and append; crashes can
+only overstate the count and bytes. A conservative 16 bytes per event covers chain-position growth by concurrent
+sessions. Damaged or missing accounting for a nonzero index is refused, never rebuilt from unrelated tasks.
+An accounting file left by a crash before the first index write ages from its own mtime, with the same 180-day
+period; cleanup removes it even though no index exists yet.
 See [the typed event contract](workflow_typed_contract.md) for field types, sequence gaps and bounds.
 
 `corrections.json` is yours: you write it, G6 reads it when asked and never writes it. G6 removes it only when you

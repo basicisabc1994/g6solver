@@ -24,8 +24,8 @@ tables. No behaviour of the owning packages is installed by registering their ki
 |---|---|
 | H | 64 lowercase hexadecimal characters |
 | U | Integer from 0 through 2^53-1; bool refused |
-| N | Finite nonnegative integer or float; bool refused |
-| P | Finite float from 0 through 1; integers and bool refused |
+| N | Integer 0..2^53-1, or finite float 0..9007199254740991 (`MAX_N_FLOAT`); bool and negative zero refused |
+| P | Finite float from 0 through 1; integers, bool and negative zero refused |
 | B | Bool |
 | E[...] | Exactly one listed string literal |
 | H[] | At most 50 digests |
@@ -39,24 +39,41 @@ does not truncate lists. The two registered `source` fields admit only their tab
 field restrictions stay in effect. New Ref kinds are `process_artifact`, `inventory`, `manifest`, `calibration`,
 `memory_entry`, `candidate`; each id is a digest. The typed path also requires digest ids on older Ref kinds.
 A Ref grants neither a read nor disclosure.
+The Event itself enforces these rules for any registered kind carrying `w_version`: exactly integer 1,
+closed data, no `observed`, only that kind's optional names and writer incomplete codes in `missing`, and digest
+reference ids. The record's numeric rules still apply to every number; a version key cannot lift the integer cap.
+Events without `w_version` keep their historical rules. A search of the release base 1744ed40 found no event
+carrying that key.
 
 `WriteResult` has `status` (`written`, `duplicate`, `missing`, `off`), `event_id`, `occurrence_id`, `seq` and
 `missing` (closed codes). Optional absence names live in the stored envelope; the result includes them for a
 written or duplicate event. The writer catches validation, lock, decoder and storage exceptions. It takes no
 caller's result to modify. A failed reservation or append returns missing; an append that failed after reservation
 does not reuse the position. Host interruption and process termination retain normal host semantics.
+`written` means the record append returned True. The target run must already exist under this task, checked
+before write admission or session creation. A False append is `append_failed`, never `written`.
+Caller `at` must equal its own parse-and-render in the record's UTC format (`%Y-%m-%dT%H:%M:%SZ`) and be no later
+than the writer's clock plus 60 seconds; noncanonical, empty and further-future values are `envelope_invalid`.
 
 Omit `occurrence_id` to mint a new host occurrence. Save the returned digest and pass it on retry: a retry finds
 the existing id before reserving another position. Identical calls without that id are separate occurrences.
 `retry_of_event:H?` is accepted only in `entry_started`, the table that declares it. Retry callers must keep the
-original run and kind as well as the occurrence id; a retry does not revise the stored fact.
+original session, run, kind and occurrence id. Before reservation the target chain is checked for that id:
+another session's or historical event returns `event_id_conflict`; this session's equal event is `duplicate`.
+Changed data or caller-supplied envelope fields return `retry_mismatch` without overwrite or reservation. Within
+data, only `seq` is ignored. Writer-derived envelope `missing` names are ignored; when `at` is omitted, its
+writer-generated value is ignored too. An incomplete close must be retried with the stored incomplete flags;
+otherwise its data differs from the stored fact and is refused.
 
 Digest preimages are explicit where this writer makes them:
 
 - An occurrence is `digest(["workflow.occurrence", uuid4_hex])`.
 - An event id is the existing `digest(["workflow.event", run, kind, occurrence_id])`.
-- A storage meter id is `digest(["workflow.storage", session_id])`. Its budget occurrence is
-  `digest([session_id, "storage_budget"])`; the limit occurrence is `digest([session_id, "storage_limit"])`.
+- A storage meter id is `digest(["workflow.storage", session_id])`. The writer's budget native id is
+  `"workflow.storage_budget:" + session_id`; the marker native id is `"workflow.storage_limit:" + session_id`.
+  These contain a prefix and cannot be supplied through the caller's digest-only occurrence argument, including
+  by another session. The former budget/marker occurrences `digest([session_id, "storage_budget"])` and
+  `digest([session_id, "storage_limit"])` are also reserved: caller attempts return `reserved_event_id`.
 - `digest` hashes UTF-8 bytes of strict JSON, sorted keys, compact separators, using the existing ledger function.
   The existing chain hashes canonical event bodies and links entries with their existing hash rules.
 - Caller-supplied `*_event` fields name event ids. Caller-supplied `*_sha256` fields name exact artifact bytes
@@ -64,6 +81,8 @@ Digest preimages are explicit where this writer makes them:
   in its artifact contract. This stage does not guess those bytes, authenticate them or open them.
 
 A digest names bytes. It is no evidence of content quality, execution, correctness, approval or delivery.
+A digest field carries 32 bytes of the caller's choice. It is no barrier against a caller encoding content as
+a digest, including hex-encoded text. The trust boundary is that callers are G6's own packages.
 
 The sequence index is `ProjectRecord.root/sessions/<session_id>.json`. Its only fields are
 `schema:workflow_session_v1`, `session_id`, `next_seq`, `current_task`, `closed`. Existing artifact/loop locks
@@ -74,6 +93,20 @@ runs and tasks, including bounds accounting. Sequence gaps remain visible. A clo
 inconsistent declared event/entry/turn counts is stored with incomplete flags and closed missing codes.
 `event_count` includes the closing event; turn and entry counts count `turn_open` and `entry_started` events.
 Closing the index prevents later fresh events; retries still return the stored event.
+The scan counts only registered, valid version-1 events; old-style and invalid entries do not count as typed facts.
+
+Beside the index, `sessions/<session_id>.usage.json` holds exactly `schema:workflow_session_usage_v1`, `session_id`,
+`event_count`, `new_bytes`, and `runs`. Counters are U integers. Each run identity is `[task_digest, run_integer]`;
+the existing 32-hex run id is encoded losslessly as an integer 0..2^128-1, rendered with 32 hex digits on read.
+The list contains no duplicate identities and at most 20,000 pairs. The decoder refuses bodies above 4 MiB.
+Under the writer gate, the existing whole-file helper syncs accounting before the index increment and append.
+It charges each attempted new event and its bytes before append, so a crash can overstate usage, never understate.
+It also charges 16 extra bytes per event to cover growth of the chain position if another session writes between
+the scan and append. A nonzero index without accounting is refused (`session_invalid`); the writer does not guess
+which other runs a pre-accounting session touched. Cost if wrong: that old session needs a new session identity.
+If a crash leaves accounting before the first index write, orphan accounting ages from its own mtime.
+An append reads each listed run and the target at most once beyond the existing record append's own read; it
+never scans unrelated tasks. Accounting has exactly the index's lifetime and is removed with it.
 
 Bounds are 20,000 new events and 8 MiB of new bytes per session across runs and tasks. Byte accounting includes
 the complete existing JSON ledger lines and LF separators for new session events, including envelope and chain
@@ -84,12 +117,20 @@ One `limit_reached` records omitted facts with `storage_limit`, and a later clos
 anchor exists, the writer records an incomplete `budget_snapshot` with `execution_meter_unavailable`: its zero
 execution fields are missing placeholders, not measured zero usage or execution caps. Storage enforcement uses
 only the event/byte limits above. No settlements are merged into invented aggregates: an omitted settlement is
-missing. If the reserve itself cannot be written, the result is missing too.
+missing. `storage_limit` is returned only after its marker exists. If the reserve itself cannot fit the marker,
+the result is `append_failed`; disk and lock failures likewise retain their failure codes.
 
 `G6_WORKFLOW_RECORD=off` keeps the existing off meaning: no directory, index, lock or event is created by this
 writer; the result contains `G6_E_WORKFLOW_RECORD_OFF`. Collection does not affect reading old events.
 Session files follow the adjacent [storage policy](workflow_storage_policy.md), including shared-task deletion.
+Closed result codes are: `unknown_kind`, `data_type`, `item_limit`, `unknown_key`, `required_key`, `field_type`,
+`G6_E_WORKFLOW_RECORD_OFF`, `envelope_invalid`, `session_invalid`, `session_closed`, `sequence_exhausted`,
+`lock_failed`, `append_failed`, `record_unreadable`, `internal_error`, `storage_limit`, `sequence_gap`,
+`count_mismatch`, `execution_meter_unavailable`, `retry_mismatch`, `event_id_conflict`, `reserved_event_id`.
+Written/duplicate results may also name absent optional fields from that kind's registry.
 
-This record cannot show unobserved work, reconstruct source or answer text from hashes, establish artifact
+This record cannot show unobserved work, recover the preimage of an actual cryptographic hash, establish artifact
 authenticity, supply absent token meters, or establish check quality or oracle truth. Complete inventories also
 need trustworthy external observations; matching recorded counts alone cannot establish that observation coverage.
+Session lock files may remain until project deletion. The static writer inventory checks for an admission call
+in a function; it does not establish that call's order relative to writes.

@@ -153,18 +153,23 @@ class Event:
             raise EventRefused("what was and was not observed is listed by short names")
         if not isinstance(self.data, Mapping) or len(self.data) > MAX_ITEMS:
             raise EventRefused("an event's data is a small mapping")
-        for key, value in self.data.items():
-            # These tables contain closed literal `source` fields and finite N counts beyond _small's integer
-            # range. Admit only the registered value; historical validation and envelopes stay as they were.
-            from g6.harness.workflow.typed_schema import REGISTRY, accepts
+        from g6.harness.workflow.typed_schema import REGISTRY, accepts, envelope_missing, validate
 
-            registered = self.data.get("w_version") == 1 and key in REGISTRY.get(self.kind, {}) and accepts(
+        typed = self.kind in REGISTRY and "w_version" in self.data
+        if typed and (validate(self.kind, self.data) or self.observed
+                      or any(name not in envelope_missing(self.kind) for name in self.missing)
+                      or any(not accepts("H", ref.id) for ref in self.refs)):
+            raise EventRefused("a typed event follows its closed data and envelope contract")
+        for key, value in self.data.items():
+            # Only registered source literals need an exception to the historical forbidden-name rule.
+            registered = typed and type(self.data.get("w_version")) is int and self.data["w_version"] == 1 \
+                and key in REGISTRY.get(self.kind, {}) and accepts(
                 REGISTRY[self.kind][key], value)
             if not isinstance(key, str) or not re.fullmatch(r"[a-z][a-z0-9_]{0,63}", key) or key in TEXT_KEYS:
                 if not (key == "source" and registered):
                     raise EventRefused("an event's data uses short field names, and none that would hold text: "
                                        "task, patch, output and answer text stay in the artefact a reference points to")
-            if not registered and not _small(value):
+            if not _small(value):
                 raise EventRefused(f"an event's data holds codes, counts, seconds, ids and digests of at most "
                                    f"{MAX_TEXT} characters, never a document")
         object.__setattr__(self, "data", dict(self.data))
