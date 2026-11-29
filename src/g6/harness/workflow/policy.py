@@ -9,10 +9,10 @@ from __future__ import annotations
 
 import os
 
-POLICY_VERSION = "workflow-storage.v1"
+POLICY_VERSION = "workflow-storage.v2"
 #: Days a record is kept after its newest entry. Finite for everything G6 writes.
 RETENTION_DAYS = {"events": 180, "annotations": 180, "decisions": 365, "feedback": 180, "exports": 30,
-                  "receipts": 365}
+                  "receipts": 365, "sessions": 180}
 #: What a deletion or expiry receipt holds, and nothing else.
 RECEIPT_FIELDS = ("policy_version", "scope", "scope_id_sha256", "removed", "at", "reason")
 
@@ -24,13 +24,16 @@ RECEIPTS = "receipts.jsonl"
 INSPECTION = "inspection.json"              # written on request, for the person to open
 RECORD_MD = "RECORD.md"                     # readable export, with inspection's lifetime
 CORRECTIONS = "corrections.json"            # written by the person; G6 reads it on request and never writes it
+SESSIONS = "sessions"
+SESSION_SUFFIX = ".json"                    # sessions/<session-id>.json, five-field sequence index
+SESSION_WRITER = "writer"                   # short writer gate, a lock only, never a second ledger
 HEAD, LOCK, PART = ".head", ".lock", ".part"
 SIDECARS = (HEAD, LOCK, PART)               # kept beside a file and removed with it
 PERSON_FILES = (CORRECTIONS,)
 #: Each file name and the period it falls under: a RETENTION_DAYS key, "sidecar", or "person".
 FILES = {RUN_SUFFIX: "events", ANNOTATIONS: "annotations", DECISIONS: "decisions", FEEDBACK: "feedback",
          RECEIPTS: "receipts", INSPECTION: "exports", CORRECTIONS: "person", HEAD: "sidecar", LOCK: "sidecar",
-         PART: "sidecar", RECORD_MD: "exports"}
+         PART: "sidecar", RECORD_MD: "exports", SESSION_SUFFIX: "sessions"}
 #: How deleting a run or a task reaches each file. "file": the file is one run's, removed whole (and with its task's
 #: folder). "entries": each entry names the run or task it is about, and those entries are removed wherever the file
 #: is kept. "rebuilt": made from the others on request, removed with any deletion. "kept": kept by design (a receipt
@@ -38,7 +41,10 @@ FILES = {RUN_SUFFIX: "events", ANNOTATIONS: "annotations", DECISIONS: "decisions
 #: removed only with the whole project record, and named in the reply. "sidecar": removed with the file it serves.
 DELETION = {RUN_SUFFIX: "file", ANNOTATIONS: "entries", DECISIONS: "entries", FEEDBACK: "entries", RECEIPTS: "kept",
             INSPECTION: "rebuilt", CORRECTIONS: "person", HEAD: "sidecar", LOCK: "sidecar", PART: "sidecar",
-            RECORD_MD: "rebuilt"}
+            RECORD_MD: "rebuilt", SESSION_SUFFIX: "file"}
+# Session indexes are project-owned. Task deletion removes one only when no retained task refers to it;
+# Expiry uses the newest session event, or the last reservation's mtime when no event was recorded.
+SESSION_DELETION = "unreferenced_after_task_deletion"
 #: Files written whether or not the record is on: each is written at the person's own request (to look at the
 #: record, or to show that something was removed) and holds nothing a tool call carried.
 WRITTEN_WHEN_OFF = (INSPECTION, RECORD_MD, RECEIPTS)
@@ -64,4 +70,5 @@ def enabled() -> tuple[bool, str]:
 
 __all__ = ["ANNOTATIONS", "CORRECTIONS", "DECISIONS", "DELETION", "FEEDBACK", "FILES", "HEAD", "INSPECTION", "LOCK",
            "ON_BY_DEFAULT", "PART", "PERSON_FILES", "POLICY_VERSION", "RECEIPTS", "RECEIPT_FIELDS", "RECORD_ENV",
-           "RETENTION_DAYS", "RECORD_MD", "RUN_SUFFIX", "SIDECARS", "WRITTEN_WHEN_OFF", "enabled"]
+           "RETENTION_DAYS", "RECORD_MD", "RUN_SUFFIX", "SIDECARS", "WRITTEN_WHEN_OFF", "enabled",
+           "SESSIONS", "SESSION_SUFFIX", "SESSION_WRITER", "SESSION_DELETION"]

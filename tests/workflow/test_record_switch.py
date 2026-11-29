@@ -141,10 +141,14 @@ WRITERS = {
     ("record", "ProjectRecord.start_run"): "admitted",
     ("lifecycle", "_write_receipts"): "admitted",   # receipts: written with the record off too, by name
     ("lifecycle", "export"): "admitted",            # the inspection file: likewise
+    ("session_store", "reserve_sequence"): "admitted",   # the session index: a position is kept before an event
+    ("session_store", "close_session"): "admitted",
+    ("typed_writer", "append_typed"): "admitted",   # the one typed writer: the switch, then its two locks
     ("_store", "Chain.keep"): "removal",
     ("lifecycle", "_remove"): "removal",
     ("lifecycle", "_prune"): "removal",
     ("lifecycle", "_strip"): "removal",
+    ("lifecycle", "_remove_sessions"): "removal",   # a session index goes with its last task, or when it expires
     ("_store", "_replace"): "primitive",
     ("_store", "Chain._ledger"): "read",
     ("lifecycle", "apply_corrections"): "read",     # the lock beside the person's own corrections.json

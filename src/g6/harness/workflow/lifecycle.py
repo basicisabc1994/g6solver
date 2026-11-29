@@ -208,6 +208,57 @@ def _kept(scope: str) -> list[str]:
     return [name for name, rule in policy.DELETION.items() if rule == "kept" or rule == "person" and scope != "project"]
 
 
+def _session_times(record: ProjectRecord) -> dict[str, list[str]]:
+    """Only retained record facts bind a session to a task; no artifact is opened."""
+    times: dict[str, list[str]] = {}
+    for event in record.events():
+        session = event.data.get("session_id")
+        if event.data.get("w_version") == 1 and isinstance(session, str) and _HEX64.fullmatch(session):
+            times.setdefault(session, []).append(event.at)
+    return times
+
+
+def _remove_sessions(record: ProjectRecord, *, task: str = "", moment: datetime | None = None,
+                     before: dict[str, list[str]] | None = None) -> int:
+    """A shared index stays while any retained task refers to it. Orphan reservations age from file mtime."""
+    from g6.harness.workflow.session_store import load_session
+
+    folder = record.root / policy.SESSIONS
+    if not folder.is_dir():
+        return 0
+    try:
+        retained = _session_times(record)
+    except (RecordUnreadable, EventRefused):
+        return 0  # unreadable retained tasks may still refer to any session
+    removed = 0
+    for path in sorted(folder.glob("*" + policy.SESSION_SUFFIX)):
+        session = path.name.removesuffix(policy.SESSION_SUFFIX)
+        if not _HEX64.fullmatch(session) or session in retained:
+            continue
+        try:
+            with _locked(path.with_name(session + policy.SESSION_WRITER)):
+                if session in _session_times(record):
+                    continue
+                with _locked(path):
+                    body = load_session(record, session, task or "0" * 64)
+                    if body["current_task"] in record.tasks() and body["current_task"] != task:
+                        continue
+                    if task:
+                        eligible = body["current_task"] == task or session in (before or {})
+                    else:
+                        times = (before or {}).get(session, [])
+                        newest = (max(datetime.strptime(at, TIME_FORMAT).replace(tzinfo=UTC) for at in times)
+                                  if times else datetime.fromtimestamp(path.stat().st_mtime, UTC))
+                        eligible = moment is not None and (moment - newest).total_seconds() > (
+                            policy.RETENTION_DAYS["sessions"] * 86400)
+                    if eligible:
+                        removed += _remove([path, path.with_name(path.name + policy.PART)])
+            # Locks are sidecars, never evidence. Leave them in place if another writer might be waiting on them.
+        except (RecordUnreadable, OSError, ValueError, TypeError):
+            continue
+    return removed
+
+
 def delete(project: str, *, scope: str, ident: str = "", by: str, now: datetime | None = None) -> dict:
     """Remove one run, one task or the whole project record, with the export that depended on it, and leave one
     receipt. A run's or task's files go whole, and every entry bound to that run or task in the project's other files
@@ -241,8 +292,14 @@ def delete(project: str, *, scope: str, ident: str = "", by: str, now: datetime 
     else:
         return refused("a deletion names a run, a task of this project, or the project")
     try:
+        try:
+            session_times = _session_times(record) if scope == "task" else {}
+        except (RecordUnreadable, EventRefused):
+            session_times = {}
         entries, files, unreadable = _strip(scope, ident, chains)
         removed = _remove(targets) + files + entries + _drop_export(record)
+        if scope == "task":
+            removed += _remove_sessions(record, task=ident, before=session_times)
         _prune(record)
         receipt = _receipt(record, scope, ident, removed, moment, "deletion_requested")
     except OSError:
@@ -256,6 +313,10 @@ def expire(project: str, *, now: datetime | None = None) -> dict:
     """Remove what is past its period under the storage policy: a chained file goes whole once its newest entry is
     past the period for its kind; the export and old receipts likewise. One receipt when anything was removed."""
     record, moment, removed = ProjectRecord(project), _now(now), 0
+    try:
+        session_times = _session_times(record)
+    except (RecordUnreadable, EventRefused):
+        session_times = {}
 
     def old(entries_at: list[str], kind: str) -> bool:
         return bool(entries_at) and _age_days(max(entries_at), moment) > policy.RETENTION_DAYS[kind]
@@ -278,6 +339,7 @@ def expire(project: str, *, now: datetime | None = None) -> dict:
         removed += _expire_chain_files(record, name, kind, moment)
     removed += _drop_export(record, moment)
     _prune(record)
+    removed += _remove_sessions(record, moment=moment, before=session_times)
     try:
         kept = [row for row in receipts(project) if _age_days(row["at"], moment) <= policy.RETENTION_DAYS["receipts"]]
         if len(kept) != len(receipts(project)):
