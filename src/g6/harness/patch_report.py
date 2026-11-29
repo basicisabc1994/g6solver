@@ -371,6 +371,10 @@ def _steps(assessment: dict) -> list[str]:
         who.append("G6's proposer, a model whose proposals decide nothing")
     runs = scope.get("checks_run") or []
     shown = []
+    for activity in (assessment.get("completion") or {}).get("activities", []):
+        if activity.get("activity") in ("the proposer", "the proposer (default: a model was available)"):
+            shown.append(activity["activity"] + (": skipped (" + code(activity.get("reason", ""), 160) + ")"
+                                                if activity.get("result") == "skipped" else ": ran"))
     for run in runs[:3]:
         name = RUNS.get(run.get("check"), str(run.get("check", "")))
         if run.get("check") == "stated checks at the base commit" and run.get("outcomes"):

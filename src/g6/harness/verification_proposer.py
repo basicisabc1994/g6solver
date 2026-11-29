@@ -291,6 +291,16 @@ def default_caller() -> LLMCaller:
     return provider_from_env()
 
 
+def unavailable(caller: LLMCaller) -> str:
+    """The proposer's existing no-model branches, shared with the review's default selection."""
+    if isinstance(caller, NoModel):
+        return ("no model is configured for G6 (G6_LLM_PROVIDER in your key file), so the proposer asked "
+                "none; a review asks one by default only when a model is available")
+    if isinstance(caller, UnusableModel) or not callable(getattr(caller, "complete", None)):
+        return f"the configured model cannot be used: {getattr(caller, 'reason', 'it has no complete method')}"
+    return ""
+
+
 #: The VS-5 smoke (df55a78): state_invariant.v1's own schema shows its model as any object, so a model filled it with
 #: fields of its own and every instance was refused. The request shows the model's parts (``_state_schema``), what
 #: action, actions and observe take, and this example, which fits the binding.
@@ -360,11 +370,8 @@ class Proposer:
         raw = llm if llm is not None else default_caller()
         if skip:
             self.ready = skip
-        elif isinstance(raw, NoModel):
-            self.ready = ("no model is configured for G6 (G6_LLM_PROVIDER in your key file), so the proposer asked "
-                          "none; a review asks a model only when the person opted in")
-        elif isinstance(raw, UnusableModel) or not callable(getattr(raw, "complete", None)):
-            self.ready = f"the configured model cannot be used: {getattr(raw, 'reason', 'it has no complete method')}"
+        elif why := unavailable(raw):
+            self.ready = why
         else:
             why = boundary(root)
             if why:

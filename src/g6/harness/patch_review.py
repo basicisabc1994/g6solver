@@ -984,8 +984,9 @@ def review_patch(repo: str | Path, *, task: str, requirements: list[dict], tests
     Optional ``import_roots`` (at most ``MAX_IMPORT_ROOTS`` folders inside the repository, such as ``lib``) go first on
     the import path of ordinary repository test runs and are recorded in its scope. G6-owned confirmed checks and
     behaviour probes use the fixed top/src import path instead.
-    ``search={"propose": true}`` asks a model for checks (``g6.harness.verification_proposer``): ``llm``, the caller to
-    ask (Python only), else the model the person configured for G6; what it proposes stays untrusted.
+    With no ``search``, an available model proposes checks in ``templates_first`` configuration: ``llm`` (Python
+    only), else the model configured for G6. ``G6_DISABLE_LLM`` disables this default. Explicit ``search`` keeps its
+    settings, including ``propose=False`` unless asked; what a model proposes stays untrusted.
     Optional ``confirmed`` (Python only; over MCP, G6 reads it from the task's question store): the standard of the
     expectations the person confirmed for this task (``g6.harness.confirmed_expectation.ExpectationStandard``), each
     enforced on the patch as its one example.v1 check (``g6.harness.confirmed_checks``); with none, nothing of it runs.
@@ -1033,7 +1034,8 @@ def review_patch(repo: str | Path, *, task: str, requirements: list[dict], tests
         return _assess(root, change, stated, ids, stated_ids, norm, before, artifact, task, claim, sources,
                        deadline=deadline, limit=limit, started=started, listed=listed, assumed=assumed,
                        unmapped=unmapped, proposed=proposed, placed=placed, instances=instances, config=config,
-                       roots=roots, llm=llm, confirmed=confirmed if confirmed is not None and confirmed.expectations
+                       roots=roots, llm=llm, default_propose=search is None,
+                       confirmed=confirmed if confirmed is not None and confirmed.expectations
                        else None)
     except LETS_THROUGH:
         raise   # an operator stop, a spent allowance or unconfirmed process cleanup must reach the enclosing door
@@ -1261,7 +1263,7 @@ def _change_map_text(root: Path, path: Path, limit: int) -> bytes | None:
 
 def _assess(root, change, stated, ids, stated_ids, norm, before, artifact, task, claim, sources, *, deadline, limit,
             started, listed=(), assumed=(), unmapped=(), proposed=(), placed=None, instances=(),
-            config=None, roots=(), llm=None, confirmed=None) -> dict:
+            config=None, roots=(), llm=None, confirmed=None, default_propose=False) -> dict:
     """``deadline``: when the checks stop; ``limit``: when the review ends, the closing steps (``_closing``) and the
     reply coming between the two."""
     reasons: list[dict] = []
@@ -1382,6 +1384,23 @@ def _assess(root, change, stated, ids, stated_ids, norm, before, artifact, task,
     stopped: list[dict] = []   # each search stage that stopped on an error in G6's own work
     instances, proposed, placed = list(instances), list(proposed), dict(placed or {})
     proposer = proposals = None
+    default_activity = None
+    if default_propose:
+        from g6.harness import verification_proposer, verification_search
+
+        why = "model calls are disabled by G6_DISABLE_LLM" if os.environ.get("G6_DISABLE_LLM") else ""
+        if not why:
+            llm = llm if llm is not None else _stage(stopped, "resolving the proposer's model",
+                                                    verification_proposer.default_caller)
+            why = verification_proposer.unavailable(llm)
+        if why:
+            proposals = verification_proposer.Proposals()
+            proposals.activities.append({"activity": "the proposer", "result": "skipped", "reason": why,
+                                         "seconds": 0.0, "model_calls": 0})
+        else:
+            config = {**verification_search.search_config(None), "propose": True}
+            default_activity = {"activity": "the proposer (default: a model was available)",
+                                "result": "skipped", "seconds": 0.0, "model_calls": 0}
     if config is not None and config["propose"]:   # VS-5: what a model proposes joins the caller's, as untrusted data
         from g6.harness import verification_proposer, verification_search
         proposer = _stage(stopped, "the proposer", verification_proposer.Proposer,
@@ -1390,7 +1409,12 @@ def _assess(root, change, stated, ids, stated_ids, norm, before, artifact, task,
                           skip=INTEGRITY_SKIP if any(r["stage"] == "integrity" for r in reasons) else "")
         if proposer is not None:
             proposals = proposer.found
+            if default_activity is not None:
+                proposals.activities.append(default_activity)
             instances += _stage(stopped, "the proposer's template instances", proposer.templates) or []
+        elif default_activity is not None:
+            default_activity["reason"] = stopped[-1]["reason"]
+            proposals = verification_proposer.Proposals(activities=[default_activity])
     prepared = None
     if instances:
         from g6.harness import verification_templates
@@ -1406,6 +1430,11 @@ def _assess(root, change, stated, ids, stated_ids, norm, before, artifact, task,
         if _stage(stopped, "the proposer's free-form checks", proposer.rest, applied) is not None:
             proposed += proposals.checks
             placed.update(proposals.placed)
+        if default_activity is not None:
+            default_activity["result"] = "ran" if proposals.calls else "skipped"
+            if not proposals.calls:
+                default_activity["reason"] = proposer.ready or proposer.stopped or next(
+                    (a["reason"] for a in proposals.activities if a.get("reason")), "no model request was sent")
     # Verification search's structural checks (forbidden_dependency.v1), read from the files: one against a stated
     # contract that finds an import the patch adds and the contract forbids fails its requirement; one that finds none
     # passes no requirement (the owner's ruling R-C1); an instance a model proposed decides nothing, whatever contract
