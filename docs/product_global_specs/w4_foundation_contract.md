@@ -37,6 +37,9 @@ Roots one or more folders above the package's parent retain the same certificate
 paths inside that parent are passed to the union relative to the package's parent.
 
 G6 protects its own package and its attachments; it does not protect its dependencies.
+Limit: the protected union also names root-relative paths outside `g6/` (for example
+`.git/`, `tests/`, `certificates/`, `policies/`); with the documented roots none of G6's
+own files live there, and such a path is attested only when it is given as an attachment.
 Composition and every scan list only the installed `g6` package folder and the
 attachments given, wherever the root is; nothing else under the root is listed,
 tested for membership or hashed.
@@ -144,6 +147,10 @@ Measured on the package alone with freshly written files, composition was 8.65 s
 median and 9.10 worst, and a hash pass was 2.23 median and 2.37 worst. Three times the worst
 is 27.3 seconds and 7.11 seconds; the allowances are 30 and 10 seconds. Warm composition
 was 3.24 median and 3.89 worst, and the warm hash pass was 0.94 median and 1.07 worst.
+Limit: the hash-pass allowance was measured after a composition in the same process; a
+`scan_manifest` that is the first call in a process also pays the policy factory's first
+call (measured 8.6 to 9.0 seconds on freshly written files on one Windows desktop), so a
+caller composes before it hashes, or uses `rescan`.
 Limit: these allowances were measured on one Windows desktop under load; they are measured
 again in the study image before any study run and may only be raised by a recorded ruling.
 Alias, link and multiple-name checks use each folder's existing
@@ -216,7 +223,7 @@ offers destinations: no shell schema or command parsing is admitted here. Every 
 protocol `unverified`; deny results are for a later consumer, not instructions sent to a client.
 The target digest hashes the ordered list `[[digest(str(absolute_resolution_root)), relative], ...]`.
 
-Limit: a folder renamed or moved into the installation is classified by its two endpoints, so the classifier does not see what the folder brings; the next manifest shows the additions.
+Limit: a folder renamed or moved into the installation is classified by its two endpoints, so the classifier does not see what the folder brings; the next manifest shows the additions. A folder moved beside the `g6` package, not into it or an attachment, is in no manifest (see the scope Limit above).
 
 `SnapshotObservation` has `snapshot: WriteResult`, `breach: WriteResult | None`,
 `difference: ManifestDifference | None`. Whenever `previous` is supplied, `difference` is
