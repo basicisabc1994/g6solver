@@ -761,7 +761,7 @@ def test_a_derived_test_failing_on_base_and_patch_is_pre_existing_not_a_defect(r
         'failed_ids': [], 'setup_errors': {}, 'collected_ids': [],
         'omitted_ids': []}
     runs = Recorded(monkeypatch, {(ADD, NEGATIVE): result([ADD, NEGATIVE]),
-                                  ("test_calc.py", "test_legacy.py"): derived},
+                                  ("test_calc.py",): result([ADD, NEGATIVE]), ("test_legacy.py",): derived},
                     on_base={"test_legacy.py": not_on_base})
     got = review(repo)
     assert got["assessment"]["outcome"] == "supported_within_scope", got["assessment"]["reasons"]
@@ -770,7 +770,8 @@ def test_a_derived_test_failing_on_base_and_patch_is_pre_existing_not_a_defect(r
     assert runs.calls[-1] == ("base", ("test_legacy.py",))
     # survival: the same failure that passed on the base commit is a defect the patch introduced
     regressed = result([], ["test_legacy.py::test_legacy"])
-    Recorded(monkeypatch, {(ADD, NEGATIVE): result([ADD, NEGATIVE]), ("test_calc.py", "test_legacy.py"): derived},
+    Recorded(monkeypatch, {(ADD, NEGATIVE): result([ADD, NEGATIVE]), ("test_calc.py",): result([ADD, NEGATIVE]),
+                          ("test_legacy.py",): derived},
              on_base={"test_legacy.py": regressed})
     found = review(repo)
     assert found["assessment"]["outcome"] == "defect_detected"
@@ -790,7 +791,8 @@ def test_a_failing_derived_file_g6_could_not_run_at_the_base_commit_is_said_so_n
         'failed_ids': [], 'setup_errors': {}, 'collected_ids': [],
         'omitted_ids': []}   # no baseline
     Recorded(monkeypatch, {(ADD, NEGATIVE): result([ADD, NEGATIVE]),
-                           ("test_calc.py", "test_legacy.py"): result([ADD, NEGATIVE], ["test_legacy.py::test_legacy"])},
+                           ("test_calc.py",): result([ADD, NEGATIVE]),
+                           ("test_legacy.py",): result([ADD, NEGATIVE], ["test_legacy.py::test_legacy"])},
              on_base={"test_legacy.py": never})
     unknowns = review(repo)["assessment"]["unknowns"]
     assert not any("did not pass at the base commit" in u for u in unknowns), unknowns
@@ -813,7 +815,8 @@ def test_a_derived_file_that_fails_to_collect_on_the_patch_and_passes_at_the_bas
         'failed_ids': [], 'setup_errors': {}, 'collected_ids': [],
         'omitted_ids': []}
     runs = Recorded(monkeypatch, {(ADD, NEGATIVE): result([ADD, NEGATIVE]),
-                                  ("test_calc.py", "test_legacy.py"): result(verdict=verdict, output=output,
+                                  ("test_calc.py",): result([ADD, NEGATIVE]),
+                                  ("test_legacy.py",): result(verdict=verdict, output=output,
                                       messages={"test_legacy.py": "ImportError"}, collection_stopped=True)},
                     on_base={"test_legacy.py": collected_at_base})
     got = review(repo)
@@ -823,7 +826,8 @@ def test_a_derived_file_that_fails_to_collect_on_the_patch_and_passes_at_the_bas
     assert runs.calls[-1] == ("base", ("test_legacy.py",))
     # survival: when it did not pass at the base commit either, it stays an unknown
     Recorded(monkeypatch, {(ADD, NEGATIVE): result([ADD, NEGATIVE]),
-                           ("test_calc.py", "test_legacy.py"): result(verdict=verdict, output=output,
+                           ("test_calc.py",): result([ADD, NEGATIVE]),
+                           ("test_legacy.py",): result(verdict=verdict, output=output,
                                messages={"test_legacy.py": "ImportError"}, collection_stopped=True)},
              on_base={"test_legacy.py": {"verdict": "not_run", "said": "no", "baseline": "failed",
                  'output': '', 'rootdir': '', 'test_outcomes': None,

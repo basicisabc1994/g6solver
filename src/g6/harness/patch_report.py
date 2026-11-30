@@ -480,6 +480,19 @@ def render(assessment: dict) -> str:
     lines += ["", "## How this was decided", *_steps(assessment), "", STANDING_NOTE]
     if assessment.get("not_checked"):
         lines.append("Not checked: " + "; ".join(str(item) for item in assessment["not_checked"]) + ".")
+    # Every selected file remains named, including omissions beyond the compact overview.
+    scope = assessment.get("scope") or {}
+    ledger = [run["selection_detail"] for run in scope.get("checks_run", ()) if run.get("selection_detail")]
+    ledger += [f"{item['check']}: not run ({item['reason']})" for item in scope.get("checks_skipped", ())
+               if item.get("tier") == 2 and item.get("check") != "tests that touch the changed modules"]
+    ledger += [text for text in assessment.get("unknowns", ())
+               if "selected files did not load" in text or "loading unknown; not counted" in text]
+    if ledger:
+        from g6.workforce.repo_tests import MAX_DERIVED
+
+        lines += ["", "Selected tests (static imports; dynamic imports, plugins and importlib are not seen; "
+                  f"safety ceiling {MAX_DERIVED} files to bound process overhead):"]
+        lines += [f"- {code(str(text), None)}" for text in ledger]
     return "\n".join(lines)
 
 

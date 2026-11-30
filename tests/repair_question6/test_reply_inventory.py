@@ -192,8 +192,14 @@ def test_report_error_return_and_all_outcome_renderers(tmp_path, monkeypatch, te
     for outcome in patch_report.OUTCOMES:
         one = copy.deepcopy(assessment)
         one.update(outcome=outcome, summary=text, unknowns=[text], next_actions=[text])
+        # x-touched's complete named ledger now belongs to the renderer, derived from the fields too.
+        rendered = patch_report.safe_render(one)
+        selected = ("\n\nSelected tests (static imports; dynamic imports, plugins and importlib are not seen; "
+                    "safety ceiling 10000 files to bound process overhead):\n"
+                    "- `test_calc.py (imports distance 1, names)`")
+        assert rendered.endswith(selected)
         # rc030-card: the frozen renderer predates the card block and the unlabelled-finding suffix.
-        same(_without_card(patch_report.safe_render(one)), renderer_68ca0eb.safe_render(one))
+        same(_without_card(rendered.removesuffix(selected)), renderer_68ca0eb.safe_render(one))
     monkeypatch.setattr(patch_report, 'render', lambda _: (_ for _ in ()).throw(ValueError(text)))
     monkeypatch.setattr(renderer_68ca0eb, 'render', patch_report.render)
     same(patch_report.safe_render(assessment), renderer_68ca0eb.safe_render(assessment))
@@ -301,6 +307,12 @@ def test_full_reply_and_report_each_outcome_keep_every_text_leaf(tmp_path, monke
             expected = frozen(review_entry_68ca0eb._reply, patch_review)(**historical)
         actual = copy.deepcopy(actual)
         actual["assessment"]["completion"].pop("neighbourhood", None)
+        # x-touched adds a complete, named ledger; assert it before comparing every historical text leaf.
+        selected = ("\n\nSelected tests (static imports; dynamic imports, plugins and importlib are not seen; "
+                    "safety ceiling 10000 files to bound process overhead):\n"
+                    "- `test_calc.py (imports distance 1, names)`")
+        assert actual["assessment"]["report"].endswith(selected)
+        actual["assessment"]["report"] = actual["assessment"]["report"].removesuffix(selected)
         # rc030-card: the frozen producer predates the card field and the card block in the report.
         actual["assessment"].pop("card")
         actual["assessment"]["report"] = _without_card(actual["assessment"]["report"])

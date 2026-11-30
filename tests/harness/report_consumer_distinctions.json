@@ -827,6 +827,14 @@
       ],
       "type": "<class 'str'>",
       "constraint": "text only"
+    },
+    "loaded_inside": {
+      "meaning": "repository-relative module paths observed at session end; changed_loaded audits selection, never coverage",
+      "consumers": [
+        "workforce/repo_tests.py:changed_loaded"
+      ],
+      "type": "{<class 'str'>: <class 'str'>}",
+      "constraint": "text keys and values; only complete telemetry attributes loading; absent telemetry is unknown"
     }
   },
   "values": {
