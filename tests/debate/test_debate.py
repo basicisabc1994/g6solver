@@ -277,9 +277,7 @@ def test_dbt011_real_agreement_survives_beside_a_mock_turn():
     assert is_mock(transcript)                           # the transcript as a whole is still flagged
     judge = judge_reply(agreement_level="strong", dominant_position="Adopt the plan.")
     judge_agreement(transcript, judge)
-    question = json.loads(judge.calls[0][1])
-    assert question["kind"] == "agreement" and question["combine"] == "choose"
-    positions = json.loads(question["text"])["positions"]
+    positions = json.loads(judge.calls[0][1])["positions"]
     assert [p["agent"] for p in positions] == ["Ada", "Bo", "Cy"] and MOCK not in judge.calls[0][1]
 
 

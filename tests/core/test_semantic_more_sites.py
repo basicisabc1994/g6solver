@@ -114,16 +114,16 @@ def test_context_fusion_can_add_conflict_without_relaxing_floor():
         assert len(fuse([[a, b]], 1000)) == 2
 
 
-def test_debate_interpretation_uses_shared_reader():
+def test_debate_judge_keeps_the_supplied_call_outside_the_shared_reader():
     from g6.debate.agreement import judge_agreement
     from g6.debate.debate import Transcript, Exchange
     transcript = Transcript("May we continue?", exchanges=(Exchange("a", "a", 1, "Go ahead."), Exchange("b", "b", 1, "Proceed.")))
-    llm = FakeLLM(default='{"value":{"agreement_level":"strong","dominant_position":"Continue",'
-                          '"dissenting_views":[],"rationale":"Same decision"}}')
+    llm = FakeLLM(default='{"agreement_level":"strong","dominant_position":"Continue",'
+                          '"dissenting_views":[],"rationale":"Same decision"}')
     with semantic.request(llm=llm) as scope:
         result = judge_agreement(transcript, llm)
     assert result.level == "strong" and result.floor.level == "none"
-    assert any(m["kind"] == "agreement" for m in scope.mechanisms)
+    assert len(llm.calls) == 1 and scope.mechanisms == []
 
 
 def test_cloud_consent_is_checked_without_poisoning_reply(monkeypatch):
