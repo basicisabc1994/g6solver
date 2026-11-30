@@ -139,14 +139,18 @@ def test_timeout_discards_late_reply_and_never_exposes_late_mechanism():
     assert len(scope.mechanisms) == 1 and scope.mechanisms[0]["by"] == "floor"
 
 
-def test_disable_switch_covers_fake_and_cache(monkeypatch):
+def test_disable_switch_covers_real_backend_and_cache(monkeypatch):
+    from g6.core.llm import OllamaCaller
     sem = api()
-    llm = FakeLLM(default='{"value":"complex"}')
+    sends = []
+    monkeypatch.setattr("g6.core.llm._post_json", lambda *a, **k:
+                        sends.append(True) or {"message": {"content": '{"value":"complex"}'}})
+    llm = OllamaCaller(model="offline-test", base_url="http://127.0.0.1:11434")
     with sem.request(llm=llm):
-        sem.read(question())
+        assert sem.read(question()).by == "model"
         monkeypatch.setenv("G6_DISABLE_LLM", "1")
         reading = sem.read(question())
-    assert reading.by == "floor" and "disabled" in reading.reason and len(llm.calls) == 1
+    assert reading.by == "floor" and "disabled" in reading.reason and len(sends) == 1
 
 
 def test_nested_public_sites_share_request_budget():

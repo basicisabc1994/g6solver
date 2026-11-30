@@ -17,7 +17,15 @@ from typing import Any
 #: data words, high consequence), "payment" and "deploy" (consequential). "deploy" now also catches "deployment",
 #: which was ordinary (TS §6.2: production deployments are consequential).
 from g6.core.risk_terms import TIER_TERMS, floor_signals
-from g6.core import semantic
+from g6.core import risk_terms, semantic
+
+_INITIAL_TERMS = TIER_TERMS
+
+
+def _tier_terms():
+    # Preserve the public classifier's vocabulary override while following edits
+    # to the shared vocabulary when that public binding is unchanged.
+    return risk_terms.TIER_TERMS if TIER_TERMS is _INITIAL_TERMS else TIER_TERMS
 #: What the classifier answers when no word matches. A default is not a signal: a derived standard never cites it.
 DEFAULT_TIER = "R1"
 DEFAULT_REASON = "defaulted to moderate stakes because task impact is not explicitly low"
@@ -25,17 +33,18 @@ DEFAULT_REASON = "defaulted to moderate stakes because task impact is not explic
 
 def _floor_classify(text: Any) -> tuple[str, list[str]]:
     """The tier the words of ``text`` signal, and why (the default when none does)."""
-    found = floor_signals(str(text))
+    terms = _tier_terms()
+    found = floor_signals(str(text), tiers=terms)
     if found:
         tier = found[0][0]
-        return tier, [next(reason for t, _, reason in TIER_TERMS if t == tier)]
+        return tier, [next(reason for t, _, reason in terms if t == tier)]
     return DEFAULT_TIER, [DEFAULT_REASON]
 
 
 def _floor_signals(text: Any) -> tuple[tuple[str, str], ...]:
     """Every (tier, word) ``text`` matches, highest tier first: what a derived standard cites (E10b). Empty when no
     word matches."""
-    return floor_signals(str(text))
+    return floor_signals(str(text), tiers=_tier_terms())
 
 
 __all__ = ["DEFAULT_REASON", "DEFAULT_TIER", "TIER_TERMS", "classify", "read_signals", "signals"]

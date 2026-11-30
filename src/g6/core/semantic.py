@@ -27,7 +27,7 @@ from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 
 from g6.core import cloud_consent as cloud
 from g6.core.consent_callers import destination, guard, provider_from_env
-from g6.core.llm import LLMError, NoModel
+from g6.core.llm import FakeLLM, LLMError, NoModel
 from g6.core.model_calls import counting
 
 Combine = Literal["choose", "raise_only", "add_only"]
@@ -173,11 +173,13 @@ def use_request(*, llm=_AUTO) -> Iterator[Request]:
             yield scope
 
 
-def scoped(function):
+def scoped(function=None, *, llm=_AUTO):
     """Keep nested readers within one public operation's cache and call budget."""
+    if function is None:
+        return lambda target: scoped(target, llm=llm)
     @wraps(function)
     def within(*args, **kwargs):
-        with use_request():
+        with use_request(llm=llm):
             return function(*args, **kwargs)
     return within
 
@@ -285,7 +287,9 @@ def read(question: Question) -> Reading:
             scope.mechanisms.append(reading.mechanism())
         return reading
 
-    if os.environ.get("G6_DISABLE_LLM"):
+    # Offline examples explicitly supply FakeLLM even when real models are disabled.
+    # Match the provider door: only this exact in-memory caller needs no model.
+    if os.environ.get("G6_DISABLE_LLM") and type(scope.llm) is not FakeLLM:
         return finish(reason="model disabled")
     if not scope.active:
         return finish(reason="request closed")

@@ -2,7 +2,7 @@
 """The deterministic risk vocabulary shared by every semantic risk floor.
 
 Legacy match modes (substring, word forms, negation) remain with their consumers.
-Tier conflicts resolve upward; context/safety suggestion words alone are R1.
+Tier conflicts resolve upward; safety suggestion words do not set task stakes.
 """
 from __future__ import annotations
 
@@ -76,7 +76,7 @@ def _union():
     for tier, words, _ in _LEGACY_TIERS:
         for word in words:
             terms[word] = max(tier, terms.get(word, "R0"))
-    for tier, words in (("R3", ACCESS_TERMS + DESTRUCTIVE_TERMS), ("R1", CONTEXT_TERMS + SAFETY_WORDS),
+    for tier, words in (("R3", ACCESS_TERMS + DESTRUCTIVE_TERMS), ("R1", CONTEXT_TERMS),
                         ("R2", tuple(_RISK_FORMS)),
                         ("R3", ("key material", "secret", "destructive data operation", "rm -rf", "force push"))):
         for word in words:
@@ -96,10 +96,13 @@ _WORDS = {term: re.compile(r"(?<![a-z0-9])" + re.escape(term) + r"(?![a-z0-9])")
           for term in RISK_TIERS if term not in _SUBSTRINGS}
 
 
-def floor_signals(text: str) -> tuple[tuple[str, str], ...]:
+def floor_signals(text: str, *, tiers=None) -> tuple[tuple[str, str], ...]:
     """The union's literal and existing regex-form signals, strongest first."""
     lowered = text.lower()
-    found = {(tier, term) for tier, terms, _ in TIER_TERMS for term in terms
-             if (term in lowered if term in _SUBSTRINGS else _WORDS[term].search(lowered))}
-    found.update((RISK_TIERS[term], term) for term, pattern in RISK_PATTERNS.items() if pattern.search(lowered))
+    vocabulary = TIER_TERMS if tiers is None else tiers
+    found = {(tier, term) for tier, terms, _ in vocabulary for term in terms
+             if (term in lowered if term in _SUBSTRINGS else
+                 (_WORDS.get(term) or re.compile(r"(?<![a-z0-9])" + re.escape(term) + r"(?![a-z0-9])")).search(lowered))}
+    found.update((tier, term) for tier, terms, _ in vocabulary for term in terms
+                 if term in RISK_PATTERNS and RISK_PATTERNS[term].search(lowered))
     return tuple(sorted(found, key=lambda item: (-int(item[0][1]), item[1])))

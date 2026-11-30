@@ -900,7 +900,7 @@ def _candidate_list(order: list[str], entries: dict[str, dict[str, Any]], acting
     return result, fallback_added, removed
 
 
-@scoped
+@scoped(llm=None)
 def select(task: str, phase: str = "", last_outcome: str = "", considering: Any = "", limit: int = 5,
            rerank: str = "lexical", *, corpus: dict[str, Any] | None = None,
            request_id: str = "", run_id: str = "") -> dict[str, Any]:

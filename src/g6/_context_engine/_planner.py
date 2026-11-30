@@ -36,6 +36,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict
 
 from g6.core import cloud_consent
+from g6.core.consent_callers import guard
 from g6._context_engine import _engine as engine
 from g6._context_engine._envelope import MAX_TOP_K, PassageItem, SearchRequest, SearchResponse
 from g6._context_engine._fuse import tokens_of
@@ -184,9 +185,8 @@ def _record(store: ProjectStore, public: dict[str, Any]) -> None:
 
 
 @scoped
-def _run(acc: Access, query: str, needs: Sequence[str], *, limits: Limits = DEFAULT_LIMITS, top_k: int = 8,
+def run(acc: Access, query: str, needs: Sequence[str], *, limits: Limits = DEFAULT_LIMITS, top_k: int = 8,
         reformulate: Any = None, clock: Callable[[], datetime] = engine._utc,
-        semantic_scope: Any = None,
         ) -> tuple[SearchResponse, DecisionEvent, tuple[cloud_consent.Source, ...]]:
     """Plan and run a search for ``query`` against the evidence ``needs`` declared now, inside ``limits`` fixed
     before the run. ``reformulate`` is a model caller, used only when ``limits.model_calls`` allows; see the module
@@ -195,8 +195,7 @@ def _run(acc: Access, query: str, needs: Sequence[str], *, limits: Limits = DEFA
 
     started = time.monotonic()
     store = ProjectStore(acc.binding)
-    calls_before = semantic_scope.calls
-    features = features_of(query) if limits.model_calls else _floor_features_of(query)
+    features = _floor_features_of(query)
     if features.is_relation_question:
         _graph.ensure(store)   # derived on this machine from the indexed files; what a traversal returns is scoped
     generation = store.published()
@@ -216,8 +215,7 @@ def _run(acc: Access, query: str, needs: Sequence[str], *, limits: Limits = DEFA
     sources: dict[str, cloud_consent.Source] = {}
     path_sources: tuple[cloud_consent.Source, ...] = ()
     items: dict[str, dict[str, Any]] = {}
-    searches = 0
-    model_calls = semantic_scope.calls - calls_before
+    searches = model_calls = 0
     stop = "unavailable"
     asked: dict[str, Any] = {"query": query, "top_k": top_k, "routes": passage_routes}
     paths: list[dict[str, Any]] = []
@@ -252,10 +250,17 @@ def _run(acc: Access, query: str, needs: Sequence[str], *, limits: Limits = DEFA
             stop = "no_new_passage" if limits.model_calls == 0 else "budget"
             break
         open_needs = [n.text for n in declared if not _covered(n.text, list(items.values()))]
-        before_call = semantic_scope.calls
-        with cloud_consent.request_sources(tuple(sources.values())):
-            proposal = reformulation_of(json.dumps({"query": query, "unmet_needs": open_needs}), reformulate)
-        model_calls += semantic_scope.calls - before_call
+        try:   # the model's question depends on what was retrieved, so it is sent under those sources' consent
+            with cloud_consent.request_sources(tuple(sources.values())):
+                reply = guard(reformulate).complete(REFORMULATE, json.dumps({"query": query, "unmet_needs": open_needs}),
+                                                    max_tokens=400)
+        except Exception as exc:  # noqa: BLE001 - the consent refusal is told apart by its code; anything else is raised on
+            if cloud_consent.REQUIRED not in str(exc):
+                raise
+            stop = "refused"
+            break
+        model_calls += 1
+        proposal = _typed(reply)
         if proposal is None:
             stop = "no_new_passage"
             break
@@ -366,12 +371,3 @@ def reformulation_of(text: str, caller: Any) -> dict[str, Any] | None:
     with semantic.use_request(llm=caller):
         reading = semantic.read(semantic.Question("reformulation", text, Reply, lambda: None, "choose"))
     return reading.value.model_dump() if reading.by != "floor" else None
-
-
-def run(acc: Access, query: str, needs: Sequence[str], *, limits: Limits = DEFAULT_LIMITS, top_k: int = 8,
-        reformulate: Any = None, clock: Callable[[], datetime] = engine._utc,
-        ) -> tuple[SearchResponse, DecisionEvent, tuple[cloud_consent.Source, ...]]:
-    from g6.core import semantic
-    with semantic.use_request() as scope:
-        return _run(acc, query, needs, limits=limits, top_k=top_k, reformulate=reformulate, clock=clock,
-                    semantic_scope=scope)

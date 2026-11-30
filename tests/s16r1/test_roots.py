@@ -190,8 +190,7 @@ SOURCE_SITES = {
     # G6's own model calls over indexed passages run under the sources of what they send. Planted cases:
     # tests/knowledge/test_relations.py (an extraction without a grant sends nothing) and tests/knowledge/test_planner.py
     # (a reformulation by a model the sources are not shared with is refused).
-    # The public request scope wraps _run; the source join remains in this inner implementation.
-    'g6._context_engine._planner._run',
+    'g6._context_engine._planner.run',
     'g6._context_engine._relations.extract',
     'g6._context_engine._scope.access',
     'g6._context_engine._support.support_for',
