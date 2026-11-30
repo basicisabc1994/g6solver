@@ -92,7 +92,7 @@ class TextRetriever:
     def __len__(self) -> int:
         return len(self._docs)
 
-    @scoped
+    @scoped(llm=None)
     def search(self, query: str, top_k: int = 3) -> list[Passage]:
         terms = content_terms(query)
         scored = []
