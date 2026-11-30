@@ -7,8 +7,8 @@ Exceptions from dispatched work (including interruption and containment) still e
 from __future__ import annotations
 
 import hashlib
-import json
 import os
+import threading
 import time
 import uuid
 from collections.abc import Mapping
@@ -17,23 +17,50 @@ from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from pathlib import Path
 
+from g6.core.decoder_limits import json_value
 from g6.core.ledger import canonical, digest
-from g6.core.storage import contained, plain_file
+from g6.core.storage import contained, plain_file, state_path
 from g6.harness import protected_inventory as protection
 from g6.harness.protected_observation import SnapshotObservation, record_snapshot
 from g6.harness.shared_budget import FAST_REVIEW, SLOW_REVIEW, SharedBudget
 from g6.harness.workflow import adapters, policy, record, typed_schema, typed_writer
 from g6.harness.workflow.typed_writer import WriteResult
 from g6.harness.workflow_boundary import EventBoundary
+from g6.self_training.merge_gate import ProtectedSet
 
 _CURRENT = ContextVar("g6_session_frame", default=None)
 _INVOCATION = ContextVar("g6_session_frame_invocation", default=None)
+_REVIEW = ContextVar("g6_session_frame_review", default=None)
 _STORED = ("written", "duplicate")
 _MAX_MANIFEST_BYTES = 16 * 1024 * 1024
+PRE_LEARNING_REUSE_SECONDS = 5.0
 
 
 def _missing() -> WriteResult:
     return WriteResult("missing", missing=("internal_error",))
+
+
+def _reset(variable, token):
+    try:
+        variable.reset(token)
+    except (ValueError, RuntimeError):
+        pass
+
+
+def _control(boundary, cell_inputs):
+    """The one W2a adapter: (mode, competence write, mode write). May raise."""
+    from g6.harness import control_data
+
+    risk = cell_inputs["risk"]
+    cell = control_data.feature_cell(cell_inputs["language"], cell_inputs["ast_kind"],
+                                    cell_inputs["test_loading"], risk, cell_inputs["oracle_mask"])
+    registry = control_data.read_registry()
+    assessed = control_data.write_competence(boundary, cell, registry)
+    if assessed.status not in _STORED:
+        return "slow", assessed, None
+    known = control_data.competence(cell, registry)
+    result = control_data.write_mode(boundary, risk, known, False, competence_event=assessed.event_id)
+    return control_data.cold_mode(risk, control_data.novelty(known), False)[0], assessed, result
 
 
 def write(boundary, kind, data, *, artifact_sha256="", refs=(), occurrence_id=None) -> WriteResult:
@@ -61,10 +88,10 @@ def use(frame):
     try:
         yield frame
     finally:
-        _CURRENT.reset(token)
+        _reset(_CURRENT, token)
 
 
-def bind(session_id_raw, repo, task, base, *, client, phase) -> Frame | None:
+def bind(session_id_raw, repo, task, base, *, client, phase, protection_root=None, attachments=None) -> Frame | None:
     """Find the host session's tool_calls run. An unavailable record yields no frame."""
     try:
         if not policy.enabled()[0] or type(session_id_raw) is not str or not session_id_raw:
@@ -80,7 +107,7 @@ def bind(session_id_raw, repo, task, base, *, client, phase) -> Frame | None:
         if not held.run_chain(task_id, run).exists():
             return None
         return Frame(EventBoundary(held, task_id, run, session_id, phase), Path(repo), task,
-                     client=client)
+                     client=client, protection_root=protection_root, attachments=attachments)
     except Exception:
         return None
 
@@ -107,15 +134,14 @@ class Review:
         self.minimum_seconds, self.cleanup_confirmed = minimum_seconds, cleanup_confirmed
         self._scope = None
         self._entered = False
+        self._depth = 0
+        self._lock = threading.Lock()
+        self._token = None
         try:
-            # W2a is deliberately optional on I0; it alone owns these two facts.
-            from g6.harness.control_data import write_competence, write_mode
-
-            self.competence = write_competence(boundary, cell_inputs if cell_inputs is not None else {})
-            if self.competence.status in _STORED:
-                mode, result = write_mode(boundary, self.competence.event_id)
+            mode, self.competence, result = _control(boundary, cell_inputs)
+            if self.competence is not None and self.competence.status in _STORED:
                 self.mode_result = result
-                if result.status in _STORED and mode in ("fast", "slow"):
+                if result is not None and result.status in _STORED and mode in ("fast", "slow"):
                     self.mode = mode
         except Exception:
             self.mode_result = None
@@ -123,24 +149,47 @@ class Review:
         self.budget = SharedBudget(FAST_REVIEW if self.mode == "fast" else SLOW_REVIEW, boundary)
 
     def __enter__(self):
-        if self._entered:
-            raise ValueError("a review context can be entered only once")
-        self._entered = True
-        self._scope = self.budget.work(minimum_seconds=self.minimum_seconds,
-                                       cleanup_confirmed=self.cleanup_confirmed)
-        self._scope.__enter__()
-        # work() writes the budget's before snapshot. Never invent its id after a failure.
-        before = self.budget.writes[0] if self.budget.writes else None
-        if (before and before.status in _STORED and self.mode_result
-                and self.mode_result.status in _STORED):
-            self.invoked = write(self.boundary, "review_invoked", dict(
-                checkpoint_sha256=self.checkpoint_sha256, trigger=self.trigger,
-                budget_event=before.event_id, mode_event=self.mode_result.event_id),
-                artifact_sha256=self.checkpoint_sha256)
+        with self._lock:
+            if self._depth > 0:
+                self._depth += 1
+                return self
+            if self._entered:
+                raise ValueError("a review context can be entered only once")
+            self._entered = True
+            self._scope = self.budget.work(minimum_seconds=self.minimum_seconds,
+                                           cleanup_confirmed=self.cleanup_confirmed)
+            self._scope.__enter__()
+            try:
+                self._token = _REVIEW.set(self)
+                self._depth = 1
+                before = self.budget.writes[0] if self.budget.writes else None
+                if (before and before.status in _STORED and self.mode_result
+                        and self.mode_result.status in _STORED):
+                    self.invoked = write(self.boundary, "review_invoked", dict(
+                        checkpoint_sha256=self.checkpoint_sha256, trigger=self.trigger,
+                        budget_event=before.event_id, mode_event=self.mode_result.event_id),
+                        artifact_sha256=self.checkpoint_sha256)
+            except BaseException as exc:
+                try:
+                    self._scope.__exit__(type(exc), exc, exc.__traceback__)
+                finally:
+                    self._depth = 0
+                    if self._token is not None:
+                        _reset(_REVIEW, self._token)
+                raise
         return self
 
     def __exit__(self, *exc):
-        return self._scope.__exit__(*exc)
+        with self._lock:
+            if self._depth > 1:
+                self._depth -= 1
+                return False
+            try:
+                return self._scope.__exit__(*exc)
+            finally:
+                self._depth = 0
+                if self._token is not None:
+                    _reset(_REVIEW, self._token)
 
 
 class Frame:
@@ -149,6 +198,13 @@ class Frame:
     Bootstrap must explicitly supply immutable attachments before scans can be complete.
     The default installation root is this running package's source root, never repo.
     """
+
+    _unsaved = False
+    _newest = None
+    _composition = None
+    _full_composition = None
+    _last_observation_at = None
+    _reusable_observation = None
 
     def __init__(self, boundary, repo, task, *, client="unknown", protection_root=None, attachments=None):
         self._boundary = _Boundary(boundary.record, boundary.task, boundary.run,
@@ -160,16 +216,41 @@ class Frame:
         self._baseline = self._previous = None
         self._state_valid = True
         self._breached = False
-        self._restore()
+        self._entries = set()
+        self._entry_lock = threading.Lock()
+        if attachments is not None:
+            self._restore()
 
     @property
     def boundary(self):
         active = _INVOCATION.get()
-        return replace(self._boundary, invocation_id=active[1]) if active and active[0] is self else self._boundary
+        with self._entry_lock:
+            valid = active and active[0] is self and active[1] in self._entries
+        return replace(self._boundary, invocation_id=active[1]) if valid else self._boundary
 
     def _events(self):
-        return [e for e in self.boundary.record.events()
-                if e.data.get("session_id") == self.session_id and e.data.get("w_version") == 1]
+        if not policy.enabled()[0]:
+            return []
+        boundary = self.boundary
+        held = boundary.record
+        if not held.run_chain(boundary.task, boundary.run).exists():
+            return []
+        path = typed_writer.session_path(held, self.session_id)
+        with typed_writer._locked(path.with_name(self.session_id + policy.SESSION_WRITER)):
+            usage = typed_writer.load_accounting(held, self.session_id)
+        runs = {(task, f"{run:032x}") for task, run in usage["runs"]} | {(boundary.task, boundary.run)}
+        events = []
+        for task, run in sorted(runs):
+            for entry in held.run_chain(task, run).entries():
+                body = entry["body"]
+                data = body["data"]
+                if (body["kind"] in typed_schema.REGISTRY and type(data.get("w_version")) is int
+                        and data["w_version"] == 1 and data.get("session_id") == self.session_id):
+                    try:
+                        events.append(record.Event.from_body(body))
+                    except record.EventRefused:
+                        continue
+        return events
 
     @staticmethod
     def _duplicate(event):
@@ -189,8 +270,15 @@ class Frame:
                 hooks_observed=any(e.kind == "hook_observed" for e in events))
             if installed_manifest_sha256 is not None:
                 data["installed_manifest_sha256"] = installed_manifest_sha256
-            return write(self.boundary, "session_open", data,
-                         occurrence_id=digest(["g6.session_frame.open.v1", self.session_id]))
+            first = min(events, key=lambda e: e.data["seq"], default=None)
+            boundary = replace(self.boundary, task=first.task, run=first.run) if first else self.boundary
+            result = write(boundary, "session_open", data,
+                           occurrence_id=digest(["g6.session_frame.open.v1", self.session_id]))
+            if result.status == "missing" and result.missing == ("retry_mismatch",):
+                existing = next((e for e in self._events() if e.kind == "session_open"), None)
+                if existing:
+                    return self._duplicate(existing)
+            return result
         except Exception:
             return _missing()
 
@@ -206,36 +294,55 @@ class Frame:
             return _missing()
 
     @contextmanager
-    def entry(self, entry, operation_sha256, args_sha256):
-        invocation = digest(["g6.session_frame.invocation.v1", uuid.uuid4().hex])
-        token = _INVOCATION.set((self, invocation))
-        boundary = self.boundary
+    def entry(self, entry, operation_sha256, args_sha256, *, occurrence_id=None):
+        derived = occurrence_id is not None and typed_schema.accepts("H", occurrence_id)
+        invocation = digest(["g6.session_frame.invocation.v1", occurrence_id if derived else uuid.uuid4().hex])
+        boundary = replace(self._boundary, invocation_id=invocation)
+        state = Entry(_missing())
+        token = None
         started = time.monotonic()
-        state = Entry(write(boundary, "entry_started", dict(
-            entry=entry, operation_sha256=operation_sha256, args_sha256=args_sha256)))
         try:
+            with self._entry_lock:
+                self._entries.add(invocation)
+            token = _INVOCATION.set((self, invocation))
+            state.start = write(boundary, "entry_started", dict(
+                entry=entry, operation_sha256=operation_sha256, args_sha256=args_sha256), occurrence_id=occurrence_id)
             yield state
         except BaseException as exc:
             state.status, state.code = "error", "internal"
-            if isinstance(exc, TimeoutError):
-                state.status, state.code = "timeout", "budget"
-            elif isinstance(exc, (KeyboardInterrupt, SystemExit)) or type(exc).__name__ == "ExecutionInterrupted":
+            named = {cls.__name__ for cls in type(exc).__mro__}
+            if (isinstance(exc, (KeyboardInterrupt, SystemExit))
+                    or "ExecutionInterrupted" in named and getattr(exc, "stopped", False) is True):
                 state.status, state.code = "cancelled", "stopped"
-            elif type(exc).__name__ == "ContainmentFailure":
+            elif "ContainmentFailure" in named:
                 state.code = "isolation"
+            elif "BudgetExhausted" in named:
+                state.status, state.code = "refused", "budget"
+            elif isinstance(exc, TimeoutError):
+                state.status, state.code = "timeout", "budget"
             raise
         finally:
             try:
-                data = dict(start_event=state.start.event_id, status=state.status, code=state.code,
-                            seconds=max(0.0, time.monotonic() - started))
-                if state.result_sha256:
-                    data["result_sha256"] = state.result_sha256
-                state.finish = write(boundary, "entry_finished", data)
+                if state.start.status in _STORED:
+                    data = dict(start_event=state.start.event_id, status=state.status, code=state.code,
+                                seconds=max(0.0, time.monotonic() - started))
+                    if state.result_sha256:
+                        data["result_sha256"] = state.result_sha256
+                    state.finish = write(boundary, "entry_finished", data, occurrence_id=occurrence_id)
+                else:
+                    state.finish = _missing()
             finally:
-                _INVOCATION.reset(token)
+                with self._entry_lock:
+                    self._entries.discard(invocation)
+                if token is not None:
+                    _reset(_INVOCATION, token)
 
     def open_review(self, trigger, checkpoint_sha256, *, cell_inputs=None,
                     minimum_seconds=0.0, cleanup_confirmed=False) -> Review:
+        active = _REVIEW.get()
+        if (active is not None and active._depth > 0 and active.boundary.session_id == self.session_id
+                and active.boundary.record.project == self._boundary.record.project):
+            return active
         return Review(self.boundary, trigger, checkpoint_sha256, cell_inputs=cell_inputs,
                       minimum_seconds=minimum_seconds, cleanup_confirmed=cleanup_confirmed)
 
@@ -260,6 +367,16 @@ class Frame:
     def close(self, *, end="unknown", trustworthy_end=False, inventories_complete=False,
               meter_complete=False, terminal_event=None):
         try:
+            with self._entry_lock:
+                if self._entries:
+                    return _missing()
+            active = _INVOCATION.get()
+            if active:
+                frame, invocation = active
+                with frame._entry_lock:
+                    if (invocation in frame._entries and frame.session_id == self.session_id
+                            and frame._boundary.record.project == self._boundary.record.project):
+                        return _missing()
             events = self._events()
             existing = next((e for e in events if e.kind == "session_close"), None)
             if existing:
@@ -277,22 +394,108 @@ class Frame:
             return _missing()
 
     def _scan(self):
-        inventory = protection.compose_protected_set(self.protection_root, attachments=self.attachments or (),
+        self._full_composition = None
+        saved = self._load_inventory()
+        rescan = getattr(protection, "rescan", None)
+        if saved is not None and callable(rescan):
+            inventory, previous = saved
+            try:
+                result = rescan(inventory, attachments=self.attachments,
+                                workflow_root=self.boundary.record.root.parent)
+                manifest = result.manifest
+                if (result.outcome == "hashed" and manifest is not None and manifest.status == "complete"
+                        and manifest.sha256 == previous.sha256 and manifest.set_sha256 == previous.set_sha256):
+                    self._composition = saved
+                    return manifest
+            except Exception:
+                pass
+        inventory = protection.compose_protected_set(self.protection_root, attachments=self.attachments,
                                                      workflow_root=self.boundary.record.root.parent)
         manifest = protection.scan_manifest(inventory)
-        # An unconfigured bootstrap has no attestation for its required runtime attachments.
-        return replace(manifest, status="partial") if self.attachments is None else manifest
+        self._full_composition = inventory, manifest
+        if inventory.status == "complete" and manifest.status == "complete":
+            self._composition = inventory, manifest
+        return manifest
 
     def _state_path(self):
-        from g6.harness.completion_hook import folder
-
-        home = folder(self.session_id)
+        home = state_path()
+        folder = hashlib.sha256(self.session_id.encode("utf-8")).hexdigest()[:32]
         name = digest(["g6.session_frame.manifest.v1", self.boundary.record.project,
-                       self.boundary.task, self.boundary.run]) + ".frame.json"
-        return contained(home, name, refuse_links=True)
+                       self.session_id]) + ".frame.json"
+        return contained(home, Path("completion_loop", folder, name), refuse_links=True)
+
+    def _inventory_path(self):
+        path = self._state_path()
+        name = digest(["g6.session_frame.inventory.v1", self.boundary.record.project,
+                       self.session_id]) + ".inventory.json"
+        return contained(state_path(), path.parent / name, refuse_links=True)
+
+    def _load_inventory(self):
+        """Load a composition only through a complete, stored manifest anchor."""
+        try:
+            if (not self._state_valid or not self._baseline or self._baseline[1].status not in _STORED
+                    or self._baseline[0].status != "complete"):
+                return None
+            path = self._inventory_path()
+            if plain_file(path).st_size > _MAX_MANIFEST_BYTES:
+                return None
+            with path.open("rb") as handle:
+                raw = handle.read(_MAX_MANIFEST_BYTES + 1)
+            if len(raw) > _MAX_MANIFEST_BYTES:
+                return None
+            body = json_value(raw)
+            if (type(body) is not dict or set(body) != {"schema", "patterns", "bound", "complete", "attachments", "paths"}
+                    or body["schema"] != "g6.session_frame.inventory.v1" or body["complete"] is not True
+                    or any(type(body[key]) is not list or any(type(word) is not str for word in body[key])
+                           for key in ("patterns", "bound", "attachments", "paths"))
+                    or body["paths"] != sorted(set(body["paths"]))):
+                return None
+            inventory = protection.ProtectedInventory(Path(self.protection_root).absolute(),
+                ProtectedSet(tuple(body["patterns"]), tuple(body["bound"]), complete=True),
+                tuple(body["attachments"]), str(Path(self.boundary.record.root.parent).absolute()),
+                tuple(body["paths"]), "complete")
+            # The latest complete saved observation anchors a replacement composition.
+            pair = self._previous if (self._previous and self._previous[1].status in _STORED
+                                      and self._previous[0].status == "complete") else self._baseline
+            manifest = pair[0]
+            if (inventory.sha256 == manifest.set_sha256
+                    and inventory.paths == tuple(e.path for e in manifest.entries)):
+                return inventory, manifest
+        except Exception:
+            pass
+        return None
+
+    def _save_inventory(self, observation):
+        """Optional acceleration; an inventory save failure never changes an observation."""
+        try:
+            if self._full_composition is None or self._unsaved or observation.snapshot.status not in _STORED:
+                return
+            inventory, manifest = self._full_composition
+            if (manifest.status != "complete" or inventory.status != "complete" or inventory.policy is None
+                    or inventory.sha256 != manifest.set_sha256
+                    or inventory.paths != tuple(e.path for e in manifest.entries)):
+                return
+            from g6.harness.workflow._store import plain, write_whole
+
+            path = self._inventory_path()
+            plain(path)
+            plain(path.with_name(path.name + ".part"))
+            body = canonical(dict(schema="g6.session_frame.inventory.v1", patterns=list(inventory.policy.patterns),
+                bound=list(inventory.policy.bound), complete=True, attachments=list(inventory.attachments),
+                paths=list(inventory.paths)))
+            if len(body.encode("utf-8")) <= _MAX_MANIFEST_BYTES:
+                write_whole(path, body)
+        except Exception:
+            pass
 
     def _restore(self):
         try:
+            events = self._events()
+            self._breached = self._breached or any(
+                e.kind == "protected_snapshot" and e.data["status"] == "changed"
+                or e.kind == "protected_breach" and e.data["action"] == "stop_improvement" for e in events)
+            self._newest = max((e for e in events if e.kind == "protected_snapshot"),
+                               key=lambda e: e.data["seq"], default=None)
             path = self._state_path()
             if not os.path.lexists(path):
                 return
@@ -302,13 +505,11 @@ class Frame:
                 raw = handle.read(_MAX_MANIFEST_BYTES + 1)
             if len(raw) > _MAX_MANIFEST_BYTES:
                 raise ValueError
-            body = json.loads(raw)
+            body = json_value(raw)
             if (set(body) != {"schema", "baseline", "previous"} or body["schema"] != "g6.session_frame.manifest.v1"):
                 raise ValueError
             self._baseline = self._decode_manifest(body["baseline"])
             self._previous = self._decode_manifest(body["previous"])
-            events = [e for e in self._events()
-                      if e.task == self.boundary.task and e.run == self.boundary.run]
             for pair in (self._baseline, self._previous):
                 if pair and pair[1].status in _STORED:
                     manifest, result = pair
@@ -324,9 +525,6 @@ class Frame:
                                      and e.data["moment"] == "before"), key=lambda e: e.data["seq"], default=None)
                         if first is None or first.event_id != anchor.event_id:
                             raise ValueError
-            self._breached = self._breached or any(
-                e.kind == "protected_snapshot" and e.data["status"] == "changed"
-                or e.kind == "protected_breach" and e.data["action"] == "stop_improvement" for e in events)
         except Exception:
             self._state_valid = False
             self._baseline = self._previous = None
@@ -379,26 +577,75 @@ class Frame:
         write_whole(path, body)
 
     def snapshot(self, moment) -> SnapshotObservation:
+        if self.attachments is None:
+            return SnapshotObservation(_missing())
+        self._reusable_observation = None
+        self._last_observation_at = None
         try:
-            self._restore()
+            restored = not self._unsaved
+            if restored:
+                self._restore()
+            if moment == "before" and self._baseline and self._baseline[1].status in _STORED:
+                return SnapshotObservation(WriteResult("duplicate", self._baseline[1].event_id))
+            if moment in ("after", "pre_learning") and (
+                    not self._state_valid or not self._baseline or self._baseline[1].status not in _STORED
+                    or self._baseline[0].status != "complete"):
+                return SnapshotObservation(_missing())
             manifest = self._scan()
-            observation = record_snapshot(self.boundary, manifest, moment=moment, previous=self._previous)
+            previous = self._previous
+            newest = self._newest
+            if (restored and newest is not None and (not previous or previous[1].event_id != newest.event_id)
+                    and manifest.status == "complete" and newest.data["status"] in ("complete", "changed")
+                    and newest.data["set_sha256"] == manifest.set_sha256
+                    and newest.data["manifest_sha256"] == manifest.sha256
+                    and newest.data["files"] == len(manifest.entries) and newest.data["bytes"] == manifest.bytes):
+                previous = manifest, WriteResult("duplicate", newest.event_id, seq=newest.data["seq"])
+            observation = record_snapshot(self.boundary, manifest, moment=moment, previous=previous)
+        except Exception:
+            self._state_valid = False
+            return SnapshotObservation(_missing())
+        try:
             if observation.difference and any(k != "missing_manifest" for k in observation.difference.kinds):
                 self._breached = True
             pair = manifest, observation.snapshot
             if moment == "before" and self._baseline is None and self._state_valid:
                 self._baseline = pair
             self._previous = pair
-            self._persist()
-            return observation
+            self._unsaved = True
+            for attempt in range(3):
+                try:
+                    self._persist()
+                except OSError:
+                    if attempt < 2:
+                        time.sleep((0.02, 0.05)[attempt])
+                except Exception:
+                    break
+                else:
+                    self._unsaved = False
+                    break
+            self._save_inventory(observation)
+            self._last_observation_at = time.monotonic()
+            if (moment == "pre_learning" and observation.snapshot.status in _STORED and manifest.status == "complete"
+                    and self._baseline and not protection.learning_held(manifest, baseline=self._baseline[0])):
+                self._reusable_observation = observation
         except Exception:
-            self._state_valid = False
-            return SnapshotObservation(_missing())
+            self._unsaved = True
+        return observation
 
     def learning_allowed(self) -> bool:
+        if self.attachments is None:
+            return False
         try:
-            observed = self.snapshot("pre_learning")
-            return bool(self._state_valid and not self._breached and self._baseline and self._previous
+            if not policy.enabled()[0] or os.environ.get("G6_PROTECTED_MONITOR", "").strip().lower() == "off":
+                self._reusable_observation = None
+                return False
+            if self._breached:
+                return False
+            reusable = (self._reusable_observation is not None and self._last_observation_at is not None
+                        and 0 <= time.monotonic() - self._last_observation_at < PRE_LEARNING_REUSE_SECONDS
+                        and not self._unsaved)
+            observed = self._reusable_observation if reusable else self.snapshot("pre_learning")
+            return bool(self._state_valid and not self._unsaved and not self._breached and self._baseline and self._previous
                         and os.environ.get("G6_LEARNING", "").strip().lower() != "off"
                         and self._baseline[1].status in _STORED and observed.snapshot.status in _STORED
                         and not protection.learning_held(self._previous[0], baseline=self._baseline[0]))
