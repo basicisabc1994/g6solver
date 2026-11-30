@@ -51,11 +51,14 @@ def test_l16_a_receipt_line_with_a_count_that_is_not_a_number_does_not_stop_a_de
     record = new_record()
     start(record)
     row = dict(zip(policy.RECEIPT_FIELDS, (policy.POLICY_VERSION, "task", sha256(TASK), "1", "2026-01-01T00:00:00Z",
-                                           "deletion_requested"), strict=True))
+                                           "deletion_unfinished"), strict=True))
     (record.root / policy.RECEIPTS).write_text(json.dumps(row) + "\n", encoding="utf-8")
     # LEAD NOTE 2026-11-30 (ruling RL-E): the reviewer first asserted that G6 reads this line as a receipt, which
     # is what let its text count reach the sum. The ruling makes `receipts()` refuse a count that is not an integer,
-    # so the deletion replaces the file as it does any receipts it cannot trust. The deletion's result is unchanged.
+    # so the deletion drops that line, as it does any line it cannot trust. The deletion's result is unchanged.
+    # LEAD NOTE 2026-11-30 (review 2, ruling LD-2): only `deletion_unfinished` lines are summed since RL-E, so the
+    # fixture's reason is now that literal (with the other one this test no longer reached the sum), and the
+    # receipts left behind are asserted below.
     with pytest.raises(RecordUnreadable):
         lifecycle.receipts(PROJECT)
     try:
@@ -63,6 +66,7 @@ def test_l16_a_receipt_line_with_a_count_that_is_not_a_number_does_not_stop_a_de
     except Exception as raised:                     # noqa: BLE001
         pytest.fail(f"the deletion raised {type(raised).__name__}; the task is still there: {TASK in record.tasks()}")
     assert reply["status"] == "deleted"
+    assert [r["reason"] for r in lifecycle.receipts(PROJECT)] == ["deletion_requested"]
 
 
 # -- L-17: expiry no longer removes an expired pair when the accounting or a stale part beside a good index is damaged --

@@ -81,6 +81,42 @@ def test_unique_occurrences_retry_and_reserve_before_append(memory_writer):
     assert first.event_id == event_id(RUN, "hook_observed", first.occurrence_id)
 
 
+def test_typed_writer_releases_index_before_run_and_keeps_gate(memory_writer, monkeypatch):
+    from contextlib import contextmanager
+    from g6.harness.workflow import _store, session_store
+    record, *_ = memory_writer
+    stack, seen = [], []
+    @contextmanager
+    def ordered(path):
+        rank = 3 if path.name.endswith("writer") else 4 if path.name.endswith(".json") else 5
+        assert not stack or stack[-1] < rank
+        stack.append(rank)
+        seen.append(tuple(stack))
+        try:
+            yield
+        finally:
+            stack.pop()
+    for module in (tw, session_store, _store):
+        monkeypatch.setattr(module, "_locked", ordered)
+    old_chain = record.run_chain
+    def chain(*args):
+        result = old_chain(*args)
+        entries = result.entries
+        def read():
+            with _store._locked(Path("unused/run.jsonl")):
+                return entries()
+        result.entries = read
+        return result
+    monkeypatch.setattr(record, "run_chain", chain)
+    append = record.append
+    def write(event):
+        with _store._locked(Path("unused/run.jsonl")):
+            return append(event)
+    monkeypatch.setattr(record, "append", write)
+    assert send(record).status == "written"
+    assert (3, 4) in seen and (3, 5) in seen and not stack
+
+
 @pytest.mark.parametrize("where,error,code", [
     ("_locked", OSError("private lock"), "lock_failed"),
     ("load_session", ValueError("private decode"), "session_invalid"),
