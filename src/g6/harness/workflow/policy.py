@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import os
 
-POLICY_VERSION = "workflow-storage.v4"
+POLICY_VERSION = "workflow-storage.v6"
 #: Days a record is kept after its newest entry. Finite for everything G6 writes.
 RETENTION_DAYS = {"events": 180, "annotations": 180, "decisions": 365, "feedback": 180, "exports": 30,
                   "receipts": 365, "sessions": 180}
@@ -43,10 +43,11 @@ FILES = {RUN_SUFFIX: "events", ANNOTATIONS: "annotations", DECISIONS: "decisions
 DELETION = {RUN_SUFFIX: "file", ANNOTATIONS: "entries", DECISIONS: "entries", FEEDBACK: "entries", RECEIPTS: "kept",
             INSPECTION: "rebuilt", CORRECTIONS: "person", HEAD: "sidecar", LOCK: "sidecar", PART: "sidecar",
             RECORD_MD: "rebuilt", SESSION_SUFFIX: "file", SESSION_ACCOUNTING: "file"}
-# Session indexes are project-owned. Task deletion removes one only when no retained task refers to it;
-# Accounting has exactly the index's lifetime and is removed with it. A current task retains an orphan index
+# Session indexes are project-owned. Task/run deletion scrubs touched identities and removes an affected pair
+# when no retained event refers to it. Accounting and its parts have exactly the index's lifetime.
+# A current task retains an orphan index
 # only while the index itself is younger than the session period.
-SESSION_DELETION = "unreferenced_after_task_deletion"
+SESSION_DELETION = "unreferenced_after_task_or_run_deletion"
 #: Files written whether or not the record is on: each is written at the person's own request (to look at the
 #: record, or to show that something was removed) and holds nothing a tool call carried.
 WRITTEN_WHEN_OFF = (INSPECTION, RECORD_MD, RECEIPTS)

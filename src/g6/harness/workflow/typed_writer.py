@@ -9,16 +9,18 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import os
 import uuid
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Literal
 
-from g6.core.ledger import digest
+from g6.core.ledger import canonical, digest
 from g6.harness.workflow import policy, typed_schema as schema
-from g6.harness.workflow._store import OFF_CODE, RecordOff, RecordUnreadable, admit
-from g6.harness.workflow.record import TIME_FORMAT, Event, EventRefused, ProjectRecord, Ref, event_id, now, workflow_source
+from g6.harness.workflow._store import OFF_CODE, RecordLockFailed, RecordOff, RecordUnreadable, admit
+from g6.harness.workflow.record import (TIME_FORMAT, Event, EventRefused, ProjectRecord, Ref, event_id, format_time,
+                                       now, workflow_source)
 from g6.harness.workflow.session_store import (SessionRefused, close_session, load_accounting, load_session,
                                                reserve_sequence, session_path)
 from g6.workforce.receipt_store import _locked
@@ -101,13 +103,56 @@ def _append(record: ProjectRecord, event: Event, usage: dict, entries: list[dict
     # Up to 16 extra sequence digits if another session appends to this run between the read and append.
     # The counter is deliberately conservative; the event bytes themselves remain unchanged.
     updated = {**usage, "event_count": usage["event_count"] + 1, "new_bytes": usage["new_bytes"] + addition + 16}
+    with _locked(session_path(record, event.data["session_id"])):
+        index = session_path(record, event.data["session_id"])
+        existed = (os.path.lexists(index), os.path.lexists(index.with_name(
+            event.data["session_id"] + policy.SESSION_ACCOUNTING)))
+        previous_state = load_session(record, event.data["session_id"], event.task)
+        previous_usage = load_accounting(record, event.data["session_id"])
     seq = reserve_sequence(record, event.data["session_id"], event.task, accounting=updated)
+    # The gate is still held: deletion either lists this reservation, or this check withdraws it.
+    if not record.run_chain(event.task, event.run).exists():
+        _withdraw_reservation(record, event, previous_state, previous_usage, existed=existed)
+        raise EventRefused("the run is no longer held")
     usage.update(updated)
     event = dataclasses.replace(event, data={**event.data, "seq": seq})
     if not record.append(event):  # False must never be reported as a stored event
         raise OSError
     entries.append({})  # only the cached chain length is needed for another marker in this call
     return event
+
+
+def _withdraw_reservation(record: ProjectRecord, event: Event, state: dict, usage: dict, *,
+                          existed: tuple[bool, bool] = (True, True)) -> None:
+    """Take back this writer's reservation and any prior references to runs already removed."""
+    from g6.harness.workflow.lifecycle import _change_session_files, _remove
+
+    session = event.data["session_id"]
+    index = session_path(record, session)
+    accounting = index.with_name(session + policy.SESSION_ACCOUNTING)
+    runs = [pair for pair in usage["runs"] if record.run_chain(pair[0], f"{pair[1]:032x}").exists()]
+    with _locked(index):
+        paths = [index, index.with_name(index.name + policy.PART),
+                 accounting, accounting.with_name(accounting.name + policy.PART)]
+        if not any(existed):
+            _change_session_files(paths, preserve_time=False)
+            return
+        if runs:
+            tasks = sorted({pair[0] for pair in runs})
+            current = state.get("current_task")
+            updates = [
+                (accounting, canonical({**usage, "runs": runs}) + "\n"),
+                (index, canonical({**state, "current_task": current if current in tasks else tasks[0]}) + "\n")]
+        elif state.get("current_task") and (record.root / "tasks" / state["current_task"]).is_dir():
+            # A retained task's earlier bare reservations belong to it even without touched-run accounting.
+            updates = [(accounting, canonical({**usage, "runs": []}) + "\n"), (index, canonical(state) + "\n")]
+        else:
+            _change_session_files(paths, preserve_time=False)
+            return
+        missing = [p for p, present in zip((index, accounting), existed, strict=True) if not present]
+        _change_session_files(paths, [(p, text) for p, text in updates if str(p) not in {str(m) for m in missing}],
+                              preserve_time=False)
+        _remove(missing)
 
 
 def _limit(record: ProjectRecord, event: Event, events: list[Event], size: int, category: str,
@@ -120,7 +165,7 @@ def _limit(record: ProjectRecord, event: Event, events: list[Event], size: int, 
     budgets = [e for e in events if e.kind == "budget_snapshot"]
     next_seq = event.data["seq"]
     if budgets:
-        budget_id = budgets[-1].event_id
+        budget_id = max(budgets, key=lambda e: (e.data["seq"], e.event_id)).event_id
     else:
         # A storage limit may be the first fact of a session. Establish an explicitly incomplete budget anchor;
         # zero execution placeholders are missing, never measurements. No execution cap is enforced here.
@@ -189,8 +234,10 @@ def append_typed(record: ProjectRecord, task: str, run: str, kind: str, *, sessi
         clock_text = now()
         clock = datetime.strptime(clock_text, TIME_FORMAT)
         stamp = clock_text if at is None else at
+        if type(stamp) is not str:
+            return WriteResult("missing", ident, occurrence, missing=("envelope_invalid",))
         parsed = datetime.strptime(stamp, TIME_FORMAT)
-        if parsed.strftime(TIME_FORMAT) != stamp:
+        if format_time(parsed) != stamp:
             return WriteResult("missing", ident, occurrence, missing=("envelope_invalid",))
         event = Event(project=record.project, task=task, run=run, event_id=ident, kind=kind, at=stamp,
                       provenance=provenance, sources=(workflow_source(record.project),),
@@ -223,10 +270,10 @@ def append_typed(record: ProjectRecord, task: str, run: str, kind: str, *, sessi
                         body.pop("missing")  # derived optional names and writer-owned incomplete codes
                         if at is None:
                             body.pop("at")  # an omitted timestamp is writer-owned
-                    if old != proposed:
+                    if canonical(old) != canonical(proposed):
                         return WriteResult("missing", ident, occurrence, missing=("retry_mismatch",))
                     if previous.kind == "session_close":
-                        stage = "append"
+                        stage = "session"
                         close_session(record, session_id, task)
                     return WriteResult("duplicate", ident, occurrence, previous.data["seq"], previous.missing)
             if parsed > clock + timedelta(seconds=60):
@@ -275,6 +322,8 @@ def append_typed(record: ProjectRecord, task: str, run: str, kind: str, *, sessi
             return WriteResult("written", ident, occurrence, written.data["seq"], written.missing)
     except RecordOff:
         return WriteResult("off", missing=(OFF_CODE,))
+    except RecordLockFailed:
+        code = "lock_failed"
     except RecordUnreadable:
         code = "record_unreadable"
     except EventRefused:

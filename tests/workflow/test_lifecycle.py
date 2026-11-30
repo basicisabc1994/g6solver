@@ -19,6 +19,291 @@ from tests.workflow.kit import OTHER_TASK, PROJECT, T0, TASK, event, started
 MARK = "ZEBRA-MARKER-7731"
 
 
+@pytest.mark.parametrize("blocked", ["body", "part"])
+def test_expiry_keeps_session_events_exactly_while_their_run_body_stays(monkeypatch, blocked):
+    """RV-F2 / M14: a busy body retains its session; a busy sidecar alone does not."""
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+    from tests.workflow.w5_contract_fixture import sample
+
+    root = Path("unused")
+    run = "b" * 32
+    observed = event(run, "hook_observed", data=sample("hook_observed"))
+    session = observed.data["session_id"]
+    runs = root / "tasks" / TASK / "runs"
+    body = runs / (run + policy.RUN_SUFFIX)
+    part = body.with_name(body.name + policy.PART)
+    index = root / policy.SESSIONS / (session + policy.SESSION_SUFFIX)
+    usage = index.with_name(session + policy.SESSION_ACCOUNTING)
+    files = {body: b"run", part: b"stage", index: b"index", usage: b"accounting"}
+    record = SimpleNamespace(root=root, tasks=lambda: (TASK,), events=lambda **kw: [observed],
+                             annotations=lambda task: ())
+    monkeypatch.setattr(lifecycle, "ProjectRecord", lambda project: record)
+    monkeypatch.setattr(lifecycle, "_locked", lambda path: nullcontext())
+    monkeypatch.setattr(lifecycle, "_safe_tasks", lambda record: (TASK,))
+    monkeypatch.setattr(lifecycle, "_through_link", lambda *args: False)
+    monkeypatch.setattr(lifecycle, "_run_files", lambda *args: (body, part))
+    monkeypatch.setattr(lifecycle, "_session_paths", lambda record: [(session, index)])
+    monkeypatch.setattr(lifecycle, "_prune", lambda record: None)
+    monkeypatch.setattr(lifecycle, "plain", lambda path: path in files)
+    monkeypatch.setattr(os.path, "lexists", lambda path: path in files)
+    monkeypatch.setattr(Path, "is_dir", lambda path: path in (root, runs))
+    monkeypatch.setattr(Path, "glob", lambda path, pattern: [body] if path == runs else [])
+    real_stat = Path.stat
+    monkeypatch.setattr(Path, "stat", lambda path, *args, **kw: SimpleNamespace(st_mtime=T0.timestamp())
+                        if path == index or path == usage else real_stat(path, *args, **kw))
+    monkeypatch.setattr(Path, "lstat", lambda path: SimpleNamespace(st_mode=stat.S_IFREG, st_file_attributes=0))
+    monkeypatch.setattr(Path, "read_bytes", lambda path: files[path])
+    monkeypatch.setattr(lifecycle, "write_whole", lambda path, text: files.__setitem__(path, text.encode()))
+
+    def unlink(path):
+        if path == (body if blocked == "body" else part):
+            raise PermissionError("fixture file is in use")
+        del files[path]
+    monkeypatch.setattr(Path, "unlink", unlink)
+
+    reply = lifecycle.expire(PROJECT, now=T0 + timedelta(days=181))
+    assert (body in files) is (blocked == "body")
+    assert (index in files, usage in files) == ((True, True) if blocked == "body" else (False, False))
+    assert reply["removed"] == (0 if blocked == "body" else 3)
+    if blocked == "body":
+        assert files[index] == b"index" and files[usage] == b"accounting"
+        assert reply["status"] == "nothing"
+    else:
+        assert reply["receipt"]["reason"] == "expired" and reply["receipt"]["removed"] == 3
+
+
+@pytest.mark.parametrize("operation", ["correct", "export"])
+@pytest.mark.parametrize("error", [OSError, lifecycle._RemovalFailed])
+def test_inspection_cleanup_failure_does_not_escape_after_corrections(monkeypatch, operation, error):
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+
+    root, applied, written = Path("unused"), [], []
+    target = event("b" * 32, "loop_round", data={"round": 1})
+    record = SimpleNamespace(root=root, project=PROJECT, events=lambda **kw: [target],
+                             annotations=lambda task: (),
+                             annotation_chain=lambda task: SimpleNamespace(path=root / "annotations.jsonl"),
+                             annotate=lambda note: applied.append(note) or True)
+    monkeypatch.setattr(lifecycle, "ProjectRecord", lambda project: record)
+    monkeypatch.setattr(lifecycle, "_locked", lambda path: nullcontext())
+    monkeypatch.setattr(lifecycle, "plain", lambda path: True)
+    monkeypatch.setattr(lifecycle, "admit", lambda path: None)
+    monkeypatch.setattr(os.path, "lexists", lambda path: True)
+    monkeypatch.setattr(lifecycle, "_safe_tasks", lambda record: ())
+    monkeypatch.setattr(lifecycle, "receipts", lambda project: ())
+    monkeypatch.setattr(lifecycle, "write_whole", lambda path, text: written.append(path))
+    monkeypatch.setattr(lifecycle, "_read_corrections", lambda path: ([{
+        "action": "annotate", "target": target.event_id, "note": "a note", "by": "P"}], []))
+
+    def drop(record, now=None):
+        if now is None:
+            raise error(0)
+        return 0
+    monkeypatch.setattr(lifecycle, "_drop_export", drop)
+
+    if operation == "correct":
+        reply = lifecycle.apply_corrections(PROJECT)
+        assert len(applied) == 1 and reply["status"] == "applied" and reply["applied"] == 1
+        assert len(reply["problems"]) == 1
+        assert "expiry or the next export" in reply["problems"][0]
+    else:
+        assert lifecycle.export(PROJECT) == root / policy.INSPECTION
+        assert written == [root / policy.INSPECTION, root / policy.RECORD_MD]
+
+
+@pytest.mark.parametrize("boundary", ["head_failure", "head_stop", "body_failure", "body_stop", "last_stop",
+                                    "part_unlink_failure", "part_unlink_stop", "stage_append_failure", "stage_append_stop"])
+def test_kept_chain_interruption_never_loses_other_entries(monkeypatch, boundary):
+    """Real ledger hashes, injected storage operations; no pytest temporary directory is needed."""
+    from contextlib import nullcontext
+    from g6.harness.workflow import _store
+    from g6.core.ledger import ChainLedger
+    class Stop(BaseException):
+        pass
+    path = Path("unused") / "feedback.jsonl"
+    chain = _store.Chain(path, head=True)
+    part = path.with_name(path.name + policy.PART)
+    files = {}
+    failed = []
+    original_read = Path.read_text
+    def ledger(target, **kwargs):
+        result = ChainLedger()
+        for entry in files.get(str(target), []):
+            result.append(entry["kind"], entry["id"], entry["body"])
+        append = result.append
+        def write(kind, ident, body):
+            if target == part and boundary.startswith("stage_append") and not failed:
+                failed.append(True)
+                raise OSError if boundary.endswith("failure") else Stop
+            result._path = None
+            append(kind, ident, body)
+            files[str(target)] = result.entries()
+            result._path = target
+        result.append = write
+        # The production recovery uses the backing path to know which body it read.
+        result._path = target
+        return result
+    initial = ChainLedger()
+    rows = [("opt", "keep", {"choice": "out"}), ("x", "gone", {"task": TASK}),
+            ("x", "other", {"task": OTHER_TASK})]
+    if boundary == "last_stop":
+        rows = [rows[0], rows[2], rows[1]]
+    for row in rows:
+        initial.append(*row)
+    files[str(path)] = initial.entries()
+    files[str(chain.head)] = initial.head() + "\n"
+    if boundary.startswith("part_unlink"):
+        files[str(part)] = initial.entries()[:1]
+    monkeypatch.setattr(_store, "ChainLedger", ledger)
+    monkeypatch.setattr(_store, "_locked", lambda path: nullcontext())
+    monkeypatch.setattr(_store, "plain", lambda path: str(path) in files)
+    exists = os.path.lexists
+    monkeypatch.setattr(os.path, "lexists", lambda p: str(p) in files if str(p).startswith("unused") else exists(p))
+    monkeypatch.setattr(Path, "read_text", lambda p, **kw: files[str(p)] if str(p) in files else original_read(p, **kw))
+    def unlink(p):
+        if p == part and boundary.startswith("part_unlink") and not failed:
+            failed.append(True)
+            raise OSError if boundary.endswith("failure") else Stop
+        files.pop(str(p))
+    monkeypatch.setattr(Path, "unlink", unlink)
+    def head(p, text):
+        if boundary == "head_failure" and not failed:
+            failed.append(True)
+            raise OSError
+        files[str(p)] = text
+        if boundary == "head_stop" and not failed:
+            failed.append(True)
+            raise Stop
+    def move(source, target):
+        if boundary != "head_failure" and not failed:
+            failed.append(True)
+            raise OSError if boundary == "body_failure" else Stop
+        files[str(target)] = files.pop(str(source))
+    monkeypatch.setattr(_store, "_replace", head)
+    monkeypatch.setattr(os, "replace", move)
+    with pytest.raises(OSError if boundary.endswith("failure") else Stop):
+        chain.keep(lifecycle._unbound("task", TASK))
+    after = chain.entries()
+    assert [e["id"] for e in after] in ([e["id"] for e in initial.entries()], ["keep", "other"])
+    # A second request completes any staged move before it writes or removes more.
+    chain.keep(lifecycle._unbound("task", TASK))
+    assert [e["id"] for e in chain.entries()] == ["keep", "other"]
+    assert chain.append("x", "later", {"task": OTHER_TASK})
+    assert [e["id"] for e in chain.entries()] == ["keep", "other", "later"]
+
+
+@pytest.mark.parametrize("damage", ["index_folder", "lock_folder"])
+def test_project_deletion_removes_session_directory_damage(home, damage):
+    from g6.harness.workflow import session_store
+    record = rec.ProjectRecord(PROJECT)
+    started(record)
+    session = "a" * 64
+    index = session_store.session_path(record, session)
+    index.parent.mkdir(parents=True, exist_ok=True)
+    if damage == "index_folder":
+        index.mkdir()
+        (index / "inside").write_bytes(b"held data")
+    else:
+        index.write_text(json.dumps(dict(schema="workflow_session_v1", session_id=session,
+                                        next_seq=0, current_task=TASK, closed=False)))
+        index.with_name(index.name + policy.LOCK).mkdir()
+    assert lifecycle.delete(PROJECT, scope="project", by="P")["status"] == "deleted"
+    assert {p.name for p in record.root.iterdir()} <= {policy.RECEIPTS, policy.RECEIPTS + policy.LOCK}
+
+
+@pytest.mark.parametrize("failed", [False, True, "normal_stop"])
+def test_preserving_scrub_and_failed_stage_leave_the_existing_part(monkeypatch, failed):
+    import io
+    from types import SimpleNamespace
+    from g6.harness.workflow import _store
+    path = Path("unused") / ("a" * 64 + ".json")
+    part = path.with_name(path.name + policy.PART)
+    files = {str(path): b"before"}
+    if failed != "normal_stop":
+        files[str(part)] = b"unreadable existing part"
+    opened, clocks = [], {}
+    class Stop(BaseException):
+        pass
+    original_exists = os.path.lexists
+    original_read, original_stat = Path.read_bytes, Path.stat
+    original_mkdir, original_unlink = Path.mkdir, Path.unlink
+    monkeypatch.setattr(os.path, "lexists", lambda p: str(p) in files if str(p).startswith("unused") else original_exists(p))
+    monkeypatch.setattr(lifecycle, "plain", lambda p: str(p) in files)
+    monkeypatch.setattr(Path, "read_bytes", lambda p: files[str(p)] if str(p).startswith("unused") else original_read(p))
+    monkeypatch.setattr(Path, "stat", lambda p, *a, **kw: SimpleNamespace(st_mtime=T0.timestamp())
+                        if str(p).startswith("unused") else original_stat(p, *a, **kw))
+    monkeypatch.setattr(Path, "mkdir", lambda p, *a, **kw: None if str(p).startswith("unused")
+                        else original_mkdir(p, *a, **kw))
+    monkeypatch.setattr(Path, "unlink", lambda p, *a, **kw: files.pop(str(p)) if str(p).startswith("unused")
+                        else original_unlink(p, *a, **kw))
+    def create(p, *args):
+        opened.append(str(p))
+        files[str(p)] = b""
+        return 9
+    class Handle(io.BytesIO):
+        def fileno(self):
+            return 9
+        def close(self):
+            if self.closed:
+                return
+            files[opened[-1]] = self.getvalue()
+            super().close()
+    monkeypatch.setattr(os, "open", create)
+    monkeypatch.setattr(os, "fdopen", lambda *args: Handle())
+    monkeypatch.setattr(os, "fsync", lambda *args: None)
+    monkeypatch.setattr(os, "utime", lambda p, value: clocks.__setitem__(str(p), value[1]))
+    def move(source, target):
+        if failed is True:
+            raise OSError
+        if failed == "normal_stop":
+            assert clocks.get(str(source)) == T0.timestamp()
+        files[str(target)] = files.pop(str(source))
+        if failed == "normal_stop":
+            raise Stop  # The file is already moved: no later utime can rescue its clock.
+    monkeypatch.setattr(os, "replace", move)
+    if failed == "normal_stop":
+        with pytest.raises(Stop):
+            lifecycle._change_session_files([path], [(path, "after")])
+        assert files[str(path)] == b"after"
+    elif failed:
+        with pytest.raises(OSError):
+            _store._replace_bytes(path, b"after", preserve_part=True)
+    else:
+        lifecycle._change_session_files([path], [(path, "after")])
+        assert files[str(path)] == b"after"
+    if failed != "normal_stop":
+        assert files[str(part)] == b"unreadable existing part"
+    assert not (set(opened) & set(files))
+
+
+def test_strip_counts_a_whole_removed_file_without_counting_its_entries_twice(monkeypatch):
+    from types import SimpleNamespace
+    path = Path("unused") / policy.FEEDBACK
+    chain = SimpleNamespace(path=path, keep=lambda predicate: 2)
+    exists = os.path.lexists
+    monkeypatch.setattr(os.path, "lexists", lambda p: False if p == path else exists(p))
+    assert lifecycle._strip("task", TASK, [(policy.FEEDBACK, chain)]) == (0, 1, [])
+
+
+def test_incomplete_mcp_deletion_reports_progress_and_remaining_work(monkeypatch):
+    # D-1: the reply must carry the lifecycle's truthful unfinished wording, keeping its result codes.
+    import asyncio
+    from contextlib import nullcontext
+    from g6.mcp import consent, consent_transport, workflow
+    result = {"status": "incomplete", "removed": 2,
+              "why": "Removed 2 record files or bound entries; session files and the receipt remain unfinished."}
+    async def accepted(*args):
+        return "accept", {"confirm": "delete", "name": "person"}, None
+    monkeypatch.setattr(workflow, "_project", lambda repo: PROJECT)
+    monkeypatch.setattr(consent, "elicit", accepted)
+    monkeypatch.setattr(consent_transport, "consent_form", nullcontext)
+    monkeypatch.setattr(lifecycle, "delete", lambda *args, **kwargs: result)
+    monkeypatch.setattr(workflow, "_reply", lambda project, operation, value, words, guidance: (value, words))
+    value, words = asyncio.run(workflow.delete("synthetic", None, scope="project"))
+    assert value is result and words == result["why"]
+
+
 def _folder(home) -> Path:
     return home / "workflow" / PROJECT
 

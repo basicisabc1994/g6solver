@@ -51,6 +51,8 @@ observed is empty; missing uses only the kind's optional names and its allowed i
 schema is still exactly `workflow.event.v1`, and the kind and data must pass the registry together.
 Events without `w_version` keep their historical rules. A search of the release base 1744ed40 found no event
 carrying that key.
+Years 0001 through 9999 are supported. Canonical time is formatted from numeric components with four year digits,
+without relying on the platform C library's year padding. Non-text caller times are `envelope_invalid`.
 
 `WriteResult` has `status` (`written`, `duplicate`, `missing`, `off`), `event_id`, `occurrence_id`, `seq` and
 `missing` (closed codes). Optional absence names live in the stored envelope; the result includes them for a
@@ -62,7 +64,8 @@ before write admission or session creation; its chain must contain a run before 
 A False append is `append_failed`, never `written`.
 Caller `at` must equal its own parse-and-render in the record's UTC format (`%Y-%m-%dT%H:%M:%SZ`) and be no later
 than the writer's clock plus 60 seconds for a new occurrence; noncanonical, empty and further-future new values
-are `envelope_invalid`. Retry lookup precedes that bound: a matching stored time remains a duplicate even after
+are `envelope_invalid`. A caller's `at` in the past is accepted. It does not
+change how long the session's files are kept: that runs from the write (storage policy). Retry lookup precedes that bound: a matching stored time remains a duplicate even after
 the writer's clock has moved backwards. A changed supplied time is `retry_mismatch`.
 
 Omit `occurrence_id` to mint a new host occurrence. Save the returned digest and pass it on retry: a retry finds
@@ -75,6 +78,10 @@ data, only `seq` is ignored. Writer-derived envelope `missing` names are ignored
 writer-generated value is ignored too. A close preserves the caller's supplied completeness flags for exact retry
 identity. Writer-derived `sequence_gap`, `count_mismatch` or `storage_limit` makes the close incomplete regardless
 of those flags. Retry the original call; changing either supplied flag returns `retry_mismatch`.
+Comparison uses the canonical JSON bytes that would be stored: an integer 1 and a float 1.0 differ.
+A matching retried close beside a damaged index returns `session_invalid` if its index cannot be closed again;
+the stored close is unchanged. A busy run lock is `lock_failed` at both lookup and append; damage remains
+`record_unreadable`. A position reserved before a busy append remains a gap.
 
 Digest preimages are explicit where this writer makes them:
 
@@ -94,6 +101,8 @@ Digest preimages are explicit where this writer makes them:
 A digest names bytes. It is no evidence of content quality, execution, correctness, approval or delivery.
 A digest field carries 32 bytes of the caller's choice. It is no barrier against a caller encoding content as
 a digest, including hex-encoded text. The trust boundary is that callers are G6's own packages.
+Next-stage caller note: `check_observed.hypothesis` remains H; this stage installs no diagnose-to-record caller wiring.
+Cost: a caller holding a shorter hypothesis id must pass the SHA-256 of that id's UTF-8 bytes.
 
 The sequence index is `ProjectRecord.root/sessions/<session_id>.json`. Its only fields are
 `schema:workflow_session_v1`, `session_id`, `next_seq`, `current_task`, `closed`. Existing artifact/loop locks
@@ -116,6 +125,8 @@ It also charges 16 extra bytes per event to cover growth of the chain position i
 the scan and append. `reserve_sequence(record, session_id, task)` acquires the writer gate and charges one reserved
 position without an event, preserving bytes and touched runs. With `accounting=body`, the caller holds the gate;
 the body must be valid and cover the next position. Both forms sync accounting before the index.
+The bare form raises `SessionRefused("storage_limit")` at the ordinary event or byte bound, before either write;
+it cannot consume the positions reserved for markers and the close. The typed writer supplies accounting for those.
 If the index is ahead of accounting (including missing
 accounting), the writer conservatively charges those positions as reservations without events. It never reuses
 them; later facts and an incomplete close can follow. No missing event bytes are invented or unrelated runs read.
@@ -123,6 +134,55 @@ If a crash leaves accounting before the first index write, orphan accounting age
 An append reads each listed run and the target at most once beyond the existing record append's own read; it
 never scans unrelated tasks. Accounting has exactly the index's lifetime and is removed with it. Cleanup skips an
 accounting path already removed with its index; successful task deletion reports `deleted`, failed removal `incomplete`.
+Run and task deletion scrub readable session files naming the scope; unreadable files and parts are left exactly
+as they are and never admit a target or fail deletion. An unrelated readable file is not rewritten or locked beyond
+its read. A matching file that cannot be changed leaves deletion incomplete.
+A busy gate permits only a read-only observation to identify an unfinished target; changes require the gate,
+then index lock and a fresh read. Unrelated or unreadable files still do not make deletion unfinished.
+A deleted current task is replaced from remaining accounting pairs, lexically first, else from retained typed events
+of that session; with neither,
+the readable pair goes whole. Counters and issued positions remain conservative. Parts are checked independently.
+Expiry is a separate whole-pair step: it uses the retained-event scan and index/representative mtime, saves bytes for
+rollback, and never needs accounting or parts to parse. A rollback and a deletion's scrub give each file back the
+time it had. A pair with a file that is not a plain file is left as it is by expiry. An orphan accounting part has the index's lifetime too.
+Preserving rewrites stage a distinct opaque-id `.json.part` beside the pair; a stopped stage remains discoverable
+by session expiry, and a normal return removes it without overwriting an unreadable existing part.
+
+Deletion drops exports before stripping entries or removing the scope's own files. After removing those files it
+lists sessions, taking one writer gate then index lock at a time. It lists again until a pass finds no readable
+reference, at most three passes; otherwise incomplete. It never freezes every gate.
+Task and run deletion drops exports again after the sessions step, before the final receipt. Project deletion also removes
+its own files before taking each known session gate to remove that pair, and finally removes session sidecars.
+The project-wide retained-event scan is lazy, once, only for affected sessions without remaining accounting tasks.
+A failed scan makes only those sessions unfinished; the message says another part of the record cannot be read.
+The writer checks the reserved run still exists after reservation while holding its gate. If absent, it withdraws
+its reservation and returns the existing envelope_invalid code (also for a deleted project). A file that was not
+there before the reservation is not there after the withdrawal. A writer that checks
+before removal has its files on disk when deletion lists; one checking after removal takes them back. Together
+these leave no readable session reference to the deleted run, without a freeze of all gates.
+
+An unfinished deletion reports its actual removal count and unfinished steps, with ask-again words in corrections
+and the MCP next step too. A readable session-only reference remains a target, including a stale part. Only a deletion's own deletion_unfinished line admits its retry; a completed line admits nothing.
+A retry admitted only by its line keeps the exports, removes nothing and completes with the earlier count.
+With no project folder, refusal creates nothing, locks included; with an existing
+folder it writes no record data. A started deletion leaves deletion_unfinished and merges only into that unfinished
+line on retry. Completion changes it to deletion_requested with the accumulated count and completion time; completed
+lines are never merged into later deletions. A successful second final receipt write means deleted. Receipt counts must be integers, never bool; a line that is not a receipt is dropped at the next
+write and the other lines are kept. Expiry takes the deletion receipt lock before it removes anything and holds
+it to its receipt; while the lock is busy it removes nothing, and it never raises a lock or file error. Busy chain locks and failed rewrites never authorise whole-file removal;
+only a chain read and found unreadable goes whole. A rewrite that keeps some entries and stopped part-way reads
+as before or as after, never as unreadable. An unopenable run lock is record_unreadable; a timed-out opened
+lock is lock_failed. Removal and pruning decide from lstat and unlink links/reparse points without following them.
+The reply counts this request. The storage policy is workflow-storage.v6.
+
+A task/run deletion cannot scrub a session file G6 cannot read.
+Cost: any task/run id inside it stays until that file goes at expiry or with the project.
+Expiry does not scrub expired task/run ids from retained session accounting.
+Cost: the ids last as long as that session's files.
+If both final receipt writes fail, or the G6 process ends during a deletion, or a rewrite of a
+kept file stops between its two moves, the line stays deletion_unfinished and asking again completes it.
+Cost: some or all of what that request removed is not counted, so the completed count can be lower than what
+was removed.
 
 Bounds are 20,000 new events and 8 MiB of new bytes per session across runs and tasks. Byte accounting includes
 the complete existing JSON ledger lines and LF separators for new session events, including envelope and chain
@@ -136,6 +196,8 @@ anchor exists, the writer records an incomplete `budget_snapshot` with `executio
 execution fields are missing placeholders, not measured zero usage or execution caps. Writer markers have
 `host_observed` provenance and the writer's current time, empty baseline/artifact digests,
 no refs, invocation id or elapsed time from the refused call. Their session, phase and identities locate the limit.
+With several recorded budget snapshots, the storage marker names the greatest session `seq`; an event-id lexical
+tie-break makes the selection deterministic even for direct helper calls. Run enumeration order has no effect.
 Storage enforcement uses only the event/byte limits above. No settlements are merged into invented aggregates: an omitted settlement is
 missing. `storage_limit` is returned only after its marker exists. If the reserve itself cannot fit the marker,
 the result is `append_failed`; disk and lock failures likewise retain their failure codes.
@@ -162,13 +224,14 @@ V-9: A damaged run anywhere in the project prevents expiry from removing session
 Cost: expired indexes and accounting may remain until the damaged run is explicitly removed.
 
 V-10: A damaged run once touched by a session stops later typed writes for that session, including in another task.
-Cost: the caller receives `record_unreadable` until that listed run is removed; the touched-run list does not shrink.
+Cost: the caller receives `record_unreadable` until that listed run is removed; deletion scrubs its touched identity.
 
 V-11: Sessions racing for one event id can both pass lookup; the loser reserves a position and gets `append_failed`.
 Cost: the losing session has a gap, rather than a pre-reservation `event_id_conflict`; nothing is reported written.
 
-V-15: Unreadable orphan accounting and malformed indexes are retained because cleanup cannot establish ownership.
-Cost: automatic expiry may keep those small files indefinitely; explicit project deletion can remove them.
+V-15: Task/run deletion leaves unreadable session files untouched; expiry uses their representative age without parsing.
+A session file that is not a plain file is left by expiry too.
+Cost: an id in an unreadable file survives task/run deletion until session expiry or project deletion.
 
 V-16: A valid typed event appended outside `append_typed` with an unissued position makes that session invalid.
 Cost: every G6 package must use `append_typed`; later calls otherwise return `session_invalid`.
@@ -178,6 +241,9 @@ Cost: stored events are checked on read, so tightening the table can make existi
 
 Measured cost: each append re-reads its run file; the second review measured about 1 second at 5,000 events.
 Cost: concurrent writers of one session can time out on the 5-second lock from about that size.
+
+Measured contention in review 3: at about 25,000 entries in one run, 7 of 21 concurrent appends were refused; none at 6,000.
+Cost: busy run locks return `lock_failed`; an append already reserved leaves a gap and needs a later occurrence.
 
 Callers must keep a session's typed events far below the bound until a later change removes the per-append re-read.
 The release-base reader can refuse this branch's new `source` fields and new Ref kinds; older copies cannot be
