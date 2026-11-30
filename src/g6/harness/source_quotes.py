@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from g6.core.cloud_consent import sha256
-from g6.harness.workflow import typed_writer
+from g6.harness.workflow import typed_schema, typed_writer
 from g6.harness.workflow_boundary import EventBoundary
 
 
@@ -16,6 +16,10 @@ def check(source: bytes, quote: bytes, offset: int) -> bool:
 def record(boundary: EventBoundary, source: bytes, quote: bytes, offset: int, source_class: str, *,
            artifact_sha256: str, requirement_sha256: str | None = None) -> typed_writer.WriteResult:
     """Observe a quote against the host's reviewed patch; retain no text in the event."""
+    if not typed_schema.accepts("H", artifact_sha256):
+        return typed_writer.WriteResult("missing", missing=("envelope_invalid",))
+    if type(source) is not bytes or type(quote) is not bytes:
+        return typed_writer.WriteResult("missing", missing=("field_type",))
     data = dict(source_sha256=sha256(source), quote_sha256=sha256(quote), offset=offset, length=len(quote),
                 match=check(source, quote, offset), source_class=source_class)
     if requirement_sha256 is not None:
