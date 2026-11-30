@@ -131,7 +131,8 @@ def test_protected_secret_scan_member_is_refused_before_hash(monkeypatch):
     from g6.self_training.merge_gate import ProtectedSet
     root = Path(g6.__file__).absolute().parents[1]
     policy = ProtectedSet(("gate",), ("g6/pinned.pem",))
-    monkeypatch.setattr(inventory, "_walk", lambda *a: iter(((Listed("g6/pinned.pem", metadata()), True),)))
+    # R-SD2: _walk yields names relative to the package top.
+    monkeypatch.setattr(inventory, "_walk", lambda *a: iter(((Listed("pinned.pem", metadata()), True),)))
     monkeypatch.setattr(merge_evidence_gate, "protected_set", lambda: policy)
     monkeypatch.setattr(inventory, "_entry", lambda *a, **k: pytest.fail("refused member reached the reader"))
     inv = inventory.ProtectedInventory(root, policy, (), None, (), "complete")
@@ -342,7 +343,8 @@ def test_only_immediate_generated_bytecode_is_excluded(monkeypatch, relative, li
     from g6.distill import merge_evidence_gate
     from g6.self_training.merge_gate import ProtectedSet
     root = Path(g6.__file__).absolute().parents[1]
-    name = Listed(relative, metadata())
+    # R-SD2: _walk yields names relative to the package top.
+    name = Listed(relative.removeprefix("g6/"), metadata())
     monkeypatch.setattr(inventory, "_walk", lambda *a: iter(((name, True),)))
     monkeypatch.setattr(inventory, "_bound_paths", lambda *a: ())
     policy = ProtectedSet(("gate",), (relative,))
@@ -367,7 +369,7 @@ def test_only_immediate_generated_bytecode_is_excluded(monkeypatch, relative, li
 
 
 def test_exact_file_bound_and_contract_agree(monkeypatch):
-    """W4G-7: the exact file/byte bounds complete; time stops at two seconds."""
+    """W4G-7: exact file/byte bounds complete; R-SD4 splits the time allowances."""
     monkeypatch.setattr(inventory.time, "monotonic", lambda: 0)
     scan = inventory._Scan()
     scan.files, scan.bytes = 50_000, 64 * 1024 * 1024
@@ -380,11 +382,20 @@ def test_exact_file_bound_and_contract_agree(monkeypatch):
     with pytest.raises(inventory._Partial):
         scan.check()
     scan.bytes -= 1
-    monkeypatch.setattr(inventory.time, "monotonic", lambda: 2)
+    # R-SD4: each clock stops exactly at its own allowance.
+    composition = inventory._Scan(composition=True)
+    monkeypatch.setattr(inventory.time, "monotonic", lambda: 9.999)
+    scan.check()
+    monkeypatch.setattr(inventory.time, "monotonic", lambda: 10)
     with pytest.raises(inventory._Partial):
         scan.check()
+    monkeypatch.setattr(inventory.time, "monotonic", lambda: 29.999)
+    composition.check()
+    monkeypatch.setattr(inventory.time, "monotonic", lambda: 30)
+    with pytest.raises(inventory._Partial):
+        composition.check()
     text = " ".join(Path("docs/product_global_specs/w4_foundation_contract.md").read_text(encoding="utf-8").split())
-    assert "Each side stops claiming completeness at 2 seconds, above 50,000 enumerated files or above 64 MiB of content reads." in text
+    assert "A composition stops claiming completeness at 30 seconds and a hash pass at 10 seconds; each stops above 50,000 enumerated files or above 64 MiB of content reads." in text
 
 
 @pytest.mark.parametrize("status", ["incomplete", "unsafe"])
