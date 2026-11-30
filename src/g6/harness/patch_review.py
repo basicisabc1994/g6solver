@@ -275,6 +275,8 @@ CONFIRMED_NOTE = ("each expectation is a question G6 asked and the option the pe
                   "only, whatever scope was confirmed, and a model's result is never among these")
 DEFECT_CODES = frozenset({"check_failed", "derived_test_regressed", STRUCTURAL_DEFECT, CONFIRMED_FAILED,
                           "library_defect_detected"})
+NO_CHANGE_SKIP = ("the working tree shows no change against the base commit, so there is nothing to propose "
+                  "a check for")
 INTEGRITY_SKIP = ("the review found an integrity problem, so the checks would run under tests or a test runner that "
                   "may be weakened")
 TIER_3_ADEQUACY = ("tier 3: mutation of the changed lines ran only for test adequacy (assessment.completion."
@@ -987,6 +989,9 @@ def review_patch(repo: str | Path, *, task: str, requirements: list[dict], tests
     With no ``search``, an available model proposes checks in ``templates_first`` configuration: ``llm`` (Python
     only), else the model configured for G6. ``G6_DISABLE_LLM`` disables this default. Explicit ``search`` keeps its
     settings, including ``propose=False`` unless asked; what a model proposes stays untrusted.
+    The proposer asks after tier 2 and the base-commit run.
+    Limit: the checks of what the person confirmed run after the proposer and the checks it proposed, in the time
+    that is left; when that time is spent they are reported as not enforced.
     Optional ``confirmed`` (Python only; over MCP, G6 reads it from the task's question store): the standard of the
     expectations the person confirmed for this task (``g6.harness.confirmed_expectation.ExpectationStandard``), each
     enforced on the patch as its one example.v1 check (``g6.harness.confirmed_checks``); with none, nothing of it runs.
@@ -1383,73 +1388,28 @@ def _assess(root, change, stated, ids, stated_ids, norm, before, artifact, task,
     # reading fails on is an activity's error (review I2).
     stopped: list[dict] = []   # each search stage that stopped on an error in G6's own work
     instances, proposed, placed = list(instances), list(proposed), dict(placed or {})
-    proposer = proposals = None
-    default_activity = None
-    if default_propose:
-        from g6.harness import verification_proposer, verification_search
-
-        why = "model calls are disabled by G6_DISABLE_LLM" if os.environ.get("G6_DISABLE_LLM") else ""
-        if not why:
-            llm = llm if llm is not None else _stage(stopped, "resolving the proposer's model",
-                                                    verification_proposer.default_caller)
-            why = verification_proposer.unavailable(llm)
-        if why:
-            proposals = verification_proposer.Proposals()
-            proposals.activities.append({"activity": "the proposer", "result": "skipped", "reason": why,
-                                         "seconds": 0.0, "model_calls": 0})
-        else:
-            config = {**verification_search.search_config(None), "propose": True}
-            default_activity = {"activity": "the proposer (default: a model was available)",
-                                "result": "skipped", "seconds": 0.0, "model_calls": 0}
-    if config is not None and config["propose"]:   # VS-5: what a model proposes joins the caller's, as untrusted data
-        from g6.harness import verification_proposer, verification_search
-        proposer = _stage(stopped, "the proposer", verification_proposer.Proposer,
-                          root, change, stated, config, llm=llm, deadline=deadline,
-                          room=verification_search.MAX_CHECKS - len(instances) - len(proposed),
-                          skip=INTEGRITY_SKIP if any(r["stage"] == "integrity" for r in reasons) else "")
-        if proposer is not None:
-            proposals = proposer.found
-            if default_activity is not None:
-                proposals.activities.append(default_activity)
-            instances += _stage(stopped, "the proposer's template instances", proposer.templates) or []
-        elif default_activity is not None:
-            default_activity["reason"] = stopped[-1]["reason"]
-            proposals = verification_proposer.Proposals(activities=[default_activity])
     prepared = None
     if instances:
         from g6.harness import verification_templates
         prepared = _stage(stopped, "reading the template instances", verification_templates.prepare, root, change,
                           instances, enabled=config["templates"], deadline=deadline, roots=roots)
-    if proposer is not None:   # then the scenarios and the free-form checks, where no proposed instance applied
-        mine = {one.id for one in proposals.instances}
-        applied = {a["requirement"] for a in (prepared.activities if prepared is not None else [])
-                   if a.get("check") in mine and a.get("result") not in ("refused", "error", "skipped")}
-        applied |= {item["instance"].requirement_id for item in (prepared.formal if prepared is not None else [])
-                    if item["instance"].id in mine}
-        applied |= {one.requirement_id for one in (prepared.checks if prepared is not None else []) if one.id in mine}
-        if _stage(stopped, "the proposer's free-form checks", proposer.rest, applied) is not None:
-            proposed += proposals.checks
-            placed.update(proposals.placed)
-        if default_activity is not None:
-            default_activity["result"] = "ran" if proposals.calls else "skipped"
-            if not proposals.calls:
-                default_activity["reason"] = proposer.ready or proposer.stopped or next(
-                    (a["reason"] for a in proposals.activities if a.get("reason")), "no model request was sent")
     # Verification search's structural checks (forbidden_dependency.v1), read from the files: one against a stated
     # contract that finds an import the patch adds and the contract forbids fails its requirement; one that finds none
     # passes no requirement (the owner's ruling R-C1); an instance a model proposed decides nothing, whatever contract
     # it names (reviewer B's B1).
-    structural = list(prepared.structural) if prepared is not None else []
-    for found in structural:
-        if found["verdict"] == FAILED:
-            reasons.append({"stage": "tier_1", "code": STRUCTURAL_DEFECT, "detail": found["detail"]})
-            defects.append({"code": STRUCTURAL_DEFECT, "node": found["id"], "detail": found["detail"],
-                            "provenance": STRUCTURAL, "contract_provenance": found["contract_provenance"],
-                            "reproduction": found["reproduction"]})
-        elif found["verdict"] == "counterexample":
-            reason("evidence", "unconfirmed_counterexample", f"{found['id']} (an instance of forbidden_dependency.v1 "
-                   "a model proposed): the patch adds an import its contract forbids; unconfirmed: a model's "
-                   "proposal decides no requirement, and the imports are in assessment.completion")
+    def structural_results(part):
+        for found in (part.structural if part is not None else []):
+            if found["verdict"] == FAILED:
+                reasons.append({"stage": "tier_1", "code": STRUCTURAL_DEFECT, "detail": found["detail"]})
+                defects.append({"code": STRUCTURAL_DEFECT, "node": found["id"], "detail": found["detail"],
+                                "provenance": STRUCTURAL, "contract_provenance": found["contract_provenance"],
+                                "reproduction": found["reproduction"]})
+            elif found["verdict"] == "counterexample":
+                reason("evidence", "unconfirmed_counterexample", f"{found['id']} (an instance of forbidden_dependency.v1 "
+                       "a model proposed): the patch adds an import its contract forbids; unconfirmed: a model's "
+                       "proposal decides no requirement, and the imports are in assessment.completion")
+
+    structural_results(prepared)
 
     # Tier 2: the tests that touch the changed modules, only when tier 1 found no integrity problem and no defect.
     second: dict = {}
@@ -1504,6 +1464,78 @@ def _assess(root, change, stated, ids, stated_ids, norm, before, artifact, task,
         reason("evidence", "patch_imports_missing_module", MISSING_IMPORT_REASON.format(names=", ".join(missing)))
     asks = [*(MISSING_IMPORT_ASK.format(name=name) for name in missing), *asks]
     follow_ups = [*asks, *_at_base(change, stated, norm, verdicts, deadline, reasons, runs, skipped, unknowns, roots)]
+    proposer = proposals = None
+    default_activity = None
+    if default_propose:
+        from g6.harness import verification_proposer, verification_search
+
+        why = "model calls are disabled by G6_DISABLE_LLM" if os.environ.get("G6_DISABLE_LLM") else ""
+        if not why:
+            try:
+                llm = llm if llm is not None else verification_proposer.default_caller()
+            except (*LETS_THROUGH, repo_tests.RepoRefused):
+                raise
+            except Exception as exc:
+                text = " ".join(str(exc).split())[:300] or type(exc).__name__
+                why = "the configured model cannot be used: " + text
+            else:
+                why = verification_proposer.unavailable(llm)
+        if why:
+            proposals = verification_proposer.Proposals(built=False)
+            proposals.activities.append({"activity": "the proposer", "result": "skipped", "reason": why,
+                                         "seconds": 0.0, "model_calls": 0})
+        else:
+            config = {**verification_search.search_config(None), "propose": True}
+            default_activity = {"activity": "the proposer (default: a model was available)",
+                                "result": "skipped", "seconds": 0.0, "model_calls": 0}
+    if config is not None and config["propose"]:   # VS-5: what a model proposes joins the caller's, as untrusted data
+        from g6.harness import verification_proposer, verification_search
+        proposer = _stage(stopped, "the proposer", verification_proposer.Proposer,
+                          root, change, stated, config, llm=llm, deadline=deadline,
+                          room=verification_search.MAX_CHECKS - len(instances) - len(proposed),
+                          skip=INTEGRITY_SKIP if any(r["stage"] == "integrity" for r in reasons) else
+                          NO_CHANGE_SKIP if not change.files else "")
+        if proposer is not None:
+            proposals = proposer.found
+            if default_activity is not None:
+                proposals.activities.append(default_activity)
+            added = _stage(stopped, "the proposer's template instances", proposer.templates) or []
+            instances += added
+            more = None
+            if added:
+                from g6.harness import verification_templates
+                more = _stage(stopped, "reading the template instances", verification_templates.prepare,
+                              root, change, added, enabled=config["templates"], deadline=deadline, roots=roots)
+            structural_results(more)
+            if prepared is None:
+                prepared = more
+            elif more is not None:
+                for field in ("checks", "structural", "activities", "formal", "symbolic"):
+                    getattr(prepared, field).extend(getattr(more, field))
+                prepared.placed.update(more.placed)
+                prepared.origins.update(more.origins)
+                prepared.instances += more.instances
+                if prepared.tree is None:
+                    prepared.tree = more.tree
+        elif default_activity is not None:
+            default_activity["reason"] = stopped[-1]["reason"]
+            proposals = verification_proposer.Proposals(activities=[default_activity], built=False)
+    if proposer is not None:   # then the scenarios and the free-form checks, where no proposed instance applied
+        mine = {one.id for one in proposals.instances}
+        applied = {a["requirement"] for a in (prepared.activities if prepared is not None else [])
+                   if a.get("check") in mine and a.get("result") not in ("refused", "error", "skipped")}
+        applied |= {item["instance"].requirement_id for item in (prepared.formal if prepared is not None else [])
+                    if item["instance"].id in mine}
+        applied |= {one.requirement_id for one in (prepared.checks if prepared is not None else []) if one.id in mine}
+        if _stage(stopped, "the proposer's free-form checks", proposer.rest, applied) is not None:
+            proposed += proposals.checks
+            placed.update(proposals.placed)
+        if default_activity is not None:
+            default_activity["result"] = "ran" if proposals.calls else "skipped"
+            if not proposals.calls:
+                default_activity["reason"] = proposer.ready or proposer.stopped or next(
+                    (a["reason"] for a in proposals.activities if a.get("reason")), "no model request was sent")
+    structural = list(prepared.structural) if prepared is not None else []
     search = None
     formal = None
     # Each search stage through _stage: what G6's own work raises is its activity's error, never the review's (I2).
@@ -2039,7 +2071,8 @@ def _reply(change, evaluated, reasons, unknowns, runs, skipped, receipts, ran, g
         "scope": {"artifact_digest": artifact, "base_commit": change.base_commit, "changed_files": list(change.files),
                   "environment": environment, "checks_run": runs, "checks_skipped": skipped, "receipts": receipts,
                   "assumptions": assumptions,
-                  # the search configuration (protocol item 1): what ran besides the stated checks, and no model call
+                  # the search configuration (protocol item 1): what ran besides the stated checks,
+                  # with the number of model calls
                   "search": {**verification_search.shown_config(config or verification_search.search_config(None)),
                              **{"template_instances": 0, "proposed_checks": 0, "model_calls": 0, **(counts or {})}},
                   "import_roots": list(roots), "seconds": round(time.monotonic() - started, 3)},
