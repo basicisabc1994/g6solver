@@ -812,7 +812,10 @@ def card_lines(value: dict) -> list[str]:
     named = "; ".join(f"{r['count']} {r['what']} by {code(r['by'])} inside {code(r['isolation'])}" for r in runs)
     model = (" (" + checked["model_relation"] + "; it did not see the agent's reasoning)"
              if any(r["by"].startswith("reviewer:") for r in runs) else
-             " No model was asked." if checked.get("model_calls") == 0 else " Model calls: not recorded.")
+             " No model was asked." if checked.get("model_calls") == 0 else
+             f" Model calls: {checked['model_calls']}." if isinstance(checked.get("model_calls"), int)
+             and not isinstance(checked["model_calls"], bool) and checked["model_calls"] > 0 else
+             " Model calls: not recorded.")
     caught, missing, needs = value["caught"], value["not_checked"], value["needs_you"]
     def count(number):
         return "not recorded" if number is None else str(number)
