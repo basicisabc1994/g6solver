@@ -19,6 +19,24 @@ from tests.workflow.kit import OTHER_TASK, PROJECT, T0, TASK, event, started
 MARK = "ZEBRA-MARKER-7731"
 
 
+def test_incomplete_mcp_deletion_reports_progress_and_remaining_work(monkeypatch):
+    # D-1: the reply must carry the lifecycle's truthful unfinished wording, keeping its result codes.
+    import asyncio
+    from contextlib import nullcontext
+    from g6.mcp import consent, consent_transport, workflow
+    result = {"status": "incomplete", "removed": 2,
+              "why": "Removed 2 record files or bound entries; session files and the receipt remain unfinished."}
+    async def accepted(*args):
+        return "accept", {"confirm": "delete", "name": "person"}, None
+    monkeypatch.setattr(workflow, "_project", lambda repo: PROJECT)
+    monkeypatch.setattr(consent, "elicit", accepted)
+    monkeypatch.setattr(consent_transport, "consent_form", nullcontext)
+    monkeypatch.setattr(lifecycle, "delete", lambda *args, **kwargs: result)
+    monkeypatch.setattr(workflow, "_reply", lambda project, operation, value, words, guidance: (value, words))
+    value, words = asyncio.run(workflow.delete("synthetic", None, scope="project"))
+    assert value is result and words == result["why"]
+
+
 def _folder(home) -> Path:
     return home / "workflow" / PROJECT
 

@@ -659,3 +659,95 @@ def test_release_base_reader_refuses_new_source_fields_and_ref_kinds(memory_writ
     reader.run_chain = record.run_chain
     with pytest.raises(old.EventRefused):
         reader.events()
+
+
+def test_retry_compares_canonical_number_bytes(memory_writer):
+    # D-5: Python mapping equality loses the stored difference between 1 and 1.0.
+    record, events, state, _ = memory_writer
+    payload = {k: v for k, v in sample("entry_finished").items() if k not in tw.schema.COMMON}
+    payload["seconds"] = 1
+    first = tw.append_typed(record, TASK, RUN, "entry_finished", session_id=SESSION, phase="unknown", data=payload)
+    result = tw.append_typed(record, TASK, RUN, "entry_finished", session_id=SESSION, phase="unknown",
+                             data={**payload, "seconds": 1.0}, occurrence_id=first.occurrence_id)
+    assert result.missing == ("retry_mismatch",)
+    assert len(events) == state["next_seq"] == 1
+
+
+@pytest.mark.parametrize("stamp", [20261129, b"2026-11-29T00:00:00Z", object()])
+def test_nontext_time_is_envelope_invalid(memory_writer, stamp):
+    # D-5: a TypeError from strptime must not become internal_error.
+    assert send(memory_writer[0], at=stamp).missing == ("envelope_invalid",)
+
+
+@pytest.mark.parametrize("damage", [ValueError("damaged json"), UnicodeError("damaged bytes")])
+def test_close_retry_with_damaged_index_names_session(memory_writer, monkeypatch, damage):
+    record, events, state, _ = memory_writer
+    payload = dict(turn_count=0, entry_count=0, event_count=1,
+                   inventories_complete=True, meter_complete=True, end="normal")
+    first = tw.append_typed(record, TASK, RUN, "session_close", session_id=SESSION, phase="unknown", data=payload)
+    def fail(*args):
+        raise damage
+    monkeypatch.setattr(tw, "close_session", fail)
+    result = tw.append_typed(record, TASK, RUN, "session_close", session_id=SESSION, phase="unknown", data=payload,
+                             occurrence_id=first.occurrence_id)
+    assert result.status == "duplicate" or result.missing == ("session_invalid",)
+
+
+@pytest.mark.parametrize("step", ["read", "append"])
+def test_busy_chain_lock_keeps_lock_code_and_reserved_gap(memory_writer, monkeypatch, step):
+    # D-4: exercise the real Chain.open translation, with no disk or 5-second wait.
+    from contextlib import contextmanager
+    from g6.harness.workflow import _store
+    record, events, state, _ = memory_writer
+    chain = _store.Chain(Path("unused/run.jsonl"))
+    @contextmanager
+    def busy(path):
+        raise OSError("timed out waiting for lock")
+        yield
+    monkeypatch.setattr(_store, "_locked", busy)
+    monkeypatch.setattr(chain, "exists", lambda: True)
+    monkeypatch.setattr(_store, "admit", lambda path: None)
+    if step == "read":
+        monkeypatch.setattr(record, "run_chain", lambda *args: chain)
+    else:
+        monkeypatch.setattr(record, "append", lambda event: chain.append(event.kind, event.event_id, event.to_body()))
+    assert send(record).missing == ("lock_failed",)
+    assert state["next_seq"] == (step == "append") and events == []
+
+
+def test_storage_budget_selection_uses_greatest_session_position(memory_writer, monkeypatch):
+    # D-8: reversed cross-run enumeration must not select an older snapshot.
+    import dataclasses
+    record, events, state, _ = memory_writer
+    payload = {k: v for k, v in sample("budget_snapshot").items() if k not in tw.schema.COMMON}
+    for _ in range(2):
+        assert tw.append_typed(record, TASK, RUN, "budget_snapshot", session_id=SESSION,
+                               phase="unknown", data=payload).status == "written"
+    events[1] = dataclasses.replace(events[1], run="d" * 32)
+    newest = events[1].event_id
+    monkeypatch.setattr(tw, "_held", lambda *args: (list(reversed(events)), 2000))
+    monkeypatch.setattr(tw, "MAX_EVENTS", 102)
+    assert send(record).missing == ("storage_limit",)
+    assert events[-1].data["budget_event"] == newest
+
+
+def test_small_year_canonical_time_does_not_use_platform_padding(memory_writer, monkeypatch):
+    # D-8: simulate the libc spelling on Linux while running on any platform.
+    from datetime import datetime
+    from g6.harness.workflow import record as rec
+    class Unpadded(datetime):
+        def strftime(self, fmt):
+            return super().strftime(fmt).lstrip("0")
+    monkeypatch.setattr(tw, "datetime", Unpadded)
+    monkeypatch.setattr(rec, "datetime", Unpadded)
+    assert send(memory_writer[0], at="0001-01-01T00:00:00Z").status == "written"
+
+
+def test_short_hypothesis_id_requires_sha256():
+    # D-8: preserve H; next-stage callers must digest their shorter id.
+    from g6.core.cloud_consent import sha256
+    payload = sample("check_observed")
+    payload["hypothesis"] = "b" * 32
+    assert tw.schema.validate("check_observed", payload) == ("field_type",)
+    payload["hypothesis"] = sha256(payload["hypothesis"])
+    assert tw.schema.validate("check_observed", payload) == ()

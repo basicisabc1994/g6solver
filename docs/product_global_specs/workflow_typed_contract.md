@@ -51,6 +51,8 @@ observed is empty; missing uses only the kind's optional names and its allowed i
 schema is still exactly `workflow.event.v1`, and the kind and data must pass the registry together.
 Events without `w_version` keep their historical rules. A search of the release base 1744ed40 found no event
 carrying that key.
+Years 0001 through 9999 are supported. Canonical time is formatted from numeric components with four year digits,
+without relying on the platform C library's year padding. Non-text caller times are `envelope_invalid`.
 
 `WriteResult` has `status` (`written`, `duplicate`, `missing`, `off`), `event_id`, `occurrence_id`, `seq` and
 `missing` (closed codes). Optional absence names live in the stored envelope; the result includes them for a
@@ -75,6 +77,10 @@ data, only `seq` is ignored. Writer-derived envelope `missing` names are ignored
 writer-generated value is ignored too. A close preserves the caller's supplied completeness flags for exact retry
 identity. Writer-derived `sequence_gap`, `count_mismatch` or `storage_limit` makes the close incomplete regardless
 of those flags. Retry the original call; changing either supplied flag returns `retry_mismatch`.
+Comparison uses the canonical JSON bytes that would be stored: an integer 1 and a float 1.0 differ.
+A matching retried close beside a damaged index returns `session_invalid` if its index cannot be closed again;
+the stored close is unchanged. A busy run lock is `lock_failed` at both lookup and append; damage remains
+`record_unreadable`. A position reserved before a busy append remains a gap.
 
 Digest preimages are explicit where this writer makes them:
 
@@ -94,6 +100,8 @@ Digest preimages are explicit where this writer makes them:
 A digest names bytes. It is no evidence of content quality, execution, correctness, approval or delivery.
 A digest field carries 32 bytes of the caller's choice. It is no barrier against a caller encoding content as
 a digest, including hex-encoded text. The trust boundary is that callers are G6's own packages.
+Next-stage caller note: `check_observed.hypothesis` remains H; this stage installs no diagnose-to-record caller wiring.
+Cost: a caller holding a shorter hypothesis id must pass the SHA-256 of that id's UTF-8 bytes.
 
 The sequence index is `ProjectRecord.root/sessions/<session_id>.json`. Its only fields are
 `schema:workflow_session_v1`, `session_id`, `next_seq`, `current_task`, `closed`. Existing artifact/loop locks
@@ -116,6 +124,8 @@ It also charges 16 extra bytes per event to cover growth of the chain position i
 the scan and append. `reserve_sequence(record, session_id, task)` acquires the writer gate and charges one reserved
 position without an event, preserving bytes and touched runs. With `accounting=body`, the caller holds the gate;
 the body must be valid and cover the next position. Both forms sync accounting before the index.
+The bare form raises `SessionRefused("storage_limit")` at the ordinary event or byte bound, before either write;
+it cannot consume the positions reserved for markers and the close. The typed writer supplies accounting for those.
 If the index is ahead of accounting (including missing
 accounting), the writer conservatively charges those positions as reservations without events. It never reuses
 them; later facts and an incomplete close can follow. No missing event bytes are invented or unrelated runs read.
@@ -123,6 +133,21 @@ If a crash leaves accounting before the first index write, orphan accounting age
 An append reads each listed run and the target at most once beyond the existing record append's own read; it
 never scans unrelated tasks. Accounting has exactly the index's lifetime and is removed with it. Cleanup skips an
 accounting path already removed with its index; successful task deletion reports `deleted`, failed removal `incomplete`.
+Run and task deletion scrub the deleted identities from every session's touched pairs and clear a deleted
+`current_task` to the lexically first retained touched task. Conservative counters and issued positions stay.
+When no retained typed event remains, an affected session's index and accounting go together, including parts.
+Both removal and removal-only rewrites hold the writer gate then index lock and roll back the pair on an I/O
+failure. Task/run deletion freezes the existing session gates in session-id order, then reads project session times
+once after removing the target files. Only registered, valid typed events add to or subtract from the lifetime scan.
+An orphan accounting `.part` has the same lifetime as the index, aged from its mtime when no index exists.
+A stale index or accounting part naming a deleted scope is removed even if the committed pair names only retained runs.
+An unfinished deletion reports its actual removal count and the unfinished steps. A session-only reference remains
+a valid deletion target while the record still holds that reference, including in a stale part beside either file.
+Discovery inspects the committed index, committed accounting and both parts under the removal's writer gate and index lock.
+A receipt never makes a task or run a target; asking again after all its files, bound entries and session references
+are gone is refused without writing. One receipt per scope and id is updated across unfinished requests that reached
+removal. A failed last receipt update can leave its earlier count; with nothing held, asking again cannot repair it.
+The reply counts this request.
 
 Bounds are 20,000 new events and 8 MiB of new bytes per session across runs and tasks. Byte accounting includes
 the complete existing JSON ledger lines and LF separators for new session events, including envelope and chain
@@ -136,6 +161,8 @@ anchor exists, the writer records an incomplete `budget_snapshot` with `executio
 execution fields are missing placeholders, not measured zero usage or execution caps. Writer markers have
 `host_observed` provenance and the writer's current time, empty baseline/artifact digests,
 no refs, invocation id or elapsed time from the refused call. Their session, phase and identities locate the limit.
+With several recorded budget snapshots, the storage marker names the greatest session `seq`; an event-id lexical
+tie-break makes the selection deterministic even for direct helper calls. Run enumeration order has no effect.
 Storage enforcement uses only the event/byte limits above. No settlements are merged into invented aggregates: an omitted settlement is
 missing. `storage_limit` is returned only after its marker exists. If the reserve itself cannot fit the marker,
 the result is `append_failed`; disk and lock failures likewise retain their failure codes.
@@ -162,7 +189,7 @@ V-9: A damaged run anywhere in the project prevents expiry from removing session
 Cost: expired indexes and accounting may remain until the damaged run is explicitly removed.
 
 V-10: A damaged run once touched by a session stops later typed writes for that session, including in another task.
-Cost: the caller receives `record_unreadable` until that listed run is removed; the touched-run list does not shrink.
+Cost: the caller receives `record_unreadable` until that listed run is removed; deletion scrubs its touched identity.
 
 V-11: Sessions racing for one event id can both pass lookup; the loser reserves a position and gets `append_failed`.
 Cost: the losing session has a gap, rather than a pre-reservation `event_id_conflict`; nothing is reported written.
@@ -178,6 +205,9 @@ Cost: stored events are checked on read, so tightening the table can make existi
 
 Measured cost: each append re-reads its run file; the second review measured about 1 second at 5,000 events.
 Cost: concurrent writers of one session can time out on the 5-second lock from about that size.
+
+Measured contention in review 3: at about 25,000 entries in one run, 7 of 21 concurrent appends were refused; none at 6,000.
+Cost: busy run locks return `lock_failed`; an append already reserved leaves a gap and needs a later occurrence.
 
 Callers must keep a session's typed events far below the bound until a later change removes the per-append re-read.
 The release-base reader can refuse this branch's new `source` fields and new Ref kinds; older copies cannot be

@@ -1,6 +1,6 @@
 # Workflow record: storage policy
 
-Policy version: `workflow-storage.v4`. A change to any period or rule below is a new version.
+Policy version: `workflow-storage.v5`. A change to any period or rule below is a new version.
 
 ## What this covers
 
@@ -62,9 +62,17 @@ the positions conservatively, preserves their gaps and permits later facts and a
 accounting is refused; it is never rebuilt from unrelated tasks.
 An accounting file left by a crash before the first index write ages from its own mtime, with the same 180-day
 period; cleanup removes it even though no index exists yet.
-Cleanup deletes the index before its accounting and skips the accounting path if that pair has already gone.
-Successful task deletion reports `deleted`. A failed index removal leaves accounting in place and task
-deletion reports `incomplete`, never `deleted`. Expiry reads project session times once, updates that snapshot
+Cleanup removes the index and its accounting as a pair under the writer gate then index lock, restoring the pair
+if a removal or rewrite fails. The index is removed first. Successful task or run deletion reports `deleted`.
+A failed removal reports `incomplete` with the number of record files or bound entries already removed and the
+steps still unfinished. Sidecars are not included in that count. Asking again completes the session part even if
+the run or task files are already gone. Deletion scrubs the task/run identities from every retained session's
+accounting and replaces a deleted `current_task` with the lexically first retained touched task. Counters and
+sequence positions remain conservative. An affected session with no retained typed event loses both files.
+Orphan accounting `.part` files have the index's lifetime too, including expiry and task/run deletion; with no index
+their age runs from their own modification time. Deletion locks existing session gates in session-id order before
+the one project session-time scan; individual updates then hold the index lock, in the writer's order.
+Expiry reads project session times once, updates that snapshot
 when it removes a run, and defers indexes changed since that scan began. It keeps session files if the snapshot
 cannot read a run. Damaged orphan files remain for explicit deletion when their ownership cannot be established.
 Ordinary typed facts stop permanently after the storage marker; only reserve markers and a close follow.
@@ -98,6 +106,16 @@ A deletion or an expiry leaves one line in `receipts.jsonl` with these fields an
 `scope` (run, task or project), `scope_id_sha256` (a digest of the id, not the id), `removed` (how many files, and
 entries taken out of files that stay),
 `at`, and `reason` (`deletion_requested` or `expired`). A receipt cannot name a task's text.
+Before removal starts, deletion creates or reuses one receipt for that scope and id digest. An unfinished request
+keeps that line; each retry updates it with the accumulated removal count and latest request time. Completion
+leaves exactly one line for that scope/id, including when several requests were needed. A task or run no longer
+held by its own files, bound entries or session files is refused without writing; a receipt never makes it a target.
+The committed index, committed accounting and any stale `.part` beside either count as held references, inspected
+under the same writer gate and index lock as removal. A scope named only by a stale part remains a deletion target.
+The line remains subject to receipt retention. If a lock or the initial receipt write fails before removal begins,
+no removal is performed and no new line is required.
+If everything was removed and only the last receipt update failed, asking again is refused.
+Cost: the receipt keeps the count written before that failure, which can undercount the removals.
 
 ## What deletion does not do
 

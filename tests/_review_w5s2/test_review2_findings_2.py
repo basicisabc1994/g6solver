@@ -51,7 +51,10 @@ def test_v8_the_index_and_its_accounting_go_together_or_not_at_all(home, monkeyp
             raise PermissionError("in use")
         return real(self, *args, **kwargs)
     monkeypatch.setattr(pathlib.Path, "unlink", unlink)
-    assert lifecycle.delete(PROJECT, scope="task", ident=TASK, by="reviewer")["status"] == "deleted"
+    # Lead, ruling D-1 (2026-11-30): a deletion whose session file could not be removed did not finish, so its reply
+    # is "incomplete". The review asserted "deleted" here because that is what the stage then said; the claim this
+    # test makes is the last line (the pair stays together and the session can go on).
+    assert lifecycle.delete(PROJECT, scope="task", ident=TASK, by="reviewer")["status"] == "incomplete"
     monkeypatch.undo()
     monkeypatch.setenv("G6_HOME", str(home))
     monkeypatch.setenv("G6_WORKFLOW_RECORD", "on")

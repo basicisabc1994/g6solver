@@ -73,7 +73,13 @@ def event_id(run: str, kind: str, native: str) -> str:
 
 
 def now() -> str:
-    return datetime.now(UTC).strftime(TIME_FORMAT)
+    return format_time(datetime.now(UTC))
+
+
+def format_time(moment: datetime) -> str:
+    """Canonical UTC components, including four year digits on every platform."""
+    return (f"{moment.year:04d}-{moment.month:02d}-{moment.day:02d}T"
+            f"{moment.hour:02d}:{moment.minute:02d}:{moment.second:02d}Z")
 
 
 @dataclass(frozen=True)
@@ -158,7 +164,7 @@ class Event:
         typed = self.kind in REGISTRY and "w_version" in self.data
         if typed and (validate(self.kind, self.data) or self.observed
                       or self.sources != (workflow_source(self.project),)
-                      or parsed_at.strftime(TIME_FORMAT) != self.at
+                      or format_time(parsed_at) != self.at
                       or any(name not in envelope_missing(self.kind) for name in self.missing)
                       or any(not accepts("H", ref.id) for ref in self.refs)):
             raise EventRefused("a typed event follows its closed data and envelope contract")

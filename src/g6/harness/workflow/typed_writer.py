@@ -15,10 +15,11 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Literal
 
-from g6.core.ledger import digest
+from g6.core.ledger import canonical, digest
 from g6.harness.workflow import policy, typed_schema as schema
-from g6.harness.workflow._store import OFF_CODE, RecordOff, RecordUnreadable, admit
-from g6.harness.workflow.record import TIME_FORMAT, Event, EventRefused, ProjectRecord, Ref, event_id, now, workflow_source
+from g6.harness.workflow._store import OFF_CODE, RecordLockFailed, RecordOff, RecordUnreadable, admit
+from g6.harness.workflow.record import (TIME_FORMAT, Event, EventRefused, ProjectRecord, Ref, event_id, format_time,
+                                       now, workflow_source)
 from g6.harness.workflow.session_store import (SessionRefused, close_session, load_accounting, load_session,
                                                reserve_sequence, session_path)
 from g6.workforce.receipt_store import _locked
@@ -120,7 +121,7 @@ def _limit(record: ProjectRecord, event: Event, events: list[Event], size: int, 
     budgets = [e for e in events if e.kind == "budget_snapshot"]
     next_seq = event.data["seq"]
     if budgets:
-        budget_id = budgets[-1].event_id
+        budget_id = max(budgets, key=lambda e: (e.data["seq"], e.event_id)).event_id
     else:
         # A storage limit may be the first fact of a session. Establish an explicitly incomplete budget anchor;
         # zero execution placeholders are missing, never measurements. No execution cap is enforced here.
@@ -189,8 +190,10 @@ def append_typed(record: ProjectRecord, task: str, run: str, kind: str, *, sessi
         clock_text = now()
         clock = datetime.strptime(clock_text, TIME_FORMAT)
         stamp = clock_text if at is None else at
+        if type(stamp) is not str:
+            return WriteResult("missing", ident, occurrence, missing=("envelope_invalid",))
         parsed = datetime.strptime(stamp, TIME_FORMAT)
-        if parsed.strftime(TIME_FORMAT) != stamp:
+        if format_time(parsed) != stamp:
             return WriteResult("missing", ident, occurrence, missing=("envelope_invalid",))
         event = Event(project=record.project, task=task, run=run, event_id=ident, kind=kind, at=stamp,
                       provenance=provenance, sources=(workflow_source(record.project),),
@@ -223,10 +226,10 @@ def append_typed(record: ProjectRecord, task: str, run: str, kind: str, *, sessi
                         body.pop("missing")  # derived optional names and writer-owned incomplete codes
                         if at is None:
                             body.pop("at")  # an omitted timestamp is writer-owned
-                    if old != proposed:
+                    if canonical(old) != canonical(proposed):
                         return WriteResult("missing", ident, occurrence, missing=("retry_mismatch",))
                     if previous.kind == "session_close":
-                        stage = "append"
+                        stage = "session"
                         close_session(record, session_id, task)
                     return WriteResult("duplicate", ident, occurrence, previous.data["seq"], previous.missing)
             if parsed > clock + timedelta(seconds=60):
@@ -275,6 +278,8 @@ def append_typed(record: ProjectRecord, task: str, run: str, kind: str, *, sessi
             return WriteResult("written", ident, occurrence, written.data["seq"], written.missing)
     except RecordOff:
         return WriteResult("off", missing=(OFF_CODE,))
+    except RecordLockFailed:
+        code = "lock_failed"
     except RecordUnreadable:
         code = "record_unreadable"
     except EventRefused:

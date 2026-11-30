@@ -19,7 +19,8 @@ _FILE_NAME = re.compile(r"(\.(jsonl|json|head|lock|part|tmp|new)|RECORD\.md)\Z")
 
 
 def test_session_cleanup_rule_has_a_new_policy_revision():
-    assert policy.POLICY_VERSION == "workflow-storage.v4"
+    assert policy.POLICY_VERSION == "workflow-storage.v5"
+    assert policy.SESSION_DELETION == "unreferenced_after_task_or_run_deletion"
 
 
 def _strings(path: Path) -> set[str]:

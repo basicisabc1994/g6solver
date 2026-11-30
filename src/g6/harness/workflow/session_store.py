@@ -23,7 +23,7 @@ class SessionRefused(ValueError):
     """Only codes this module emits; no stored value is used to construct one."""
 
     def __init__(self, code: str) -> None:
-        if code not in {"session_invalid", "session_closed", "sequence_exhausted"}:
+        if code not in {"session_invalid", "session_closed", "sequence_exhausted", "storage_limit"}:
             code = "session_invalid"
         self.code = code
         super().__init__(code)
@@ -41,9 +41,11 @@ def session_path(record: ProjectRecord, session_id: str) -> Path:
     return record.root / policy.SESSIONS / (session_id + policy.SESSION_SUFFIX)
 
 
-def load_session(record: ProjectRecord, session_id: str, task: str) -> dict:
+def load_session(record: ProjectRecord, session_id: str, task: str, *, part: bool = False) -> dict:
     """Read only the index, while holding its lock; absence starts at zero, damage never does."""
     path = session_path(record, session_id)
+    if part:
+        path = path.with_name(path.name + policy.PART)
     if not accepts("H", task):
         raise SessionRefused("session_invalid")
     if not plain(path):
@@ -58,9 +60,11 @@ def load_session(record: ProjectRecord, session_id: str, task: str) -> dict:
     return body
 
 
-def load_accounting(record: ProjectRecord, session_id: str) -> dict:
+def load_accounting(record: ProjectRecord, session_id: str, *, part: bool = False) -> dict:
     """Closed conservative counters and touched identities, read under the writer gate; no event bodies."""
     path = session_path(record, session_id).with_name(session_id + policy.SESSION_ACCOUNTING)
+    if part:
+        path = path.with_name(path.name + policy.PART)
     if not plain(path):
         return dict(schema=ACCOUNTING_SCHEMA, session_id=session_id, event_count=0, new_bytes=0, runs=[])
     if path.stat().st_size > 4 * 1024 * 1024:
@@ -106,9 +110,14 @@ def reserve_sequence(record: ProjectRecord, session_id: str, task: str, *,
         if seq == MAX_U:
             raise SessionRefused("sequence_exhausted")
         if reservation_only:
+            from g6.harness.workflow import typed_writer
+
             accounting = load_accounting(record, session_id)
             accounting = {**accounting, "event_count": max(accounting["event_count"], seq) + 1}
             _check_accounting(accounting, session_id)
+            if (accounting["event_count"] > typed_writer.MAX_EVENTS - typed_writer.RESERVE_EVENTS
+                    or accounting["new_bytes"] >= typed_writer.MAX_BYTES - typed_writer.RESERVE_BYTES):
+                raise SessionRefused("storage_limit")
         if accounting["event_count"] <= seq:
             raise SessionRefused("session_invalid")
         # Both are durable before append. A crash between these writes can only overstate usage.

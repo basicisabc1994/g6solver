@@ -149,8 +149,11 @@ WRITERS = {
     ("lifecycle", "_prune"): "removal",
     ("lifecycle", "_strip"): "removal",
     ("lifecycle", "_remove_sessions"): "removal",   # a session index goes with its last task, or when it expires
+    ("lifecycle", "_change_session_files"): "removal",   # a session pair rewritten without a deleted id, or put back
+    ("lifecycle", "delete"): "removal",             # the locks that hold a deletion's one scan and its receipt together
     ("_store", "_replace"): "primitive",
     ("_store", "Chain._ledger"): "read",
+    ("lifecycle", "_session_holds"): "read",        # the session locks, to see whether a deleted scope is still named
     ("lifecycle", "apply_corrections"): "read",     # the lock beside the person's own corrections.json
 }
 

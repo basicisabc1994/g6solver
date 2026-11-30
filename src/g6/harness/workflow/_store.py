@@ -59,6 +59,10 @@ class RecordUnreadable(Exception):
                          "the review is not affected. Deleting that part of the record removes it.")
 
 
+class RecordLockFailed(RecordUnreadable):
+    """A chain lock could not be acquired; existing readers retain their closed unreadable interface."""
+
+
 def plain(path: Path) -> bool:
     """Whether ``path`` holds a plain file; False when nothing is there; ``RecordUnreadable`` for anything else."""
     if not os.path.lexists(path):
@@ -172,13 +176,19 @@ class Chain:
         admitted first (``admit``: with the record off, nothing is created); opened to read, it writes nothing."""
         if write:
             admit(self.path)
+        acquired = False
         try:
             with _locked(self.path):
+                acquired = True
                 ledger, behind = self._ledger()
                 if behind and write:
                     write_whole(self.head, ledger.head() + "\n")
                 yield _Open(self, ledger, write)
-        except (OSError, RecursionError, MemoryError):
+        except OSError:
+            if not acquired:
+                raise RecordLockFailed("its lock could not be acquired") from None
+            raise RecordUnreadable("it cannot be opened or written") from None
+        except (RecursionError, MemoryError):
             raise RecordUnreadable("it cannot be opened or written") from None
 
     def entries(self) -> list[dict]:
