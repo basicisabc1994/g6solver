@@ -79,7 +79,7 @@ from typing import Any
 
 from g6.core.discovery import _tokens
 
-STAGES = ("facts", "model_check", "candidates", "next_action", "reroute", "validation", "semantic", "semantic_risk")
+STAGES = ("facts", "model_check", "candidates", "next_action", "reroute", "validation")
 #: ``lexical`` only ranks; ``colbert`` is kept so a call that names it is not broken, and is answered lexically.
 RERANKS = ("lexical", "colbert")
 NOT_OFFERED = ("not offered here: a semantic rerank would depend on what this machine has installed and cached, "
@@ -900,7 +900,7 @@ def _candidate_list(order: list[str], entries: dict[str, dict[str, Any]], acting
     return result, fallback_added, removed
 
 
-@scoped(llm=None)
+@scoped
 def select(task: str, phase: str = "", last_outcome: str = "", considering: Any = "", limit: int = 5,
            rerank: str = "lexical", *, corpus: dict[str, Any] | None = None,
            request_id: str = "", run_id: str = "") -> dict[str, Any]:
@@ -1121,8 +1121,10 @@ def select(task: str, phase: str = "", last_outcome: str = "", considering: Any 
                         "about your task is checked",
                         "Choose a call and make it; the door checks it then. Pass a refusal back as last_outcome to "
                         "reroute.")
-    mechanisms.append(safety.mechanism())
-    mechanisms.append({**risk_reading.mechanism(), "stage": "semantic_risk"})
+    if safety.attempted or safety.by != "floor":
+        mechanisms.append(safety.mechanism())
+    if risk_reading.attempted or risk_reading.by != "floor":
+        mechanisms.append({**risk_reading.mechanism(), "stage": "semantic_risk"})
     evidence = [{"kind": "selection", "corpus_entries": len(entries), "corpus_release": data.get("release", ""),
                  "stages_run": [m["stage"] for m in mechanisms if m["ran"]]}]
     # a deep copy: candidates hold the cached corpus's own objects, which a caller filling in a template must not
