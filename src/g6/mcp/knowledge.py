@@ -42,13 +42,14 @@ def _destination() -> str:
 
 
 def _ok(result: dict[str, Any], sources: tuple[cloud.Source, ...], evidence: list[dict[str, Any]] | None = None,
-        *, schema=SearchResponse) -> dict:
+        *, schema=SearchResponse, note: str = '') -> dict:
     from g6.core.guidance_builders import envelope_fields, warning_card
     from g6.core.external_data import knowledge_quotes
 
     # The producing route supplies the contract even for serialized values.
     reply = {"ok": True, "result": knowledge_quotes(result, schema=schema), **envelope_fields(
-        reliability_label="qualified-draft", warning_card=warning_card(*CARD), evidence=evidence or [])}
+        reliability_label="qualified-draft", warning_card=warning_card(*CARD), evidence=evidence or [],
+        degradation_reason=note)}
     return cloud.bind_output(reply, sources)
 
 
@@ -156,12 +157,15 @@ def register(server: Any, context_type: Any) -> None:
                                   "expires_at": done["expires_at"], "retention": done["retention"],
                                   "listing": label_view(shown.listing_path), "sharing": "not_requested",
                                   "provider": provider}
+        note = ''
         if share:
             try:
                 grant = await request_grant(ctx, consent_scope(done["source"]), provider, label=path)
             except Exception:  # noqa: BLE001 - an unanswered sharing dialog shares nothing; the index stays local
                 grant = {"status": "unavailable"}
             result["sharing"] = grant.get("status", "unavailable")
+            if grant.get('code') == cloud.REQUIRED and grant.get('message'):
+                note = grant['message']
         accepted = ProjectStore(binding).registration(done["source"]).backends   # what the accepted preview lists
         if accepted:
             try:
@@ -172,7 +176,7 @@ def register(server: Any, context_type: Any) -> None:
             except Refused as exc:
                 result["job"] = {"state": "refused", "reason": f"[{exc.code}] {exc.reason}"}
         if result["sharing"] != "granted":
-            return _ok(result, (), schema="knowledge.add")
+            return _ok(result, (), schema="knowledge.add", note=note)
         result.update(label=done["label"], files=done["files"], passages=done["passages"], unread=done["unread"],
                       excluded=done["excluded"])
         return _ok(result, (_summary_source(result),), schema="knowledge.add")
@@ -291,7 +295,10 @@ def register(server: Any, context_type: Any) -> None:
         every G6 process, and every sharing grant for it is revoked. Text already delivered cannot be recalled."""
         try:
             acc = access(host_binding(), "revoke", _destination())
-            return _ok(engine.revoke(acc, source), (), schema=None)
+            result = engine.revoke(acc, source)
+            note = ' '.join(cloud.suspension_words(p) + ' ' + cloud.withdrawn_words(p)
+                            for p in result.get('sharing_revoked_for', ()))
+            return _ok(result, (), schema=None, note=note)
         except (ScopeDenied, Refused) as exc:
             return _refused(exc.code, exc.reason)
 

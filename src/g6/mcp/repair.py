@@ -214,7 +214,8 @@ def block(tool: str, reply: dict[str, Any], *, data: dict[str, Any] | None = Non
     if (capture is not None and capture.refused_provider
             and selector._read(_envelope(reply))["code"] == policy.REQUIRED
             and policy.suspension_notice(capture.refused_provider)):
-        return consent_block(capture.client[1] if capture.client else None, provider=capture.refused_provider)
+        return consent_block(capture.client[1] if capture.client else None, tuple(capture.sources),
+                             provider=capture.refused_provider)
     data = data or corpus.load()
     remedy = selector.remedy_for(_envelope(reply), data) or selector.remedy_for(
         json.dumps({"completion_state": "blocked-escalated"}), data)

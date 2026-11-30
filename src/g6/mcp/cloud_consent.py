@@ -7,7 +7,6 @@ from g6.core.decoder_limits import json_value as _decode_json
 import json
 from copy import deepcopy
 import contextvars
-import re
 import inspect
 from functools import partial, wraps
 from typing import get_origin, get_type_hints
@@ -19,7 +18,7 @@ from g6.core import cloud_consent as policy
 from g6.core.llm import LLMError
 from g6.mcp.consent import request_consent
 
-_PROVIDER = re.compile(r'(?:anthropic:(?:claude_code|api)|openai:(?:codex|api)|openrouter:api|endpoint:[0-9a-f]{64})\Z')
+_PROVIDER = policy.PROVIDER_ID
 _PUBLIC = object()
 _INSIDE: contextvars.ContextVar[bool] = contextvars.ContextVar('g6_tool_body', default=False)
 #: What to record once this call's reply reaches the client (``g6.mcp.repair.observed``), kept by the call's middleware.
@@ -221,17 +220,14 @@ async def client_roots(session) -> tuple:
     return tuple(roots)
 
 
-def _provider_error(provider: str) -> dict | None:
-    if _PROVIDER.fullmatch(provider):
+def _provider_error(provider: str, *, revoking: bool = False) -> dict | None:
+    if _PROVIDER.fullmatch(provider) or (revoking and provider == 'cloud:unknown'):
         return None
     message = ('Use a provider id of the form openai:codex, anthropic:claude_code, openai:api, '
                'anthropic:api, openrouter:api, or endpoint:<64 lowercase hex digits>.')
     capture = policy.calling_capture()
     own = capture.client[0] if capture is not None and capture.client is not None else ''
-    aliases = {'openai:codex': {'codex', 'openai', 'openai:codex'},
-               'anthropic:claude_code': {'claude', 'claude-code', 'claude code', 'claude_code',
-                                         'anthropic', 'anthropic:claude_code'}}
-    if provider.strip().lower() in aliases.get(own, ()):
+    if policy.canonical_provider(provider) == own:
         message += f' For this calling client, use {own}.'
     return {'status': 'invalid', 'code': 'G6_E_CLOUD_CONSENT_INPUT', 'message': message}
 
@@ -277,16 +273,20 @@ async def request_grant(ctx: Any, source: str, provider: str, *, description: st
         if consent.status == 'declined':
             try:
                 recorded = []
-                status = await anyio.to_thread.run_sync(policy._decline, source, provider, revision, recorded)
+                with anyio.CancelScope(shield=True):
+                    status = await anyio.to_thread.run_sync(policy._decline, source, provider, revision, recorded)
             except policy.NegativeNameRefused as exc:
                 return {'status': 'declined', 'code': 'G6_E_CLOUD_CONSENT_INPUT', 'message': str(exc)}
+            except policy.NegativeNameUnsaved:
+                return {'status': 'declined', 'code': policy.STATE_UNAVAILABLE, 'recorded': True,
+                        'message': policy.half_saved_words(provider, 'decline')}
             except Exception:
                 policy.unsaved_suspension(provider, remember='decline')
                 policy.unsaved_decline(scope, provider, remember=True)
                 return unsaved
             declined(session, scope, provider, consent.status)
             result = {'status': status, 'code': policy.REQUIRED, 'sources': recorded,
-                      'message': policy.suspension_words(provider)}
+                      'message': policy.suspension_words(provider) + ' ' + policy.withdrawn_words(provider)}
             if len(recorded) > 1:
                 result['message'] = 'A folder of that name was recorded too. ' + result['message']
             return result
@@ -472,14 +472,25 @@ def register(server, context_type):
     from g6.core.guidance_builders import envelope_fields, warning_card
     from g6.mcp.consent_controls import public_instructions
 
+    def after_no(value, provider):
+        value['rollback_or_containment'] = (
+            f'The "no" for {provider} was recorded before this reply; nothing needs to be rolled back.')
+        return value
+
     def reply(operation, *, revoking="", status=False):
         try:
             result = operation()
             extra = {"suspended_providers": policy.suspensions()} if status else {}
         except policy.NegativeNameRefused as exc:
-            return public_instructions(blocked_reply(f"[G6_E_CLOUD_CONSENT_INPUT] {exc}"))
+            refused = blocked_reply(f"[G6_E_CLOUD_CONSENT_INPUT] {exc}")
+            return public_instructions(after_no(refused, revoking) if revoking != 'cloud:unknown' else refused)
+        except policy.NegativeNameUnsaved:
+            return public_instructions(after_no(blocked_reply(
+                f'[{policy.STATE_UNAVAILABLE}] {policy.half_saved_words(revoking, "revocation")}'), revoking))
         except (LLMError, ValueError, RecursionError, MemoryError):
-            message = (policy.unsaved_suspension_words(revoking, 'revocation') if revoking else
+            message = ('The revocation could not be saved. This process will not return this source to a client '
+                       'G6 cannot name until it ends. Tell the person.' if revoking == 'cloud:unknown' else
+                       policy.unsaved_suspension_words(revoking, 'revocation') if revoking else
                        'Sharing state is unavailable; this operation could not be completed.')
             return public_instructions(blocked_reply(f'[{policy.STATE_UNAVAILABLE}] {message}'))
         capture = policy.current_capture()
@@ -492,9 +503,10 @@ def register(server, context_type):
                 result['sources'] = ['source:' + policy.sha256(scope) for scope in result['sources']]
             if 'provider' in result and not _PROVIDER.fullmatch(result['provider']):
                 result['provider'] = 'cloud:unknown'
-        return {'ok': True, 'result': result, **extra, **envelope_fields(reliability_label='qualified-draft',
+        value = {'ok': True, 'result': result, **extra, **envelope_fields(reliability_label='qualified-draft',
             warning_card=warning_card('G6_E_CLOUD_CONSENT', 'Sharing settings and attempted disclosures.',
                                       'Read the source/provider scope. Revocation stops later sends.'), evidence=[])}
+        return after_no(value, revoking) if revoking else value
 
     async def g6_cloud_grant(source: str, provider: str, ctx) -> dict:
         """Ask in the client dialog before sharing a source/repository with a cloud provider. Sent data cannot be recalled."""
@@ -504,9 +516,11 @@ def register(server, context_type):
             return blocked_reply(f'[{policy.STATE_UNAVAILABLE}] Sharing state is unavailable; '
                                  'this sharing request could not be completed.')
         if result.get('code') == 'G6_E_CLOUD_CONSENT_INPUT':
-            return blocked_reply(f'[G6_E_CLOUD_CONSENT_INPUT] {result["message"]}')
+            value = blocked_reply(f'[G6_E_CLOUD_CONSENT_INPUT] {result["message"]}')
+            return after_no(value, provider) if result['status'] == 'declined' else value
         if result.get('code') == policy.STATE_UNAVAILABLE:
-            return blocked_reply(f'[{policy.STATE_UNAVAILABLE}] {result["message"]}')
+            value = blocked_reply(f'[{policy.STATE_UNAVAILABLE}] {result["message"]}')
+            return after_no(value, provider) if result.get('recorded') else value
         if result['status'] != 'granted':
             previous = result['status'] if result['status'] in ('declined', 'cancelled') else 'did not grant'
             scopes = result.get('sources', [])
@@ -515,8 +529,9 @@ def register(server, context_type):
                 scopes = ['source:' + policy.sha256(scope) for scope in scopes]
             recorded = ' Recorded source identifiers: ' + ', '.join(scopes) + '.' if scopes else ''
             folder = ' ' + result['message'] if result.get('message') else ''
-            return blocked_reply(f'[{policy.REQUIRED}] The person {previous} sharing; no data was sent.'
-                                 + recorded + folder)
+            value = blocked_reply(f'[{policy.REQUIRED}] The person {previous} sharing; no data was sent.'
+                                  + recorded + folder)
+            return after_no(value, provider) if result.get('message') else value
         return reply(lambda: result)
     g6_cloud_grant.__annotations__['ctx'] = context_type
     server.tool()(public_tool(g6_cloud_grant))
@@ -525,7 +540,7 @@ def register(server, context_type):
     @public_tool
     def g6_cloud_revoke(source: str, provider: str) -> dict:
         """Revoke a source/provider grant immediately, without a dialog. Data already sent cannot be recalled."""
-        invalid = _provider_error(provider)
+        invalid = _provider_error(provider, revoking=True)
         if invalid:
             return public_instructions(blocked_reply(f'[G6_E_CLOUD_CONSENT_INPUT] {invalid["message"]}'))
         return reply(lambda: policy.revoke(source, provider), revoking=provider)
