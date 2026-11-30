@@ -3,6 +3,7 @@
 
 The host supplies the folder and review/patch identities, never a model path. The existing session folder lock
 serialises writers. Reservations precede publication: a failed save can consume budget, never replenish it.
+Limit: a review whose first reservation was interrupted between its two writes keeps no further custody; later saves for that review answer `io`.
 """
 from __future__ import annotations
 
@@ -12,17 +13,20 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path, PureWindowsPath
 
-from g6.core.cloud_consent import read_retained, sha256, write_retained
+from g6.core.cloud_consent import sha256, write_retained
 from g6.core.decoder_limits import json_value
 from g6.core.ledger import canonical
-from g6.core.storage import PathRefused, contained, g6_home, plain_file
-from g6.harness.workflow import typed_writer
+from g6.core.storage import PathRefused, contained, plain_file, state_path
+from g6.harness.workflow import typed_schema, typed_writer
 from g6.harness.workflow_boundary import EventBoundary
 from g6.workforce.receipt_store import _locked
 
 MAX_SOURCES = 20
 MAX_SOURCE_BYTES = 64 * 1024
 MAX_OUTPUT_BYTES = 8 * 1024 * 1024
+MAX_NAME_CHARS = 256
+MAX_MANIFEST_BYTES = 512 * 1024
+MAX_MANIFEST_TOTAL_BYTES = 2 * 1024 * 1024
 _HEX = re.compile(r"[0-9a-f]{64}\Z")
 _ZERO = sha256(b"")
 
@@ -44,12 +48,25 @@ def _hash(value) -> bool:
     return type(value) is str and _HEX.fullmatch(value) is not None
 
 
+def _reason(exc) -> str:
+    if isinstance(exc, PathRefused):
+        return "unsafe_path"
+    if isinstance(exc, ValueError) and str(exc) == "digest_mismatch":
+        return "digest_mismatch"
+    return "io"
+
+
 def _session_folder(folder) -> Path:
     # completion_hook.folder() uses this namespace and a 32-hex session name. Do not resolve the supplied root first:
     # contained's refuse_links checks its original spelling, including any ancestors under G6_HOME.
-    home = g6_home().absolute()
+    home = state_path()
     root = contained(home, Path(folder).absolute(), refuse_links=True)
-    relative = root.relative_to(home)
+    try:
+        relative = root.relative_to(home)
+    except PathRefused:
+        raise
+    except ValueError:
+        raise PathRefused("not a completion session folder") from None
     if (len(relative.parts) != 2 or relative.parts[0] != "completion_loop"
             or re.fullmatch(r"[0-9a-f]{32}", relative.parts[1]) is None):
         raise PathRefused("not a completion session folder")
@@ -63,17 +80,34 @@ def _checked(root: Path, path: Path) -> Path:
     return checked
 
 
-def _read_bytes(path: Path, expected: str | None = None) -> bytes:
+def _read_capped(path: Path, cap: int) -> bytes:
+    path.stat()
+    size = plain_file(path).st_size
+    if size > cap:
+        raise ValueError("io")
+    with path.open("rb") as stream:
+        body = stream.read(size + 1)
+    if len(body) > cap:
+        raise ValueError("io")
+    return body
+
+
+def _read_bytes(path: Path, expected: str | None = None, cap: int = MAX_SOURCE_BYTES) -> bytes:
     path.stat()  # Preserve FileNotFoundError; plain_file deliberately wraps it as PathRefused.
-    plain_file(path)
     if expected is None:
         receipt = path.with_suffix(".sha256")
-        plain_file(receipt)
-        expected = receipt.read_text(encoding="ascii")
-    try:
-        return read_retained(path, expected)
-    except ValueError:
+        try:
+            expected = _read_capped(receipt, 64).decode("ascii", errors="replace")
+        except FileNotFoundError:
+            raise ValueError("incomplete") from None
+        except PathRefused:
+            raise
+        except ValueError:
+            raise ValueError("digest_mismatch") from None
+    body = _read_capped(path, cap)
+    if not _hash(expected) or sha256(body) != expected:
         raise ValueError("digest_mismatch") from None
+    return body
 
 
 def _publish(root: Path, path: Path, body: bytes) -> None:
@@ -100,12 +134,14 @@ def _index(path: Path, review: str) -> dict:
         # A stale receipt or interrupted publication is not an empty review.
         if path.with_suffix(".sha256").exists():
             raise ValueError("incomplete index") from None
-        return dict(version=1, review_sha256=review, sources=[], output_bytes=0)
-    if (type(value) is not dict or set(value) != {"version", "review_sha256", "sources", "output_bytes"}
+        return dict(version=1, review_sha256=review, sources=[], output_bytes=0, manifest_bytes=0)
+    if (type(value) is not dict or set(value) != {"version", "review_sha256", "sources", "output_bytes", "manifest_bytes"}
             or type(value["version"]) is not int or value["version"] != 1 or value["review_sha256"] != review
             or type(value["sources"]) is not list or len(value["sources"]) > MAX_SOURCES
             or any(not _hash(h) for h in value["sources"]) or len(set(value["sources"])) != len(value["sources"])
-            or type(value["output_bytes"]) is not int or not 0 <= value["output_bytes"] <= MAX_OUTPUT_BYTES):
+            or type(value["output_bytes"]) is not int or not 0 <= value["output_bytes"] <= MAX_OUTPUT_BYTES
+            or type(value["manifest_bytes"]) is not int
+            or not 0 <= value["manifest_bytes"] <= MAX_MANIFEST_TOTAL_BYTES):
         raise ValueError("invalid index")
     return value
 
@@ -132,7 +168,7 @@ def save(folder, check_source: bytes, manifest: Mapping) -> Saved:
             return error
         for name, body in (*sources.items(), *outputs.items()):
             _binding(name)
-            if type(body) is not bytes:
+            if len(name) > MAX_NAME_CHARS or type(body) is not bytes:
                 return error
         if any(len(body) > MAX_SOURCE_BYTES for body in sources.values()):
             return error
@@ -141,7 +177,8 @@ def save(folder, check_source: bytes, manifest: Mapping) -> Saved:
             return error
         root = _session_folder(folder)
         custody = root / "probe_custody"
-        custody.mkdir(parents=True, exist_ok=True)
+        root.mkdir(parents=True, exist_ok=True, mode=0o700)
+        custody.mkdir(exist_ok=True)
         index = _checked(root, custody / (manifest["review_sha256"] + ".json"))
         _checked(root, index.with_name(index.name + ".lock"))
         with _locked(index):
@@ -160,48 +197,71 @@ def save(folder, check_source: bytes, manifest: Mapping) -> Saved:
                                       retained_bytes=len(part), incomplete=len(part) != len(body))
                 output_blobs[retained_hash] = part
             used = MAX_OUTPUT_BYTES - state["output_bytes"] - remaining
+            body = dict(version=1, review_sha256=manifest["review_sha256"], artifact_sha256=patch,
+                        check_sha256=check_hash, sources={name: sha256(body) for name, body in sources.items()},
+                        outputs=retained, metadata=json_value(metadata))
+            encoded = canonical(body).encode("utf-8")
+            m = len(encoded)
+            if state["manifest_bytes"] + m > MAX_MANIFEST_TOTAL_BYTES:
+                return error
             # Reserve first. Interruption may waste budget but cannot allow an extra file/output through.
-            state.update(sources=sorted(names), output_bytes=state["output_bytes"] + used)
+            state.update(sources=sorted(names), output_bytes=state["output_bytes"] + used,
+                         manifest_bytes=state["manifest_bytes"] + m)
             _publish(root, index, canonical(state).encode("utf-8"))
             for h, body in blobs.items():
                 _publish(root, custody / "blobs" / (h + ".bin"), body)
             for h, body in output_blobs.items():
                 _publish(root, custody / "outputs" / (h + ".bin"), body)
-            body = dict(version=1, review_sha256=manifest["review_sha256"], artifact_sha256=patch,
-                        check_sha256=check_hash, sources={name: sha256(body) for name, body in sources.items()},
-                        outputs=retained, metadata=json_value(metadata))
-            encoded = canonical(body).encode("utf-8")
             manifest_hash = sha256(encoded)
             _publish(root, custody / "manifests" / (manifest_hash + ".json"), encoded)
             return Saved(check_hash, manifest_hash, sum(len(b) for b in blobs.values()),
                          len(blobs) + len(output_blobs) + 1, "saved", "none",
                          any(row["incomplete"] for row in retained.values()), used, patch)
-    except PathRefused:
-        return Saved(check_hash, _ZERO, 0, 0, "error", "unsafe_path", artifact_sha256=error.artifact_sha256)
     except (OSError, ValueError, TypeError, RecursionError, MemoryError, TimeoutError) as exc:
-        reason = "digest_mismatch" if isinstance(exc, ValueError) and str(exc) == "digest_mismatch" else "io"
-        return Saved(check_hash, _ZERO, 0, 0, "error", reason, artifact_sha256=error.artifact_sha256)
+        return Saved(check_hash, _ZERO, 0, 0, "error", _reason(exc), artifact_sha256=error.artifact_sha256)
+
+
+def _manifests(root: Path) -> list[Path]:
+    folder = contained(root, root / "probe_custody" / "manifests", refuse_links=True)
+    try:
+        return sorted(path for path in folder.iterdir() if path.suffix == ".json" and _hash(path.stem))
+    except FileNotFoundError:
+        return []
 
 
 def load(folder, check_sha256: str) -> bytes:
-    """Return verified source bytes; raise ValueError with a closed reason on unavailable custody."""
+    """Return capped source bytes named by a published manifest; raise ValueError with a closed reason on refusal."""
     try:
         if not _hash(check_sha256):
             raise PathRefused("not a source digest")
         root = _session_folder(folder)
-        path = _checked(root, root / "probe_custody" / "blobs" / (check_sha256 + ".bin"))
-        body = _read_bytes(path, check_sha256)
-        if len(body) > MAX_SOURCE_BYTES:
+        named = False
+        for manifest in _manifests(root):
+            try:
+                encoded = _read_bytes(manifest, cap=MAX_MANIFEST_BYTES)
+                value = json_value(encoded)
+                if (sha256(encoded) != manifest.stem or not isinstance(value, Mapping)
+                        or not isinstance(value.get("sources"), Mapping)):
+                    continue
+            except PathRefused:
+                raise
+            except (FileNotFoundError, ValueError):
+                continue
+            if check_sha256 == value.get("check_sha256") or check_sha256 in value["sources"].values():
+                named = True
+                break
+        if not named:
             raise ValueError("io")
-        return body
-    except PathRefused:
-        raise ValueError("unsafe_path") from None
-    except OSError:
-        raise ValueError("io") from None
+        path = _checked(root, root / "probe_custody" / "blobs" / (check_sha256 + ".bin"))
+        return _read_bytes(path, check_sha256)
+    except (OSError, ValueError, TypeError, RecursionError, MemoryError, TimeoutError) as exc:
+        raise ValueError(_reason(exc)) from None
 
 
 def record(boundary: EventBoundary, saved: Saved) -> typed_writer.WriteResult:
-    """Write only registry metadata, including error results, with the patch binding."""
+    """Write only registry metadata, including error results that carry a patch binding."""
+    if not typed_schema.accepts("H", saved.artifact_sha256):
+        return typed_writer.WriteResult("missing", missing=("envelope_invalid",))
     return typed_writer.append_typed(boundary.record, boundary.task, boundary.run, "custody_saved",
         session_id=boundary.session_id, phase=boundary.phase, invocation_id=boundary.invocation_id,
         artifact_sha256=saved.artifact_sha256,
