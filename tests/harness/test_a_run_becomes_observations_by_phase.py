@@ -332,6 +332,8 @@ READERS = {
     ("patch_review.py", "_requirement"): REVIEW,
     ("patch_review.py", "_reply"): RUN + " (the envelope's evidence summary)",
     ("patch_review.py", "_structural_check"): "a structural check's verdict, read from the files: no run",
+    # LEAD NOTE 2026-12-01 (R-F2 point 2): _assess.structural_results, the one structural loop, is a new reader
+    ("patch_review.py", "structural_results"): "a structural check's verdict, read from the files: no run",
     ("patch_review.py", "unusable"): RUN,
     ("patch_review.py", "infer"): RUN + " (the coding gate's test runs, as exit codes)",
     ("patch_review.py", "_gate"): "the coding gate's own verdict: no run's",
