@@ -41,8 +41,8 @@ These replies carry `completion_state`; discovery replies such as `g6_components
   check afterwards is caught. The hash covers the source only, not values the check reads from outside it, and the
   check runs in the same process as the work: it catches mistakes, not code written to defeat it.
 - **Results are published, misses included,** on the [Research](site/docs/research.md) page, as a worked example.
-- **Local-first and open.** No telemetry and no server of ours. Data goes only to the model you choose, and to a
-  cloud model only with your grant ([consent](#use-it)).
+- **Local-first and open.** No telemetry and no server of ours. Tool-less completions use your calling host by default;
+  cloud sharing follows the current-request own-provider exemption or your grant ([consent](#use-it)).
 - **Small parts.** 40 components in the core harness, each usable on its own, extensions that join the library one at
   a time, and 11 bundles that package them for one problem each.
 
@@ -57,7 +57,7 @@ conditional: each holds only while its condition holds. None of them is a measur
 | Self-modification is safe when it happens in a layer that can be inspected, reversed and bounded, and that cannot edit its own checks ([self-improvement](https://g6solver.com/essays/self-improvement-safety/), [antifragility](https://g6solver.com/essays/antifragile-ai/)) | A change to G6's own behaviour passes a held-out gate and can be rolled back. The loop cannot edit its gates, judges, held-out data or frozen files | `metaharness_propose`, `metaharness_evaluate`, `metaharness_approve` (asks you) and `metaharness_rollback` | the gate's tests and invariants are specified correctly and kept isolated. A regression they do not test for gets through |
 | Learning kept outside a model's weights cannot overwrite what the model already knows ([learning without forgetting](https://g6solver.com/essays/learning-without-forgetting/)) | G6 learns as checks, profiles and library entries. A LoRA adapter is a separate file: the base model's files are compared before and after training, and any change refuses the result | `g6_failure_record` and `g6_distill_start`; LoRA training is Python-only | the base weights stay frozen, and what is added is reviewed and can be removed |
 | Where a known algorithm or solver exists, running it beats a model's approximation, and some algorithms carry bounds of their own ([algorithms](https://g6solver.com/essays/algorithms-missing-intelligence/), [formal verification](https://g6solver.com/essays/formal-verification-safety-net/)) | G6 hands a formal statement to a solver (SMT, model checking, operations research) instead of asking a model to guess the answer | `g6_invoke` on `formal`, `optimisation` and `model_checking`. TLA+, Prolog, Lean and synthesis ops are sensitive and run only once you allow them. When an op refuses at a limit it declares, see [the agentic override](#how-an-agent-uses-g6-and-the-agentic-override) | the problem has a formal statement and the statement is right. The model's own part is still judged only by tests and evaluation |
-| A limit enforced outside the model holds whatever the model intends ([alignment](https://g6solver.com/essays/alignment-is-engineering/), [move fast and break things](https://g6solver.com/essays/move-fast-break-things/)) | Sensitive operations need your permission, untrusted code runs inside an operating-system boundary, and a cloud model gets data only with your grant | Enforced on every MCP call; grants go through `g6_cloud_grant` | the boundary is present (`g6 doctor` says whether it is). Code running in G6's own process is outside it |
+| A limit enforced outside the model holds whatever the model intends ([alignment](https://g6solver.com/essays/alignment-is-engineering/), [move fast and break things](https://g6solver.com/essays/move-fast-break-things/)) | Sensitive operations need your permission, untrusted code runs inside an operating-system boundary, and model sends require the calling-client basis or your grant | Enforced on every MCP call; grants go through `g6_cloud_grant` | the boundary is present (`g6 doctor` says whether it is). Code running in G6's own process is outside it |
 
 ### Why this needs an architecture: metacognition, not a bigger model
 
@@ -324,15 +324,26 @@ Not a programmer? Ready-made **bundles** (double-click apps) are described in th
 Long runs return job IDs; poll `metaharness_job`. A tool that runs code or starts the loop needs a permission given
 with `g6 setup --allow` (the loop's: `metaharness.improve`). [AGENT_GUIDE.md](AGENT_GUIDE.md) is written for the agent.
 
-**Consent.** No user data reaches a cloud model unless the person granted it, per source and per provider, in the
-client's own dialog (`g6_cloud_grant`); without a grant the work stays local or the result is withheld. One check
-covers G6's own model calls, `g6_invoke` and `g6 invoke`, the Python API `g6.invoke`, the cognitive bridge and the
-loop's Claude Code and Codex sessions.
+**Consent.** Tool-less model sends to the calling MCP client's own Claude Code or Codex provider need no dialog for
+the current request, repositories inside the client's declared workspace roots, the generic model-input scope,
+and G6 operational data. These sends
+are disclosed in the log. Other sources, including agent environments, knowledge and retained records, need a grant.
+A recorded revoke or decline still wins. Other recipients, unknown clients and Python calls need the
+person's source/provider grant in the client's dialog (`g6_cloud_grant`); without it, work stays local or the result
+is withheld. Tool replies still require a grant or the current request's exact supplied bytes. The same admission
+check covers model calls, tool replies, the Python API, the cognitive bridge and host sessions.
 
-Most checks need no model. The few steps that do use the model you set in your key file, `~/.g6/.env`, whose values
-are local preferences under a trusted host: for example the line `G6_LLM_PROVIDER=claude_code` (your own Claude Code
-sign-in), `G6_LLM_PROVIDER=codex` (your Codex sign-in), `G6_LLM_PROVIDER=ollama` (a model on your computer), or a
-provider and its key. With none set, those steps say so and your agent can do them itself.
+G6 uses the calling Claude Code / Codex sign-in by default when installed. It resolves the host for each call,
+preferring the calling client, then the other installed host. With neither installed it uses plain code; steps
+that need a model say so. Put `G6_LLM_PROVIDER=none` in your key file to opt out; environment settings cannot undo it.
+`G6_DISABLE_LLM` in either the key file or environment stops model calls, even if the other sets an empty value.
+The default covers tool-less completions. Scouts, tool sessions and agent runners need their host provider named
+explicitly by the key file's `G6_LLM_PROVIDER` line, as well as any required source grants.
+An explicit provider line keeps your choice, such as `claude_code`, `codex`, `ollama` or a provider with its key.
+An environment-only host choice makes model calls fail without a default; explicit paid-provider settings retain their validation and need
+keys from the key file. A different provider asks first.
+Same-provider sends are logged with their basis; a recorded revoke or decline still wins. The MCP client name is
+self-declared, and this policy assumes same-user processes. Installation alone does not establish a working sign-in.
 
 **From the command line:**
 
@@ -441,7 +452,7 @@ scope for 0.3.0.
 | Meta-harness: tune G6 to your own recurring work (`g6.metaharness`) | `implemented`. The studies run with it are on the [Research](site/docs/research.md) page, as a worked example |
 | Completion loop (`g6_review_until_clean`) | `implemented`. Measured on seven training bugs only |
 | Stop hook in Claude Code's plugin: a model-free patch review by default, with the end-of-task card | `implemented`. Not yet measured |
-| Consent before any cloud model (`g6_cloud_*`) | `implemented`, `g6.invoke` included. Not yet measured in a real client's dialog |
+| Cloud sharing admission (`g6_cloud_*`) | `implemented`, `g6.invoke` included; calling-client exemption and source/provider grants, with revocation and disclosure. Not yet measured in a real client's dialog |
 | Self-improvement loop (`g6_improve_*`) | `implemented`. Not yet measured: an unattended week, adoption |
 | Allowances; behaviour questions | `implemented`. Not yet measured against real provider windows, or with real people |
 | Context Engine (`g6_knowledge_*`) | `implemented`, search by words. Retrieval quality not yet measured |

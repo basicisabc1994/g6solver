@@ -39,19 +39,17 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-import threading
 import uuid
 import weakref
 from typing import Any, Callable
 
 from g6.core.repair_log import append as _log
 from g6.core.repair_log import repair_stats
+from g6.core.cloud_consent import _DECLINE_LOCK as _LOCK, _LOCAL_CONSENT as _LOCAL, unsaved_decline, unsaved_negative
 
 
 MAX_RETRIES = 2
-_LOCK = threading.Lock()
 _SESSIONS: weakref.WeakKeyDictionary[Any, dict[str, Any]] = weakref.WeakKeyDictionary()
-_LOCAL: dict[str, Any] = {}          # the store of a call that comes with no session (in-process)
 _FIELD = re.compile(r"[a-z][a-z0-9_]*")
 
 
@@ -65,7 +63,9 @@ def _state(session: Any) -> dict[str, Any]:
 
 
 def declined(session: Any, source: str, provider: str, status: str = "") -> str:
-    """Remember the person's decision for this pair, in this session only. Keep hashes, never source text."""
+    """Remember session decisions; an unsaved negative stays process-wide. Keep hashes, never source text."""
+    if unsaved_decline(source, provider):
+        return "revoked-unsaved" if unsaved_negative(source, provider) == "revocation" else "declined-unsaved"
     pair = _digest((source, provider))
     with _LOCK:
         decisions = _state(session).setdefault("_declined", {})
@@ -75,9 +75,16 @@ def declined(session: Any, source: str, provider: str, status: str = "") -> str:
 
 
 def declined_block(status: str) -> dict[str, Any]:
+    if status in ("declined-unsaved", "revoked-unsaved"):
+        action, decision = ("revoked", "revocation") if status == "revoked-unsaved" else ("declined", "decline")
+        step = (f"The person {action} sharing. The {decision} could not be saved; nothing was sent. "
+                "This process will refuse sharing this source "
+                "with this provider until it ends. Tell the person and stop; do not reopen the dialog.")
+    else:
+        step = (f"The person {status} sharing this source with this provider in this session. "
+                "Tell the person and stop; do not reopen the dialog.")
     return {"code": "G6_E_CLOUD_CONSENT_REQUIRED", "fix_by": "person", "by": "person",
-            "step": f"The person {status} sharing this source with this provider in this session. "
-                    "Tell the person and stop; do not reopen the dialog.",
+            "step": step,
             "call": None, "fill": [], "validated": False, "retries_left": 0}
 
 

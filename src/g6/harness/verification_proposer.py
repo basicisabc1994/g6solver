@@ -284,7 +284,7 @@ class Proposals:
     calls: int = 0
 
 
-#: How the person's model is found when the review is given none (a test sets it): only one they opted into.
+#: Resolve the default tool-less model when the review is given none (a test sets it).
 def default_caller() -> LLMCaller:
     from g6.core.consent_callers import provider_from_env
 
@@ -361,8 +361,9 @@ class Proposer:
         if skip:
             self.ready = skip
         elif isinstance(raw, NoModel):
-            self.ready = ("no model is configured for G6 (G6_LLM_PROVIDER in your key file), so the proposer asked "
-                          "none; a review asks a model only when the person opted in")
+            self.ready = (f"no model is configured or available for G6 "
+                          f"({raw.reason or 'no installed host or key-file opt-out'}), "
+                          "so the proposer asked none; tool-less completions use the calling host by default")
         elif isinstance(raw, UnusableModel) or not callable(getattr(raw, "complete", None)):
             self.ready = f"the configured model cannot be used: {getattr(raw, 'reason', 'it has no complete method')}"
         else:
@@ -615,7 +616,7 @@ class StudyCaller:
                 import anthropic
             except ImportError as exc:
                 raise LLMError("the study's caller needs the SDK: pip install 'g6[anthropic] @ git+https://github.com/basicisabc1994/g6solver'") from exc
-            client = anthropic.Anthropic(api_key=key, base_url=ANTHROPIC_URL)
+            client = anthropic.Anthropic(api_key=key, base_url=ANTHROPIC_URL, max_retries=0)
         self.model, self.temperature = model, temperature
         self.recording = RecordingClient(client, temperature=temperature)
         self._caller = guard(AnthropicCaller(model, fallbacks=False, client=self.recording, base_url=ANTHROPIC_URL))

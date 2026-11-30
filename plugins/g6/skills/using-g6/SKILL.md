@@ -35,7 +35,7 @@ When a G6 reply carries `repair`, follow its step; if `by` is person, tell the p
 - **select.** Unsure which step fits or repairing a refused call: `g6_select`; [read selection and repair steps](references/find.md).
 - **question.** Task leaves behaviour undecided: `g6_confirm_behaviour`; [read before asking](references/question.md).
 - **mission.** A standard of done, fixed before the work and confirmed by the person: `g6_premortem`, then the `g6_mission_*` tools (`references/lifecycle.md`). [Read the mission steps](references/mission.md).
-- **consent.** Sharing or withdrawing sources: `g6_cloud_grant`, `g6_cloud_revoke`, `g6_cloud_grants`, `g6_disclosures`; [read the consent rules](references/consent.md).
+- **consent.** G6 uses the calling Claude Code / Codex sign-in by default for tool-less completions; `G6_LLM_PROVIDER=none` opts out; a different provider asks first. Sharing or withdrawing sources: `g6_cloud_grant`, `g6_cloud_revoke`, `g6_cloud_grants`, `g6_disclosures`; [read the consent rules](references/consent.md).
 - **context.** Index or cite the person's documents: `g6_knowledge_add`, `g6_knowledge_search`, `g6_knowledge_context`; [read context admission and replies](references/context.md).
 - **improve.** Self-improvement on a folder: `g6_improve_enrol`, `g6_improve_start`, `g6_improve_resume`, `g6_improve_demote`, `g6_improve_status`, `g6_improve_stop`; [read before enrolling or running](references/improve.md).
 - **rules.** Derive answers from facts: `datalog`, `prolog`, `graph_reasoning` through `g6_invoke`; [read engine selection and sessions](references/rules.md).
