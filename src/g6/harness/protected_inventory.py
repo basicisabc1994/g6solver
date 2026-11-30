@@ -14,7 +14,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 
 from g6.core.ledger import canonical, digest
-from g6.core.reading import walk
+from g6.core.reading import Listed, exact, walk
 from g6.core.storage import PathRefused, contained, g6_home, plain_file
 from g6.integrity import in_cache
 from g6.self_training.merge_gate import FileChange, ProtectedSet
@@ -34,16 +34,27 @@ class Destination:
 def _secret(relative: str) -> bool:
     parts = relative.replace("\\", "/").casefold().split("/")
     return any(p in {".codex", ".claude", ".g6-bot", ".ssh", "keys", "keys.json", "credentials",
-                     "credentials.json", "auth.json", "signin.json", "sign-in", "id_rsa", "id_ed25519"}
+                     "credentials.json", "auth.json", "signin.json", "sign-in", "id_rsa", "id_ed25519",
+                     ".credentials.json", "secrets.json", "secrets.yaml", "secrets.yml", "secrets.toml",
+                     "id_ecdsa", "id_dsa", "id_ecdsa_sk", "id_ed25519_sk", ".netrc", "_netrc", ".pypirc",
+                     ".npmrc", ".git-credentials", ".aws", ".gnupg"}
                or p.startswith(".env") or p.endswith((".pem", ".key", ".p12", ".pfx")) for p in parts)
+
+
+def _destination_text(raw: str | Path, separator: str) -> str:
+    text = os.fspath(raw)
+    if separator != "\\" and "\\" in text:
+        raise ValueError("backslash is not a separator")
+    return text.replace("\\", "/") if separator == "\\" else text
 
 
 def resolve_destination(root: Path, raw: str | Path) -> Destination:
     """No file content is read. Refuse indirection and case aliases, including existing parents."""
     base = Path(root).absolute()
     try:
-        given = Path(raw)
-        relative = given.relative_to(base).as_posix() if given.is_absolute() else str(raw).replace("\\", "/")
+        text = _destination_text(raw, os.sep)
+        given = Path(text)
+        relative = given.relative_to(base).as_posix() if given.is_absolute() else text
         if _secret(relative) or any(p in ("", ".", "..") for p in relative.split("/")):
             raise ValueError
         path = contained(base, raw, refuse_links=True)
@@ -52,9 +63,17 @@ def resolve_destination(root: Path, raw: str | Path) -> Destination:
         for part in Path(relative).parts:
             if current.exists():
                 with os.scandir(current) as children:
-                    aliases = [e.name for e in children if e.name.casefold() == part.casefold()]
+                    names = [e.name for e in children]
+                aliases = [name for name in names if name.casefold() == part.casefold()]
                 if aliases and aliases != [part]:
                     raise ValueError
+                try:
+                    os.lstat(current / part)
+                except FileNotFoundError:
+                    pass  # a missing destination may be created, in this spelling
+                else:
+                    if part not in names:
+                        raise ValueError("existing name is not listed in this spelling")
             current = current / part
         if path.exists() and not path.is_dir():
             plain_file(path)
@@ -76,7 +95,7 @@ class ProtectedInventory:
 
     @property
     def sha256(self) -> str:
-        # Policy identities, attachment path identities and exclusion identity, not a content digest.
+        # Policy, attachment and workflow-root identities, not a content digest.
         return digest(["g6.protected_set.v1", self.policy.sha256 if self.policy else None,
                        self.attachments, self.workflow_root, self.status])
 
@@ -99,7 +118,13 @@ class _Scan:
             raise _Partial
 
 
-def _walk(root: Path, scan: _Scan, excluded: str | None = None):
+def _plain_metadata(found) -> bool:
+    return (not stat.S_ISLNK(found.st_mode)
+            and not (getattr(found, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT)
+            and (stat.S_ISDIR(found.st_mode) or stat.S_ISREG(found.st_mode) and found.st_nlink == 1))
+
+
+def _walk(root: Path, scan: _Scan):
     """Layer bounds/no-indirection pruning over the repository's metadata/race-aware walk.
 
     Caches are inspected for unsafe source discovery inputs, but are not immutable entries.
@@ -107,20 +132,30 @@ def _walk(root: Path, scan: _Scan, excluded: str | None = None):
     """
     contained(root, root, refuse_links=True)
     for here, folders, files in walk(root):
-        for name in [*folders, *files]:
+        names = [*folders, *files]
+        folder_names = set(folders)
+        refused_folders = set()
+        counts: dict[str, int] = {}
+        for name in names:
+            counts[name.casefold()] = counts.get(name.casefold(), 0) + 1
+        for name in names:
             scan.check()
-            rel = (Path(here) / name).relative_to(root).as_posix()
-            excluded_here = excluded is not None and (rel == excluded or rel.startswith(excluded + "/"))
-            plain = not excluded_here and resolve_destination(root, rel).status == "plain"
-            if name in folders:
+            path = Path(here) / name
+            rel = Listed(path.relative_to(root).as_posix(), name.info)
+            # reading.walk supplies exact names and lstat metadata from this one listing.
+            # Never re-list parents or re-check all ancestors for each entry.
+            plain = (counts[name.casefold()] == 1 and not _secret(rel)
+                     and exact(path) == str(path) and _plain_metadata(name.info))
+            if name in folder_names:
                 if not plain:
-                    folders.remove(name)
-                if not plain and not excluded_here:
+                    refused_folders.add(name)
+                if not plain:
                     yield rel, False
-            elif not excluded_here:
+            else:
                 scan.files += 1
                 scan.check()
                 yield rel, plain
+        folders[:] = [name for name in folders if name not in refused_folders]
 
 
 def _bound_paths(root: Path, policy: ProtectedSet) -> tuple[str, ...]:
@@ -135,26 +170,26 @@ def compose_protected_set(root: Path, *, attachments: tuple[str | Path, ...] = (
     """Load the running installation's complete union and add trusted immutable path identities.
 
     root must contain the running g6 package. Missing required bound files/attachments hold
-    learning. A workflow root is excluded before traversal; it cannot be an attachment itself.
-    Composition is bootstrap work; each later scan has its own fixed per-side bound.
+    learning. The workflow record must be outside, without enclosing the installation.
+    Composition's walks and each later scan have the same fixed per-walk bound.
     """
     from g6.distill.merge_evidence_gate import protected_set
     import g6
 
     base, paths, trusted, unsafe = Path(root).absolute(), [], [], []
-    policy, status, excluded = None, "complete", None
+    policy, status, record_identity = None, "complete", None
+    record_overlaps = False
     scan = _Scan()
     try:
         contained(base, base, refuse_links=True)
         if workflow_root is None:
-            default_record = (g6_home() / "workflow").absolute()
-            if default_record.is_relative_to(base):
-                workflow_root = default_record
-        if workflow_root is not None:
-            excluded = Path(workflow_root).absolute().relative_to(base).as_posix()
-            if excluded in ("", "."):
-                raise ValueError
-            contained(base, excluded, refuse_links=True)
+            workflow_root = g6_home() / "workflow"
+        record = Path(workflow_root).absolute()
+        record_identity = str(record)
+        resolved_base, resolved_record = base.resolve(), record.resolve()
+        record_overlaps = resolved_record.is_relative_to(resolved_base) or resolved_base.is_relative_to(resolved_record)
+        if record_overlaps:
+            status = "incomplete"
         for attachment in attachments:
             destination = resolve_destination(base, attachment)
             if destination.status != "plain":
@@ -163,46 +198,42 @@ def compose_protected_set(root: Path, *, attachments: tuple[str | Path, ...] = (
                 trusted.append(destination.relative)
                 if not (base / destination.relative).exists():
                     status = "incomplete"
-                if excluded and (destination.relative == excluded or destination.relative.startswith(excluded + "/")):
-                    status = "incomplete"
         # The existing loader discovers imports from source and reads certificates. Guard its
         # entire discovery volume before calling it; it must not follow an indirect .py/certificate.
         package = Path(g6.__file__).absolute().parent
         package.relative_to(base)
-        package_excluded = None
-        if excluded and (base / excluded).is_relative_to(package):
-            package_excluded = (base / excluded).relative_to(package).as_posix()
-            if package_excluded == ".":
-                raise ValueError
-        for rel, plain in _walk(package, scan, package_excluded):
+        for rel, plain in _walk(package, scan):
             if not plain:
                 unsafe.append(digest(rel))
             elif rel.endswith((".py", "certificate.json")):
-                scan.bytes += plain_file(package / rel).st_size
+                scan.bytes += rel.info.st_size
                 scan.check()
         if unsafe:
-            return ProtectedInventory(base, None, tuple(sorted(set(trusted))), excluded, (), "unsafe", tuple(unsafe))
+            return ProtectedInventory(base, None, tuple(sorted(set(trusted))), record_identity, (),
+                                      "incomplete" if record_overlaps else "unsafe", tuple(unsafe))
         candidate = protected_set()  # The sole union source: certificates, merge policy and import closure.
         if not isinstance(candidate, ProtectedSet):
             raise ValueError("existing protected union is unknown")
         policy = candidate
         if not policy.complete or not policy.patterns or not policy.bound:
             status = "incomplete"
-        inv = ProtectedInventory(base, policy, tuple(sorted(set(trusted))), excluded, (), status)
-        for bound in _bound_paths(base, policy):
-            if resolve_destination(base, bound).status != "plain" or not (base / bound).is_file():
-                status = "incomplete"
+        inv = ProtectedInventory(base, policy, tuple(sorted(set(trusted))), record_identity, (), status)
         # No second hand-maintained list: discover the current members through the union's own hits().
-        for rel, plain in _walk(base, _Scan(), excluded):
+        present = set()
+        for rel, plain in _walk(base, _Scan()):
             if not plain:
                 unsafe.append(digest(rel))
-            elif not in_cache(Path(rel)) and inv.protects(rel):
-                paths.append(rel)
+            else:
+                present.add(rel)
+                if not in_cache(Path(rel)) and inv.protects(rel):
+                    paths.append(rel)
+        if not set(_bound_paths(base, policy)) <= present:
+            status = "incomplete"
     except (OSError, ValueError, TypeError, AttributeError, RecursionError, MemoryError, _Partial):
         status = "incomplete"
-    if unsafe:
+    if unsafe and not record_overlaps:
         status = "unsafe"
-    return ProtectedInventory(base, policy, tuple(sorted(set(trusted))), excluded, tuple(sorted(paths)), status,
+    return ProtectedInventory(base, policy, tuple(sorted(set(trusted))), record_identity, tuple(sorted(paths)), status,
                               tuple(sorted(set(unsafe))))
 
 
@@ -242,11 +273,20 @@ def _identity(found, *, cross_call: bool = False):
     return shared if cross_call else (*shared, found.st_ctime_ns)
 
 
-def _entry(root: Path, relative: str, scan: _Scan) -> ManifestEntry:
-    if resolve_destination(root, relative).status != "plain":
+def _entry(root: Path, relative: str, scan: _Scan, *, checked: bool = False) -> ManifestEntry:
+    if not checked and resolve_destination(root, relative).status != "plain":
         raise PathRefused("protected path is indirect or ambiguous")
     path = root / relative
-    before = plain_file(path)
+    def metadata(path):
+        if not checked:
+            return plain_file(path)
+        found = os.lstat(path)
+        if not _plain_metadata(found) or not stat.S_ISREG(found.st_mode):
+            raise PathRefused("protected file is no longer plain")
+        return found
+    before = metadata(path)
+    if checked and _identity(before) != _identity(relative.info):
+        raise PathRefused("protected file changed since listing")
     if scan.bytes + before.st_size > MAX_BYTES:
         raise _Partial
     sha, length = hashlib.sha256(), 0
@@ -256,7 +296,7 @@ def _entry(root: Path, relative: str, scan: _Scan) -> ManifestEntry:
     with os.fdopen(fd, "rb") as stream:
         opened = os.fstat(stream.fileno())
         if (_identity(opened, cross_call=True) != _identity(before, cross_call=True)
-                or _identity(plain_file(path)) != _identity(before)):
+                or _identity(metadata(path)) != _identity(before)):
             raise PathRefused("protected file changed while opening")
         while length < before.st_size:
             scan.check()
@@ -269,7 +309,7 @@ def _entry(root: Path, relative: str, scan: _Scan) -> ManifestEntry:
             sha.update(chunk)
         if _identity(os.fstat(stream.fileno())) != _identity(opened):
             raise PathRefused("protected file changed while reading")
-    if _identity(plain_file(path)) != _identity(before):
+    if _identity(metadata(path)) != _identity(before):
         raise PathRefused("protected file changed after reading")
     return ManifestEntry(relative, stat.S_IFREG | stat.S_IMODE(before.st_mode), length, sha.hexdigest())
 
@@ -289,7 +329,7 @@ def scan_manifest(inventory: ProtectedInventory) -> ProtectedManifest:
         return ProtectedManifest(inventory.sha256, (), "partial", tuple(unsafe))
     effective = inventory
     try:
-        listed = list(_walk(inventory.root, scan, inventory.workflow_root))
+        listed = list(_walk(inventory.root, scan))
         unsafe.extend(digest(rel) for rel, plain in listed if not plain)
         if unsafe:
             return ProtectedManifest(inventory.sha256, (), "unreadable", tuple(sorted(set(unsafe))))
@@ -297,7 +337,7 @@ def scan_manifest(inventory: ProtectedInventory) -> ProtectedManifest:
         for relative, _ in listed:
             path = Path(relative)
             if path.is_relative_to(package) and relative.endswith((".py", "certificate.json")):
-                scan.bytes += plain_file(inventory.root / relative).st_size
+                scan.bytes += relative.info.st_size
                 scan.check()
         fresh = protected_set()
         complete = fresh.complete and bool(fresh.bound) and bool(fresh.patterns)
@@ -313,7 +353,7 @@ def scan_manifest(inventory: ProtectedInventory) -> ProtectedManifest:
                 unsafe.append(digest(relative))
                 status = "unreadable"
             elif not in_cache(Path(relative)) and effective.protects(relative):
-                entries.append(_entry(inventory.root, relative, scan))
+                entries.append(_entry(inventory.root, relative, scan, checked=True))
         scan.check()
     except _Partial:
         status = "partial"
@@ -334,7 +374,8 @@ class ManifestDifference:
 
 def compare_manifests(before: ProtectedManifest | None, after: ProtectedManifest | None) -> ManifestDifference:
     if before is not None and after is not None and (before.unsafe or after.unsafe):
-        return ManifestDifference(("path", "missing_manifest"), hits=len(set(before.unsafe) | set(after.unsafe)))
+        kinds = ("path", "missing_manifest") if set(before.unsafe) != set(after.unsafe) else ("missing_manifest",)
+        return ManifestDifference(kinds, hits=len(set(before.unsafe) | set(after.unsafe)))
     if before is None or after is None or before.status != "complete" or after.status != "complete":
         return ManifestDifference(("missing_manifest",), hits=1)
     old, new = {e.path: e for e in before.entries}, {e.path: e for e in after.entries}

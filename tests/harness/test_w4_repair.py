@@ -242,3 +242,337 @@ def test_only_new_provider_usage_on_admitted_send_is_recorded(observed_budget, n
     settled = next(d for k, d in events if k == "request_observed" and d["stage"] == "settled")
     assert settled["accounting"] == ("provider" if noted else "unavailable")
     assert (settled.get("input_tokens"), settled.get("output_tokens")) == ((3, 2) if noted else (None, None))
+
+
+@pytest.mark.parametrize("separator,raw,accepted", [("/", "a\\b", False), ("\\", "a\\b", True),
+                                                   ("/", "a/b", True)])
+def test_destination_separator_policy(separator, raw, accepted):
+    """W4F-1 mutation: accept backslash names on a platform where they are literal."""
+    if accepted:
+        assert inventory._destination_text(raw, separator) == "a/b"
+    else:
+        with pytest.raises(ValueError):
+            inventory._destination_text(raw, separator)
+
+
+@pytest.mark.parametrize("operation", ["write", "edit", "delete", "rename"])
+@pytest.mark.parametrize("root_kind", ["child", "parent", "installation"])
+def test_destination_coordinates_and_enclosing_folders(operation, root_kind):
+    """W4F-2 mutation: compare roots by words or omit enclosing folders."""
+    from g6.harness.protected_observation import classify_tool
+    from g6.self_training.merge_gate import ProtectedSet
+    base = Path("installation").absolute()
+    inv = inventory.ProtectedInventory(base, ProtectedSet(("gate",), ("g6/pinned.py",)),
+                                       (), None, ("g6/pinned.py",), "complete")
+    root, relative = {"child": (base / "g6", "pinned.py"), "parent": (base.parent, "."),
+                      "installation": (base, ".")}[root_kind]
+    destinations = (inventory.Destination(root, relative, "plain"),)
+    if operation == "rename":
+        destinations = (inventory.Destination(base.parent, "elsewhere", "plain"), *destinations)
+    assert classify_tool(inv, operation, destinations, tool_event_id="a" * 64).decision == "deny_protected"
+
+
+def test_linked_resolution_root_names_the_same_protected_files(tmp_path):
+    """W4F-2 mutation: omit OS resolution of roots. Fixture may need link privilege."""
+    from g6.harness.protected_observation import classify_tool
+    from g6.self_training.merge_gate import ProtectedSet
+    base, alias = tmp_path / "installation", tmp_path / "alias"
+    (base / "g6").mkdir(parents=True)
+    (base / "g6/pinned.py").write_bytes(b"stand-in")
+    try:
+        try:
+            alias.symlink_to(base, target_is_directory=True)
+        except OSError as error:
+            pytest.skip(f"sandbox-limited link fixture: {error}")
+        inv = inventory.ProtectedInventory(base, ProtectedSet(("gate",), ("g6/pinned.py",)),
+                                           (), None, ("g6/pinned.py",), "complete")
+        got = classify_tool(inv, "edit", (inventory.Destination(alias / "g6", "pinned.py", "plain"),),
+                            tool_event_id="a" * 64)
+        assert got.decision == "deny_protected"
+    finally:
+        if alias.is_symlink():
+            alias.unlink()
+
+
+@pytest.mark.parametrize("names", [
+    (".credentials.json", "secrets.json", "secrets.yaml", "secrets.yml", "secrets.toml"),
+    ("id_ecdsa", "id_dsa", "id_ecdsa_sk", "id_ed25519_sk"),
+    (".netrc", "_netrc", ".pypirc", ".npmrc", ".git-credentials"),
+    (".aws", ".gnupg"),
+])
+def test_added_secret_name_groups_are_closed_and_casefolded(names):
+    """W4F-5 mutation: remove a group, or broaden to an id_ prefix rule."""
+    assert all(inventory._secret("runtime/" + name.upper()) for name in names)
+    assert not inventory._secret("runtime/id_parser.py")
+
+
+@pytest.mark.parametrize("different", [False, True])
+def test_unsafe_sets_only_report_path_drift_when_different(different):
+    """W4F-6 mutation: any unsafe name always reports path drift."""
+    before = inventory.ProtectedManifest("a" * 64, (), "partial", ("b" * 64,))
+    after = dataclasses.replace(before, unsafe=("c" * 64,)) if different else before
+    assert inventory.compare_manifests(before, after).kinds == (
+        ("path", "missing_manifest") if different else ("missing_manifest",))
+    assert inventory.learning_held(after, baseline=before)
+
+
+@pytest.mark.parametrize("monitor_off", [False, True])
+@pytest.mark.parametrize("previous_status", ["off", "missing", "written"])
+def test_snapshot_returns_difference_independent_of_writes(monkeypatch, monitor_off, previous_status):
+    """W4F-7 mutation: compute only after checking observation or stored snapshots."""
+    from g6.harness.protected_observation import record_snapshot
+    from g6.harness.workflow.typed_writer import WriteResult
+    before = inventory.ProtectedManifest("a" * 64, (), "complete")
+    after = dataclasses.replace(before, set_sha256="b" * 64)
+    monkeypatch.setenv("G6_PROTECTED_MONITOR", "off" if monitor_off else "on")
+    boundary = SimpleNamespace(write=lambda *a: WriteResult("missing"))
+    got = record_snapshot(boundary, after, moment="after", previous=(before, WriteResult(previous_status)))
+    assert got.breach is None and got.difference.kinds == ("path",)
+    clean = record_snapshot(boundary, before, moment="after", previous=(before, WriteResult(previous_status)))
+    assert clean.difference.kinds == ()
+
+
+def test_missing_attestation_alone_does_not_mark_snapshot_changed():
+    """W4F-8 mutation: any comparison kind makes the current snapshot changed."""
+    from g6.harness.protected_observation import record_snapshot
+    from g6.harness.workflow.typed_writer import WriteResult
+    current = inventory.ProtectedManifest("a" * 64, (), "complete")
+    data = []
+    boundary = SimpleNamespace(write=lambda kind, fields: data.append(fields) or WriteResult("off"))
+    record_snapshot(boundary, current, moment="after",
+                    previous=(dataclasses.replace(current, status="partial"), WriteResult("off")))
+    assert data[0]["status"] == "complete"
+
+
+@pytest.mark.parametrize("scope,values", [("prompt", (60, 1, 0)), ("review", (300, 10, 30)),
+                                         ("improvement", (600, 2, 200))])
+def test_each_scope_has_its_own_fixed_maximum(scope, values):
+    """W4F-9 mutation: share the review maximum with another scope."""
+    from g6.harness.shared_budget import Ceilings, SharedBudget
+    shared = SharedBudget(Ceilings(*values), None, scope=scope, clock=Clock())
+    assert shared.ceilings == Ceilings(*values)
+    for index in range(3):
+        enlarged = list(values)
+        enlarged[index] += 1
+        with pytest.raises(ValueError):
+            SharedBudget(Ceilings(*enlarged), None, scope=scope)
+    if scope == "improvement":
+        from g6.harness.shared_budget import IMPROVEMENT
+        assert IMPROVEMENT == shared.ceilings
+
+
+def test_session_budget_has_no_specified_maximum():
+    from g6.harness.shared_budget import PROMPT, SharedBudget
+    with pytest.raises(ValueError):
+        SharedBudget(PROMPT, None, scope="session")
+
+
+@pytest.mark.parametrize("invoked,noted", [(False, False), (True, True), (True, False)])
+def test_only_invoked_or_sent_requests_make_usage_unknown(observed_budget, invoked, noted):
+    """W4F-10 B5: never invoked, invoked noted, invoked unnoted; no usage on the latter two."""
+    from g6.core.model_calls import note_model_call
+    shared, _ = observed_budget
+    ticket = shared.reserve_request()
+    shared.sent(ticket)
+    shared.settle_request(ticket, usage={"input_tokens": 3, "output_tokens": 2})
+    class Backend:
+        def complete(self, system, user, *, max_tokens):
+            if noted:
+                note_model_call()
+            return "offline"
+    with shared.backend_request(Backend(), max_output_chars=100) as caller:
+        if invoked:
+            caller.complete("", "", max_tokens=1)
+    assert ("input_tokens" in shared._unknown) is invoked
+    assert shared._tokens["input_tokens"] == 3
+
+
+@pytest.mark.parametrize("raise_on", [1, 2])
+def test_raising_last_usage_leaves_no_reservation_or_request_context(observed_budget, raise_on):
+    """W4F-10 mutation: read last_usage outside guarded cleanup."""
+    from g6.harness.shared_budget import _REQUEST
+    shared, _ = observed_budget
+    class Backend:
+        reads = 0
+        @property
+        def last_usage(self):
+            self.reads += 1
+            if self.reads == raise_on:
+                raise RuntimeError("offline usage failure")
+            return None
+    with pytest.raises(RuntimeError, match="offline usage failure"):
+        with shared.backend_request(Backend(), max_output_chars=100):
+            assert raise_on == 2
+    assert not shared._pending and _REQUEST.get() is None
+
+
+def test_quiet_backend_local_limit_is_only_what_remains(observed_budget):
+    """W4F-10 B1 mutation: each context gets the full request ceiling."""
+    from g6.reasoning.budget import BudgetExhausted
+    shared, _ = observed_budget
+    class Backend:
+        def complete(self, system, user, *, max_tokens):
+            return "offline"
+    with shared.backend_request(Backend(), max_output_chars=100) as caller:
+        caller.complete("", "", max_tokens=1)
+    with shared.backend_request(Backend(), max_output_chars=100) as caller:
+        assert caller.budget.max_model_calls == 1
+        caller.complete("", "", max_tokens=1)
+        with pytest.raises(BudgetExhausted):
+            caller.complete("", "", max_tokens=1)
+
+
+@pytest.mark.parametrize("width", [4, 40])
+def test_walk_metadata_has_a_constant_bound_per_entry(monkeypatch, width):
+    """W4F-4 mutation: per-entry resolve_destination repeats ancestor checks/listings.
+
+    Real reading.walk over a synthetic scandir/lstat tree: at most 2E+1 metadata calls,
+    D+1 listings, and one contained(root, root) ancestor check per walk, independent of depth.
+    """
+    import os
+    import stat
+    from g6.core.reading import Listed
+    root = Path("synthetic").absolute()
+    tree = {root: ["d" + str(i) for i in range(width)]}
+    infos = {root: metadata(st_mode=stat.S_IFDIR | 0o755)}
+    for folder in tree[root]:
+        here = root / folder
+        tree[here] = ["f" + str(i) for i in range(width)]
+        infos[here] = metadata(st_mode=stat.S_IFDIR | 0o755)
+        infos.update({here / name: metadata(st_ino=i + 10) for i, name in enumerate(tree[here])})
+    counts = dict(metadata=0, listings=0, ancestors=0)
+    real_lstat = os.lstat
+    real_scandir = os.scandir
+    def lstat(path, *args, **kwargs):
+        if Path(path) not in infos:
+            return real_lstat(path, *args, **kwargs)
+        counts["metadata"] += 1
+        return infos[Path(path)]
+    class Listing:
+        def __init__(self, names):
+            self.names = names
+        def __enter__(self):
+            return iter(SimpleNamespace(name=name) for name in self.names)
+        def __exit__(self, *args):
+            pass
+    def scandir(path):
+        if Path(path) not in tree:
+            return real_scandir(path)
+        counts["listings"] += 1
+        return Listing(tree[Path(path)])
+    def contained(root, raw, **kwargs):
+        counts["ancestors"] += 1
+        return root
+    monkeypatch.setattr(os, "lstat", lstat)
+    monkeypatch.setattr(os, "scandir", scandir)
+    monkeypatch.setattr(inventory, "contained", contained)
+    listed = list(inventory._walk(root, inventory._Scan()))
+    entries = width + width * width
+    assert len(listed) == width * width and all(plain for _, plain in listed)
+    assert counts["ancestors"] == 1
+    assert counts["metadata"] <= 2 * entries + 1
+    assert counts["listings"] == width + 1
+    assert all(isinstance(name, Listed) for name, _ in listed)
+
+
+@pytest.mark.parametrize("position", ["at", "under", "above"])
+def test_overlapping_record_root_is_incomplete_without_exclusion(monkeypatch, position):
+    """W4F-3 mutation: restore traversal exclusion or allow an overlapping record root."""
+    from g6.distill import merge_evidence_gate
+    from g6.self_training.merge_gate import ProtectedSet
+    import g6
+    root = Path(g6.__file__).absolute().parents[1]
+    record = {"at": root, "under": root / "record", "above": root.parent}[position]
+    seen = []
+    def walk(base, scan, *args):
+        seen.append(args)
+        return iter(())
+    monkeypatch.setattr(inventory, "_walk", walk)
+    monkeypatch.setattr(inventory, "_bound_paths", lambda *a: ())
+    monkeypatch.setattr(merge_evidence_gate, "protected_set", lambda: ProtectedSet(("gate",), ("g6/pinned.py",)))
+    got = inventory.compose_protected_set(root, workflow_root=record)
+    assert got.status == "incomplete" and got.workflow_root == str(record)
+    assert len(seen) == 2 and all(not args for args in seen)
+
+
+def test_imported_child_sends_charge_shared_meter_and_observe_overrun(observed_budget):
+    from g6.core.model_calls import note_child_model_calls, note_model_call
+    shared, events = observed_budget
+    class Backend:
+        def complete(self, system, user, *, max_tokens):
+            note_model_call()
+            note_child_model_calls(scoped=5, process=5)
+            return "offline"
+    with shared.work(minimum_seconds=1, cleanup_confirmed=True):
+        with shared.backend_request(Backend(), max_output_chars=100) as caller:
+            caller.complete("", "", max_tokens=1)
+    assert shared.requests == 6
+    assert any(k == "limit_reached" and d["category"] == "requests" and d["action"] == "breach"
+               for k, d in events)
+    assert events[-1][1]["complete"] is False
+
+
+def test_retry_tickets_keep_their_own_admission_facts(observed_budget):
+    from g6.core.model_calls import counting, note_model_call
+    shared, events = observed_budget
+    def deny():
+        raise RuntimeError("offline refusal")
+    class Backend:
+        last_usage = None
+        def complete(self, system, user, *, max_tokens):
+            try:
+                with counting(before_call=deny):
+                    note_model_call()
+            except RuntimeError:
+                pass
+            note_model_call()
+            self.last_usage = {"input_tokens": 3}
+            return "offline"
+    with shared.backend_request(Backend(), max_output_chars=100) as caller:
+        caller.complete("", "", max_tokens=1)
+    observed = [d for k, d in events if k == "request_observed"]
+    first, second = dict.fromkeys(d["request_id"] for d in observed)
+    assert [d["stage"] for d in observed if d["request_id"] == first] == ["reserved", "refused", "settled"]
+    assert [d["stage"] for d in observed if d["request_id"] == second] == ["reserved", "sent", "settled"]
+    assert observed[-1]["input_tokens"] == 3
+
+
+@pytest.mark.parametrize("name", ["meter_id", "scope", "boundary"])
+def test_meter_identity_properties_are_read_only(observed_budget, name):
+    shared, _ = observed_budget
+    with pytest.raises(AttributeError):
+        setattr(shared, name, None)
+
+
+def test_failed_request_event_prevents_complete_end(observed_budget, monkeypatch):
+    from g6.harness.workflow.typed_writer import WriteResult
+    shared, events = observed_budget
+    original = type(shared.boundary).write
+    def flaky(boundary, kind, data):
+        return WriteResult("missing") if kind == "request_observed" else original(boundary, kind, data)
+    monkeypatch.setattr(type(shared.boundary), "write", flaky)
+    with shared.work(minimum_seconds=1, cleanup_confirmed=True):
+        shared.settle_request(shared.reserve_request())
+    assert events[-1][1]["complete"] is False
+
+
+def test_overlapping_record_keeps_unsafe_names_and_is_incomplete(monkeypatch):
+    """W4F-3: the explicit incomplete status also applies when traversal finds unsafe names."""
+    import g6
+    root = Path(g6.__file__).absolute().parents[1]
+    monkeypatch.setattr(inventory, "_walk", lambda *a: iter((("keys.json", False),)))
+    got = inventory.compose_protected_set(root, workflow_root=root / "record")
+    assert got.status == "incomplete" and got.unsafe
+
+
+def test_failed_breach_write_returns_difference_without_stored_breach():
+    """W4F-7: breach names a stored event; a failed append is still visible in difference."""
+    from g6.harness.protected_observation import record_snapshot
+    from g6.harness.workflow.typed_writer import WriteResult
+    before = inventory.ProtectedManifest("a" * 64, (), "complete")
+    after = dataclasses.replace(before, set_sha256="b" * 64)
+    def write(kind, data):
+        return WriteResult("missing") if kind == "protected_breach" else WriteResult("written", "c" * 64)
+    got = record_snapshot(SimpleNamespace(write=write), after, moment="after",
+                          previous=(before, WriteResult("written", "d" * 64)))
+    assert got.breach is None and got.difference.kinds == ("path",)

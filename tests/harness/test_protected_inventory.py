@@ -156,17 +156,17 @@ def test_indirections_are_refused_and_not_followed(installation, kind):
             alias.unlink()
 
 
-def test_case_alias_outside_root_and_workflow_record_are_never_hashed(installation):
-    """Resolving a case alias or escape as a plain path, or hashing records, fails this."""
+def test_case_alias_escape_and_in_root_record_withhold_completeness(installation):
+    """W4F-3: no workflow exclusion may hide an unsafe member of the installation."""
     from g6.harness.protected_inventory import compose_protected_set, resolve_destination, scan_manifest
     assert resolve_destination(installation, "g6/PINNED.py").status == "unsafe"
     assert resolve_destination(installation, "../elsewhere").status == "unsafe"
     record = installation / "g6/workflow/records"
     record.mkdir(parents=True)
-    (record / "keys.json").write_bytes(b"excluded stand-in")
+    (record / "keys.json").write_bytes(b"refused stand-in")
     inv = compose_protected_set(installation, attachments=("g6/workflow",), workflow_root=record)
-    assert inv.status == "complete"
-    assert all("records" not in e.path for e in scan_manifest(inv).entries)
+    assert inv.status == "incomplete" and inv.unsafe
+    assert scan_manifest(inv).status != "complete"
 
 
 @pytest.mark.parametrize("bound,value", [("MAX_FILES", 1), ("MAX_BYTES", 1), ("MAX_SECONDS", 0.0)])

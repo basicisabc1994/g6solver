@@ -8,7 +8,8 @@ from types import MappingProxyType
 from collections.abc import Mapping
 
 from g6.core.ledger import digest
-from g6.harness.protected_inventory import (Destination, ProtectedInventory, ProtectedManifest, compare_manifests)
+from g6.harness.protected_inventory import (Destination, ManifestDifference, ProtectedInventory, ProtectedManifest,
+                                           compare_manifests)
 from g6.harness.workflow.typed_writer import WriteResult
 from g6.harness.workflow_boundary import EventBoundary
 
@@ -29,13 +30,23 @@ def classify_tool(inventory: ProtectedInventory, operation: str, destinations: t
     if operation not in ("read", "write", "edit", "rename", "delete", "shell", "other") or stage not in ("pre", "post"):
         raise ValueError("unsupported typed operation or stage")
     hits = 0
+    resolution_failed = False
     for destination in destinations:
         if destination.status != "plain":
             continue
         try:
-            relative = (destination.root / destination.relative).absolute().relative_to(inventory.root.absolute()).as_posix()
+            # OS-resolved coordinates unify short names, linked roots and parent/child roots.
+            root = inventory.root.resolve()
+            target = (destination.root / destination.relative).resolve()
+            if root.is_relative_to(target):
+                hits += 1  # the installation itself, or any enclosing folder
+                continue
+            relative = target.relative_to(root).as_posix()
         except ValueError:
             continue  # resolved under another trusted task root, outside this installation
+        except (OSError, RuntimeError):
+            resolution_failed = True
+            continue
         if inventory.protects(relative) or any(
                 p.startswith(relative + "/") for p in (*inventory.paths, *inventory.attachments)):
             hits += 1
@@ -43,7 +54,7 @@ def classify_tool(inventory: ProtectedInventory, operation: str, destinations: t
         decision = "allow"
     elif operation in ("shell", "other") or len(destinations) != (2 if operation == "rename" else 1):
         decision = "unresolved_tool"
-    elif any(d.status != "plain" for d in destinations):
+    elif resolution_failed or any(d.status != "plain" for d in destinations):
         decision = "deny_unsafe_path"
     elif inventory.status != "complete":
         decision = "observe_only"
@@ -70,6 +81,7 @@ def record_tool(boundary: EventBoundary, classification: ToolClassification) -> 
 class SnapshotObservation:
     snapshot: WriteResult
     breach: WriteResult | None = None
+    difference: ManifestDifference | None = None
 
 
 def record_snapshot(boundary: EventBoundary, manifest: ProtectedManifest, *, moment: str,
@@ -79,10 +91,10 @@ def record_snapshot(boundary: EventBoundary, manifest: ProtectedManifest, *, mom
     Mixed changes use a deterministic first kind; counts retain the scope of the whole diff.
     Content/scope drift stops improvement; a missing/partial attestation holds learning.
     """
-    if not _enabled():
-        return SnapshotObservation(WriteResult("off"))
     delta = compare_manifests(previous[0], manifest) if previous else None
-    status = "changed" if manifest.status == "complete" and delta and delta.kinds else manifest.status
+    if not _enabled():
+        return SnapshotObservation(WriteResult("off"), difference=delta)
+    status = "changed" if delta and any(k != "missing_manifest" for k in delta.kinds) else manifest.status
     data = dict(moment=moment, set_sha256=manifest.set_sha256, manifest_sha256=manifest.sha256,
                 files=len(manifest.entries), bytes=manifest.bytes, status=status,
                 additions=delta.additions if delta else 0, deletions=delta.deletions if delta else 0,
@@ -93,7 +105,9 @@ def record_snapshot(boundary: EventBoundary, manifest: ProtectedManifest, *, mom
     breach = None
     if delta and delta.kinds and "previous_event" in data and result.status in ("written", "duplicate"):
         kind = delta.kinds[0]
-        breach = boundary.write("protected_breach", dict(before_event=data["previous_event"],
+        written = boundary.write("protected_breach", dict(before_event=data["previous_event"],
             after_event=result.event_id, set_sha256=manifest.set_sha256, kind=kind, hits=delta.hits,
             action="hold_learning" if kind == "missing_manifest" else "stop_improvement"))
-    return SnapshotObservation(result, breach)
+        if written.status in ("written", "duplicate"):
+            breach = written
+    return SnapshotObservation(result, breach, delta)

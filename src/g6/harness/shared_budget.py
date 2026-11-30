@@ -38,6 +38,7 @@ class Ceilings:
 SLOW_REVIEW = Ceilings(300, 10, 30)
 FAST_REVIEW = Ceilings(60, 2, 6)
 PROMPT = Ceilings(60, 1, 0)
+IMPROVEMENT = Ceilings(600, 2, 200)
 
 
 class BudgetRefused(BudgetExhausted):
@@ -54,10 +55,12 @@ class RequestReservation:
     settled: bool = False
     observed: bool = False
     refused: bool = False
+    invoked: bool = False
+    noted_before: int = 0
 
 
 _ACTIVE: ContextVar[tuple[object, ...]] = ContextVar("g6_shared_budget_active", default=())
-_REQUEST: ContextVar[tuple[object, list] | None] = ContextVar("g6_shared_budget_request", default=None)
+_REQUEST: ContextVar[tuple[object, list, Callable, Callable] | None] = ContextVar("g6_shared_budget_request", default=None)
 _PURPOSES = {"intent", "investigator", "semantic", "proposer", "critic", "other"}
 _FAMILIES = {"codex", "claude", "unknown"}
 _TOKENS = ("input_tokens", "output_tokens", "cached_input_tokens", "cache_write_tokens")
@@ -73,16 +76,16 @@ class SharedBudget:
 
     def __init__(self, ceilings: Ceilings, boundary: EventBoundary, *, scope: str = "review",
                  clock: Callable[[], float] = time.monotonic):
-        if scope not in ("prompt", "review", "session", "improvement"):
+        if scope not in ("prompt", "review", "improvement"):
             raise ValueError("unsupported budget scope")
         # Custom owner bounds may narrow these fixed ceilings, never enlarge them.
-        maximum = PROMPT if scope == "prompt" else SLOW_REVIEW
+        maximum = {"prompt": PROMPT, "review": SLOW_REVIEW, "improvement": IMPROVEMENT}[scope]
         if ceilings.seconds > maximum.seconds or ceilings.requests > maximum.requests or ceilings.runs > maximum.runs:
             raise ValueError("bounded-work ceilings exceed the fixed maximum")
-        self._ceilings, self.boundary, self.scope, self._clock = ceilings, boundary, scope, clock
+        self._ceilings, self._boundary, self._scope, self._clock = ceilings, boundary, scope, clock
         self._start = clock()
         self._deadline = self._start + ceilings.seconds
-        self.meter_id = digest(["g6.shared_budget.v1", uuid.uuid4().hex])
+        self._meter_id = digest(["g6.shared_budget.v1", uuid.uuid4().hex])
         self._lock = threading.RLock()
         self._requests, self._runs = 0, 0
         self._pending: dict[str, RequestReservation] = {}
@@ -95,6 +98,18 @@ class SharedBudget:
         self._tokens: dict[str, int] = {}
         self._unknown: set[str] = set()
         self.writes: list[WriteResult] = []
+
+    @property
+    def boundary(self) -> EventBoundary:
+        return self._boundary
+
+    @property
+    def scope(self) -> str:
+        return self._scope
+
+    @property
+    def meter_id(self) -> str:
+        return self._meter_id
 
     @property
     def ceilings(self) -> Ceilings:
@@ -130,7 +145,8 @@ class SharedBudget:
             data = dict(scope=self.scope, meter_id=self.meter_id, max_requests=self.ceilings.requests,
                 max_seconds=self.ceilings.seconds, max_runs=self.ceilings.runs, requests=self.requests,
                 runs=self.runs, seconds=self.elapsed_seconds, complete=bool(complete and self._cleanup_confirmed and not self._tainted
-                    and not self._pending and not self._running and self._clock() <= self.deadline))
+                    and not self._pending and not self._running and self._clock() <= self.deadline
+                    and all(r.status in ("written", "duplicate") for r in self.writes)))
             for name in ("input_tokens", "output_tokens"):
                 if name in self._tokens and name not in self._unknown and not self._pending:
                     data[name] = self._tokens[name]
@@ -255,7 +271,7 @@ class SharedBudget:
             if usage and not ticket.sent:
                 raise ValueError("provider usage requires an observed send")
             self._request_event(ticket, "settled", usage)
-            if not ticket.refused:
+            if not ticket.refused and (ticket.invoked or ticket.sent):
                 for name in _TOKENS:
                     if usage is not None and name in usage:
                         self._tokens[name] = self._tokens.get(name, 0) + usage[name]
@@ -313,6 +329,8 @@ class SharedBudget:
                 return
             context = _REQUEST.get()
             tickets = context[1] if context is not None and context[0] is self else []
+            if tickets and tickets[-1].observed and not tickets[-1].settled:
+                context[3](tickets[-1])  # settle against the count BEFORE this next note
             if tickets and not tickets[-1].observed and not tickets[-1].settled:
                 ticket = tickets[-1]
             else:
@@ -323,6 +341,8 @@ class SharedBudget:
             # admitted total on return before emitting a sent fact; reserve now, not after send.
             self.require_time(0)
             ticket.observed = True
+            ticket.invoked = True
+            ticket.noted_before = context[2]() if context is not None and context[0] is self else 0
             if note is not None:
                 self._notes.add(note)
 
@@ -337,27 +357,54 @@ class SharedBudget:
         if purpose not in _PURPOSES or family not in _FAMILIES or not accepts("U", max_output_chars) or max_output_chars < 1:
             raise ValueError("valid request attribution and character bound required")
         tickets = [self.reserve_request(purpose=purpose, family=family)]
-        context = _REQUEST.set((self, tickets))
-        old_usage = getattr(inner, "last_usage", None)
+        old_usage, usage_read, metered = None, False, None
         def noted_count():
             return 0
+        def finish(ticket, *, read_usage=True):
+            nonlocal old_usage
+            if ticket.settled:
+                return
+            provider = None
+            try:
+                if ticket.observed and noted_count() > ticket.noted_before:
+                    self._mark_sent(ticket)
+                if read_usage and usage_read:
+                    usage = getattr(inner, "last_usage", None)
+                    provider = ({k: v for k, v in usage.items() if k in _TOKENS and accepts("U", v)}
+                                if isinstance(usage, Mapping) and usage is not old_usage else None)
+                    old_usage = usage
+            finally:
+                if ticket.observed and not ticket.sent:
+                    self.refuse(ticket)
+                else:
+                    self.settle_request(ticket, usage=provider if ticket.sent else None)
+        context = _REQUEST.set((self, tickets, lambda: noted_count(), finish))
         try:
+            old_usage = getattr(inner, "last_usage", None)
+            usage_read = True
             # Local character/time limits supplement the original shared pre-send guard.
-            metered = MeteredCaller(inner, Budget(max_model_calls=max(1, self.ceilings.requests),
-                max_wall_clock_s=self.deadline - self._clock(), max_output_chars=max_output_chars), clock=self._clock)
+            remaining = self.deadline - self._clock()
+            if remaining <= 0:
+                self.refuse(tickets[0])
+                self.require_time(0)
+            metered = MeteredCaller(inner, Budget(max_model_calls=max(1, self.ceilings.requests - self.requests + 1),
+                max_wall_clock_s=remaining, max_output_chars=max_output_chars), clock=self._clock)
             with counting(before_call=self._before_send) as noted_count:
                 yield metered
         finally:
             _REQUEST.reset(context)
-            usage = getattr(inner, "last_usage", None)
-            # Only known, newly supplied categories; no char fields and no stale previous receipt.
-            provider = ({k: v for k, v in usage.items() if k in _TOKENS and accepts("U", v)}
-                        if isinstance(usage, Mapping) and usage is not old_usage else None)
-            for index, ticket in enumerate(tickets):
-                if not ticket.settled:
-                    if ticket.observed and index < noted_count():
-                        self._mark_sent(ticket)
-                    if ticket.observed and not ticket.sent:
-                        self.refuse(ticket)
-                    else:
-                        self.settle_request(ticket, usage=provider if ticket is tickets[-1] and ticket.sent else None)
+            try:
+                if metered is not None and metered.calls:
+                    tickets[0].invoked = True
+                for ticket in tickets:
+                    finish(ticket)
+            finally:
+                # Even an unreadable usage property cannot leave a pending reservation.
+                for ticket in tickets:
+                    finish(ticket, read_usage=False)
+                with self._lock:
+                    # Imported scoped counts have no per-send observer. Quiet callers' attempts
+                    # are counted by MeteredCaller; neither may disappear at context exit.
+                    self._requests += max(0, noted_count() - sum(t.sent for t in tickets),
+                                          (metered.calls if metered is not None else 0) - len(tickets))
+                    self.observe_overruns()
