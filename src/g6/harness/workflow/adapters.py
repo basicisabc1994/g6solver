@@ -135,7 +135,7 @@ def _saved_ref(job_id: str, saved: Any) -> Ref | None:
 
 @_never_fails
 def observe_review(repo: str | os.PathLike, task: str, job_id: str, reply: Any, *, started_at: str, finished_at: str,
-                   seconds: float | None = None, saved: str | None = None) -> str:
+                   seconds: float | None = None, saved: str | None = None, client: str | None = None) -> str:
     """One finished review job: its run, what it ended with (codes and counts), and the moment its report returned.
     ``saved``: where the whole review was saved, when it was; a review whose file could not be saved is recorded
     with ``review_ref`` missing."""
@@ -147,7 +147,7 @@ def observe_review(repo: str | os.PathLike, task: str, job_id: str, reply: Any, 
     refused = _CODE.match(str(reply.get("error") or ""))
     ref = _saved_ref(job_id, saved) if assessment else None
     reasons = [r for r in (assessment or {}).get("reasons") or [] if isinstance(r, dict)]
-    data = {"client": _CLIENT.get() or None,
+    data = {"client": client or _CLIENT.get() or None,
             "outcome": str((assessment or {}).get("outcome") or "")[:80] or None,
             "state": str(reply.get("completion_state") or "")[:40] or None,
             "refusal_code": refused[1] if refused else None,

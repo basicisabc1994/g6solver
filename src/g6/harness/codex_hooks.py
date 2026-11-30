@@ -26,7 +26,8 @@ FAILED = "G6_E_CODEX_HOOK_FAILED"
 CONFIG_ERROR = "G6_E_CODEX_HOOK_CONFIG"
 UNKNOWN_EXECUTION = ("Hooks run under codex exec. Whether MCP elicitation reaches a person there, and whether "
                      "systemMessage is shown in interactive Codex, are unknown. No missing dialog grants sharing.")
-INVALID_MESSAGE = f"[{INVALID}] G6 did not run: the hook event is not supported. {UNKNOWN_EXECUTION}"
+STEP = "Run g6 doctor to check G6's Codex hooks."
+INVALID_MESSAGE = f"[{INVALID}] G6 did not run: the hook event is not supported. {STEP}"
 TRUST = ("In Codex, open /hooks, review G6's commands and trust their exact definitions. "
          "Installed is not trusted; an untrusted hook is skipped without any message. " + UNKNOWN_EXECUTION)
 
@@ -114,12 +115,14 @@ def handle(name: str, event: object) -> dict:
     if "systemMessage" in output:
         session = shared.folder(normalized["session_id"])
         try:
-            report = str(shared.current(normalized["session_id"], shared._task(session)) / "report.md")
+            report = shared.current(normalized["session_id"], shared._task(session)) / "report.md"
+            exists = report.is_file()
         except (OSError, ValueError):
-            report = "report.md beside the run's state under G6_HOME/completion_loop"
-        output = {"systemMessage": output["systemMessage"] +
-                  f"\n\nRead a completed review's saved report at {report}. "
-                  "Codex exec does not show systemMessage to the person or model."}
+            exists = False
+        if exists:
+            output = {"systemMessage": output["systemMessage"] +
+                      f"\n\nRead a completed review's saved report at {report}. "
+                      "Codex exec does not show systemMessage to the person or model."}
     context = output.get("hookSpecificOutput", {}).get("additionalContext", "")
     if output.get("continue") is False or context.startswith(f"[{OUTPUT_UNSUPPORTED}]"):
         _record_ruling(normalized, OUTPUT_UNSUPPORTED)
@@ -141,8 +144,9 @@ def main(argv: list[str] | None = None) -> int:
             output = handle(args[0], event)
         except _InputRefused:
             output = refusal(INVALID, INVALID_MESSAGE.split("] ", 1)[1], name=name)
-        except Exception:  # noqa: BLE001 - emit JSON even when the shared hook fails
-            output = refusal(FAILED, "G6's hook step did not finish; no completed review is established. " + UNKNOWN_EXECUTION,
+        except Exception as exc:  # noqa: BLE001 - emit JSON even when the shared hook fails
+            print(f"G6's Codex hook step did not finish: {type(exc).__name__}", file=sys.stderr)
+            output = refusal(FAILED, "G6's hook step did not finish; no completed review is established. " + STEP,
                              name=name)
     print(json.dumps(output, ensure_ascii=True))
     return 0

@@ -52,7 +52,7 @@ def test_recorded_stop_matches_claude_decision_and_message(codex, repo, monkeypa
         assert got == expected
     elif expected.get("systemMessage"):
         assert got["systemMessage"].startswith(expected["systemMessage"])
-        assert "report.md" in got["systemMessage"]
+        assert "report.md" not in got["systemMessage"]  # R-A4: the stub saved no report.
     else:
         assert got == {}
 
@@ -147,7 +147,7 @@ def test_documented_output_shapes_without_filesystem(codex, monkeypatch, capsys,
     assert calls[0][0]["stop_hook_active"] is True and calls[0][1] == {"client": "codex", "provider": "openai:codex"}
     if "systemMessage" in result:
         assert set(got) == {"systemMessage"} and got["systemMessage"].startswith(result["systemMessage"])
-        assert "report.md" in got["systemMessage"]
+        assert "report.md" not in got["systemMessage"]  # R-A4: the stub saved no report.
     else:
         assert got == result
 
@@ -223,11 +223,18 @@ def test_unsupported_output_refusal_is_recorded(codex, repo, monkeypatch, capsys
     assert any(e.data.get("code") == codex.OUTPUT_UNSUPPORTED for e in events)
 
 
-def test_passing_report_names_the_shared_saved_report(codex, monkeypatch, capsys):
+def test_passing_report_names_the_shared_saved_report(codex, monkeypatch, capsys, tmp_path):
+    # R-A4: name an existing report only.
+    monkeypatch.setenv("G6_HOME", str(tmp_path / "g6"))
     monkeypatch.setattr(claude, "on_stop", lambda *a, **k: {"systemMessage": "G6 ran the checks."})
     monkeypatch.setattr(claude, "_task", lambda _: {"base": "base", "run": 0})
     event = {"session_id": "capture", "cwd": "/project", "hook_event_name": "Stop", "stop_hook_active": False}
+    path = claude.current("codex:capture", {"base": "base", "run": 0}) / "report.md"
+    path.parent.mkdir(parents=True)
+    path.write_text("G6 ran the checks.", encoding="utf-8")
     _, got, _ = invoke(codex, monkeypatch, capsys, "stop", event)
     assert set(got) == {"systemMessage"}
-    path = claude.current("codex:capture", {"base": "base", "run": 0}) / "report.md"
     assert str(path) in got["systemMessage"]
+    path.unlink()
+    _, got, _ = invoke(codex, monkeypatch, capsys, "stop", event)
+    assert "report.md" not in got["systemMessage"]
