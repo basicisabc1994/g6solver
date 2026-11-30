@@ -21,13 +21,29 @@ REASON = ("the 0.3.0 using-g6 update (the Stop hook's default review, the change
 #: The amendment before it: the list this one retired is the one that amendment froze.
 EARLIER = HERE / "amendments" / "2026-11-27" / "routing_workflow_rebind.json"
 REBOUND = {"review", run.EVERY_ROUTE}
+# The semantic guidance amendment retired the list this release amendment froze.
+SEMANTIC = HERE / "amendments" / "2026-11-29" / "routing_semantic_select_rebind.json"
 
 
 def test_the_rebind_is_recorded_before_any_arm_with_its_reason():
     record = freeze.read(RECORD)
     assert record["date"] == "2026-11-27" and record["before_any_arm"] is True and record["reason"] == REASON
     assert "lead ruling" in record["ruling"]
-    assert record["pins"] == freeze.read(run.PINS)
+    later = freeze.read(SEMANTIC)
+    assert record["pins"] == later["previous_pins"]
+    assert later["pins"] == freeze.read(run.PINS)
+    assert later["pins"]["bars_digest"] == record["pins"]["bars_digest"]
+    previous = freeze.read(HERE / later["retired"]["tasks.json"])
+    assert previous["digest"] == freeze.digest(previous["retired"]) == record["pins"]["tasks_digest"]
+    retired_pins = freeze.read(HERE / later["retired"]["frozen.json"])
+    assert retired_pins["retired"] == record["pins"]
+    assert later["reason"] in previous["reason"] and later["reason"] in retired_pins["reason"]
+    latest = freeze.bound(run.TASKS, later["pins"]["tasks_digest"])
+    assert set(later["routes"]) == {"select"}
+    assert later["routes"]["select"] == {
+        "before": previous["retired"]["routes"]["select"], "after": run.route_digests()["select"]}
+    assert latest == {**previous["retired"], "routes": {
+        **previous["retired"]["routes"], "select": later["routes"]["select"]["after"]}}
     assert record["previous_pins"] == freeze.read(EARLIER)["pins"]
     assert record["pins"]["bars_digest"] == record["previous_pins"]["bars_digest"]       # no bar changes
 
@@ -43,10 +59,11 @@ def test_what_it_replaced_is_kept_beside_it_with_the_reason():
 
 def test_only_the_review_and_every_route_digests_are_rebound_as_they_stand_and_no_task_changed():
     record = freeze.read(RECORD)
-    now = run.load_tasks()
+    now = freeze.read(HERE / freeze.read(SEMANTIC)["retired"]["tasks.json"])["retired"]
     before = freeze.read(HERE / record["retired"]["tasks.json"])["retired"]
     assert freeze.digest(now) == record["pins"]["tasks_digest"]
-    assert now["routes"] == run.route_digests()
+    assert now["routes"] == {**run.route_digests(),
+                             "select": freeze.read(SEMANTIC)["routes"]["select"]["before"]}
     assert set(record["routes"]) == REBOUND
     for route in REBOUND:
         assert record["routes"][route] == {"before": before["routes"][route], "after": now["routes"][route]}

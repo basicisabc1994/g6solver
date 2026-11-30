@@ -29,6 +29,14 @@ WF27 = HERE / "amendments" / "2026-11-27" / "routing_workflow_rebind.json"
 RELEASE = HERE / "amendments" / "2026-11-27" / "routing_release_skill_rebind.json"
 
 
+# Later semantic guidance changes only select; historical amendments bind its earlier digest.
+SEMANTIC = HERE / "amendments" / "2026-11-29" / "routing_semantic_select_rebind.json"
+
+
+def _before_semantic() -> dict:
+    return {**run.route_digests(), "select": freeze.read(SEMANTIC)["routes"]["select"]["before"]}
+
+
 def test_the_rebind_is_recorded_before_any_arm_with_its_reason():
     record = freeze.read(RECORD)
     assert record["date"] == "2026-11-27" and record["before_any_arm"] is True and record["reason"] == REASON
@@ -52,7 +60,7 @@ def test_only_the_review_route_is_rebound_as_it_stands_and_no_task_changed():
     now = freeze.read(HERE / freeze.read(WF27)["retired"]["tasks.json"])["retired"]     # the list as it froze it
     before = freeze.read(HERE / record["retired"]["tasks.json"])["retired"]
     assert freeze.digest(now) == record["pins"]["tasks_digest"]
-    assert now["routes"] == {**run.route_digests(), "workflow": freeze.read(WF27)["routes"]["workflow"]["before"],
+    assert now["routes"] == {**_before_semantic(), "workflow": freeze.read(WF27)["routes"]["workflow"]["before"],
                              "review": freeze.read(RELEASE)["routes"]["review"]["before"], run.EVERY_ROUTE: freeze.read(RELEASE)["routes"][run.EVERY_ROUTE]["before"]}
     assert set(record["routes"]) == {"review"}
     assert record["routes"]["review"] == {"before": before["routes"]["review"], "after": now["routes"]["review"]}

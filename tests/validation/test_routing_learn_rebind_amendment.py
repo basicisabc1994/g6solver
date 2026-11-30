@@ -37,10 +37,18 @@ REVIEW27 = HERE / "amendments" / "2026-11-27" / "routing_review_rebind.json"
 RELEASE = HERE / "amendments" / "2026-11-27" / "routing_release_skill_rebind.json"
 
 
+# Later semantic guidance changes only select; historical amendments bind its earlier digest.
+SEMANTIC = HERE / "amendments" / "2026-11-29" / "routing_semantic_select_rebind.json"
+
+
+def _before_semantic() -> dict:
+    return {**run.route_digests(), "select": freeze.read(SEMANTIC)["routes"]["select"]["before"]}
+
+
 def _before_question() -> dict:
     """Every route's digest as it stands, the question and workflow routes' as they stood before their 2026-11-26
     rebinds."""
-    return {**run.route_digests(), "question": freeze.read(QUESTION)["routes"]["question"]["before"],
+    return {**_before_semantic(), "question": freeze.read(QUESTION)["routes"]["question"]["before"],
             "workflow": freeze.read(WORKFLOW)["routes"]["workflow"]["before"],
             "review": freeze.read(REVIEW27)["routes"]["review"]["before"],
             run.EVERY_ROUTE: freeze.read(RELEASE)["routes"][run.EVERY_ROUTE]["before"]}

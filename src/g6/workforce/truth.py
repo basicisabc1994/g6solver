@@ -10,6 +10,7 @@ from __future__ import annotations
 from g6.core.guidance_builders import confine_not_started, confine_record, confine_refused
 
 from g6.core.decoder_limits import json_value as _decode_json
+from g6.core.semantic import scoped
 
 import json
 import os
@@ -544,6 +545,7 @@ class Truth:
         # audit 011, VEN-002: the default is the isolated runner, which installs the network guard first
         return bool((runner or run_isolated)(claim["test"], self.repo))
 
+    @scoped
     def extract(self, text: str) -> Extraction:
         low = (text or "").lower()
         bound = [cid for cid, c in self.claims.items() if any(p.lower() in low for p in c["phrases"])]
@@ -556,6 +558,11 @@ class Truth:
             else:
                 merged.append([start, end])
         unbound = [text[s:e].strip() for s, e in merged]
+        from g6.core import semantic
+        # A model can add an unbound concern, never a test binding or a passing claim.
+        reading = semantic.decide("overclaim", text or "", bool(unbound))
+        if reading.value and not unbound:
+            unbound.append("semantic unbound claim")
         return Extraction(bound, unbound)
 
 

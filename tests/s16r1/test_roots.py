@@ -95,6 +95,9 @@ SOURCE_SITES = {
     'g6.core.consent_callers._Unknown.complete_with_images',
     'g6.core.consent_declarations.Declaration.sources',
     'g6.core.consent_declarations.model_sources',
+    # Semantic seam: the one interpreting send joins its question and carried sources before guard.
+    # Planted case: test_semantic_more_sites.test_cloud_consent_is_checked_without_poisoning_reply.
+    'g6.core.semantic._send',
     'g6.harness.completion_loop.ToolSession.run',
     # the consent merge into the 0.3 line: each owned host launch takes the check (planted in
     # tests/metaharness/test_consent_watched_hosts.py)
@@ -187,7 +190,8 @@ SOURCE_SITES = {
     # G6's own model calls over indexed passages run under the sources of what they send. Planted cases:
     # tests/knowledge/test_relations.py (an extraction without a grant sends nothing) and tests/knowledge/test_planner.py
     # (a reformulation by a model the sources are not shared with is refused).
-    'g6._context_engine._planner.run',
+    # The public request scope wraps _run; the source join remains in this inner implementation.
+    'g6._context_engine._planner._run',
     'g6._context_engine._relations.extract',
     'g6._context_engine._scope.access',
     'g6._context_engine._support.support_for',

@@ -83,6 +83,7 @@ import json
 import os
 import uuid
 from typing import Any
+from g6.core.semantic import reply_scope
 
 from g6.core.decoder_limits import decode, is_undecodable_record
 from g6.mcp._stdio import capture_stdout
@@ -141,6 +142,7 @@ def describe_reply(component: str, *, allow_sensitive: frozenset[str] | None = N
 
 
 @capture_stdout
+@reply_scope
 def invoke_reply(component: str, op: str, params_json: str = "{}", *, registry: Any = None,
                  allow_sensitive: frozenset[str] | None = None) -> dict[str, Any]:
     """The ``g6_invoke`` reply: the component's answer (or why there is none) inside the library envelope, through the
