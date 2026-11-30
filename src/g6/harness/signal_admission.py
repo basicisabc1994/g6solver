@@ -107,7 +107,7 @@ def _admit(value, result: Admission, expected: Expected | None) -> Admission:
     # Stored numbers are a check on the artifact, never the values used in a decision.
     for key, calculated in (("observed_rate", rate), ("wilson_upper", upper)):
         number = row.get(key)
-        if (not typed_schema.accepts("P", number)
+        if (not (typed_schema.accepts("P", number) or type(number) is int and number in (0, 1))
                 or not math.isclose(number, calculated, rel_tol=0, abs_tol=1e-12)):
             return result
     if rate > .05 or upper > .10:
@@ -130,7 +130,8 @@ def load(path, *, expected: Expected | None = None) -> Admission:
     """Read only the host's supplied local artifact, bounded and guarded; missing never admits.
 
     No expected binding means a readable but untrusted result. Rejected results carry the independently expected
-    identities, not untrusted strings from a damaged artifact. calibration_sha256 hashes the exact enclosing bytes.
+    identities, not untrusted strings from a damaged artifact. calibration_sha256 hashes the exact enclosing bytes
+    only when the file was read whole; otherwise it keeps the SHA256(empty) sentinel.
     """
     result = Admission(False, "provenance")
     if expected is not None and not _valid_expected(expected):
@@ -138,9 +139,7 @@ def load(path, *, expected: Expected | None = None) -> Admission:
     if _valid_expected(expected):
         result = replace(result, **{k: getattr(expected, k) for k in Expected.__dataclass_fields__})
     try:
-        target = Path(path)
-        if not target.is_absolute():
-            target = target.absolute()
+        target = Path(path).absolute()
         # Reject network/device names and linked ancestors before any existence probe or open.
         target = contained(Path(target.anchor), target, refuse_links=True)
         if not target.exists():
@@ -148,9 +147,9 @@ def load(path, *, expected: Expected | None = None) -> Admission:
         plain_file(target)
         with target.open("rb") as stream:
             encoded = stream.read(MAX_ARTIFACT_BYTES + 1)
-        result = replace(result, calibration_sha256=sha256(encoded))
         if len(encoded) > MAX_ARTIFACT_BYTES:
             return result
+        result = replace(result, calibration_sha256=sha256(encoded))
         value = json_value(encoded, object_pairs_hook=_pairs, parse_constant=_constant)
         return _admit(value, result, expected)
     except FileNotFoundError:
@@ -160,7 +159,11 @@ def load(path, *, expected: Expected | None = None) -> Admission:
 
 
 def record(boundary: EventBoundary, admission: Admission, *, artifact_sha256: str) -> typed_writer.WriteResult:
-    """Always attempt one digest-only signal_calibration, for pass, rejection and missing alike."""
+    """Write a digest-only signal_calibration for a patch-bound, consistent Admission."""
+    if not typed_schema.accepts("H", artifact_sha256):
+        return typed_writer.WriteResult("missing", missing=("envelope_invalid",))
+    if type(admission) is not Admission or admission.admitted is not (admission.reason == "pass"):
+        return typed_writer.WriteResult("missing", missing=("field_type",))
     data = {k: v for k, v in vars(admission).items() if v is not None}
     data.update(bound_rate=.05, bound_upper=.10)
     return typed_writer.append_typed(boundary.record, boundary.task, boundary.run, "signal_calibration",

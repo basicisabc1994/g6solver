@@ -190,3 +190,98 @@ def test_real_calibration_file_roundtrip_and_missing(tmp_path):
     assert admission.admitted and admission.calibration_sha256 == sha256(encoded)
     target.unlink()
     assert load(target, expected=expected()).reason == "missing"
+
+
+# Repair 1 (review 1 of 580695eb)
+def test_t23_relative_path_and_path_inventory(tmp_path, monkeypatch):
+    from g6.harness import signal_admission as sa
+    monkeypatch.chdir(tmp_path)
+    Path("relative.json").write_text(json.dumps(dict(version=1, classes=[row()])), encoding="utf-8")
+    assert sa.load("relative.json", expected=expected()).admitted
+
+
+def test_t23_path_inventory():
+    from g6.harness import signal_admission as sa
+    text = Path(sa.__file__).read_text(encoding="utf-8")
+    assert all(word not in text for word in ("isabs", "is_absolute", "PYTHONPATH", "sys.path"))
+
+
+def test_t25_b1_oversize_file_has_uncomputed_digest(tmp_path):
+    from g6.harness import signal_admission as sa
+    from g6.core.cloud_consent import sha256
+    target = tmp_path / "oversize.json"
+    target.write_bytes(b" " * (sa.MAX_ARTIFACT_BYTES + 1))
+    result = sa.load(target, expected=expected())
+    assert (result.admitted, result.reason, result.calibration_sha256) == (False, "provenance", sha256(b""))
+
+
+def test_t26_unbound_signal_pin(monkeypatch):
+    result = read_synthetic(monkeypatch, dict(version=1, classes=[row()]), binding=False)
+    assert not result.admitted and result.signal == "variant"
+
+
+@pytest.mark.parametrize("positive", [False, True])
+def test_t26_zero_errors_of_35_pin(monkeypatch, positive):
+    from dataclasses import replace
+    from g6.harness import signal_admission as sa
+    binding = replace(expected(), signal="symptom_positive") if positive else expected()
+    value = row(n_correct=35, signal=binding.signal)
+    if positive:
+        value.update(n_defective=35, false_supports=0)
+    encoded = json.dumps(dict(version=1, classes=[value])).encode()
+    monkeypatch.setattr(sa, "contained", lambda root, path, **kw: path)
+    monkeypatch.setattr(Path, "exists", lambda path: True)
+    monkeypatch.setattr(sa, "plain_file", lambda path: None)
+    monkeypatch.setattr(Path, "open", lambda *a, **kw: io.BytesIO(encoded))
+    assert sa.load("synthetic.json", expected=binding).admitted
+
+
+@pytest.mark.parametrize("number,reason", [(True, "provenance"), (2, "provenance"), (-1, "provenance"),
+                                         ("0", "provenance"), (0.0, "pass"), (0, "pass"), (1, "bound")])
+def test_b2_stored_number_spelling(monkeypatch, number, reason):
+    endpoint = number is True or type(number) is int and number == 1
+    value = row(n_correct=7, false_declines=7, observed_rate=number, wilson_upper=1) if endpoint else row(observed_rate=number)
+    result = read_synthetic(monkeypatch, dict(version=1, classes=[value]))
+    assert result.reason == reason
+    if reason in ("pass", "bound"):
+        assert type(result.observed_rate) is float
+
+
+def test_memory_oversize_digest_is_not_prefix(monkeypatch):
+    from g6.harness import signal_admission as sa
+    from g6.core.cloud_consent import sha256
+    encoded = b" " * (sa.MAX_ARTIFACT_BYTES + 1)
+    monkeypatch.setattr(sa, "contained", lambda root, path, **kw: path)
+    monkeypatch.setattr(Path, "exists", lambda path: True)
+    monkeypatch.setattr(sa, "plain_file", lambda path: None)
+    monkeypatch.setattr(Path, "open", lambda *a, **kw: io.BytesIO(encoded))
+    result = sa.load("synthetic.json", expected=expected())
+    assert (result.admitted, result.reason, result.calibration_sha256) == (False, "provenance", sha256(b""))
+
+
+def test_b5_contract_limits_are_stated():
+    contract = Path(__file__).resolve().parents[2] / "docs/product_global_specs/w1_custody_contract.md"
+    text = contract.read_text(encoding="utf-8")
+    sentences = [
+        "Limit: `signal_admission.load` checks that the file is a plain file and then opens it by path; "
+        "a process of the same user that swaps the file between the two is not refused.",
+        "Limit: a calibration file reached through a linked folder at any level is refused. "
+        "A caller gives the path under a root it has already resolved.",
+        "Limit: the admission bound is the Wilson score bound; for small samples it can admit a class that an exact "
+        "binomial bound at the same level would refuse (for example 0 errors of 35).",
+        "The envelope and each class row are open mappings: members this version does not read change nothing.",
+        "An empty calibration file has the same digest as a file that was not read.",
+    ]
+    assert all(sentence in text for sentence in sentences)
+
+
+@pytest.mark.parametrize("value", [None, (True, "provenance"), (False, "pass")])
+def test_b3_invalid_admission_never_reaches_writer(monkeypatch, value):
+    from g6.harness import signal_admission as sa
+    from g6.harness.workflow import typed_writer
+    from g6.harness.workflow_boundary import EventBoundary
+    monkeypatch.setattr(typed_writer, "append_typed", lambda *a, **kw: pytest.fail("invalid Admission reached writer"))
+    admission = sa.Admission(*value) if value is not None else None
+    result = sa.record(EventBoundary(None, "a" * 64, "b" * 32, "c" * 64, "repair"),
+                       admission, artifact_sha256="d" * 64)
+    assert (result.status, result.missing) == ("missing", ("field_type",))
