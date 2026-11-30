@@ -5,7 +5,7 @@ does not observe hooks, execute checks, call models, read referenced artifacts o
 The existing `workflow.event.v1` envelope, event identities and run hash chains remain in use. Historical events
 retain their existing validation. Existing read and export paths preserve typed events too.
 
-`typed_schema.REGISTRY` is the single executable field catalogue: 62 closed kinds. `validate(kind, data)` returns
+`typed_schema.REGISTRY` is the single executable field catalogue: 63 closed kinds. `validate(kind, data)` returns
 an empty tuple or one of `unknown_kind`, `data_type`, `item_limit`, `unknown_key`, `required_key`, `field_type`.
 It returns no offending value. These kinds are registered:
 

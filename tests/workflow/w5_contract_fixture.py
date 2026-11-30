@@ -13,6 +13,7 @@ step_link|requirement_sha256:H step_sha256:H parent_step_event:H? check_event:H?
 repair_transition|finding_event:H before_sha256:H after_sha256:H? iteration:U disclosed_checks:U hidden_checks:U status:E[requested,changed,no_op,withdrawn,rerun,limit]
 """,
     "W2": """
+self_view|point:E[prompt,stop,review,repair] view_sha256:H status:E[complete,partial,unavailable] events_read:U sources:H[] truncated:B delivered:E[prompt_context,stop_reason,none] summary_sha256:H? summary_chars:U
 requirement_inventory|inventory_sha256:H count:U first_edit_index:U? checkpoint_sha256:H status:E[complete,partial,unavailable] model_receipt_event:H? first_edit_observed:B
 intent_requirement|inventory_event:H requirement_sha256:H predicate_ast_sha256:H? binding_sha256:H? literals_sha256:H? tokens:U source:E[explicit,repository,inferred] alternatives:U defeaters:U duplicate_of_event:H? valid:B
 plan_risk|inventory_event:H failure_mode:E[example_only,partial_fix,regression,test_tamper,unsupported_claim,underspecified,other] requirement_sha256:H? predicted_check_sha256:H? status:E[predicted,unbound]
