@@ -2,8 +2,10 @@
 """Lead's repair rulings, using recorded runs and offline model replies only."""
 from __future__ import annotations
 
+import io
 import json
 import time
+import urllib.error
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -280,7 +282,39 @@ def test_floor_without_repository(monkeypatch):
     model = Model()
     found = finish(unit_proposer(monkeypatch, model.llm, seconds=40))
     assert model.asked == [] and found.calls == 0
+    assert found.exchanges == []
     assert all(a["reason"] == vs.OUT_OF_TIME for a in found.activities)
+
+
+@pytest.mark.parametrize("status", [429, 503])
+@pytest.mark.parametrize("timeout,wait_s,refused", [(600, 1, True), (20, 1, False), (20, 260, True)])
+def test_rate_limit_share_without_repository(monkeypatch, status, timeout, wait_s, refused):
+    clock = Clock(monkeypatch)
+    raw = OllamaCaller(base_url="http://127.0.0.1:11434", timeout=timeout)
+    limits = unit_proposer(monkeypatch, raw).limits
+    attempts = []
+
+    def opened(director, request, data=None, timeout=None):
+        attempts.append((timeout, limits.deadline - vp.RESERVE_S - time.monotonic()))
+        clock.move(1)
+        if len(attempts) == 1:
+            raise urllib.error.HTTPError(request.full_url, status, "busy", {"Retry-After": "1"}, io.BytesIO())
+        return io.BytesIO(b'{"message": {"content": "ok"}}')
+
+    monkeypatch.setattr(llm.urllib.request.OpenerDirector, "open", opened)
+    monkeypatch.setattr(llm, "_sleep", lambda seconds: clock.move(wait_s))
+    if refused:
+        with pytest.raises(vp.BudgetExhausted, match=vs.OUT_OF_TIME):
+            limits.complete("s", "u")
+        assert len(attempts) == 1
+        assert limits.calls[-1]["limit"] == "max_wall_clock_s"
+        assert limits.calls[-1]["sent"] is True
+    else:
+        assert limits.complete("s", "u") == "ok"
+        assert len(attempts) == 2
+    assert attempts[0][0] <= 280
+    assert all(timeout <= share_left for timeout, share_left in attempts[1:])
+    assert raw.timeout == timeout
 
 
 def test_retry_without_repository(monkeypatch):

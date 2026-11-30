@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 
 import pytest
 
@@ -146,11 +147,13 @@ def test_mcp_default_activity_is_visible_in_compact_reply(available, monkeypatch
     monkeypatch.setenv("G6_MCP_SENSITIVE", "patch_review.review")
 
     async def flow():
+        timeout_s = 300
         async with fastmcp.Client(build_server()) as client:
             started = (await client.call_tool("g6_review_patch", {"repo": str(root), "task": "Escape newlines.",
-                                                                 "requirements": RULES})).data
-            # B4 (report item): use the sibling proposer test's wait window.
-            for _ in range(400):
+                                                                 "requirements": RULES, "timeout_s": timeout_s})).data
+            # N3: wait for this review's status within its own timeout window.
+            deadline = time.monotonic() + timeout_s
+            while time.monotonic() < deadline:
                 job = (await client.call_tool("metaharness_job", {"job_id": started["job_id"]})).data
                 if job["status"] not in ("pending", "running"):
                     return job

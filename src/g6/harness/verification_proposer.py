@@ -37,8 +37,11 @@ Before every request, including a retry, the share left after the reserve must c
 sent in this review, with a minimum of 30 seconds.
 Limit: a model request that is already sent cannot be interrupted; a request slower than the share it was admitted
 under makes the review end late by that request's overrun.
-A provider that takes a time limit (its `timeout`) is given the share left as that limit; the Anthropic SDK caller
-and a caller of your own take none.
+This includes a single attempt slower than its share by a caller without a timeout.
+A provider that takes a time limit (its `timeout`) is given at most the share left as that limit. A rate-limited
+resend is refused if its captured timeout exceeds the share left after the wait; otherwise the same admission rule
+holds, counting the time already spent on this request too. The Anthropic SDK caller and a caller of your own take
+no timeout.
 """
 from __future__ import annotations
 
@@ -51,7 +54,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from g6.core import cloud_consent as cloud
+from g6.core import cloud_consent as cloud, llm
 from g6.core.consent_callers import SDKClientWrapper, guard, sdk_send
 
 from g6.core.llm import (AnthropicCaller, EmptyRetry, LLMCaller, LLMError, NoModel,
@@ -255,10 +258,26 @@ class _Limits:
         before = getattr(self.raw, "last_usage", None)
         timeout = getattr(self.raw, "timeout", None)
         takes_timeout = isinstance(timeout, (int, float)) and not isinstance(timeout, bool) and timeout > 0
+        attempt_timeout = min(timeout, share_left) if takes_timeout else None
+        limits = self
+
+        class Resends(list):
+            def woke(self, wait: dict) -> None:
+                admitted, left = limits.admission()
+                if (not admitted or left < time.monotonic() - started
+                        or (takes_timeout and left < attempt_timeout)):
+                    raise BudgetExhausted(vs.OUT_OF_TIME)
+
         try:
             if takes_timeout:
-                self.raw.timeout = min(timeout, share_left)
-            text = self.metered.complete(system, user, max_tokens=self.settings["max_output_tokens"])
+                self.raw.timeout = attempt_timeout
+            with llm.waits():
+                # The HTTP loop captures timeout once; refuse a resend it can no longer fit.
+                token = llm._WAITS.set((*llm._WAITS.get(), Resends()))
+                try:
+                    text = self.metered.complete(system, user, max_tokens=self.settings["max_output_tokens"])
+                finally:
+                    llm._WAITS.reset(token)
         except BudgetExhausted as exc:
             record.update(sent=True, error=str(exc), limit="max_wall_clock_s")
             raise
