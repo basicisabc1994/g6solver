@@ -58,11 +58,12 @@ def test_doctor_distinguishes_file_states_from_bytes_only(installer, monkeypatch
         data = data[:-1] + b',"Stop":[]}'
     if state == "malformed":
         data = b"{"
-    def checked(_):
+    # R-F3: doctor's read path accepts bytes without the write checks.
+    def peek(_):
         if state == "unreadable":
             raise OSError("synthetic unreadable file")
-        return None if state == "absent" else (1, 2, data, 0o600)
-    monkeypatch.setattr(installer, "_checked", checked)
+        return None if state == "absent" else data
+    monkeypatch.setattr(installer, "peek", peek)
     check = doctor._codex_hook()
     assert "Installed is not trusted; an untrusted hook is skipped without any message." in check.fix
     if state == "absent":
@@ -78,5 +79,5 @@ def test_doctor_distinguishes_file_states_from_bytes_only(installer, monkeypatch
 def test_doctor_does_not_treat_malformed_hooks_as_an_installation(installer, monkeypatch):
     from g6.cli import doctor
     data = b'{"hooks":{"Stop":null},"Stop":[]}'
-    monkeypatch.setattr(installer, "_checked", lambda _: (1, 2, data, 0o600))
+    monkeypatch.setattr(installer, "peek", lambda _: data)  # R-F3: doctor reads plainly.
     assert "unreadable or malformed" in doctor._codex_hook().detail

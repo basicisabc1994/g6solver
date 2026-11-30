@@ -15,7 +15,7 @@ def test_setup_and_doctor_expose_codex_hook_support():
 def test_removal_cli_does_not_start_or_register_a_client(monkeypatch):
     from g6.cli import main
     calls = []
-    monkeypatch.setattr(setup, "codex_hooks", lambda *a, **k: calls.append(k))
+    monkeypatch.setattr(setup, "codex_hooks", lambda *a, **k: calls.append(k) or True)  # R-F1/F6: wrote.
     monkeypatch.setattr(setup, "STEPS", (lambda *a: pytest.fail("removal must precede isolation/setup"),))
     assert main(["setup", "--remove-codex-hooks"]) == 0 and calls == [{"remove": True}]
 
@@ -101,7 +101,11 @@ def test_removal_refuses_changes_it_did_not_write(target):
     target.write_bytes(changed)
     said = []
     setup.codex_hooks(lambda _: "yes", said.append, remove=True)
-    assert target.read_bytes() == changed and "G6_E_CODEX_HOOK_CONFIG" in "\n".join(said)
+    # LEAD NOTE 2026-12-01 (ruling R-F1 point 6; node name kept as the consent-inventory key): a file changed after
+    # G6 wrote it is no longer refused; on a yes G6 removes only its own entries, keeps every other byte, and says so.
+    text = "\n".join(said)
+    assert target.read_bytes() != changed and "G6_E_CODEX_HOOK_CONFIG" not in text
+    assert "does not match G6's write" in text and "G6's hook commands were removed from" in text
 
 
 def test_doctor_reports_installed_and_not_installed(target):

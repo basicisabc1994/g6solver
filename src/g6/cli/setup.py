@@ -47,6 +47,10 @@ Patch review is not allowed in this registration, so g6_review_patch will refuse
 ('{remove}') and run g6 setup again with --allow patch_review.review."""
 REVIEW_ALLOWED = ("G6 allowed patch_review.review for this registration. It runs the repository's tests, confined. "
                   "Use --refuse-patch-review to decline the default allowance; explicit --allow choices still apply.")
+NO_BOUNDARY_REVIEW = ("No operating-system boundary can confine a run on this computer yet, so g6_review_patch will "
+                      "refuse here until one is ready; g6 doctor says what this computer needs.")
+EXISTING = ("An entry named g6 is already registered with {client}. G6 left it as it is, with the allowances it was "
+            "registered with; to replace it, remove it with '{remove}' and run g6 setup again.")
 
 Ask = Callable[[str], str]
 Say = Callable[[str], None]
@@ -109,8 +113,7 @@ STEPS: tuple[Callable[[argparse.Namespace, Ask, Say], int], ...] = (isolation,)
 
 def main(args: argparse.Namespace, *, ask: Ask = input, say: Say = print) -> int:
     if getattr(args, "remove_codex_hooks", False):
-        codex_hooks(ask, say, remove=True)
-        return 0
+        return 0 if codex_hooks(ask, say, remove=True) else 2
     for step in STEPS:
         code = step(args, ask, say)
         if code:
@@ -436,6 +439,7 @@ def register_clients(args, clients: list[str], say: Say, ask: Ask = input) -> in
     from pathlib import Path
     from g6.core import skills
 
+    registered, exit_code = [], 0
     for client in clients:
         binary = find_program(client)
         if binary is None:
@@ -455,10 +459,27 @@ def register_clients(args, clients: list[str], say: Say, ask: Ask = input) -> in
         except (OSError, subprocess.TimeoutExpired) as exc:
             say(f"{client} registration did not finish: {type(exc).__name__}")
             return 2
+        existing = False
         if result.returncode:
-            say(f"{client} refused registration. Inspect its existing g6 entry with '{client} mcp get g6'; to "
-                f"replace it, remove it with '{REMOVE[client]}' and run g6 setup again.")
-            return 2
+            if client == "codex":
+                try:
+                    existing = subprocess.run([binary, "mcp", "get", "g6"], capture_output=True,
+                                              text=True, timeout=30).returncode == 0
+                except (OSError, subprocess.TimeoutExpired):
+                    pass
+            if existing:
+                say(EXISTING.format(client=client, remove=REMOVE[client]))
+            else:
+                say(f"{client} refused registration. Inspect its existing g6 entry with '{client} mcp get g6'; to "
+                    f"replace it, remove it with '{REMOVE[client]}' and run g6 setup again.")
+                if client != "codex":
+                    return 2
+                exit_code = 2
+                codex_agents(ask, say)
+                codex_hooks(ask, say)
+                continue
+        else:
+            registered.append(client)
         # setup is the person's install step, so it brings this version's skill: an earlier install's copy left in
         # place keeps its old instructions (the owner's pilot, 2026-10-30)
         earlier = (Path.home() / f".{client}" / "skills" / skills.GUIDE).exists()
@@ -466,26 +487,63 @@ def register_clients(args, clients: list[str], say: Say, ask: Ask = input) -> in
         if earlier:
             say(f"Replaced the earlier copy of the {skills.GUIDE} skill for {client} with this version's.")
         if client == "codex":
+            _record_codex_setup(say)
             codex_agents(ask, say)
             codex_hooks(ask, say)
-        say(f"Registered G6 for {client} with this installation's Python, started with -P so that the packages in "
-            "the project's folder never replace G6's own. Restart the client to load it.")
+        if not existing:
+            say(f"Registered G6 for {client} with this installation's Python, started with -P so that the packages in "
+                "the project's folder never replace G6's own. Restart the client to load it.")
     say("Local settings assume a trusted host. An agent with your account's unrestricted shell can change them.")
+    if not registered:
+        return exit_code
     if {"patch_review", "patch_review.review"}.intersection(item.strip() for item in allowed.split(",")):
+        from g6.core import confine
         say(REVIEW_ALLOWED)
+        if confine.backend(sys.executable, probe=False)[0] is None:
+            say(NO_BOUNDARY_REVIEW)
         say(FIRST_REVIEW)
     else:
-        say(NOT_ALLOWED.format(remove=" or ".join(REMOVE[client] for client in clients)))
-    return 0
+        say(NOT_ALLOWED.format(remove=" or ".join(REMOVE[client] for client in registered)))
+    return exit_code
 
 
-def codex_hooks(ask: Ask, say: Say, *, remove: bool = False) -> None:
+def _record_codex_setup(say: Say) -> None:
+    """Remember this setup separately from the certificate-bound choices."""
+    import json
+    import uuid
+    from datetime import UTC, datetime
+    from pathlib import Path
+    from g6.core.storage import state_path
+
+    name = None
+    try:
+        target = state_path("setup", "codex.json")
+        target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        # Stage with private creation bits, then replace this run's record.
+        name = target.parent / (".codex-" + uuid.uuid4().hex)
+        fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as stream:
+            json.dump({"client": "codex", "recorded_at": datetime.now(UTC).isoformat()}, stream)
+            stream.write("\n")
+        os.replace(name, target)
+    except OSError as exc:
+        say(f"G6 could not record this Codex setup in its state folder ({type(exc).__name__}); "
+            "g6 doctor treats its Codex hook check as information.")
+    finally:
+        if name is not None:
+            try:
+                Path(name).unlink(missing_ok=True)
+            except OSError:
+                pass
+
+
+def codex_hooks(ask: Ask, say: Say, *, remove: bool = False) -> bool:
     """Offer the client's adapter configuration in full, with reversible ownership."""
     from g6.cli.hook_install import offer
     from g6.harness import codex_hooks as adapter
 
-    offer(adapter.hook_path(), adapter.configuration(), ask, say, code=adapter.CONFIG_ERROR,
-          trust=adapter.TRUST, remove=remove)
+    return offer(adapter.hook_path(), adapter.configuration(), ask, say, code=adapter.CONFIG_ERROR,
+                 trust=adapter.TRUST, remove=remove)
 
 
 __all__ = ["PROMPT", "QUESTION", "STEPS", "add_arguments", "isolation", "main"]

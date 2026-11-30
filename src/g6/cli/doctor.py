@@ -276,21 +276,28 @@ def _names() -> Check:
 
 def _codex_hook() -> Check:
     """Inspect only the adapter's hook file; installation does not establish trust."""
-    from g6.cli.hook_install import _checked, contains, installed, RejectedKeys
-    from g6.cli.setup import _LeftAlone
+    from g6.cli.hook_install import _receipt, contains, installed, peek, RejectedKeys
+    from g6.core.storage import state_path
     from g6.harness import codex_hooks as adapter
 
+    target = adapter.hook_path()
+    level = "ok"
+    for record in (lambda: _receipt(target), lambda: state_path("setup", "codex.json")):
+        try:
+            if record().exists():
+                level = "warn"
+        except (ValueError, OSError):
+            pass
     try:
-        seen = _checked(adapter.hook_path())
-        found = installed(seen[2] if seen else None, adapter.configuration())
+        found = installed(peek(target), adapter.configuration())
     except RejectedKeys as exc:
         state = "are installed but the" if contains(exc.value, adapter.configuration()) else "are not installed; the"
-        return Check("Codex hooks", "warn", f"[{adapter.CONFIG_ERROR}] G6's Codex hooks {state} file holds {exc}",
+        return Check("Codex hooks", level, f"[{adapter.CONFIG_ERROR}] G6's Codex hooks {state} file holds {exc}",
                      "Review hooks.json yourself. " + adapter.TRUST)
-    except (_LeftAlone, OSError, ValueError, RecursionError):
-        return Check("Codex hooks", "warn", f"[{adapter.CONFIG_ERROR}] hook file is unreadable or malformed; left untouched",
+    except (OSError, ValueError, RecursionError):
+        return Check("Codex hooks", level, f"[{adapter.CONFIG_ERROR}] hook file is unreadable or malformed; left untouched",
                      "Review hooks.json yourself. " + adapter.TRUST)
-    return Check("Codex hooks", "warn", "G6's Codex hooks are installed; trust has not been checked" if found else
+    return Check("Codex hooks", level, "G6's Codex hooks are installed; trust has not been checked" if found else
                  "G6's Codex hooks are not installed", adapter.TRUST if found else
                  "Run g6 setup --client codex to see and choose G6's hook commands. " + adapter.TRUST)
 
@@ -300,7 +307,8 @@ def _patch_review(setting: str | None = None) -> Check:
     from g6.core.door import allowed_sensitive, is_allowed
 
     allowed = is_allowed("patch_review", "review", allowed_sensitive(setting))
-    return Check("patch review", "ok" if allowed else "warn",
+    setting = os.environ.get("G6_MCP_SENSITIVE", "") if setting is None else setting
+    return Check("patch review", "ok" if allowed or not setting.strip() else "warn",
                  f"patch_review.review is {'' if allowed else 'not '}allowed in this G6 process",
                  "It runs the repository's tests, confined. Client registrations keep their own allowances; "
                  "run g6 setup --client codex or --client claude to register review, or add --refuse-patch-review "
@@ -327,7 +335,8 @@ def report(checks: list[Check]) -> dict[str, Any]:
 
 def render(checks: list[Check]) -> str:
     mark = {"ok": "[ok]  ", "warn": "[warn]", "fail": "[FAIL]"}
-    lines = [f"{mark[c.status]} {c.name}: {c.detail}" + (f"\n         fix: {c.fix}" if c.fix and c.status != "ok" else "")
+    lines = [f"{mark[c.status]} {c.name}: {c.detail}" + (f"\n         fix: {c.fix}" if c.fix and
+             (c.status != "ok" or c.name == "patch review") else "")
              for c in checks]
     status = report(checks)["status"]
     lines.append({"ok": "G6 is ready.", "warn": "G6 works; see the warnings above for optional extras.",

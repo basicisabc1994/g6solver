@@ -2,8 +2,8 @@
 """An opt-in hook edit: insert bytes only, retain rollback outside the client home.
 
 The client adapter owns event/configuration shapes. This module edits JSON objects
-and arrays, without serialising the person's existing entries again. Removal only
-restores the exact prior bytes when the file still matches G6's recorded write.
+and arrays, without serialising the person's existing entries again. Removal
+restores prior bytes on a match, otherwise removes only exactly matching groups.
 """
 from __future__ import annotations
 
@@ -125,6 +125,66 @@ def installed(data: bytes | None, config: dict) -> bool:
     return contains(document(data), config)
 
 
+def subtract(data: bytes, hooks: dict) -> tuple[bytes, dict]:
+    """Remove matching array elements and their commas; keep all other bytes in order."""
+    before = document(data)
+    bom = b"\xef\xbb\xbf" if data.startswith(b"\xef\xbb\xbf") else b""
+    text = data[len(bom):].decode("utf-8")
+    root = _members(text)
+    if "hooks" not in root:
+        return data, {}
+    offset, end = root["hooks"]
+    events = _members(text[offset:end])
+    edits, removed = [], {}
+    for event, entries in before.get("hooks", {}).items():
+        start, end = events[event]
+        array = text[offset + start:offset + end]
+        spans, commas, at = [], [], _white(array, 1)
+        while array[at] != "]":
+            value, stop = DECODER.raw_decode(array, at)
+            spans.append((at, stop, value))
+            at = _white(array, stop)
+            if array[at] == ",":
+                commas.append(at)
+                at = _white(array, at + 1)
+        matched = []
+        for index, (begin, stop, value) in enumerate(spans):
+            if value not in hooks.get(event, []):
+                continue
+            removed.setdefault(event, []).append(value)
+            matched.append(index)
+        runs = []
+        for index in matched:
+            if runs and index == runs[-1][1] + 1:
+                runs[-1] = runs[-1][0], index
+            else:
+                runs.append((index, index))
+        for first, last in runs:
+            begin, stop = spans[first][0], spans[last][1]
+            if first:
+                begin = commas[first - 1]
+            elif last < len(spans) - 1:
+                stop = commas[last] + 1
+            edits.append((offset + start + begin, offset + start + stop))
+    merged = []
+    for begin, end in sorted(edits):
+        if merged and begin <= merged[-1][1]:
+            merged[-1] = merged[-1][0], max(end, merged[-1][1])
+        else:
+            merged.append((begin, end))
+    for begin, end in reversed(merged):
+        text = text[:begin] + text[end:]
+    return bom + text.encode("utf-8"), removed
+
+
+def peek(target: Path) -> bytes | None:
+    """Read for doctor, independently of the checks required before writing."""
+    try:
+        return target.read_bytes()
+    except FileNotFoundError:
+        return None
+
+
 def contains(value: dict, config: dict) -> bool:
     """Whether the parsed bytes hold G6's exact definitions, separately from validity."""
     return all(one in value.get("hooks", {}).get(event, []) for event, entries in config["hooks"].items() for one in entries)
@@ -163,7 +223,7 @@ def _replace(target, seen, content, say):
         target.unlink()
         return
     staging = _receipt(target).parent
-    staging.mkdir(parents=True, exist_ok=True)
+    staging.mkdir(parents=True, exist_ok=True, mode=0o700)
     name, identity = None, None
     try:
         fd, name = tempfile.mkstemp(dir=staging, prefix=".hook-")
@@ -184,42 +244,84 @@ def _replace(target, seen, content, say):
             _remove(name, say, identity)
 
 
-def offer(target: Path, config: dict, ask, say, *, code: str, trust: str, remove: bool = False) -> None:
+def offer(target: Path, config: dict, ask, say, *, code: str, trust: str, remove: bool = False) -> bool:
     from g6.cli.setup import _LeftAlone, _terminal
 
     def refused(why):
         say(f"[{code}] G6 left {target} as it was: {why}.")
 
+    def discard():
+        try:
+            receipt.unlink()
+        except OSError as exc:
+            say(f"G6 could not remove its installation receipt {receipt} ({type(exc).__name__}); "
+                "the next g6 setup sets it aside because it no longer matches the file.")
+
     try:
         seen = _checked(target)
         data = seen[2] if seen else None
         receipt = _receipt(target)
+        has_receipt = receipt.exists()
+        receipt_status = receipt.lstat() if has_receipt else None
+        record, held, matches = {}, None, False
+        if has_receipt:
+            try:
+                held = _checked(receipt)
+                record = json.loads(held[2])
+                if not isinstance(record, dict):
+                    raise TypeError("receipt must hold an object")
+                restored = base64.b64decode(record["before"], validate=True) if record["before"] is not None else None
+                matches = data is not None and hashlib.sha256(data).hexdigest() == record["installed_sha256"]
+            except (_LeftAlone, OSError, ValueError, KeyError, TypeError):
+                record = record if isinstance(record, dict) else {}
+                matches = False
+        what = "the file is absent" if data is None else "the file was changed after G6 wrote it"
+        selected = config
         if remove:
-            if not receipt.exists():
-                refused("no G6 installation receipt is available; G6 cannot claim these bytes")
-                return
-            held = _checked(receipt)
-            record = json.loads(held[2])
-            if data is None or hashlib.sha256(data).hexdigest() != record["installed_sha256"]:
-                refused("the file no longer matches G6's write; removal would replace bytes G6 did not write")
-                return
-            updated = base64.b64decode(record["before"], validate=True) if record["before"] is not None else None
+            if matches:
+                updated = restored
+            else:
+                own = {event: list(entries) for event, entries in config["hooks"].items()}
+                earlier = record.get("hooks", {})
+                if isinstance(earlier, dict):
+                    for event, entries in earlier.items():
+                        if isinstance(entries, list):
+                            own.setdefault(event, []).extend(entries)
+                updated, groups = subtract(data, own) if data is not None else (None, {})
+                if not groups:
+                    if has_receipt:
+                        receipt.unlink()
+                        say(f"[{code}] G6 found none of its hook commands in {target} ({what}); nothing was written. "
+                            f"G6 removed its installation receipt {receipt}, which no longer matched the file.")
+                    else:
+                        refused("none of G6's hook commands are in it")
+                    return False
+                selected = {"hooks": groups}
         else:
             updated = merge(data, config)
             if updated == data:
                 say(f"G6's hook commands are installed in {target}. {trust}")
-                return
-            if receipt.exists():
-                refused("an earlier installation receipt exists; remove that installation before updating")
-                return
-        shown = json.dumps(config, indent=2)
+                return False
+            if matches:
+                refused(f"an earlier installation receipt exists at {receipt} for other hook commands "
+                        "(another Python or other timeouts); run g6 setup --remove-codex-hooks, then "
+                        "g6 setup --client codex again")
+                return False
+            if has_receipt:
+                say(f"G6's installation receipt {receipt} no longer matches {target}: {what}. If you answer yes, "
+                    "G6 sets it aside and keeps a new one for this write.")
+        shown = json.dumps(selected, indent=2)
         say(f"G6 can {'remove' if remove else 'install'} these hook commands in {target}:\n\n{shown}\n")
         say("G6 keeps rollback bytes in G6_HOME. Removal restores them only while this file matches G6's write.")
-        if remove:
+        if remove and matches:
             say("Removal will restore these earlier bytes:\n" + (updated.decode("utf-8-sig") if updated else "(file absent)"))
+        elif remove:
+            why = "the file was changed after G6 wrote it" if has_receipt else "no installation receipt is available"
+            say(f"{target} does not match G6's write ({why}); G6 removes only the entries above "
+                "and leaves every other byte as it is.")
         if ask is input and not _terminal():
             refused("no terminal is attached to answer; nothing was written")
-            return
+            return False
         try:
             answer = ask("Write this change? Replacing a file does not keep Windows attributes, access rules or extra "
                          "NTFS data streams. [y/N] ")
@@ -227,22 +329,36 @@ def offer(target: Path, config: dict, ask, say, *, code: str, trust: str, remove
             answer = ""
         if answer.strip().lower() not in ("y", "yes"):
             say(f"Nothing was written to {target}.")
-            return
+            return False
         if _checked(target) != seen:
             raise _LeftAlone("it changed while setup waited")
         if not remove:
-            receipt.parent.mkdir(parents=True, exist_ok=True)
+            if has_receipt:
+                # A receipt changed during the question belongs to the concurrent writer.
+                if receipt.lstat() != receipt_status or (held is not None and _checked(receipt) != held):
+                    raise _LeftAlone("its installation receipt changed while setup waited")
+                receipt.unlink()
+            receipt.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
             record = {"before": base64.b64encode(data).decode("ascii") if data is not None else None,
-                      "installed_sha256": hashlib.sha256(updated).hexdigest()}
-            with receipt.open("xb") as stream:
+                      "installed_sha256": hashlib.sha256(updated).hexdigest(), "hooks": config["hooks"]}
+            fd = os.open(receipt, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o600)
+            with os.fdopen(fd, "wb") as stream:
                 stream.write((json.dumps(record) + "\n").encode("utf-8"))
-        _replace(target, seen, updated, say)
-        if remove:
-            receipt.unlink()
+        try:
+            _replace(target, seen, updated, say)
+        except (_LeftAlone, OSError, ValueError, TypeError, KeyError, RecursionError):
+            if not remove:
+                discard()
+            raise
         say(f"G6's hook commands {'were removed from' if remove else 'were written to'} {target}.")
-        if not remove:
+        if remove:
+            if has_receipt:
+                discard()
+        else:
             say(trust)
+        return True
     except RejectedKeys as exc:
         refused(str(exc))
     except (_LeftAlone, OSError, ValueError, TypeError, KeyError, RecursionError) as exc:
         refused(str(exc) if isinstance(exc, _LeftAlone) else f"the hook edit could not finish ({type(exc).__name__})")
+    return False
