@@ -87,7 +87,8 @@ def test_development_trial_decided_fields_are_byte_identical(bwrap_backend, monk
         monkeypatch.setenv("G6_DISABLE_LLM", "1")
     else:
         monkeypatch.delenv("G6_DISABLE_LLM", raising=False)
-    assert json.dumps(replies(), sort_keys=True).encode() == json.dumps(_golden(), sort_keys=True).encode()
+    # R-F5: override the trial opt-out to exercise the default path.
+    assert json.dumps(replies(search=None), sort_keys=True).encode() == json.dumps(_golden(), sort_keys=True).encode()
 
 
 @pytest.mark.parametrize("disabled", [False, True], ids=["no-model", "disabled"])
@@ -126,12 +127,15 @@ def test_default_model_failure_is_only_insufficient_evidence(available, monkeypa
     assert got["assessment"]["completion"]["defects_reproduced"]["proposed_checks"]
 
 
-def test_final_review_inherits_default_from_shared_review(available):
+# R-F1: the Stop hook's review asks no model, whatever is configured.
+def test_final_review_asks_no_model_whatever_is_configured(available):
     root, model = available
     got = completion_loop._final_review(root, "Escape newlines.", "HEAD")
-    assert model.asked[:len(verification_proposer.ORDER)] == list(verification_proposer.ORDER)
-    assert DEFAULT in got
-    assert _default_activity({"assessment": got.assessment})["result"] == "ran"
+    assert model.asked == []
+    assert DEFAULT not in got
+    assert not any(a["activity"] in (DEFAULT, "the proposer")
+                   for a in _activities({"assessment": got.assessment}))
+    assert "propose" not in got.assessment["scope"]["search"]
 
 
 def test_mcp_default_activity_is_visible_in_compact_reply(available, monkeypatch):
@@ -145,11 +149,12 @@ def test_mcp_default_activity_is_visible_in_compact_reply(available, monkeypatch
         async with fastmcp.Client(build_server()) as client:
             started = (await client.call_tool("g6_review_patch", {"repo": str(root), "task": "Escape newlines.",
                                                                  "requirements": RULES})).data
-            for _ in range(500):
+            # B4 (report item): use the sibling proposer test's wait window.
+            for _ in range(400):
                 job = (await client.call_tool("metaharness_job", {"job_id": started["job_id"]})).data
                 if job["status"] not in ("pending", "running"):
                     return job
-                await asyncio.sleep(0.01)
+                await asyncio.sleep(0.05)
             pytest.fail("offline review job did not finish")
 
     got = asyncio.run(flow())
