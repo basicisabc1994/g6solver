@@ -617,6 +617,8 @@ class RecordStore:
         raise KeyError(ident)
 
     def _references(self, record: Record, *, writing=True, stack=frozenset()):
+        from .records import ReplayMethodManifest
+
         key = (type(record), record.content_id)
         if key in stack:
             raise LedgerError("cyclic record reference")
@@ -648,11 +650,18 @@ class RecordStore:
                 get(LibraryEntry, ident)
             if record.form == "reuse":
                 get(LibraryEntry, record.body)
+            if record.form == 'replay_only':
+                get(ReplayMethodManifest, record.body)
             if record.form == "composition":
                 for ident in record.body.entries:
                     get(LibraryEntry, ident)
+        if isinstance(record, ReplayMethodManifest):
+            for ident in record.parent_manifest_digests:
+                get(ReplayMethodManifest, ident)
         if isinstance(record, LibraryEntry):
             candidate = get(VerifierCandidate, record.candidate_id)
+            if (candidate.form == 'replay_only') != (record.purpose == 'replay_selection'):
+                raise LedgerError('entry purpose and candidate form disagree')
             contract = get(MethodContract, record.contract_sha256)
             if (candidate.concept_id != record.concept_id or candidate.contract != contract
                     or contract.family != record.family):
