@@ -277,9 +277,9 @@ def compose_protected_set(root: Path, *, attachments: tuple[str | Path, ...] = (
         package = Path(g6.__file__).absolute().parent
         package.relative_to(base)
         for rel, plain in _walk(package, scan):
-            if not plain or rel.endswith((".py", "certificate.json")) and not _readable(rel):
+            if not plain or rel.casefold().endswith((".py", "certificate.json")) and not _readable(rel):
                 unsafe.append(digest(rel))
-            elif rel.endswith((".py", "certificate.json")):
+            elif rel.casefold().endswith((".py", "certificate.json")):
                 scan.bytes += rel.info.st_size
                 scan.check()
         if unsafe:
@@ -425,7 +425,7 @@ def scan_manifest(inventory: ProtectedInventory) -> ProtectedManifest:
         package = Path(g6.__file__).absolute().parent.relative_to(inventory.root)
         for relative, _ in listed:
             path = Path(relative)
-            if path.is_relative_to(package) and relative.endswith((".py", "certificate.json")):
+            if path.is_relative_to(package) and relative.casefold().endswith((".py", "certificate.json")):
                 if not _readable(relative):
                     unsafe.append(digest(relative))
                     raise PathRefused("discovery input has a refused name or more than one name")

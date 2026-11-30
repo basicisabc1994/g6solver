@@ -43,6 +43,8 @@ own files live there, and such a path is attested only when it is given as an at
 Composition and every scan list only the installed `g6` package folder and the
 attachments given, wherever the root is; nothing else under the root is listed,
 tested for membership or hashed.
+An attachment's path check reads the names in each folder on its way from the root;
+nothing it reads there is stat'ed, tested for membership or hashed.
 Limit: a file beside the `g6` package that is not an attachment is in no inventory
 and no manifest, whatever its name, and a link, a second name or a refused name
 there is not seen.
@@ -86,7 +88,9 @@ when the outcome is `hashed`, and is then always complete. The checks run in thi
 Every failure returns `Rescan("recompose", None, reason)`; invalid input or a vanished
 root never raises out of `rescan`. For an unchanged installation whose regular-file set
 equals the saved members, its manifest equals `scan_manifest(inventory)` as a value,
-including set digest, entries, status and unsafe names. The caller compares the freshly
+including set digest, entries, status and unsafe names, when `scan_manifest` is within
+its allowances (its discovery reads also draw on the byte allowance, so above about
+32 MiB of sources it is `partial` while `rescan` hashes). The caller compares the freshly
 hashed manifest with the baseline; a different set or manifest requires full composition.
 Every regular non-bytecode package file must be a member before reuse, so all factory
 inputs (package Python sources and certificate manifests) are hashed. The caller compares

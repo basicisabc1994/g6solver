@@ -364,3 +364,34 @@ def test_gap_a_record_root_enclosing_the_root_is_configuration(installation, out
     forged = dataclasses.replace(saved, workflow_root=str(above.absolute()))
     got = inv.rescan(forged, attachments=ATTACHMENTS, workflow_root=above)
     assert got == inv.Rescan("recompose", None, "configuration"), got
+
+
+# -- gap tests from review 2 of the scan cost change ------------------------------------------------------------------
+
+def test_check_attachment_order_duplicates_and_absolute_spelling_still_hash(installation):
+    """Contract rescan step 2: the supplied attachments' sorted, deduplicated identity equals the saved one. Order,
+    duplicates and an absolute spelling still hash; fewer attachments are configuration (kills R18)."""
+    extra = installation / "runtime" / "stop.json"
+    extra.write_bytes(b"{}\n")
+    attachments = ("runtime/stop.json", "runtime/bounds.json")
+    saved = inv.compose_protected_set(installation, attachments=attachments)
+    assert saved.status == "complete"
+    same = ("runtime/bounds.json", str(extra.absolute()), "runtime/bounds.json")
+    assert inv.rescan(saved, attachments=same).outcome == "hashed"
+    assert inv.rescan(saved, attachments=("runtime/bounds.json",)).reason == "configuration"      # control
+
+
+def test_check_the_listing_identity_is_compared_before_the_hash(installation, monkeypatch):
+    """Step 5: '_entry, retaining every listing/open/read identity checkpoint'. A member replaced after its listing by
+    a same-size copy is refused, not hashed (kills R24)."""
+    saved = compose(installation)
+    real = inv._enumerate
+    member = installation / "g6" / "pinned.py"
+
+    def swapped(*args, **kwargs):
+        yield from real(*args, **kwargs)
+        data = member.read_bytes()
+        member.unlink()
+        member.write_bytes(data)                         # a new file: another creation time and index
+    monkeypatch.setattr(inv, "_enumerate", swapped)
+    assert inv.rescan(saved, attachments=ATTACHMENTS) == inv.Rescan("recompose", None, "unreadable")
