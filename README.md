@@ -10,8 +10,11 @@ writable scope. Components and workflow tools are available today; benefits for 
 The first use is a check on a coding agent's work. Before your agent (Claude Code or Codex) says a Python change is
 done, it calls `g6_review_patch`: G6 runs the tests that check each requirement inside an operating-system boundary,
 looks for signs that the tests were weakened, and returns a report your agent shows you as it is. Your agent fixes
-what G6 reproduces and asks again. Merging stays your decision. Patch review makes no model call unless the caller
-turns one on.
+what G6 reproduces and asks again. Merging stays your decision. When you have configured a model for G6, a review
+called with no `search` setting also asks that model to propose checks: they run as proposed checks do and never pass
+a requirement.
+With no model configured, with `G6_DISABLE_LLM` set, or with `search: {"propose": false}`, a review asks no model.
+The review at the Stop hook asks none.
 
 Results of G6's checks and work tools returned over G6's MCP server carry one of three labels, and G6 never upgrades a label it did not earn.
 These replies carry `completion_state`; discovery replies such as `g6_components` and `g6_find` do not.

@@ -269,8 +269,10 @@ never an error.
 `search` is optional: `{"templates": false}` runs your free-form checks only, and lists each template instance
 as skipped; `{"test_adequacy": true}` also measures test adequacy. The configuration is in `scope.search`.
 
-`{"propose": true}` has G6 ask a model for checks, off unless you ask: the model you configured for G6
-(`G6_LLM_PROVIDER` in your key file; with none, no call is made), or, from Python, the caller you pass as `llm`.
+With `search` absent, G6 asks a model for checks when one is available: the model you configured for G6
+(`G6_LLM_PROVIDER` in your key file; with none, or with `G6_DISABLE_LLM` set, no call is made), or, from Python,
+the caller you pass as `llm`. With `search` given, it asks only for `{"propose": true}`. The stated checks,
+the tests that touch the changed code and the run at the base commit finish before the first request.
 `"proposer": "templates_first"` (the default) asks template by template (with edge inputs for `example.v1` and
 `differential.v1`), then for at most 3 distinguishing scenarios, asked as questions, then for free-form tests
 only for the requirements no proposed instance applied to; `"proposer": "free_form"` asks for free-form tests
@@ -318,7 +320,7 @@ Every reply has `assessment.completion`, built from what ran: `demonstrated` (re
 stated checks, with the receipts), `not_established` (with what would settle each), `defects_reproduced`
 (failed stated and repository checks apart from unconfirmed proposed ones, each with its reproduction),
 `preservation`, `test_adequacy`, at most three `open_questions` showing the competing behaviours, and
-`activities`: every run and every skip, with its result, seconds and model calls (none). With `test_adequacy`
+`activities`: every run and every skip, with its result, seconds and model calls. With `test_adequacy`
 asked for, G6 makes small changes to the changed lines (at most 6 in each of at most 3 files: `<` to `<=`, `+`
 to `-`, a number plus one, a returned value to `None`), runs each requirement's stated checks against each one,
 confined in a copy, and reports how many changes they caught and which survived, with every change not run and
