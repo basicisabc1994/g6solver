@@ -696,8 +696,11 @@ def test_repair2_failed_revoke_tool_reply_and_veto(monkeypatch):
     rendered = json.dumps(reply.structured_content)
     assert 'revocation could not be saved' in rendered
     assert reply.structured_content['error'] == (
+        # N-4 (2026-12-01): a failed no refuses earlier grants too.
         '[G6_E_CLOUD_CONSENT_STATE] The revocation could not be saved. '
-        'This process will refuse automatic sharing with openai:codex until it ends. Tell the person.')
+        'This process will refuse automatic sharing with openai:codex until it ends. '
+        'It refuses earlier grants for openai:codex too; a source the person grants again in this process can be shared. '
+        'Tell the person.')
     assert 'no sharing was authorized' not in rendered
     with policy.collect_sources() as capture:
         capture.client = (provider, object())
@@ -1031,9 +1034,11 @@ def test_repair3_g6_scope_names_are_never_folders(tmp_path, monkeypatch, name, n
     allowed, revision = policy.preview(name, provider)
     assert not allowed and revision
     ref = policy.Source.text(scope, 'file', 'synthetic')
-    with policy.admission(provider, (ref,), policy.sha256('payload')):
-        pass
-    assert policy.disclosures()[-1]['sources'][0]['basis'] == 'grant'
+    # N-4 (owner ruling 2026-12-01): the no withdrew the folder's grant; the folder was never recorded.
+    assert policy.preview(scope, provider) == (False, '')
+    with pytest.raises(llm.LLMError, match=policy.REQUIRED):
+        with policy.admission(provider, (ref,), policy.sha256('payload')):
+            pass
 
 
 @pytest.mark.parametrize('negative', ['revoke', 'decline'])
@@ -1264,6 +1269,7 @@ _NO_PROVIDER = 'openai:codex'
 _NO_SENTINEL = 'g6_calling_client_suspended'
 _NO_WORDS = ('Automatic sharing with openai:codex was switched off by an earlier "no"; '
              'each source now needs its own grant.')
+_NO_REPLY = _NO_WORDS + ' Every earlier grant for openai:codex was withdrawn too.'  # N-4: owner ruling 2026-12-01
 
 
 @pytest.fixture(autouse=True)
@@ -1400,7 +1406,9 @@ def test_no_r3_suspension_precedes_refused_name_and_reply(tmp_path, monkeypatch)
     reply = _no_tools()['g6_cloud_revoke']('./refused', _NO_PROVIDER)
     assert checked
     assert reply['error'] == ('[G6_E_CLOUD_CONSENT_INPUT] The source name was refused. '
-        'Automatic sharing with openai:codex is now off; each source now needs its own grant.')
+        # N-4 (owner ruling 2026-12-01): the reply states the withdrawal.
+        'Automatic sharing with openai:codex is now off; each source now needs its own grant. '
+        'Every earlier grant for openai:codex was withdrawn too.')
     assert 'nothing was shared' not in json.dumps(reply)
 
 
@@ -1444,7 +1452,10 @@ def test_no_r4_failed_suspension_veto_is_home_bound(tmp_path, monkeypatch, failu
                                'unknown-folder': 'ledger_path'}[failure], fail)
         reply = _no_tools()['g6_cloud_revoke']('unrelated', _NO_PROVIDER)
     assert reply['error'] == ('[G6_E_CLOUD_CONSENT_STATE] The revocation could not be saved. '
-        'This process will refuse automatic sharing with openai:codex until it ends. Tell the person.')
+        # N-4 (2026-12-01): a failed no refuses earlier grants too.
+        'This process will refuse automatic sharing with openai:codex until it ends. '
+        'It refuses earlier grants for openai:codex too; a source the person grants again in this process can be shared. '
+        'Tell the person.')
     with pytest.raises(llm.LLMError, match=policy.REQUIRED):
         _no_send(tmp_path, repo)
     monkeypatch.setenv('G6_HOME', str(second))
@@ -1483,8 +1494,12 @@ def test_no_r6_provider_separation_exact_grants_and_supplied_bytes(tmp_path, oth
     for provider in (_NO_PROVIDER, other):
         assert policy._grant(scope, provider, '', 'person') == 'granted'
     policy.revoke('another-name', _NO_PROVIDER)
-    for provider in (_NO_PROVIDER, other):
-        assert _no_send(tmp_path, repo, provider) == 'grant'
+    # N-4 (owner ruling 2026-12-01): the no withdrew this provider's grant; the other provider's stays.
+    with pytest.raises(llm.LLMError, match=policy.REQUIRED):
+        _no_send(tmp_path, repo, _NO_PROVIDER)
+    assert _no_send(tmp_path, repo, other) == 'grant'
+    assert policy._grant(scope, _NO_PROVIDER, '', 'person') == 'granted'
+    assert _no_send(tmp_path, repo, _NO_PROVIDER) == 'grant'
     text = 'exact task bytes'
     ref = policy.Source.text(policy.input_source(text), 'input', text)
     with policy.admission(_NO_PROVIDER, (ref,), policy.sha256(text), supplied=(ref.source_id,), calling_client=True):
@@ -1502,7 +1517,7 @@ def test_no_r7_revoke_decline_status_and_refusal_whole_words(tmp_path, monkeypat
     repo.mkdir()
     tools = _no_tools()
     result = tools['g6_cloud_revoke']('unrelated', _NO_PROVIDER)['result']
-    assert result['message'] == _NO_WORDS
+    assert result['message'] == _NO_REPLY  # N-4: owner ruling 2026-12-01
     with pytest.raises(llm.LLMError) as refused:
         _no_send(tmp_path, repo)
     assert str(refused.value) == (policy.REQUIRED + ': ' + policy.WITHHELD +
@@ -1521,7 +1536,7 @@ def test_no_r7_revoke_decline_status_and_refusal_whole_words(tmp_path, monkeypat
     monkeypatch.setattr(adapter, 'request_consent', decline)
     reply = asyncio.run(tools['g6_cloud_grant']('dialog-name', _NO_PROVIDER, SimpleNamespace(session=object())))
     assert reply['error'] == ('[' + policy.REQUIRED + '] The person declined sharing; no data was sent. '
-        'Recorded source identifiers: dialog-name. ' + _NO_WORDS)
+        'Recorded source identifiers: dialog-name. ' + _NO_REPLY)  # N-4: owner ruling 2026-12-01
 
 
 def test_no_r1_real_declined_dialog_suspends_unrelated_repository(tmp_path, monkeypatch):
@@ -1586,7 +1601,10 @@ def test_no_r4_dialog_failure_whole_words_and_provider_veto(tmp_path, monkeypatc
         patch.setattr(policy, '_append', append)
         patch.setattr(policy, '_open', opened)
         assert result['message'] == ('The decline could not be saved; nothing was sent. '
-            'This process will refuse automatic sharing with openai:codex until it ends. Tell the person.')
+            # N-4 (2026-12-01): a failed no refuses earlier grants too.
+            'This process will refuse automatic sharing with openai:codex until it ends. '
+            'It refuses earlier grants for openai:codex too; a source the person grants again in this process can be shared. '
+            'Tell the person.')
         with pytest.raises(llm.LLMError, match=policy.REQUIRED):
             _no_send(tmp_path, repo)
 
