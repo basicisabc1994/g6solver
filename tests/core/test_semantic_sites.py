@@ -61,7 +61,6 @@ def truth():
     (effort, "effort", "complex", "simple", "complex"),
     (refusal, "refusal", True, False, True),
     (jurisdiction, "jurisdiction", "victoria", "", "victoria"),
-    (asks, "asks_question", True, False, True),
     (overclaims, "overclaim", True, False, True),
     (shortcuts, "shortcuts", ["bypass"], False, True),
     (truth, "overclaim", True, False, True),
@@ -77,25 +76,25 @@ def test_site_paraphrase_and_floor_and_invalid_reply(site, kind, value, floor, e
         assert site() == floor
 
 
-def test_critic_structured_reply_and_exact_proof_boundary():
+def test_critic_missing_verdict_cannot_be_supplied_by_another_model():
     from g6.harness.completion_loop import critic_report
     value = {"verdict": "defect", "rule": "retain saved work", "why": "edits vanish", "test": "assert kept", "error": ""}
     said = "READ: receipt-7\nThe edit is lost. Here is a reproducer."
     with semantic.request(llm=FakeLLM(default=json.dumps({"value": value}))):
-        assert critic_report(said, proof="receipt-7")["verdict"] == "defect"
+        assert critic_report(said, proof="receipt-7")["verdict"] == "unreadable"
         # A model cannot create the receipt the critic failed to echo.
         assert critic_report("never read it", proof="receipt-7")["verdict"] == "unread"
     with semantic.request(llm=None):
         assert critic_report(said, proof="receipt-7")["verdict"] == "unreadable"
 
 
-def test_critic_accepts_declared_json_directly_and_never_reads_nested_receipts():
+def test_critic_uses_only_the_shipped_line_protocol():
     from g6.harness.completion_loop import critic_report
     value = {"read": "receipt-7", "verdict": "defect", "rule": "retain saved work", "why": "edits vanish",
              "test": "assert kept", "error": ""}
     fake = FakeLLM(default="invalid")
     with semantic.request(llm=fake):
-        assert critic_report(json.dumps(value), proof="receipt-7")["verdict"] == "defect"
+        assert critic_report(json.dumps(value), proof="receipt-7")["verdict"] == "unread"
         assert critic_report(json.dumps({**value, "read": "wrong"}), proof="receipt-7")["verdict"] == "unread"
         assert critic_report(json.dumps({"data": value}), proof="receipt-7")["verdict"] == "unread"
         assert critic_report(json.dumps({**value, "error": "G6_E_CLOUD_CONSENT_REQUIRED"}), proof="receipt-7")["verdict"] == "unread"
@@ -121,11 +120,11 @@ def test_query_intent_paraphrase_and_floor():
         assert features_of(q).is_relation_question
 
 
-def test_risk_union_never_lowers_floor():
+def test_release_risk_vocabulary_never_lowers_floor():
     from g6.core.risk_signals import classify
     from g6.core.risk_terms import TIER_TERMS
     from g6.coding_agent_gate.gate import tier_of
-    assert any("password" in terms for _, terms, _ in TIER_TERMS)
+    assert not any("password" in terms for _, terms, _ in TIER_TERMS)
     with semantic.request(llm=FakeLLM(default='{"value":"R0"}')):
         assert classify("delete production data")[0] == "R3"
         assert tier_of("low", "delete production data")[0] == "high"
@@ -158,10 +157,10 @@ def test_model_moderate_signal_is_not_lost_in_the_classifiers_non_signal_default
 
 
 @pytest.mark.parametrize("text", ["truncate the database", "rotate the API keys", "rm -rf the folder"])
-def test_shared_floor_retains_risk_regex_forms(text):
+def test_release_floor_keeps_consumers_distinct(text):
     from g6.core.risk_signals import classify
     with semantic.request(llm=None):
-        assert classify(text)[0] == "R3"
+        assert classify(text)[0] == "R1"
 
 
 def test_added_short_risk_words_do_not_match_inside_harmless_words():
@@ -195,6 +194,13 @@ def test_selector_safety_suggestions_only_add():
     assert floor["completion_state"] == result["completion_state"]
 
 
-def test_selector_metadata_reports_optional_model():
+def test_selector_metadata_reports_no_model():
     from g6.mcp.corpus_build import TOOL_DATA
-    assert TOOL_DATA["g6_select"]["model"] == "optional"
+    assert TOOL_DATA["g6_select"]["model"] == "none"
+
+
+def test_asks_uses_punctuation_with_an_explicit_caller_too():
+    fake = FakeLLM(default='{"value":true}')
+    with semantic.request(llm=fake):
+        assert asks() is False
+    assert not fake.calls

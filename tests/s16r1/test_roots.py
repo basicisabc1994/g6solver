@@ -98,6 +98,14 @@ SOURCE_SITES = {
     # Semantic seam: the one interpreting send joins its question and carried sources before guard.
     # Planted case: test_semantic_more_sites.test_cloud_consent_is_checked_without_poisoning_reply.
     'g6.core.semantic._send',
+    # Repair 1 source declarations. Planted repository/workspace cases:
+    # tests/_review_lanec1/test_lc1_consent_repository_content.py.
+    'g6.context.retrieve.Retriever.retrieve',
+    'g6.context.workspace.Workspace._notes',
+    # Planted knowledge passages: test_lc1_knowledge_search.py (local search, no folder grant).
+    'g6._context_engine._engine._fused',
+    # Planted folder text: test_semantic_repair1.test_s2_folder_text_needs_its_own_grant.
+    'g6.grounding.retrieval.TextRetriever.search',
     'g6.harness.completion_loop.ToolSession.run',
     # the consent merge into the 0.3 line: each owned host launch takes the check (planted in
     # tests/metaharness/test_consent_watched_hosts.py)

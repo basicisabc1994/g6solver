@@ -10,7 +10,6 @@ ROOT = Path(__file__).resolve().parents[2] / "src/g6"
 MIGRATED = {
     "core/risk_signals.py": ("classify", "read_signals"),
     "core/selector.py": ("select",),
-    "harness/completion_loop.py": ("asks", "critic_report"),
     "workforce/truth.py": ("extract",),
     "workforce/coding.py": ("names_access",),
     "reliability_pipeline/feasibility.py": ("deterministic_classify",),
@@ -30,7 +29,6 @@ MIGRATED = {
     "_context_engine/_support.py": ("conflict_signal",),
     "_context_engine/_planner.py": ("features_of", "reformulation_of"),
     "context/compress.py": ("_select",),
-    "debate/agreement.py": ("judge_agreement",),
     "bundles/contract_review.py": ("advice_signal",),
 }
 DEFERRED = {
@@ -54,6 +52,9 @@ KEEP_FILES = (
     "mcp/consent_controls.py", "mcp/consent_transport.py",
 )
 KEEP_FUNCTIONS = {"mcp/__init__.py": ("_denial_for_agent",),
+                  # S-8a: the caller's existing model call retains its release send and guarded reader.
+                  "debate/agreement.py": ("judge_agreement",),
+                  "harness/completion_loop.py": ("asks", "critic_report"),
                   "bundles/contract_review.py": ("advice_signal",),
                   "intent_engine/elicitor.py": ("_says_something",)}
 

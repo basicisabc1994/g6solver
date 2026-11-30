@@ -23,6 +23,7 @@ EARLIER = HERE / "amendments" / "2026-11-27" / "routing_workflow_rebind.json"
 REBOUND = {"review", run.EVERY_ROUTE}
 # The semantic guidance amendment retired the list this release amendment froze.
 SEMANTIC = HERE / "amendments" / "2026-11-29" / "routing_semantic_select_rebind.json"
+REPAIR = HERE / "amendments" / "2026-11-30" / "routing_semantic_select_repair1.json"
 
 
 def test_the_rebind_is_recorded_before_any_arm_with_its_reason():
@@ -31,17 +32,20 @@ def test_the_rebind_is_recorded_before_any_arm_with_its_reason():
     assert "lead ruling" in record["ruling"]
     later = freeze.read(SEMANTIC)
     assert record["pins"] == later["previous_pins"]
-    assert later["pins"] == freeze.read(run.PINS)
+    repair = freeze.read(REPAIR)
+    assert later["pins"] == repair["previous_pins"]
+    assert repair["pins"] == freeze.read(run.PINS)
     assert later["pins"]["bars_digest"] == record["pins"]["bars_digest"]
     previous = freeze.read(HERE / later["retired"]["tasks.json"])
     assert previous["digest"] == freeze.digest(previous["retired"]) == record["pins"]["tasks_digest"]
     retired_pins = freeze.read(HERE / later["retired"]["frozen.json"])
     assert retired_pins["retired"] == record["pins"]
     assert later["reason"] in previous["reason"] and later["reason"] in retired_pins["reason"]
-    latest = freeze.bound(run.TASKS, later["pins"]["tasks_digest"])
+    latest = freeze.read(HERE / repair["retired"]["tasks.json"])["retired"]
+    assert freeze.digest(latest) == later["pins"]["tasks_digest"]
     assert set(later["routes"]) == {"select"}
     assert later["routes"]["select"] == {
-        "before": previous["retired"]["routes"]["select"], "after": run.route_digests()["select"]}
+        "before": previous["retired"]["routes"]["select"], "after": repair["routes"]["select"]["before"]}
     assert latest == {**previous["retired"], "routes": {
         **previous["retired"]["routes"], "select": later["routes"]["select"]["after"]}}
     assert record["previous_pins"] == freeze.read(EARLIER)["pins"]

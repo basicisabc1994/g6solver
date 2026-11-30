@@ -265,7 +265,7 @@ def test_schema_declared_string_enum_is_a_valid_ordered_risk():
         assert sem.read(q).value == "R3"
 
 
-def test_valid_model_null_is_distinct_from_an_absent_model_reading():
+def test_empty_model_null_retains_a_fixed_result_and_reports_it():
     sem = api()
 
     class Nullable(BaseModel):
@@ -275,4 +275,4 @@ def test_valid_model_null_is_distinct_from_an_absent_model_reading():
     q = sem.Question("query_intent", "an ambiguous query", Nullable, lambda: "conceptual", "choose")
     with sem.request(llm=FakeLLM(default='{"value":null}')):
         result = sem.read(q)
-    assert result.by == "model" and result.value is None and result.disagreement
+    assert result.by == "floor" and result.value == "conceptual" and result.disagreement and "empty" in result.reason
