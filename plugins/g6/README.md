@@ -26,8 +26,9 @@ this in its environment:
 G6_MCP_SENSITIVE=patch_review.review
 ```
 
-Or run `g6 setup --client claude` (or `--client codex`), which registers G6 with `patch_review.review` allowed by
-default. Review runs the repository's tests, confined. `--refuse-patch-review` declines that default allowance;
+Or run `g6 setup --client claude --allow patch_review.review`, which registers G6 with that allowance; a plain
+`g6 setup --client claude` (or `--client codex`) now allows `patch_review.review` by default.
+Review runs the repository's tests, confined. `--refuse-patch-review` declines that default allowance;
 explicit `--allow` choices still apply. No other sensitive operation is allowed by default. An earlier registration
 keeps its allowances until you run setup again. `g6 doctor` reports whether review is allowed in its own G6 process;
 each client registration has its own environment. You then have two G6
@@ -161,22 +162,37 @@ G6. It never repeats your prompt, and `G6_HINTS=off` in your key file, `~/.g6/.e
 
 Codex users can run `g6 setup --client codex` to see and choose the prompt and Stop hook commands. These call the same
 completion functions as this plugin. Codex skips untrusted hooks without any message, including under `codex exec`.
-Review and trust their exact definitions in `/hooks`; installation does not trust them. `g6 doctor` reports installation, without claiming trust. To remove G6's hook edit, run
-`g6 setup --remove-codex-hooks`: it offers to restore the earlier bytes only while the file matches G6's write.
-Only the hook file is inspected for this check. No Codex plugin manifest is shipped because its schema was not supplied.
+Review and trust their exact definitions in `/hooks`; installation does not trust them. `g6 doctor` reports installation, without claiming trust.
+To remove G6's hook edit, run `g6 setup --remove-codex-hooks`: while the file matches G6's write it offers to restore
+the earlier bytes; once the file has changed it offers to remove only the entries that are exactly G6's, and leaves
+every other byte. No Codex plugin manifest is shipped because its schema was not supplied.
 
 The adapter follows the supplied live checks on codex-cli 0.165.0 and OpenAI's hooks documentation. Hooks are stable,
 enabled and run under `codex exec`. Prompt context uses `hookSpecificOutput` with `hookEventName: UserPromptSubmit`
 and `additionalContext`; a top-level `additionalContext` is accepted but ignored. A repair block continues the turn
 with its reason as a new prompt; the next Stop carries `stop_hook_active: true`. A passing Stop returns `systemMessage`.
-Under `codex exec`, that message is shown to neither the person nor the model. It names the saved `report.md` beside
-the run's state so the person can read a completed review. Whether interactive Codex shows `systemMessage`, and what a
+Under `codex exec`, that message is shown to neither the person nor the model. When a review saved one, it names the
+saved `report.md` beside the run's state so the person can read it. Whether interactive Codex shows `systemMessage`, and what a
 non-interactive run does with MCP elicitation, remain unknown. An unavailable dialog grants no sharing.
 
 Codex accepts only `description` and `hooks` at the top of `hooks.json`. Any other key makes Codex reject the whole
-file; setup refuses it untouched and names the key. Doctor inspects only that file's bytes, reports installation or
-an unreadable/malformed/rejected file, and never infers trust. A project's `.codex/hooks.json` loads only in a trusted
-project; the user-level file loads everywhere. G6 never passes or recommends a per-run trust bypass.
+file; setup refuses it untouched and names the key. Doctor reads only that file's bytes in the Codex home, reports
+installation or an unreadable/malformed/rejected file, and never infers trust.
+The check is a warning only when G6's state folder holds its receipt for the hook file or its record of a
+`g6 setup --client codex`; otherwise it is information. After `g6 setup --remove-codex-hooks` on a computer set up
+for Codex, doctor warns that the hooks are not installed.
+
+Limits. A Stop that G6 refuses before any review (no operating-system boundary, or no task) records `loop_ended`
+with `hook_present` 0 and no `turn_unchecked`, for both clients, so a count of unchecked turns misses these turns.
+Codex's Stop event names the model, and G6 does not record it: a Codex run records no agent model. A Codex Stop with
+no prompt hook before it tests nothing, as G6 reads no Codex transcript to find the task. `g6 doctor` run in a
+terminal says whether patch review is allowed in its own process only; each client registration keeps its own
+allowance, which doctor does not read. `--refuse-patch-review` is not remembered: a later plain setup allows the
+review again and says so. `G6_E_CODEX_HOOK_OUTPUT_UNSUPPORTED` is not reached by G6's own hook results; it guards
+against a result shape the adapter cannot express.
+
+A project's `.codex/hooks.json` loads only in a trusted project; the user-level file loads everywhere.
+G6 never passes or recommends a per-run trust bypass.
 
 An agent without a trusted hook can run the same loop one step at a time
 with `g6_review_until_clean`, which needs the same `patch_review.review` allowance as `g6_review_patch`. With no loop turned
