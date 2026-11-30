@@ -200,16 +200,7 @@ def overclaims(text: str) -> list[str]:
 @scoped
 def risk_hits(fields: str, said: str = "") -> list[str]:
     import json
-    from g6.core.risk_terms import TIER_TERMS
     found = set(_floor_risk_hits(fields, said))
-    # Keep each consumer's existing word/negation floor; add the shared union conservatively.
-    for tier, terms, _ in TIER_TERMS:
-        if tier < "R2":
-            continue
-        for term in terms:
-            pattern = re.compile(r"(?<![a-z0-9])" + re.escape(term) + r"(?:e?s)?(?![a-z0-9])")
-            if pattern.search(fields.lower()) or any(not negated(said.lower(), m.start()) for m in pattern.finditer(said.lower())):
-                found.add(term)
     reading = semantic.decide("risk", json.dumps({"fields": fields, "answer": said}), "R3" if found else "R1",
                               ("R0", "R1", "R2", "R3"))
     if reading.value in ("R2", "R3") and not found:

@@ -86,7 +86,7 @@ def _union():
                  for tier in ("R3", "R2", "R1", "R0"))
 
 
-TIER_TERMS = _union()
+TIER_TERMS = _LEGACY_TIERS
 RISK_FORMS = _RISK_FORMS
 SAFETY_IRREGULAR = _IRREGULAR
 RISK_PATTERNS = {term: re.compile(rf"(?<![a-z0-9])(?:{form})(?![a-z])") for term, form in RISK_FORMS.items()}
