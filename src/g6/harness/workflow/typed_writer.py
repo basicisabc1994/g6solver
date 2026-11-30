@@ -102,13 +102,45 @@ def _append(record: ProjectRecord, event: Event, usage: dict, entries: list[dict
     # Up to 16 extra sequence digits if another session appends to this run between the read and append.
     # The counter is deliberately conservative; the event bytes themselves remain unchanged.
     updated = {**usage, "event_count": usage["event_count"] + 1, "new_bytes": usage["new_bytes"] + addition + 16}
+    with _locked(session_path(record, event.data["session_id"])):
+        previous_state = load_session(record, event.data["session_id"], event.task)
+        previous_usage = load_accounting(record, event.data["session_id"])
     seq = reserve_sequence(record, event.data["session_id"], event.task, accounting=updated)
+    # The gate is still held: deletion either lists this reservation, or this check withdraws it.
+    if not record.run_chain(event.task, event.run).exists():
+        _withdraw_reservation(record, event, previous_state, previous_usage)
+        raise EventRefused("the run is no longer held")
     usage.update(updated)
     event = dataclasses.replace(event, data={**event.data, "seq": seq})
     if not record.append(event):  # False must never be reported as a stored event
         raise OSError
     entries.append({})  # only the cached chain length is needed for another marker in this call
     return event
+
+
+def _withdraw_reservation(record: ProjectRecord, event: Event, state: dict, usage: dict) -> None:
+    """Take back this writer's reservation and any prior references to runs already removed."""
+    from g6.harness.workflow.lifecycle import _change_session_files
+
+    session = event.data["session_id"]
+    index = session_path(record, session)
+    accounting = index.with_name(session + policy.SESSION_ACCOUNTING)
+    runs = [pair for pair in usage["runs"] if record.run_chain(pair[0], f"{pair[1]:032x}").exists()]
+    with _locked(index):
+        paths = [index, index.with_name(index.name + policy.PART),
+                 accounting, accounting.with_name(accounting.name + policy.PART)]
+        if runs:
+            tasks = sorted({pair[0] for pair in runs})
+            current = state.get("current_task")
+            _change_session_files(paths, [
+                (accounting, canonical({**usage, "runs": runs}) + "\n"),
+                (index, canonical({**state, "current_task": current if current in tasks else tasks[0]}) + "\n")])
+        elif state.get("current_task") and (record.root / "tasks" / state["current_task"]).is_dir():
+            # A retained task's earlier bare reservations belong to it even without touched-run accounting.
+            _change_session_files(paths, [(accounting, canonical({**usage, "runs": []}) + "\n"),
+                                          (index, canonical(state) + "\n")])
+        else:
+            _change_session_files(paths)
 
 
 def _limit(record: ProjectRecord, event: Event, events: list[Event], size: int, category: str,

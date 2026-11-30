@@ -133,21 +133,48 @@ If a crash leaves accounting before the first index write, orphan accounting age
 An append reads each listed run and the target at most once beyond the existing record append's own read; it
 never scans unrelated tasks. Accounting has exactly the index's lifetime and is removed with it. Cleanup skips an
 accounting path already removed with its index; successful task deletion reports `deleted`, failed removal `incomplete`.
-Run and task deletion scrub the deleted identities from every session's touched pairs and clear a deleted
-`current_task` to the lexically first retained touched task. Conservative counters and issued positions stay.
-When no retained typed event remains, an affected session's index and accounting go together, including parts.
-Both removal and removal-only rewrites hold the writer gate then index lock and roll back the pair on an I/O
-failure. Task/run deletion freezes the existing session gates in session-id order, then reads project session times
-once after removing the target files. Only registered, valid typed events add to or subtract from the lifetime scan.
-An orphan accounting `.part` has the same lifetime as the index, aged from its mtime when no index exists.
-A stale index or accounting part naming a deleted scope is removed even if the committed pair names only retained runs.
-An unfinished deletion reports its actual removal count and the unfinished steps. A session-only reference remains
-a valid deletion target while the record still holds that reference, including in a stale part beside either file.
-Discovery inspects the committed index, committed accounting and both parts under the removal's writer gate and index lock.
-A receipt never makes a task or run a target; asking again after all its files, bound entries and session references
-are gone is refused without writing. One receipt per scope and id is updated across unfinished requests that reached
-removal. A failed last receipt update can leave its earlier count; with nothing held, asking again cannot repair it.
-The reply counts this request.
+Run and task deletion scrub readable session files naming the scope; unreadable files and parts are left exactly
+as they are and never admit a target or fail deletion. An unrelated readable file is not rewritten or locked beyond
+its read. A matching file that cannot be changed leaves deletion incomplete.
+A busy gate permits only a read-only observation to identify an unfinished target; changes require the gate,
+then index lock and a fresh read. Unrelated or unreadable files still do not make deletion unfinished.
+A deleted current task is replaced from remaining accounting pairs, lexically first, else from retained typed events
+of that session; with neither,
+the readable pair goes whole. Counters and issued positions remain conservative. Parts are checked independently.
+Expiry is a separate whole-pair step: it uses the retained-event scan and index/representative mtime, saves bytes for
+rollback, and never needs accounting or parts to parse. An orphan accounting part has the index's lifetime too.
+Preserving rewrites stage a distinct opaque-id `.json.part` beside the pair; a stopped stage remains discoverable
+by session expiry, and a normal return removes it without overwriting an unreadable existing part.
+
+Deletion drops exports before stripping entries or removing the scope's own files. After removing those files it
+lists sessions, taking one writer gate then index lock at a time. It lists again until a pass finds no readable
+reference, at most three passes; otherwise incomplete. It never freezes every gate. Project deletion also removes
+its own files before taking each known session gate to remove that pair, and finally removes session sidecars.
+The project-wide retained-event scan is lazy, once, only for affected sessions without remaining accounting tasks.
+A failed scan makes only those sessions unfinished; the message says another part of the record cannot be read.
+The writer checks the reserved run still exists after reservation while holding its gate. If absent, it withdraws
+its reservation and returns the existing envelope_invalid code (also for a deleted project). A writer that checks
+before removal has its files on disk when deletion lists; one checking after removal takes them back. Together
+these leave no readable session reference to the deleted run, without a freeze of all gates.
+
+An unfinished deletion reports its actual removal count and unfinished steps, with ask-again words in corrections
+and the MCP next step too. A readable session-only reference remains a target, including a stale part. A receipt
+never admits a task/run target. With no project folder, refusal creates nothing, locks included; with an existing
+folder it writes no record data. A started deletion leaves deletion_unfinished and merges only into that unfinished
+line on retry. Completion changes it to deletion_requested with the accumulated count and completion time; completed
+lines are never merged into later deletions. A successful second final receipt write means deleted. Receipt counts
+must be integers, never bool; invalid receipts take the replaced-never-trusted path. Expiry uses the deletion receipt
+lock for both retention and its new line. Busy chain locks and failed rewrites never authorise whole-file removal;
+only a chain read and found unreadable goes whole. An unopenable run lock is record_unreadable; a timed-out opened
+lock is lock_failed. Removal and pruning decide from lstat and unlink links/reparse points without following them.
+The reply counts this request. The storage policy is workflow-storage.v6.
+
+A task/run deletion cannot scrub a session file G6 cannot read.
+Cost: any task/run id inside it stays until that file goes at expiry or with the project.
+Expiry does not scrub expired task/run ids from retained session accounting.
+Cost: the ids last as long as that session's files.
+If all data was removed and both final receipt writes failed, a retry is refused.
+Cost: deletion_unfinished retains its earlier, potentially low count and cannot then be repaired by retry.
 
 Bounds are 20,000 new events and 8 MiB of new bytes per session across runs and tasks. Byte accounting includes
 the complete existing JSON ledger lines and LF separators for new session events, including envelope and chain
@@ -194,8 +221,8 @@ Cost: the caller receives `record_unreadable` until that listed run is removed; 
 V-11: Sessions racing for one event id can both pass lookup; the loser reserves a position and gets `append_failed`.
 Cost: the losing session has a gap, rather than a pre-reservation `event_id_conflict`; nothing is reported written.
 
-V-15: Unreadable orphan accounting and malformed indexes are retained because cleanup cannot establish ownership.
-Cost: automatic expiry may keep those small files indefinitely; explicit project deletion can remove them.
+V-15: Task/run deletion leaves unreadable session files untouched; expiry uses their representative age without parsing.
+Cost: an id in an unreadable file survives task/run deletion until session expiry or project deletion.
 
 V-16: A valid typed event appended outside `append_typed` with an unissued position makes that session invalid.
 Cost: every G6 package must use `append_typed`; later calls otherwise return `session_invalid`.

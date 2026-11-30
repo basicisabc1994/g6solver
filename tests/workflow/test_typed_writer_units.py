@@ -702,7 +702,7 @@ def test_busy_chain_lock_keeps_lock_code_and_reserved_gap(memory_writer, monkeyp
     chain = _store.Chain(Path("unused/run.jsonl"))
     @contextmanager
     def busy(path):
-        raise OSError("timed out waiting for lock")
+        raise TimeoutError("timed out waiting for lock")
         yield
     monkeypatch.setattr(_store, "_locked", busy)
     monkeypatch.setattr(chain, "exists", lambda: True)
@@ -751,3 +751,36 @@ def test_short_hypothesis_id_requires_sha256():
     assert tw.schema.validate("check_observed", payload) == ("field_type",)
     payload["hypothesis"] = sha256(payload["hypothesis"])
     assert tw.schema.validate("check_observed", payload) == ()
+
+
+@pytest.mark.parametrize("deleted_scope", ["run", "project"])
+def test_rl_h_writer_takes_back_reservation_after_removal(memory_writer, monkeypatch, deleted_scope):
+    record, events, state, log = memory_writer
+    real = tw.reserve_sequence
+    alive = [True]
+    original_chain = record.run_chain
+    def chain(*args):
+        result = original_chain(*args)
+        result.exists = lambda: alive[0]
+        return result
+    monkeypatch.setattr(record, "run_chain", chain)
+    def reserve(*args, **kwargs):
+        seq = real(*args, **kwargs)
+        alive[0] = False
+        return seq
+    monkeypatch.setattr(tw, "reserve_sequence", reserve)
+    result = send(record)
+    assert result.missing == ("envelope_invalid",) and events == []
+
+
+def test_rl_h_writer_checked_before_removal_has_files_for_deletion(memory_writer, monkeypatch):
+    record, events, state, log = memory_writer
+    checks = []
+    chain = record.run_chain
+    def observed(*args):
+        value = chain(*args)
+        value.exists = lambda: checks.append(state["next_seq"]) or True
+        return value
+    monkeypatch.setattr(record, "run_chain", observed)
+    assert send(record).status == "written"
+    assert checks[-1] == 1 and len(checks) >= 2

@@ -1,6 +1,6 @@
 # Workflow record: storage policy
 
-Policy version: `workflow-storage.v5`. A change to any period or rule below is a new version.
+Policy version: `workflow-storage.v6`. A change to any period or rule below is a new version.
 
 ## What this covers
 
@@ -62,19 +62,38 @@ the positions conservatively, preserves their gaps and permits later facts and a
 accounting is refused; it is never rebuilt from unrelated tasks.
 An accounting file left by a crash before the first index write ages from its own mtime, with the same 180-day
 period; cleanup removes it even though no index exists yet.
-Cleanup removes the index and its accounting as a pair under the writer gate then index lock, restoring the pair
-if a removal or rewrite fails. The index is removed first. Successful task or run deletion reports `deleted`.
-A failed removal reports `incomplete` with the number of record files or bound entries already removed and the
-steps still unfinished. Sidecars are not included in that count. Asking again completes the session part even if
-the run or task files are already gone. Deletion scrubs the task/run identities from every retained session's
-accounting and replaces a deleted `current_task` with the lexically first retained touched task. Counters and
-sequence positions remain conservative. An affected session with no retained typed event loses both files.
-Orphan accounting `.part` files have the index's lifetime too, including expiry and task/run deletion; with no index
-their age runs from their own modification time. Deletion locks existing session gates in session-id order before
-the one project session-time scan; individual updates then hold the index lock, in the writer's order.
-Expiry reads project session times once, updates that snapshot
-when it removes a run, and defers indexes changed since that scan began. It keeps session files if the snapshot
-cannot read a run. Damaged orphan files remain for explicit deletion when their ownership cannot be established.
+Expiry and deletion use separate session steps. Both take one writer gate, then its index lock; neither holds
+all session gates. Removal saves exact bytes and restores the pair if a removal or rewrite fails. The index is
+removed first. Sidecars do not count as removed record files. Expiry needs no accounting or part to parse: it uses
+the retained-event snapshot and the index's modification time (the representative file's when no index exists).
+It reads project session times once, subtracts events of expired runs, and defers files changed since that scan.
+An unreadable project event scan defers session expiry.
+To preserve an unreadable existing part, a removal-only rewrite stages a distinct opaque-id `.json.part` in the
+same session folder; it is removed on return, and an interrupted stage is discoverable by ordinary session expiry.
+
+Task and run deletion first drops the inspection and readable export, then strips bound entries and removes the
+scope's own files. Only then does it list sessions and take them one at a time, listing again until a pass finds no
+readable reference to the scope, at most three passes. A reference that cannot be changed or removed leaves the
+deletion unfinished; other sessions are still scrubbed. A session file or part that cannot be read or parsed is
+left exactly as it is. A readable file not naming the scope is not rewritten, and its locks end with the read.
+A busy gate is not file damage: a read-only observation can identify an unfinished target, but G6 changes no
+session file until it has the gate and index lock and reads that file again.
+Deletion scrubs matching accounting pairs and replaces a deleted current task from the remaining accounting tasks,
+lexically first, else from retained typed events of that session. With neither, the readable pair goes whole.
+Conservative counters and issued positions stay. Parts are checked independently; only readable matching parts go.
+The one project event scan is needed only for an affected session with no remaining accounting task. If it cannot
+be read, those sessions remain unfinished with fixed words; sessions with other tasks are still scrubbed.
+Project deletion removes all session files, including unreadable ones, taking known sessions one at a time after
+its other files. Before appending, a typed writer checks its run again after reservation, still under its gate.
+If the run is gone, it withdraws its reservation and returns the existing envelope_invalid result. This also
+covers project deletion. A writer checking before removal has its files present when deletion lists sessions;
+a writer checking after removal takes its reservation back. No freeze of all sessions is needed.
+
+A task or run deletion cannot scrub a session file G6 cannot read.
+Cost: an id inside it stays until that file goes at expiry or with the project.
+Expiry removes run/task files without scrubbing their ids from retained session accounting.
+Cost: those ids last as long as that session's files.
+
 Ordinary typed facts stop permanently after the storage marker; only reserve markers and a close follow.
 Writer-made budget anchors and storage markers use the writer's provenance and time and no refused artifact digest.
 See [the typed event contract](workflow_typed_contract.md) for field types, sequence gaps and bounds.
@@ -97,7 +116,7 @@ All three are done by local code, with no model and no network.
   never repeats the file's content.
 - **Delete.** One run, one task, or the whole project record. Deletion removes those files, every entry about that
   run or task in the record's other files (your corrections of it, decisions and feedback kept for that task), and
-  the inspection file made from them. It leaves one receipt. Your `corrections.json` is not changed unless you delete
+  the inspection file made from them. It leaves one receipt for that deletion. Your `corrections.json` is not changed unless you delete
   the whole project record.
 
 ## The receipt
@@ -105,17 +124,23 @@ All three are done by local code, with no model and no network.
 A deletion or an expiry leaves one line in `receipts.jsonl` with these fields and no others: `policy_version`,
 `scope` (run, task or project), `scope_id_sha256` (a digest of the id, not the id), `removed` (how many files, and
 entries taken out of files that stay),
-`at`, and `reason` (`deletion_requested` or `expired`). A receipt cannot name a task's text.
-Before removal starts, deletion creates or reuses one receipt for that scope and id digest. An unfinished request
-keeps that line; each retry updates it with the accumulated removal count and latest request time. Completion
-leaves exactly one line for that scope/id, including when several requests were needed. A task or run no longer
-held by its own files, bound entries or session files is refused without writing; a receipt never makes it a target.
-The committed index, committed accounting and any stale `.part` beside either count as held references, inspected
-under the same writer gate and index lock as removal. A scope named only by a stale part remains a deletion target.
-The line remains subject to receipt retention. If a lock or the initial receipt write fails before removal begins,
-no removal is performed and no new line is required.
-If everything was removed and only the last receipt update failed, asking again is refused.
-Cost: the receipt keeps the count written before that failure, which can undercount the removals.
+`at`, and `reason` (`deletion_unfinished`, `deletion_requested` or `expired`). A count is an integer; bool is refused.
+A receipt cannot name a task's text. Before removal starts, deletion creates a deletion_unfinished line or merges
+into the unfinished line for that scope and id digest. Each unfinished retry adds this request's removal count.
+Completion changes that line to deletion_requested with the summed count and completion time. A completed line is
+never rewritten or merged into by a later deletion, including a later project deletion. A deletion whose final
+receipt write fails once but succeeds on the handler's second write reports deleted.
+A task/run no longer held by its own files, readable bound entries or readable session files is refused without
+writing record data; a receipt never makes it a target. Discovery checks each committed index, accounting and part
+independently under the same gate and index lock as removal. A scope named only by a readable stale part remains a
+target. An absent project's refusal creates no folder, file or lock. Unreadable session data never admits a target
+or passes decoder/OS words into a reply or corrections problem. Unfinished corrections are problems with ask-again
+words, never already applied. A busy chain lock or failed rewrite leaves deletion unfinished and keeps the chain;
+only a chain read and found unreadable is removed whole. Removal and pruning never traverse links or reparse points.
+Receipt retention and deletion's receipt updates share the same receipt lock. If the initial receipt write or lock
+fails before removal begins, nothing is removed and no new line is required.
+If all data was removed and both final receipt writes failed, asking again is refused under the disk-only rule.
+Cost: deletion_unfinished keeps its earlier count, which can undercount removals, and cannot then be repaired by retry.
 
 ## What deletion does not do
 

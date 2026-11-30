@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import os
 
-POLICY_VERSION = "workflow-storage.v5"
+POLICY_VERSION = "workflow-storage.v6"
 #: Days a record is kept after its newest entry. Finite for everything G6 writes.
 RETENTION_DAYS = {"events": 180, "annotations": 180, "decisions": 365, "feedback": 180, "exports": 30,
                   "receipts": 365, "sessions": 180}

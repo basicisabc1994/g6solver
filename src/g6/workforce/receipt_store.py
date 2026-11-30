@@ -94,7 +94,7 @@ def _locked(path: Path) -> Iterator[None]:
                 break
             except OSError:
                 if monotonic() >= deadline:
-                    raise
+                    raise TimeoutError("record lock wait expired") from None
                 sleep(0.01)
         try:
             yield

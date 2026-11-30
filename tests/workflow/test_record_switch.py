@@ -144,14 +144,17 @@ WRITERS = {
     ("session_store", "reserve_sequence"): "admitted",   # the session index: a position is kept before an event
     ("session_store", "close_session"): "admitted",
     ("typed_writer", "append_typed"): "admitted",   # the one typed writer: the switch, then its two locks
+    ("typed_writer", "_append"): "read",            # reached only after append_typed's switch: the index lock, to read
+    ("typed_writer", "_withdraw_reservation"): "removal",   # the writer takes back a reservation for a run that went
     ("_store", "Chain.keep"): "removal",
     ("lifecycle", "_remove"): "removal",
-    ("lifecycle", "_prune"): "removal",
     ("lifecycle", "_strip"): "removal",
-    ("lifecycle", "_remove_sessions"): "removal",   # a session index goes with its last task, or when it expires
+    ("lifecycle", "_delete_sessions"): "removal",   # a deletion scrubs or removes the session files that name its scope
+    ("lifecycle", "_expire_sessions"): "removal",   # a session pair goes whole once it is past its period
+    ("lifecycle", "expire"): "removal",             # the receipt lock, held over expiry's receipt read and write
     ("lifecycle", "_change_session_files"): "removal",   # a session pair rewritten without a deleted id, or put back
     ("lifecycle", "delete"): "removal",             # the locks that hold a deletion's one scan and its receipt together
-    ("_store", "_replace"): "primitive",
+    ("_store", "_replace_bytes"): "primitive",
     ("_store", "Chain._ledger"): "read",
     ("lifecycle", "_session_holds"): "read",        # the session locks, to see whether a deleted scope is still named
     ("lifecycle", "apply_corrections"): "read",     # the lock beside the person's own corrections.json

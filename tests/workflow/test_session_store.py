@@ -140,38 +140,38 @@ def session_lifetime(monkeypatch):
 
 def test_expiry_does_not_keep_old_index_for_a_newer_task(session_lifetime):
     lc, record, state, removed, t0 = session_lifetime
-    lc._remove_sessions(record, moment=t0 + timedelta(days=181))
+    lc._expire_sessions(record, t0 + timedelta(days=181), None, (lc._session_times(record), t0 + timedelta(seconds=1)))
     assert removed  # R-11: current task exists, index itself has expired
 
 
 def test_young_current_task_reservation_keeps_index(session_lifetime):
     lc, record, state, removed, t0 = session_lifetime
     old_event = (t0 - timedelta(days=400)).strftime(lc.TIME_FORMAT)
-    lc._remove_sessions(record, moment=t0 + timedelta(days=100), before={SESSION: [old_event]})
+    lc._expire_sessions(record, t0 + timedelta(days=100), {SESSION: [old_event]}, ({}, t0 + timedelta(seconds=1)))
     assert removed == []  # M36/M37: neither missing guard nor 18-day retention
 
 
 def test_current_task_does_not_retain_index_at_the_period_boundary(session_lifetime):
     lc, record, state, removed, t0 = session_lifetime
     old_event = (t0 - timedelta(days=400)).strftime(lc.TIME_FORMAT)
-    lc._remove_sessions(record, moment=t0 + timedelta(days=180), before={SESSION: [old_event]})
+    lc._expire_sessions(record, t0 + timedelta(days=180), {SESSION: [old_event]}, ({}, t0 + timedelta(seconds=1)))
     assert removed
 
 
-def test_task_removal_before_pruning_keeps_other_task_reservation(session_lifetime):
+def test_task_removal_before_pruning_keeps_other_task_reservation(deletion_disk):
     from tests.workflow.kit import OTHER_TASK
-    lc, record, state, removed, t0 = session_lifetime
-    # The just-emptied TASK folder is still in tasks() when _remove_sessions runs.
-    state["current_task"] = OTHER_TASK
-    lc._remove_sessions(record, task=TASK)
-    assert removed == []  # M38: no retained events and no relation to the deleted task
+    d = deletion_disk
+    d.files[str(d.index)] = json.dumps({**body(), "current_task": OTHER_TASK}).encode()
+    d.files[str(d.usage)] = json.dumps({**accounting(), "runs": [[OTHER_TASK, 2]]}).encode()
+    saved = d.files[str(d.index)], d.files[str(d.usage)]
+    assert d.lc.delete(PROJECT, scope="task", ident=TASK, by="P")["status"] == "deleted"
+    assert (d.files[str(d.index)], d.files[str(d.usage)]) == saved
 
 
-def test_last_task_removal_deletes_session_before_pruning(session_lifetime):
-    lc, record, state, removed, t0 = session_lifetime
-    lc._remove_sessions(record, task=TASK)
-    assert removed  # TASK still appears in tasks(), but cannot retain its own index
-    assert SESSION + ".usage.json" in removed
+def test_last_task_removal_deletes_session_before_pruning(deletion_disk):
+    d = deletion_disk
+    assert d.lc.delete(PROJECT, scope="task", ident=TASK, by="P")["status"] == "deleted"
+    assert str(d.index) not in d.files and str(d.usage) not in d.files
 
 
 def test_orphan_accounting_expires_if_crash_preceded_first_index(session_lifetime, monkeypatch):
@@ -182,7 +182,7 @@ def test_orphan_accounting_expires_if_crash_preceded_first_index(session_lifetim
     monkeypatch.setattr(record.root, "glob", lambda pattern: [orphan])
     monkeypatch.setattr(lc.os.path, "lexists", lambda path: getattr(path, "name", path) == SESSION + ".usage.json")
     monkeypatch.setattr(ss, "load_accounting", lambda *args, **kwargs: {"runs": [[TASK, 1]]})
-    lc._remove_sessions(record, moment=t0 + timedelta(days=181))
+    lc._expire_sessions(record, t0 + timedelta(days=181), None, (lc._session_times(record), t0 + timedelta(seconds=1)))
     assert SESSION + ".usage.json" in removed
 
 
@@ -317,74 +317,35 @@ def test_reservation_updates_current_task_and_preserves_accounting_order(monkeyp
                       (SESSION + ".json", {**state, "next_seq": 5, "current_task": OTHER_TASK})]
 
 
-def test_session_removal_deletes_index_before_accounting(session_lifetime):
-    # V-8: a failed index unlink must leave its accounting intact.
-    lc, record, state, removed, t0 = session_lifetime
-    lc._remove_sessions(record, task=TASK)
-    assert removed.index(SESSION + ".json") < removed.index(SESSION + ".usage.json")
+def test_session_removal_deletes_index_before_accounting(deletion_disk):
+    d = deletion_disk
+    assert d.lc.delete(PROJECT, scope="task", ident=TASK, by="P")["status"] == "deleted"
+    paths = [row[1] for row in d.log if row[0] == "unlink"]
+    assert paths.index(str(d.index)) < paths.index(str(d.usage))
 
 
-def test_failed_index_removal_is_not_reported_deleted(session_lifetime, monkeypatch):
-    lc, record, state, removed, t0 = session_lifetime
-    monkeypatch.setattr(lc, "ProjectRecord", lambda project: record)
-    monkeypatch.setattr(lc, "_bound_chains", lambda *args: [])
-    monkeypatch.setattr(lc, "_drop_export", lambda *args: 0)
-    monkeypatch.setattr(lc, "_prune", lambda *args: None)
-    monkeypatch.setattr(lc, "_receipt", lambda *args: {})
-    def remove(paths):
-        for path in paths:
-            if path == SESSION + ".json":
-                raise OSError("injected index unlink failure")
-            removed.append(path)
-        return len(paths)
-    monkeypatch.setattr(lc, "_remove", remove)
-    result = lc.delete(PROJECT, scope="task", ident=TASK, by="person", now=t0)
+def test_failed_index_removal_is_not_reported_deleted(deletion_disk):
+    d = deletion_disk
+    d.denied.add(str(d.index))
+    result = d.lc.delete(PROJECT, scope="task", ident=TASK, by="P")
     assert result["status"] == "incomplete"
-    assert SESSION + ".usage.json" not in removed
+    assert str(d.index) in d.files and str(d.usage) in d.files
 
 
 @pytest.mark.parametrize("fail_index", [False, True])
-def test_shared_task_cleanup_handles_both_files_from_one_directory_snapshot(session_lifetime, monkeypatch,
-                                                                          fail_index):
-    # V-8/regression: revisiting the removed usage path must not turn successful deletion into incomplete.
+def test_shared_task_cleanup_handles_both_files_from_one_directory_snapshot(deletion_disk, fail_index):
     from tests.workflow.kit import OTHER_TASK
-    lc, record, state, removed, t0 = session_lifetime
-    state["current_task"] = OTHER_TASK
-    index = next(iter(record.root.glob("*.json")))
-    usage = type(index)()
-    usage.name = SESSION + ".usage.json"
-    live = {index.name, usage.name}
-    retained = {SESSION: [t0.strftime(lc.TIME_FORMAT)]}
-    def stat(path):
-        if path.name not in live:
-            raise FileNotFoundError("already removed from directory snapshot")
-        return SimpleNamespace(st_mtime=t0.timestamp())
-    def remove(paths):
-        for path in paths:
-            if path == index.name and fail_index:
-                raise PermissionError("injected index unlink failure")
-            if isinstance(path, str) and path in live:
-                live.remove(path)
-                removed.append(path)
-        return 0
-    monkeypatch.setattr(type(index), "stat", stat)
-    monkeypatch.setattr(record.root, "glob", lambda pattern: [index, usage])
-    monkeypatch.setattr(record, "tasks", lambda: (TASK, OTHER_TASK))
-    monkeypatch.setattr(lc.os.path, "lexists", lambda path: getattr(path, "name", path) in live)
-    monkeypatch.setattr(lc, "ProjectRecord", lambda project: record)
-    monkeypatch.setattr(lc, "_session_times", lambda record: dict(retained))
-    monkeypatch.setattr(ss, "load_accounting", lambda *args, **kwargs: {**accounting(), "runs": []})
-    monkeypatch.setattr(lc, "_bound_chains", lambda *args: [])
-    monkeypatch.setattr(lc, "_drop_export", lambda *args: 0)
-    monkeypatch.setattr(lc, "_prune", lambda *args: None)
-    monkeypatch.setattr(lc, "_receipt", lambda *args: {})
-    monkeypatch.setattr(lc, "_remove", remove)
-    assert lc.delete(PROJECT, scope="task", ident=TASK, by="person", now=t0)["status"] == "deleted"
-    assert live == {index.name, usage.name}
-    retained.clear()
-    result = lc.delete(PROJECT, scope="task", ident=OTHER_TASK, by="person", now=t0)
+    d = deletion_disk
+    d.files[str(d.other_file)] = b"retained"
+    d.files[str(d.index)] = json.dumps({**body(), "current_task": OTHER_TASK}).encode()
+    d.files[str(d.usage)] = json.dumps({**accounting(), "runs": []}).encode()
+    assert d.lc.delete(PROJECT, scope="task", ident=TASK, by="P")["status"] == "deleted"
+    assert str(d.index) in d.files and str(d.usage) in d.files
+    if fail_index:
+        d.denied.add(str(d.index))
+    result = d.lc.delete(PROJECT, scope="task", ident=OTHER_TASK, by="P")
     assert result["status"] == ("incomplete" if fail_index else "deleted")
-    assert live == ({index.name, usage.name} if fail_index else set())
+    assert (str(d.index) in d.files, str(d.usage) in d.files) == (fail_index, fail_index)
 
 
 def test_expire_reads_session_times_once_for_all_indexes(session_lifetime, monkeypatch):
@@ -417,43 +378,34 @@ def test_expire_reads_session_times_once_for_all_indexes(session_lifetime, monke
     assert calls == [1]
 
 
-def test_accounting_deleted_identity_with_no_retained_events_removes_pair(session_lifetime, monkeypatch):
-    # D-2 supersedes L01: touched identities also bind a pair to deletion, even if its current task differs.
+def test_accounting_deleted_identity_with_no_retained_events_removes_pair(deletion_disk):
     from tests.workflow.kit import OTHER_TASK
-    lc, record, state, removed, t0 = session_lifetime
-    state["current_task"] = OTHER_TASK
-    path = next(iter(record.root.glob("*.json")))
-    usage = type(path)()
-    usage.name = SESSION + ".usage.json"
-    monkeypatch.setattr(record.root, "glob", lambda pattern: [path, usage])
-    monkeypatch.setattr(record, "tasks", lambda: (OTHER_TASK,))
-    monkeypatch.setattr(lc.os.path, "lexists", lambda path: True)
-    monkeypatch.setattr(ss, "load_accounting", lambda *args, **kwargs: {"runs": [[TASK, 1]]})
-    lc._remove_sessions(record, task=TASK)
-    assert SESSION + ".json" in removed and SESSION + ".usage.json" in removed
+    d = deletion_disk
+    d.files[str(d.index)] = json.dumps({**body(), "current_task": OTHER_TASK}).encode()
+    assert d.lc.delete(PROJECT, scope="task", ident=TASK, by="P")["status"] == "deleted"
+    assert str(d.index) not in d.files and str(d.usage) not in d.files
 
 
-def test_orphan_accounting_retains_its_own_other_task(session_lifetime, monkeypatch):
-    # L02: the orphan's task comes from its touched run identities.
+def test_orphan_accounting_retains_its_own_other_task(deletion_disk):
     from tests.workflow.kit import OTHER_TASK
-    lc, record, state, removed, t0 = session_lifetime
-    path = next(iter(record.root.glob("*.json")))
-    usage = SimpleNamespace(name=SESSION + ".usage.json", stat=path.stat, with_name=path.with_name)
-    monkeypatch.setattr(record.root, "glob", lambda pattern: [usage])
-    monkeypatch.setattr(record, "tasks", lambda: (OTHER_TASK,))
-    monkeypatch.setattr(lc.os.path, "lexists", lambda path: getattr(path, "name", path) == SESSION + ".usage.json")
-    monkeypatch.setattr(ss, "load_accounting", lambda *args, **kwargs: {"runs": [[OTHER_TASK, 1]]})
-    lc._remove_sessions(record, task=TASK, before={SESSION: ["old"]})
-    assert removed == []
+    d = deletion_disk
+    del d.files[str(d.index)]
+    d.files[str(d.usage)] = json.dumps({**accounting(), "runs": [[OTHER_TASK, 2]]}).encode()
+    saved = d.files[str(d.usage)]
+    assert d.lc.delete(PROJECT, scope="task", ident=TASK, by="P")["status"] == "deleted"
+    assert d.files[str(d.usage)] == saved
+    assert str(d.run_file) not in d.files
+    assert any(row[0] == "read" and row[1] == str(d.usage) for row in d.log)
+    assert not any(row[0] == "replace" and row[1] == str(d.usage) for row in d.log)
 
 
-def test_deleted_tasks_prior_session_reference_allows_cleanup(session_lifetime):
-    # L04: the current task can be absent while the deleted task formerly held the session.
-    from tests.workflow.kit import OTHER_TASK
-    lc, record, state, removed, t0 = session_lifetime
-    state["current_task"] = OTHER_TASK
-    lc._remove_sessions(record, task=TASK, before={SESSION: ["old"]})
-    assert SESSION + ".json" in removed and SESSION + ".usage.json" in removed
+def test_deleted_tasks_prior_session_reference_allows_cleanup(deletion_disk):
+    d = deletion_disk
+    d.files[str(d.usage) + ".part"] = d.files.pop(str(d.usage))
+    del d.files[str(d.index)]
+    del d.files[str(d.run_file)]
+    assert d.lc.delete(PROJECT, scope="task", ident=TASK, by="P")["status"] == "deleted"
+    assert str(d.usage) + ".part" not in d.files
 
 
 def test_legacy_session_id_never_retains_an_index():
@@ -474,7 +426,7 @@ def test_unreadable_project_keeps_expired_session_files(session_lifetime, monkey
             raise lc.RecordUnreadable("injected damaged project")
         return {}  # even a transient failure must not turn unknown retained references into deletions
     monkeypatch.setattr(lc, "_session_times", unreadable)
-    assert lc._remove_sessions(record, moment=t0 + timedelta(days=181)) == 0
+    assert lc._expire_sessions(record, t0 + timedelta(days=181), None, (None, t0 + timedelta(seconds=1))) == 0
     assert removed == []
 
 
@@ -505,7 +457,7 @@ def test_expiry_snapshot_tracks_whole_run_removal(session_lifetime, monkeypatch,
 
 def test_expiry_defers_index_changed_since_snapshot(session_lifetime):
     lc, record, state, removed, t0 = session_lifetime
-    lc._remove_sessions(record, moment=t0 + timedelta(days=181), snapshot=({}, t0))
+    lc._expire_sessions(record, t0 + timedelta(days=181), None, ({}, t0))
     assert removed == []
 
 
@@ -582,6 +534,10 @@ def deletion_disk(monkeypatch):
             return self.key in files
         def is_symlink(self):
             return False
+        def lstat(self):
+            import stat
+            return SimpleNamespace(st_mode=stat.S_IFDIR if self.is_dir() else stat.S_IFREG,
+                                   st_file_attributes=0)
         def glob(self, pattern):
             return [File(key) for key in sorted(files) if key.startswith(self.key + "/")
                     and "/" not in key[len(self.key) + 1:] and fnmatch.fnmatch(File(key).name, pattern)]
@@ -597,6 +553,8 @@ def deletion_disk(monkeypatch):
             return files[self.key]
         def read_text(self, **kwargs):
             return self.read_bytes().decode(kwargs.get("encoding", "utf-8"))
+        def write_bytes(self, data):
+            files[self.key] = data
         def unlink(self):
             log.append(("unlink", self.key, tuple(locks)))
             if self.key in denied:
@@ -646,13 +604,10 @@ def deletion_disk(monkeypatch):
     monkeypatch.setattr(lc, "_bound_chains", lambda *args: [])
     monkeypatch.setattr(lc, "_prune", lambda *args: None)
     monkeypatch.setattr(lc, "_expire_chain_files", lambda *args: 0)
-    def remove_tree(path, **kwargs):
-        for child in path.rglob("*"):
-            child.unlink()
-    monkeypatch.setattr(lc.shutil, "rmtree", remove_tree)
     # _replace is the existing removal-only rewrite primitive, including when collection is off.
     from g6.harness.workflow import _store
     monkeypatch.setattr(_store, "_replace", replace)
+    monkeypatch.setattr(_store, "_replace_bytes", lambda path, data, **kwargs: files.__setitem__(str(path), data), raising=False)
     return SimpleNamespace(lc=lc, record=record, files=files, denied=denied, log=log, root=root, index=index,
         usage=usage, run=run, run_file=run_file, other_run=other_run, other_file=other_file, now=T0)
 
@@ -719,6 +674,7 @@ def test_receipt_update_failure_after_all_removals_cannot_make_a_retry_target(de
     assert str(d.run_file) not in d.files and str(d.index) not in d.files and str(d.usage) not in d.files
     receipt, = d.lc.receipts(PROJECT)
     assert receipt["removed"] == (1 if prior_progress else 0)
+    assert receipt["reason"] == "deletion_unfinished"
     saved = dict(d.files)
     monkeypatch.setattr(d.lc, "write_whole", write)
     again = d.lc.delete(PROJECT, scope="task", ident=TASK, by="person", now=d.now + timedelta(days=2))
@@ -891,7 +847,7 @@ def test_unfinished_stale_accounting_part_remains_a_target_without_receipt_autho
     second = d.lc.delete(PROJECT, scope=scope, ident=ident, by="person", now=d.now + timedelta(days=1))
     assert second["status"] == "deleted" and part not in d.files
     unlink, = [row for row in d.log if row[0] == "unlink"]
-    assert unlink[1] == part and unlink[2][0] == SESSION + "writer" and unlink[2][-1] == SESSION + ".json"
+    assert unlink[1] == part and unlink[2][-2] == SESSION + "writer" and unlink[2][-1] == SESSION + ".json"
     receipt, = d.lc.receipts(PROJECT)
     assert receipt["removed"] == 1
     saved = dict(d.files)
@@ -931,3 +887,395 @@ def test_expiry_does_not_subtract_legacy_session_lookalikes(deletion_disk, monke
     monkeypatch.setattr(d.record, "events", events)
     d.lc.expire(PROJECT, now=d.now + timedelta(days=201))
     assert str(d.index) in d.files and str(d.usage) in d.files
+
+
+@pytest.mark.parametrize("damage", [b"{", b"\xff", b""])
+def test_rl_a_unreadable_session_parts_are_untouched_and_never_admit(deletion_disk, damage):
+    d = deletion_disk
+    part = str(d.index.with_name("f" * 64 + ".json.part"))
+    d.files[part] = damage
+    assert d.lc.delete(PROJECT, scope="task", ident=TASK, by="P")["status"] == "deleted"
+    assert d.files[part] == damage
+    assert d.lc.delete(PROJECT, scope="task", ident=TASK, by="P")["why"] == "no such task in this project's record"
+
+
+def test_rl_a_unrelated_readable_task_session_is_never_rewritten(deletion_disk):
+    from tests.workflow.kit import OTHER_TASK
+    d = deletion_disk
+    d.files[str(d.index)] = json.dumps({**body(), "current_task": OTHER_TASK}).encode()
+    d.files[str(d.usage)] = json.dumps({**accounting(), "runs": [[OTHER_TASK, 2]]}).encode()
+    saved = {str(d.index): d.files[str(d.index)], str(d.usage): d.files[str(d.usage)]}
+    assert d.lc.delete(PROJECT, scope="task", ident=TASK, by="P")["status"] == "deleted"
+    assert all(d.files[key] == value for key, value in saved.items())
+    assert not any(row[0] == "replace" and row[1] in saved for row in d.log)
+
+
+def test_rl_b_only_session_needing_events_makes_unreadable_scan_unfinished(deletion_disk, monkeypatch):
+    d = deletion_disk
+    def unreadable(*args):
+        raise d.lc.RecordUnreadable("private path and id")
+    monkeypatch.setattr(d.lc, "_session_times", unreadable)
+    result = d.lc.delete(PROJECT, scope="task", ident=TASK, by="P")
+    assert result["status"] == "incomplete"
+    assert "another part of the record cannot be read" in result["why"]
+    assert "private" not in result["why"]
+    assert d.lc.receipts(PROJECT)[0]["reason"] == "deletion_unfinished"
+
+
+def test_rl_b_other_task_pairs_do_not_need_project_scan(deletion_disk, monkeypatch):
+    from tests.workflow.kit import OTHER_TASK
+    d = deletion_disk
+    d.files[str(d.usage)] = json.dumps({**accounting(), "runs": [[TASK, 1], [OTHER_TASK, 2]]}).encode()
+    def unreadable(*args):
+        raise d.lc.RecordUnreadable("private")
+    monkeypatch.setattr(d.lc, "_session_times", unreadable)
+    assert d.lc.delete(PROJECT, scope="task", ident=TASK, by="P")["status"] == "deleted"
+    assert json.loads(d.files[str(d.index)])["current_task"] == OTHER_TASK
+
+
+def test_rl_d_export_failure_leaves_scope_for_retry(deletion_disk, monkeypatch):
+    d = deletion_disk
+    def fail(*args):
+        raise OSError("private")
+    monkeypatch.setattr(d.lc, "_drop_export", fail)
+    first = d.lc.delete(PROJECT, scope="task", ident=TASK, by="P")
+    assert first["status"] == "incomplete" and first["removed"] == 0
+    assert str(d.run_file) in d.files
+    monkeypatch.setattr(d.lc, "_drop_export", lambda *args: 0)
+    assert d.lc.delete(PROJECT, scope="task", ident=TASK, by="P")["status"] == "deleted"
+
+
+def test_rl_e_completed_receipts_are_never_merged(deletion_disk):
+    d = deletion_disk
+    assert d.lc.delete(PROJECT, scope="task", ident=TASK, by="P", now=d.now)["status"] == "deleted"
+    first = dict(d.lc.receipts(PROJECT)[0])
+    d.files[str(d.run_file)] = b"new run"
+    assert d.lc.delete(PROJECT, scope="task", ident=TASK, by="P", now=d.now + timedelta(days=1))["status"] == "deleted"
+    assert len(d.lc.receipts(PROJECT)) == 2 and d.lc.receipts(PROJECT)[0] == first
+
+
+@pytest.mark.parametrize("count", [True, 1.0, "wrong"])
+def test_rl_e_invalid_receipt_count_is_replaced(deletion_disk, count):
+    from g6.harness.workflow import policy
+    d = deletion_disk
+    d.lc._receipt(d.record, "task", TASK, 0, d.now, "deletion_unfinished")
+    row = {**d.lc.receipts(PROJECT)[0], "removed": count}
+    d.files[str(d.root / policy.RECEIPTS)] = (json.dumps(row) + "\n").encode()
+    with pytest.raises(d.lc.RecordUnreadable):
+        d.lc.receipts(PROJECT)
+    assert d.lc.delete(PROJECT, scope="task", ident=TASK, by="P")["status"] == "deleted"
+
+
+def test_rl_e_second_final_write_success_means_deleted(deletion_disk, monkeypatch):
+    d = deletion_disk
+    write, attempts = d.lc.write_whole, []
+    def fail_once(path, text):
+        attempts.append(1)
+        if len(attempts) == 2:
+            raise OSError("private")
+        write(path, text)
+    monkeypatch.setattr(d.lc, "write_whole", fail_once)
+    assert d.lc.delete(PROJECT, scope="task", ident=TASK, by="P")["status"] == "deleted"
+    assert d.lc.receipts(PROJECT)[0]["reason"] == "deletion_requested"
+
+
+def test_rl_f_absent_project_refusal_opens_no_lock(deletion_disk):
+    d = deletion_disk
+    d.files.clear()
+    result = d.lc.delete(PROJECT, scope="task", ident=TASK, by="P")
+    assert result["status"] == "refused" and d.log == []
+
+
+def test_rl_g_unfinished_corrections_are_problems_not_already(deletion_disk):
+    from g6.harness.workflow import policy
+    d = deletion_disk
+    d.files[str(d.root / policy.CORRECTIONS)] = json.dumps({"schema": d.lc.CORRECTIONS_SCHEMA, "corrections": [
+        {"action": "delete", "scope": "task", "id": TASK, "by": "P"}]}).encode()
+    d.denied.add(str(d.index))
+    result = d.lc.apply_corrections(PROJECT)
+    assert result["already"] == 0 and result["applied"] == 0
+    assert result["problems"] and "Ask again" in result["problems"][0]
+
+
+def test_rl_h_three_pass_bound(deletion_disk, monkeypatch):
+    d = deletion_disk
+    real, passes = d.lc._session_paths, []
+    def relist(record):
+        passes.append(1)
+        d.files[str(d.usage)] = json.dumps({**accounting(), "runs": [[TASK, 1]]}).encode()
+        return real(record)
+    monkeypatch.setattr(d.lc, "_session_paths", relist)
+    result = d.lc.delete(PROJECT, scope="task", ident=TASK, by="P")
+    assert result["status"] == "incomplete" and len(passes) == 3
+
+
+def test_rl_i_failed_chain_rewrite_is_unfinished_and_kept(deletion_disk, monkeypatch):
+    from g6.harness.workflow import _store
+    d = deletion_disk
+    chain = _store.Chain(d.usage)
+    monkeypatch.setattr(chain, "_ledger", lambda: (SimpleNamespace(entries=lambda: [
+        {"id": "gone", "kind": "x", "body": {"task": TASK}}]), False))
+    monkeypatch.setattr(_store, "_locked", lambda path: nullcontext())
+    real = type(d.usage).unlink
+    def fail(self):
+        if str(self) == str(d.usage):
+            raise OSError("private rewrite failure")
+        real(self)
+    monkeypatch.setattr(type(d.usage), "unlink", fail)
+    monkeypatch.setattr(d.lc, "_bound_chains", lambda *args: [("feedback", chain)])
+    result = d.lc.delete(PROJECT, scope="task", ident=TASK, by="P")
+    assert result["status"] == "incomplete" and str(d.usage) in d.files
+
+
+def test_rl_j_expiry_receipt_reads_and_writes_hold_receipt_lock(deletion_disk, monkeypatch):
+    d = deletion_disk
+    d.lc._receipt(d.record, "task", TASK, 1, d.now - timedelta(days=400), "deletion_requested")
+    d.log.clear()
+    d.lc.expire(PROJECT, now=d.now + timedelta(days=200))
+    writes = [row for row in d.log if row[0] == "replace" and row[1].endswith("receipts.jsonl")]
+    assert writes and all("receipts.jsonl" in row[2] for row in writes)
+
+
+@pytest.mark.parametrize("part", ["usage", "usage.part", "index.part"])
+def test_rl_l_expiry_needs_no_accounting_or_part_parse(deletion_disk, part):
+    d = deletion_disk
+    path = str(d.usage) if part == "usage" else str(d.usage if part.startswith("usage") else d.index) + ".part"
+    d.files[path] = b"\xff"
+    assert d.lc.expire(PROJECT, now=d.now + timedelta(days=400))["status"] == "expired"
+    assert str(d.index) not in d.files and str(d.usage) not in d.files and path not in d.files
+
+
+def test_rl_i_busy_chain_keep_never_removes_other_entries(deletion_disk, monkeypatch):
+    from g6.harness.workflow import _store
+    d = deletion_disk
+    chain = _store.Chain(d.usage)
+    def busy(path):
+        raise TimeoutError("private busy lock")
+    monkeypatch.setattr(_store, "_locked", busy)
+    monkeypatch.setattr(d.lc, "_bound_chains", lambda *args: [("feedback", chain)])
+    saved = d.files[str(d.usage)]
+    assert d.lc.delete(PROJECT, scope="task", ident=TASK, by="P")["status"] == "incomplete"
+    assert d.files[str(d.usage)] == saved
+
+
+def test_rl_k_unopenable_chain_lock_is_damage(monkeypatch):
+    from pathlib import Path
+    from g6.harness.workflow import _store
+    def denied(path):
+        raise PermissionError("private cannot open")
+    monkeypatch.setattr(_store, "_locked", denied)
+    with pytest.raises(_store.RecordUnreadable) as caught:
+        with _store.Chain(Path("unused")).open(write=False):
+            pass
+    assert type(caught.value) is _store.RecordUnreadable
+
+
+def test_rl_c_reparse_directory_is_unlinked_without_listing(deletion_disk):
+    import stat
+    d = deletion_disk
+    class Link:
+        name = "junction"
+        def lstat(self):
+            return SimpleNamespace(st_mode=stat.S_IFDIR, st_file_attributes=stat.FILE_ATTRIBUTE_REPARSE_POINT)
+        def is_dir(self):
+            return True
+        def is_symlink(self):
+            return False
+        def iterdir(self):
+            raise AssertionError("listed link target")
+        def unlink(self):
+            self.removed = True
+        def rmdir(self):
+            self.removed = True
+    link = Link()
+    real = d.lc.os.path.lexists
+    # lstat is the decision; a Windows directory reparse point is removed with rmdir, never recursed.
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(d.lc.os.path, "lexists", lambda path: True if path is link else real(path))
+        assert d.lc._remove([link]) == 1
+    assert link.removed
+
+
+@pytest.mark.skipif(__import__("os").name != "posix", reason="POSIX symbolic-link check")
+def test_rl_c_posix_directory_symlink_is_unlinked(home):
+    import os
+    from g6.harness.workflow import lifecycle
+    if os.name != "posix":
+        pytest.skip("POSIX symbolic-link check")
+    target = home / "target"
+    target.mkdir(parents=True)
+    kept = target / "kept"
+    kept.write_bytes(b"keep")
+    link = home / "link"
+    try:
+        link.symlink_to(target, target_is_directory=True)
+    except OSError:
+        pytest.skip("symbolic links unavailable")
+    try:
+        assert lifecycle._remove([link]) == 1
+        assert kept.read_bytes() == b"keep"
+    finally:
+        if link.is_symlink():
+            link.unlink()
+
+
+def test_rl_a_scrub_preserves_unreadable_part_beside_changed_accounting(deletion_disk):
+    from tests.workflow.kit import OTHER_TASK
+    d = deletion_disk
+    d.files[str(d.usage)] = json.dumps({**accounting(), "runs": [[TASK, 1], [OTHER_TASK, 2]]}).encode()
+    d.files[str(d.usage) + ".part"] = b"\xff"
+    assert d.lc.delete(PROJECT, scope="task", ident=TASK, by="P")["status"] == "deleted"
+    assert d.files[str(d.usage) + ".part"] == b"\xff"
+    assert json.loads(d.files[str(d.usage)])["runs"] == [[OTHER_TASK, 2]]
+
+
+def test_rl_b_unreadable_scan_still_scrubs_other_sessions(deletion_disk, monkeypatch):
+    from tests.workflow.kit import OTHER_TASK
+    d = deletion_disk
+    second = "e" * 64
+    index = d.index.with_name(second + ".json")
+    usage = d.usage.with_name(second + ".usage.json")
+    d.files[str(index)] = json.dumps({**body(), "session_id": second}).encode()
+    d.files[str(usage)] = json.dumps({**accounting(), "session_id": second,
+                                   "runs": [[TASK, 1], [OTHER_TASK, 2]]}).encode()
+    def unreadable(*args):
+        raise d.lc.RecordUnreadable("private")
+    monkeypatch.setattr(d.lc, "_session_times", unreadable)
+    assert d.lc.delete(PROJECT, scope="task", ident=TASK, by="P")["status"] == "incomplete"
+    assert json.loads(d.files[str(index)])["current_task"] == OTHER_TASK
+    assert json.loads(d.files[str(usage)])["runs"] == [[OTHER_TASK, 2]]
+
+
+def test_rl_i_failed_replacement_keeps_chain_instead_of_deleting_it(deletion_disk, monkeypatch):
+    from g6.harness.workflow import _store
+    d = deletion_disk
+    chain = _store.Chain(d.usage)
+    rows = [{"kind": "x", "id": "gone", "body": {"task": TASK}},
+            {"kind": "opt", "id": "stay", "body": {"choice": "out"}}]
+    monkeypatch.setattr(chain, "_ledger", lambda: (SimpleNamespace(entries=lambda: rows), False))
+    monkeypatch.setattr(_store, "_locked", lambda path: nullcontext())
+    monkeypatch.setattr(_store, "ChainLedger", lambda path: SimpleNamespace(append=lambda *args: None))
+    def fail(*args):
+        raise OSError("private failed rename")
+    monkeypatch.setattr(_store.os, "replace", fail)
+    monkeypatch.setattr(d.lc, "_bound_chains", lambda *args: [("feedback", chain)])
+    saved = d.files[str(d.usage)]
+    result = d.lc.delete(PROJECT, scope="task", ident=TASK, by="P")
+    assert result["status"] == "incomplete" and d.files[str(d.usage)] == saved
+    assert not any(row[0] == "unlink" and row[1] == str(d.usage) for row in d.log)
+
+
+@pytest.mark.parametrize("scope", ["run", "project"])
+@pytest.mark.parametrize("previous", [False, True, "bare"])
+def test_rl_h_withdrawal_removes_new_reservation_and_preserves_prior_positions(deletion_disk, monkeypatch,
+                                                                          scope, previous):
+    from g6.harness.workflow import _store, typed_writer as tw
+    from tests.workflow.kit import OTHER_TASK, event
+    from tests.workflow.w5_contract_fixture import sample
+    d = deletion_disk
+    if previous:
+        d.files[str(d.other_file)] = b"retained"
+        d.files[str(d.index)] = json.dumps({**body(), "next_seq": 7, "current_task": OTHER_TASK}).encode()
+        d.files[str(d.usage)] = json.dumps({**accounting(), "event_count": 7,
+                                          "runs": [] if previous == "bare" else [[OTHER_TASK, int(d.other_run, 16)]]}).encode()
+    else:
+        del d.files[str(d.index)], d.files[str(d.usage)]
+    monkeypatch.setattr(ss, "_locked", d.lc._locked)
+    monkeypatch.setattr(tw, "_locked", d.lc._locked)
+    # Earlier unit fixtures can first import the writer while the session module is injected.
+    monkeypatch.setattr(tw, "session_path", ss.session_path)
+    monkeypatch.setattr(tw, "load_session", ss.load_session)
+    monkeypatch.setattr(tw, "load_accounting", ss.load_accounting)
+    monkeypatch.setattr(ss, "write_whole", _store._replace)
+    monkeypatch.setattr(ss, "admit", lambda path: None)
+    def chain(task, run):
+        path = d.root / "tasks" / task / "runs" / (run + ".jsonl")
+        return SimpleNamespace(exists=lambda: str(path) in d.files)
+    monkeypatch.setattr(d.record, "run_chain", chain)
+    real = tw.reserve_sequence
+    def reserve(*args, **kwargs):
+        seq = real(*args, **kwargs)
+        d.files.pop(str(d.run_file))
+        if scope == "project":
+            # Simulate own-file removal before the writer's gate is taken by deletion's session pass.
+            d.files.pop(str(d.other_file), None)
+        return seq
+    monkeypatch.setattr(tw, "reserve_sequence", reserve)
+    own = event(d.run, "hook_observed", data=sample("hook_observed"))
+    usage = {**accounting(), "runs": [[TASK, int(d.run, 16)]], "event_count": 7 if previous else 0}
+    with d.lc._locked(d.index.with_name(SESSION + "writer")), pytest.raises(
+            tw.EventRefused, match="the run is no longer held"):
+        tw._append(d.record, own, usage, [])
+    reads = [row for row in d.log if row[0] == "read" and row[1] == str(d.index)]
+    assert reads and all(row[2][-2:] == (SESSION + "writer", SESSION + ".json") for row in reads)
+    if previous and scope == "run":
+        assert json.loads(d.files[str(d.index)])["next_seq"] == 7
+        assert json.loads(d.files[str(d.usage)])["event_count"] == 7
+        assert json.loads(d.files[str(d.index)])["current_task"] == OTHER_TASK
+    else:
+        assert str(d.index) not in d.files and str(d.usage) not in d.files
+
+
+def test_rl_h_project_deletion_waits_for_each_known_session_before_removing_it(deletion_disk):
+    d = deletion_disk
+    assert d.lc.delete(PROJECT, scope="project", by="P")["status"] == "deleted"
+    writes = [row for row in d.log if row[0] == "unlink" and "/sessions/" in row[1]]
+    assert writes and all(row[2][-2:] == (SESSION + "writer", SESSION + ".json") for row in writes)
+    assert str(d.index) not in d.files and str(d.usage) not in d.files
+
+
+def test_rl_c_session_directory_reparse_point_is_never_listed(deletion_disk, monkeypatch):
+    import stat
+    d = deletion_disk
+    real = type(d.root).lstat
+    def status(path):
+        if path.name == "sessions":
+            return SimpleNamespace(st_mode=stat.S_IFDIR, st_file_attributes=stat.FILE_ATTRIBUTE_REPARSE_POINT)
+        return real(path)
+    monkeypatch.setattr(type(d.root), "lstat", status)
+    assert d.lc._session_paths(d.record) == []
+
+
+def test_rl_l_preserving_write_uses_an_expiry_discoverable_part(monkeypatch):
+    import re
+    from pathlib import Path
+    from g6.harness.workflow import _store, policy
+    attempted = []
+    monkeypatch.setattr(Path, "mkdir", lambda *args, **kwargs: None)
+    def refuse(path, *args):
+        attempted.append(path)
+        raise OSError("injected write interruption")
+    monkeypatch.setattr(_store.os, "open", refuse)
+    with pytest.raises(OSError):
+        _store._replace_bytes(Path("unused") / (SESSION + policy.SESSION_SUFFIX), b"data", preserve_part=True)
+    assert len(attempted) == 1
+    assert re.fullmatch(r"[0-9a-f]{64}\.json\.part", attempted[0].name)
+
+
+@pytest.mark.parametrize("session_only", [False, True])
+@pytest.mark.parametrize("state", ["matching", "unrelated", "unreadable"])
+def test_rl_h_busy_gate_cannot_hide_a_readable_scope_reference(deletion_disk, monkeypatch, session_only, state):
+    from tests.workflow.kit import OTHER_TASK
+    d = deletion_disk
+    if state == "unrelated":
+        d.files[str(d.index)] = json.dumps({**body(), "current_task": OTHER_TASK}).encode()
+        d.files[str(d.usage)] = json.dumps({**accounting(), "runs": [[OTHER_TASK, 2]]}).encode()
+    elif state == "unreadable":
+        d.files[str(d.index)] = d.files[str(d.usage)] = b"\xff"
+    if session_only:
+        del d.files[str(d.run_file)]
+    lock = d.lc._locked
+    def busy(path):
+        if path.name == SESSION + "writer":
+            raise TimeoutError("injected gate wait expired")
+        return lock(path)
+    monkeypatch.setattr(d.lc, "_locked", busy)
+    saved = {str(d.index): d.files[str(d.index)], str(d.usage): d.files[str(d.usage)]}
+    result = d.lc.delete(PROJECT, scope="task", ident=TASK, by="P")
+    assert result["status"] == ("incomplete" if state == "matching" else "refused" if session_only else "deleted")
+    assert all(d.files[key] == data for key, data in saved.items())
+    if state == "matching":
+        assert "Ask again" in result["why"]
+        assert d.lc.receipts(PROJECT)[0]["reason"] == "deletion_unfinished"
+        monkeypatch.setattr(d.lc, "_locked", lock)
+        assert d.lc.delete(PROJECT, scope="task", ident=TASK, by="P")["status"] == "deleted"
