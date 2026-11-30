@@ -423,6 +423,8 @@ class ToolSession(consent.ConsentClaude):
     def run(self, prompt: str, cwd: Path, where: Path, seconds: float, *,
             copy_origins: tuple[Path, ...] | None = None) -> str:
         """Given copy_origins, declare those folders as the origins of cwd and where's copied bytes."""
+        if copy_origins == ():
+            raise ValueError("copy_origins must declare at least one folder")
         refs = cloud.boundary_sources((cloud.Source.text('model_inputs', 'scout-request', prompt),
                                        cloud.Source.text('agent_environment', 'scout-environment', '')),
                                       directories=(cwd, where) if copy_origins is None else copy_origins)

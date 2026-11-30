@@ -9,6 +9,7 @@ Limit: the investigator runs with the Claude session only; a patch written by Cl
 Limit: the host program tells its model the folder it runs in, so the scratch folder's path reaches the provider.
 Limit: the patch is read and masked once before the first round, and that step has no clock of its own.
 Limit: masking finds only the shapes g6.context.redact knows.
+Limit: on POSIX, _inventory still refuses any repository whose copy keeps a link.
 G6 refuses a probe that spells a pytest plugin declaration or hook. The check is of spelled names; a probe is code a model wrote and runs only inside the operating-system boundary.
 """
 from __future__ import annotations
@@ -20,7 +21,6 @@ import json
 import math
 import os
 import re
-import shutil
 import time
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import contextmanager
@@ -29,7 +29,7 @@ from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 from typing import Literal, Protocol
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
 from g6.core import component_process
 from g6.harness import change_map, verification_search
@@ -281,10 +281,11 @@ def _workspace(change: repo_tests.Change, deadline: float):
         patched.rename(patch)
         with repo_tests.repository_copy(change.repo, deadline=deadline, report=(links := {}),
                                         base=change.base_commit) as original:
-            with repo_tests._base_revision(change, original, deadline, materialised=links.get("links_materialised")):
-                shutil.copytree(original, workspace / "base")
-        (workspace / "tests").mkdir()
-        yield workspace
+            base = workspace / "base"
+            original.rename(base)
+            with repo_tests._base_revision(change, base, deadline, materialised=links.get("links_materialised")):
+                (workspace / "tests").mkdir()
+                yield workspace
 
 
 def _tick(deadline: float) -> None:
@@ -408,8 +409,6 @@ def _public_text(value: str, roots=(), *, scrub: bool = True) -> str:
         from g6.harness.completion_loop import _seen
 
         value = _seen(value).masked()
-    if re.match(r"^(?:[A-Za-z]:[\\/]|/|\\\\)", value):
-        return "[LOCAL PATH]"
     for root in sorted(map(str, roots), key=len, reverse=True):
         for spelling in {root, root.replace("\\", "/"), root.replace("/", "\\")}:
             if spelling:
@@ -422,7 +421,7 @@ def _bounded_text(value, limit: int, roots=()) -> str:
 
 
 def _copy_visible(change, one: repo_tests.FileRead) -> bool:
-    parts = PurePosixPath(one.rel).parts
+    parts = PurePosixPath(repo_tests._in(one.rel)).parts
     return not any(part in repo_tests._copy_ignored(str(change.repo.joinpath(*parts[:i])), [part])
                    for i, part in enumerate(parts))
 
@@ -444,7 +443,7 @@ def _prepare(change, issue: str, report: InvestigationReport) -> tuple[str, str]
 
 def _request(change, workspace, issue, diff, instruction, number, seconds, report, context) -> RoundRequest:
     """Build one request from masked, bounded copies; operational paths never enter its data."""
-    roots = (workspace, change.repo, workspace.parent)
+    roots = (workspace, change.repo)
 
     def clean(value, *, scrub=True):
         if isinstance(value, str):
@@ -466,6 +465,9 @@ def _request(change, workspace, issue, diff, instruction, number, seconds, repor
                   "change_map": neighbourhood, "changed_name_grep": grep,
                   "context_cuts": {key: value for key, value in cuts.items() if not key.startswith("_")}}, scrub=False)
     data.update(clean({"results": copy.deepcopy(report.results), "refused": refusals}))
+    note = "path scrubbing changed the issue or diff"
+    if (data["issue"] != issue or data["diff"] != diff) and note not in report.not_reached:
+        report.not_reached.append(note)
     for row in data["changed_name_grep"]:
         row["text"] = row["text"][:500]
     return RoundRequest(workspace=workspace, base=workspace / "base", patch=workspace / "patch", repo=change.repo,
@@ -498,6 +500,30 @@ def _plugin(source: str) -> bool:
                for node in ast.walk(tree))
 
 
+def _record_refusal(exc: Exception) -> str:
+    """Describe the failed rule in G6's words, without quoting record or parser text."""
+    rule = {OSError: "probe file could not be read", SyntaxError: "probe must be valid Python",
+            RecursionError: "record exceeds nesting limit", MemoryError: "record exceeds parser capacity",
+            TypeError: "record has an invalid type", json.JSONDecodeError: "manifest must be valid JSON"}.get(
+                type(exc), "record is invalid")
+    if isinstance(exc, ValidationError):
+        error = exc.errors(include_url=False, include_context=False, include_input=False)[0]
+        rule = {"extra_forbidden": "extra fields are forbidden", "missing": "required field is missing",
+                "string_pattern_mismatch": "id must match [a-z0-9_-]{1,64}",
+                "literal_error": "kind must be symptom, variant, sibling or kept",
+                "string_too_long": "rationale must be at most 400 characters",
+                "string_type": "field must be text", "list_type": "quotes must be a list",
+                "model_type": "record must be an object",
+                "value_error": "quotes must match the probe kind"}.get(
+                    error["type"], "record must satisfy the Probe schema")
+        field = error["loc"][0] if error["loc"] else None
+        if error["type"] == "value_error" and field == "path":
+            rule = "path must name a new test_*.py inside tests"
+        if field in Probe.model_fields:
+            rule += f" (field: {field})"
+    return f"record refused ({type(exc).__name__}): {rule}"
+
+
 def _admit(workspace, before, after, report, number, seen_ids, seen_paths):
     violations = [rel for rel, value in before.items() if after.get(rel) != value]
     additions = set(after) - set(before)
@@ -521,7 +547,7 @@ def _admit(workspace, before, after, report, number, seen_ids, seen_paths):
             _refuse(report, number, "probes.json must be a bounded array of Probe records")
             return [], False
     except (OSError, ValueError, RecursionError, MemoryError) as exc:
-        _refuse(report, number, _exception("investigation unavailable", exc))
+        _refuse(report, number, _record_refusal(exc))
         return [], False
     accepted, claimed = [], set()
     # Pre-count duplicates: neither occurrence of a duplicate record is run.
@@ -530,7 +556,7 @@ def _admit(workspace, before, after, report, number, seen_ids, seen_paths):
     for one in raw:
         try:
             probe = Probe.model_validate(one)
-            claimed.add(probe.path)
+            claimed.add(probe.path.casefold())
             if probe.id in seen_ids or ids.count(probe.id) > 1:
                 _refuse(report, number, "duplicate probe id", one)
                 continue
@@ -553,9 +579,9 @@ def _admit(workspace, before, after, report, number, seen_ids, seen_paths):
                 continue
             accepted.append((probe, source))
         except (OSError, ValueError, TypeError, SyntaxError, RecursionError, MemoryError) as exc:
-            _refuse(report, number, _exception("investigation unavailable", exc), one)
-    for rel in sorted(additions - claimed - {"probes.json"}):
-        if not rel.endswith("/"):
+            _refuse(report, number, _record_refusal(exc), one)
+    for rel in sorted(additions - {"probes.json"}):
+        if not rel.endswith("/") and rel.casefold() not in claimed:
             _refuse(report, number, "unmanifested probe file; never run", {"path": rel})
     return accepted, False
 
@@ -667,7 +693,8 @@ def investigate(change: repo_tests.Change, task: str | Mapping, *, session_facto
                         seen_ids.add(probe.id)
                         seen_paths.add(probe.path.casefold())
                         result = ProbeResult(probe=probe, quotes_verified=all(
-                            len(q.split()) >= 3 and " ".join(q.split()) in " ".join(issue.split()) for q in probe.quotes),
+                            len(q.split()) >= 3 and f" {' '.join(q.split())} " in f" {' '.join(request.issue.split())} "
+                            for q in probe.quotes),
                             base="not_run", patch="not_run", receipts=Receipts(base=None, patch=None),
                             written_by="investigator", round=number).model_dump(mode="json")
                         # Append before execution: a refused boundary preserves the partial record.
