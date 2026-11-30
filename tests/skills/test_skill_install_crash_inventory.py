@@ -29,9 +29,14 @@ MUTATIONS = {
 HELPERS = {"_save": 18, "_write_bytes": 2, "_remove_tree": 1, "_stage_entry": 3}
 NAMED_READS = {
     "OSError", "FileNotFoundError", "ValueError", "isinstance", "sorted", "str", "Path", "PurePosixPath",
-    "visit", "set", "all", "dict", "hasattr", "any", "len", "g6_home", "_plain_ancestors", "_matches",
+    "visit", "set", "all", "dict", "hasattr", "any", "len", "g6_home", "_matches",
     "_recover", "_load", "_record", "_plain", "_cleanup", "_tree", "_lock", "_install", "recover_installs",
     "unique_destinations", "_sync_dir", "_staging_inventory", "reversed", "bytes",
+    "_decode_json",  # R-X1: decode through the resource-limit adapter.
+    "_plain_from", "getattr",  # R-F1: check the named anchor; identify junctions by tag.
+    "DuplicateDestination", "enumerate", "_portable", "_validate_names", "ord", "repr",  # R-F5: portable names.
+    "_journal_refusal",  # R-F6: name the retained journal.
+    "_before", "release_trees", "tree_digest",  # R-F3: recognise exact historical copies by identity.
 }
 READS = {
     "lstat", "is_symlink", "is_dir", "is_file", "stat", "iterdir", "relative_to", "as_posix",
@@ -40,6 +45,9 @@ READS = {
     "add", "append", "extend", "items", "get", "casefold", "rstrip", "startswith", "encode",
     "hexdigest", "sha256", "loads", "dumps", "with_suffix", "normcase", "join", "uuid4", "S_ISREG", "warn", "sleep",
     "hex", "fromhex", "update", "count",
+    "S_ISLNK",  # R-F1: distinguish symbolic links and junctions from other reparse points.
+    "split", "endswith", "upper",  # R-F5: compare and validate each payload path part.
+    "with_name",  # R-F3: read the shipped historical tree list beside the installer.
 }
 INSTALL_MODES = ["install", "cleanup-error", "fail-backup", "fail-publish", "fail-record"]
 RECOVERY_PHASES = ["prepared", "published", "rolled_back", "backup",

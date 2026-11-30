@@ -67,7 +67,7 @@ def _superpowers_plugin(home: Path) -> bool:
 
 
 def _skills(args: argparse.Namespace) -> int:
-    from g6.skills.install import KEPT, install_files, recover_installs, source_files, with_records
+    from g6.skills.install import KEPT, NOT_INSTALLED, install_files, recover_installs, source_files, with_records
 
     if args.skills_cmd == "install":
         dest = (Path.home() if args.user else Path.cwd()) / f".{args.client}" / "skills"
@@ -78,8 +78,12 @@ def _skills(args: argparse.Namespace) -> int:
             return 1
     from g6.core import skills
 
-    components = {c: skills.skill_name(c) for c in skills.components_with_skills()}
-    vendored = skills.vendored()
+    try:
+        components = {c: skills.skill_name(c) for c in skills.components_with_skills()}
+        vendored = skills.vendored()
+    except OSError as exc:
+        print(f"G6_SKILL_INSTALL_FAILED: {exc}", file=sys.stderr)
+        return 1
     if args.skills_cmd == "list":
         print(f"{skills.GUIDE:36} which G6 step fits each point of an agent's work (installed by default)")
         for component, name in components.items():
@@ -124,8 +128,19 @@ def _skills(args: argparse.Namespace) -> int:
             print(f"{name}: G6_SKILL_INSTALL_FAILED: {exc}", file=sys.stderr)
             failed = True
             continue
-        detail = "left as is; personal or edited skill" if code == KEPT else f"installed in {target}"
+        first = code.split(": ", 1)[0]
+        if first == NOT_INSTALLED:
+            print(f"{name}: {code}: nothing was installed; an earlier attempt's cleanup has not finished. "
+                  f"Close any program that holds files under {target.parent} open, then run the command again.",
+                  file=sys.stderr)
+            failed = True
+            continue
+        detail = "left as is; personal or edited skill" if first == KEPT else f"installed in {target}"
         print(f"{name}: {code}: {detail}")
+        if first == KEPT:
+            flags = (" --user" if args.user else "") + (f" --client {args.client}" if args.client != "claude" else "")
+            print(f"{name}: not refreshed: {target} is not a copy G6 installed, or it was changed since. "
+                  f"To get this version's copy, move or remove that folder, then run: g6 skills install {name}{flags}")
     return 1 if failed else 0
 
 
@@ -210,7 +225,8 @@ def _parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
                     help="also the superpowers skills for a coding agent (skipped if the superpowers plugin is there)")
     si.add_argument("--user", action="store_true", help="into ~/.claude/skills, for every project")
     si.add_argument("--client", choices=("claude", "codex"), default="claude", help="client skill directory")
-    si.add_argument("--force", action="store_true", help="refresh an unchanged G6 install; personal skills are always kept")
+    si.add_argument("--force", action="store_true", help="accepted for older scripts and changes nothing: "
+                    "an unchanged G6 install is always refreshed, a personal or edited skill is always kept")
     return ap.parse_args(argv)
 
 
