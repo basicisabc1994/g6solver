@@ -22,7 +22,7 @@ _FIRE_MUTEX = threading.RLock()
 
 
 def observation(entry, verdict: str) -> dict:
-    if entry.purpose != 'verifier':
+    if getattr(entry, 'purpose', 'verifier') != 'verifier':
         raise ValueError('replay_selection is not a verifier observation')
     if verdict not in {"concern", "no_concern", "abstain"}:
         verdict = "abstain"
