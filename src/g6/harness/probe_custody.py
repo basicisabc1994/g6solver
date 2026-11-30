@@ -153,7 +153,10 @@ def save(folder, check_source: bytes, manifest: Mapping) -> Saved:
     and metadata is JSON data retained only in the artifact. See w1_custody_contract.md for exact layout.
     """
     check_hash = sha256(check_source) if type(check_source) is bytes else _ZERO
-    patch = manifest.get("artifact_sha256", "") if isinstance(manifest, Mapping) else ""
+    try:  # a host Mapping may raise from its own methods: save never raises (K13)
+        patch = manifest.get("artifact_sha256", "") if isinstance(manifest, Mapping) else ""
+    except (LookupError, AttributeError, TypeError, ValueError, RecursionError):
+        patch = ""
     error = Saved(check_hash, _ZERO, 0, 0, "error", "io", artifact_sha256=patch if _hash(patch) else "")
     try:
         if (os.environ.get("G6_PROBE_CUSTODY", "").lower() == "off" or type(check_source) is not bytes
@@ -217,7 +220,8 @@ def save(folder, check_source: bytes, manifest: Mapping) -> Saved:
             return Saved(check_hash, manifest_hash, sum(len(b) for b in blobs.values()),
                          len(blobs) + len(output_blobs) + 1, "saved", "none",
                          any(row["incomplete"] for row in retained.values()), used, patch)
-    except (OSError, ValueError, TypeError, RecursionError, MemoryError, TimeoutError) as exc:
+    except (OSError, ValueError, TypeError, LookupError, AttributeError, RecursionError, MemoryError,
+            TimeoutError) as exc:
         return Saved(check_hash, _ZERO, 0, 0, "error", _reason(exc), artifact_sha256=error.artifact_sha256)
 
 

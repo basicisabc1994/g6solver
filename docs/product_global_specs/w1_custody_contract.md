@@ -9,8 +9,8 @@ responsible for consent, approved source routes, receipt authentication, scope a
 `probe_custody.save(folder, check_source: bytes, manifest: Mapping) -> Saved` accepts the folder returned by
 `completion_hook.folder(session_id)` under the configured G6_HOME. The folder must be given as that function
 returns it. Custody finds the home through the same `state_path`, so the folder is accepted however G6_HOME is
-spelled, including through a link or a short name. The same folder supplied through a link or by a short name
-is `unsafe_path`. Other folders, linked ancestors in the supplied spelling, reparse points, hard-linked files
+spelled, including through a link or a short name. A link or short name for the home or any folder above it is
+`unsafe_path`; a short name, `..` or case variant of the two names below the home is read as that same folder. Other folders, linked ancestors in the supplied spelling, reparse points, hard-linked files
 and nonregular existing files are refused through the existing storage guards. A folder that is no path is `io`.
 The host, rather than task/model/tool data, chooses the folder and identities. Product G6_HOME must be outside
 the editable repository; tests intentionally use the owner-authorized in-tree home.
@@ -146,6 +146,8 @@ SHA256, whatever the record's setting. `source_quotes.record` also answers `miss
 both bytes; no hashing precedes these checks. An error result of a save given no valid patch digest is not recorded.
 `signal_admission.record` requires the exact `Admission` class and an `admitted` flag agreeing with `reason == "pass"`;
 otherwise it answers `missing` with `field_type`. Events retain recomputed floating rates and bounds.
+Limit: `record` does not check that an admission is one `load` could return; a hand-built `Admission(True, "pass")`
+is stored as given. Only W1b's caller, which records what `load` returned, makes that hold.
 
 Limit: an event alone does not show that retained output was cut; the manifest does.
 
