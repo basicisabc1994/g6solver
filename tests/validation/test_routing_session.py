@@ -250,9 +250,13 @@ def test_a_trial_home_reads_as_the_persons_own_decisions_read(tmp_path: Path, mo
     from g6.core import cloud_consent as cloud
 
     monkeypatch.setenv("G6_HOME", str(tmp_path / "home"))
-    for source in ("routing-fixture.shop", "routing-fixture.notes"):
-        assert cloud._grant(source, "openai:codex", cloud.preview(source, "openai:codex")[1], "a person") == "granted"
+    # LEAD NOTE 2026-12-01 (owner ruling N-4): a revoke withdraws every EARLIER grant for its provider, so `notes` is
+    # granted and revoked first and `shop` is granted after; the trial home must still read as the person's own.
+    assert cloud._grant("routing-fixture.notes", "openai:codex",
+                        cloud.preview("routing-fixture.notes", "openai:codex")[1], "a person") == "granted"
     cloud.revoke("routing-fixture.notes", "openai:codex")
+    assert cloud._grant("routing-fixture.shop", "openai:codex",
+                        cloud.preview("routing-fixture.shop", "openai:codex")[1], "a person") == "granted"
     own = {source: cloud.preview(source, "openai:codex") for source in ("routing-fixture.shop", "routing-fixture.notes",
                                                                         "routing-fixture.other")}
     home = run.trial_home(tmp_path / "out", "task.0")

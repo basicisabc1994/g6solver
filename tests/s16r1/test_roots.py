@@ -627,8 +627,10 @@ def test_sdk_enclosing_admission_cannot_hide_new_carried_sources():
     class SDK(callers.SDKClient):
         base_url = 'https://api.anthropic.com'
     sdk = SDK()
-    grant('model_inputs', 'anthropic:api')
+    # LEAD NOTE 2026-12-01 (owner ruling N-4): a revoke withdraws every EARLIER grant for the provider, so the revoke
+    # comes first and the model_inputs grant after it; the test still pins that a late carried source is refused.
     cloud.revoke('document:revoked', 'anthropic:api')
+    grant('model_inputs', 'anthropic:api')
     carried = cloud.Source.text('document:revoked', 'late-passage', 'PRIVATE_LATE_SDK_SOURCE')
     with (cloud.admission('anthropic:api', declarations.model_sources(), cloud.sha256('original')),
           callers._sdk_call(sdk, 'anthropic:api')):
