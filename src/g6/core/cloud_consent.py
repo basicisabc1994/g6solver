@@ -9,6 +9,7 @@ with revocation; an admitted in-flight send finishes before revocation returns.
 from __future__ import annotations
 
 import contextvars
+import errno
 import hashlib
 import json
 import os
@@ -32,10 +33,26 @@ REQUIRED = 'G6_E_CLOUD_CONSENT_REQUIRED'
 STATE_UNAVAILABLE = 'G6_E_CLOUD_CONSENT_STATE'
 # An ordinary revoke row for an identifier no producer sends; older readers accept it.
 SUSPENSION_SOURCE = 'g6_calling_client_suspended'
+PROVIDER_ID = re.compile(r'(?:anthropic:(?:claude_code|api)|openai:(?:codex|api)|openrouter:api|endpoint:[0-9a-f]{64})\Z')
+PROVIDER_ALIASES = {'codex': 'openai:codex', 'openai': 'openai:codex',
+                    'claude': 'anthropic:claude_code', 'claude-code': 'anthropic:claude_code',
+                    'claude code': 'anthropic:claude_code', 'claude_code': 'anthropic:claude_code',
+                    'anthropic': 'anthropic:claude_code'}
+
+
+def canonical_provider(text: str) -> str | None:
+    text = text.strip().lower()
+    if PROVIDER_ID.fullmatch(text) or text == 'cloud:unknown':
+        return text
+    return PROVIDER_ALIASES.get(text)
 
 
 class NegativeNameRefused(ValueError):
     """The provider suspension was saved, but the named source was refused."""
+
+
+class NegativeNameUnsaved(LLMError):
+    """The suspension was saved, but a later required named write failed."""
 
 
 WITHHELD = ('Results were withheld from a source not shared with this provider. '
@@ -57,6 +74,9 @@ _WRITE = threading.RLock()
 _DECLINE_LOCK = threading.Lock()
 _LOCAL_CONSENT: dict = {}
 _UNSAVED_NEGATIVES: dict[str, str] = {}
+_NEGATIVES_IN_PROGRESS: dict[tuple[str | None, str], int] = {}
+_FRESH_GRANTS: dict[tuple[str | None, str], set[str]] = {}
+_PATIENT: contextvars.ContextVar[bool] = contextvars.ContextVar('g6_negative_patient_lock', default=False)
 _SOURCES: contextvars.ContextVar[tuple[Source, ...]] = contextvars.ContextVar('g6_request_sources', default=())
 _CAPTURE: contextvars.ContextVar[Capture | None] = contextvars.ContextVar('g6_source_capture', default=None)
 _POLICY: contextvars.ContextVar[bool] = contextvars.ContextVar('g6_consent_io', default=False)
@@ -522,8 +542,14 @@ def _mutex(folder: Path, name: str) -> Iterator[None]:
             raise OSError('consent mutex changed')
         if os.name == 'nt':
             import msvcrt
-            # LK_LOCK retries for up to ten seconds, then refuses rather than bypassing the lock.
-            msvcrt.locking(descriptor, msvcrt.LK_LOCK, 1)
+            # Only the required no waits past LK_LOCK's ten attempts; reads and optional writes keep their limit.
+            while True:
+                try:
+                    msvcrt.locking(descriptor, msvcrt.LK_LOCK, 1)
+                    break
+                except OSError as exc:
+                    if not (_PATIENT.get() and name == 'mutex' and exc.errno == errno.EDEADLOCK):
+                        raise
         else:
             import fcntl
             fcntl.flock(descriptor, fcntl.LOCK_EX)
@@ -686,19 +712,42 @@ def _time() -> str:
 
 def _decisions(ledger: ChainLedger) -> dict:
     latest = {}
+    grants_by_provider = {}
     for row in ledger.entries():
         body = row['body']
+        provider = canonical_provider(body['provider'])
+        key_provider = provider or body['provider']
         if row['kind'] == 'revoke':
-            # Existence anywhere in history, including negatives written by older G6.
-            latest.setdefault((SUSPENSION_SOURCE, body['provider']), row)
+            if provider and provider != 'cloud:unknown':
+                # Ledger order alone withdraws prior grants. Each grant key is removed at most once per grant.
+                for key in grants_by_provider.pop(provider, ()):
+                    latest.pop(key, None)
+                latest.setdefault((SUSPENSION_SOURCE, provider), row)
+            elif provider is None:
+                # An unattributable legacy no suspends both clients, but withdraws no provider's grants.
+                for client in ('anthropic:claude_code', 'openai:codex'):
+                    latest.setdefault((SUSPENSION_SOURCE, client), row)
         if row['kind'] in ('grant', 'revoke') and body['source'] != SUSPENSION_SOURCE:
-            latest[body['source'], body['provider']] = row
+            key = body['source'], key_provider
+            latest[key] = row
+            keys = grants_by_provider.setdefault(key_provider, set())
+            if row['kind'] == 'grant':
+                keys.add(key)
+            else:
+                keys.discard(key)
     return latest
 
 
 def _decision(ledger: ChainLedger, source: str, provider: str) -> tuple[bool, str]:
     row = _decisions(ledger).get((source, provider))
-    return (row['kind'] == 'grant', row['entry_sha256']) if row is not None else (False, '')
+    if row is None:
+        return False, ''
+    allowed = row['kind'] == 'grant'
+    if allowed and unsaved_suspension(provider):
+        with _DECLINE_LOCK:
+            allowed = row['entry_sha256'] in _FRESH_GRANTS.get((_negative_home(), provider), ())
+    # Keep the revision so a dialog can replace an old grant refused by this process's veto.
+    return allowed, row['entry_sha256']
 
 
 def preview(source: str, provider: str) -> tuple[bool, str]:
@@ -723,6 +772,10 @@ def _grant(source: str, provider: str, revision: str, attribution: str) -> str:
             return 'stale'
         _append(ledger, 'grant', {'source': scope, 'provider': provider, 'time': _time(),
                                 'attribution_sha256': sha256(attribution)})
+        if unsaved_suspension(provider):
+            row = _decisions(ledger)[scope, provider]
+            with _DECLINE_LOCK:
+                _FRESH_GRANTS.setdefault((_negative_home(), provider), set()).add(row['entry_sha256'])
     return 'granted'
 
 
@@ -744,10 +797,33 @@ def _negative_sources(source: str) -> tuple[str, ...]:
 
 def _record_negative(source: str, provider: str, *, kind: str = 'revocation') -> tuple[str, ...]:
     scopes, home = [], None
+    saved, counted, vetoed = False, False, False
+    unnamed = provider == 'cloud:unknown'
+
+    def finish_count():
+        nonlocal counted
+        if counted:
+            with _DECLINE_LOCK:
+                key = home, provider
+                left = _NEGATIVES_IN_PROGRESS[key] - 1
+                if left:
+                    _NEGATIVES_IN_PROGRESS[key] = left
+                else:
+                    del _NEGATIVES_IN_PROGRESS[key]
+            counted = False
 
     def veto():
+        nonlocal vetoed
+        if vetoed:
+            return
+        vetoed = True
         # Suspend before resolving the name. Unknown home means provider-only fallback.
-        _memo_negative(SUSPENSION_SOURCE, provider, home, remember=kind)
+        if not unnamed:
+            _memo_negative(SUSPENSION_SOURCE, provider, home, remember=kind)
+            with _DECLINE_LOCK:
+                for key in tuple(_FRESH_GRANTS):
+                    if key[1] == provider and (home is None or key[0] == home):
+                        del _FRESH_GRANTS[key]
         try:
             named = scopes or [source_id(source)]
         except Exception:
@@ -756,34 +832,56 @@ def _record_negative(source: str, provider: str, *, kind: str = 'revocation') ->
             _memo_negative(scope, provider, home, remember=kind)
 
     try:
-        home = _negative_home()
-        with _locked() as ledger:
-            try:
-                _append(ledger, 'revoke', {'source': SUSPENSION_SOURCE, 'provider': provider, 'time': _time()})
+        try:
+            home = _negative_home()
+        finally:
+            if not unnamed:
+                with _DECLINE_LOCK:
+                    key = home, provider
+                    _NEGATIVES_IN_PROGRESS[key] = _NEGATIVES_IN_PROGRESS.get(key, 0) + 1
+                counted = True
+        patient = _PATIENT.set(True)
+        try:
+            with _locked() as ledger:
                 try:
-                    scopes.append(source_id(source))  # Exactly the release's named scope, after suspension.
-                except Exception as exc:
-                    raise NegativeNameRefused(f'The source name was refused. Automatic sharing with {provider} '
-                                             'is now off; each source now needs its own grant.') from exc
-                if scopes[0] != SUSPENSION_SOURCE:
-                    _append(ledger, 'revoke', {'source': scopes[0], 'provider': provider, 'time': _time()})
-            except NegativeNameRefused:
-                raise
-            except BaseException:
-                veto()  # Before the consent lock is released to another send.
-                raise
+                    if not unnamed:
+                        try:
+                            _append(ledger, 'revoke', {'source': SUSPENSION_SOURCE, 'provider': provider, 'time': _time()})
+                            saved = True
+                        finally:
+                            if saved:
+                                finish_count()
+                    try:
+                        scopes.append(source_id(source))  # Exactly the release's named scope, after suspension.
+                    except Exception as exc:
+                        message = ('The source name was refused; nothing was recorded.' if unnamed else
+                                   f'The source name was refused. Automatic sharing with {provider} '
+                                   'is now off; each source now needs its own grant. ' + withdrawn_words(provider))
+                        raise NegativeNameRefused(message) from exc
+                    if unnamed or scopes[0] != SUSPENSION_SOURCE:
+                        _append(ledger, 'revoke', {'source': scopes[0], 'provider': provider, 'time': _time()})
+                except NegativeNameRefused:
+                    raise
+                except BaseException:
+                    veto()  # Before the consent lock is released to another send.
+                    raise
+        finally:
+            _PATIENT.reset(patient)
     except NegativeNameRefused:
         raise
     except BaseException as exc:
         veto()  # Also covers failure to determine the folder or take/read the lock.
         if isinstance(exc, Exception):
-            raise _refusal(LLMError(f'{STATE_UNAVAILABLE}: sharing decision could not be saved')) from exc
+            error = NegativeNameUnsaved if saved else LLMError
+            raise _refusal(error(f'{STATE_UNAVAILABLE}: sharing decision could not be saved')) from exc
         raise
+    finally:
+        finish_count()
 
     # Acceptance-pinned extra records only. Lookup never holds the consent lock;
     # neither its refusal nor an extra write failure changes the required decisions.
     try:
-        extra = _negative_sources(source)
+        extra = () if unnamed else _negative_sources(source)
     except Exception:
         extra = ()
     for scope in extra:
@@ -800,7 +898,8 @@ def _record_negative(source: str, provider: str, *, kind: str = 'revocation') ->
 
 def revoke(source: str, provider: str) -> dict:
     scopes = _record_negative(source, provider)
-    message = suspension_words(provider)
+    message = ('This source will not be returned to a client G6 cannot name.' if provider == 'cloud:unknown' else
+               suspension_words(provider) + ' ' + withdrawn_words(provider))
     if len(scopes) > 1:
         message = 'A folder of that name was recorded too. ' + message
     return {'status': 'revoked', 'source': scopes[0], 'sources': list(scopes), 'provider': provider,
@@ -833,11 +932,15 @@ def unsaved_negative(source: str, provider: str, *, remember: str = '') -> str:
         home = _negative_home()
     except Exception:
         home = None
-    return _memo_negative(source_id(source), provider, home, remember=remember)
+    scope = source_id(source)
+    return (_memo_negative(scope, provider, home, remember=remember)
+            or _memo_negative(scope, provider, None))
 
 
 def unsaved_suspension(provider: str, *, remember: str = '') -> str:
     """Provider-wide exemption veto; use provider alone only when the home is unknown."""
+    if provider == 'cloud:unknown':
+        return ''
     fallback = _memo_negative(SUSPENSION_SOURCE, provider, None)
     return unsaved_negative(SUSPENSION_SOURCE, provider, remember=remember) or fallback
 
@@ -853,10 +956,22 @@ def suspension_words(provider: str) -> str:
             'each source now needs its own grant.')
 
 
+def withdrawn_words(provider: str) -> str:
+    return f'Every earlier grant for {provider} was withdrawn too.'
+
+
+def half_saved_words(provider: str, kind: str) -> str:
+    return (f'Automatic sharing with {provider} is now off; each source now needs its own grant. '
+            + withdrawn_words(provider) + f' The {kind} of this source by name could not be saved; '
+            'this process will refuse that source until it ends. Tell the person.')
+
+
 def unsaved_suspension_words(provider: str, kind: str) -> str:
     sent = '; nothing was sent.' if kind == 'decline' else '.'
     return (f'The {kind} could not be saved{sent} '
-            f'This process will refuse automatic sharing with {provider} until it ends. Tell the person.')
+            f'This process will refuse automatic sharing with {provider} until it ends. '
+            f'It refuses earlier grants for {provider} too; a source the person grants again in this process can be shared. '
+            'Tell the person.')
 
 
 def suspension_notice(provider: str, decisions: dict | None = None) -> str:
@@ -905,10 +1020,18 @@ def _basis(decisions: dict, provider: str, source: Source, supplied: Sequence[st
     if provider == 'cloud:unknown':
         return ('client-supplied' if requester and row is None and source.source_id in supplied
                 and source.source_id == 'input:' + source.content_sha256 else '')
+    with _DECLINE_LOCK:
+        home = _negative_home()
+        pending = (_NEGATIVES_IN_PROGRESS.get((home, provider), 0)
+                   or _NEGATIVES_IN_PROGRESS.get((None, provider), 0))
+        fresh = row is not None and row.get('entry_sha256') in _FRESH_GRANTS.get((home, provider), ())
     if row is not None:
-        return 'grant' if row['kind'] == 'grant' else ''  # a recorded negative always wins
+        if row['kind'] != 'grant':
+            return ''  # An exact negative still wins over supplied bytes.
+        if not pending and (not unsaved_suspension(provider) or fresh):
+            return 'grant'
     capture = capture if calling_client else None
-    if (not suspended(provider, decisions)
+    if (not pending and not suspended(provider, decisions)
             and provider in ('anthropic:claude_code', 'openai:codex') and capture is not None
             and capture.client is not None and capture.client[0] == provider
             and ((source.source_id in capture.supplied and source.source_id == 'input:' + source.content_sha256)
