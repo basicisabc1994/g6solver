@@ -24,7 +24,8 @@ def test_the_plugin_ships_the_skill_byte_for_byte():
     assert sync.main(["--check"]) == 0
 
 
-def test_the_check_names_a_drift_and_write_updates_only_unchanged_installs(tmp_path, capsys):
+def test_the_check_names_a_drift_and_write_makes_the_copy_equal(tmp_path):
+    # R-F4 (D-4): the repository tool replaces the plugin copy; it is not a person's installer
     source, shipped = tmp_path / "src", tmp_path / "plugin"
     (source / "references").mkdir(parents=True)
     (source / "SKILL.md").write_bytes(b"---\nname: using-g6\n---\nbody\n")
@@ -41,10 +42,10 @@ def test_the_check_names_a_drift_and_write_updates_only_unchanged_installs(tmp_p
     (shipped / "references" / "stale.md").write_bytes(b"old\n")
     assert sync.problems(source, shipped) == ["references/a.md differs", "references/stale.md is not in the source"]
     sync.write(source, shipped)
-    assert sync.problems(source, shipped) == ["references/a.md differs", "references/stale.md is not in the source"]
-    assert (shipped / "references" / "a.md").read_bytes() == b"edited\n"
-    assert (shipped / "references" / "stale.md").read_bytes() == b"old\n"
-    assert "G6_SKILL_KEPT_PERSONAL" in capsys.readouterr().out
+    assert sync.problems(source, shipped) == []
+    assert (shipped / "references" / "a.md").read_bytes() == b"new source\n"
+    assert not (shipped / "references" / "stale.md").exists()
+    assert not (shipped / ".g6-installed.json").exists()
 
 
 def test_the_plugin_skill_is_discoverable_like_its_completion_loop_skill():

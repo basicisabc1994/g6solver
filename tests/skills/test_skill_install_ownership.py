@@ -136,7 +136,8 @@ def test_receipt_covers_the_complete_tree(environment, capsys, mutation):
 
 @pytest.mark.parametrize("name", list(skills.vendored()))
 @pytest.mark.parametrize("state", ["absent", "own", "personal", "edited"])
-def test_plugin_bundle_writer_uses_the_same_rule(environment, tmp_path, capsys, name, state):
+def test_plugin_bundle_writer_makes_the_copy_equal_in_every_state(environment, tmp_path, capsys, name, state):
+    # R-F4 (D-4): the repository tool replaces the plugin copy; it is not a person's installer
     source = skills.vendored()[name].parent
     target = tmp_path / "plugin" / source.name
     if state in ("own", "edited"):
@@ -145,21 +146,17 @@ def test_plugin_bundle_writer_uses_the_same_rule(environment, tmp_path, capsys, 
         (target / name).mkdir(parents=True)
     if state in ("personal", "edited"):
         (target / name / "SKILL.md").write_bytes(b"mine")
-    before = tree(target)
     if state == "own":
         (source / name / "SKILL.md").write_bytes(b"new upstream instructions\n")
     capsys.readouterr()
     sync.write(source, target, whole=True)
-    if state in ("personal", "edited"):
-        assert tree(target) == before
-        assert "G6_SKILL_KEPT_PERSONAL" in capsys.readouterr().out
-    else:
-        assert sync.problems(source, target, whole=True) == []
-        assert (target / ".g6-installed.json").is_file()
+    assert sync.problems(source, target, whole=True) == []
+    assert not (target / ".g6-installed.json").exists()
 
 
 @pytest.mark.parametrize("state", ["absent", "own", "personal", "edited"])
-def test_plugin_guide_writer_preserves_personal_trees(tmp_path, capsys, state):
+def test_plugin_guide_writer_makes_the_copy_equal_in_every_state(tmp_path, capsys, state):
+    # R-F4 (D-4): the repository tool replaces the plugin copy; it is not a person's installer
     source, target = tmp_path / "source", tmp_path / "plugin"
     source.mkdir()
     (source / "SKILL.md").write_bytes(b"guide\n")
@@ -169,15 +166,11 @@ def test_plugin_guide_writer_preserves_personal_trees(tmp_path, capsys, state):
         target.mkdir()
     if state in ("personal", "edited"):
         (target / "SKILL.md").write_bytes(b"mine\n")
-    before = tree(target)
     (source / "SKILL.md").write_bytes(b"updated guide\n")
     capsys.readouterr()
     sync.write(source, target)
-    if state in ("personal", "edited"):
-        assert tree(target) == before
-        assert "G6_SKILL_KEPT_PERSONAL" in capsys.readouterr().out
-    else:
-        assert (target / "SKILL.md").read_bytes() == b"updated guide\n"
+    assert (target / "SKILL.md").read_bytes() == b"updated guide\n"
+    assert sync.problems(source, target) == []
 
 
 @pytest.mark.parametrize("client", ["claude", "codex"])
@@ -204,7 +197,8 @@ def test_personal_collision_does_not_block_other_skills(environment, capsys):
     assert "G6_SKILL_KEPT_PERSONAL" in capsys.readouterr().out
 
 
-def test_plugin_command_continues_after_a_personal_guide(environment, tmp_path, monkeypatch, capsys):
+def test_plugin_command_replaces_both_copies(environment, tmp_path, monkeypatch, capsys):
+    # R-F4 (D-4): the repository tool replaces the plugin copy; it is not a person's installer
     guide = tmp_path / "guide-source"
     guide.mkdir()
     (guide / "SKILL.md").write_bytes(b"guide")
@@ -217,9 +211,10 @@ def test_plugin_command_continues_after_a_personal_guide(environment, tmp_path, 
     monkeypatch.setattr(sync, "BUNDLE_SOURCE", skills.vendor_sources()["langextract"])
     monkeypatch.setattr(sync, "BUNDLE_SHIPPED", bundle)
     assert sync.main(["--write"]) == 0
-    assert (shipped / "SKILL.md").read_bytes() == b"mine"
+    assert (shipped / "SKILL.md").read_bytes() == b"guide"
     assert (bundle / "langextract-usage/SKILL.md").is_file()
-    assert "G6_SKILL_KEPT_PERSONAL" in capsys.readouterr().out
+    assert sync.problems(guide, shipped) == []
+    assert sync.problems(skills.vendor_sources()["langextract"], bundle, whole=True) == []
 
 
 def test_a_source_read_failure_keeps_the_previous_install(environment, monkeypatch, capsys):

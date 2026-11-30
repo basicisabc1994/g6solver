@@ -39,7 +39,8 @@ def snapshot(folder):
             for p in folder.rglob("*")}
 
 
-@pytest.fixture(params=["cli", "setup", "plugin-guide", "plugin-bundle"])
+# R-F4 (D-4): the repository tool replaces the plugin copy; it is not a person's installer
+@pytest.fixture(params=["cli", "setup"])
 def writer(request, tmp_path, monkeypatch):
     monkeypatch.setenv("G6_HOME", str(tmp_path / "state"))
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
@@ -62,10 +63,6 @@ def writer(request, tmp_path, monkeypatch):
         return lambda: main(["skills", "install", "bundle-skill"]), target
     if request.param == "setup":
         return lambda: main(["setup", "--client", "claude", "--refuse-unconfined"]), target
-    target = tmp_path / "plugin"
-    if request.param == "plugin-guide":
-        return lambda: sync.write(source, target), target
-    return lambda: sync.write(bundle, target, whole=True), target
 
 
 @pytest.mark.parametrize("origin", ["forged", "copied", "state-lost"])
