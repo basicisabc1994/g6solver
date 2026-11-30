@@ -19,6 +19,99 @@ from tests.workflow.kit import OTHER_TASK, PROJECT, T0, TASK, event, started
 MARK = "ZEBRA-MARKER-7731"
 
 
+@pytest.mark.parametrize("blocked", ["body", "part"])
+def test_expiry_keeps_session_events_exactly_while_their_run_body_stays(monkeypatch, blocked):
+    """RV-F2 / M14: a busy body retains its session; a busy sidecar alone does not."""
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+    from tests.workflow.w5_contract_fixture import sample
+
+    root = Path("unused")
+    run = "b" * 32
+    observed = event(run, "hook_observed", data=sample("hook_observed"))
+    session = observed.data["session_id"]
+    runs = root / "tasks" / TASK / "runs"
+    body = runs / (run + policy.RUN_SUFFIX)
+    part = body.with_name(body.name + policy.PART)
+    index = root / policy.SESSIONS / (session + policy.SESSION_SUFFIX)
+    usage = index.with_name(session + policy.SESSION_ACCOUNTING)
+    files = {body: b"run", part: b"stage", index: b"index", usage: b"accounting"}
+    record = SimpleNamespace(root=root, tasks=lambda: (TASK,), events=lambda **kw: [observed],
+                             annotations=lambda task: ())
+    monkeypatch.setattr(lifecycle, "ProjectRecord", lambda project: record)
+    monkeypatch.setattr(lifecycle, "_locked", lambda path: nullcontext())
+    monkeypatch.setattr(lifecycle, "_safe_tasks", lambda record: (TASK,))
+    monkeypatch.setattr(lifecycle, "_through_link", lambda *args: False)
+    monkeypatch.setattr(lifecycle, "_run_files", lambda *args: (body, part))
+    monkeypatch.setattr(lifecycle, "_session_paths", lambda record: [(session, index)])
+    monkeypatch.setattr(lifecycle, "_prune", lambda record: None)
+    monkeypatch.setattr(lifecycle, "plain", lambda path: path in files)
+    monkeypatch.setattr(os.path, "lexists", lambda path: path in files)
+    monkeypatch.setattr(Path, "is_dir", lambda path: path in (root, runs))
+    monkeypatch.setattr(Path, "glob", lambda path, pattern: [body] if path == runs else [])
+    real_stat = Path.stat
+    monkeypatch.setattr(Path, "stat", lambda path, *args, **kw: SimpleNamespace(st_mtime=T0.timestamp())
+                        if path == index or path == usage else real_stat(path, *args, **kw))
+    monkeypatch.setattr(Path, "lstat", lambda path: SimpleNamespace(st_mode=stat.S_IFREG, st_file_attributes=0))
+    monkeypatch.setattr(Path, "read_bytes", lambda path: files[path])
+    monkeypatch.setattr(lifecycle, "write_whole", lambda path, text: files.__setitem__(path, text.encode()))
+
+    def unlink(path):
+        if path == (body if blocked == "body" else part):
+            raise PermissionError("fixture file is in use")
+        del files[path]
+    monkeypatch.setattr(Path, "unlink", unlink)
+
+    reply = lifecycle.expire(PROJECT, now=T0 + timedelta(days=181))
+    assert (body in files) is (blocked == "body")
+    assert (index in files, usage in files) == ((True, True) if blocked == "body" else (False, False))
+    assert reply["removed"] == (0 if blocked == "body" else 3)
+    if blocked == "body":
+        assert files[index] == b"index" and files[usage] == b"accounting"
+        assert reply["status"] == "nothing"
+    else:
+        assert reply["receipt"]["reason"] == "expired" and reply["receipt"]["removed"] == 3
+
+
+@pytest.mark.parametrize("operation", ["correct", "export"])
+@pytest.mark.parametrize("error", [OSError, lifecycle._RemovalFailed])
+def test_inspection_cleanup_failure_does_not_escape_after_corrections(monkeypatch, operation, error):
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+
+    root, applied, written = Path("unused"), [], []
+    target = event("b" * 32, "loop_round", data={"round": 1})
+    record = SimpleNamespace(root=root, project=PROJECT, events=lambda **kw: [target],
+                             annotations=lambda task: (),
+                             annotation_chain=lambda task: SimpleNamespace(path=root / "annotations.jsonl"),
+                             annotate=lambda note: applied.append(note) or True)
+    monkeypatch.setattr(lifecycle, "ProjectRecord", lambda project: record)
+    monkeypatch.setattr(lifecycle, "_locked", lambda path: nullcontext())
+    monkeypatch.setattr(lifecycle, "plain", lambda path: True)
+    monkeypatch.setattr(lifecycle, "admit", lambda path: None)
+    monkeypatch.setattr(os.path, "lexists", lambda path: True)
+    monkeypatch.setattr(lifecycle, "_safe_tasks", lambda record: ())
+    monkeypatch.setattr(lifecycle, "receipts", lambda project: ())
+    monkeypatch.setattr(lifecycle, "write_whole", lambda path, text: written.append(path))
+    monkeypatch.setattr(lifecycle, "_read_corrections", lambda path: ([{
+        "action": "annotate", "target": target.event_id, "note": "a note", "by": "P"}], []))
+
+    def drop(record, now=None):
+        if now is None:
+            raise error(0)
+        return 0
+    monkeypatch.setattr(lifecycle, "_drop_export", drop)
+
+    if operation == "correct":
+        reply = lifecycle.apply_corrections(PROJECT)
+        assert len(applied) == 1 and reply["status"] == "applied" and reply["applied"] == 1
+        assert len(reply["problems"]) == 1
+        assert "expiry or the next export" in reply["problems"][0]
+    else:
+        assert lifecycle.export(PROJECT) == root / policy.INSPECTION
+        assert written == [root / policy.INSPECTION, root / policy.RECORD_MD]
+
+
 @pytest.mark.parametrize("boundary", ["head_failure", "head_stop", "body_failure", "body_stop", "last_stop",
                                     "part_unlink_failure", "part_unlink_stop", "stage_append_failure", "stage_append_stop"])
 def test_kept_chain_interruption_never_loses_other_entries(monkeypatch, boundary):

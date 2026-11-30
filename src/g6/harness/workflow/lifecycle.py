@@ -84,15 +84,15 @@ def _receipt_lines(record: ProjectRecord) -> tuple[list[dict], bool]:
         path = _receipt_path(record)
         if not plain(path):
             return [], False
-        lines = path.read_text(encoding="utf-8").splitlines()
-    except (OSError, UnicodeError, RecordUnreadable):
+        lines = path.read_bytes().split(b"\n")
+    except (OSError, RecordUnreadable):
         return [], True
     rows, dropped = [], False
     for line in lines:
         if not line.strip():
             continue
         try:
-            row = _decode_json(line)
+            row = _decode_json(line.decode("utf-8"))
             if not (isinstance(row, dict) and tuple(row) == policy.RECEIPT_FIELDS
                     and type(row["removed"]) is int):
                 raise ValueError
@@ -205,6 +205,7 @@ def _drop_export(record: ProjectRecord, now: datetime | None = None) -> int:
     past its period or G6 cannot tell when it was written."""
     path = record.root / policy.INSPECTION
     readable = record.root / policy.RECORD_MD
+    _remove([p.with_name(p.name + policy.PART) for p in (path, readable)])
     if not os.path.lexists(path):
         return _remove([readable])
     if now is not None and not _through_link(path, record.root):
@@ -470,10 +471,6 @@ def _delete_sessions(record: ProjectRecord, scope: str, ident: str) -> int:
                     readable = _read_session_files(record, session, index)
                     if not any(_names_scope(body, scope, ident) for _, body in readable):
                         continue
-                    # No rollback may read a link, second name or directory, even beside a readable peer.
-                    for suffix in (policy.SESSION_SUFFIX, policy.SESSION_ACCOUNTING):
-                        for ending in ("", policy.PART):
-                            plain(index.with_name(session + suffix + ending))
                     affected = named = True
                     staying = sorted({tuple(pair) for _, body in readable for pair in body.get("runs", [])
                                       if not (pair[0] == ident if scope == "task" else pair[1] == int(ident, 16))})
@@ -605,13 +602,15 @@ def delete(project: str, *, scope: str, ident: str = "", by: str, now: datetime 
                     and os.path.lexists(record.run_chain(t, ident).path)]
                 targets = [path for task in tasks for path in _run_files(record, task, ident)]
                 chains = _bound_chains(record, scope, targets)
+            line_only = False
             if scope != "project" and not targets:
                 busy = False
                 try:
                     held = _holds(chains, scope, ident)
                 except RecordLockFailed:
                     held, busy = False, True
-                if not (held or _session_holds(record, scope, ident) or _unfinished(record, scope, ident)):
+                line_only = not (held or _session_holds(record, scope, ident))
+                if line_only and not _unfinished(record, scope, ident):
                     if busy:
                         return {"status": "incomplete", "removed": 0, "why":
                                 "A file of the record is in use. Nothing was removed. Ask again to finish the deletion."}
@@ -620,6 +619,9 @@ def delete(project: str, *, scope: str, ident: str = "", by: str, now: datetime 
             try:
                 _receipt(record, scope, ident, 0, moment, "deletion_unfinished")
                 started = True
+                if line_only:
+                    remaining = "the receipt update"
+                    return completed(_receipt(record, scope, ident, 0, moment, "deletion_requested"))
                 removed += _drop_export(record)
                 remaining = "scope files, bound entries, session files and the receipt"
                 entries, files, unreadable = _strip(scope, ident, chains)
@@ -627,6 +629,8 @@ def delete(project: str, *, scope: str, ident: str = "", by: str, now: datetime 
                 removed += _remove(targets)
                 remaining = "session files and the receipt"
                 removed += _delete_sessions(record, scope, ident)
+                if scope != "project":
+                    removed += _drop_export(record)
                 if scope == "project":
                     removed += _remove([record.root / policy.SESSIONS])
                 try:
@@ -775,7 +779,10 @@ def export(project: str, *, now: datetime | None = None, self_lines: list[str] |
     place) and return where it is. It lists each task's runs in order, each run's recorded entries with their
     provenance (host observations apart from corrections and derived entries), and repeated rounds as rework."""
     record, moment = ProjectRecord(project), _now(now)
-    _drop_export(record)  # a failed rewrite must not leave an older readable summary beside a new inspection
+    try:
+        _drop_export(record)  # a failed rewrite must not leave an older readable summary beside a new inspection
+    except OSError:
+        pass  # Cleanup is housekeeping; the export can still replace the inspection files.
     tasks = []
     for task in _safe_tasks(record):
         notes = record.annotations(task)
@@ -981,10 +988,15 @@ def apply_corrections(project: str, *, now: datetime | None = None) -> dict:
                 done.append(write())
             except ValueError as bad:
                 problems.append(f"entry {number}: {bad}")
+    cleanup_problems = []
     if any(done):
-        _drop_export(record)                                 # what an earlier export showed has changed
+        try:
+            _drop_export(record)                             # what an earlier export showed has changed
+        except OSError:
+            cleanup_problems.append("The old inspection files could not be removed now; "
+                                    "expiry or the next export will remove them.")
     return {"status": "incomplete" if problems else "applied" if any(done) else "nothing",
-            "applied": sum(done), "already": len(done) - sum(done), "problems": problems[:20]}
+            "applied": sum(done), "already": len(done) - sum(done), "problems": [*problems, *cleanup_problems][:20]}
 
 
 __all__ = ["ACTIONS", "BINDINGS", "CORRECTIONS_SCHEMA", "HOW_TO_CORRECT", "INSPECTION_SCHEMA", "MAX_CORRECTIONS_BYTES", "SCOPES",

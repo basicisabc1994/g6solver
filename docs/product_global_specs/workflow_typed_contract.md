@@ -150,7 +150,8 @@ by session expiry, and a normal return removes it without overwriting an unreada
 
 Deletion drops exports before stripping entries or removing the scope's own files. After removing those files it
 lists sessions, taking one writer gate then index lock at a time. It lists again until a pass finds no readable
-reference, at most three passes; otherwise incomplete. It never freezes every gate. Project deletion also removes
+reference, at most three passes; otherwise incomplete. It never freezes every gate.
+Task and run deletion drops exports again after the sessions step, before the final receipt. Project deletion also removes
 its own files before taking each known session gate to remove that pair, and finally removes session sidecars.
 The project-wide retained-event scan is lazy, once, only for affected sessions without remaining accounting tasks.
 A failed scan makes only those sessions unfinished; the message says another part of the record cannot be read.
@@ -161,7 +162,9 @@ before removal has its files on disk when deletion lists; one checking after rem
 these leave no readable session reference to the deleted run, without a freeze of all gates.
 
 An unfinished deletion reports its actual removal count and unfinished steps, with ask-again words in corrections
-and the MCP next step too. A readable session-only reference remains a target, including a stale part. Only a deletion's own deletion_unfinished line admits its retry; a completed line admits nothing. With no project folder, refusal creates nothing, locks included; with an existing
+and the MCP next step too. A readable session-only reference remains a target, including a stale part. Only a deletion's own deletion_unfinished line admits its retry; a completed line admits nothing.
+A retry admitted only by its line keeps the exports, removes nothing and completes with the earlier count.
+With no project folder, refusal creates nothing, locks included; with an existing
 folder it writes no record data. A started deletion leaves deletion_unfinished and merges only into that unfinished
 line on retry. Completion changes it to deletion_requested with the accumulated count and completion time; completed
 lines are never merged into later deletions. A successful second final receipt write means deleted. Receipt counts must be integers, never bool; a line that is not a receipt is dropped at the next

@@ -41,7 +41,9 @@ period; an older entry in a file still in use is not read once it is past its pe
 | `receipts`: that something was deleted or expired | 365 days | `receipts.jsonl` |
 
 Beside a file G6 may keep a `.head` (the last entry's hash), a `.lock` and, for a moment while writing, a `.part`.
-Each is removed with the file it stands beside.
+The `.head` and `.part` are removed with the file they stand beside.
+Limit: a `.lock` file holds no record data; project deletion keeps the lock files at the project's top, and
+emptying a chain keeps its `.lock`, so each such lock stays as an empty file.
 
 The session `.json` file contains only `schema`, `session_id`, `next_seq`, `current_task` and `closed`.
 The index and its accounting are kept while a retained run holds an event of the session. After
@@ -57,7 +59,7 @@ A retained task's reference keeps a shared session index until that task's event
 task with no retained session events keeps its index at expiry only while the index itself is younger than
 180 days. An emptied task folder still awaiting pruning cannot keep its own index after task deletion. Project
 deletion removes the index; task deletion removes it only when no retained task refers to the session. The short
-writer gate has only a `.lock` sidecar. A lock that another writer might be waiting on stays until project deletion.
+writer gate has only a `.lock` sidecar. A lock that another writer might be waiting on stays when its chain is emptied.
 The `.usage.json` accounting file has the same lifetime and deletion rule as the index and is removed with it,
 including its `.part`. Its closed body holds only schema and session identity, event and byte counters, and touched
 task/run identities (task digest and integer representation of the 32-hex run id). It contains no event bodies.
@@ -77,6 +79,9 @@ removed first. Sidecars do not count as removed record files. Expiry needs no ac
 the retained-event snapshot and the index's modification time (the representative file's when no index exists).
 It reads project session times once, subtracts events of expired runs, and defers files changed since that scan.
 An unreadable project event scan defers session expiry.
+Limit: while a run of the project cannot be read, expiry of every session index and accounting file is deferred,
+and expiry never removes an unreadable run, so the deferral lasts until that run is read again, deleted, or the
+project is deleted.
 To preserve an unreadable existing part, a removal-only rewrite stages a distinct opaque-id `.json.part` in the
 same session folder; it is removed on return, and an interrupted stage is discoverable by ordinary session expiry.
 
@@ -86,7 +91,8 @@ decided from what is left.
 Task and run deletion first drops the inspection and readable export, then strips bound entries and removes the
 scope's own files. Only then does it list sessions and take them one at a time, listing again until a pass finds no
 readable reference to the scope, at most three passes. A reference that cannot be changed or removed leaves the
-deletion unfinished; other sessions are still scrubbed. A session file or part that cannot be read or parsed is
+deletion unfinished; other sessions are still scrubbed. After the sessions step, task and run deletion drops the
+exports once more before its final receipt. A session file or part that cannot be read or parsed is
 left exactly as it is. A readable file not naming the scope is not rewritten, and its locks end with the read.
 A busy gate is not file damage: a read-only observation can identify an unfinished target, but G6 changes no
 session file until it has the gate and index lock and reads that file again.
@@ -132,6 +138,8 @@ All three are done by local code, with no model and no network.
   entry it speaks of, as an annotation or as a supersession. The entry itself is never changed, and a confirmed
   answer is never changed this way. A file G6 cannot read changes nothing; G6 says which line or entry is wrong and
   never repeats the file's content.
+  If old inspection files cannot be removed now, corrections stay applied and the reply says expiry or the next
+  export will remove them.
 - **Delete.** One run, one task, or the whole project record. Deletion removes those files, every entry about that
   run or task in the record's other files (your corrections of it, decisions and feedback kept for that task), and
   the inspection file made from them. It leaves one receipt for that deletion. Your `corrections.json` is not changed unless you delete
@@ -154,7 +162,8 @@ never rewritten or merged into by a later deletion, including a later project de
 receipt write fails once but succeeds on the handler's second write reports deleted.
 A task/run no longer held by its own files, readable bound entries or readable session files is
 refused without writing record data, unless its own deletion_unfinished line is still in the receipts: the
-request is then the retry of that deletion and completes it. A completed line never makes a scope a target. If
+request is then the retry of that deletion and completes it. A retry admitted only by its line removes nothing,
+keeps any export, and completes the line with its earlier count. A completed line never makes a scope a target. If
 a file of the record is in use and G6 cannot tell whether anything holds the scope, nothing is removed or
 written and the reply says to ask again. Discovery checks each committed index, accounting and part
 independently under the same gate and index lock as removal. A scope named only by a readable stale part remains a
