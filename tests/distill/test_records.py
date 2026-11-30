@@ -11,7 +11,7 @@ PREDICTION = dict(prediction_id="p1", measure="defects", before=2.0, expected=1.
 INTERVAL = dict(point=1.0, lo95=0.8, hi95=1.0, method="wilson")
 
 
-def bodies():
+def bodies(*, include_replay=False):
     failure = dict(kind="missed_defect", family="test_weakening", source="review", observed_by="independent",
                    case_ref=D, split="training", evidence=[dict(kind="receipt", digest=D, receipt="local")],
                    finding_class="boundary_case", met_before=[], g6_commit="abc", observed_at="2026-11-18",
@@ -51,14 +51,18 @@ def bodies():
                 gate_decision_sha256=D, class_removed=False, outcome="open", rollback_ref=None,
                 removal="Add a shared bounds check", pinning=dict(test_ref="tests/test_bounds.py",
                     replayed=[f.record_id], fixed_passed=True, receipt_sha256=D))
-    return [(r.FailureRecord, failure), (r.Concept, concept), (r.MethodContract, contract),
+    replay = dict(schema='replay_method_v1', scope_id=D, outcome_row_digests=[D], check_sha256=D,
+                  judge_descriptor_digest=D, symbol_key_digests=[], consistency_receipt_digests=[],
+                  parent_manifest_digests=[], created_at='2026-11-30')
+    historical = [(r.FailureRecord, failure), (r.Concept, concept), (r.MethodContract, contract),
             (r.VerifierCandidate, candidate), (r.LibraryEntry, entry), (r.CapabilityExtension, extension),
             (r.FailureMode, mode), (r.Rectification, rect)]
+    return historical + ([(r.ReplayMethodManifest, replay)] if include_replay else [])
 
 
-@pytest.mark.parametrize("index", range(8))
+@pytest.mark.parametrize("index", range(9))
 def test_round_trip_digest_and_unknown_fields(index):
-    cls, body = bodies()[index]
+    cls, body = bodies(include_replay=True)[index]
     value = cls(**body)
     assert value.content_id == digest(body)
     assert cls(**dict(reversed(list(body.items())))).content_id == value.content_id

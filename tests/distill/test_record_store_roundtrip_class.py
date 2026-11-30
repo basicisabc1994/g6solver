@@ -34,13 +34,13 @@ def test_every_content_addressed_record_has_a_store_round_trip():
     covered = {*r.RECORD_KINDS.values(), MetaPrediction, SynthesisPolicy}
     assert declared == {model.__name__ for model in covered}
     assert set(r.Record.__subclasses__()) == covered
-    assert {model for model, _ in bodies()} == set(r.RECORD_KINDS.values())
+    assert {model for model, _ in bodies(include_replay=True)} == set(r.RECORD_KINDS.values())
 
 
 def test_every_record_store_append_and_read_preserves_content_id(monkeypatch, tmp_path):
     monkeypatch.setenv('G6_HOME', str(tmp_path / 'home'))
     stores = Stores()
-    values = [model(**body) for model, body in bodies()]
+    values = [model(**body) for model, body in bodies(include_replay=True)]
     for value in values:
         ident = value.content_id
         store = stores.for_model(type(value))

@@ -22,6 +22,8 @@ _FIRE_MUTEX = threading.RLock()
 
 
 def observation(entry, verdict: str) -> dict:
+    if entry.purpose != 'verifier':
+        raise ValueError('replay_selection is not a verifier observation')
     if verdict not in {"concern", "no_concern", "abstain"}:
         verdict = "abstain"
     defect = verdict == "concern" and entry.authority == "A2" and entry.status == "admitted"
@@ -140,9 +142,13 @@ def _check(before: dict[str, str], after: dict[str, str], *, entry_id: str = "",
         selected = [e for e in entries if e.candidate_id == historical.candidate_id]
     retention_failed = []
     for entry in selected:
+        if entry.purpose != 'verifier':
+            continue
         if entry.status not in {"probation", "admitted", "demoted"} or entry.authority not in {"A1", "A2"}:
             continue
         candidate = Stores().for_model(VerifierCandidate).get(entry.candidate_id)
+        if candidate.form == 'replay_only':
+            continue
         contract = candidate.contract
         if entry.family != "test_weakening" or "python" not in contract.languages \
                 or (contract.frameworks and "pytest" not in contract.frameworks):

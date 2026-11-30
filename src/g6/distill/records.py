@@ -19,7 +19,7 @@ Positive = Annotated[Finite, Field(gt=0)]
 Rate = Annotated[Finite, Field(ge=0, le=1)]
 Verdict = Literal["concern", "abstain", "no_concern"]
 Split = Literal["training", "dev", "monitor", "field"]
-Status = Literal["probation", "admitted", "held", "demoted", "withdrawn", "superseded"]
+Status = Literal["proposed", "probation", "admitted", "held", "demoted", "withdrawn", "superseded"]
 FindingClass = Literal["identity_from_rendering", "one_fact_two_rules", "own_parser_for_foreign_format",
                        "failure_read_as_success", "check_then_act_race", "state_not_durable",
                        "untrusted_input_given_authority", "boundary_case", "guard_covers_less_than_it_guards", "other"]
@@ -116,10 +116,19 @@ class Concept(Record):
     observable_features: list[str]
     falsifier: str
     prediction: Prediction
-    proposer: Proposer
-    origin: Literal["model_proposed"]
+    proposer: Proposer | None = None
+    origin: Literal["model_proposed", "rule_derived"]
+    derivation_digest: Sha256 | None = None
     worth: Rate
     status: Literal["proposed", "compiled", "rejected", "parked"]
+
+    @model_serializer(mode="wrap")
+    def compatible_body(self, handler):
+        body = handler(self)
+        for name in ('derivation_digest', 'proposer'):
+            if body.get(name) is None:
+                body.pop(name, None)
+        return body
 
     @field_validator('statement', 'falsifier', mode='before')
     @classmethod
@@ -132,6 +141,8 @@ class Concept(Record):
 
     @model_validator(mode="after")
     def features(self) -> Self:
+        if self.origin == 'model_proposed' and self.proposer is None:
+            raise ValueError('model_proposed requires a proposer')
         if set(self.observable_features) - FACT_NAMES:
             raise ValueError("unknown facts catalogue feature")
         return self
@@ -227,11 +238,30 @@ class SynthesisedBy(Model):
         return self
 
 
+class ReplayMethodManifest(Record):
+    """Digest-only replay selection ancestry; check bytes stay in their original store."""
+    schema_version: Literal['replay_method_v1'] = Field(alias='schema')
+    scope_id: Sha256
+    outcome_row_digests: Annotated[list[Sha256], Field(min_length=1, max_length=5)]
+    check_sha256: Sha256
+    judge_descriptor_digest: Sha256
+    symbol_key_digests: Annotated[list[Sha256], Field(max_length=50)]
+    consistency_receipt_digests: Annotated[list[Sha256], Field(max_length=10)]
+    parent_manifest_digests: Annotated[list[Sha256], Field(max_length=50)]
+    created_at: str
+
+    @model_serializer(mode='wrap')
+    def wire_body(self, handler):
+        body = handler(self)
+        body['schema'] = body.pop('schema_version', self.schema_version)
+        return body
+
+
 class VerifierCandidate(Record):
     identity_field = "candidate_id"
     candidate_id: Sha256 | None = None
     concept_id: Sha256
-    form: Literal["reuse", "composition", "template_instance", "predicate"]
+    form: Literal["reuse", "composition", "template_instance", "predicate", "replay_only"]
     body: str | Composition | TemplateInstance
     contract: MethodContract
     lineage: list[Sha256]
@@ -268,9 +298,12 @@ class VerifierCandidate(Record):
     def shape(self) -> Self:
         import ast
         import re
-        if self.form == "reuse":
+        if self.form in {"reuse", "replay_only"}:
             if not isinstance(self.body, str) or not re.fullmatch(r"[0-9a-f]{64}", self.body):
-                raise ValueError("reuse requires an entry digest")
+                raise ValueError(f"{self.form} requires a digest")
+            if self.form == 'replay_only' and (self.model_calls != 0 or self.synthesised_by.kind != 'template'
+                                             or self.synthesised_by.exchange_sha256 is not None):
+                raise ValueError('replay_only requires deterministic template assembly without a model exchange')
         elif self.form == "composition":
             if not isinstance(self.body, Composition):
                 raise ValueError("composition requires a combinator")
@@ -361,13 +394,14 @@ class LibraryEntry(Record):
     family: str
     version: Annotated[int, Field(ge=1, strict=True)]
     parents: list[Sha256]
+    purpose: Literal['verifier', 'replay_selection'] = 'verifier'
     status: Status
     authority: Literal["A0", "A1", "A2"]
-    evidence: AcceptanceEvidence
+    evidence: AcceptanceEvidence | None = None
     regression_suite: list[RegressionCase]
     field: FieldEvidence
     decided_by: DecidedBy
-    certificate_sha256: Sha256
+    certificate_sha256: Sha256 | None = None
     created_at: str
     changed_at: str
     reason: str
@@ -377,6 +411,11 @@ class LibraryEntry(Record):
     @model_serializer(mode="wrap")
     def compatible_body(self, handler):
         body = handler(self)
+        if body.get('purpose') == 'verifier':
+            body.pop('purpose', None)
+        for name in ('evidence', 'certificate_sha256'):
+            if body.get(name) is None:
+                body.pop(name, None)
         if not body.get("held_recurrences"):
             body.pop("held_recurrences", None)
         if not body.get("inactive_cases"):
@@ -385,6 +424,14 @@ class LibraryEntry(Record):
 
     @model_validator(mode="after")
     def authority_shape(self) -> Self:
+        if self.purpose == 'replay_selection':
+            if self.status != 'proposed' or self.authority != 'A0':
+                raise ValueError('replay_selection stays proposed at A0')
+            return self
+        if self.evidence is None or self.certificate_sha256 is None:
+            raise ValueError('verifier requires evidence and certificate')
+        if self.status == 'proposed':
+            raise ValueError('proposed is reserved for replay_selection')
         allowed = {"probation": {"A1"}, "admitted": {"A2"}, "demoted": {"A0", "A1"},
                    "held": {"A0"}, "withdrawn": {"A0"}, "superseded": {"A0"}}
         if self.authority not in allowed[self.status]:
@@ -483,4 +530,5 @@ class Rectification(Record):
 
 RECORD_KINDS = {"failure": FailureRecord, "concept": Concept, "contract": MethodContract,
                 "candidate": VerifierCandidate, "library": LibraryEntry, "extension": CapabilityExtension,
-                "failure_mode": FailureMode, "rectification": Rectification}
+                "failure_mode": FailureMode, "rectification": Rectification,
+                "replay_method": ReplayMethodManifest}

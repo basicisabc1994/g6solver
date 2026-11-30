@@ -17,10 +17,10 @@ from tests.distill import test_recurrence_hold as recurrence
 from tests.distill.test_records import bodies
 
 
-@pytest.mark.parametrize('index', range(8), ids=list(r.RECORD_KINDS))
+@pytest.mark.parametrize('index', range(len(r.RECORD_KINDS)), ids=list(r.RECORD_KINDS))
 def test_every_record_chain_keeps_its_file_before_the_folder_exists(tmp_path, monkeypatch, index):
     monkeypatch.setenv('G6_HOME', str(tmp_path / 'home'))
-    model, body = bodies()[index]
+    model, body = bodies(include_replay=True)[index]
     value = model(**body)
     store = Stores().for_model(model)
     assert not store.path.parent.exists()

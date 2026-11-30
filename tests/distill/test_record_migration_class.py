@@ -52,7 +52,7 @@ def test_all_legacy_text_fields_retain_ledger_and_object_identity(monkeypatch, t
 
 
 def test_every_record_kind_still_checks_its_stored_digest():
-    inventory = {model: body for model, body in bodies()}
+    inventory = {model: body for model, body in bodies(include_replay=True)}
     assert set(inventory) == set(r.RECORD_KINDS.values())
     for kind, model in r.RECORD_KINDS.items():
         value = model(**inventory[model])

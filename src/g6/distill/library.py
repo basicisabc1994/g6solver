@@ -30,6 +30,15 @@ def public_entry(entry: LibraryEntry) -> dict:
 
 
 class Library:
+    def backup_local(self, home_scope) -> dict:
+        """Local byte custody, separate from public archive export."""
+        from g6.harness.memory_manifest import backup
+        return backup(home_scope)
+
+    def restore_local(self, home_scope, bundle, *, boundary, learning_allowed):
+        from g6.harness.memory_manifest import restore
+        return restore(home_scope, bundle, boundary=boundary, learning_allowed=learning_allowed)
+
     def export(self, entry_id: str) -> dict:
         """Repository export: every training ancestor must be G6 public archive.
 
@@ -94,7 +103,7 @@ class Library:
         return next((entry for entry in self.list() if entry.entry_id == entry_id), None)
 
     def by_status(self, status: Status) -> list[LibraryEntry]:
-        if status not in {"probation", "admitted", "held", "demoted", "withdrawn", "superseded"}:
+        if status not in {"proposed", "probation", "admitted", "held", "demoted", "withdrawn", "superseded"}:
             raise ValueError("unknown library status")
         return [entry for entry in self.list() if entry.status == status]
 
