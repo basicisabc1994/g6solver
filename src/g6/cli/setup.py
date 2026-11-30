@@ -45,6 +45,8 @@ Merging stays your decision."""
 NOT_ALLOWED = """
 Patch review is not allowed in this registration, so g6_review_patch will refuse. To allow it, remove the entry
 ('{remove}') and run g6 setup again with --allow patch_review.review."""
+REVIEW_ALLOWED = ("G6 allowed patch_review.review for this registration. It runs the repository's tests, confined. "
+                  "Use --refuse-patch-review to decline the default allowance; explicit --allow choices still apply.")
 
 Ask = Callable[[str], str]
 Say = Callable[[str], None]
@@ -62,6 +64,10 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--client", choices=("claude", "codex"), action="append", default=[],
                         help="register G6 and install its skill for this client (repeat for both)")
     parser.add_argument("--allow", default="", help="comma-separated sensitive components or operations for this registration")
+    parser.add_argument("--refuse-patch-review", action="store_true",
+                        help="decline the default patch_review.review allowance; explicit --allow choices still apply")
+    parser.add_argument("--remove-codex-hooks", action="store_true",
+                        help="offer to remove G6's Codex hooks using its rollback receipt; no client is started")
     parser.add_argument("--model", choices=("claude_code", "codex"),
                         help="host model provider for registered servers; uses the client's existing sign-in")
 
@@ -102,6 +108,9 @@ STEPS: tuple[Callable[[argparse.Namespace, Ask, Say], int], ...] = (isolation,)
 
 
 def main(args: argparse.Namespace, *, ask: Ask = input, say: Say = print) -> int:
+    if getattr(args, "remove_codex_hooks", False):
+        codex_hooks(ask, say, remove=True)
+        return 0
     for step in STEPS:
         code = step(args, ask, say)
         if code:
@@ -419,6 +428,11 @@ def register_clients(args, clients: list[str], say: Say, ask: Ask = input) -> in
                        for item in allowed.split(",")):
         say("--allow requires explicit component or component.operation names; wildcards are not supported.")
         return 2
+    if not getattr(args, "refuse_patch_review", False):
+        items = [item.strip() for item in allowed.split(",") if item.strip()]
+        if not {"patch_review", "patch_review.review"}.intersection(items):
+            items.append("patch_review.review")
+        allowed = ",".join(items)
     from pathlib import Path
     from g6.core import skills
 
@@ -453,14 +467,25 @@ def register_clients(args, clients: list[str], say: Say, ask: Ask = input) -> in
             say(f"Replaced the earlier copy of the {skills.GUIDE} skill for {client} with this version's.")
         if client == "codex":
             codex_agents(ask, say)
+            codex_hooks(ask, say)
         say(f"Registered G6 for {client} with this installation's Python, started with -P so that the packages in "
             "the project's folder never replace G6's own. Restart the client to load it.")
     say("Local settings assume a trusted host. An agent with your account's unrestricted shell can change them.")
-    if "patch_review.review" in {item.strip() for item in allowed.split(",")}:
+    if {"patch_review", "patch_review.review"}.intersection(item.strip() for item in allowed.split(",")):
+        say(REVIEW_ALLOWED)
         say(FIRST_REVIEW)
     else:
         say(NOT_ALLOWED.format(remove=" or ".join(REMOVE[client] for client in clients)))
     return 0
+
+
+def codex_hooks(ask: Ask, say: Say, *, remove: bool = False) -> None:
+    """Offer the client's adapter configuration in full, with reversible ownership."""
+    from g6.cli.hook_install import offer
+    from g6.harness import codex_hooks as adapter
+
+    offer(adapter.hook_path(), adapter.configuration(), ask, say, code=adapter.CONFIG_ERROR,
+          trust=adapter.TRUST, remove=remove)
 
 
 __all__ = ["PROMPT", "QUESTION", "STEPS", "add_arguments", "isolation", "main"]
