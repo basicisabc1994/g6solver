@@ -11,7 +11,7 @@ import threading
 import time
 import uuid
 from collections.abc import Callable, Mapping
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass
 
@@ -57,10 +57,32 @@ class RequestReservation:
     refused: bool = False
     invoked: bool = False
     noted_before: int = 0
+    thread: threading.Thread | None = None
+
+
+class _Request:
+    """One backend context. Contexts of one meter opened inside each other are one family: they share the outermost
+    one's count of sends (``root.noted``) and its ledger, so each unit of that count is explained once, as the send
+    of one admitted ticket or as a child's imported send, whichever context exits first."""
+
+    __slots__ = ("meter", "parent", "tickets", "finish", "closed", "root", "members", "noted", "explained", "charged")
+
+    def __init__(self, meter, parent, tickets):
+        self.meter, self.parent, self.tickets, self.closed = meter, parent, tickets, False
+        self.finish: Callable = lambda ticket, **_: None
+        self.root, self.members = self, []      # what follows is read on the root only
+        self.noted: Callable[[], int] = lambda: 0
+        self.explained = 0                      # units of the count read as a ticket's send or charged as imports
+        self.charged = 0                        # requests this family charged: reservations, imports, quiet attempts
+
+    def waiting(self):
+        """The admitted tickets of this family whose fate is not recorded yet."""
+        return [ticket for member in self.root.members for ticket in member.tickets
+                if ticket.observed and not ticket.settled]
 
 
 _ACTIVE: ContextVar[tuple[object, ...]] = ContextVar("g6_shared_budget_active", default=())
-_REQUEST: ContextVar[tuple[object, list, Callable, Callable] | None] = ContextVar("g6_shared_budget_request", default=None)
+_REQUEST: ContextVar[_Request | None] = ContextVar("g6_shared_budget_request", default=None)
 _PURPOSES = {"intent", "investigator", "semantic", "proposer", "critic", "other"}
 _FAMILIES = {"codex", "claude", "unknown"}
 _TOKENS = ("input_tokens", "output_tokens", "cached_input_tokens", "cache_write_tokens")
@@ -84,13 +106,17 @@ class SharedBudget:
             raise ValueError("bounded-work ceilings exceed the fixed maximum")
         self._ceilings, self._boundary, self._scope, self._clock = ceilings, boundary, scope, clock
         self._start = clock()
+        self._last_time = self._start
         self._deadline = self._start + ceilings.seconds
         self._meter_id = digest(["g6.shared_budget.v1", uuid.uuid4().hex])
         self._lock = threading.RLock()
+        self._work_marker: object | None = None
+        self._work_seen = False
         self._requests, self._runs = 0, 0
         self._pending: dict[str, RequestReservation] = {}
         self._running: set[str] = set()
         self._notes: set[object] = set()
+        self._orphans, self._work_roots = 0, []
         self._tainted = False
         self._cleanup_confirmed = False
         self._budget_event = ""
@@ -129,7 +155,22 @@ class SharedBudget:
 
     @property
     def elapsed_seconds(self) -> float:
-        return max(0.0, self._clock() - self._start)
+        return max(0.0, self._now() - self._start)
+
+    def _now(self) -> float:
+        with self._lock:
+            self._last_time = max(self._last_time, self._clock())
+            return self._last_time
+
+    def _guard(self):
+        # Bind the guard to this work opening, so stale copied counters stay inert
+        # even if the meter is opened again. Standalone backend contexts remain supported.
+        marker = self._work_marker
+        def guard():
+            if ((marker is not None and self._work_marker is marker)
+                    or (marker is None and not self._work_seen)):
+                self._before_send()
+        return guard
 
     @property
     def token_capability(self) -> str:
@@ -145,7 +186,7 @@ class SharedBudget:
             data = dict(scope=self.scope, meter_id=self.meter_id, max_requests=self.ceilings.requests,
                 max_seconds=self.ceilings.seconds, max_runs=self.ceilings.runs, requests=self.requests,
                 runs=self.runs, seconds=self.elapsed_seconds, complete=bool(complete and self._cleanup_confirmed and not self._tainted
-                    and not self._pending and not self._running and self._clock() <= self.deadline
+                    and not self._pending and not self._running and self._now() <= self.deadline
                     and all(r.status in ("written", "duplicate") for r in self.writes)))
             for name in ("input_tokens", "output_tokens"):
                 if name in self._tokens and name not in self._unknown and not self._pending:
@@ -166,7 +207,8 @@ class SharedBudget:
         if not accepts("N", minimum_seconds):
             raise ValueError("nonnegative finite minimum time required")
         with self._lock:
-            if self._clock() >= self.deadline or self.deadline - self._clock() < minimum_seconds:
+            now = self._now()
+            if now >= self.deadline or self.deadline - now < minimum_seconds:
                 self._limit("time", self.elapsed_seconds, self.ceilings.seconds, "refused")
                 raise BudgetRefused("G6_E_BUDGET_EXHAUSTED: time")
 
@@ -175,36 +217,46 @@ class SharedBudget:
         """Before/end snapshots, including a refused start. Host exceptions propagate unchanged.
 
         cleanup_confirmed is a trusted supervisor's fact, never inferred from returning normally.
-        Late work keeps its guard and draws on the original meter after this context closes.
+        Guards retained from this opening become inert when its work scope closes.
         """
-        outer = self not in _ACTIVE.get()
+        outer = self not in _ACTIVE.get() or self._work_marker is None
         if not outer:
             with self.stage(minimum_seconds=minimum_seconds):
                 yield self
             return
         self._cleanup_confirmed = False
         self.snapshot()
-        token = _ACTIVE.set((*_ACTIVE.get(), self))
+        _ACTIVE.set((*_ACTIVE.get(), self))
+        self._work_marker = object()
+        self._work_seen = True
+        self._orphans, self._work_roots = 0, []
         normal = False
+        def noted():
+            return 0
         try:
             self.require_time(minimum_seconds)
-            with counting(before_call=self._before_send):
+            with counting(before_call=self._guard()) as noted:
                 yield self
             normal = True
         except BaseException:
             self._tainted = True
             raise
         finally:
-            _ACTIVE.reset(token)
+            self._work_marker = None
+            _ACTIVE.set(tuple(meter for meter in _ACTIVE.get() if meter is not self))
             self._cleanup_confirmed = normal and cleanup_confirmed
             if not cleanup_confirmed or self._pending or self._running:
                 self._tainted = True
+            with self._lock:
+                # What this opening's count holds beyond the sends admitted outside a backend context, and beyond
+                # the counts its backend contexts explain themselves, is a child's send imported beside them.
+                self._requests += max(0, noted() - self._orphans - sum(root.noted() for root in self._work_roots))
             self.observe_overruns()
             self.snapshot(complete=normal and cleanup_confirmed)
 
     @contextmanager
     def stage(self, *, minimum_seconds: float):
-        if self not in _ACTIVE.get():
+        if self not in _ACTIVE.get() or self._work_marker is None:
             raise ValueError("a child stage requires its original active work scope")
         self.require_time(minimum_seconds)
         try:
@@ -219,7 +271,7 @@ class SharedBudget:
         if usage:
             data.update(usage)
         if stage == "settled":
-            data["seconds"] = max(0.0, self._clock() - ticket.started)
+            data["seconds"] = max(0.0, self._now() - ticket.started)
         return self._write("request_observed", data)
 
     def reserve_request(self, *, purpose: str = "other", family: str = "unknown",
@@ -227,7 +279,7 @@ class SharedBudget:
         if purpose not in _PURPOSES or family not in _FAMILIES:
             raise ValueError("unsupported request attribution")
         with self._lock:
-            ticket = RequestReservation(digest(["g6.request.v1", uuid.uuid4().hex]), purpose, family, self._clock())
+            ticket = RequestReservation(digest(["g6.request.v1", uuid.uuid4().hex]), purpose, family, self._now())
             try:
                 self.require_time(minimum_seconds)
                 if self.requests >= self.ceilings.requests:
@@ -322,29 +374,54 @@ class SharedBudget:
                     self._limit(category, position, cap, "breach")
 
     def _before_send(self):
-        """Existing counter invokes this before increment/send; repeated scopes share one Note."""
+        """Existing counter invokes this before increment/send; repeated scopes share one Note.
+
+        Admission is this meter's own fact: each admitted note gets its own ticket, charged here. Whether a later
+        guard then refuses the note is read afterwards, from the count of the backend context's family."""
         with self._lock:
+            if self._work_seen and self._work_marker is None:
+                return
             note = noting()
             if note is not None and note in self._notes:
                 return
-            context = _REQUEST.get()
-            tickets = context[1] if context is not None and context[0] is self else []
-            if tickets and tickets[-1].observed and not tickets[-1].settled:
-                context[3](tickets[-1])  # settle against the count BEFORE this next note
-            if tickets and not tickets[-1].observed and not tickets[-1].settled:
-                ticket = tickets[-1]
-            else:
-                ticket = self.reserve_request(purpose=tickets[0].purpose if tickets else "other",
-                                              family=tickets[0].family if tickets else "unknown")
-                tickets.append(ticket)
-            # A later observer can still refuse this note. The request context reads counting's
-            # admitted total on return before emitting a sent fact; reserve now, not after send.
+            member = _REQUEST.get()
+            while member is not None and (member.meter is not self or member.closed):
+                member = member.parent
+            if member is None:
+                # No open backend context of this meter holds the note (an outer meter around another meter's
+                # request, or a note beside any context): nothing would read its fate, so it is settled here.
+                ticket = self.reserve_request()
+                self._admit(ticket, note)
+                self._orphans += 1
+                self._mark_sent(ticket)
+                self.settle_request(ticket)
+                return
+            root, thread = member.root, threading.current_thread()
+            for other in root.members:
+                for earlier in list(other.tickets):
+                    # A thread notes again, or ends, only after its last note met its fate: read that fate now.
+                    if earlier.observed and not earlier.settled and (
+                            earlier.thread is thread or not earlier.thread.is_alive()):
+                        other.finish(earlier, final=False)
+            ticket = member.tickets[0]
+            if ticket.observed or ticket.settled:
+                ticket = self.reserve_request(purpose=ticket.purpose, family=ticket.family)
+                member.tickets.append(ticket)
+                root.charged += 1
+            ticket.thread, ticket.noted_before = thread, root.noted()
+            self._admit(ticket, note)
+
+    def _admit(self, ticket, note):
+        # A later observer can still refuse this note; this guard's own refusal is known here and now.
+        ticket.observed = True
+        try:
             self.require_time(0)
-            ticket.observed = True
-            ticket.invoked = True
-            ticket.noted_before = context[2]() if context is not None and context[0] is self else 0
-            if note is not None:
-                self._notes.add(note)
+        except BudgetRefused:
+            self.refuse(ticket)
+            raise
+        ticket.invoked = True
+        if note is not None:
+            self._notes.add(note)
 
     @contextmanager
     def backend_request(self, inner, *, max_output_chars: int, purpose: str = "other", family: str = "unknown"):
@@ -356,55 +433,99 @@ class SharedBudget:
         """
         if purpose not in _PURPOSES or family not in _FAMILIES or not accepts("U", max_output_chars) or max_output_chars < 1:
             raise ValueError("valid request attribution and character bound required")
+        outer = _REQUEST.get()
+        while outer is not None and (outer.meter is not self or outer.closed or outer.root.closed):
+            outer = outer.parent
         tickets = [self.reserve_request(purpose=purpose, family=family)]
+        member = _Request(self, _REQUEST.get(), tickets)
+        root = member.root = member if outer is None else outer.root
+        with self._lock:
+            charged_before = root.charged
+            root.charged += 1
+            root.members.append(member)
+            if root is member and self._work_marker is not None and self in _ACTIVE.get():
+                self._work_roots.append(root)
         old_usage, usage_read, metered = None, False, None
-        def noted_count():
-            return 0
-        def finish(ticket, *, read_usage=True):
+        body_failed = False
+        def finish(ticket, *, read_usage=True, final=True):
             nonlocal old_usage
             if ticket.settled:
                 return
             provider = None
-            try:
-                if ticket.observed and noted_count() > ticket.noted_before:
+            if ticket.observed and not ticket.sent:
+                # The count rises once for each note that passed every guard and for each child's imported send.
+                # A unit that arrived after this ticket was admitted and that nothing else explains is read as its
+                # send. Before the context exits, a unit another waiting ticket could claim is left undecided.
+                count = root.noted()
+                fresh = count - root.explained if count > ticket.noted_before else 0
+                rivals = 0 if final else sum(
+                    other is not ticket and other.noted_before < count for other in root.waiting())
+                if fresh > rivals:
+                    root.explained += 1
                     self._mark_sent(ticket)
+                elif fresh > 0:
+                    return
+            try:
                 if read_usage and usage_read:
-                    usage = getattr(inner, "last_usage", None)
-                    provider = ({k: v for k, v in usage.items() if k in _TOKENS and accepts("U", v)}
-                                if isinstance(usage, Mapping) and usage is not old_usage else None)
-                    old_usage = usage
+                    try:
+                        usage = getattr(inner, "last_usage", None)
+                        provider = ({k: v for k, v in usage.items() if k in _TOKENS and accepts("U", v)}
+                                    if isinstance(usage, Mapping) and usage is not old_usage else None)
+                        old_usage = usage
+                    except BaseException:
+                        if not body_failed:
+                            raise
+                        with self._lock:
+                            self._unknown.update(_TOKENS)
             finally:
                 if ticket.observed and not ticket.sent:
                     self.refuse(ticket)
                 else:
                     self.settle_request(ticket, usage=provider if ticket.sent else None)
-        context = _REQUEST.set((self, tickets, lambda: noted_count(), finish))
+        member.finish = finish
+        context = _REQUEST.set(member)
         try:
             old_usage = getattr(inner, "last_usage", None)
             usage_read = True
             # Local character/time limits supplement the original shared pre-send guard.
-            remaining = self.deadline - self._clock()
+            remaining = self.deadline - self._now()
             if remaining <= 0:
                 self.refuse(tickets[0])
                 self.require_time(0)
             metered = MeteredCaller(inner, Budget(max_model_calls=max(1, self.ceilings.requests - self.requests + 1),
-                max_wall_clock_s=remaining, max_output_chars=max_output_chars), clock=self._clock)
-            with counting(before_call=self._before_send) as noted_count:
-                yield metered
+                max_wall_clock_s=remaining, max_output_chars=max_output_chars), clock=self._now)
+            if self._last_time >= self.deadline:
+                # MeteredCaller read the clock once more, for its own start. A deadline reached at that reading is
+                # refused like one reached at the reading above: no reading of the entry lets the body start late.
+                self.refuse(tickets[0])
+                self.require_time(0)
+            # A context inside another of this meter opens no second count: one send would be two units.
+            with (counting(before_call=self._guard()) if root is member else nullcontext(root.noted)) as root.noted:
+                try:
+                    yield metered
+                except BaseException:
+                    body_failed = True
+                    raise
         finally:
             _REQUEST.reset(context)
             try:
                 if metered is not None and metered.calls:
                     tickets[0].invoked = True
-                for ticket in tickets:
-                    finish(ticket)
-            finally:
-                # Even an unreadable usage property cannot leave a pending reservation.
-                for ticket in tickets:
-                    finish(ticket, read_usage=False)
                 with self._lock:
-                    # Imported scoped counts have no per-send observer. Quiet callers' attempts
-                    # are counted by MeteredCaller; neither may disappear at context exit.
-                    self._requests += max(0, noted_count() - sum(t.sent for t in tickets),
-                                          (metered.calls if metered is not None else 0) - len(tickets))
+                    for ticket in list(tickets):
+                        finish(ticket)
+            finally:
+                with self._lock:
+                    # Even an unreadable usage property cannot leave a pending reservation.
+                    for ticket in list(tickets):
+                        finish(ticket, read_usage=False)
+                    member.closed = True
+                    # Imported scoped counts have no per-send observer: what the family's count holds beyond its
+                    # sent tickets, and beyond the tickets still waiting in a context that is open, is charged
+                    # once, here. Quiet callers' attempts are counted by MeteredCaller; neither may disappear.
+                    imports = max(0, root.noted() - root.explained - len(root.waiting()))
+                    root.explained += imports
+                    extra = max(imports, (metered.calls if metered is not None else 0) - (root.charged - charged_before))
+                    root.charged += extra
+                    self._requests += extra
                     self.observe_overruns()

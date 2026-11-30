@@ -175,8 +175,8 @@ def test_failed_backend_is_settled_without_swallowing_error(boundary):
         "reserved", "sent", "settled"]
 
 
-def test_late_thread_remains_on_original_guard_after_parent_scope_closes(boundary):
-    """Losing the guard with the parent's context or making late work free fails this."""
+def test_late_thread_guard_is_inert_after_parent_scope_closes(boundary):
+    """W4G-13: leaving a work scope makes its copied guard inert."""
     from g6.core.model_calls import note_model_call
     clock = Clock()
     shared = budget(boundary, clock)
@@ -197,7 +197,7 @@ def test_late_thread_remains_on_original_guard_after_parent_scope_closes(boundar
             thread.start()
         proceed.set()
         assert done.wait(5)
-        assert not errors and shared.requests == 1
+        assert not errors and shared.requests == 0
         assert typed_events(boundary)[1].data["complete"] is False
     finally:
         proceed.set()

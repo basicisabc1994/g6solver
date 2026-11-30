@@ -16,7 +16,6 @@ from pathlib import Path
 from g6.core.ledger import canonical, digest
 from g6.core.reading import Listed, exact, walk
 from g6.core.storage import PathRefused, contained, g6_home, plain_file
-from g6.integrity import in_cache
 from g6.self_training.merge_gate import FileChange, ProtectedSet
 
 MAX_SECONDS = 2.0
@@ -102,7 +101,14 @@ class ProtectedInventory:
     def protects(self, relative: str) -> bool:
         if any(relative == p or relative.startswith(p + "/") for p in self.attachments):
             return True
-        return bool(self.policy and self.policy.hits((FileChange(path=relative, before="a", after="b"),)))
+        import g6
+        try:
+            parent = Path(g6.__file__).absolute().parent.parent
+            coordinate = (relative if parent == self.root else
+                          Path(relative).relative_to(parent.relative_to(self.root)).as_posix())
+        except ValueError:
+            coordinate = relative  # outside the package parent: retain the union's root-relative coverage
+        return bool(self.policy and self.policy.hits((FileChange(path=coordinate, before="a", after="b"),)))
 
 
 class _Partial(Exception):
@@ -118,17 +124,27 @@ class _Scan:
             raise _Partial
 
 
-def _plain_metadata(found) -> bool:
+def _plain_metadata(found, *, multiple_names: bool = False) -> bool:
     return (not stat.S_ISLNK(found.st_mode)
             and not (getattr(found, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT)
-            and (stat.S_ISDIR(found.st_mode) or stat.S_ISREG(found.st_mode) and found.st_nlink == 1))
+            and (stat.S_ISDIR(found.st_mode) or stat.S_ISREG(found.st_mode)
+                 and (multiple_names or found.st_nlink == 1)))
+
+
+def _readable(relative) -> bool:
+    found = getattr(relative, "info", None)
+    return not _secret(relative) and (found is None or found.st_nlink == 1)
+
+
+def _bytecode(relative: str) -> bool:
+    return relative.endswith(".pyc") and Path(relative).parent.name == "__pycache__"
 
 
 def _walk(root: Path, scan: _Scan):
     """Layer bounds/no-indirection pruning over the repository's metadata/race-aware walk.
 
-    Caches are inspected for unsafe source discovery inputs, but are not immutable entries.
-    The existing union's package_sources does inspect .py files placed inside a cache.
+    Refused names and second names are checked only for members, attachments and discovery inputs.
+    The existing union's package_sources also inspects .py files placed inside a cache.
     """
     contained(root, root, refuse_links=True)
     for here, folders, files in walk(root):
@@ -144,8 +160,8 @@ def _walk(root: Path, scan: _Scan):
             rel = Listed(path.relative_to(root).as_posix(), name.info)
             # reading.walk supplies exact names and lstat metadata from this one listing.
             # Never re-list parents or re-check all ancestors for each entry.
-            plain = (counts[name.casefold()] == 1 and not _secret(rel)
-                     and exact(path) == str(path) and _plain_metadata(name.info))
+            plain = (counts[name.casefold()] == 1
+                     and exact(path) == str(path) and _plain_metadata(name.info, multiple_names=True))
             if name in folder_names:
                 if not plain:
                     refused_folders.add(name)
@@ -203,7 +219,7 @@ def compose_protected_set(root: Path, *, attachments: tuple[str | Path, ...] = (
         package = Path(g6.__file__).absolute().parent
         package.relative_to(base)
         for rel, plain in _walk(package, scan):
-            if not plain:
+            if not plain or rel.endswith((".py", "certificate.json")) and not _readable(rel):
                 unsafe.append(digest(rel))
             elif rel.endswith((".py", "certificate.json")):
                 scan.bytes += rel.info.st_size
@@ -221,15 +237,16 @@ def compose_protected_set(root: Path, *, attachments: tuple[str | Path, ...] = (
         # No second hand-maintained list: discover the current members through the union's own hits().
         present = set()
         for rel, plain in _walk(base, _Scan()):
-            if not plain:
+            protected = inv.protects(rel)
+            if not plain or protected and not _readable(rel):
                 unsafe.append(digest(rel))
             else:
                 present.add(rel)
-                if not in_cache(Path(rel)) and inv.protects(rel):
+                if not _bytecode(rel) and protected:
                     paths.append(rel)
         if not set(_bound_paths(base, policy)) <= present:
             status = "incomplete"
-    except (OSError, ValueError, TypeError, AttributeError, RecursionError, MemoryError, _Partial):
+    except (OSError, ValueError, TypeError, AttributeError, RuntimeError, MemoryError, _Partial):
         status = "incomplete"
     if unsafe and not record_overlaps:
         status = "unsafe"
@@ -266,10 +283,11 @@ class ProtectedManifest:
 
 
 def _identity(found, *, cross_call: bool = False):
-    # dev/ino identify the file; mode/size/mtime_ns/nlink mean the same thing for
-    # path stat and fstat on supported platforms. Windows Python 3.12 ctime is
+    # Windows path modes infer executable bits from the extension; fstat cannot.
+    # Cross-kind observations compare only file type from mode. Python 3.12 ctime is
     # creation time by path but change time by handle: compare it only like-to-like.
-    shared = found.st_dev, found.st_ino, found.st_mode, found.st_size, found.st_mtime_ns, found.st_nlink
+    mode = stat.S_IFMT(found.st_mode) if cross_call else found.st_mode
+    shared = found.st_dev, found.st_ino, mode, found.st_size, found.st_mtime_ns, found.st_nlink
     return shared if cross_call else (*shared, found.st_ctime_ns)
 
 
@@ -337,6 +355,9 @@ def scan_manifest(inventory: ProtectedInventory) -> ProtectedManifest:
         for relative, _ in listed:
             path = Path(relative)
             if path.is_relative_to(package) and relative.endswith((".py", "certificate.json")):
+                if not _readable(relative):
+                    unsafe.append(digest(relative))
+                    raise PathRefused("discovery input has a refused name or more than one name")
                 scan.bytes += relative.info.st_size
                 scan.check()
         fresh = protected_set()
@@ -352,8 +373,15 @@ def scan_manifest(inventory: ProtectedInventory) -> ProtectedManifest:
             if not plain:
                 unsafe.append(digest(relative))
                 status = "unreadable"
-            elif not in_cache(Path(relative)) and effective.protects(relative):
+            elif not _bytecode(relative) and effective.protects(relative):
+                if not _readable(relative):
+                    unsafe.append(digest(relative))
+                    raise PathRefused("protected member has a refused name or more than one name")
                 entries.append(_entry(inventory.root, relative, scan, checked=True))
+        required = set(_bound_paths(inventory.root, policy))
+        required.update(p for p in inventory.attachments if not (inventory.root / p).is_dir())
+        if not required <= {entry.path for entry in entries}:
+            status = "partial"
         scan.check()
     except _Partial:
         status = "partial"

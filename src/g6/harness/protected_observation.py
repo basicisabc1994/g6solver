@@ -56,10 +56,10 @@ def classify_tool(inventory: ProtectedInventory, operation: str, destinations: t
         decision = "unresolved_tool"
     elif resolution_failed or any(d.status != "plain" for d in destinations):
         decision = "deny_unsafe_path"
-    elif inventory.status != "complete":
-        decision = "observe_only"
     elif hits:
         decision = "deny_protected"
+    elif inventory.status != "complete":
+        decision = "observe_only"
     else:
         decision = "allow"
     data = dict(tool_event_id=tool_event_id, operation=operation, stage=stage, set_sha256=inventory.sha256,
