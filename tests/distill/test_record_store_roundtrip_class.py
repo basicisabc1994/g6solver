@@ -12,7 +12,7 @@ from g6.distill.ledger import Stores
 from g6.distill.meta.prediction_ledger import MetaLedger, _body
 from g6.distill.meta.records import MetaPrediction, SynthesisPolicy
 from tests.distill.test_meta import outcome, record
-from tests.distill.test_records import bodies
+from tests.distill.test_records import bodies_with_replay  # R-X2: keep the base helper unchanged.
 
 
 def test_every_content_addressed_record_has_a_store_round_trip():
@@ -34,13 +34,13 @@ def test_every_content_addressed_record_has_a_store_round_trip():
     covered = {*r.RECORD_KINDS.values(), MetaPrediction, SynthesisPolicy}
     assert declared == {model.__name__ for model in covered}
     assert set(r.Record.__subclasses__()) == covered
-    assert {model for model, _ in bodies(include_replay=True)} == set(r.RECORD_KINDS.values())
+    assert {model for model, _ in bodies_with_replay()} == set(r.RECORD_KINDS.values())
 
 
 def test_every_record_store_append_and_read_preserves_content_id(monkeypatch, tmp_path):
     monkeypatch.setenv('G6_HOME', str(tmp_path / 'home'))
     stores = Stores()
-    values = [model(**body) for model, body in bodies(include_replay=True)]
+    values = [model(**body) for model, body in bodies_with_replay()]
     for value in values:
         ident = value.content_id
         store = stores.for_model(type(value))

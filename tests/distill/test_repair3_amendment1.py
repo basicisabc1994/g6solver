@@ -14,13 +14,13 @@ from g6.distill.ledger import Stores
 from g6.distill.library import Library
 from g6.distill.rectify_gate import Rectifier
 from tests.distill import test_recurrence_hold as recurrence
-from tests.distill.test_records import bodies
+from tests.distill.test_records import bodies, bodies_with_replay  # R-X2: keep the base helper unchanged.
 
 
 @pytest.mark.parametrize('index', range(len(r.RECORD_KINDS)), ids=list(r.RECORD_KINDS))
 def test_every_record_chain_keeps_its_file_before_the_folder_exists(tmp_path, monkeypatch, index):
     monkeypatch.setenv('G6_HOME', str(tmp_path / 'home'))
-    model, body = bodies(include_replay=True)[index]
+    model, body = bodies_with_replay()[index]
     value = model(**body)
     store = Stores().for_model(model)
     assert not store.path.parent.exists()

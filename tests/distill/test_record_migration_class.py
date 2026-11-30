@@ -8,7 +8,7 @@ from pydantic import ValidationError
 from g6.core.ledger import canonical, digest
 from g6.distill import records as r
 from g6.distill.ledger import RecordStore, Stores
-from tests.distill.test_records import bodies
+from tests.distill.test_records import bodies, bodies_with_replay  # R-X2: keep the base helper unchanged.
 
 TEXT_FIELDS = [
     ('concept', 'statement'), ('concept', 'falsifier'),
@@ -52,7 +52,7 @@ def test_all_legacy_text_fields_retain_ledger_and_object_identity(monkeypatch, t
 
 
 def test_every_record_kind_still_checks_its_stored_digest():
-    inventory = {model: body for model, body in bodies(include_replay=True)}
+    inventory = {model: body for model, body in bodies_with_replay()}
     assert set(inventory) == set(r.RECORD_KINDS.values())
     for kind, model in r.RECORD_KINDS.items():
         value = model(**inventory[model])
