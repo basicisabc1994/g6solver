@@ -363,6 +363,7 @@ CLASSIFIED = {
                                           "through a stored receipt (a test receipt)",
     # the other harness readers
     ("harness/verification_search.py", "reading"): "a proposed check's run",
+    ("harness/investigator.py", "_run"): "a proposed check's run",
     ("harness/verification_search.py", "read"): "a proposed check's run",
     ("harness/verification_search.py", "measure_adequacy"): "test adequacy: counts of mutants for the report only, "
                                                             "never an outcome; ruled outside this change",

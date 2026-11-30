@@ -420,10 +420,12 @@ class ToolSession(consent.ConsentClaude):
     this: the program found the same way, a clean environment, the prompt on stdin, a bounded run, and nothing kept on
     disk. It starts in ``cwd``, may write only there and in ``where``, and runs no hook and no MCP server."""
 
-    def run(self, prompt: str, cwd: Path, where: Path, seconds: float) -> str:
+    def run(self, prompt: str, cwd: Path, where: Path, seconds: float, *,
+            copy_origins: tuple[Path, ...] | None = None) -> str:
+        """Given copy_origins, declare those folders as the origins of cwd and where's copied bytes."""
         refs = cloud.boundary_sources((cloud.Source.text('model_inputs', 'scout-request', prompt),
                                        cloud.Source.text('agent_environment', 'scout-environment', '')),
-                                      directories=(cwd, where))
+                                      directories=(cwd, where) if copy_origins is None else copy_origins)
         with cloud.admission("anthropic:claude_code", refs, cloud.sha256(prompt)), cloud.request_sources(refs):
             program = self.locate()
             with host_models._folders() as (_, files):

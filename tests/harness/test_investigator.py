@@ -63,16 +63,30 @@ def world(tmp_path, monkeypatch):
         yield
 
     def run(change, placed, source, node, *, at_base, timeout_s, **kw):
+        import sys
+
         runs.append((placed, at_base, source, timeout_s))
         result = "passed" if placed.endswith("test_kept.py") else (
             "failed" if at_base or placed.endswith("test_variant_bad.py") else "passed")
-        return {"verdict": result, "receipt": {"id": f"receipt-{len(runs)}"}}
+        outcomes = {node + "::test_probe": {"setup": "passed", "call": result, "teardown": "passed"}}
+        failed = list(outcomes) if result == "failed" else []
+        return {"verdict": result, "said": "", "passed": int(result == "passed"), "failed": len(failed),
+                "not_passed": 0, "total": 1, "deselected": 0, "test_outcomes": outcomes,
+                "collected_ids": list(outcomes), "omitted_ids": [], "changed": [], "output": "",
+                "probe_observations": repo_tests.probe_observations(""), "seconds": 0.25, "python": sys.executable,
+                "interpreter_source": "g6", "command": "pytest", "isolation": {"backend": "synthetic-unit-fixture",
+                "why": ""}, "failed_ids": failed, "setup_errors": {}, "degraded": False,
+                "receipt": f"receipt-{len(runs)}", "rootdir": "", "loaded_outside": {}, "loaded_complete": True,
+                **({"failure_messages": {n: "AssertionError" for n in failed}} if failed else {})}
 
     monkeypatch.setattr(repo_tests, "repository_copy", copy)
     monkeypatch.setattr(repo_tests, "_base_revision", revision)
     from g6.harness import verification_search
     monkeypatch.setattr(verification_search, "_run_check", run)
     monkeypatch.setattr(repo_tests, "diff_text", lambda change: "-return a-b\n+return a+b")
+    monkeypatch.setattr(repo_tests, "diff_read", lambda change: repo_tests.DiffRead(
+        "-return a-b\n+return a+b",
+        (repo_tests.FileRead("calc.py", "return a+b\n", base="0" * 40, old=b"return a-b\n"),)))
     return SimpleNamespace(change=change, runs=runs, copies=copies)
 
 
@@ -226,13 +240,7 @@ def test_factories_construct_without_keys_or_host_execution(monkeypatch):
     monkeypatch.setattr(keys, "read", forbidden)
     monkeypatch.setattr(host_models, "_run", forbidden)
     assert mod.claude_factory().family == "claude"
-    codex = mod.codex_factory()
-    assert codex.family == "codex"
-    argv = codex.argv("codex", work="scratch", last_message="reply")
-    assert argv[argv.index("--sandbox") + 1] == "workspace-write"
-    assert "--ignore-user-config" in argv and "shell_tool" in argv and "unified_exec" in argv
-    assert "sandbox_workspace_write.network_access=false" in argv
-    assert "sandbox_workspace_write.writable_roots=[]" in argv
+    # LEAD NOTE 2026-11-30 (D-2): no Codex investigator session ships in this repair.
 
 
 @pytest.mark.parametrize("ran,expected", [
