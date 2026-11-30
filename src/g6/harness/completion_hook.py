@@ -162,6 +162,8 @@ def _moved(event: dict, asked: dict) -> bool:
 
 def _lines(transcript: object) -> list[dict]:
     """Each item in the session's transcript, skipping any line it cannot read ([] when the file cannot be read)."""
+    if transcript is None or transcript == "":
+        return []
     try:
         lines = Path(str(transcript)).read_text(encoding="utf-8", errors="replace").splitlines()
     except OSError:
@@ -263,7 +265,15 @@ def on_prompt(event: dict) -> dict:
     return _context(loop.prepare(asked["repo"], task, asked["base"], session), task)
 
 
-def on_stop(event: dict) -> dict:
+def on_stop(event: dict, *, client: str = "claude", provider: str = "anthropic:claude_code") -> dict:
+    """Both clients use the same task binding, review and stop rules."""
+    from g6.harness.workflow import adapters
+
+    with adapters.hook_client(client):
+        return _on_stop(event, provider=provider)
+
+
+def _on_stop(event: dict, *, provider: str) -> dict:
     session = folder(event["session_id"])
     if not (session / "task.json").is_file() and _record(session, event["cwd"], _prompts(event.get("transcript_path"))) is None:
         return {"systemMessage": NO_REPOSITORY}
@@ -293,7 +303,7 @@ def on_stop(event: dict) -> dict:
     if step.text and workflow_policy.enabled()[0]:    # after the whole report: the optional view of the task
         from g6.harness.workflow import view
 
-        said = view.appended(asked["repo"], asked["task"], said, provider="anthropic:claude_code", loop={
+        said = view.appended(asked["repo"], asked["task"], said, provider=provider, loop={
             "ending": step.ending, "error": f"[{step.code}]" if step.code else "", "run_id": run.name, "report": step.text})
     return {"systemMessage": said} if said else {}
 
