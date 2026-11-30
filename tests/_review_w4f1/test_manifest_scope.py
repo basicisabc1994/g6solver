@@ -47,7 +47,9 @@ def test_control_the_running_installation_is_complete_once_the_time_bound_is_lif
     import g6
     from g6.harness import protected_inventory as module
     root = Path(g6.__file__).resolve().parents[1]
-    monkeypatch.setattr(module, "MAX_SECONDS", 3600.0)
+    # LEAD NOTE 2026-11-30 (SD-4): the one time bound became two allowances; this control lifts both.
+    monkeypatch.setattr(module, "COMPOSE_SECONDS", 3600.0)
+    monkeypatch.setattr(module, "HASH_SECONDS", 3600.0)
     inv = module.compose_protected_set(root)
     assert inv.status == "complete" and inv.paths
     manifest = module.scan_manifest(inv)

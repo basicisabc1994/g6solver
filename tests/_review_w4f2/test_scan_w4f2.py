@@ -137,7 +137,9 @@ def test_the_bound_file_is_in_scope_when_the_root_is_one_folder_higher(nested):
 
 def _files(root):
     from g6.harness import protected_inventory as module
-    return sum(1 for _ in module._walk(root, module._Scan()))
+    # LEAD NOTE 2026-11-30 (SD-2): a scan lists the package and the attachments, not the whole root. The
+    # fixture has one file attachment (runtime/bounds.json), counted once.
+    return sum(1 for _ in module._walk(root / "g6", module._Scan())) + 1
 
 
 def test_control_one_file_over_the_bound_is_partial_and_one_under_is_complete(installation, monkeypatch):

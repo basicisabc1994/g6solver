@@ -77,11 +77,12 @@ def test_pin_m09_a_listed_name_the_platform_rereads_is_unsafe(installation):
         pytest.skip("Windows trims a trailing dot")
     inv = _compose(installation)
     assert scan_manifest(inv).status == "complete"                       # control
-    odd = "\\\\?\\" + str(installation / "notes.txt.")
+    # LEAD NOTE 2026-11-30 (SD-2): the reread name sits inside the package; beside it nothing is listed.
+    odd = "\\\\?\\" + str(installation / "g6" / "notes.txt.")
     with open(odd, "wb") as handle:
         handle.write(b"stand-in")
     try:
-        assert "notes.txt." in os.listdir(installation)
+        assert "notes.txt." in os.listdir(installation / "g6")
         again = _compose(installation)
         assert again.status == "unsafe" and again.unsafe
         got = scan_manifest(inv)
@@ -95,7 +96,9 @@ def test_pin_m09_a_listed_name_the_platform_rereads_is_unsafe(installation):
 def test_pin_m13_an_overlapping_record_is_incomplete_even_with_an_unsafe_name_outside_the_package(installation):
     """Contract: 'A workflow-record root at, under or above the installation root makes the inventory
     incomplete.' The change's tests reach only the early return (an unsafe name inside the package)."""
-    (installation / "keys.json").write_bytes(b"refused stand-in")
+    # LEAD NOTE 2026-11-30 (SD-2): inside the package and still no discovery input (not .py, not a certificate),
+    # so it reaches the later status line this node pins.
+    (installation / "g6" / "keys.json").write_bytes(b"refused stand-in")
     outside = _compose(installation)
     assert outside.status == "unsafe" and outside.unsafe               # control: without the overlap
     inside = _compose(installation, workflow_root=installation / "record")
