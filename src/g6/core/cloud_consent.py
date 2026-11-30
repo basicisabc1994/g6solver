@@ -30,6 +30,14 @@ from g6.core.storage import contained, g6_home, plain_file
 
 REQUIRED = 'G6_E_CLOUD_CONSENT_REQUIRED'
 STATE_UNAVAILABLE = 'G6_E_CLOUD_CONSENT_STATE'
+# An ordinary revoke row for an identifier no producer sends; older readers accept it.
+SUSPENSION_SOURCE = 'g6_calling_client_suspended'
+
+
+class NegativeNameRefused(ValueError):
+    """The provider suspension was saved, but the named source was refused."""
+
+
 WITHHELD = ('Results were withheld from a source not shared with this provider. '
             'Use g6_cloud_grant with the source or repository and provider; '
             'only acceptance in the client dialog grants sharing.')
@@ -45,7 +53,7 @@ _TAKEN = threading.Condition()
 #: a send (``refuse_unshared``) holds it alone, so that read never waits for a send that is out.
 _WRITE = threading.RLock()
 # Session guidance and failed-negative vetoes are separate process-local state.
-# Neither can authorise a send; a veto survives later grants and changes of home.
+# Neither can authorise a send; failed negatives are bound to the ledger folder and provider.
 _DECLINE_LOCK = threading.Lock()
 _LOCAL_CONSENT: dict = {}
 _UNSAVED_NEGATIVES: dict[str, str] = {}
@@ -186,7 +194,6 @@ class Capture:
     client_arguments: dict | None = None
     client_roots: tuple[Path, ...] = ()
     client_repositories: set[str] = field(default_factory=set)
-    client_repository_parents: dict[str, tuple[str, ...]] = field(default_factory=dict)
     outputs: dict[int, tuple[object, str, tuple[Source, ...], dict]] = field(default_factory=dict)
     job: dict[str, str] | None = None
     expected_tool: object | None = None
@@ -252,7 +259,6 @@ def client_repository(repo: str | Path) -> None:
         except (OSError, ValueError):
             continue
         capture.client_repositories.add(scope)
-        capture.client_repository_parents[scope] = tuple(repository_source(parent) for parent in resolved.parents)
         return
 
 
@@ -682,7 +688,10 @@ def _decisions(ledger: ChainLedger) -> dict:
     latest = {}
     for row in ledger.entries():
         body = row['body']
-        if row['kind'] in ('grant', 'revoke'):
+        if row['kind'] == 'revoke':
+            # Existence anywhere in history, including negatives written by older G6.
+            latest.setdefault((SUSPENSION_SOURCE, body['provider']), row)
+        if row['kind'] in ('grant', 'revoke') and body['source'] != SUSPENSION_SOURCE:
             latest[body['source'], body['provider']] = row
     return latest
 
@@ -705,77 +714,97 @@ def is_granted(source: str, provider: str) -> bool:
 
 
 def _grant(source: str, provider: str, revision: str, attribution: str) -> str:
-    """Only the elicitation adapter calls this; there is no corresponding MCP answer parameter."""
+    """Only the elicitation adapter calls this; no MCP answer parameter grants sharing."""
     with _locked() as ledger:
-        if _decision(ledger, source_id(source), provider)[1] != revision:
+        scope = source_id(source)
+        if scope == SUSPENSION_SOURCE:
+            raise ValueError('the automatic-sharing suspension identifier cannot be granted')
+        if _decision(ledger, scope, provider)[1] != revision:
             return 'stale'
-        _append(ledger, 'grant', {'source': source_id(source), 'provider': provider, 'time': _time(),
-                                  'attribution_sha256': sha256(attribution)})
+        _append(ledger, 'grant', {'source': scope, 'provider': provider, 'time': _time(),
+                                'attribution_sha256': sha256(attribution)})
     return 'granted'
 
 
 def _negative_sources(source: str) -> tuple[str, ...]:
-    """Best-effort extra folder scopes, looked up only after the named write is attempted."""
-    if source in _PUBLIC_SCOPES or source == 'g6_operational':
+    """Acceptance-pinned extra record for a relative folder under the server folder."""
+    if source in _PUBLIC_SCOPES or source in ('g6_operational', SUSPENSION_SOURCE):
         return ()
     given = Path(source)
     if given.is_absolute() or given.drive or ':' in source:
         return ()
-    capture = calling_capture()
-    roots = list(capture.client_roots if capture is not None else ())
     try:
-        roots.insert(0, Path.cwd())
+        resolved = contained(Path.cwd(), source, refuse_links=True)
+        if resolved.is_dir():
+            return (repository_source(resolved),)
     except Exception:
-        pass  # An unavailable server folder cannot drop the named negative either.
-    scopes = []
-    for root in dict.fromkeys(roots):
-        try:
-            resolved = contained(root, source, refuse_links=True)
-            if resolved.is_dir():
-                scopes.append(repository_source(resolved))
-        except Exception:
-            continue  # A refused/unresolvable root contributes no folder scope.
-    return tuple(dict.fromkeys(scopes))
+        pass  # An optional lookup never changes the required negative decisions.
+    return ()
 
 
 def _record_negative(source: str, provider: str, *, kind: str = 'revocation') -> tuple[str, ...]:
-    scopes = [source_id(source)]  # Exactly the release's named scope, without a folder lookup.
-    folders_checked = False
+    scopes, home = [], None
+
+    def veto():
+        # Suspend before resolving the name. Unknown home means provider-only fallback.
+        _memo_negative(SUSPENSION_SOURCE, provider, home, remember=kind)
+        try:
+            named = scopes or [source_id(source)]
+        except Exception:
+            named = ()
+        for scope in named:
+            _memo_negative(scope, provider, home, remember=kind)
+
     try:
+        home = _negative_home()
         with _locked() as ledger:
             try:
+                _append(ledger, 'revoke', {'source': SUSPENSION_SOURCE, 'provider': provider, 'time': _time()})
                 try:
+                    scopes.append(source_id(source))  # Exactly the release's named scope, after suspension.
+                except Exception as exc:
+                    raise NegativeNameRefused(f'The source name was refused. Automatic sharing with {provider} '
+                                             'is now off; each source now needs its own grant.') from exc
+                if scopes[0] != SUSPENSION_SOURCE:
                     _append(ledger, 'revoke', {'source': scopes[0], 'provider': provider, 'time': _time()})
-                finally:
-                    # Even a failed first write must veto all intended, resolvable folders.
-                    scopes.extend(scope for scope in _negative_sources(source) if scope not in scopes)
-                    folders_checked = True
-                for scope in scopes[1:]:
-                    _append(ledger, 'revoke', {'source': scope, 'provider': provider, 'time': _time()})
-            except BaseException:
-                # Set the veto before releasing the ledger lock to another send.
-                for scope in scopes:
-                    unsaved_negative(scope, provider, remember=kind)
+            except NegativeNameRefused:
                 raise
-    except BaseException as exc:
-        # A failed lock acquisition still needs the same intended-scope vetoes.
-        if not folders_checked:
-            scopes.extend(scope for scope in _negative_sources(source) if scope not in scopes)
-        for scope in scopes:
-            unsaved_negative(scope, provider, remember=kind)
-        if isinstance(exc, Exception) and not isinstance(exc, LLMError):
-            raise _refusal(LLMError(f'{STATE_UNAVAILABLE}: sharing decision could not be written; '
-                                    'nothing was sent')) from exc
+            except BaseException:
+                veto()  # Before the consent lock is released to another send.
+                raise
+    except NegativeNameRefused:
         raise
+    except BaseException as exc:
+        veto()  # Also covers failure to determine the folder or take/read the lock.
+        if isinstance(exc, Exception):
+            raise _refusal(LLMError(f'{STATE_UNAVAILABLE}: sharing decision could not be saved')) from exc
+        raise
+
+    # Acceptance-pinned extra records only. Lookup never holds the consent lock;
+    # neither its refusal nor an extra write failure changes the required decisions.
+    try:
+        extra = _negative_sources(source)
+    except Exception:
+        extra = ()
+    for scope in extra:
+        if scope in scopes:
+            continue
+        try:
+            with _locked() as ledger:
+                _append(ledger, 'revoke', {'source': scope, 'provider': provider, 'time': _time()})
+        except Exception:
+            continue
+        scopes.append(scope)
     return tuple(scopes)
 
 
 def revoke(source: str, provider: str) -> dict:
     scopes = _record_negative(source, provider)
-    result = {'status': 'revoked', 'source': scopes[0], 'sources': list(scopes), 'provider': provider}
+    message = suspension_words(provider)
     if len(scopes) > 1:
-        result['message'] = 'A folder of that name was recorded too.'
-    return result
+        message = 'A folder of that name was recorded too. ' + message
+    return {'status': 'revoked', 'source': scopes[0], 'sources': list(scopes), 'provider': provider,
+            'message': message}
 
 
 def _decline(source: str, provider: str, revision: str, recorded: list[str] | None = None) -> str:
@@ -786,13 +815,67 @@ def _decline(source: str, provider: str, revision: str, recorded: list[str] | No
     return 'declined'
 
 
-def unsaved_negative(source: str, provider: str, *, remember: str = '') -> str:
-    """Retain the failed negative's kind for this process, independently of session guidance."""
-    pair = sha256(json.dumps((source_id(source), provider), sort_keys=True))
+def _negative_home() -> str:
+    return os.path.normcase(str(ledger_path().parent))
+
+
+def _memo_negative(scope: str, provider: str, home: str | None, *, remember: str = '') -> str:
+    pair = sha256(json.dumps((home, scope, provider), sort_keys=True))
     with _DECLINE_LOCK:
         if remember:
             _UNSAVED_NEGATIVES[pair] = remember
         return _UNSAVED_NEGATIVES.get(pair, '')
+
+
+def unsaved_negative(source: str, provider: str, *, remember: str = '') -> str:
+    """A failed exact negative, independent of session guidance and of other homes."""
+    try:
+        home = _negative_home()
+    except Exception:
+        home = None
+    return _memo_negative(source_id(source), provider, home, remember=remember)
+
+
+def unsaved_suspension(provider: str, *, remember: str = '') -> str:
+    """Provider-wide exemption veto; use provider alone only when the home is unknown."""
+    fallback = _memo_negative(SUSPENSION_SOURCE, provider, None)
+    return unsaved_negative(SUSPENSION_SOURCE, provider, remember=remember) or fallback
+
+
+def suspended(provider: str, decisions: dict | None = None) -> bool:
+    if decisions is None:
+        decisions = _written()  # Failure to learn the history must never admit a send.
+    return bool(unsaved_suspension(provider) or (SUSPENSION_SOURCE, provider) in decisions)
+
+
+def suspension_words(provider: str) -> str:
+    return (f'Automatic sharing with {provider} was switched off by an earlier "no"; '
+            'each source now needs its own grant.')
+
+
+def unsaved_suspension_words(provider: str, kind: str) -> str:
+    sent = '; nothing was sent.' if kind == 'decline' else '.'
+    return (f'The {kind} could not be saved{sent} '
+            f'This process will refuse automatic sharing with {provider} until it ends. Tell the person.')
+
+
+def suspension_notice(provider: str, decisions: dict | None = None) -> str:
+    """Say only what is recorded, or explicitly describe the unsaved process veto."""
+    if decisions is None:
+        try:
+            decisions = _written()
+        except LLMError:
+            decisions = {}
+    if (SUSPENSION_SOURCE, provider) in decisions:
+        return suspension_words(provider)
+    negative = unsaved_suspension(provider)
+    return unsaved_suspension_words(provider, negative) if negative else ''
+
+
+def suspensions() -> list[dict]:
+    with _locked() as ledger:
+        return [{'provider': provider, 'since': row['body']['time']}
+                for (source, provider), row in _decisions(ledger).items() if source == SUSPENSION_SOURCE]
 
 
 def unsaved_decline(source: str, provider: str, *, remember: bool = False) -> bool:
@@ -825,16 +908,13 @@ def _basis(decisions: dict, provider: str, source: Source, supplied: Sequence[st
     if row is not None:
         return 'grant' if row['kind'] == 'grant' else ''  # a recorded negative always wins
     capture = capture if calling_client else None
-    if (provider in ('anthropic:claude_code', 'openai:codex') and capture is not None
+    if (not suspended(provider, decisions)
+            and provider in ('anthropic:claude_code', 'openai:codex') and capture is not None
             and capture.client is not None and capture.client[0] == provider
             and ((source.source_id in capture.supplied and source.source_id == 'input:' + source.content_sha256)
                  or source.source_id in capture.client_repositories
                  or source.source_id == 'model_inputs'
                  or source.source_id == 'g6_operational')):
-        parents = capture.client_repository_parents.get(source.source_id, ())
-        if any(unsaved_decline(parent, provider) or decisions.get((parent, provider), {}).get('kind') == 'revoke'
-               for parent in parents):
-            return ''
         return 'calling_client'
     # Supplied means these exact argument bytes, never a path or repository handle.
     if (source.source_id in supplied and source.source_id.startswith('input:')
@@ -851,7 +931,9 @@ def _refuse_unshared(decisions: dict, provider: str, refs: Sequence[Source], sup
         capture = _CAPTURE.get()
         if capture is not None:
             capture.refused_provider = provider
-        raise _refusal(LLMError(f'{REQUIRED}: {withheld_message(provider, refs)}'))
+        notice = suspension_notice(provider, decisions)
+        message = withheld_message(provider, refs) + (' ' + notice if notice else '')
+        raise _refusal(LLMError(f'{REQUIRED}: {message}'))
 
 
 def refuse_unshared(provider: str, sources: Sequence[Source], *, local: bool = False,

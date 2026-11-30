@@ -52,7 +52,11 @@ def test_unknown_catalogue_respects_revoked_input(isolated_io):
         async with Client(build_server(), client_info=Implementation(name="unnamed-test", version="test")) as client:
             revoked = await client.call_tool("g6_cloud_revoke", {
                 "source": scope, "provider": "cloud:unknown"})
-            assert revoked.structured_content["result"]["status"] == "revoked"
+            assert revoked.structured_content["error"].startswith("[G6_E_CLOUD_CONSENT_INPUT]")
+            assert ledger.entries() == []  # R5: the grant tool refuses this recipient too.
+            # A release-era exact negative still withholds the requester's own bytes.
+            ledger.append("revoke", "legacy-decision", {
+                "source": scope, "provider": "cloud:unknown", "time": policy._time()})
             return (await client.call_tool("g6_select", arguments)).structured_content
 
     reply = asyncio.run(run())

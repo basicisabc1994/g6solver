@@ -695,7 +695,9 @@ def test_repair2_failed_revoke_tool_reply_and_veto(monkeypatch):
     reply = asyncio.run(revoke_in_client())
     rendered = json.dumps(reply.structured_content)
     assert 'revocation could not be saved' in rendered
-    assert 'nothing will be sent' in rendered and 'from this process' in rendered
+    assert reply.structured_content['error'] == (
+        '[G6_E_CLOUD_CONSENT_STATE] The revocation could not be saved. '
+        'This process will refuse automatic sharing with openai:codex until it ends. Tell the person.')
     assert 'no sharing was authorized' not in rendered
     with policy.collect_sources() as capture:
         capture.client = (provider, object())
@@ -747,7 +749,10 @@ def test_repair2_relative_negative_records_name_and_folder(tmp_path, monkeypatch
         assert not policy.preview(name, provider)[0]
         for root in roots:
             scope = policy.repository_source(root / name)
-            assert policy.preview(scope, provider)[1], 'relative folder negative was not recorded'
+            if root == server:
+                assert policy.preview(scope, provider)[1], 'server-folder record was not written'
+            else:
+                assert policy.preview(scope, provider) == (False, ''), 'a declared root was looked up'
             capture.client_roots = (root,)
             policy.client_repository(root / name)
             source = policy.Source.text(scope, 'file', 'synthetic')
@@ -755,7 +760,8 @@ def test_repair2_relative_negative_records_name_and_folder(tmp_path, monkeypatch
                 with policy.admission(provider, (source,), policy.sha256('payload'), calling_client=True):
                     pass
         if negative == 'revoke':
-            assert set(reply['sources']) == {name, *(policy.repository_source(root / name) for root in roots)}
+            assert set(reply['sources']) == {name, *(policy.repository_source(root / name)
+                                                     for root in roots if root == server)}
 
 
 def test_repair2_relative_grant_stays_exact_and_missing_name_stays_opaque(tmp_path, monkeypatch):
@@ -830,13 +836,17 @@ def test_repair2_partial_relative_negative_failure_vetoes_all_scopes(tmp_path, m
 
     with monkeypatch.context() as patch:
         patch.setattr(policy, '_append', fail_folder)
-        with pytest.raises(llm.LLMError, match=policy.STATE_UNAVAILABLE):
-            if negative == 'revoke':
-                policy.revoke(name, provider)
-            else:
-                policy._decline(name, provider, '')
-    assert policy.unsaved_decline(name, provider)
-    assert policy.unsaved_decline(scope, provider)
+        if negative == 'revoke':
+            assert policy.revoke(name, provider)['sources'] == [name]
+        else:
+            recorded = []
+            assert policy._decline(name, provider, '', recorded) == 'declined'
+            assert recorded == [name]
+    assert policy.preview(name, provider)[1]
+    assert policy.preview(scope, provider) == (False, '')
+    assert policy.suspended(provider)
+    with pytest.raises(llm.LLMError, match=policy.REQUIRED):
+        _no_send(tmp_path, tmp_path / name)
 
 
 @pytest.mark.parametrize('session', [None, object()])
@@ -904,7 +914,7 @@ def test_repair3_named_negative_precedes_refusing_root_lookup(tmp_path, monkeypa
     (server / name).mkdir()
     (later / name).mkdir()
     monkeypatch.chdir(server)
-    scopes = [name, policy.repository_source(server / name), policy.repository_source(later / name)]
+    scopes = [name, policy.repository_source(server / name)]
     append, resolve, events = policy._append, policy.contained, []
 
     def record(ledger, kind, body):
@@ -931,7 +941,8 @@ def test_repair3_named_negative_precedes_refusing_root_lookup(tmp_path, monkeypa
             recorded = []
             assert policy._decline(name, provider, '', recorded) == 'declined'
             assert recorded == scopes
-    assert events[0] == ('write', name), 'folder lookup ran before the named negative write'
+    assert events[:2] == [('write', policy.SUSPENSION_SOURCE), ('write', name)]
+    assert ('lookup', str(refused)) not in events and ('lookup', str(later)) not in events
     for scope in scopes:
         allowed, revision = policy.preview(scope, provider)
         assert not allowed and revision, 'a negative was dropped'
@@ -1046,12 +1057,22 @@ def test_repair3_failed_write_vetoes_even_later_intended_folders(tmp_path, monke
     with policy.collect_sources() as capture:
         capture.client = (provider, object())
         capture.client_roots = (client,)
-        with pytest.raises(llm.LLMError, match=policy.STATE_UNAVAILABLE):
-            if negative == 'revoke':
-                policy.revoke(name, provider)
-            else:
-                policy._decline(name, provider, '')
-    assert all(policy.unsaved_decline(scope, provider) for scope in scopes)
+        if failed_scope == 'name':
+            with pytest.raises(llm.LLMError, match=policy.STATE_UNAVAILABLE):
+                if negative == 'revoke':
+                    policy.revoke(name, provider)
+                else:
+                    policy._decline(name, provider, '')
+            assert policy.unsaved_decline(name, provider)
+            assert policy.unsaved_suspension(provider)
+        elif negative == 'revoke':
+            assert policy.revoke(name, provider)['sources'] == [name]
+        else:
+            assert policy._decline(name, provider, '') == 'declined'
+    assert not any(policy.unsaved_decline(scope, provider) for scope in scopes[1:])
+    for root in (server, client):
+        with pytest.raises(llm.LLMError, match=policy.REQUIRED):
+            _no_send(root, root / name)
 
 
 @pytest.mark.parametrize('error', [ValueError, RuntimeError])
@@ -1132,7 +1153,6 @@ def test_repair3_failed_folder_revoke_blocks_exemption_but_exact_grant_wins(tmp_
         capture.client = (provider, object())
         capture.client_roots = (tmp_path,)
         policy.client_repository(child)
-        assert policy.repository_source(folder) in capture.client_repository_parents[source.source_id]
         with pytest.raises(llm.LLMError, match=policy.REQUIRED):
             policy.refuse_unshared(provider, (source,), calling_client=True)
         with pytest.raises(llm.LLMError, match=policy.REQUIRED):
@@ -1237,3 +1257,406 @@ def test_repair3_revoke_followup_guidance_names_revocation(monkeypatch):
     repaired, _ = repair.observed('g6_cloud_grant', {'source': name, 'provider': provider}, reply, session)
     assert 'revocation could not be saved' in repaired['repair']['step']
     assert 'decline' not in json.dumps(repaired).lower()
+
+
+# Owner ruling 2026-11-30: a provider's entire negative history gates the exemption.
+_NO_PROVIDER = 'openai:codex'
+_NO_SENTINEL = 'g6_calling_client_suspended'
+_NO_WORDS = ('Automatic sharing with openai:codex was switched off by an earlier "no"; '
+             'each source now needs its own grant.')
+
+
+@pytest.fixture(autouse=True)
+def isolated_no_memos(monkeypatch, request):
+    if request.node.name.startswith('test_no_'):
+        from g6.mcp import repair
+        monkeypatch.setattr(policy, '_UNSAVED_NEGATIVES', {})
+        monkeypatch.setattr(policy, '_LOCAL_CONSENT', {})
+        monkeypatch.setattr(repair, '_LOCAL', policy._LOCAL_CONSENT)
+
+
+def _no_send(root, repo, provider=_NO_PROVIDER, *, supplied=(), calling_client=True):
+    with policy.collect_sources() as capture:
+        capture.client = (provider, object())
+        capture.client_roots = (root,)
+        policy.client_repository(repo)
+        refs = (policy.Source.text(policy.repository_source(repo), 'file', 'synthetic'),)
+        with policy.admission(provider, refs, policy.sha256('payload'), supplied=supplied,
+                              calling_client=calling_client):
+            pass
+    return policy.disclosures()[-1]['sources'][0]['basis']
+
+
+def _no_tools():
+    from g6.mcp import cloud_consent as adapter
+    tools = {}
+
+    class Server:
+        def tool(self):
+            return lambda fn: tools.setdefault(fn.__name__, fn)
+
+    adapter.register(Server(), object)
+    return tools
+
+
+@pytest.mark.parametrize('negative', ['revoke', 'decline', 'dialog'])
+@pytest.mark.parametrize('shape', ['opaque', 'absent', 'refused', 'g6-scope', 'inside', 'own-name',
+                                   'other-client', 'no-client'])
+def test_no_r1_every_name_and_client_suspends_provider(tmp_path, monkeypatch, negative, shape):
+    root, repo = tmp_path / 'root', tmp_path / 'root/project'
+    (repo / 'secrets').mkdir(parents=True)
+    monkeypatch.chdir(repo)
+    assert _no_send(root, repo) == 'calling_client'
+    name = {'opaque': 'unrelated', 'absent': str(root / 'absent'), 'refused': '..',
+            'g6-scope': 'workflows', 'inside': './secrets', 'own-name': 'project',
+            'other-client': 'unrelated', 'no-client': 'unrelated'}[shape]
+    if negative == 'dialog':
+        from g6.mcp import cloud_consent as adapter
+        from g6.mcp.consent import Consent
+        # The resolver may start refusing after a dialog has already opened.
+        source_id = policy.source_id
+        if shape == 'refused':
+            monkeypatch.setattr(policy, 'source_id', lambda source: 'dialog-scope' if source == name else source_id(source))
+
+        async def decline(*args, **kwargs):
+            monkeypatch.setattr(policy, 'source_id', source_id)
+            return Consent('declined')
+
+        monkeypatch.setattr(adapter, 'request_consent', decline)
+    with policy.collect_sources() as capture:
+        capture.client = None if shape == 'no-client' else (
+            'anthropic:claude_code' if shape == 'other-client' else _NO_PROVIDER, object())
+        capture.client_roots = (repo,)
+        try:
+            if negative == 'revoke':
+                policy.revoke(name, _NO_PROVIDER)
+            elif negative == 'decline':
+                policy._decline(name, _NO_PROVIDER, '')
+            else:
+                asyncio.run(adapter.request_grant(SimpleNamespace(session=object()), name, _NO_PROVIDER))
+        except ValueError:
+            pass
+    before = policy.disclosures()
+    with pytest.raises(llm.LLMError, match=policy.REQUIRED):
+        _no_send(root, repo)
+    assert policy.disclosures() == before
+
+
+def test_no_r2_history_survives_grants_and_fresh_import(tmp_path):
+    import importlib.util
+    import sys
+    root, repo, second = tmp_path, tmp_path / 'one', tmp_path / 'two'
+    repo.mkdir()
+    second.mkdir()
+    policy.revoke('opaque', _NO_PROVIDER)
+    # Even a later exact grant of the negative's own name cannot erase its history.
+    assert policy._grant('opaque', _NO_PROVIDER, policy.preview('opaque', _NO_PROVIDER)[1], 'person') == 'granted'
+    scope = policy.repository_source(repo)
+    assert policy._grant(scope, _NO_PROVIDER, '', 'person') == 'granted'
+    assert _no_send(root, repo) == 'grant'
+    with pytest.raises(llm.LLMError, match=policy.REQUIRED):
+        _no_send(root, second)
+    # Fresh module state over the same ledger; do not reload live dataclasses in place.
+    spec = importlib.util.spec_from_file_location('g6_no_fresh', policy.__file__)
+    fresh = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = fresh
+    try:
+        spec.loader.exec_module(fresh)
+        with fresh.collect_sources() as capture:
+            capture.client = (_NO_PROVIDER, object())
+            capture.client_roots = (root,)
+            fresh.client_repository(second)
+            ref = fresh.Source.text(fresh.repository_source(second), 'file', 'synthetic')
+            with pytest.raises(llm.LLMError, match=policy.REQUIRED):
+                with fresh.admission(_NO_PROVIDER, (ref,), fresh.sha256('payload'), calling_client=True):
+                    pass
+    finally:
+        sys.modules.pop(spec.name)
+
+
+def test_no_r2_old_history_not_only_the_reserved_row(tmp_path):
+    repo = tmp_path / 'repo'
+    repo.mkdir()
+    with policy._locked() as ledger:
+        policy._append(ledger, 'revoke', {'source': 'legacy', 'provider': _NO_PROVIDER, 'time': policy._time()})
+    assert policy._grant('legacy', _NO_PROVIDER, policy.preview('legacy', _NO_PROVIDER)[1], 'person') == 'granted'
+    with pytest.raises(llm.LLMError, match=policy.REQUIRED):
+        _no_send(tmp_path, repo)
+
+
+def test_no_r3_suspension_precedes_refused_name_and_reply(tmp_path, monkeypatch):
+    resolve = policy.source_id
+    checked = []
+
+    def refuse(source):
+        if source == './refused':
+            rows = [json.loads(line) for line in policy.ledger_path().read_text().splitlines()]
+            assert rows[0]['body']['source'] == _NO_SENTINEL
+            checked.append(True)
+            raise ValueError('synthetic refused name')
+        return resolve(source)
+
+    monkeypatch.setattr(policy, 'source_id', refuse)
+    reply = _no_tools()['g6_cloud_revoke']('./refused', _NO_PROVIDER)
+    assert checked
+    assert reply['error'] == ('[G6_E_CLOUD_CONSENT_INPUT] The source name was refused. '
+        'Automatic sharing with openai:codex is now off; each source now needs its own grant.')
+    assert 'nothing was shared' not in json.dumps(reply)
+
+
+def test_no_r3_reserved_id_never_granted_or_looked_up(tmp_path, monkeypatch):
+    from g6.mcp import cloud_consent as adapter
+    (tmp_path / _NO_SENTINEL).mkdir()
+    monkeypatch.chdir(tmp_path)
+    resolve, looked = policy.contained, []
+
+    def observe(root, value, **kwargs):
+        if str(value) == _NO_SENTINEL:
+            looked.append(value)
+        return resolve(root, value, **kwargs)
+
+    async def no_dialog(*args, **kwargs):
+        pytest.fail('reserved id opened a grant dialog')
+
+    monkeypatch.setattr(policy, 'contained', observe)
+    monkeypatch.setattr(adapter, 'request_consent', no_dialog)
+    policy.revoke(_NO_SENTINEL, _NO_PROVIDER)
+    result = asyncio.run(adapter.request_grant(SimpleNamespace(session=object()), _NO_SENTINEL, _NO_PROVIDER))
+    assert result == {'status': 'invalid', 'code': 'G6_E_CLOUD_CONSENT_INPUT',
+                      'message': 'This source identifier is reserved for automatic-sharing suspension and cannot be granted.'}
+    assert looked == []
+
+
+@pytest.mark.parametrize('failure', ['lock', 'write', 'unreadable', 'unknown-folder'])
+def test_no_r4_failed_suspension_veto_is_home_bound(tmp_path, monkeypatch, failure):
+    monkeypatch.setattr(policy, '_UNSAVED_NEGATIVES', {})
+    repo = tmp_path / 'repo'
+    repo.mkdir()
+    first, second = tmp_path / 'first-home', tmp_path / 'second-home'
+    monkeypatch.setenv('G6_HOME', str(first))
+    assert _no_send(tmp_path, repo) == 'calling_client'
+
+    def fail(*args, **kwargs):
+        raise OSError('synthetic suspension failure')
+
+    with monkeypatch.context() as patch:
+        patch.setattr(policy, {'lock': '_take', 'write': '_append', 'unreadable': '_open',
+                               'unknown-folder': 'ledger_path'}[failure], fail)
+        reply = _no_tools()['g6_cloud_revoke']('unrelated', _NO_PROVIDER)
+    assert reply['error'] == ('[G6_E_CLOUD_CONSENT_STATE] The revocation could not be saved. '
+        'This process will refuse automatic sharing with openai:codex until it ends. Tell the person.')
+    with pytest.raises(llm.LLMError, match=policy.REQUIRED):
+        _no_send(tmp_path, repo)
+    monkeypatch.setenv('G6_HOME', str(second))
+    if failure == 'unknown-folder':
+        with pytest.raises(llm.LLMError, match=policy.REQUIRED):
+            _no_send(tmp_path, repo)
+    else:
+        assert _no_send(tmp_path, repo) == 'calling_client'
+
+
+@pytest.mark.parametrize('provider', ['codex', 'openai', 'OPENAI:CODEX'])
+def test_no_r5_invalid_provider_real_tool_records_nothing(tmp_path, provider):
+    from fastmcp import Client
+    from mcp.types import Implementation
+    from g6.mcp import build_server
+
+    async def revoke_invalid_over_mcp():
+        async with Client(build_server(), client_info=Implementation(name='codex', version='test')) as client:
+            return (await client.call_tool('g6_cloud_revoke', {'source': 'unrelated', 'provider': provider},
+                                          raise_on_error=False)).structured_content
+
+    reply = asyncio.run(revoke_invalid_over_mcp())
+    assert reply['error'] == ('[G6_E_CLOUD_CONSENT_INPUT] Use a provider id of the form '
+        'openai:codex, anthropic:claude_code, openai:api, anthropic:api, openrouter:api, or endpoint:<64 lowercase hex digits>. '
+        'For this calling client, use openai:codex.')
+    assert not policy.ledger_path().exists()
+
+
+@pytest.mark.parametrize('other', ['anthropic:claude_code', 'openai:api'])
+def test_no_r6_provider_separation_exact_grants_and_supplied_bytes(tmp_path, other):
+    repo = tmp_path / 'repo'
+    repo.mkdir()
+    scope = policy.repository_source(repo)
+    policy.revoke('unrelated', other)
+    assert _no_send(tmp_path, repo) == 'calling_client'
+    for provider in (_NO_PROVIDER, other):
+        assert policy._grant(scope, provider, '', 'person') == 'granted'
+    policy.revoke('another-name', _NO_PROVIDER)
+    for provider in (_NO_PROVIDER, other):
+        assert _no_send(tmp_path, repo, provider) == 'grant'
+    text = 'exact task bytes'
+    ref = policy.Source.text(policy.input_source(text), 'input', text)
+    with policy.admission(_NO_PROVIDER, (ref,), policy.sha256(text), supplied=(ref.source_id,), calling_client=True):
+        pass
+    assert policy.disclosures()[-1]['sources'][0]['basis'] == 'client-supplied'
+    policy.revoke(scope, _NO_PROVIDER)
+    with pytest.raises(llm.LLMError, match=policy.REQUIRED):
+        _no_send(tmp_path, repo)
+
+
+def test_no_r7_revoke_decline_status_and_refusal_whole_words(tmp_path, monkeypatch):
+    from g6.mcp import cloud_consent as adapter, repair
+    from g6.mcp.consent import Consent
+    repo = tmp_path / 'repo'
+    repo.mkdir()
+    tools = _no_tools()
+    result = tools['g6_cloud_revoke']('unrelated', _NO_PROVIDER)['result']
+    assert result['message'] == _NO_WORDS
+    with pytest.raises(llm.LLMError) as refused:
+        _no_send(tmp_path, repo)
+    assert str(refused.value) == (policy.REQUIRED + ': ' + policy.WITHHELD +
+        f' Withheld source identifiers: {policy.repository_source(repo)}. Provider: {_NO_PROVIDER}. ' + _NO_WORDS)
+    step = repair.consent_block(object(), (policy.Source.text(policy.repository_source(repo), 'file', 'synthetic'),),
+                                _NO_PROVIDER)['step']
+    assert step == (_NO_WORDS + ' Call g6_cloud_grant for each source; the person answers in the client dialog.')
+    status = tools['g6_disclosures']()['suspended_providers']
+    with policy._locked() as ledger:
+        since = next(r['body']['time'] for r in ledger.entries() if r['kind'] == 'revoke')
+    assert status == [{'provider': _NO_PROVIDER, 'since': since}]
+
+    async def decline(*args, **kwargs):
+        return Consent('declined')
+
+    monkeypatch.setattr(adapter, 'request_consent', decline)
+    reply = asyncio.run(tools['g6_cloud_grant']('dialog-name', _NO_PROVIDER, SimpleNamespace(session=object())))
+    assert reply['error'] == ('[' + policy.REQUIRED + '] The person declined sharing; no data was sent. '
+        'Recorded source identifiers: dialog-name. ' + _NO_WORDS)
+
+
+def test_no_r1_real_declined_dialog_suspends_unrelated_repository(tmp_path, monkeypatch):
+    from g6.mcp import cloud_consent as adapter
+    from g6.mcp.consent import Consent
+    repo = tmp_path / 'repo'
+    repo.mkdir()
+    assert _no_send(tmp_path, repo) == 'calling_client'
+
+    async def decline(*args, **kwargs):
+        return Consent('declined')
+
+    monkeypatch.setattr(adapter, 'request_consent', decline)
+    reply = asyncio.run(_no_tools()['g6_cloud_grant']('unrelated', _NO_PROVIDER, SimpleNamespace(session=object())))
+    assert _NO_WORDS in reply['error']
+    before = policy.disclosures()
+    with pytest.raises(llm.LLMError, match=policy.REQUIRED):
+        _no_send(tmp_path, repo)
+    assert policy.disclosures() == before
+
+
+def test_no_r3_extra_folder_lookup_is_outside_lock_and_cannot_fail_no(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / 'folder').mkdir()
+    lookup = policy._negative_sources
+    observed = []
+
+    def witness(name):
+        assert policy._CURRENT is None, 'optional folder lookup held the consent lock'
+        assert policy.preview(name, _NO_PROVIDER)[1], 'named row not written before extra lookup'
+        observed.append(True)
+        return lookup(name)
+
+    monkeypatch.setattr(policy, '_negative_sources', witness)
+    result = policy.revoke('folder', _NO_PROVIDER)
+    assert observed and result['sources'] == ['folder', policy.repository_source(tmp_path / 'folder')]
+    monkeypatch.setattr(policy, '_negative_sources', lambda name: (_ for _ in ()).throw(ValueError('optional refusal')))
+    assert policy.revoke('other', _NO_PROVIDER)['status'] == 'revoked'
+
+
+@pytest.mark.parametrize('failure', ['lock', 'write', 'unreadable'])
+def test_no_r4_dialog_failure_whole_words_and_provider_veto(tmp_path, monkeypatch, failure):
+    from g6.mcp import cloud_consent as adapter
+    from g6.mcp.consent import Consent
+    monkeypatch.setattr(policy, '_UNSAVED_NEGATIVES', {})
+    repo = tmp_path / 'repo'
+    repo.mkdir()
+
+    def fail(*args, **kwargs):
+        raise OSError('synthetic failure after person declines')
+
+    async def decline(*args, **kwargs):
+        monkeypatch.setattr(policy, {'lock': '_take', 'write': '_append', 'unreadable': '_open'}[failure], fail)
+        return Consent('declined')
+
+    monkeypatch.setattr(adapter, 'request_consent', decline)
+    with monkeypatch.context() as patch:
+        # The error starts after preview, when the dialog returns its decline.
+        take, append, opened = policy._take, policy._append, policy._open
+        result = asyncio.run(adapter.request_grant(SimpleNamespace(session=object()), 'unrelated', _NO_PROVIDER))
+        patch.setattr(policy, '_take', take)
+        patch.setattr(policy, '_append', append)
+        patch.setattr(policy, '_open', opened)
+        assert result['message'] == ('The decline could not be saved; nothing was sent. '
+            'This process will refuse automatic sharing with openai:codex until it ends. Tell the person.')
+        with pytest.raises(llm.LLMError, match=policy.REQUIRED):
+            _no_send(tmp_path, repo)
+
+
+def test_no_r7_model_refusal_keeps_suspension_in_public_repair(tmp_path):
+    from g6.mcp import cloud_consent as adapter, repair
+    repo = tmp_path / 'repo'
+    repo.mkdir()
+    policy.revoke('unrelated', _NO_PROVIDER)
+    with policy.collect_sources() as capture:
+        capture.client = (_NO_PROVIDER, object())
+        with pytest.raises(llm.LLMError):
+            _no_send(tmp_path, repo)
+        refused = adapter.withheld_reply(provider=_NO_PROVIDER, sources=tuple(capture.sources))
+        result, _ = repair.observed('g6_invoke', {}, refused, capture.client[1])
+        assert result['repair']['step'] == (_NO_WORDS +
+            ' Call g6_cloud_grant for each source; the person answers in the client dialog.')
+
+
+def test_no_r3_negative_does_not_look_up_declared_roots(tmp_path, monkeypatch):
+    server, root = tmp_path / 'server', tmp_path / 'declared-root'
+    server.mkdir()
+    root.mkdir()
+    (root / 'folder').mkdir()
+    monkeypatch.chdir(server)
+    resolve, looked = policy.contained, []
+
+    def witness(base, name, **kwargs):
+        if base == root:
+            looked.append(name)
+        return resolve(base, name, **kwargs)
+
+    monkeypatch.setattr(policy, 'contained', witness)
+    with policy.collect_sources() as capture:
+        capture.client = (_NO_PROVIDER, object())
+        capture.client_roots = (root,)
+        assert policy.revoke('folder', _NO_PROVIDER)['sources'] == ['folder']
+    assert looked == [], 'a negative looked up a declared root'
+
+
+def test_no_r7_suspended_repair_keeps_words_with_prior_session_decline():
+    from g6.mcp import repair
+    policy.revoke('unrelated', _NO_PROVIDER)
+    repair.declined(None, 'other', 'anthropic:claude_code', 'declined')
+    assert repair.consent_block(provider=_NO_PROVIDER)['step'] == (_NO_WORDS +
+        ' The person declined sharing this source with this provider in this session. '
+        'Tell the person and stop; do not reopen the dialog.')
+
+
+def test_no_r3_real_revoke_needs_no_client_root_request(tmp_path, monkeypatch):
+    from fastmcp import Client
+    from mcp.types import Implementation
+    from g6.mcp import build_server
+    from g6.mcp import cloud_consent as adapter
+    repo = tmp_path / 'repo'
+    repo.mkdir()
+    assert _no_send(tmp_path, repo) == 'calling_client'
+
+    async def refusing_roots(session):
+        raise RuntimeError('synthetic failed roots request')
+
+    async def revoke_without_roots():
+        async with Client(build_server(), client_info=Implementation(name='codex', version='test')) as client:
+            return await client.call_tool('g6_cloud_revoke', {'source': 'unrelated', 'provider': _NO_PROVIDER},
+                                          raise_on_error=False)
+
+    monkeypatch.setattr(adapter, 'client_roots', refusing_roots)
+    reply = asyncio.run(revoke_without_roots())
+    before = policy.disclosures()
+    with pytest.raises(llm.LLMError, match=policy.REQUIRED):
+        _no_send(tmp_path, repo)
+    assert policy.disclosures() == before
+    assert reply.structured_content['result']['status'] == 'revoked'

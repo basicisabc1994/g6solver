@@ -209,6 +209,12 @@ def block(tool: str, reply: dict[str, Any], *, data: dict[str, Any] | None = Non
                 "step": "The person did not share this source, or the client cannot ask in a dialog. "
                         "Stop and tell the person; do not reopen the dialog.",
                 "call": None, "fill": [], "validated": False, "retries_left": 0}
+    from g6.core import cloud_consent as policy
+    capture = policy.current_capture()
+    if (capture is not None and capture.refused_provider
+            and selector._read(_envelope(reply))["code"] == policy.REQUIRED
+            and policy.suspension_notice(capture.refused_provider)):
+        return consent_block(capture.client[1] if capture.client else None, provider=capture.refused_provider)
     data = data or corpus.load()
     remedy = selector.remedy_for(_envelope(reply), data) or selector.remedy_for(
         json.dumps({"completion_state": "blocked-escalated"}), data)
@@ -352,16 +358,25 @@ def consent_block(session: Any = None, sources=(), provider: str = "") -> dict[s
     if provider == UNNAMED:
         return {"code": "G6_E_CLOUD_CONSENT_REQUIRED", "fix_by": "person", "by": "person",
                 "step": unnamed_client_step(), "call": None, "fill": [], "validated": False, "retries_left": 0}
+    from g6.core.cloud_consent import suspension_notice
+    notice = suspension_notice(provider) if provider else ''
     for source in sources:
         status = declined(session, source.source_id, provider)
         if status:
-            return declined_block(status)
+            result = declined_block(status)
+            if notice:
+                result['step'] = notice + ' ' + result['step']
+            return result
     if not sources:
         with _LOCK:
             status = next(iter(_state(session).get("_declined", {}).values()), "")
         if status:
-            return declined_block(status)
-    words = refusals.layer("G6_E_CLOUD_CONSENT_REQUIRED").words
+            result = declined_block(status)
+            if notice:
+                result['step'] = notice + ' ' + result['step']
+            return result
+    words = (notice + ' Call g6_cloud_grant for each source; the person answers in the client dialog.'
+             if notice else refusals.layer("G6_E_CLOUD_CONSENT_REQUIRED").words)
     return {"code": "G6_E_CLOUD_CONSENT_REQUIRED", "fix_by": "person", "by": "person", "step": words,
             "call": {"tool": "g6_cloud_grant", "arguments": {"source": "<source>", "provider": "<provider>"}},
             "fill": ["provider", "source"], "validated": True, "retries_left": 0}
