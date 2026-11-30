@@ -47,6 +47,7 @@ class Bank:
     _docs: list[tuple[set[str], str, str, str]] = field(default_factory=list, init=False)
     _idf: dict[str, float] = field(default_factory=dict, init=False)
     _shared: set[str] = field(default_factory=set, init=False)
+    mechanisms: list[dict[str, Any]] = field(default_factory=list, init=False)
 
     def __post_init__(self) -> None:
         inputs = [c.input for c in self.cases]
@@ -61,6 +62,7 @@ class Bank:
     @scoped
     def nearest(self, task: str, k: int) -> list[tuple[str, str]]:
         """The ``k`` examples sharing the rarest words with ``task``, best first; never one whose input is in it."""
+        self.mechanisms = []
         if k <= 0 or not self._docs:
             return []
         words = _words(self._varying(task))
@@ -74,6 +76,7 @@ class Bank:
         by_id = {str(order): (shown, answer) for _, order, shown, answer in scored}
         reading = semantic.decide("exemplars", self._varying(task), [str(order) for _, order, _, _ in scored[:k]],
                                   [semantic.Candidate(str(order), shown) for _, order, shown, _ in scored])
+        self.mechanisms = semantic.mechanisms()
         return [by_id[key] for key in dict.fromkeys(reading.value)][:k]
 
     def _varying(self, task: str) -> str:

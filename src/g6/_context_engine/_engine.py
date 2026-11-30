@@ -583,7 +583,10 @@ def _fused(acc: Access, request: SearchRequest, *, clock: Clock, budget_tokens: 
         sources[passage.id] = _source(member, passage)
         return _item(passage, member, rank, contributions)   # from the file as re-read, never from the hit
 
-    fused = fuse(results, top_k=request.top_k, budget_tokens=budget_tokens, render=render, query=request.query)
+    results = [(report, [h for h in hits if h.passage.id in usable], number) for report, hits, number in results]
+    refs = tuple(_source(usable[h.passage.id], h.passage) for _, hits, _ in results for h in hits)
+    with cloud_consent.request_sources(cloud_consent.boundary_sources(refs)):
+        fused = fuse(results, top_k=request.top_k, budget_tokens=budget_tokens, render=render, query=request.query)
     shown = {i.source for i in fused.items}
     meta = {"withheld": tuple({"source": rid, "provider": acc.destination} for rid in sorted(withheld)),
             "denied": list(dict.fromkeys(_visible_denied(acc, denied))),

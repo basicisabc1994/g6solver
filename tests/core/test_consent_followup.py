@@ -133,8 +133,6 @@ G6_CHILD, SANDBOX, PROGRAM = "g6", "sandbox", "program"
 #: Each child G6's MCP, metaharness and self-maintenance code starts, directly or through a function or class of
 #: ``g6.core`` that starts one, by module, innermost function or class, and what starts it, with what it is.
 CHILDREN = {
-    ("mcp/selector.py", "g6_select", "g6.core.selector.select"): PROGRAM,  # explicit semantic callers may start a host
-    ("metaharness/exemplars.py", "nearest", "g6.core.semantic.decide"): PROGRAM,  # semantic exemplar ranking
     ("mcp/improve.py", "_spawn", "subprocess.Popen"): G6_CHILD,                      # the runner, in the loop's folder
     ("mcp/improve.py", "_run_act", "subprocess.Popen"): G6_CHILD,                    # a person's act, in the loop's folder
     # b076aa08: the three sandbox runs go through guidance_builders.script_run, which calls sandbox.run_script and marks

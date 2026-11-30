@@ -150,7 +150,9 @@ def support_for(acc: Access, candidate_record: Mapping[str, Any], *, top_k: int 
             alike = facts[n][2] and facts[m][2] and len(facts[n][2] & facts[m][2]) / len(facts[n][2] | facts[m][2]) > 0.7
             differ = facts[n][0] != facts[m][0] or facts[n][1] != facts[m][1]
             both_normative = support.authority == other.authority == "normative" and support.outcome != other.outcome
-            if conflict_signal(support.view.text, other.view.text, bool((alike and differ) or both_normative)):
+            with cloud_consent.request_sources(refs):
+                conflict = conflict_signal(support.view.text, other.view.text, bool((alike and differ) or both_normative))
+            if conflict:
                 conflicts.append(other.passage_id)
         out.append(support.model_copy(update={"conflicts": tuple(conflicts)}))
     return out

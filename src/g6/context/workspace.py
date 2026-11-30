@@ -188,8 +188,12 @@ class Workspace:
             if len(matched) >= limit:
                 break
         from g6.core import semantic
-        reading = semantic.decide("retrieval", query, matched[:limit],
-                    [semantic.Candidate(str(n), item.value) for n, item in enumerate(items)])
+        from g6.core import cloud_consent as cloud
+        with cloud.request_sources(cloud.boundary_sources(directories=(self.root,))):
+            reading = semantic.decide("retrieval", query, matched[:limit],
+                        [semantic.Candidate(str(n), item.value) for n, item in enumerate(items)])
+        for item in items:
+            item.metadata["mechanisms"] = semantic.mechanisms()
         return [items[int(key)] for key in dict.fromkeys(reading.value)][:limit]
 
 

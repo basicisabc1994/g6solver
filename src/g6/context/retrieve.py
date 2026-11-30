@@ -56,11 +56,13 @@ class Retrieval:
     missing_roots: tuple[str, ...] = ()
     skipped_suffix: int = 0
     suffixes: tuple[str, ...] = ()
+    mechanisms: tuple[dict[str, Any], ...] = ()
 
     def summary(self) -> dict[str, Any]:
         return {"candidates": len(self.candidates), "files_scanned": self.files_scanned, "truncated": self.truncated,
                 "capped": self.capped, "unreadable": self.unreadable, "missing_roots": list(self.missing_roots),
-                "skipped_suffix": self.skipped_suffix, "suffixes": list(self.suffixes)}
+                "skipped_suffix": self.skipped_suffix, "suffixes": list(self.suffixes),
+                "mechanisms": list(self.mechanisms)}
 
 
 def query_terms(query: str) -> list[str]:
@@ -169,13 +171,15 @@ class Retriever:
         choices = list(pool.values())[:cap]
         ids = {h.identity: str(n) for n, h in enumerate(choices)}
         floor = [ids[h.identity] for h in handles if h.identity in ids]
-        reading = semantic.decide("retrieval", query, floor,
-                    [semantic.Candidate(str(n), h.summary) for n, h in enumerate(choices)])
+        from g6.core import cloud_consent as cloud
+        with cloud.request_sources(cloud.boundary_sources(directories=self.roots)):
+            reading = semantic.decide("retrieval", query, floor,
+                        [semantic.Candidate(str(n), h.summary) for n, h in enumerate(choices)])
         if reading.by != "floor":
             handles = [choices[int(key)] for key in dict.fromkeys(reading.value)][:cap]
         return Retrieval(query=query, candidates=tuple(handles), files_scanned=len(files), truncated=truncated,
                          capped=capped, unreadable=unreadable, missing_roots=missing, skipped_suffix=skipped,
-                         suffixes=tuple(sorted(self.suffixes)))
+                         suffixes=tuple(sorted(self.suffixes)), mechanisms=tuple(semantic.mechanisms()))
 
     def is_candidate(self, handle: RepositoryHandle, query: str, *, budget: int = 4000) -> bool:
         """Whether the live filesystem produces ``handle`` for ``query`` (recomputed, never taken from a packet)."""
