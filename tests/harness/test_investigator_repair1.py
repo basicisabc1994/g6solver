@@ -8,7 +8,7 @@ from pathlib import Path
 import shutil
 import sys
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from types import SimpleNamespace
 import uuid
 
@@ -788,11 +788,108 @@ def test_k4_every_quote_is_checked_and_empty_kept_quotes_are_vacuous(kit):
     assert len(kit.runs) == 6
 
 
+@pytest.mark.parametrize("cls", [component_process.ExecutionInterrupted, component_process.ContainmentFailure])
+def test_r2_factory_operator_and_cleanup_exceptions_leave_investigate(cls):
+    def factory():
+        raise cls("stop")
+    with pytest.raises(cls):
+        inv.investigate(None, ISSUE, session_factory=inv.SessionFactory({"codex": factory}),
+                        budget=inv.InvestigationBudget())
+
+
+def test_r2_patch_side_cannot_start_after_base_spends_its_minimum_time(monkeypatch):
+    now, runs = [100.0], []
+    monkeypatch.setattr(inv.time, "monotonic", lambda: now[0])
+    # This budget-only check supplies admitted bytes without doing any filesystem work.
+    monkeypatch.setattr(inv, "_workspace", lambda *a: nullcontext(Path("unused-workspace")))
+    monkeypatch.setattr(inv, "_inventory", lambda *a: {})
+    monkeypatch.setattr(inv, "_prepare", lambda *a: (ISSUE, ""))
+    monkeypatch.setattr(inv, "_context", lambda *a: ({}, [], {}))
+    monkeypatch.setattr(inv, "_admit", lambda *a: ([(inv.Probe.model_validate(probe()), SOURCE)], False))
+    def run(*args, at_base, seconds):
+        runs.append((at_base, seconds))
+        now[0] += 16.0
+        return ("failed" if at_base else "passed"), None
+    monkeypatch.setattr(inv, "_run", run)
+    report = inv.investigate(SimpleNamespace(repo=Path("unused-repo")), ISSUE,
+                             session_factory=inv.SessionFactory({"codex": lambda: inv.ScriptedSession([])}),
+                             budget=inv.InvestigationBudget(wall_s=20, run_timeout_s=30))
+    assert runs == [(True, 20)] and report.runs_used == 1
+    assert report.results[0]["base"] == "failed" and report.results[0]["patch"] == "not_run"
+    assert report.stop_reason == "wall-clock limit"
+
+
+@pytest.mark.parametrize("sentence", [
+    'G6 itself reports "could not reproduce" when no symptom probe failed at base; then skip class 1.',
+    'Import what only the patch has inside the test function; a file that cannot be imported at the base did not run there.',
+    'An id or a path of a probe that ran is refused, with paths compared without regard to case.',
+    'The check is of spelled names; a probe is code a model wrote and runs only inside the operating-system boundary.',
+])
+def test_r2_prompt_ruling_sentences_are_exact(sentence):
+    assert sentence in inv.PLAN.read_text(encoding="utf-8")
+
+
+def test_r2_public_text_preserves_authored_absolute_looking_text():
+    for text in ("/api/users returns an error", "C:/example is an input", "\\\\server is an input"):
+        assert inv._public_text(text, scrub=False) == text
+
+
+def test_r2_request_scrubs_only_its_own_roots_and_reports_changed_inputs():
+    workspace = Path("/tmp/g6_repo_copy_example")
+    repo = Path("/person/project")
+    issue = "/api/users fails in " + workspace.as_posix() + "/patch"
+    diff = "--- a/src/tmp_utils.py\n+ROOT = '" + repo.as_posix() + "'\n"
+    report = inv.InvestigationReport(results=[dict(probe=dict(target=issue, rationale=diff))])
+    request = inv._request(SimpleNamespace(repo=repo), workspace, issue, diff, "plan", 1, 30, report,
+                           ({"authored": "/api/users"}, [{"text": "/tmp is an input"}], {}))
+    assert request.issue == "/api/users fails in [LOCAL PATH]/patch"
+    assert request.diff == "--- a/src/tmp_utils.py\n+ROOT = '[LOCAL PATH]'\n"
+    assert request.change_map == {"authored": "/api/users"}
+    assert request.grep == [{"text": "/tmp is an input"}]
+    assert request.results[0]["probe"] == dict(target=request.issue, rationale=request.diff)
+    assert report.not_reached == ["path scrubbing changed the issue or diff"]
+    inv._request(SimpleNamespace(repo=repo), workspace, issue, diff, "plan", 2, 30, report, ({}, [], {}))
+    assert report.not_reached == ["path scrubbing changed the issue or diff"]
+
+
+def test_r2_quotes_are_checked_against_the_issue_sent_to_the_model(kit):
+    quoted = "api_key=PLANTED-REPAIR2-KEY is the rule"
+    report, session = kit.investigate([write([probe() | dict(quotes=[quoted])])], issue=quoted)
+    assert quoted not in session.requests[0].issue
+    assert report.results[0]["quotes_verified"] is False
+
+
+@pytest.mark.parametrize("change,rule", [
+    ({"PLANTED_EXTRA_FIELD": "PLANTED_VALUE"}, "extra fields are forbidden"),
+    ({"id": "PLANTED BAD ID"}, "id must match [a-z0-9_-]{1,64} (field: id)"),
+    ({"kind": "PLANTED_KIND"}, "kind must be symptom, variant, sibling or kept (field: kind)"),
+    ({"rationale": "PLANTED_VALUE" * 40}, "rationale must be at most 400 characters (field: rationale)"),
+    ({"path": "tests/../test_PLANTED.py"}, "path must name a new test_*.py inside tests (field: path)"),
+    ({"quotes": []}, "quotes must match the probe kind"),
+    ({"kind": "kept", "quotes": ["PLANTED_QUOTE"]}, "quotes must match the probe kind"),
+])
+def test_r2_record_refusal_names_the_schema_rule_without_record_text(change, rule):
+    with pytest.raises(ValidationError) as caught:
+        inv.Probe.model_validate(probe() | change)
+    reason = inv._record_refusal(caught.value)
+    assert reason == "record refused (ValidationError): " + rule
+    assert "PLANTED" not in reason
+
+
+def test_r2_empty_copy_origins_refused_before_source_declaration(monkeypatch):
+    from g6.harness import completion_loop as loop
+    def reached(*args, **kwargs):
+        pytest.fail("an empty origin declaration reached the sharing boundary")
+    monkeypatch.setattr(loop.cloud, "boundary_sources", reached)
+    with pytest.raises(ValueError, match="copy_origins must declare at least one folder"):
+        loop.ToolSession("").run("offline prompt", Path("unused"), Path("unused"), 30, copy_origins=())
+
+
 def test_s3_validator_keys_and_values_do_not_leave_in_a_refusal(kit):
     records = [probe(), probe("junk") | dict(k00000="Z:/person-private-folder/value")]
     report, session = kit.investigate([write(records), write([])])
     reason = next(row["reason"] for row in report.refused if row["id"] == "junk")
-    assert reason == "investigation unavailable (ValidationError)"
+    assert reason == "record refused (ValidationError): extra fields are forbidden"
     assert "k00000" not in reason and "person-private-folder" not in reason
     assert session.requests[1].refused[0]["reason"] == reason
 
