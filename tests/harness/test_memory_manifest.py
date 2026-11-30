@@ -19,6 +19,9 @@ class Boundary:
         from g6.harness.workflow.typed_schema import validate
         assert validate(kind, {**data, 'w_version': 1, 'session_id': D, 'seq': 0, 'phase': 'repair'}) == ()
         self.events.append((kind, data))
+        # R-F12: the real boundary answers with a WriteResult
+        from g6.harness.workflow.typed_writer import WriteResult
+        return WriteResult('written')
 
 
 def memory():

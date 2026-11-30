@@ -51,6 +51,11 @@ def _relative(value):
     return value
 
 
+def _home(path):
+    path = Path(os.path.abspath(path))
+    return path.parent.resolve() / path.name
+
+
 @dataclass(frozen=True)
 class HomeScope:
     home: Path
@@ -58,7 +63,7 @@ class HomeScope:
 
     def __post_init__(self):
         _hash(self.scope_id)
-        object.__setattr__(self, 'home', Path(self.home).absolute())
+        object.__setattr__(self, 'home', _home(self.home))
 
 
 @dataclass(frozen=True)
@@ -98,14 +103,22 @@ class Manifest:
 
     @property
     def sha256(self):
-        return digest(['g6.memory_manifest.v1', self.scope_id, [f.body() for f in self.files]])
+        bodies = [f.body() for f in self.files]
+        if self.status in ('contaminated', 'unreadable'):
+            return digest(['g6.memory_manifest.incomplete.v1', self.scope_id, self.status, bodies])
+        return digest(['g6.memory_manifest.v1', self.scope_id, bodies])
 
     @property
     def writable(self):
-        paths = [f.path for f in self.files]
-        return (self.status in ('valid', 'empty') and (self.status == 'empty') == (not self.files)
-                and paths == sorted(set(paths)) and len(paths) <= MAX_FILES
-                and sum(f.length for f in self.files) <= MAX_BYTES and self.entries <= MAX_METHODS)
+        return _fits(self, total_bound=True)
+
+
+def _fits(manifest, *, total_bound):
+    paths = [f.path for f in manifest.files]
+    return (manifest.status in ('valid', 'empty') and (manifest.status == 'empty') == (not manifest.files)
+            and paths == sorted(set(paths)) and len(paths) <= MAX_FILES
+            and (not total_bound or sum(f.length for f in manifest.files) <= MAX_BYTES)
+            and manifest.entries <= MAX_METHODS)
 
 
 def _path(scope, relative):
@@ -118,8 +131,7 @@ def _path(scope, relative):
 
 
 def _identity(found):
-    return (found.st_dev, found.st_ino, found.st_mode, found.st_nlink, found.st_size, found.st_mtime_ns,
-            found.st_ctime_ns)
+    return (found.st_dev, found.st_ino, found.st_mode, found.st_nlink, found.st_size, found.st_mtime_ns)
 
 
 def _read(scope, relative):
@@ -139,12 +151,40 @@ def _read(scope, relative):
     return File(relative, stat.S_IFREG | stat.S_IMODE(before.st_mode), len(data), hashlib.sha256(data).hexdigest()), data
 
 
+def _read_member(scope, relative, path):
+    """Read a listed member without listing its parents again."""
+    before = plain_file(path)
+    if before.st_size > MAX_BYTES:
+        raise ValueError('store size limit')
+    descriptor = os.open(path, os.O_RDONLY | getattr(os, 'O_BINARY', 0) | getattr(os, 'O_NOFOLLOW', 0))
+    with os.fdopen(descriptor, 'rb') as stream:
+        if _identity(os.fstat(stream.fileno())) != _identity(before):
+            raise ValueError('learning file changed while opening')
+        data = stream.read(before.st_size + 1)
+        if len(data) != before.st_size or _identity(os.fstat(stream.fileno())) != _identity(before):
+            raise ValueError('learning file changed while reading')
+    path = contained(scope.home, relative, refuse_links=True)
+    if _identity(plain_file(path)) != _identity(before):
+        raise ValueError('learning path changed while reading')
+    return File(relative, stat.S_IFREG | stat.S_IMODE(before.st_mode), len(data), hashlib.sha256(data).hexdigest()), data
+
+
+def _coordination(relative):
+    relative = relative.casefold()
+    return (relative == 'distill/failure_records.lock' or relative.startswith('distill/authority_intent.')
+            or any(part.startswith('.authority-undo-') for part in relative.split('/')))
+
+
 def snapshot(home_scope: HomeScope) -> Manifest:
     """Hash every regular file in the closed learning allowlist, including additions.
 
     Missing roots mean an empty store. Unsafe membership is contaminated; failed
     reads are unreadable. Neither result grants a writable scope.
     """
+    return _scan(home_scope, total_bound=True)
+
+
+def _scan(home_scope, *, total_bound):
     files, total = [], 0
     try:
         for root in ROOTS:
@@ -153,29 +193,42 @@ def snapshot(home_scope: HomeScope) -> Manifest:
                 relative = pending.pop()
                 # Coordination and frozen evaluator artifacts are not learning
                 # bytes. Pending undo is never a carryable committed snapshot.
-                if relative in ('distill/failure_records.lock', 'distill/held_out'):
+                if relative == 'distill/held_out':
                     continue
-                if relative.startswith('distill/authority_intent.') or '/.authority-undo-' in relative:
+                if _coordination(relative):
+                    if relative.casefold() == 'distill/failure_records.lock':
+                        continue
                     raise OSError('uncommitted store')
                 if len(files) + len(pending) > MAX_FILES:
                     raise ValueError('store file limit')
-                path = _path(home_scope, relative)
+                _relative(relative)
+                path = (_path(home_scope, relative) if relative == root else
+                        contained(home_scope.home, relative, refuse_links=True))
                 try:
                     info = os.lstat(path)
                 except FileNotFoundError:
                     if relative == root:
                         continue
                     raise  # a listed member disappeared, never silently omit it
+                if (stat.S_ISLNK(info.st_mode) or getattr(info, 'st_file_attributes', 0)
+                        & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+                    raise ValueError('unsafe learning member')
                 if stat.S_ISDIR(info.st_mode):
+                    if relative != root:
+                        path = _path(home_scope, relative)
                     with os.scandir(path) as stream:
                         names = sorted(child.name for child in stream)
+                    if len({name.casefold() for name in names}) != len(names):
+                        raise ValueError('case aliases in learning store')
                     if len(names) + len(pending) + len(files) > MAX_FILES:
                         raise ValueError('store file limit')
                     pending.extend(relative + '/' + name for name in names)
                 else:
-                    entry, _ = _read(home_scope, relative)
+                    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                        raise ValueError('unsafe learning member')
+                    entry, _ = _read_member(home_scope, relative, path)
                     total += entry.length
-                    if total > MAX_BYTES:
+                    if total_bound and total > MAX_BYTES:
                         raise ValueError('store size limit')
                     files.append(entry)
         return Manifest(home_scope.scope_id, tuple(sorted(files, key=lambda f: f.path)), 'valid' if files else 'empty')
@@ -189,13 +242,18 @@ def snapshot(home_scope: HomeScope) -> Manifest:
 
 
 def chain(previous_after: Manifest | None, before: Manifest) -> Manifest:
-    if not before.writable:
+    return _chain(previous_after, before, total_bound=True)
+
+
+def _chain(previous_after, before, *, total_bound):
+    if not _fits(before, total_bound=total_bound):
         return replace(before, status=before.status if before.status in ('contaminated', 'unreadable') else 'gap')
     if previous_after is None:
         return before if before.status == 'empty' else replace(before, status='gap')
     if previous_after.scope_id != before.scope_id:
         return replace(before, status='contaminated', previous_after_sha256=previous_after.sha256)
-    status = before.status if previous_after.writable and previous_after.sha256 == before.sha256 else 'gap'
+    status = before.status if (_fits(previous_after, total_bound=total_bound)
+                               and previous_after.sha256 == before.sha256) else 'gap'
     return replace(before, status=status, previous_after_sha256=previous_after.sha256)
 
 
@@ -214,7 +272,7 @@ def _allowed(scope, learning_allowed: Callable[[], bool]):
     if (not callable(learning_allowed) or learning_allowed() is not True
             or os.environ.get('G6_LEARNING', '').lower() == 'off'):
         raise ValueError('learning held')
-    if scope.home != g6_home().absolute():
+    if scope.home != _home(g6_home()):
         raise ValueError('learning write outside current G6_HOME')
 
 
@@ -247,6 +305,8 @@ def validate_backup(bundle: dict, scope_id: str) -> tuple[tuple[File, bytes], ..
         if not isinstance(row, dict) or set(row) != {'path', 'mode', 'length', 'sha256', 'data'}:
             raise ValueError('invalid backup file')
         entry = File(row['path'], row['mode'], row['length'], row['sha256'])
+        if _coordination(entry.path):
+            raise ValueError('backup names a coordination file')
         if not isinstance(row['data'], str) or len(row['data']) > (MAX_BYTES + 2) // 3 * 4:
             raise ValueError('backup byte limit')
         try:
@@ -272,17 +332,20 @@ def restore(scope: HomeScope, bundle: dict, *, boundary: EventBoundary, learning
     """
     values = validate_backup(bundle, scope.scope_id)
     _allowed(scope, learning_allowed)
+    with failure_writer(reading=True):
+        pass
     before = chain(None, snapshot(scope))
     if before.status != 'empty' or not before.writable:
         raise ValueError('restore requires an empty learning store')
-    record(boundary, before, 'before')
+    if not _stored(record(boundary, before, 'before')):
+        raise ValueError('learning event not recorded')
     with failure_writer():
         for entry, raw in values:
             _allowed(scope, learning_allowed)
             path = _path(scope, entry.path)
             path.parent.mkdir(parents=True, exist_ok=True)
             path = _path(scope, entry.path)
-            retain_before_write(path, after=raw)
+            retain_before_write(path)
             with path.open('xb') as stream:
                 stream.write(raw)
                 stream.flush()
@@ -291,8 +354,15 @@ def restore(scope: HomeScope, bundle: dict, *, boundary: EventBoundary, learning
             if observed != entry:
                 raise ValueError('restored file mode or bytes differ')
     after = snapshot(scope)
-    record(boundary, after, 'after')
+    if not _stored(record(boundary, after, 'after')):
+        raise ValueError('restore committed; its after event is not recorded')
+    if not after.writable or after.sha256 != bundle['manifest_sha256']:
+        raise ValueError('restored store differs from its bundle')
     return after
+
+
+def _stored(result):
+    return getattr(result, 'status', None) in ('written', 'duplicate')
 
 
 @dataclass(frozen=True)
@@ -354,17 +424,22 @@ def remove(scope: HomeScope, entries, selected, *, boundary: EventBoundary,
            reason='explicit_delete') -> Removal:
     if reason not in ('expiry', 'explicit_delete', 'store_reset'):
         raise ValueError('invalid removal reason')
+    entries = tuple(entries)
     candidates, retained = plan_removal(entries, selected)
     _allowed(scope, learning_allowed)
-    before = chain(previous_after, snapshot(scope))
-    if not before.writable:
+    with failure_writer(reading=True):
+        pass
+    before = _chain(previous_after, _scan(scope, total_bound=False), total_bound=False)
+    if not _fits(before, total_bound=False):
         raise ValueError('learning manifest is not writable')
-    # Validate the whole deletion set before removing any member.
+    # Validate every dependency, including references from unselected rows.
     known = {file.path: file for file in before.files}
-    for path in candidates:
-        if path not in known:
-            raise ValueError('deletion dependency absent from manifest')
-    record(boundary, before, 'before')
+    for entry in entries:
+        for path in entry.files:
+            if path not in known:
+                raise ValueError('deletion dependency absent from manifest')
+    if not _stored(record(boundary, before, 'before')):
+        raise ValueError('learning event not recorded')
     removed = []
     with failure_writer():
         for relative in candidates:
@@ -376,10 +451,11 @@ def remove(scope: HomeScope, entries, selected, *, boundary: EventBoundary,
             retain_before_write(path, after=None)
             path.unlink()
             removed.append(relative)
-    after = snapshot(scope)
-    record(boundary, after, 'after')
-    status = 'partial' if retained else 'complete'
-    boundary.write('memory_removed', dict(scope_id=scope.scope_id, reason=reason,
+    after = _scan(scope, total_bound=False)
+    after_stored = _stored(record(boundary, after, 'after'))
+    status = ('error' if not after_stored or not _fits(after, total_bound=False) else
+              'partial' if retained else 'complete')
+    removed_stored = _stored(boundary.write('memory_removed', dict(scope_id=scope.scope_id, reason=reason,
         removed=len(removed), retained_dependencies=len(retained), manifest_sha256=after.sha256,
-        status=status if after.writable else 'error'))
-    return Removal(tuple(removed), retained, status if after.writable else 'error')
+        status=status)))
+    return Removal(tuple(removed), retained, status if removed_stored else 'error')
