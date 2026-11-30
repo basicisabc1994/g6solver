@@ -12,8 +12,9 @@ import pytest
 from g6.core import llm
 
 
-def test_default_provider_is_none_and_refuses_explicitly() -> None:
+def test_default_without_an_installed_host_refuses_explicitly() -> None:
     caller = llm.provider_from_env({})
+    assert caller.model_selection["reason"] == "no_installed_host"
     with pytest.raises(llm.LLMError, match="G6_E_NO_MODEL"):
         caller.complete("s", "u")
 
