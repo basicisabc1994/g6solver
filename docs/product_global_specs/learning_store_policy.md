@@ -101,7 +101,7 @@ nor `G6_LEARNING=off` stops them.
 
 Limit: `restore` and `remove` act only when the workflow record stores their
 BEFORE event; with the record switched off, or on a run the record never started,
-they refuse and change nothing beyond completing pending transaction recovery.
+they refuse and change nothing beyond taking the writers' lock and completing pending transaction recovery.
 Only `written` and `duplicate` count as stored;
 `missing`, `off`, no answer and any other answer do not.
 
@@ -124,7 +124,10 @@ after the commit: the bytes stay, and the AFTER event records them when stored.
 
 Limit: a process that dies after `remove` or `restore` commits and before it
 records AFTER (and, for removal, `memory_removed`) leaves the change unrecorded;
-the next chain reads it as a `gap`, so it fails closed.
+a later `remove` given the last recorded AFTER reads it as a `gap` and refuses.
+`restore` takes no anchor: after an unrecorded removal that left the store empty, it proceeds.
+A death after AFTER is stored and before `memory_removed` leaves the erasure
+recorded only by its AFTER manifest; the next chain is `valid`.
 
 Limit: `restore` also rewrites its intent before each file, so its cost grows
 with the square of the file count.
