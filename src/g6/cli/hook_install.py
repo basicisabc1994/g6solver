@@ -4,6 +4,9 @@
 The client adapter owns event/configuration shapes. This module edits JSON objects
 and arrays, without serialising the person's existing entries again. Removal
 restores prior bytes on a match, otherwise removes only exactly matching groups.
+
+Limit: after a stale receipt is set aside, the new receipt's `before` is the file without G6's older entries, so a
+later removal leaves the file without them, not as it was before G6's first install.
 """
 from __future__ import annotations
 
@@ -276,6 +279,7 @@ def offer(target: Path, config: dict, ask, say, *, code: str, trust: str, remove
             return False
         return True
 
+    receipt_restore_failure = ""
     try:
         seen = _checked(target)
         data = seen[2] if seen else None
@@ -379,6 +383,13 @@ def offer(target: Path, config: dict, ask, say, *, code: str, trust: str, remove
         except (_LeftAlone, OSError, ValueError, TypeError, KeyError, RecursionError):
             if not remove:
                 discard()
+                if has_receipt and held is not None:
+                    try:
+                        fd = os.open(receipt, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o600)
+                        with os.fdopen(fd, "wb") as stream:
+                            stream.write(held[2])
+                    except (OSError, ValueError, TypeError):
+                        receipt_restore_failure = f"; G6's record of its earlier entries could not be put back at {receipt}"
             raise
         say(f"G6's hook commands {'were removed from' if remove else 'were written to'} {target}.")
         if remove:
@@ -390,5 +401,6 @@ def offer(target: Path, config: dict, ask, say, *, code: str, trust: str, remove
     except RejectedKeys as exc:
         refused(str(exc))
     except (_LeftAlone, OSError, ValueError, TypeError, KeyError, RecursionError) as exc:
-        refused(str(exc) if isinstance(exc, _LeftAlone) else f"the hook edit could not finish ({type(exc).__name__})")
+        refused((str(exc) if isinstance(exc, _LeftAlone) else f"the hook edit could not finish ({type(exc).__name__})")
+                + receipt_restore_failure)
     return False
