@@ -11,8 +11,8 @@ responsible for consent, approved source routes, receipt authentication, scope a
 returns it. Custody finds the home through the same `state_path`, so the folder is accepted however G6_HOME is
 spelled, including through a link or a short name. A link or short name for the home or any folder above it is
 `unsafe_path`; a short name, `..` or (on Windows) case variant of the two names below the home, once they exist, is
-read as that same folder. A case variant of a session folder not yet made is `unsafe_path`; on POSIX a case variant
-names another folder and is `unsafe_path`. Other folders, linked ancestors in the supplied spelling, reparse points, hard-linked files
+read as that same folder (unless that folder is case-sensitive, when it is `unsafe_path`). A case variant of a name
+not yet made is `unsafe_path`; on POSIX a case variant is `unsafe_path`. Other folders, linked ancestors in the supplied spelling, reparse points, hard-linked files
 and nonregular existing files are refused through the existing storage guards. A folder that is no path is `io`.
 The host, rather than task/model/tool data, chooses the folder and identities. Product G6_HOME must be outside
 the editable repository; tests intentionally use the owner-authorized in-tree home.
@@ -59,7 +59,7 @@ address; output and manifest reservations are charged again.
 Only indices for the same review are serialised together. Retention/deletion of the enclosing completion session
 is the integrator's responsibility; no new global store or cleanup policy is installed here.
 
-Limit: a review whose first reservation was interrupted between its two writes keeps no further custody; later saves for that review answer `io`.
+Limit: a review whose reservation was interrupted between the index's two writes keeps no further custody; its later saves answer `io` (first reservation) or `digest_mismatch` (a later one).
 
 `Saved` carries `check_sha256`, `manifest_sha256`, `source_bytes` (distinct source bytes in this save), `artifacts`
 (distinct source/output blobs plus manifest in this save), `status`, `reason`, `incomplete`, `output_bytes`

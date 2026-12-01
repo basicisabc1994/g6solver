@@ -3,7 +3,7 @@
 
 The host supplies the folder and review/patch identities, never a model path. The existing session folder lock
 serialises writers. Reservations precede publication: a failed save can consume budget, never replenish it.
-Limit: a review whose first reservation was interrupted between its two writes keeps no further custody; later saves for that review answer `io`.
+Limit: a review whose reservation was interrupted between the index's two writes keeps no further custody; its later saves answer `io` (first reservation) or `digest_mismatch` (a later one).
 """
 from __future__ import annotations
 
@@ -221,7 +221,11 @@ def save(folder, check_source: bytes, manifest: Mapping) -> Saved:
                          len(blobs) + len(output_blobs) + 1, "saved", "none",
                          any(row["incomplete"] for row in retained.values()), used, patch)
     except Exception as exc:  # K13: any failure, a host object's own included, is a closed reason
-        return Saved(check_hash, _ZERO, 0, 0, "error", _reason(exc), artifact_sha256=error.artifact_sha256)
+        try:
+            reason = _reason(exc)
+        except Exception:
+            reason = "io"
+        return Saved(check_hash, _ZERO, 0, 0, "error", reason, artifact_sha256=error.artifact_sha256)
 
 
 def _manifests(root: Path) -> list[Path]:
