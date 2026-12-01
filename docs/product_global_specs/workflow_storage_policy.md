@@ -137,8 +137,9 @@ deletion row uses the existing receipt-lock hold when there is one.
 Expiry holds each chain's lock from its age check through removal of the file and its head, leaving its lock file.
 Limit: while an export or corrections run holds the receipt lock, a deletion or expiry started meanwhile waits up
 to the lock's timeout and then replies `incomplete` or removes nothing; on a large record this can happen.
-Likewise an export or corrections started while a deletion, an expiry or another export holds that lock waits up
-to the lock's timeout and then replies `incomplete`; asking again works.
+Likewise an export or corrections started while a deletion, an expiry, another export or corrections holds that
+lock waits up to the lock's timeout and then replies `incomplete`; through g6_workflow_export and g6_workflow_correct
+the wait is up to twice the lock's timeout because their expiry waits first; asking again works.
 
 - **Look.** G6 writes `inspection.json` in the project folder: every task, its runs in order, each entry with where
   it came from (observed by G6, confirmed by you, a label someone attributed, or derived by a rule), and repeated
@@ -195,11 +196,15 @@ Receipt retention and deletion's receipt updates share the same receipt lock. If
 fails before removal begins, nothing is removed and no new line is required.
 If receipts.jsonl cannot be read because of a file error or because it is not a plain file (for example, it has a
 second name), deletion is incomplete before removal and expiry skips receipt retention; the earlier receipts are kept.
+Cost: until receipts.jsonl is put right by hand (for example, its other name removed), deletion and expiry remove
+nothing from it, receipt lines past their period stay, and a deletion replies `incomplete`; once it is put right,
+asking again finishes the deletion.
 Expiry takes the receipt lock before it removes anything; while the lock is busy it
 removes nothing. A file it cannot remove is left for the next expiry, and its receipt counts what was removed.
 If the G6 process ends during an expiry, or the receipt cannot be written after it, that expiry leaves no
 receipt line.
-Cost: receipts can miss an expiry; nothing is kept longer because of it.
+Cost: receipts can miss an expiry; this alone keeps nothing longer, except for receipt lines kept when
+receipts.jsonl cannot be read, as stated above.
 If an existing receipt lock path is not a regular file, or the receipt lock file cannot be opened at all, neither
 a deletion nor an expiry removes anything.
 When that lock path exists and `lstat` says it is not a regular file (anything but a regular file: a folder or
