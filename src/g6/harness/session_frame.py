@@ -495,6 +495,33 @@ class Frame:
         except Exception:
             pass
 
+    def _read_state(self):
+        path = self._state_path()
+        if not os.path.lexists(path):
+            return None
+        if plain_file(path).st_size > _MAX_MANIFEST_BYTES:
+            raise ValueError
+        with path.open("rb") as handle:
+            raw = handle.read(_MAX_MANIFEST_BYTES + 1)
+        if len(raw) > _MAX_MANIFEST_BYTES:
+            raise ValueError
+        body = json_value(raw)
+        if (set(body) - {"held"} != {"schema", "baseline", "previous"}
+                or body["schema"] != "g6.session_frame.manifest.v1" or type(body.get("held", False)) is not bool):
+            raise ValueError
+        return body
+
+    def _saved_held(self):
+        try:
+            body = self._read_state()
+            if body is not None:
+                self._decode_manifest(body["baseline"])
+                self._decode_manifest(body["previous"])
+                return body.get("held", False)
+        except Exception:
+            pass
+        return False
+
     def _restore(self):
         try:
             events = self._events()
@@ -503,19 +530,9 @@ class Frame:
                 or e.kind == "protected_breach" and e.data["action"] == "stop_improvement" for e in events)
             self._newest = max((e for e in events if e.kind == "protected_snapshot"),
                                key=lambda e: e.data["seq"], default=None)
-            path = self._state_path()
-            if not os.path.lexists(path):
+            body = self._read_state()
+            if body is None:
                 return
-            if plain_file(path).st_size > _MAX_MANIFEST_BYTES:
-                raise ValueError
-            with path.open("rb") as handle:
-                raw = handle.read(_MAX_MANIFEST_BYTES + 1)
-            if len(raw) > _MAX_MANIFEST_BYTES:
-                raise ValueError
-            body = json_value(raw)
-            if (set(body) - {"held"} != {"schema", "baseline", "previous"}
-                    or body["schema"] != "g6.session_frame.manifest.v1" or type(body.get("held", False)) is not bool):
-                raise ValueError
             self._held = self._held or body.get("held", False)
             self._breached = self._breached or self._held
             self._baseline = self._decode_manifest(body["baseline"])
@@ -575,6 +592,8 @@ class Frame:
     def _persist(self):
         from g6.harness.workflow._store import plain, write_whole
 
+        self._held = self._held or self._saved_held()
+        self._breached = self._breached or self._held
         if not self._state_valid:
             raise ValueError("damaged frame state remains held")
         path = self._state_path()

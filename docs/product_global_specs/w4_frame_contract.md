@@ -202,9 +202,11 @@ requires complete matching baseline/current manifests,
 stored observations, readable state, and no previously observed drift. Missing
 baseline, partial scans, changed scope/bytes, record off/failure, monitor off or
 `G6_LEARNING=off` holds learning. A protected breach remains held when bytes are
-subsequently restored; it cannot be cleared by another hook.
-A new host session lifts the hold: its first before snapshot is a new baseline. Nothing a hook, a task text, a run or a process of the same session does lifts it, and neither does putting the bytes back.
-Limit: removing the session's `.frame.json` lifts a hold that was kept only there (a drift whose snapshot was never stored); if the save of that hold also fails, the hold is kept only in the process that saw the drift.
+subsequently restored; it cannot be cleared by another hook of the same project and session.
+A new host session lifts the hold: its first before snapshot is a new baseline. Nothing a hook, a task text, a run or a process of the same project and session does lifts it, and neither does putting the bytes back or removing the saved state.
+Limit: a hold whose snapshot was never stored is kept in the saved state; if the save of that hold also fails, the hold is kept only in the process that saw the drift.
+Limit: the hold is kept per project and session: a hook of the same host session bound to another project (another repository, or another worktree of one) takes its own baseline and can learn.
+A difference observed while the monitor is off (snapshot `off`) also sets the saved hold, so putting the bytes back before the monitor is switched on stays held.
 
 Manifest state is a bounded (16 MiB) canonical JSON artifact in
 the completion session folder, named by the digest of canonical JSON

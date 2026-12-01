@@ -1592,3 +1592,117 @@ def test_r3_1_unstored_drift_hold_survives_state_roundtrip(memory_writer, monkey
     assert json.loads(saved[-1])["held"] is True
     assert sf.Frame(boundary, Path.cwd(), H, attachments=()).learning_allowed() is False
     assert len([event for event in events if event.kind == "protected_snapshot"]) == 2
+
+
+# Follow-up (review 4 of 67e74604)
+
+
+@pytest.fixture
+def persisted_frames(memory_writer, monkeypatch):
+    """Real frame/writer decisions and state encoding, with only byte IO in memory."""
+    import io
+    from g6.harness.workflow import _store
+
+    sf = module()
+    held, _, _, _ = memory_writer
+    saved = []
+    path = SimpleNamespace(name="session.frame.json", with_name=lambda name: path,
+                           open=lambda mode: io.BytesIO(saved[-1].encode()))
+    monkeypatch.setenv("G6_WORKFLOW_RECORD", "on")
+    monkeypatch.setattr(sf.Frame, "_state_path", lambda self: path)
+    monkeypatch.setattr(sf.os.path, "lexists", lambda candidate: bool(saved))
+    monkeypatch.setattr(sf, "plain_file", lambda candidate: SimpleNamespace(st_size=len(saved[-1].encode())))
+    monkeypatch.setattr(_store, "plain", lambda candidate: False)
+    monkeypatch.setattr(_store, "write_whole", lambda candidate, body: saved.append(body))
+    snapshots(monkeypatch, manifest())
+    boundary = EventBoundary(held, H, "c" * 32, J, "repair")
+
+    def new_frame():
+        return sf.Frame(boundary, Path.cwd(), H, attachments=())
+
+    first = new_frame()
+    assert first.snapshot("before").snapshot.status == "written"
+    return first, new_frame, saved
+
+
+def test_r4_1_failed_save_cannot_clear_another_frames_saved_hold(persisted_frames, monkeypatch):
+    """A stale unsaved frame must merge the saved hold before it writes again."""
+    _, new_frame, saved = persisted_frames
+    sf = module()
+    server = new_frame()
+    persist = server._persist
+    calls = []
+
+    def fails_three_times():
+        calls.append(1)
+        if len(calls) <= 3:
+            raise OSError("simulated state save failure")
+        return persist()
+
+    monkeypatch.setattr(server, "_persist", fails_three_times)
+    assert server.snapshot("after").snapshot.status == "written"
+    assert calls == [1, 1, 1] and server._unsaved is True and server._held is False
+    hook = new_frame()
+    snapshots(monkeypatch, dataclasses.replace(manifest(), entries=()))
+    with monkeypatch.context() as failure:
+        original = sf.write
+
+        def unstored(boundary, kind, data, **kwargs):
+            if kind == "protected_snapshot":
+                return WriteResult("missing", missing=("append_failed",))
+            return original(boundary, kind, data, **kwargs)
+
+        failure.setattr(sf, "write", unstored)
+        seen = hook.snapshot("after")
+    assert seen.snapshot.status == "missing" and seen.difference.kinds == ("deletion",)
+    assert json.loads(saved[-1])["held"] is True
+    snapshots(monkeypatch, manifest())
+    assert server.snapshot("after").snapshot.status == "written"
+    assert len(calls) == 4 and server._unsaved is False
+    assert json.loads(saved[-1])["held"] is True, "stale frame cleared the saved hold"
+    assert server._held is True and server._breached is True
+    assert (server.learning_allowed(), new_frame().learning_allowed()) == (False, False)
+
+
+def rewrite_saved_state(saved, edit):
+    body = json.loads(saved[-1])
+    edit(body)
+    saved.append(json.dumps(body))
+
+
+def test_pin_three_field_state_reads_as_not_held(persisted_frames):
+    _, new_frame, saved = persisted_frames
+    rewrite_saved_state(saved, lambda body: body.pop("held"))
+    assert set(json.loads(saved[-1])) == {"schema", "baseline", "previous"}
+    later = new_frame()
+    assert later._state_valid is True and later._held is False
+    assert later.learning_allowed() is True
+
+
+@pytest.mark.parametrize("value", [0, 1, None, "true", [], {}], ids=["0", "1", "null", "str", "list", "dict"])
+def test_pin_non_boolean_held_is_damaged_state(persisted_frames, value):
+    _, new_frame, saved = persisted_frames
+    rewrite_saved_state(saved, lambda body: body.__setitem__("held", value))
+    later = new_frame()
+    assert later._state_valid is False and later.learning_allowed() is False
+
+
+def test_pin_extra_field_beside_held_is_damaged_state(persisted_frames):
+    _, new_frame, saved = persisted_frames
+    rewrite_saved_state(saved, lambda body: body.__setitem__("extra", False))
+    later = new_frame()
+    assert later._state_valid is False and later.learning_allowed() is False
+
+
+def test_pin_held_false_in_file_does_not_clear_memory(persisted_frames, monkeypatch):
+    first, _, saved = persisted_frames
+    snapshots(monkeypatch, dataclasses.replace(manifest(), entries=()))
+    with monkeypatch.context() as failure:
+        failure.setattr(module(), "write", lambda *args, **kwargs: WriteResult("missing"))
+        seen = first.snapshot("after")
+    assert seen.snapshot.status == "missing" and seen.difference.kinds == ("deletion",)
+    assert first._held is True and json.loads(saved[-1])["held"] is True
+    snapshots(monkeypatch, manifest())
+    rewrite_saved_state(saved, lambda body: body.__setitem__("held", False))
+    first._restore()
+    assert first._held is True and first._breached is True and first.learning_allowed() is False
