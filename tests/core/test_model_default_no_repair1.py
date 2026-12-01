@@ -41,6 +41,7 @@ def isolated(monkeypatch, tmp_path):
     # The defaults let the new tests run red on the unchanged base.
     monkeypatch.setattr(policy, '_NEGATIVES_IN_PROGRESS', {}, raising=False)
     monkeypatch.setattr(policy, '_FRESH_GRANTS', {}, raising=False)
+    monkeypatch.setattr(policy, '_NEGATIVE_GENERATIONS', {}, raising=False)
     monkeypatch.setattr(repair, '_LOCAL', policy._LOCAL_CONSENT)
     monkeypatch.setattr(repair, '_log', lambda row: None)
     monkeypatch.chdir(tmp_path)
@@ -171,9 +172,10 @@ def test_followup_h3_stale_accepted_dialog_explains_changed_state(monkeypatch):
     monkeypatch.setattr(adapter, 'request_consent', accept)
     reply = asyncio.run(tools()['g6_cloud_grant']('source-s', P, SimpleNamespace(session=object())))
     # follow-up (2026-12-02): stale-dialog reply reworded (ruling H-3)
+    # repair 1 (2026-12-02): stale reply no longer dated to the open dialog (ruling R2)
     assert reply['error'] == (
-        '[G6_E_CLOUD_CONSENT_REQUIRED] The sharing state changed while the dialog was open; '
-        'nothing was recorded and no data was sent. Ask again.')
+        '[G6_E_CLOUD_CONSENT_REQUIRED] The sharing state changed after this question was prepared; '
+        'the answer was not applied, nothing was recorded and no data was sent. Ask again.')
     assert not policy.is_granted('source-s', P)
 
 
@@ -183,6 +185,75 @@ def test_followup_l1_after_means_ledger_order_not_acceptance_time():
     assert sentence in (policy._decisions.__doc__ or '')
     contract = Path(__file__).resolve().parents[2] / 'docs/superpowers/specs/2026-11-17-model-on-by-default.md'
     assert sentence in contract.read_text(encoding='utf-8')
+    cost = ('Cost: the window lasts until the grant is written, including the time the grant waits '
+            'for a worker or for the consent lock.')
+    assert cost in ' '.join(contract.read_text(encoding='utf-8').split())
+
+
+@pytest.mark.parametrize('negative', ['revoke', 'veto'])
+def test_repair1_earlier_grant_cannot_become_fresh_after_unknown_home_no(monkeypatch, negative):
+    text = 'synthetic input written before the no'
+    scope = policy.input_source(text)
+    appended, release = threading.Event(), threading.Event()
+    append = policy._append
+    results, errors = [], []
+
+    def pause_after_append(ledger, kind, body):
+        append(ledger, kind, body)
+        if kind == 'grant':
+            appended.set()
+            assert release.wait(10), 'grant was not released'
+
+    def grant_in_worker():
+        try:
+            results.append(policy._grant(scope, P, '', 'person'))
+        except BaseException as exc:
+            errors.append(exc)
+
+    monkeypatch.setattr(policy, '_append', pause_after_append)
+    worker = threading.Thread(target=grant_in_worker)
+    worker.start()
+    try:
+        assert appended.wait(10), 'grant was not appended'
+        with monkeypatch.context() as patch:
+            def unavailable():
+                raise OSError('synthetic unknown home')
+            patch.setattr(policy, '_negative_home', unavailable)
+            if negative == 'revoke':
+                with pytest.raises(llm.LLMError, match=policy.STATE_UNAVAILABLE):
+                    policy.revoke('unrelated', P)
+            else:
+                # The adapter also records a veto if its decline worker never starts.
+                assert policy.unsaved_suspension(P, remember='decline') == 'decline'
+    finally:
+        release.set()
+        worker.join(10)
+    assert not worker.is_alive()
+    assert not errors, errors
+    assert results == ['granted']
+    assert policy.unsaved_suspension(P)
+    ref = policy.Source.text(scope, 'argument', text)
+    with pytest.raises(llm.LLMError, match=policy.REQUIRED):
+        with policy.admission(P, (ref,), policy.sha256(text), supplied=(scope,)):
+            pass
+    assert policy.disclosures() == []
+
+
+def test_repair1_second_pending_no_keeps_k6_exact_supplied_rule(monkeypatch):
+    with monkeypatch.context() as patch:
+        def unavailable():
+            raise OSError('synthetic unknown home')
+        patch.setattr(policy, '_negative_home', unavailable)
+        with pytest.raises(llm.LLMError, match=policy.STATE_UNAVAILABLE):
+            policy.revoke('unrelated', P)
+    text = 'synthetic exact supplied input after the failed no'
+    scope = policy.input_source(text)
+    assert policy._grant(scope, P, '', 'person') == 'granted'
+    policy._NEGATIVES_IN_PROGRESS[policy._negative_home(), P] = 1
+    ref = policy.Source.text(scope, 'argument', text)
+    with policy.admission(P, (ref,), policy.sha256(text), supplied=(scope,)):
+        pass
+    assert policy.disclosures()[-1]['sources'][0]['basis'] == 'client-supplied'
 
 
 def test_d3_unattributed_legacy_no_suspends_clients_without_withdrawing_grants(tmp_path):
