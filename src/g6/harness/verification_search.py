@@ -111,7 +111,7 @@ from pathlib import Path, PurePosixPath
 from types import SimpleNamespace
 from typing import Callable, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, ValidationError
 
 from g6.core import component_process
 from g6.core.ledger import digest
@@ -298,6 +298,12 @@ class ProposedCheck(BaseModel):
     file: str = Field(min_length=1, max_length=300)
     source: str = Field(min_length=1)
     test: str = Field(default="", max_length=300)
+    #: The template instance a compiled check came from (``Origin.instance``), set only by G6's own code and never
+    #: read from a request, so learning keeps it with the check it retains.
+    _instance: dict | None = PrivateAttr(default=None)
+    #: How its Origin judges it when that is not ``classify``'s way (``judge``, ``keep_observations``, ``patch_only``),
+    #: described so learning can restore it or, when it cannot, never runs the retained check as evidence.
+    _judging: dict | None = PrivateAttr(default=None)
 
 
 def _file_problem(file: str) -> str:
@@ -381,6 +387,8 @@ def placement(check: ProposedCheck) -> str:
 def placements(root: Path, checks: list[ProposedCheck]) -> dict[str, str]:
     """Each check's place in the copies (``placement``), by id, or a ``ValueError``: a folder on the way is a link or a
     file in the repository, or the folder G6 would make already exists there."""
+    if len({one.id for one in checks}) != len(checks):
+        raise ValueError("proposed and retained check ids must be unique")
     found: dict[str, str] = {}
     for one in checks:
         placed = placement(one)
@@ -515,7 +523,7 @@ def _run_check(change: repo_tests.Change, placed: str, source: str, node: str, *
     overlay = {} if owned else {placed: source}
     if at_base and not owned:
         return repo_tests.run_at_base(change, [node], roots=roots, timeout_s=timeout_s, overlay=overlay,
-                                     require_isolation=True)
+                                     require_isolation=True, receipt=True)
     deadline = time.monotonic() + timeout_s
     refused = {"verdict": "not_run", "said": NOT_THE_ARTEFACT, NOT_THE_ARTEFACT_KEY: True}
     try:
@@ -542,7 +550,8 @@ def _run_check(change: repo_tests.Change, placed: str, source: str, node: str, *
                 else:
                     ran = repo_tests._run(copy, [node], roots=roots, timeout_s=timeout_s, network=False, copied=True,
                                           python=repo_tests.interpreter(change.repo), scratch_dir=copy.parent,
-                                          deadline=deadline, require_isolation=True, links=report)
+                                          deadline=deadline, require_isolation=True, links=report, receipt=True,
+                                          _receipt_repository=change.repo)
             if expected is not None and ran.get("source_before") and ran["source_before"] != digest(copied):
                 return refused
             if expected is not None and not ran.get('source_before') and ran.get('verdict') in {'passed', 'failed'}:
@@ -551,6 +560,15 @@ def _run_check(change: repo_tests.Change, placed: str, source: str, node: str, *
             if expected is not None:
                 ran['execution_artifact'] = {'version': 'execution-run.v1', 'artifact_digest': digest(artefact),
                     'base_commit': change.base_commit if at_base else '', 'files': copied}
+            if owned:
+                from g6.workforce import receipt_store
+
+                try:
+                    ran['receipt'] = receipt_store._record_observation(change.repo, node, source, ran)
+                except (component_process.ExecutionInterrupted, component_process.ContainmentFailure):
+                    raise
+                except (OSError, ValueError):
+                    pass   # no receipt means no admitted learning; the observation's existing authority is unchanged
             return ran
     except (component_process.ExecutionInterrupted, component_process.ContainmentFailure):
         raise
@@ -669,6 +687,25 @@ def reading(ran: dict, node: str) -> dict:
     return error(f"its tests did not run to a pass or a fail ({verdict})")
 
 
+#: What one run's reading is evidence of (``evidence_class``).
+DEFECT, PASS = "defect", "pass"
+
+
+def evidence_class(found: dict) -> str:
+    """What one run's reading (``reading``, or one rebuilt from a receipt) is evidence of, the one rule every learning
+    and reproduction consumer reads it by: ``defect`` (its check failed in a run whose verdict is failed), ``pass``
+    (it passed in a run whose verdict is passed) or ``check_error``. A check whose own file was not collected
+    (``collection``), whatever the run's verdict, and any error, a probe's included, is ``check_error``: the cause can
+    be an import or a module this environment lacks, so it is never defect evidence (lead ruling, 2026-11-21). The
+    live search's classification (``classify``) is not this rule."""
+    result, verdict = found.get("result"), found.get("verdict")
+    if result == "passed" and verdict == repo_tests.PASSED:
+        return PASS
+    if result == "failed" and verdict == repo_tests.FAILED and found.get("collection") is not True:
+        return DEFECT
+    return CHECK_ERROR
+
+
 def _canonical(value) -> str:
     return json.dumps(value, sort_keys=True)
 
@@ -768,6 +805,8 @@ class Search:
     next_actions: list[str] = field(default_factory=list)
     defects: list[dict] = field(default_factory=list)
     questions: list[dict] = field(default_factory=list)
+    # Private Python execution records, deliberately excluded from completion's wire fields.
+    outcomes: list[tuple] = field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -790,11 +829,25 @@ class Origin:
     keep_observations: bool = False
     patch_only: bool = False
     judge: Callable[[str, dict, dict | None], dict] | None = None
+    #: The template instance a compiled check came from, in its request form (``{template, requirement_id, intent,
+    #: bindings}``): a finding's replay names it, so the replay compiles and judges it as the template does.
+    instance: dict | None = None
+    #: Retention binds the record G6 restored, including its source bytes; an id grants no origin.
+    retained_check: ProposedCheck | None = None
+    retained_digest: str = ""
 
 
 FREE_FORM = Origin()
 #: Why a patch-only check has no run at the base commit.
 PATCH_ONLY = "an instance whose intent is change is replayed on the patch only"
+
+
+def _origin(one: ProposedCheck, origins: dict[str, Origin] | None) -> Origin:
+    origin = (origins or {}).get(one.id, FREE_FORM)
+    if origin.label == 'retained' and (one is not origin.retained_check or
+                                      digest(one.model_dump()) != origin.retained_digest):
+        raise ValueError("a retained origin belongs only to its restored check record")
+    return origin
 
 
 def _activity(one: ProposedCheck, placed: str, origin: Origin = FREE_FORM) -> dict:
@@ -809,7 +862,7 @@ def _activity(one: ProposedCheck, placed: str, origin: Origin = FREE_FORM) -> di
 def not_run(checks: list[ProposedCheck], placed: dict[str, str], why: str,
             origins: dict[str, Origin] | None = None) -> Search:
     """The stage, not run: every check listed as skipped, with why."""
-    return Search(activities=[{**_activity(one, placed[one.id], (origins or {}).get(one.id, FREE_FORM)),
+    return Search(activities=[{**_activity(one, placed[one.id], _origin(one, origins)),
                                "result": "skipped", "reason": why} for one in checks])
 
 
@@ -833,17 +886,23 @@ def search(change: repo_tests.Change, checks: list[ProposedCheck], placed: dict[
     ``select``: run the checks in the experiment selector's order (``verification_controller.order_checks``) instead
     of the order given. It is off by default, ``search_config`` has no key for it and no review sets it: Gate C (V11)
     must show the selector helps before any caller does."""
+    if len({one.id for one in checks}) != len(checks):
+        raise ValueError("proposed and retained check ids must be unique")
+    admitted_origins = {one.id: _origin(one, origins) for one in checks}
     done = Search()
+    # Execution records remain private to this invocation, never filled from tool arguments.
+    observed_runs = {}
     stopped = False
     rooted = {"roots": tuple(roots)} if roots else {}
     if select:
         checks = verification_controller.order_checks(
-            checks, patch_only=lambda ident: (origins or {}).get(ident, FREE_FORM).patch_only)
+            checks, patch_only=lambda ident: admitted_origins[ident].patch_only)
 
     def read(at_base: bool) -> dict:
         ran = _run_check(change, activity["placed"], one.source, node, at_base=at_base,
                          timeout_s=_bound(deadline - _clock()), **rooted,
                          **({'artefact': before} if before is not None and origin.template == 'differential.v1' else {}))
+        observed_runs[at_base] = ran
         found = _guarded(change, ran, reading(ran, node))
         if origin.template == "differential.v1":   # the binding as the run's reading read it from its record
             activity.owned_runs.append(found.get("owned_probe") is True and bool(found.get('execution_artifact')))
@@ -854,7 +913,8 @@ def search(change: repo_tests.Change, checks: list[ProposedCheck], placed: dict[
         return found
 
     for one in checks:
-        origin = (origins or {}).get(one.id, FREE_FORM)
+        observed_runs.clear()
+        origin = admitted_origins[one.id]
         activity = _activity(one, placed[one.id], origin)
         done.activities.append(activity)
         if stopped or deadline - _clock() < 2 * MIN_RUN_S:
@@ -863,10 +923,26 @@ def search(change: repo_tests.Change, checks: list[ProposedCheck], placed: dict[
             continue
         node = activity["node"]
         try:   # what G6's own reading of the runs raises is this check's error, never the review's (review I2)
+            # a retained check is run at the base first, unless its own judging has no base run (patch_only)
+            retained_base = read(at_base=True) if origin.label == 'retained' and not origin.patch_only else None
+            if retained_base is not None:
+                activity['runs'].append({'on': 'base commit', **_summary(retained_base)})
+                if deadline - _clock() < MIN_RUN_S:
+                    activity.update(result='skipped', reason=OUT_OF_TIME, seconds=retained_base.get('seconds', 0))
+                    continue
             on_patch = read(at_base=False)
             activity["runs"].append({"on": "patch", **_summary(on_patch)})
+            if retained_base is not None and retained_base.get('collection') and on_patch.get('collection'):
+                # One the base cannot collect still runs on the patch (a check of an API the change adds); one
+                # neither tree can collect no longer applies.
+                activity.update(result='stale', reason='retained check no longer imports or applies at the base '
+                                'or on the patch', seconds=round(sum(run.get('seconds', 0.0)
+                                                                     for run in activity['runs']), 3))
+                continue
             at_base, skip = None, ""
-            if origin.patch_only:
+            if retained_base is not None:
+                at_base = retained_base
+            elif origin.patch_only:
                 skip = PATCH_ONLY
             elif deadline - _clock() < MIN_RUN_S:   # a patch run that errored is run at the base too (B2)
                 skip = OUT_OF_TIME
@@ -893,6 +969,10 @@ def search(change: repo_tests.Change, checks: list[ProposedCheck], placed: dict[
             activity.update(verdict)
             activity["seconds"] = round(sum(run.get("seconds", 0.0) for run in activity["runs"]), 3)
             _found(done, one, activity, on_patch, at_base, verdict, artifact, change.base_commit, origin)
+            done.outcomes.append((one, node, observed_runs.get(False, {}), observed_runs.get(True),
+                                  verdict['result'], 'retained' if origin.label == 'retained' else
+                                  'template' if origin.template else origin.label,
+                                  origin.refuted_by_difference))
         except (component_process.ExecutionInterrupted, component_process.ContainmentFailure, repo_tests.RepoRefused):
             raise   # an operator stop, unconfirmed cleanup or a refusal (no boundary) still reaches the door
         except Exception as exc:
@@ -952,8 +1032,9 @@ def _found(done: Search, one: ProposedCheck, activity: dict, on_patch: dict, at_
                                               f"{said} is in assessment.completion"))
         done.defects.append({"check": one.id, "requirement": one.requirement_id, "provenance": PROPOSED,
                              "result": result, "code": REASONS[result], "detail": verdict["detail"],
-                             "reproduction": reproduction,
-                             **({"template": origin.template} if origin.template else {})})
+                             "reproduction": reproduction, "evidence_class": evidence_class(on_patch),
+                             **({"template": origin.template} if origin.template else {}),
+                             **({"template_instance": origin.instance} if origin.instance else {})})
         done.next_actions.append(
             f"{about}: {result.replace('_', ' ')}, not confirmed. To reproduce it, copy the tree without its .git "
             f"folder, write the check's text (sha256 {activity['sha256']}) to {activity['placed']}, and run "
@@ -1278,9 +1359,12 @@ def completion(evaluated: list[dict], receipts: list[dict], runs: list[dict], sk
     activities += [{"activity": "check run", "tier": s["tier"], "what": s["check"], "result": "skipped",
                     "reason": s["reason"], "seconds": 0.0, "model_calls": 0} for s in skipped]
     measured, mutations = adequacy or ([], [])
+    # Learning replay metadata stays in Search, outside the released reply schema.
+    findings = [{key: value for key, value in finding.items()
+                 if key not in {"evidence_class", "template_instance"}} for finding in done.defects] if done else []
     return {"demonstrated": demonstrated, "not_established": not_established,
             "defects_reproduced": {"stated_and_repository_checks": stated,
-                                   "proposed_checks": [*(done.defects if done else []), *unconfirmed]},
+                                   "proposed_checks": [*findings, *unconfirmed]},
             "preservation": preservation, "test_adequacy": list(measured), "open_questions": questions[:MAX_QUESTIONS],
             "activities": [*activities, *(proposals.activities if proposals else []), *proposed,
                            *(templates.activities if templates is not None else []), *mutations, *stopped],
