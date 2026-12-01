@@ -19,6 +19,25 @@ from tests.workflow.kit import OTHER_TASK, PROJECT, T0, TASK, event, started
 MARK = "ZEBRA-MARKER-7731"
 
 
+@pytest.mark.parametrize("operation", ["expiry", "later_deletion"])
+def test_fu4_not_plain_receipts_preserve_earlier_lines_and_block_deletion(home, tmp_path, operation):
+    record = rec.ProjectRecord(PROJECT)
+    started(record)
+    started(record, task=OTHER_TASK, origin="other")
+    assert lifecycle.delete(PROJECT, scope="task", ident=TASK, by="person", now=T0)["status"] == "deleted"
+    path = record.root / policy.RECEIPTS
+    before = path.read_bytes()
+    backup = tmp_path / "backup-receipts.jsonl"
+    os.link(path, backup)
+    if operation == "expiry":
+        assert lifecycle.expire(PROJECT, now=T0) == {"status": "nothing", "removed": 0}
+    else:
+        result = lifecycle.delete(PROJECT, scope="task", ident=OTHER_TASK, by="person", now=T0)
+        assert (result["status"], result["removed"]) == ("incomplete", 0)
+    assert path.read_bytes() == backup.read_bytes() == before
+    assert (record.root / "tasks" / OTHER_TASK).is_dir()
+
+
 @pytest.mark.parametrize("operation", ["correct", "export"])
 def test_lc4_mcp_inspection_lock_error_keeps_the_envelope(monkeypatch, operation):
     from g6.mcp import workflow
@@ -31,6 +50,7 @@ def test_lc4_mcp_inspection_lock_error_keeps_the_envelope(monkeypatch, operation
     monkeypatch.setattr(lifecycle, "apply_corrections" if operation == "correct" else "export", busy)
     reply = getattr(workflow, operation)("unused")
     assert reply["result"]["status"] == "incomplete"
+    assert "is open or in use elsewhere" in json.dumps(reply)
     assert "private file name" not in json.dumps(reply)
 
 

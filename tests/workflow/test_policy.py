@@ -97,3 +97,22 @@ def test_the_default_is_one_constant(monkeypatch):
 
 def test_receipt_fields_are_the_declared_minimum():
     assert policy.RECEIPT_FIELDS == ("policy_version", "scope", "scope_id_sha256", "removed", "at", "reason")
+
+
+def test_fu4_surviving_policy_sentences_stay_stated():
+    text = " ".join(_DOC.read_text(encoding="utf-8").split())
+    sentences = (
+        # D3: only project is named as the other scope.
+        "An export written no later than that unfinished line, an export that cannot be read "
+        "or parsed, or an export for any other scope (project) is dropped.",
+        # D4: task, run and expiry can leave empty session locks.
+        "A task or run deletion, or an expiry, can also leave a session's empty lock files.",
+        # D5: junctions, pipes and every symbolic link are covered.
+        "When that lock path exists and `lstat` says it is not a regular file (anything but a regular file: "
+        "a folder or junction, a device or pipe, or any symbolic link, even one to a regular file), export and "
+        "corrections go on without the receipt lock, and a delete row in corrections removes nothing.",
+        # D6: a retry's count includes the export files it removes.
+        "The retry completes the line with its earlier count plus any export files removed.",
+    )
+    for sentence in sentences:
+        assert " ".join(sentence.split()) in text, sentence
