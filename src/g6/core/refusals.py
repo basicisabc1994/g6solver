@@ -348,6 +348,16 @@ OVERLAY: dict[str, dict[str, Any]] = {
     },
 }
 LAYERS: dict[str, tuple[str, ...]] = {
+    # G6's hook-integration refusals; wire event names and shapes stay in the client adapter.
+    "G6_E_CODEX_HOOK_CONFIG": ("person", "harness",
+        "The hook configuration could not be changed or inspected safely. Tell the person; leave the file as it is."),
+    "G6_E_CODEX_HOOK_FAILED": ("none", "harness",
+        "G6's hook step did not finish. Tell the person; no completed review is established by this reply."),
+    "G6_E_CODEX_HOOK_INPUT": ("none", "harness",
+        "The host hook event is not supported. Tell the person; do not invent another event or a completed review."),
+    "G6_E_CODEX_HOOK_OUTPUT_UNSUPPORTED": ("none", "harness",
+        "The host hook output cannot express G6's result with the established protocol. Tell the person; do not "
+        "treat this refusal as a displayed report or a completed task."),
     # the override kernel (g6._agentic, g6_agentic_run): its own codes
     "G6_E_AGENTIC_CALLER_UNMETERED": ("person", "_agentic",
         "The model G6 would ask for a substitute cannot be held to the override's budget: tell the person, who chooses "

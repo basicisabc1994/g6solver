@@ -56,6 +56,8 @@ def test_every_literal_completion_file_producer_is_in_the_inventory():
             found[path.relative_to(root).as_posix()] = names
     assert found == {'harness/completion_hook.py': {'task.json'},
                      'harness/completion_loop.py': {'state.json', 'report.md'},
+                     # The Codex adapter names the shared report path in systemMessage; it writes and reads no report.
+                     'harness/codex_hooks.py': {'report.md'},
                      'mcp/review_loop.py': {'task.json'},
                      'integrations/hat_orchestrator/state.py': {'state.json'},
                      # 018b67b (section 17 S2): ``_report_ref`` writes nothing and reads report.md only to put its

@@ -40,15 +40,28 @@ _HEX64 = re.compile(r"[0-9a-f]{64}\Z")
 _CODE = re.compile(r"\[(G6_E_[A-Z0-9_]+)\]")
 _started: dict[str, float] = {}      # run id -> this process's monotonic clock when it began the run
 _HOOK = ContextVar("workflow_hook_observation", default=False)
+_CLIENT = ContextVar("workflow_hook_client", default="")
 
 
 @contextmanager
-def hook_observation():
-    """The hook alone observes an ended agent turn; an MCP call is only a call."""
-    token = _HOOK.set(True)
+def hook_client(client: str):
+    """Attribute hook observations without changing which paths observe an ended turn."""
+    token = _CLIENT.set(client)
     try:
         yield
     finally:
+        _CLIENT.reset(token)
+
+
+@contextmanager
+def hook_observation(*, client: str | None = None):
+    """The hook alone observes an ended agent turn; an MCP call is only a call."""
+    token = _HOOK.set(True)
+    client_token = _CLIENT.set(client or _CLIENT.get() or "claude")
+    try:
+        yield
+    finally:
+        _CLIENT.reset(client_token)
         _HOOK.reset(token)
 
 
@@ -122,7 +135,7 @@ def _saved_ref(job_id: str, saved: Any) -> Ref | None:
 
 @_never_fails
 def observe_review(repo: str | os.PathLike, task: str, job_id: str, reply: Any, *, started_at: str, finished_at: str,
-                   seconds: float | None = None, saved: str | None = None) -> str:
+                   seconds: float | None = None, saved: str | None = None, client: str | None = None) -> str:
     """One finished review job: its run, what it ended with (codes and counts), and the moment its report returned.
     ``saved``: where the whole review was saved, when it was; a review whose file could not be saved is recorded
     with ``review_ref`` missing."""
@@ -134,7 +147,8 @@ def observe_review(repo: str | os.PathLike, task: str, job_id: str, reply: Any, 
     refused = _CODE.match(str(reply.get("error") or ""))
     ref = _saved_ref(job_id, saved) if assessment else None
     reasons = [r for r in (assessment or {}).get("reasons") or [] if isinstance(r, dict)]
-    data = {"outcome": str((assessment or {}).get("outcome") or "")[:80] or None,
+    data = {"client": client or _CLIENT.get() or None,
+            "outcome": str((assessment or {}).get("outcome") or "")[:80] or None,
             "state": str(reply.get("completion_state") or "")[:40] or None,
             "refusal_code": refused[1] if refused else None,
             "review_seconds": _number(scope.get("seconds")), "model_calls": _number(search.get("model_calls")),
@@ -202,7 +216,7 @@ def observe_loop(repo: str | os.PathLike, task: str, session: Path, state: Mappi
         native = digest([len(reviews), ending, code])
         held = run.record.events(task=run.task, run=run.run)
         checks = evidence.check_counts(held)
-        extra = {**checks, "checked": int(evidence.checked(held)),
+        extra = {**checks, "checked": int(evidence.checked(held)), "client": _CLIENT.get() or None,
                  "left_by_agent": checks["open"] if state.get("left") else 0,
                  "reviewer": next((str(r["reviewer"])[:100] for r in reversed(reviews) if r.get("reviewer")), ""),
                  "agent": str(state.get("agent") or "")[:100], "hook_present": int(_HOOK.get()),
@@ -225,7 +239,7 @@ def observe_loop(repo: str | os.PathLike, task: str, session: Path, state: Mappi
                   data={"ending": ending or None, "code": code or None, "reviews": len(reviews), **extra})
         if _HOOK.get() and not evidence.checked(run.record.events(task=run.task, run=run.run)):
             reason = code or ("review_not_run" if reviews else "no_review")
-            run.write("turn_unchecked", reason, at=at, data={"reason": reason})
+            run.write("turn_unchecked", reason, at=at, data={"reason": reason, "client": _CLIENT.get()})
         seconds = run.seconds()
         run.write("report_returned", native, at=at, artifact=last or "", data={"run_seconds": seconds},
                   refs=_report_ref(session), missing=() if seconds is not None else ("run_seconds",))
@@ -242,7 +256,7 @@ def observe_unchecked(repo, task: str, session: Path, step: Any, *, at: str, bas
     reason = str(getattr(step, "code", "") or (
         "patch_already_read" if getattr(step, "note", "") == completion_loop.ALREADY_READ else "no_review"))[:80]
     run = _Run(repo, task, "loop_session", Path(session).name, at=at, base=base)
-    run.write("turn_unchecked", reason, at=at, data={"reason": reason})
+    run.write("turn_unchecked", reason, at=at, data={"reason": reason, "client": _CLIENT.get() or "claude"})
     return ""
 
 

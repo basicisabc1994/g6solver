@@ -37,6 +37,12 @@ def no_real_host_program(monkeypatch, request):
 
 
 @pytest.fixture(autouse=True)
+def isolated_codex_home(monkeypatch, tmp_path_factory):
+    """Doctor reads hooks.json; give every test an empty Codex home, never the person's own."""
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path_factory.mktemp("codex-home")))
+
+
+@pytest.fixture(autouse=True)
 def isolated_proxy_environment(monkeypatch):
     """Offline fakes have explicit routes; ambient machine proxies are not test inputs.
 
