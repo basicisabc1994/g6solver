@@ -168,8 +168,9 @@ N7_LIMIT = ('Limit: a process that dies after `remove` or `restore` commits and 
             'removal, `memory_removed`) leaves the change unrecorded; a later `remove` given the last recorded AFTER '
             'reads it as a `gap` and refuses. `restore` takes no anchor: after an unrecorded removal that left the '
             'store empty, it proceeds.')
+# LEAD NOTE 2026-12-02 (ruling R4-2): the sentence names the empty-store case
 N8_LIMIT = ('A death after AFTER is stored and before `memory_removed` leaves the erasure recorded only by its AFTER '
-            'manifest; the next chain is `valid`.')
+            'manifest; the next chain is `valid`, or `empty` when the removal left the store empty.')
 
 
 # LEAD NOTE 2026-12-01 (ruling N7, stated limit): the lead chose the wording fix. The node now asserts what the code

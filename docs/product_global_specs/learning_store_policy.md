@@ -127,7 +127,7 @@ records AFTER (and, for removal, `memory_removed`) leaves the change unrecorded;
 a later `remove` given the last recorded AFTER reads it as a `gap` and refuses.
 `restore` takes no anchor: after an unrecorded removal that left the store empty, it proceeds.
 A death after AFTER is stored and before `memory_removed` leaves the erasure
-recorded only by its AFTER manifest; the next chain is `valid`.
+recorded only by its AFTER manifest; the next chain is `valid`, or `empty` when the removal left the store empty.
 
 Limit: `restore` also rewrites its intent before each file, so its cost grows
 with the square of the file count.
