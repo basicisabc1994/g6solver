@@ -75,18 +75,21 @@ assumptions, with their source, in the scope. With no intent nothing of this run
 
 Optional ``investigation`` (Python internal input, ``g6.harness.authority``): G6-computed probe results, bound to
 stated requirements. An investigator symptom quoting the task verbatim that failed at base and passes on the patch can lift that
-requirement's ``checks_written_with_patch`` abstention; author-written checks keep their existing rule. A reproduced
-symptom still failing needs measured admission for defect authority, as do rule and kept probes; otherwise
-they are questions. A passed/failed observation with both receipts always asks at least a question.
+requirement's ``checks_written_with_patch`` abstention once the symptom class is admitted; author-written checks keep
+their existing rule. A reproduced symptom still failing needs measured admission and matched receipts for defect
+authority, as do rule and kept probes; otherwise they are questions. A passed/failed observation with both receipts
+always asks at least a question.
 Unavailable executions are notes. This input launches no investigator.
 Limit: the lift of the authorship abstention still rests on a kind the model wrote; how often a
 lifted patch is wrong is not measured here, and the review wiring places the lift under class admission.
 Limit: the lift of `checks_written_with_patch` rests on a probe the investigating model wrote and
 labelled `symptom`. G6 checks that it failed at the base commit, passes on the patch and quotes the task word for
 word, not that it tests the requirement; how often it supports a wrong patch is not measured.
-Limit: G6 does not check a probe result's receipts against its own runs here, so a result that names the receipts of no run counts like a real one.
-`investigation` is internal wiring input and is never a tool argument. A later stage (W1b) binds each receipt to the
-artifact digest and the base commit of its run.
+Limit: an admitted class accuses (`defect_detected`) only when `g6.workforce.receipt_store.check` matches both
+receipts against the digests G6's own base and patch runs began on (`Investigation.base_digest` and
+`Investigation.patch_digest`). No caller computes those digests for investigator runs yet. When they are absent the
+probe never accuses: it stays a question (`insufficient_evidence`). Any error while checking counts as no match.
+`investigation` is internal wiring input and is never a tool argument.
 Limit: investigator findings have no persisted check identity, so workflow check identity lists omit them and
 the card's reproduced count may not include them until probes get a persisted identity.
 
@@ -1010,9 +1013,11 @@ def review_patch(repo: str | Path, *, task: str, requirements: list[dict], tests
     Optional ``investigation`` (Python internal only): G6-computed ProbeResults bound to stated requirement ids,
     consumed by ``g6.harness.authority.Investigation``. The caller must bind receipts to confined executions on this
     final patch; never expose claimed results as tool arguments. This input runs no investigator or model.
-    Limit: G6 does not check a probe result's receipts against its own runs here, so a result that names the receipts of no run counts like a real one.
-    `investigation` is internal wiring input and is never a tool argument. A later stage (W1b) binds each receipt to the
-    artifact digest and the base commit of its run.
+    Limit: an admitted class accuses (`defect_detected`) only when `g6.workforce.receipt_store.check` matches both
+    receipts against the digests G6's own base and patch runs began on (`Investigation.base_digest` and
+    `Investigation.patch_digest`). No caller computes those digests for investigator runs yet. When they are absent the
+    probe never accuses: it stays a question (`insufficient_evidence`). Any error while checking counts as no match.
+    `investigation` is internal wiring input and is never a tool argument.
     """
     started = time.monotonic()
     try:
@@ -1693,6 +1698,8 @@ def _apply_investigation(readings, evaluated, reasons, defects, self_checked, *,
             if req["status"] == PASSED_ON_CHECKS:
                 supported.add(req["id"])
                 req.setdefault("investigation_evidence", []).append(reading)
+                if req["id"] in self_checked:   # the lift was used: it removed this requirement's abstention
+                    req["investigation_lift"] = {"abstention": SELF_CHECKED}
                 reasons.append({"stage": "investigation", "code": authority.FIXED, "detail": reading["detail"]})
         elif disposition == "question":
             reasons.append({"stage": "evidence", "code": reading["code"], "detail": reading["detail"]})
@@ -2047,6 +2054,15 @@ def _reply(change, evaluated, reasons, unknowns, runs, skipped, receipts, ran, g
     follow_ups, first_action = [_one_line(text) for text in follow_ups], _one_line(first_action)
     evaluated = [{**req, **{key: _one_line(req[key]) for key in ("reason", "suggested_test")
                             if isinstance(req.get(key), str)}} for req in evaluated]
+    if investigation:   # why no stated check of a requirement whose abstention a probe lifted was independent
+        written, at_base = (issuer_inputs or {}).get("written"), at_base_observations(runs)
+        for req in evaluated:
+            if req.get("investigation_lift"):
+                stated = [c["id"] for c in req["checks"] if c.get("provenance", STATED) == STATED]
+                req["investigation_lift"] = {
+                    **req["investigation_lift"],
+                    "written_with_patch": [c for c in stated if callable(written) and written(c)],
+                    "passes_at_base_too": [c for c in stated if at_base.get(c) == "passed"]}
     stages = {r["stage"] for r in reasons}
     codes = {r["code"] for r in reasons}
     if "integrity" in stages:

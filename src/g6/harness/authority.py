@@ -2,10 +2,11 @@
 """D013 oracle authority for G6-computed investigator results (Python internal input only).
 
 This consumes the shared ProbeResult interface without importing the investigator. It
-does not execute probes, authenticate receipts, infer scope from a target name, or
-reuse completion_loop.reviewer_cases: that remains the K loop's parent rule.
+does not execute probes, infer scope from a target name, or
+reuse completion_loop.reviewer_cases: that remains the K loop's parent rule. It asks G6's receipt store about a
+result's receipts only before an accusation (the receipt Limit below).
 The caller must supply results from G6's confined runner for this final patch.
-Classes are the probe kinds symptom, variant, sibling and kept. Every finding needs admission.
+Classes are the probe kinds symptom, variant, sibling and kept. Every finding and every lift needs admission.
 
 Limit: the lift of the authorship abstention still rests on a kind the model wrote; how often a
 lifted patch is wrong is not measured here, and the review wiring places the lift under class admission.
@@ -13,9 +14,11 @@ Limit: the lift of `checks_written_with_patch` rests on a probe the investigatin
 labelled `symptom`. G6 checks that it failed at the base commit, passes on the patch and quotes the task word for
 word, not that it tests the requirement; how often it supports a wrong patch is not measured.
 Limit: a probe that passed at the base commit and could not run to a result on the patch is a note and does not lower the outcome.
-Limit: G6 does not check a probe result's receipts against its own runs here, so a result that names the receipts of no run counts like a real one.
-`investigation` is internal wiring input and is never a tool argument. A later stage (W1b) binds each receipt to the
-artifact digest and the base commit of its run.
+Limit: an admitted class accuses (`defect_detected`) only when `g6.workforce.receipt_store.check` matches both
+receipts against the digests G6's own base and patch runs began on (`Investigation.base_digest` and
+`Investigation.patch_digest`). No caller computes those digests for investigator runs yet. When they are absent the
+probe never accuses: it stays a question (`insufficient_evidence`). Any error while checking counts as no match.
+`investigation` is internal wiring input and is never a tool argument.
 """
 from __future__ import annotations
 
@@ -128,31 +131,62 @@ def parse_classes(raw: object) -> dict[str, dict]:
     return admitted
 
 
+def _unique_members(pairs: list[tuple[str, object]]) -> dict:
+    """A JSON object whose members are all distinct; a repeated name refuses the whole admissions file."""
+    names = [name for name, _ in pairs]
+    if len(set(names)) != len(names):
+        raise ValueError("duplicate member in the authority classes file")
+    return dict(pairs)
+
+
 def load_classes(path: str | Path | None = None) -> dict[str, dict]:
     """Load only local admission data; unreadable or invalid data never increases authority."""
-    return parse_classes(json.loads((Path(path) if path is not None else DEFAULT_CLASSES).read_text(encoding="utf-8")))
+    return parse_classes(json.loads((Path(path) if path is not None else DEFAULT_CLASSES).read_text(encoding="utf-8"),
+                                    object_pairs_hook=_unique_members))
+
+
+def match_receipts(receipts: object, base_digest: str | None, patch_digest: str | None) -> bool:
+    """Whether G6's receipt store matches the base receipt against ``base_digest`` and the patch receipt against
+    ``patch_digest``, the digests G6's own base and patch runs began on. Absent facts or any error is no match; an
+    execution-control signal still reaches the review's door."""
+    from g6.core import component_process
+
+    try:
+        from g6.workforce import receipt_store
+
+        pairs = ((receipts["base"], base_digest), (receipts["patch"], patch_digest))
+        return all(isinstance(receipt, str) and receipt and isinstance(digest, str) and digest
+                   and receipt_store.check(receipt, artifact_digest=digest)[0] == receipt_store.MATCHED
+                   for receipt, digest in pairs)
+    except (component_process.ExecutionInterrupted, component_process.ContainmentFailure):
+        raise
+    except Exception:
+        return False
 
 
 def classify(result: dict | ProbeResult, *, requirement: str, admitted: bool = False,
-             target_in_scope: bool | None = None) -> dict:
+             target_in_scope: bool | None = None, receipts_matched: bool = False) -> dict:
     """One table of observations; a kind selects its admitted class, never admission itself.
 
     base    patch   kind                     quotes verbatim  disposition
-    failed  passed  symptom                  yes              positive
+    failed  passed  symptom                  yes              positive if admitted, else note
     failed  passed  any other state                           note
-    failed  failed  symptom/variant/sibling  yes              finding if admitted, else question
+    failed  failed  symptom/variant/sibling  yes              finding if admitted and receipts matched, else question
     failed  failed  symptom/variant/sibling  no               note
     failed  failed  kept                                     question
-    passed  failed  variant/sibling          yes              finding if admitted, else question
+    passed  failed  variant/sibling          yes              finding if admitted and receipts matched, else question
     passed  failed  variant/sibling          no               question
     passed  failed  symptom                  either           question
-    passed  failed  kept                     yes              finding if admitted and scope is False, else question
+    passed  failed  kept                     yes              finding if admitted, receipts matched and scope is False,
+                                                              else question
     passed  failed  kept                     no               question
     passed  passed  any                                       note
     error/not_run on either side, missing/blank receipts, or schema refusal: note.
 
     target_in_scope is supplied by the trusted caller independently of the probe; unknown
     scope is a question, as is kept behaviour inside the rule even if kept is admitted.
+    receipts_matched is the trusted caller's ``match_receipts`` reading of G6's receipt store; without it no
+    reading accuses.
     """
     out = {"requirement": requirement, "disposition": "note", "code": "investigator_no_authority"}
     try:
@@ -167,7 +201,8 @@ def classify(result: dict | ProbeResult, *, requirement: str, admitted: bool = F
             or not all(r and r.strip() for r in (one.receipts.base, one.receipts.patch))):
         return {**out, "detail": out["detail"] + "; unverified quotes or unavailable executed oracle/receipts"}
     kind = one.probe.kind
-    if one.base == "failed" and one.patch == "passed" and kind == "symptom" and one.quotes_verified:
+    if (one.base == "failed" and one.patch == "passed" and kind == "symptom" and one.quotes_verified
+            and admitted is True):
         return {**out, "disposition": "positive", "code": FIXED}
     if one.patch != "failed":
         return out if one.quotes_verified else {**out, "detail": out["detail"] +
@@ -175,7 +210,7 @@ def classify(result: dict | ProbeResult, *, requirement: str, admitted: bool = F
     if one.base == "failed" and kind != "kept" and not one.quotes_verified:
         return {**out, "detail": out["detail"] + "; unverified quotes or unavailable executed oracle/receipts"}
     code = {"symptom": INCOMPLETE, "variant": RULE_FAILED, "sibling": RULE_FAILED, "kept": REGRESSION}[kind]
-    finding = (admitted is True and one.quotes_verified and
+    finding = (admitted is True and receipts_matched is True and one.quotes_verified and
                ((kind in {"symptom", "variant", "sibling"} and (one.base == "failed" or kind != "symptom"))
                 or (kind == "kept" and one.base == "passed" and target_in_scope is False)))
     if finding:
@@ -186,7 +221,8 @@ def classify(result: dict | ProbeResult, *, requirement: str, admitted: bool = F
             "result": "investigator_question",
             "question": f"{one.probe.id}: base {one.base}; patch {one.patch}; quoted rule: {quoted}. "
                         f"Which behaviour is intended for {requirement}?",
-            "detail": out["detail"] + "; authority not admitted or kept scope not established outside the rule",
+            "detail": out["detail"] + "; authority not admitted, receipts not matched to G6's own runs, or kept scope "
+                                      "not established outside the rule",
             "competing_outcomes": {"base": one.base, "patch": one.patch, "quoted_rule": one.probe.quotes}}
 
 
@@ -201,10 +237,14 @@ class Investigation(_Strict):
     """Internal wiring input: bind each shared result to one stated requirement.
 
     classes_path is a trusted Python-only fixture/calibration hook, never an agent field.
+    base_digest and patch_digest are trusted Python-only wiring: the digests G6's own base and patch runs of the
+    probes began on (each receipt's ``source_before``). No caller computes them yet; absent, no reading accuses.
     Do not expose this object as a tool argument accepting claimed run results.
     """
     results: list[Binding]
     classes_path: Path | str | None = None
+    base_digest: str | None = None
+    patch_digest: str | None = None
 
 
 def prepare(value: dict | Investigation, requirements: list[str]) -> list[dict]:
@@ -223,9 +263,11 @@ def prepare(value: dict | Investigation, requirements: list[str]) -> list[dict]:
                 raise ValueError("probe ids must be unique within an investigation")
             ids.add(probe_id)
         kind = probe.get("kind") if isinstance(probe, dict) else None
-        found.append(classify(binding.result, requirement=binding.requirement_id,
-                              admitted=isinstance(kind, str) and kind in classes,
-                              target_in_scope=binding.target_in_scope))
+        admitted = isinstance(kind, str) and kind in classes
+        matched = admitted and match_receipts(binding.result.get("receipts"), investigation.base_digest,
+                                              investigation.patch_digest)
+        found.append(classify(binding.result, requirement=binding.requirement_id, admitted=admitted,
+                              target_in_scope=binding.target_in_scope, receipts_matched=matched))
     return found
 
 
