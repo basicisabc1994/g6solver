@@ -7,8 +7,9 @@ Limit: file names are compared part by part without regard to case; names that d
 Limit: one install journal that cannot be read stops every install until the person moves it aside.
 Limit: a copy with no record is refreshed only when its bytes equal a tree listed in release_trees.json; any other copy with no record is kept, and so is every copy when G6's state folder is lost.
 Limit: a folder with no record at a G6 skill's name is read whole to compare its digest with release_trees.json; a copy whose digest is listed is read whole again at each later check before it is replaced.
-Limit: in a case-sensitive folder, two destinations whose names differ only in case share one state record and one install journal; while a cleanup for one is held, an install to the other replies G6_SKILL_NOT_INSTALLED when the two share a parent folder, and otherwise stops with G6_SKILL_RECOVERY_REQUIRED without naming the journal; nothing is removed.
-Limit: a journal written before install journals recorded the destination's spelling is recovered at the lower-case spelling, so in a case-sensitive folder it can be retired while its transaction folder remains; nothing is deleted.
+Limit: in a case-sensitive folder, two destinations whose names differ only in case share one state record and one install journal; while a cleanup for one is held, an install to the other replies G6_SKILL_NOT_INSTALLED when the two share a parent folder (G6_SKILL_KEPT_PERSONAL when the other already holds a folder G6 did not install), and otherwise stops with G6_SKILL_RECOVERY_REQUIRED naming that journal; nothing is removed.
+Limit: On Windows, a journal written before install journals recorded the destination's spelling is recovered at the lower-case spelling, so in a case-sensitive folder it can be retired while its transaction folder remains; nothing is deleted.
+Limit: an unexpected ValueError, TypeError or KeyError during recovery is reported as a malformed transaction naming its journal; the journal is kept.
 Limit: an edit that lands in a destination between G6's last check and its rename is kept in the transaction folder beside the destination while the destination gets the new copy; installs to that destination then stop with G6_SKILL_RECOVERY_REQUIRED until the person puts the kept folder back in the destination's place.
 Limit: on POSIX an empty folder a person creates at the destination's name between G6's last check and its rename is replaced by the installed copy.
 Limit: an install of unchanged content still replaces the folder, so on Windows it fails and changes nothing while another program holds a file in that folder open.
@@ -520,6 +521,18 @@ def _journal_refusal(message: str, pending: Path) -> OSError:
                    "earlier copy), then run the command again.")
 
 
+def _recover_named(target: Path, pending: Path, state: Path, destination: str, skill_id: str) -> list[str]:
+    try:
+        return _recover(target, pending, state, destination, skill_id)
+    except OSError as exc:
+        message = str(exc)
+        if message.startswith(RECOVERY + ": ") and "Journal:" not in message:
+            raise _journal_refusal(message.split(RECOVERY + ": ", 1)[1], pending) from exc
+        raise
+    except (ValueError, TypeError, KeyError) as exc:
+        raise _journal_refusal("malformed transaction", pending) from exc
+
+
 def recover_installs(target: Path, *, children: bool = False) -> list[str]:
     """Recover pending destinations before a writer discovers or validates any source.
 
@@ -553,28 +566,23 @@ def recover_installs(target: Path, *, children: bool = False) -> list[str]:
                     or not isinstance(after.get("skill_id"), str)):
                 raise _journal_refusal("unreadable transaction destination", pending)
             destination, skill_id = after["destination"], after["skill_id"]
-            if "path" in journal and (not isinstance(journal["path"], str)
-                                      or os.path.normcase(journal["path"]) != destination):
-                raise _journal_refusal("invalid transaction destination", pending)
-            folder = Path(journal.get("path", destination))
-            if (not folder.is_absolute() or os.path.normcase(str(folder.resolve())) != destination):
-                raise _journal_refusal("invalid transaction destination", pending)
-            if (os.path.normcase(str(folder.parent)) if children else destination) != scope:
-                continue
-            if not _plain_from(folder, folder) or root.resolve().is_relative_to(folder.resolve()):
-                raise _journal_refusal("invalid transaction path", pending)
-            if key != hashlib.sha256(destination.encode("utf-8")).hexdigest():
-                raise _journal_refusal("transaction key does not match destination", pending)
-            identity = hashlib.sha256((destination + "\0" + skill_id).encode("utf-8")).hexdigest()
             try:
-                notices.extend(_recover(folder, pending, root / f"{identity}.json", destination, skill_id))
-            except OSError as exc:
-                message = str(exc)
-                if message.startswith(RECOVERY + ": ") and "Journal:" not in message:
-                    raise _journal_refusal(message.split(RECOVERY + ": ", 1)[1], pending) from exc
-                raise
-            except (ValueError, TypeError, KeyError) as exc:
-                raise _journal_refusal("malformed transaction", pending) from exc
+                if "path" in journal and (not isinstance(journal["path"], str)
+                                          or os.path.normcase(journal["path"]) != destination):
+                    raise _journal_refusal("invalid transaction destination", pending)
+                folder = Path(journal.get("path", destination))
+                if (not folder.is_absolute() or os.path.normcase(str(folder.resolve())) != destination):
+                    raise _journal_refusal("invalid transaction destination", pending)
+                if (os.path.normcase(str(folder.parent)) if children else destination) != scope:
+                    continue
+                if not _plain_from(folder, folder) or root.resolve().is_relative_to(folder.resolve()):
+                    raise _journal_refusal("invalid transaction path", pending)
+                if key != hashlib.sha256(destination.encode("utf-8")).hexdigest():
+                    raise _journal_refusal("transaction key does not match destination", pending)
+                identity = hashlib.sha256((destination + "\0" + skill_id).encode("utf-8")).hexdigest()
+            except ValueError as exc:
+                raise _journal_refusal("invalid transaction destination", pending) from exc
+            notices.extend(_recover_named(folder, pending, root / f"{identity}.json", destination, skill_id))
     for notice in notices:
         warnings.warn(notice, RuntimeWarning, stacklevel=2)
     return notices
@@ -604,7 +612,7 @@ def install_files(files: dict[str, Path], target: Path, *, skill_id: str | None 
     _validate_names(files)
     root.mkdir(parents=True, exist_ok=True)
     with _lock(root / f"{key}.lock"):
-        notices.extend(_recover(target, pending, state, destination, skill_id))
+        notices.extend(_recover_named(target, pending, state, destination, skill_id))
         before = _before(target, state, destination, skill_id)
         present = os.path.lexists(target)
         if not _plain_from(target, target) or (present and not _matches(target, before)):
