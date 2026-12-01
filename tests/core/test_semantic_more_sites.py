@@ -71,15 +71,17 @@ def test_literal_level_paraphrase_keeps_explicit_answer():
         assert IntentElicitor._coerce_literal(*args) == "unknown"
 
 
-def test_grounding_retrieval_can_find_without_shared_tokens():
+def test_stored_grounding_text_stays_lexical_despite_ambient_sources():
     from g6.core import cloud_consent as cloud
     from g6.grounding.retrieval import TextRetriever
     retriever = TextRetriever([("a", "Felines nap."), ("b", "Dogs bark.")])
     sources = (cloud.Source.text("fixture:passages", "texts", "Felines nap. Dogs bark."),)
     with semantic.request(llm=None):
         assert retriever.search("sleepy cats") == []
-    with cloud.request_sources(sources), semantic.request(llm=FakeLLM(default='{"value":["0"]}')):
-        assert retriever.search("sleepy cats")[0].source == "a"
+    caller = FakeLLM(default='{"value":["0"]}')
+    with cloud.request_sources(sources), semantic.request(llm=caller) as scope:
+        assert retriever.search("sleepy cats") == []
+    assert not caller.calls and not scope.mechanisms
     with cloud.request_sources(sources), semantic.request(llm=FakeLLM(default='{"value":["outside"]}')):
         assert retriever.search("sleepy cats") == []
 

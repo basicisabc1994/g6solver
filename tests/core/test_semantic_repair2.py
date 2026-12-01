@@ -25,6 +25,7 @@ def test_device_named_root_with_explicit_cloud_caller_keeps_fixed_result(monkeyp
     # Supply the file observation; source admission still checks the real device-named path.
     monkeypatch.setattr(retriever, "_files", lambda: ([file], False, (), 0))
     monkeypatch.setattr(Path, "read_text", lambda *args, **kwargs: "ledger_total = 1\n")
+    monkeypatch.setattr(semantic, "read_text", lambda *a, **k: ("ledger_total = 1\n", (cloud.UNKNOWN,)))
     sent = []
     monkeypatch.setattr(llm, "_post_json", lambda *args, **kwargs: sent.append(True) or {})
     caller = llm.OpenAICompatibleCaller("stand-in", base_url="https://example.invalid/v1", api_key="stand-in")
@@ -95,11 +96,16 @@ def test_reformulations_use_plan_limit_even_when_semantic_budget_is_smaller(monk
 
 def _observed_repo(monkeypatch, roots, *, outside=False):
     from g6.context.retrieve import Retriever
+    from g6.core import cloud_consent as cloud
 
     retriever = Retriever(roots)
     files = [root / "ledger.py" for root in retriever.roots]
     monkeypatch.setattr(retriever, "_files", lambda: (files, False, (), 0))
     monkeypatch.setattr(Path, "read_text", lambda *a, **k: "ledger payroll override 4417\n")
+    # These tests supply origin observations, now alongside the read itself.
+    monkeypatch.setattr(semantic, "read_text", lambda path, directories, **k:
+                        ("ledger payroll override 4417\n", (cloud.UNKNOWN,) if outside else
+                         cloud.boundary_sources(directories=directories, inherit=False)))
     if outside:
         resolve = Path.resolve
         monkeypatch.setattr(Path, "resolve", lambda p, *a, **k:
@@ -150,6 +156,7 @@ def test_retrieval_summary_lists_the_reading(monkeypatch):
 def test_workspace_note_lists_the_reading(monkeypatch):
     """M13: the returned note carries the reading that selected it."""
     from g6.context.workspace import Workspace
+    from g6.core import cloud_consent as cloud
 
     root = Path(__file__).resolve().parent
     note = root / "memory" / "ledger.md"
@@ -157,6 +164,7 @@ def test_workspace_note_lists_the_reading(monkeypatch):
     monkeypatch.setattr(Path, "glob", lambda *a: iter([note]))
     monkeypatch.setattr(Path, "is_file", lambda _: True)
     monkeypatch.setattr(Path, "read_text", lambda *a, **k: "ledger migration")
+    monkeypatch.setattr(semantic, "read_text", lambda *a, **k: ("ledger migration", (cloud.UNKNOWN,)))
     monkeypatch.setattr(Path, "stat", lambda *a, **k: SimpleNamespace(st_mtime=0))
     caller = FakeLLM(default='{"value": ["0"]}')
     with semantic.request(llm=caller):
