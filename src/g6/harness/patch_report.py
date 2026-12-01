@@ -302,7 +302,7 @@ def _shown(assessment: dict) -> list[list[str]]:
         checks = item.get("checks", [])
         line = f"- {code(item.get('requirement', ''), 40)} on " + ", ".join(code(c, 80) for c in checks)
         req = next((r for r in assessment.get("requirements", []) if r.get("id") == item.get("requirement")), {})
-        if req.get("status") == "passed_on_stated_checks" and req.get("investigation_evidence"):
+        if req.get("status") == "passed_on_stated_checks" and req.get("investigation_lift"):
             line += "; rests on investigator probe " + ", ".join(
                 code(r["probe"]["path"], 80) for r in req["investigation_evidence"])
         elif item.get("kind") != "preserve" and checks and all(base.get(c) in ("failed", "timed_out") for c in checks):
@@ -409,10 +409,13 @@ def _steps(assessment: dict) -> list[str]:
                                if str(r.get("stage", "")).startswith(stage.get(outcome, "-"))))
     rule = RULES.get(outcome, "") + (f" ({', '.join(codes[:4])}" + (", ..." if len(codes) > 4 else "") + ")"
                                      if codes else "")
-    lifted = [r for r in requirements if r.get("status") == "passed_on_stated_checks" and r.get("investigation_evidence")]
+    lifted = [r for r in requirements if r.get("status") == "passed_on_stated_checks" and r.get("investigation_lift")]
     if outcome == "supported_within_scope" and lifted:
-        rule = (", ".join(code(r["id"]) for r in lifted) + ": stated checks were written with the patch; each rests on "
-                "an investigator probe that failed at the base commit and passes on the patch; no other problem was found")
+        said: dict[str, list[str]] = {}
+        for r in lifted:
+            said.setdefault(_lift_words(r), []).append(code(r["id"]))
+        rule = ("; ".join(f"{', '.join(ids)}: {words}" for words, ids in said.items()) + "; each rests on an "
+                "investigator probe that failed at the base commit and passes on the patch; no other problem was found")
     elif outcome == "defect_detected" and any(f.get("provenance") == "investigator" for f in
             (assessment.get("completion") or {}).get("defects_reproduced", {}).get("stated_and_repository_checks", [])):
         rule = "an admitted investigator probe failed on the patch"
@@ -424,6 +427,18 @@ def _steps(assessment: dict) -> list[str]:
                           if skipped else "") + ".",
             f"- **Gate:** {OUTCOMES.get(outcome, outcome.replace('_', ' '))} ({outcome}): {rule}{_gate_note(assessment)}.",
             "- **Approve:** waiting for you: merging needs your separate approval."]
+
+
+def _lift_words(req: dict) -> str:
+    """Why the stated checks of a requirement whose abstention a probe lifted were not independent of the patch, as
+    ``investigation_lift`` records it: the authorship words only when the patch wrote every one of them."""
+    lift = req.get("investigation_lift") or {}
+    checks = [str(c.get("id")) for c in req.get("checks") or [] if c.get("provenance", "stated") == "stated"]
+    if checks and set(checks) <= set(lift.get("written_with_patch") or ()):
+        return "stated checks were written with the patch"
+    if checks and set(checks) <= set(lift.get("passes_at_base_too") or ()):
+        return "stated checks pass at the base commit too"
+    return "no stated check is independent of the patch"
 
 
 def _gate_note(assessment: dict) -> str:
