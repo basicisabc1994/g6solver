@@ -37,11 +37,16 @@ Before every request, including a retry, the share left after the reserve must c
 sent in this review, with a minimum of 30 seconds.
 Limit: a model request that is already sent cannot be interrupted; a request slower than the share it was admitted
 under makes the review end late by that request's overrun.
-This includes a single attempt slower than its share by a caller without a timeout.
+This includes a single attempt slower than its share by a caller without a timeout; this includes the Anthropic
+SDK's own retries, which G6 neither sees nor bounds.
 A provider that takes a time limit (its `timeout`) is given at most the share left as that limit. A rate-limited
 resend is refused if its captured timeout exceeds the share left after the wait; otherwise the same admission rule
 holds, counting the time already spent on this request too. The Anthropic SDK caller and a caller of your own take
 no timeout.
+A wait for a rate-limited request is never taken past the review's share; a sleep that ran longer than asked is
+refused after it.
+With a provider timeout at or above the share (the default 600 s), a rate-limited request is not sent again; that
+stage proposes nothing and later stages are still asked.
 """
 from __future__ import annotations
 
@@ -229,9 +234,9 @@ class _Limits:
         self.calls: list[dict] = []
         self.deadline = deadline
 
-    def admission(self) -> tuple[bool, float]:
+    def admission(self, wait_s: float = 0.0) -> tuple[bool, float]:
         """Whether the share left can hold a request as long as any already sent, with a 30-second floor."""
-        share_left = self.deadline - RESERVE_S - time.monotonic()
+        share_left = self.deadline - RESERVE_S - time.monotonic() - wait_s
         longest = max((call["seconds"] for call in self.calls if call.get("sent")), default=0.0)
         return share_left >= max(REQUEST_MIN_S, longest), share_left
 
@@ -262,10 +267,20 @@ class _Limits:
         limits = self
 
         class Resends(list):
+            def append(self, wait: dict) -> None:
+                waited = wait["waited_s"]
+                admitted, left = limits.admission(waited)
+                if (not admitted or left < time.monotonic() - started + waited
+                        or (takes_timeout and left < attempt_timeout)):
+                    record["refused_resend"] = True
+                    raise BudgetExhausted(vs.OUT_OF_TIME)
+                super().append(wait)
+
             def woke(self, wait: dict) -> None:
                 admitted, left = limits.admission()
                 if (not admitted or left < time.monotonic() - started
                         or (takes_timeout and left < attempt_timeout)):
+                    record["refused_resend"] = True
                     raise BudgetExhausted(vs.OUT_OF_TIME)
 
         try:
@@ -476,8 +491,9 @@ class Proposer:
                         seconds=round(time.monotonic() - started, 3))
         self._record(calls)
         limited = next((call for call in calls if call.get("limit")), None)
-        if limited is not None:   # the cap or the time: every later stage is skipped too
-            self.stopped = limited["error"]
+        if limited is not None:
+            if not limited.get("refused_resend"):
+                self.stopped = limited["error"]
             activity.update(result="skipped", reason=limited["error"])
             return None
         unsent = next((call for call in calls if not call.get("sent")), None)
