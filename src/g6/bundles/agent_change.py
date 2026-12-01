@@ -132,8 +132,7 @@ def run(inputs: dict[str, str], llm: Any = None) -> BundleResult:
 
     reports = {rel: rt.read_report(out) for rel, out in selected_runs.items()}
     established = {rel: rt.established(report, repo=repo).of() for rel, report in reports.items()}
-    qualifying = [rel for rel, out in selected_runs.items()
-                  if established[rel] in rt.RAN and (named or rt.tests_change(change, out))]
+    qualifying = [rel for rel in selected_runs if established[rel] in rt.RAN]
     failed_runs = [rel for rel in qualifying if established[rel] == rt.FAILED]
     whole = rt.FAILED if failed_runs else rt.PASSED if qualifying and len(qualifying) == len(tests) else "unknown"
     found = {"verdict": rt.FAILED if failed_runs else whole,

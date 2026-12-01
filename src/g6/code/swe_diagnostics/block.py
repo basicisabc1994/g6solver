@@ -187,7 +187,7 @@ def patch_check(d: SweDiagnosticsInput, roots: _roots.Roots) -> dict[str, Any]:
         said += f"; the change touches the test runner's own files ({', '.join(shown(rel) for rel in change.runner_files[:3])})"
     said += f"; {len(derived)} test file(s) the change touches. Nothing was run."
     if more:
-        said += "; not reached: " + "; ".join(repo_tests.selection_notes(derived)[1:])
+        said += "; not reached: " + "; ".join(repo_tests.selection_notes(derived)[1:1 + len(getattr(derived, "unreached", ()))])
     return answer(COMPONENT, "patch_check", CHANGE_READ, said, action=_ACTIONS[CHANGE_READ],
                   severity="red" if broken or change.runner_files else "amber",
                   evidence=[{"kind": "git_change", "by": "g6.workforce.repo_tests.change and derive_tests",

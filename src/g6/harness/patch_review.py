@@ -29,7 +29,7 @@
    failing on the patch where G6 cannot say it passed at the base commit (no failing test it can name, the time
    budget spent, a copy over its cap or a base run that never happened, a replay not read or not comparable, one
    that passed in the copy), or the run of those tests giving no result (``derived_test_not_compared``; the launch
-   review's I4), a changed file of test data or a snapshot (one not Python under a ``tests``, ``test``, ``testing``
+   review's I4), a selection stopped on G6's own error (``selection_not_completed``), a changed file of test data or a snapshot (one not Python under a ``tests``, ``test``, ``testing``
    or ``__snapshots__`` folder, which G6 does not compare: ``test_data_changed``, with a next action asking the
    person to read its diff; the launch review's I3), a module the tests could not import that a line the patch adds
    imports (``patch_imports_missing_module``: the next action asks the person to check that it is the package
@@ -63,6 +63,11 @@ only when tier 1 found no integrity problem and no defect, and then, when nothin
 checks that passed run against the base commit's code in a copy: one that passes there too may not exercise the
 change, an unknown with a next action and never an outcome (review I8); tier 3 (mutation, old-against-new probes)
 is not run here, except mutation for test adequacy and old-against-new probes as template instances, when asked.
+For a selected file, "did not load the changed code" means its complete session-end module inventory contains none
+of the paths audited by ``repo_tests.changed_modules`` (production changes when present, otherwise edited tests).
+The inventory cannot see a module whose import raised, a module imported in a child process, or one removed before
+the session ended; this absence is information only. Files never started for time are named unknowns, without an
+evidence reason; selection stops between files at the checks' deadline and discards an interrupted selection.
 
 Each requirement and each check says where it came from (``provenance``). A request's requirements are ``stated``, of
 kind ``requirement``; only a ``stated``, ``repository_stated`` or ``person_confirmed`` one is assessed. An ``inferred``
@@ -1433,11 +1438,12 @@ def _assess(root, change, stated, ids, stated_ids, norm, before, artifact, task,
     # check's verdict there; every one reaches the issuer (assessment.requirement_evidence), a failure included
     observed: list[dict] = []
     blocked = any(r["stage"] in ("integrity", "tier_1") for r in reasons)
-    selection = None if blocked else _stage(stopped, "selecting tests", lambda: repo_tests.derive_tests(change, roots=roots))
+    selection = None if blocked else _stage(stopped, "selecting tests", lambda: repo_tests.derive_tests(change,
+        roots=roots, time_up=lambda: time.monotonic() >= deadline))
     selected, _more = selection if selection is not None else ([], 0)
     unknowns.extend(repo_tests.selection_notes(selected))
     for rel in getattr(selected, "unreached", ()):
-        skipped.append({"tier": 2, "check": shown(rel), "reason": f"safety ceiling {repo_tests.MAX_DERIVED} files"})
+        skipped.append({"tier": 2, "check": shown(rel), "reason": f"safety ceiling {getattr(selected, 'limit', repo_tests.MAX_DERIVED)} files"})
     # Run each selected file separately even if tier 1 named it: a batch inventory cannot
     # attribute a module load to an individual test file.
     derived = list(selected)
@@ -1446,8 +1452,18 @@ def _assess(root, change, stated, ids, stated_ids, norm, before, artifact, task,
         skipped.append({"tier": 2, "check": "tests that touch the changed modules",
                         "reason": f"tier 1 found {tier_one_problem}"})
         skipped.extend({"tier": 2, "check": shown(rel), "reason": f"tier 1 found {tier_one_problem}"} for rel in derived)
+    elif selection is None:
+        said = "selection stopped on an error; no test was selected"
+        skipped.append({"tier": 2, "check": "tests that touch the changed modules", "reason": said})
+        reason("evidence", "selection_not_completed", said)
+    elif not getattr(selected, "completed", True):
+        skipped.append({"tier": 2, "check": "tests that touch the changed modules",
+                        "reason": "time budget: selection did not finish"})
     elif _left(deadline) < 1:
         skipped.extend({"tier": 2, "check": shown(rel), "reason": "time budget"} for rel in derived)
+        selected_runs.update((rel, repo_tests._not_run_report("time budget")) for rel in derived)
+        if not derived:
+            skipped.append({"tier": 2, "check": "tests that touch the changed modules", "reason": "time budget"})
     else:
         if not derived:
             skipped.append({"tier": 2, "check": "tests that touch the changed modules",
@@ -1490,8 +1506,6 @@ def _assess(root, change, stated, ids, stated_ids, norm, before, artifact, task,
                     run="the run of the tests that touch the changed modules", said=second.get("said") or ""))
             elif unusable(2, second):   # its failures, and its passes, are of code the patch did not change
                 seen["verdicts"] = dict.fromkeys(seen["verdicts"], NOT_LOADED)
-            elif loaded == []:
-                continue   # no passing or failing test in this file exercised the change
             elif second["verdict"] in (repo_tests.FAILED, "collection_error"):
                 _on_base(root, change, [rel], second, deadline, runs, unknowns, reason, roots, stated=stated_ids,
                          observed=observed)
@@ -1502,9 +1516,6 @@ def _assess(root, change, stated, ids, stated_ids, norm, before, artifact, task,
                 reason("evidence", NOT_COMPARED, said)
     audit = repo_tests.selection_audit(change, selected_runs)
     unknowns.extend(audit)
-    for detail in audit:
-        if "loading unknown; not counted" not in detail:
-            reason("evidence", "selection_not_tested", detail)
     # the launch review's I6: a module the patch imports that is not installed here is asked about, never put on the
     # environment
     missing = _patch_imports_missing(change, [ran for ran in (first, *selected_runs.values())

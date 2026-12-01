@@ -12,8 +12,11 @@ plus each file git's assume-unchanged or skip-worktree mark
 hides from its diff whose text differs from the base's (``_held``; one so marked that is not in the working tree is
 listed apart, ``Change.unseen``, never read as unchanged); each changed test file's text at the base and now, both read
 with the same line endings, and the test files moved since the base; the changed source files and the changed lines in
-each (``changed_lines``); and the tests the change touches (``derive_tests``: its changed test files, then every test
-file whose static imports reach a changed module, then stem matches, with a named safety ceiling). Git is asked with the owner's
+each (``changed_lines``); and the tests the change touches (``derive_tests``: its changed test files, then every
+``test_*.py`` file whose static imports reach a changed module, then stem matches, with a named safety ceiling).
+Selection stops between files when its caller's clock expires; oversized and OS-unreadable files are named, not read,
+and give no import edge or stem match. Each file is capped at 1,000,000 bytes before its read. A byte order mark
+is removed before parsing. Pytest's other default name, *_test.py, is not selected. Git is asked with the owner's
 diff settings that would change the answer turned off, and paths read literally.
 
 How it runs (``run``), and what that does and does not protect:
@@ -97,7 +100,7 @@ from g6.workforce import receipt_store, verify
 
 DEFAULT_TIMEOUT_S = 300
 MAX_TIMEOUT_S = 1800
-#: A memory/process safety ceiling, not the review's execution budget. Every excess path is retained and reported.
+#: A process safety ceiling, not the review's execution budget. Every excess path is retained and reported.
 MAX_DERIVED = 10_000
 #: The most modules in each inside/outside loading inventory, and the most bytes of their combined record G6 reads;
 #: past either, loading is incomplete and says so (``shadowed``, ``changed_loaded``).
@@ -1393,7 +1396,7 @@ def changed_lines(change: Change, rel: str) -> set[int]:
 class TestSelection(list[str]):
     """A list-compatible selection; the second derive_tests result remains an integer for old callers.
 
-    All reasons and every file beyond the safety ceiling stay attached to the list.
+    All reasons, ceiling omissions, completion state and unread-file notes stay attached to the list.
     """
 
     def __init__(self, reasons: dict[str, list[dict]], limit: int):
@@ -1406,31 +1409,53 @@ class TestSelection(list[str]):
 
 def derive_tests(change: Change, limit: int = MAX_DERIVED, *,
                  read_file: Callable[[Path], str] | None = None,
-                 roots: tuple[str, ...] = ()) -> tuple[list[str], int]:
+                 roots: tuple[str, ...] = (), time_up: Callable[[], bool] | None = None) -> tuple[list[str], int]:
     """Changed tests, import closure by distance, then stem matches, each present and git-visible.
 
     ``limit`` is a high safety ceiling; time, not file count, budgets execution. The list
     carries ``reasons`` and ``unreached`` names while the legacy (list, int) return is kept.
+    ``completed`` is false after a clock interruption; no partial selection is returned.
+    ``not_read`` names size and OS read omissions; other reader refusals still propagate.
     """
-    known = (_paths(_git(change.repo, "ls-files", "-z"))
-             + _paths(_git(change.repo, "ls-files", "--others", "--exclude-standard", "-z")))
-    safe = {rel: path for rel in sorted(set(known) | set(change.files)) if (rel.endswith(".py") or is_test_file(rel))
-            and (path := _disk(change.repo, rel)) is not None and path.is_file()
-            and not links_outside(change.repo, rel)}
-    # The resolver sees only contained paths, including when an injected reader enforces stricter roots.
-    reader = read_file or (lambda path: path.read_text(encoding="utf-8", errors="replace"))
-    reasons = verify.test_selection(change.repo, list(change.files), candidates=list(safe), roots=roots,
-                                    read_file=lambda path: reader(safe[path.relative_to(change.repo).as_posix()]))
+    completed = not (time_up and time_up())
+    known = ((_paths(_git(change.repo, "ls-files", "-z"))
+              + _paths(_git(change.repo, "ls-files", "--others", "--exclude-standard", "-z"))) if completed else [])
+    safe = {}
+    not_read = {}
+    for rel in sorted(set(known) | set(change.files)) if completed else ():
+        if time_up and time_up():
+            completed = False
+            break
+        if not (rel.endswith(".py") or is_test_file(rel)):
+            continue
+        try:
+            path = _disk(change.repo, rel)
+            if path is not None and path.is_file() and not links_outside(change.repo, rel):
+                safe[rel] = path
+        except OSError as exc:
+            not_read[rel] = f"could not read ({type(exc).__name__})"
+    # Reuse the admitted disk paths for metadata and the caller's one read of each file.
+    reasons = (verify.test_selection(change.repo, list(change.files), candidates=list(safe), roots=roots,
+                                     read_file=read_file, time_up=time_up, not_read=not_read, candidate_paths=safe)
+               if completed else None)
+    completed = reasons is not None
+    if not completed:
+        reasons = {}
+        not_read = {}
     selected = TestSelection({rel: why for rel, why in reasons.items() if rel in safe}, limit)
+    selected.completed = completed
+    selected.not_read = not_read
     return selected, len(selected.unreached)
 
 
 def selection_notes(tests: list[str]) -> list[str]:
     """Every ceiling omission by name; also declare the static resolver's blind spots."""
     return ["Selection uses static Python imports and stem matches; dynamic imports, plugins and importlib are "
-            f"not seen. Safety ceiling: {getattr(tests, 'limit', MAX_DERIVED)} files, to bound process overhead.",
+            "not seen. Only files named test_*.py are selected; pytest's other default name, *_test.py, is not. "
+            f"Safety ceiling: {getattr(tests, 'limit', MAX_DERIVED)} files, to bound process overhead.",
             *(f"{shown(rel)}: not run (safety ceiling {tests.limit} files; bounds execution overhead)"
-                          for rel in getattr(tests, "unreached", ()))]
+                          for rel in getattr(tests, "unreached", ())),
+            *(f"{shown(rel)}: {why}" for rel, why in getattr(tests, "not_read", {}).items())]
 
 
 def selection_rule(tests: list[str], rel: str) -> str:

@@ -5,7 +5,9 @@
 Three kinds in v1 (plan D2/D3):
 
 * ``pytest``: a run set the verifier derives itself (``run_set``) from
-  ``git diff --name-only`` plus the test files that name a changed module. A
+  ``git diff --name-only``: changed tests, then tests that reach a changed
+  module by the shortest static import, then tests that name it (dynamic
+  imports, plugins and importlib are unseen). A
   test path the agent hands over is ignored (a hand-picked suite is a known
   overclaim pattern). The run itself belongs to ``repo_tests`` or
   ``truth.run_isolated``, which install the network guard before any of the
@@ -111,51 +113,90 @@ def run_set(workdir: Path, changed: list[str], candidates: list[str] | None = No
 
 def test_selection(workdir: Path, changed: list[str], candidates: list[str] | None = None, *,
                    read_file: Callable[[Path], str] | None = None,
-                   roots: tuple[str, ...] = ()) -> dict[str, list[dict]]:
-    """All selection reasons, with shortest file-to-file import distances, in execution order.
+                   roots: tuple[str, ...] = (), time_up: Callable[[], bool] | None = None,
+                   not_read: dict[str, str] | None = None,
+                   candidate_paths: dict[str, Path] | None = None) -> dict[str, list[dict]] | None:
+    """Selection reasons by shortest static import distance; None when time interrupts selection.
 
     Parse only repository Python files; never import repository code. Package initialisers are
     dependencies too. Ambiguous module names conservatively reach every repository candidate.
+    Check a 1,000,000-byte file-size cap before each read; name size and OS read omissions in ``not_read``.
+    Check ``time_up`` between files; interrupted selection keeps no partial result.
     """
-    from g6.workforce.repo_tests import _import_names
+    from g6.workforce import repo_tests
 
+    if time_up and time_up():
+        return None
     reader = read_file or (lambda path: path.read_text(encoding="utf-8", errors="replace"))
-    known = set(candidates if candidates is not None else
-                (p.relative_to(workdir).as_posix() for p in Path(workdir).rglob("*.py")
-                 if "__pycache__" not in p.parts))
-    files = sorted(rel for rel in known | set(changed) if rel.endswith(".py") or _is_test_file(rel))
+    unread = not_read if not_read is not None else {}
+    if candidates is None:
+        known = set()
+        for path in Path(workdir).rglob("*.py"):
+            if time_up and time_up():
+                return None
+            if "__pycache__" not in path.parts:
+                known.add(path.relative_to(workdir).as_posix())
+    else:
+        known = set(candidates)
+    changed = set(changed)
+    files = sorted(rel for rel in known | changed if rel.endswith(".py") or _is_test_file(rel))
     # src and top are the runner's defaults. A regular package may live under lib or
     # another repository folder; include the folder above each outermost package.
     package_roots = set(roots) | {".", "src"}
     for rel in files:
+        if time_up and time_up():
+            return None
+        relative = PurePosixPath(rel)
+        if relative.is_absolute() or Path(rel).is_absolute() or ".." in relative.parts:
+            continue   # an escaped candidate cannot introduce an import root above the repository
         if PurePosixPath(rel).name == "__init__.py":
             folder = PurePosixPath(rel).parent
-            while (folder.parent / "__init__.py").as_posix() in known:
+            while folder.parent != folder and (folder.parent / "__init__.py").as_posix() in known:
                 folder = folder.parent
             package_roots.add(folder.parent.as_posix())
         if _is_test_file(rel):
             folder = PurePosixPath(rel).parent
-            while (folder / "__init__.py").as_posix() in known:
+            while folder.parent != folder and (folder / "__init__.py").as_posix() in known:
                 folder = folder.parent
             package_roots.add(folder.as_posix())
-    names = {rel: _import_names(rel, sorted(package_roots)) for rel in files}
+    # A root that is not an ancestor gives no names. Index roots once, retaining
+    # the caller's spelling for the one naming rule in repo_tests._import_names.
+    root_names = {}
+    for root in sorted(package_roots):
+        root_names.setdefault(PurePosixPath(root), []).append(root)
+    names = {}
     modules: dict[str, set[str]] = {}
-    for rel, aliases in names.items():
-        for alias in aliases:
+    for rel in files:
+        if time_up and time_up():
+            return None
+        ancestors = PurePosixPath(rel).parents
+        applicable = [root for parent in ancestors for root in root_names.get(parent, ())]
+        names[rel] = repo_tests._import_names(rel, applicable)
+        for alias in names[rel]:
             modules.setdefault(alias, set()).add(rel)
     reverse: dict[str, set[str]] = {}
     texts = {}
     top = Path(workdir).resolve()
     for rel in files:
+        if time_up and time_up():
+            return None
         if rel not in known:
             continue   # changed names remain dependency targets, but only candidates may be read
-        path = Path(workdir) / rel
-        if not path.is_file() or not path.resolve().is_relative_to(top):
-            continue
-        text = reader(path)
-        texts[rel] = text
+        path = candidate_paths[rel] if candidate_paths is not None else Path(workdir) / rel
         try:
-            tree = ast.parse(text)
+            if not path.is_file() or not path.resolve().is_relative_to(top):
+                continue
+            if path.stat().st_size > 1_000_000:
+                unread[rel] = "exceeds 1000000 bytes; not read"
+                continue
+            text = reader(path)
+        except OSError as exc:
+            unread[rel] = f"could not read ({type(exc).__name__})"
+            continue
+        if _is_test_file(rel):
+            texts[rel] = text
+        try:
+            tree = ast.parse(text.removeprefix("\ufeff"))
         except (SyntaxError, ValueError, RecursionError, MemoryError):
             continue   # name matches still apply; execution reports collection failures
         imports = set()
@@ -183,6 +224,8 @@ def test_selection(workdir: Path, changed: list[str], candidates: list[str] | No
     distance = dict.fromkeys((rel for rel in changed if rel.endswith(".py")), 0)
     queue = deque(distance)
     while queue:
+        if time_up and time_up():
+            return None
         target = queue.popleft()
         for caller in sorted(reverse.get(target, ())):
             if caller not in distance:
@@ -193,8 +236,8 @@ def test_selection(workdir: Path, changed: list[str], candidates: list[str] | No
     pattern = re.compile(r"\b(" + "|".join(re.escape(s) for s in sorted(stems)) + r")\b") if stems else None
     selected = {}
     for rel, text in texts.items():
-        if not _is_test_file(rel):
-            continue
+        if time_up and time_up():
+            return None
         reasons = []
         if rel in changed:
             reasons.append({"rule": "changed"})
@@ -205,6 +248,8 @@ def test_selection(workdir: Path, changed: list[str], candidates: list[str] | No
         if reasons:
             selected[rel] = reasons
     for rel in changed:   # a changed test is named even when it is no candidate and was never read, as at the release
+        if time_up and time_up():
+            return None
         if _is_test_file(rel):
             selected.setdefault(rel, [{"rule": "changed"}])
     return dict(sorted(selected.items(), key=lambda item: (
