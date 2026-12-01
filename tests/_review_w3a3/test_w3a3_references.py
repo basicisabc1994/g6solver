@@ -163,12 +163,34 @@ def test_probe_the_depth_at_which_the_walk_first_raises_recursion_error():
         # LEAD NOTE 2026-12-01 (ruling N10): a too-deep chain now raises LedgerError, not RecursionError.
         except (RecursionError, LedgerError):
             high = middle
-    print('first chain length that raises RecursionError:', high, 'stack depth here:', len(__import__('inspect').stack(0)))
+    print('first chain length that raises RecursionError or LedgerError:', high, 'stack depth here:',
+          len(__import__('inspect').stack(0)))
 
 
 def test_limit_control_a_chain_of_two_hundred_is_accepted():
     values = _deep(200)
     memory_stores(values[:-1])(r.ReplayMethodManifest)._references(values[-1])
+
+
+# Review 4 of W3a, ruling R4-3: adopted from review 4. A write whose reference chain is too deep is refused with the
+# LedgerError before any persistence call (kills the mutant that returns success after the recursion failure).
+def test_deep_write_refuses_before_any_persistence_call(monkeypatch):
+    from g6.distill import ledger
+    values = _deep(sys.getrecursionlimit())
+    store = ledger.RecordStore.__new__(ledger.RecordStore)
+    store.model = r.ReplayMethodManifest
+    store.stores = SimpleNamespace(for_model=memory_stores(values[:-1]))
+    store._read = lambda **kwargs: []
+
+    def persisted(*args, **kwargs):
+        pytest.fail('refused reference walk reached persistence')
+
+    store.path = SimpleNamespace(parent=SimpleNamespace(mkdir=persisted))
+    monkeypatch.setattr(ledger.RecordStore, '_object', persisted)
+    monkeypatch.setattr(ledger, 'retain_before_write', persisted)
+    monkeypatch.setattr(ledger, 'append_retained', persisted)
+    with pytest.raises(LedgerError, match='reference chain is too deep to check'):
+        store._put_locked(values[-1])
 
 
 # ---------------------------------------------------------------------------------------------------------------

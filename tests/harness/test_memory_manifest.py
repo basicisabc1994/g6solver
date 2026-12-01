@@ -210,3 +210,46 @@ def test_receipt_store_actual_location_is_in_the_portable_allowlist():
     mm = memory()
     assert 'evidence/test_receipts.jsonl' in mm.ROOTS
     assert 'evidence/test_learning_bindings.jsonl' in mm.ROOTS
+
+
+# Review 4 of W3a, ruling R4-1: frozen evaluator data stays out of byte custody under every spelling Windows reads as
+# `distill/held_out` (any case, trailing dots or spaces), and the rule is the same on every platform.
+FROZEN_ALIASES = ['distill/HELD_OUT/cases.json', 'distill/Held_Out/cases.json', 'Distill/held_out/cases.json',
+                  'distill/held_out./cases.json', 'distill/held_out /cases.json', 'distill/HELD_OUT. ']
+
+
+def single_file_bundle(path, raw=b'frozen evaluator bytes'):
+    import base64
+    import hashlib
+    sha = hashlib.sha256(raw).hexdigest()
+    return dict(schema='g6_local_learning_backup_v1', scope_id=D,
+                manifest_sha256=digest(['g6.memory_manifest.v1', D, [[path, 0o100644, len(raw), sha]]]),
+                files=[dict(path=path, mode=0o100644, length=len(raw), sha256=sha,
+                            data=base64.b64encode(raw).decode('ascii'))])
+
+
+@pytest.mark.parametrize('path', FROZEN_ALIASES)
+def test_frozen_aliases_are_refused_by_backup_validation_on_every_platform(path):
+    mm = memory()
+    with pytest.raises(ValueError, match='frozen evaluator'):
+        mm.validate_backup(single_file_bundle(path), D)
+    with pytest.raises(ValueError, match='frozen evaluator'):
+        mm.RetainedEntry(D, (path,), '2025-01-01T00:00:00+00:00')
+
+
+@pytest.mark.parametrize('path', ['distill/objects/check.json', 'distill/held_out_notes/a.json',
+                                  'distill/objects/held_out'])
+def test_control_nonfrozen_distill_paths_are_admitted(path):
+    mm = memory()
+    assert mm.validate_backup(single_file_bundle(path, b'learning'), D)[0][1] == b'learning'
+
+
+@pytest.mark.parametrize('spelling', ['HELD_OUT', 'Held_Out'])
+def test_frozen_case_variant_folder_is_not_scanned(tmp_path, spelling):
+    mm = memory()
+    scope = mm.HomeScope(tmp_path / 'home', D)
+    put(scope.home, f'distill/{spelling}/cases.json', b'frozen')
+    put(scope.home, 'distill/objects/check.json', b'learning')
+    value = mm.snapshot(scope)
+    assert value.status == 'valid'
+    assert [f.path for f in value.files] == ['distill/objects/check.json']
