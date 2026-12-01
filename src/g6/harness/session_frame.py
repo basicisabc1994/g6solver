@@ -427,7 +427,7 @@ class Frame:
     def _state_path(self):
         home = state_path()
         folder = hashlib.sha256(self.session_id.encode("utf-8")).hexdigest()[:32]
-        name = digest(["g6.session_frame.manifest.v1", self.boundary.record.project,
+        name = digest(["g6.session_frame.manifest.v1", self._boundary.record.project,
                        self.session_id]) + ".frame.json"
         return contained(home, Path("completion_loop", folder, name), refuse_links=True)
 
@@ -518,8 +518,10 @@ class Frame:
                 self._decode_manifest(body["baseline"])
                 self._decode_manifest(body["previous"])
                 return body.get("held", False)
+        except OSError:
+            raise
         except Exception:
-            pass
+            return True
         return False
 
     def _restore(self):
@@ -532,6 +534,8 @@ class Frame:
                                key=lambda e: e.data["seq"], default=None)
             body = self._read_state()
             if body is None:
+                if self._baseline is not None:
+                    raise ValueError
                 return
             self._held = self._held or body.get("held", False)
             self._breached = self._breached or self._held
@@ -592,18 +596,20 @@ class Frame:
     def _persist(self):
         from g6.harness.workflow._store import plain, write_whole
 
-        self._held = self._held or self._saved_held()
-        self._breached = self._breached or self._held
         if not self._state_valid:
             raise ValueError("damaged frame state remains held")
         path = self._state_path()
         plain(path)
         plain(path.with_name(path.name + ".part"))
-        body = canonical(dict(schema="g6.session_frame.manifest.v1", baseline=self._encode_manifest(self._baseline),
-                              previous=self._encode_manifest(self._previous), held=self._held))
-        if len(body.encode("utf-8")) > _MAX_MANIFEST_BYTES:
-            raise ValueError
-        write_whole(path, body)
+        session = typed_writer.session_path(self._boundary.record, self.session_id)
+        with typed_writer._locked(session.with_name(self.session_id + policy.SESSION_WRITER)):
+            self._held = self._held or self._saved_held()
+            self._breached = self._breached or self._held
+            body = canonical(dict(schema="g6.session_frame.manifest.v1", baseline=self._encode_manifest(self._baseline),
+                                  previous=self._encode_manifest(self._previous), held=self._held))
+            if len(body.encode("utf-8")) > _MAX_MANIFEST_BYTES:
+                raise ValueError
+            write_whole(path, body)
 
     def snapshot(self, moment) -> SnapshotObservation:
         if self.attachments is None:

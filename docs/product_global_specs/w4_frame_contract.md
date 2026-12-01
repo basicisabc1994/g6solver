@@ -206,7 +206,7 @@ subsequently restored; it cannot be cleared by another hook of the same project 
 A new host session lifts the hold: its first before snapshot is a new baseline. Nothing a hook, a task text, a run or a process of the same project and session does lifts it, and neither does putting the bytes back or removing the saved state.
 Limit: a hold whose snapshot was never stored is kept in the saved state; if the save of that hold also fails, the hold is kept only in the process that saw the drift.
 Limit: the hold is kept per project and session: a hook of the same host session bound to another project (another repository, or another worktree of one) takes its own baseline and can learn.
-A difference observed while the monitor is off (snapshot `off`) also sets the saved hold, so putting the bytes back before the monitor is switched on stays held.
+A drift (a difference other than `missing_manifest`) observed while the monitor is off (snapshot `off`) also sets the saved hold. Putting the bytes back before the monitor is switched on stays held.
 
 Manifest state is a bounded (16 MiB) canonical JSON artifact in
 the completion session folder, named by the digest of canonical JSON
@@ -214,7 +214,8 @@ the completion session folder, named by the digest of canonical JSON
 There is one saved state per project and session. The folder name is the first
 32 hex digits of SHA-256 of the session digest's UTF-8 bytes.
 The artifact contains baseline/previous manifests, snapshot write status/id, and
-the sticky boolean `held` for an observed drift whose snapshot was not stored,
+the sticky boolean `held` for an observed drift whose snapshot was not stored
+or a damaged saved state seen during a save,
 not task prose or file contents. Relative protected member names belong only in
 this local artifact, never in events. Reads and replacement refuse links and
 multiple-name files using existing storage checks; writes use the existing atomic
@@ -223,6 +224,8 @@ manifests must match their ledger snapshot's set/content digests and counts; the
 baseline must name the first before snapshot. Removed/stale ledger anchors hold
 learning. Ledger drift facts also restore the learning hold after process restart.
 Concurrent inconsistent sidecar replacement is not repaired into a complete claim.
+A save merges the saved hold and replaces the state under the session writer lock;
+lock or read OS errors leave the save pending.
 The record restores the session's hold before the saved file is looked at, across
 all of its accounted runs. A stored observation is returned even if the manifest
 save fails. The frame tries a save up to three times, waiting 0.02 and 0.05 seconds
