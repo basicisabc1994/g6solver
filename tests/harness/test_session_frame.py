@@ -1671,9 +1671,10 @@ def rewrite_saved_state(saved, edit):
 
 
 def test_pin_three_field_state_reads_as_not_held(persisted_frames):
-    _, new_frame, saved = persisted_frames
+    first, new_frame, saved = persisted_frames
     rewrite_saved_state(saved, lambda body: body.pop("held"))
     assert set(json.loads(saved[-1])) == {"schema", "baseline", "previous"}
+    assert first._saved_held() is False
     later = new_frame()
     assert later._state_valid is True and later._held is False
     assert later.learning_allowed() is True
@@ -1681,15 +1682,19 @@ def test_pin_three_field_state_reads_as_not_held(persisted_frames):
 
 @pytest.mark.parametrize("value", [0, 1, None, "true", [], {}], ids=["0", "1", "null", "str", "list", "dict"])
 def test_pin_non_boolean_held_is_damaged_state(persisted_frames, value):
-    _, new_frame, saved = persisted_frames
+    first, new_frame, saved = persisted_frames
     rewrite_saved_state(saved, lambda body: body.__setitem__("held", value))
+    # F3 (2026-12-01): a damaged saved state now reads as held
+    assert first._saved_held() is True
     later = new_frame()
     assert later._state_valid is False and later.learning_allowed() is False
 
 
 def test_pin_extra_field_beside_held_is_damaged_state(persisted_frames):
-    _, new_frame, saved = persisted_frames
+    first, new_frame, saved = persisted_frames
     rewrite_saved_state(saved, lambda body: body.__setitem__("extra", False))
+    # F3 (2026-12-01): a damaged saved state now reads as held
+    assert first._saved_held() is True
     later = new_frame()
     assert later._state_valid is False and later.learning_allowed() is False
 
@@ -1706,3 +1711,165 @@ def test_pin_held_false_in_file_does_not_clear_memory(persisted_frames, monkeypa
     rewrite_saved_state(saved, lambda body: body.__setitem__("held", False))
     first._restore()
     assert first._held is True and first._breached is True and first.learning_allowed() is False
+
+
+# Follow-up review 1 (2026-12-01): saved-state removal, serialization and fail-closed reads.
+
+
+def test_f1_missing_state_invalidates_a_live_baseline(persisted_frames):
+    first, new_frame, saved = persisted_frames
+    saved.clear()
+    assert first.snapshot("after").snapshot.status == "missing"
+    assert first._state_valid is False and first._baseline is None
+    assert first.learning_allowed() is False and saved == []
+    assert new_frame().learning_allowed() is False
+
+
+def test_f2_saved_hold_read_and_write_share_the_session_writer_lock(persisted_frames, monkeypatch):
+    from contextlib import contextmanager
+    from g6.harness.workflow import _store
+
+    first, _, _ = persisted_frames
+    sf = module()
+    session = sf.typed_writer.session_path(first._boundary.record, first.session_id)
+    expected = session.with_name(first.session_id + sf.policy.SESSION_WRITER)
+    active, calls = [], []
+    read, write = first._saved_held, _store.write_whole
+
+    @contextmanager
+    def lock(path):
+        assert not active, "a state save must not nest another lock"
+        active.append(path)
+        try:
+            yield
+        finally:
+            active.pop()
+
+    def checked_read():
+        assert active == [expected]
+        calls.append("read")
+        return read()
+
+    def checked_write(path, body):
+        assert active == [expected]
+        calls.append("write")
+        return write(path, body)
+
+    monkeypatch.setattr(sf.typed_writer, "_locked", lock)
+    monkeypatch.setattr(first, "_saved_held", checked_read)
+    monkeypatch.setattr(_store, "write_whole", checked_write)
+    first._persist()
+    assert calls == ["read", "write"] and active == []
+
+
+def test_f2_writer_timeout_keeps_unsaved_and_retries(persisted_frames, monkeypatch):
+    from contextlib import contextmanager
+
+    first, _, saved = persisted_frames
+    sf = module()
+    observation = first.snapshot("after")
+    before = list(saved)
+    first._unsaved = True
+    attempts, waits = [], []
+
+    @contextmanager
+    def timed_out(path):
+        attempts.append(path)
+        raise TimeoutError("record lock wait expired")
+        yield
+
+    with monkeypatch.context() as failure:
+        failure.setattr(sf.typed_writer, "_locked", timed_out)
+        failure.setattr(sf, "record_snapshot", lambda *args, **kwargs: observation)
+        failure.setattr(sf.time, "sleep", waits.append)
+        assert first.snapshot("after") is observation
+    assert len(attempts) == 3 and waits == [0.02, 0.05]
+    assert first._unsaved is True and saved == before
+    assert first.snapshot("after").snapshot.status == "written"
+    assert first._unsaved is False and len(saved) > len(before)
+
+
+def test_f2_state_path_does_not_take_the_entry_lock(capture, monkeypatch):
+    first, _ = capture
+    sf = module()
+
+    class RefusedLock:
+        def __enter__(self):
+            pytest.fail("the session writer window must not take the earlier entry lock")
+
+        def __exit__(self, *args):
+            pass
+
+    monkeypatch.setattr(first, "_entry_lock", RefusedLock())
+    monkeypatch.setattr(sf, "state_path", lambda: Path("synthetic-state"))
+    monkeypatch.setattr(sf, "contained", lambda root, path, **kwargs: path)
+    name = sf.digest(["g6.session_frame.manifest.v1", first._boundary.record.project, first.session_id])
+    assert first._state_path().name == name + ".frame.json"
+
+
+@pytest.mark.parametrize("damaged", ["json", "oversize", "baseline", "previous", "decode-error"])
+def test_f3_invalid_saved_state_reads_as_held(persisted_frames, monkeypatch, damaged):
+    first, _, saved = persisted_frames
+    sf = module()
+    assert first._saved_held() is False
+    if damaged == "json":
+        saved.append(saved[-1][:-7])
+    elif damaged == "oversize":
+        monkeypatch.setattr(sf, "_MAX_MANIFEST_BYTES", len(saved[-1].encode()) - 1)
+    elif damaged == "decode-error":
+        def deep(raw):
+            raise RecursionError("synthetic decoder failure")
+        monkeypatch.setattr(sf, "json_value", deep)
+    else:
+        # held stays False: each manifest decode must independently detect damage (m07/m08).
+        rewrite_saved_state(saved, lambda body: body[damaged].__setitem__("status", "damaged"))
+    assert first._saved_held() is True
+
+
+def test_f3_non_os_read_error_is_absorbed_and_saved_as_held(persisted_frames, monkeypatch):
+    first, _, saved = persisted_frames
+    first._unsaved = True
+
+    def deep(raw):
+        raise RecursionError("synthetic decoder failure")
+
+    monkeypatch.setattr(module(), "json_value", deep)
+    assert first.snapshot("after").snapshot.status == "written"
+    assert first._unsaved is False and first._held is True and first._breached is True
+    assert json.loads(saved[-1])["held"] is True
+
+
+def test_f3_read_oserror_never_overwrites_saved_state(persisted_frames, monkeypatch):
+    first, _, saved = persisted_frames
+    sf = module()
+    observation = first.snapshot("after")
+    before = list(saved)
+    first._unsaved = True
+    attempts = []
+
+    def denied(path):
+        attempts.append(path)
+        raise PermissionError("synthetic sharing violation")
+
+    with monkeypatch.context() as failure:
+        failure.setattr(sf, "plain_file", denied)
+        with pytest.raises(PermissionError):
+            first._saved_held()
+        failure.setattr(sf, "record_snapshot", lambda *args, **kwargs: observation)
+        failure.setattr(sf.time, "sleep", lambda seconds: None)
+        assert first.snapshot("after") is observation
+    assert len(attempts) == 4 and first._unsaved is True and saved == before
+    assert first.snapshot("after").snapshot.status == "written" and first._unsaved is False
+
+
+def test_f3_missing_saved_state_reads_as_not_held(persisted_frames):
+    first, _, saved = persisted_frames
+    saved.clear()
+    assert first._saved_held() is False
+
+
+def test_f4_monitor_off_clause_is_scoped_to_drift():
+    path = Path(__file__).resolve().parents[2] / "docs/product_global_specs/w4_frame_contract.md"
+    contract = " ".join(path.read_text(encoding="utf-8").split())
+    assert ("A drift (a difference other than `missing_manifest`) observed while the monitor is off "
+            "(snapshot `off`) also sets the saved hold.") in contract
