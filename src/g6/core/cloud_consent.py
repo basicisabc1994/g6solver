@@ -942,9 +942,14 @@ def _memo_negative(scope: str, provider: str, home: str | None, *, remember: str
     pair = sha256(json.dumps((home, scope, provider), sort_keys=True))
     with _DECLINE_LOCK:
         if remember:
-            if home is None and scope == SUSPENSION_SOURCE:
+            if scope == SUSPENSION_SOURCE:
+                # Every remembered suspension, the adapter's fallback included, ends earlier fresh grants; a veto
+                # without a home ends them in every home.
                 key = home, provider
                 _NEGATIVE_GENERATIONS[key] = _NEGATIVE_GENERATIONS.get(key, 0) + 1
+                for fresh in tuple(_FRESH_GRANTS):
+                    if fresh[1] == provider and (home is None or fresh[0] == home):
+                        del _FRESH_GRANTS[fresh]
             _UNSAVED_NEGATIVES[pair] = remember
         return _UNSAVED_NEGATIVES.get(pair, '')
 
