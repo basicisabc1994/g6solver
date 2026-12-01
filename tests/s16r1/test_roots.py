@@ -227,6 +227,9 @@ SOURCE_SITES = {
     'g6.harness.completion_loop._record_report',
     'g6.workforce.coding_certificate.workflow_justification',
     'g6.harness.workflow.evidence.outcome_sources',
+    # W1a (R-X1, D-12): probe custody's one publication writes each retained file through
+    # cloud_consent.write_retained; it builds no consent source and sends nothing.
+    'g6.harness.probe_custody._publish',
 }
 
 
