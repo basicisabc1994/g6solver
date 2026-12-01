@@ -242,7 +242,7 @@ def test_g6_a_host_mapping_raising_later_keeps_the_patch_it_gave(session):
 # folder as completion_hook.folder() returns it is made and saved.
 # ---------------------------------------------------------------------------------------------------------------
 @pytest.mark.skipif(os.name != "nt", reason="Windows: case-insensitive names")
-def test_w3_2_a_case_variant_of_a_session_folder_not_made_yet_is_read_as_that_folder(session):
+def test_w3_2_a_case_variant_of_a_session_folder_not_made_yet_is_unsafe_path_as_the_contract_states(session):
     from g6.harness import probe_custody
     assert not session.exists()
     alias = session.parent / session.name.upper()
@@ -253,7 +253,8 @@ def test_w3_2_a_case_variant_of_a_session_folder_not_made_yet_is_read_as_that_fo
     assert not session.exists()
     contract = " ".join((Path(__file__).resolve().parents[2] / "docs/product_global_specs/w1_custody_contract.md")
                         .read_text(encoding="utf-8").split())
-    assert "A case variant of a session folder not yet made is `unsafe_path`" in contract
+    # LEAD NOTE 2026-12-01 (W1a follow-up, R4-2 and R4-5): renamed to what it pins; the sentence now reads "a name".
+    assert "A case variant of a name not yet made is `unsafe_path`" in contract
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows: case-insensitive names")

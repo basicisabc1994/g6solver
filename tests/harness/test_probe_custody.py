@@ -368,8 +368,10 @@ def test_t6_reader_detects_growth(tmp_path, monkeypatch):
 
 def test_t7_interruption_limit_is_stated():
     from g6.harness import probe_custody as pc
-    sentence = ("Limit: a review whose first reservation was interrupted between its two writes keeps no "
-                "further custody; later saves for that review answer `io`.")
+    # LEAD NOTE 2026-12-01 (ruling R4-6 of the W1a follow-up): review 4 showed a later reservation interrupted
+    # the same way also ends custody, with `digest_mismatch`; the Limit was widened to say so.
+    sentence = ("Limit: a review whose reservation was interrupted between the index's two writes keeps no further "
+                "custody; its later saves answer `io` (first reservation) or `digest_mismatch` (a later one).")
     assert sentence in pc.__doc__
     contract = Path(__file__).resolve().parents[2] / "docs/product_global_specs/w1_custody_contract.md"
     assert sentence in contract.read_text(encoding="utf-8")
