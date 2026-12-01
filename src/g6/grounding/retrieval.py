@@ -115,8 +115,7 @@ class TextRetriever:
         offered = [Passage(txt, src, 0.0, "semantic", "caller_supplied") for src, txt, _ in self._docs]
         index = {(p.source, p.text): str(n) for n, p in enumerate(offered)}
         floor = [index[(p.source, p.text)] for p in scored[:top_k]]
-        from g6.core import cloud_consent as cloud
-        with cloud.request_sources(cloud.boundary_sources(directories=self._roots)):
+        with semantic.directory_sources(self._roots):
             reading = semantic.decide("retrieval", query, floor,
                        [semantic.Candidate(str(n), p.text) for n, p in enumerate(offered)])
         if reading.by == "floor":

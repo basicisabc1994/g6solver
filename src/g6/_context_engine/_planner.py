@@ -251,7 +251,7 @@ def run(acc: Access, query: str, needs: Sequence[str], *, limits: Limits = DEFAU
         if not fresh or reformulate is None:
             stop = "no_new_passage"
             break
-        if scope.calls - first_call >= limits.model_calls or scope.calls >= scope.budget:
+        if scope.calls - first_call >= limits.model_calls:
             stop = "no_new_passage" if limits.model_calls == 0 else "budget"
             break
         open_needs = [n.text for n in declared if not _covered(n.text, list(items.values()))]

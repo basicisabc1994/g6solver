@@ -59,10 +59,12 @@ class Retrieval:
     mechanisms: tuple[dict[str, Any], ...] = ()
 
     def summary(self) -> dict[str, Any]:
-        return {"candidates": len(self.candidates), "files_scanned": self.files_scanned, "truncated": self.truncated,
-                "capped": self.capped, "unreadable": self.unreadable, "missing_roots": list(self.missing_roots),
-                "skipped_suffix": self.skipped_suffix, "suffixes": list(self.suffixes),
-                "mechanisms": list(self.mechanisms)}
+        summary = {"candidates": len(self.candidates), "files_scanned": self.files_scanned, "truncated": self.truncated,
+                   "capped": self.capped, "unreadable": self.unreadable, "missing_roots": list(self.missing_roots),
+                   "skipped_suffix": self.skipped_suffix, "suffixes": list(self.suffixes)}
+        if self.mechanisms:
+            summary["mechanisms"] = list(self.mechanisms)
+        return summary
 
 
 def query_terms(query: str) -> list[str]:
@@ -171,8 +173,7 @@ class Retriever:
         choices = list(pool.values())[:cap]
         ids = {h.identity: str(n) for n, h in enumerate(choices)}
         floor = [ids[h.identity] for h in handles if h.identity in ids]
-        from g6.core import cloud_consent as cloud
-        with cloud.request_sources(cloud.boundary_sources(directories=self.roots)):
+        with semantic.directory_sources(self.roots):
             reading = semantic.decide("retrieval", query, floor,
                         [semantic.Candidate(str(n), h.summary) for n, h in enumerate(choices)])
         if reading.by != "floor":

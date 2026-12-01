@@ -220,6 +220,30 @@ def mechanisms() -> list[dict[str, Any]]:
     return deepcopy(scope.mechanisms[_OBS_START.get():]) if scope is not None else []
 
 
+@contextmanager
+def directory_sources(directories):
+    """Declare readable roots only for an explicit reading; refused roots stay unknown.
+
+    Limit: a grant for a repository root does not cover a `Retriever` built over its subfolders: each root needs its
+    own grant, otherwise cloud readings fail closed.
+    """
+    scope = _REQUEST.get()
+    if scope is None or scope.llm is None:
+        yield
+        return
+    from g6.core import cloud_consent as cloud
+    from g6.core.storage import PathRefused
+
+    refs = []
+    for path in directories:
+        try:
+            refs.extend(cloud.boundary_sources(directories=(path,), inherit=False))
+        except PathRefused:
+            refs.append(cloud.UNKNOWN)
+    with cloud.request_sources(cloud.boundary_sources(refs)):
+        yield
+
+
 def reply_scope(function):
     """Explicit opt-in for host-declared dictionary replies, before MCP freezes them."""
     @wraps(function)
