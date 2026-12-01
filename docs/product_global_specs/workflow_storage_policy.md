@@ -44,6 +44,7 @@ Beside a file G6 may keep a `.head` (the last entry's hash), a `.lock` and, for 
 The `.head` and `.part` are removed with the file they stand beside.
 Limit: a `.lock` file holds no record data; project deletion keeps the lock files at the project's top, and
 emptying a chain keeps its `.lock`, so each such lock stays as an empty file.
+A task deletion can also leave the session's empty lock files.
 
 The session `.json` file contains only `schema`, `session_id`, `next_seq`, `current_task` and `closed`.
 The index and its accounting are kept while a retained run holds an event of the session. After
@@ -114,9 +115,9 @@ Cost: an id inside it stays until that file goes at expiry or with the project.
 Expiry removes run/task files without scrubbing their ids from retained session accounting.
 Cost: those ids last as long as that session's files.
 A session file that is not a plain file (a link, a second name for a file kept
-elsewhere, a folder) is not read, saved or restored: expiry and a task or run deletion leave that session's
-files as they are.
-Cost: ids inside them stay until the project record is deleted.
+elsewhere, a folder) is not read, saved or restored: the not-plain file stays as it is; a task or run deletion
+still scrubs its readable peers; expiry leaves the whole pair.
+Cost: ids inside the not-plain file stay until the project record is deleted.
 
 Ordinary typed facts stop permanently after the storage marker; only reserve markers and a close follow.
 Writer-made budget anchors and storage markers use the writer's provenance and time and no refused artifact digest.
@@ -130,6 +131,12 @@ A dismissal lapses when its record expires, 365 days after it was made. The dism
 ## Looking, correcting, deleting
 
 All three are done by local code, with no model and no network.
+Export reads and writes under the receipt lock, and corrections holds that lock around checking and applying its
+rows, except as below when that lock path is not a regular file. Corrections takes the corrections lock first; a
+deletion row uses the existing receipt-lock hold when there is one.
+Expiry holds each chain's lock from its age check through removal of the file and its head, leaving its lock file.
+Limit: while an export or corrections run holds the receipt lock, a deletion or expiry started meanwhile waits up
+to the lock's timeout and then replies `incomplete` or removes nothing; on a large record this can happen.
 
 - **Look.** G6 writes `inspection.json` in the project folder: every task, its runs in order, each entry with where
   it came from (observed by G6, confirmed by you, a label someone attributed, or derived by a rule), and repeated
@@ -162,9 +169,12 @@ never rewritten or merged into by a later deletion, including a later project de
 receipt write fails once but succeeds on the handler's second write reports deleted.
 A task/run no longer held by its own files, readable bound entries or readable session files is
 refused without writing record data, unless its own deletion_unfinished line is still in the receipts: the
-request is then the retry of that deletion and completes it. A retry admitted only by its line removes nothing,
-keeps any export, and completes the line with its earlier count. A completed line never makes a scope a target. If
-a file of the record is in use and G6 cannot tell whether anything holds the scope, nothing is removed or
+request is then the retry of that deletion and completes it. A retry admitted only by its line keeps a later export
+only if no entry of `tasks[]` has `task == ident` for a task scope, or no entry of any task's `runs[]` has
+`run == ident` for a run scope. An export written no later than that unfinished line, an export that cannot be read
+or parsed, or an export for any other scope (project) is dropped.
+The retry completes the line with its earlier count plus any export files removed. A completed line never makes
+a scope a target. If a file of the record is in use and G6 cannot tell whether anything holds the scope, nothing is removed or
 written and the reply says to ask again. Discovery checks each committed index, accounting and part
 independently under the same gate and index lock as removal. A scope named only by a readable stale part remains a
 target. An absent project's refusal creates no folder, file or lock. Unreadable session data never admits a target
@@ -181,13 +191,25 @@ Pruning empty task folders is housekeeping: if it fails, the deletion or expiry 
 the same.
 Receipt retention and deletion's receipt updates share the same receipt lock. If the initial receipt write or lock
 fails before removal begins, nothing is removed and no new line is required.
+If receipts.jsonl cannot be read because of a file error, deletion is incomplete before removal and expiry skips
+receipt retention; the earlier receipts are kept.
 Expiry takes the receipt lock before it removes anything; while the lock is busy it
 removes nothing. A file it cannot remove is left for the next expiry, and its receipt counts what was removed.
 If the G6 process ends during an expiry, or the receipt cannot be written after it, that expiry leaves no
 receipt line.
 Cost: receipts can miss an expiry; nothing is kept longer because of it.
-If the receipt lock file cannot be opened at all, neither a deletion nor an expiry removes anything.
-Cost: the record stays as it is until that lock file is put right by hand.
+If an existing receipt lock path is not a regular file, or the receipt lock file cannot be opened at all, neither
+a deletion nor an expiry removes anything.
+When that lock path exists and `lstat` says it is not a regular file (anything but a regular file: a folder or
+junction, a device or pipe, or any symbolic link, even one to a regular file), export and corrections go on without
+the receipt lock, and a delete row in corrections removes nothing.
+In that state two exports, or an export and corrections, at the same moment can make one of them fail; asking again works.
+If that lock file is put right while such an export or corrections run is going on, a deletion started then can
+finish first, and that export or correction can still show or re-create what it removed.
+An expiry started then can likewise make that export fail; asking again works.
+Cost: deletion and expiry remove nothing until that lock file is put right by hand.
+A regular receipt lock that cannot be opened (for example a read-only file) stops export and corrections too, with
+their "ask again" replies, until the file is put right.
 If both final receipt writes fail, or the G6 process ends during a deletion, or a rewrite of a
 kept file stops between its two moves, the line stays deletion_unfinished and asking again completes it.
 Cost: some or all of what that request removed is not counted, so the completed count can be lower than what
