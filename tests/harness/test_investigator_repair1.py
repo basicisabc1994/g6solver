@@ -829,6 +829,20 @@ def test_r2_prompt_ruling_sentences_are_exact(sentence):
     assert sentence in inv.PLAN.read_text(encoding="utf-8")
 
 
+@pytest.mark.parametrize("sentence", [
+    'Continue siblings and kept behaviour where possible.',
+    'G6 marks a probe whose quotes it does not find word for word in the issue (at least three words each); the probe is still run.',
+    'Each round starts in a new folder; earlier probes are not there.',
+])
+def test_r3_prompt_ruling_sentences_are_exact(sentence):
+    assert sentence in [line.strip() for line in inv.PLAN.read_text(encoding="utf-8").splitlines()]
+
+
+def test_r3_retained_links_limit_is_exact():
+    assert ('Limit: _inventory still refuses any repository whose copy keeps a link '
+            '(on POSIX, and on Windows where links can be made).') in inv.__doc__.splitlines()
+
+
 def test_r2_public_text_preserves_authored_absolute_looking_text():
     for text in ("/api/users returns an error", "C:/example is an input", "\\\\server is an input"):
         assert inv._public_text(text, scrub=False) == text
