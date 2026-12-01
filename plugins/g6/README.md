@@ -172,7 +172,8 @@ enabled and run under `codex exec`. Prompt context uses `hookSpecificOutput` wit
 and `additionalContext`; a top-level `additionalContext` is accepted but ignored. A repair block continues the turn
 with its reason as a new prompt; the next Stop carries `stop_hook_active: true`. A passing Stop returns `systemMessage`.
 Under `codex exec`, that message is shown to neither the person nor the model. When a review saved one, it names the
-saved `report.md` beside the run's state so the person can read it. Whether interactive Codex shows `systemMessage`, and what a
+saved `report.md` beside the run's state so the person can read it where the client shows `systemMessage`.
+Whether interactive Codex shows `systemMessage`, and what a
 non-interactive run does with MCP elicitation, remain unknown. An unavailable dialog grants no sharing.
 
 Codex accepts only `description` and `hooks` at the top of `hooks.json`. Any other key makes Codex reject the whole
