@@ -1047,8 +1047,8 @@ def apply_corrections(project: str, *, now: datetime | None = None) -> dict:
                         row.get("action"), str) else None
                     if check is None:
                         raise ValueError("its action is not one of " + ", ".join(sorted(ACTIONS)))
-                    writes.append(blocked_deletion if row["action"] == "delete" and not receipt_lock else
-                                  check(record, row, events, moment))
+                    write = check(record, row, events, moment)
+                    writes.append(blocked_deletion if row["action"] == "delete" and not receipt_lock else write)
                 except ValueError as bad:                    # the checkers' own fixed words, never the row
                     problems.append(f"entry {number}: {bad}")
                 except RecordOff as off:                     # it would add to the record, which is off

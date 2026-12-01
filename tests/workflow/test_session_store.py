@@ -744,11 +744,14 @@ def test_fu1_corrections_without_receipt_lock_apply_notes_but_never_delete(delet
         {"action": "delete", "scope": "run", "id": d.run if delete_target == "held" else "e" * 32, "by": "P"},
         {"action": "annotate", "target": target.event_id, "note": "a correction", "by": "P"}]}).encode()
     reply = d.lc.apply_corrections(PROJECT, now=d.now)
-    assert (reply["status"], reply["applied"], reply["already"]) == ("incomplete", 1, 0)
+    # FU2-1: an unknown delete target refuses every row even without the receipt lock.
+    assert (reply["status"], reply["applied"], reply["already"]) == (
+        ("incomplete", 1, 0) if delete_target == "held" else ("refused", 0, 0))
     assert len(reply["problems"]) == 1 and reply["problems"][0].startswith("entry 1:")
-    assert "Nothing was removed" in reply["problems"][0]
+    if delete_target == "held":
+        assert "Nothing was removed" in reply["problems"][0]
     assert str(d.run_file) in d.files and str(d.root / policy.RECEIPTS) not in d.files
-    assert len(applied) == 1
+    assert len(applied) == (1 if delete_target == "held" else 0)
 
 
 @pytest.mark.parametrize("operation", ["delete", "expire"])
@@ -838,6 +841,24 @@ def test_fu1_absent_corrections_still_serializes_export_cleanup(deletion_disk, m
     with pytest.raises(TimeoutError):
         d.lc.apply_corrections(PROJECT, now=d.now + timedelta(days=31))
     assert d.files[str(path)] == b"old export"
+
+
+def test_fu2_absent_corrections_with_a_folder_receipt_lock_returns_absent(deletion_disk, monkeypatch):
+    d = deletion_disk
+    lock_folder = d.root / (policy.RECEIPTS + policy.LOCK)
+    d.files[str(lock_folder / "fixture")] = b""  # The injected filesystem now reports a folder at the lock path.
+    lock = d.lc._locked
+    @contextmanager
+    def locked(path):
+        if path.name == policy.RECEIPTS and lock_folder.is_dir():
+            raise PermissionError("fixture receipt lock is a folder")
+        with lock(path):
+            yield
+    monkeypatch.setattr(d.lc, "_locked", locked)
+    saved = dict(d.files)
+    assert str(d.root / policy.CORRECTIONS) not in d.files
+    assert d.lc.apply_corrections(PROJECT, now=d.now)["status"] == "absent"
+    assert d.files == saved
 
 
 def test_fu1_corrections_drop_expired_export_before_rejecting_invalid_rows(deletion_disk):

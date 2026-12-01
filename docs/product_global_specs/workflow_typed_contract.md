@@ -165,7 +165,7 @@ An unfinished deletion reports its actual removal count and unfinished steps, wi
 and the MCP next step too. A readable session-only reference remains a target, including a stale part. Only a deletion's own deletion_unfinished line admits its retry; a completed line admits nothing.
 A retry admitted only by its line keeps a later export only if no entry of `tasks[]` has `task == ident` for a task
 scope, or no entry of any task's `runs[]` has `run == ident` for a run scope. An export written no later than that
-unfinished line, an export that cannot be read or parsed, or an export for any other scope (project, session or a
+unfinished line, an export that cannot be read or parsed, or an export for any other scope (project or a
 scope it does not list by id) is dropped. The retry completes with the earlier count plus any export files removed.
 With no project folder, refusal creates nothing, locks included; with an existing
 folder it writes no record data. A started deletion leaves deletion_unfinished and merges only into that unfinished
