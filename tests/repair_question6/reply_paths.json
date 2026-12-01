@@ -517,6 +517,7 @@
       "if integrity or disposition == 'note'",
       "if disposition == 'positive'",
       "if req['status'] == PASSED_ON_CHECKS",
+      "if req['id'] in self_checked",
       "if disposition == 'question'",
       "if disposition == 'finding'"
     ],
@@ -651,6 +652,8 @@
       "if issuer_inputs is not None",
       "if r['code'] in {CONFIRMED_FAILED, CONFIRMED_NOT_RUN}",
       "if investigation",
+      "if investigation",
+      "if req.get('investigation_lift')",
       "if 'integrity' in stages",
       "if codes & DEFECT_CODES",
       "if 'evidence' in stages",
@@ -735,7 +738,7 @@
       "[[f\"- {code(item.get('requirement', ''), 40)} {code(item.get('text', ''), 80)}: {code(_words(str(item.get('reason', ''))), 120)}; to settle it: {code(item.get('settle_by', ''), 140)}\" + _issuer(assessment, item.get('requirement'))] for item in (assessment.get('completion') or {}).get('not_established', [])]"
     ],
     "_shown/branches": [
-      "if req.get('status') == 'passed_on_stated_checks' and req.get('investigation_evidence')",
+      "if req.get('status') == 'passed_on_stated_checks' and req.get('investigation_lift')",
       "if item.get('kind') != 'preserve' and checks and all((base.get(c) in ('failed', 'timed_out') for c in checks))"
     ],
     "_shown": [
@@ -794,6 +797,15 @@
     ],
     "_steps": [
       "[f\"- **Proposed:** the patch {code(str(scope.get('artifact_digest', ''))[:12])} on base {code(str(scope.get('base_commit', ''))[:12])}, {len(requirements)} requirement(s); checks from {', '.join(who)}.\", f\"- **Tested:** {ran}; isolation {code(backend or 'none')}; {float(scope.get('seconds') or 0):.1f} seconds\" + (f'; {passed_over}' + (f' and {len(skipped) - 2} more not run' if len(skipped) > 2 else '') if skipped else '') + '.', f\"- **Gate:** {OUTCOMES.get(outcome, outcome.replace('_', ' '))} ({outcome}): {rule}{_gate_note(assessment)}.\", '- **Approve:** waiting for you: merging needs your separate approval.']"
+    ],
+    "_lift_words/branches": [
+      "if checks and set(checks) <= set(lift.get('written_with_patch') or ())",
+      "if checks and set(checks) <= set(lift.get('passes_at_base_too') or ())"
+    ],
+    "_lift_words": [
+      "'stated checks were written with the patch'",
+      "'stated checks pass at the base commit too'",
+      "'no stated check is independent of the patch'"
     ],
     "_gate_note": [
       "f\"; {count} proposed check{('s' if count != 1 else '')} could not be judged\" if count else ''"

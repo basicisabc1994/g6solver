@@ -34,7 +34,9 @@ def classify(value=None, **kwargs):
 
 
 @pytest.mark.parametrize("kind,base,patch,admitted,scope,expected", [
-    ("symptom", "failed", "passed", False, None, "positive"),
+    # LEAD NOTE 2026-12-02 (ruling F2): a lift needs admission like an accusation
+    ("symptom", "failed", "passed", False, None, "note"),
+    ("symptom", "failed", "passed", True, None, "positive"),
     ("symptom", "failed", "failed", False, None, "question"),  # R-A2
     ("symptom", "failed", "failed", True, None, "finding"),  # R-A2
     ("symptom", "passed", "failed", True, None, "question"),  # R-A1
@@ -51,7 +53,9 @@ def classify(value=None, **kwargs):
     ("kept", "failed", "failed", True, False, "question"),
 ])
 def test_oracle_classes(kind, base, patch, admitted, scope, expected):
-    got = classify(record(kind, base, patch), admitted=admitted, target_in_scope=scope)
+    # LEAD NOTE 2026-12-02 (ruling F1): an accusation needs both receipts matched in G6's receipt store; this table
+    # reads every state with them matched (test_investigation_authority_repair2.py reads them unmatched)
+    got = classify(record(kind, base, patch), admitted=admitted, target_in_scope=scope, receipts_matched=True)
     assert got["disposition"] == expected
     assert got["requirement"] == "R1"
     assert got["receipts"] == {"base": "base-receipt", "patch": "patch-receipt"}
@@ -138,7 +142,8 @@ def test_positive_evidence_only_lifts_its_requirement_with_intact_integrity(inte
     evaluated = [{"id": "R1", "status": "passed_on_stated_checks", "checks": []},
                  {"id": "R2", "status": "not_established", "checks": []}]
     reasons, defects = [], []
-    got = pr._apply_investigation([classify()], evaluated, reasons, defects, ["R1"], integrity=integrity)
+    # LEAD NOTE 2026-12-02 (ruling F2): a lift needs admission like an accusation
+    got = pr._apply_investigation([classify(admitted=True)], evaluated, reasons, defects, ["R1"], integrity=integrity)
     assert got == expected
     assert evaluated[1]["status"] == "not_established"
 
@@ -190,6 +195,22 @@ def investigation(value, **changes):
     return {"results": [{"requirement_id": "R1", "result": value, **changes}]}
 
 
+#: The digests the stand-in store below binds the literal receipts of ``record`` to.
+BASE_DIGEST, PATCH_DIGEST = "b" * 64, "d" * 64
+
+
+def bind_receipts(monkeypatch, value):
+    # LEAD NOTE 2026-12-02 (ruling F1): an accusation needs both receipts matched in G6's receipt store against the
+    # digests G6's own base and patch runs began on. This stands in for that store: it matches only the literal
+    # receipts of ``record`` against the two digests above (test_investigation_authority_repair2.py uses a real one).
+    from g6.workforce import receipt_store
+
+    pairs = {("base-receipt", BASE_DIGEST), ("patch-receipt", PATCH_DIGEST)}
+    monkeypatch.setattr(receipt_store, "check", lambda receipt, *, artifact_digest: (
+        (receipt_store.MATCHED, {}) if (receipt, artifact_digest) in pairs else (receipt_store.UNKNOWN, None)))
+    return {**value, "base_digest": BASE_DIGEST, "patch_digest": PATCH_DIGEST}
+
+
 def test_off_preserves_every_reply_field(review_fixture, monkeypatch):
     monkeypatch.setattr(pr.time, "monotonic", lambda: 100.0)
     monkeypatch.setattr(pr, "uuid", SimpleNamespace(uuid4=lambda: UUID(int=1)))
@@ -200,17 +221,21 @@ def test_off_preserves_every_reply_field(review_fixture, monkeypatch):
 
 
 @pytest.mark.parametrize("kind,base,patch,admitted,scope,outcome", [
-    ("symptom", "failed", "passed", False, None, "supported_within_scope"),
+    # LEAD NOTE 2026-12-02 (ruling F2): a lift needs admission like an accusation
+    ("symptom", "failed", "passed", True, None, "supported_within_scope"),
     ("symptom", "failed", "failed", False, None, "insufficient_evidence"),  # R-A2
     ("symptom", "failed", "failed", True, None, "defect_detected"),  # R-A2
     ("variant", "failed", "failed", False, None, "insufficient_evidence"),
     ("variant", "failed", "failed", True, None, "defect_detected"),
     ("kept", "passed", "failed", True, True, "insufficient_evidence"),
 ])
-def test_review_uses_probe_authority(review_fixture, tmp_path, kind, base, patch, admitted, scope, outcome):
+def test_review_uses_probe_authority(review_fixture, tmp_path, monkeypatch, kind, base, patch, admitted, scope,
+                                    outcome):
     value = investigation(record(kind, base, patch), target_in_scope=scope)
     if admitted:
         value["classes_path"] = calibration(tmp_path, **{"class": kind})
+        # LEAD NOTE 2026-12-02 (ruling F1): an accusation needs both receipts matched in G6's receipt store
+        value = bind_receipts(monkeypatch, value)
     got = review_fixture(investigation=value)
     assert got["completion_state"] == "qualified-draft"
     assessment = got["assessment"]

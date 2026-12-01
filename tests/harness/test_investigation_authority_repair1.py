@@ -35,37 +35,45 @@ def evaluated():
 
 
 def test_whole_oracle_grid_never_accuses_without_admission_or_drops_a_regression():
-    for kind, base, patch, quotes, admitted, scope in product(
+    for kind, base, patch, quotes, admitted, scope, matched in product(
             ("symptom", "variant", "sibling", "kept"), ("passed", "failed", "error", "not_run"),
-            ("passed", "failed", "error", "not_run"), (False, True), (False, True), (None, False, True)):
+            ("passed", "failed", "error", "not_run"), (False, True), (False, True), (None, False, True),
+            (False, True)):
         got = a.classify(record(kind, base, patch, quotes_verified=quotes), requirement="R1",
-                         admitted=admitted, target_in_scope=scope)
-        state = (kind, base, patch, quotes, admitted, scope)
-        assert got["disposition"] != "finding" or admitted, state
+                         admitted=admitted, target_in_scope=scope, receipts_matched=matched)
+        state = (kind, base, patch, quotes, admitted, scope, matched)
+        # LEAD NOTE 2026-12-02 (ruling F1): an accusation needs both receipts matched in G6's receipt store
+        assert got["disposition"] != "finding" or (admitted and matched), state
         if base == "passed" and patch == "failed":
             assert got["disposition"] != "note", state
+        # LEAD NOTE 2026-12-02 (ruling F2): a lift needs admission like an accusation
         assert (got["disposition"] == "positive") == (
-            kind == "symptom" and base == "failed" and patch == "passed" and quotes), state
+            kind == "symptom" and base == "failed" and patch == "passed" and quotes and admitted), state
 
 
 @pytest.mark.parametrize("kind", ["symptom", "variant", "sibling", "kept"])
 def test_unquoted_regression_is_a_complete_question(kind):
-    got = a.classify(record(kind, "passed", "failed", quotes_verified=False), requirement="R1", admitted=True)
+    # LEAD NOTE 2026-12-02 (ruling F1): with the receipts matched, so only the missing quotes keep it a question
+    got = a.classify(record(kind, "passed", "failed", quotes_verified=False), requirement="R1", admitted=True,
+                     receipts_matched=True)
     assert got["disposition"] == "question"
     assert {"check", "intent", "result", "question", "competing_outcomes"} <= got.keys()
 
 
 def test_admitted_symptom_regression_still_asks():
-    assert a.classify(record("symptom", "passed", "failed"), requirement="R1", admitted=True)[
-        "disposition"] == "question"
+    # LEAD NOTE 2026-12-02 (ruling F1): with the receipts matched, so only the kind keeps it a question
+    assert a.classify(record("symptom", "passed", "failed"), requirement="R1", admitted=True,
+                      receipts_matched=True)["disposition"] == "question"
 
 
 @pytest.mark.parametrize("count", [1, 4])
-def test_questions_beside_a_lift_lower_the_outcome(review_fixture, count):
+def test_questions_beside_a_lift_lower_the_outcome(review_fixture, tmp_path, count):
     lift = identified()
-    assert review_fixture(investigation=readings(lift))["assessment"]["outcome"] == pr.SUPPORTED
+    # LEAD NOTE 2026-12-02 (ruling F2): a lift needs admission like an accusation
+    admitting = {"classes_path": calibration(tmp_path, **{"class": "symptom"})}
+    assert review_fixture(investigation={**readings(lift), **admitting})["assessment"]["outcome"] == pr.SUPPORTED
     questions = [identified("variant", "failed", "failed", pid=f"q{i}") for i in range(count)]
-    got = review_fixture(investigation=readings(lift, *questions))["assessment"]
+    got = review_fixture(investigation={**readings(lift, *questions), **admitting})["assessment"]
     assert got["outcome"] == pr.INSUFFICIENT
     assert any(r["stage"] == "evidence" and r["code"] == "investigator_question" for r in got["reasons"])
     assert len(got["completion"]["open_questions"]) == min(count, vs.MAX_QUESTIONS)
@@ -73,11 +81,13 @@ def test_questions_beside_a_lift_lower_the_outcome(review_fixture, count):
 
 
 @pytest.mark.parametrize("admitted,outcome", [(False, pr.INSUFFICIENT), (True, pr.DEFECT)])
-def test_symptom_admission_and_issuer_separation(review_fixture, tmp_path, admitted, outcome):
+def test_symptom_admission_and_issuer_separation(review_fixture, tmp_path, monkeypatch, admitted, outcome):
     before = review_fixture()["assessment"]["requirement_evidence"]
     value = investigation(record("symptom", "failed", "failed"))
     if admitted:
         value["classes_path"] = calibration(tmp_path, **{"class": "symptom"})
+        # LEAD NOTE 2026-12-02 (ruling F1): an accusation needs both receipts matched in G6's receipt store
+        value = lane.bind_receipts(monkeypatch, value)
     got = review_fixture(investigation=value)["assessment"]
     assert got["outcome"] == outcome
     assert got["requirement_evidence"] == before
@@ -99,7 +109,8 @@ def test_finding_uses_binding_even_when_probe_path_collides():
     reqs, reasons, defects = evaluated(), [], []
     value = record("symptom", "failed", "failed")
     value["probe"]["path"] = "test_calc.py"
-    reading = a.classify(value, requirement="R1", admitted=True)
+    # LEAD NOTE 2026-12-02 (ruling F1): an accusation needs both receipts matched in G6's receipt store
+    reading = a.classify(value, requirement="R1", admitted=True, receipts_matched=True)
     checks = deepcopy([r["checks"] for r in reqs])
     pr._apply_investigation([reading], reqs, reasons, defects, [])
     assert [r["checks"] for r in reqs] == checks
@@ -107,8 +118,10 @@ def test_finding_uses_binding_even_when_probe_path_collides():
     assert got["defects_reproduced"]["stated_and_repository_checks"][0]["requirements"] == ["R1"]
 
 
-def test_lift_report_names_its_probe(review_fixture):
-    got = review_fixture(investigation=investigation(record()))["assessment"]
+def test_lift_report_names_its_probe(review_fixture, tmp_path):
+    # LEAD NOTE 2026-12-02 (ruling F2): a lift needs admission like an accusation
+    got = review_fixture(investigation={**investigation(record()), "classes_path": calibration(
+        tmp_path, **{"class": "symptom"})})["assessment"]
     assert "every requirement passed a stated check the patch did not write" not in got["report"]
     assert "stated checks were written with the patch" in got["report"]
     assert "investigator probe" in got["report"].split("## Demonstrated on the stated checks")[1].split("##")[0]
@@ -117,7 +130,8 @@ def test_lift_report_names_its_probe(review_fixture):
 def test_positive_does_not_attach_to_a_requirement_that_did_not_pass():
     reqs, reasons = evaluated(), []
     reqs[0]["status"] = pr.NOT_ESTABLISHED
-    pr._apply_investigation([a.classify(record(), requirement="R1")], reqs, reasons, [], ["R1"])
+    # LEAD NOTE 2026-12-02 (ruling F2): a lift needs admission like an accusation
+    pr._apply_investigation([a.classify(record(), requirement="R1", admitted=True)], reqs, reasons, [], ["R1"])
     assert "investigation_evidence" not in reqs[0]
     assert not any(r["code"] == a.FIXED for r in reasons)
 
@@ -177,10 +191,12 @@ def test_investigator_questions_share_the_stable_sort():
     assert [q["check"] for q in got["open_questions"]] == ["search", "proposer", "example"]
 
 
-def test_symptom_prepare_and_classify_agree(tmp_path):
+def test_symptom_prepare_and_classify_agree(tmp_path, monkeypatch):
     value = investigation(record("symptom", "failed", "failed"))
     assert a.prepare(value, ["R1"])[0] == a.classify(value["results"][0]["result"], requirement="R1")
     value["classes_path"] = calibration(tmp_path, **{"class": "symptom"})
+    # LEAD NOTE 2026-12-02 (ruling F1): an accusation needs both receipts matched in G6's receipt store
+    value = lane.bind_receipts(monkeypatch, value)
     assert a.prepare(value, ["R1"])[0]["disposition"] == "finding"
 
 
@@ -195,7 +211,8 @@ def adapter_reply(readings=(), *, integrity=False):
 
 
 def test_reply_question_after_lift_changes_the_outcome_and_is_cut_with_all_questions():
-    lift = a.classify(record(), requirement="R1")
+    # LEAD NOTE 2026-12-02 (ruling F2): a lift needs admission like an accusation
+    lift = a.classify(record(), requirement="R1", admitted=True)
     assert adapter_reply([lift])["outcome"] == pr.SUPPORTED
     questions = [a.classify(identified("variant", "failed", "failed", pid=f"q{i}"), requirement="R1")
                  for i in range(4)]
@@ -209,7 +226,8 @@ def test_reply_question_after_lift_changes_the_outcome_and_is_cut_with_all_quest
 def test_admitted_finding_preserves_the_whole_issuer_statement_and_reports_its_runs():
     before = adapter_reply()["requirement_evidence"]
     assert "certificate" in before
-    finding = a.classify(record("symptom", "failed", "failed"), requirement="R1", admitted=True)
+    # LEAD NOTE 2026-12-02 (ruling F1): an accusation needs both receipts matched in G6's receipt store
+    finding = a.classify(record("symptom", "failed", "failed"), requirement="R1", admitted=True, receipts_matched=True)
     got = adapter_reply([finding])
     assert got["outcome"] == pr.DEFECT
     assert got["requirement_evidence"] == before
@@ -224,13 +242,15 @@ def test_admitted_finding_preserves_the_whole_issuer_statement_and_reports_its_r
 
 
 def test_lifted_reply_reports_its_actual_support():
-    lift = a.classify(record(), requirement="R1")
+    # LEAD NOTE 2026-12-02 (ruling F2): a lift needs admission like an accusation
+    lift = a.classify(record(), requirement="R1", admitted=True)
     got = adapter_reply([lift])
     assert "stated checks were written with the patch" in got["report"]
     assert "every requirement passed a stated check the patch did not write" not in got["report"]
     section = got["report"].split("## Demonstrated on the stated checks")[1].split("##")[0]
     assert "investigator probe `test_probe.py`" in section
-    finding = a.classify(record("symptom", "failed", "failed"), requirement="R1", admitted=True)
+    # LEAD NOTE 2026-12-02 (ruling F1): an accusation needs both receipts matched in G6's receipt store
+    finding = a.classify(record("symptom", "failed", "failed"), requirement="R1", admitted=True, receipts_matched=True)
     got = adapter_reply([lift, finding])
     assert "rests on investigator probe" not in got["report"]
 
@@ -246,9 +266,12 @@ def test_required_limits_are_stated_in_both_docstrings():
     limits = [
         "Limit: the lift of the authorship abstention still rests on a kind the model wrote; how often a lifted patch "
         "is wrong is not measured here, and the review wiring places the lift under class admission.",
-        "Limit: G6 does not check a probe result's receipts against its own runs here, so a result that names the "
-        "receipts of no run counts like a real one. `investigation` is internal wiring input and is never a tool "
-        "argument. A later stage (W1b) binds each receipt to the artifact digest and the base commit of its run.",
+        # LEAD NOTE 2026-12-02 (ruling F1): the receipt Limit now says what binds an accusation
+        "Limit: an admitted class accuses (`defect_detected`) only when `g6.workforce.receipt_store.check` matches "
+        "both receipts against the digests G6's own base and patch runs began on (`Investigation.base_digest` and "
+        "`Investigation.patch_digest`). No caller computes those digests for investigator runs yet. When they are "
+        "absent the probe never accuses: it stays a question (`insufficient_evidence`). Any error while checking "
+        "counts as no match. `investigation` is internal wiring input and is never a tool argument.",
     ]
     for module in (a, pr):
         for limit in limits:
@@ -268,7 +291,8 @@ def test_suppressed_readings_stay_recorded_without_asking_or_accusing():
 @pytest.mark.parametrize("value", [record(), record("symptom", "failed", "failed"),
     record("symptom", "passed", "failed"), record(base="error")])
 def test_every_disposition_preserves_the_whole_issuer_statement(value):
-    reading = a.classify(value, requirement="R1", admitted=True)
+    # LEAD NOTE 2026-12-02 (ruling F1): with the receipts matched, so the finding is still among the dispositions
+    reading = a.classify(value, requirement="R1", admitted=True, receipts_matched=True)
     assert adapter_reply([reading])["requirement_evidence"] == adapter_reply()["requirement_evidence"]
 
 
@@ -297,7 +321,8 @@ def test_unfinished_closing_discards_authority_without_repository_runs(monkeypat
     monkeypatch.setattr(pr, "_change_neighbourhood", lambda *args, **kwargs: change_map.empty())
     monkeypatch.setattr(pr, "_closing", lambda *args, **kwargs: ({}, [], None))
     question = a.classify(record("variant", "failed", "failed"), requirement="R1")
-    finding = a.classify(record("symptom", "failed", "failed"), requirement="R1", admitted=True)
+    # LEAD NOTE 2026-12-02 (ruling F1): an accusation needs both receipts matched in G6's receipt store
+    finding = a.classify(record("symptom", "failed", "failed"), requirement="R1", admitted=True, receipts_matched=True)
     req = pr.Requirement(id="R1", text="Addition returns the sum.", checks=[])
     start = pr.time.monotonic()
     got = pr._assess(Path("."), change, [req], [], [], {}, {}, "b" * 64,

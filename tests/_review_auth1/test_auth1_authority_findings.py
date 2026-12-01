@@ -43,7 +43,23 @@ def _admitting_symptom(tmp_path, *values, requirement="R1"):
     table.write_text(json.dumps([_entry(**{"class": "symptom"})]), encoding="utf-8")
     value = bound(*values, requirement=requirement)
     value["classes_path"] = table
+    # LEAD NOTE 2026-12-02 (ruling F1): an accusation needs both receipts matched in G6's receipt store
+    value.update(_DIGESTS)
     return value
+
+
+# LEAD NOTE 2026-12-02 (ruling F1): an accusation needs both receipts matched in G6's receipt store against the
+# digests G6's own base and patch runs began on. The review fixture stands in for that store: it matches only the
+# literal receipts of `record` against these two digests, which only the callers that admit a class pass.
+_DIGESTS = {"base_digest": "b" * 64, "patch_digest": "d" * 64}
+
+
+def _store_matching_the_literal_receipts(monkeypatch):
+    from g6.workforce import receipt_store
+
+    pairs = {("base-receipt", _DIGESTS["base_digest"]), ("patch-receipt", _DIGESTS["patch_digest"])}
+    monkeypatch.setattr(receipt_store, "check", lambda receipt, *, artifact_digest: (
+        (receipt_store.MATCHED, {}) if (receipt, artifact_digest) in pairs else (receipt_store.UNKNOWN, None)))
 
 
 @pytest.fixture
@@ -69,6 +85,7 @@ def review(tmp_path, monkeypatch):
            "collected_ids": [NODE], "omitted_ids": [], "failed_ids": [], "setup_errors": {},
            "changed": [], "degraded": False, "seconds": 0.0, "command": "pytest", "output": ""}
     monkeypatch.setattr(pr, "_execute", lambda *args, **kwargs: deepcopy(run))
+    _store_matching_the_literal_receipts(monkeypatch)   # LEAD NOTE 2026-12-02 (ruling F1): see _DIGESTS
 
     def call(requirements=None, **kwargs):
         return pr.review_patch(
@@ -116,6 +133,8 @@ def test_a3_a_receipt_g6_cannot_tie_to_a_run_never_accuses(review):
     # LEAD NOTE 2026-11-30 (rulings D-1 option b, D-4 option a): this passes because nothing is admitted, so the
     # record is a question; no receipt check makes it pass. With a class admitted the same receipts accuse: that
     # is the stated Limit until the review wiring binds receipts to its own runs. The assertions are unchanged.
+    # LEAD NOTE 2026-12-02 (ruling F1): superseded: with a class admitted these receipts do not accuse either, as
+    # G6's receipt store matches neither of them (tests/harness/test_investigation_authority_repair2.py).
     value = record("symptom", "failed", "failed", receipts={"base": "x", "patch": "x"})
     got = review(investigation=bound(value))
     known = {r.get("receipt") for r in got["assessment"]["scope"]["receipts"]}
@@ -176,8 +195,9 @@ def test_a5_control_the_report_names_the_investigator_defect(review, tmp_path):
 
 # --- A6: a support that rests on the investigator's probe is reported as resting on an independent stated check -----
 
-def test_a6_the_report_does_not_claim_an_independent_stated_check_it_does_not_have(review):
-    got = review(investigation=bound(record("symptom", "failed", "passed")))
+def test_a6_the_report_does_not_claim_an_independent_stated_check_it_does_not_have(review, tmp_path):
+    # LEAD NOTE 2026-12-02 (ruling F2): a lift needs admission like an accusation
+    got = review(investigation=_admitting_symptom(tmp_path, record("symptom", "failed", "passed")))
     assessment = got["assessment"]
     assert assessment["outcome"] == "supported_within_scope"
     # R1's only stated check was written with the patch: without the probe the review abstains on exactly that
@@ -296,7 +316,8 @@ def test_pin_control_an_admitted_kept_regression_outside_the_rule_is_a_defect_in
     path = tmp_path / "classes.json"
     path.write_text(json.dumps([_entry(**{"class": "kept", "false_alarms": 1})]), encoding="utf-8")
     value = {"results": [{"requirement_id": "R1", "result": record("kept", "passed", "failed"),
-                          "target_in_scope": False}], "classes_path": path}
+                          "target_in_scope": False}], "classes_path": path,
+             **_DIGESTS}   # LEAD NOTE 2026-12-02 (ruling F1): an accusation needs both receipts matched
     assessment = review(investigation=value)["assessment"]
     assert assessment["outcome"] == "defect_detected"
     assert "investigator_kept_regressed" in {r["code"] for r in assessment["reasons"]}
