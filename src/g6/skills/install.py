@@ -6,6 +6,7 @@ Limit: on Windows only a symbolic link or a junction counts as a link; other rep
 Limit: file names are compared part by part without regard to case; names that differ only in Unicode normalisation are not compared.
 Limit: one install journal that cannot be read stops every install until the person moves it aside.
 Limit: a copy with no record is refreshed only when its bytes equal a tree listed in release_trees.json; any other copy with no record is kept, and so is every copy when G6's state folder is lost.
+Limit: a folder with no record at a G6 skill's name is read whole once, to compare its digest with release_trees.json.
 Limit: an edit that lands in a destination between G6's last check and its rename is kept in the transaction folder beside the destination while the destination gets the new copy; installs to that destination then stop with G6_SKILL_RECOVERY_REQUIRED until the person puts the kept folder back in the destination's place.
 Limit: on POSIX an empty folder a person creates at the destination's name between G6's last check and its rename is replaced by the installed copy.
 Limit: an install of unchanged content still replaces the folder, so on Windows it fails and changes nothing while another program holds a file in that folder open.
@@ -66,6 +67,8 @@ def _portable(name: str) -> bool:
         if not part or part.endswith((".", " ")):
             return False
         if any(ord(character) < 32 or ord(character) == 127 or character in ':\\<>"|?*' for character in part):
+            return False
+        if any(f"~{digit}" in part for digit in "0123456789"):
             return False
         device = part.split(".", 1)[0].rstrip(" ").upper()
         if (device in {"CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"}
@@ -548,7 +551,10 @@ def recover_installs(target: Path, *, children: bool = False) -> list[str]:
                     or not isinstance(after.get("skill_id"), str)):
                 raise _journal_refusal("unreadable transaction destination", pending)
             destination, skill_id = after["destination"], after["skill_id"]
-            folder = Path(destination)
+            if "path" in journal and (not isinstance(journal["path"], str)
+                                      or os.path.normcase(journal["path"]) != destination):
+                raise _journal_refusal("invalid transaction destination", pending)
+            folder = Path(journal.get("path", destination))
             if (not folder.is_absolute() or os.path.normcase(str(folder.resolve())) != destination):
                 raise _journal_refusal("invalid transaction destination", pending)
             if (os.path.normcase(str(folder.parent)) if children else destination) != scope:
@@ -558,7 +564,13 @@ def recover_installs(target: Path, *, children: bool = False) -> list[str]:
             if key != hashlib.sha256(destination.encode("utf-8")).hexdigest():
                 raise _journal_refusal("transaction key does not match destination", pending)
             identity = hashlib.sha256((destination + "\0" + skill_id).encode("utf-8")).hexdigest()
-            notices.extend(_recover(folder, pending, root / f"{identity}.json", destination, skill_id))
+            try:
+                notices.extend(_recover(folder, pending, root / f"{identity}.json", destination, skill_id))
+            except OSError as exc:
+                message = str(exc)
+                if RECOVERY in message and "Journal:" not in message:
+                    raise _journal_refusal(message.split(RECOVERY + ": ", 1)[1], pending) from exc
+                raise
     for notice in notices:
         warnings.warn(notice, RuntimeWarning, stacklevel=2)
     return notices
@@ -620,7 +632,7 @@ def _install(files, target, state, pending, before, canonical_destination, skill
     target.parent.mkdir(parents=True, exist_ok=True)
     staging = target.parent / f".g6-install-{uuid.uuid4().hex}"
     incoming, backup = staging / "new", staging / "old"
-    journal = {"before": before, "after": after, "staging": staging.name,
+    journal = {"before": before, "after": after, "staging": staging.name, "path": str(target.resolve()),
                "phase": "prepared", "work": {}}
     _save(pending, journal)
     try:
