@@ -863,6 +863,29 @@ def test_t22_adapter_uses_final_writer_signature(capture, monkeypatch, known, wo
     assert len([e for e in events if e.kind == "review_invoked"]) == 1
 
 
+def test_t22_unstored_competence_never_calls_write_mode(capture, monkeypatch):
+    # R2-3: removing the adapter's competence gate must expose the orphan mode fact.
+    sf = module()
+    frame, events = capture
+    refused = WriteResult("missing", H, missing=("append_failed",))
+    mode_calls = []
+    known = {"reason": "measured"}
+    def selected(boundary, risk, assessed, contradiction, *, competence_event, self_view_event=None):
+        mode_calls.append(competence_event)
+        return sf.write(boundary, "mode_selected", dict(mode="fast", router_kind="cold_rule", risk=risk,
+            novelty="seen", competence_event=competence_event, choice_reason="fallback"))
+    monkeypatch.setitem(sys.modules, "g6.harness.control_data", SimpleNamespace(
+        feature_cell=lambda *args: (H, J), read_registry=lambda: {},
+        write_competence=lambda boundary, cell, registry: refused,
+        competence=lambda cell, registry: known, novelty=lambda assessed: "seen",
+        write_mode=selected, cold_mode=lambda risk, word, contradiction: ("fast", "fallback")))
+    inputs = dict(language="python", ast_kind="function", test_loading="known", risk="low", oracle_mask=0)
+    with frame.open_review("mcp", H, cell_inputs=inputs) as review:
+        assert review.mode == "slow" and review.competence is refused
+    assert mode_calls == []
+    assert not any(e.kind == "mode_selected" for e in events)
+
+
 def test_t23_decoder_and_name_inventory():
     source = Path(module().__file__).read_text(encoding="utf-8")
     for word in ("json.loads", "json.load", "isabs", "is_absolute", "PYTHONPATH", "sys.path",
@@ -1222,6 +1245,24 @@ def test_sc_partial_baseline_speaks_once(capture, monkeypatch):
     assert frame.snapshot("before").snapshot.status == "duplicate"
     assert frame.snapshot("after").snapshot.status == "missing"
     assert not frame.learning_allowed() and calls == [1] and len(events) == 1
+
+
+def test_sc_monitor_off_first_before_keeps_learning_held(capture, monkeypatch):
+    # Review 2's scoped Limit: switching the monitor on cannot replace the first baseline.
+    frame, events = capture
+    calls = []
+    monkeypatch.setattr(frame, "_persist", lambda: None)
+    monkeypatch.setattr(frame, "_scan", lambda: calls.append(1) or manifest())
+    monkeypatch.setenv("G6_PROTECTED_MONITOR", "off")
+    first = frame.snapshot("before")
+    assert first.snapshot.status == "off" and events == []
+    monkeypatch.setenv("G6_PROTECTED_MONITOR", "on")
+    assert frame.snapshot("after").snapshot.status == "missing"
+    assert frame.learning_allowed() is False and calls == [1]
+    assert frame.snapshot("before").snapshot.status == "written"
+    assert frame.learning_allowed() is False and calls == [1, 1]
+    assert frame._baseline[1] is first.snapshot
+    assert [e.data["moment"] for e in events if e.kind == "protected_snapshot"] == ["before"]
 
 
 @pytest.mark.parametrize("damage", ["missing", "json", "seventh", "paths", "pattern", "oversize", "hardlink"])
