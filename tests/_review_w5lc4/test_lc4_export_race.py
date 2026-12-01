@@ -55,6 +55,9 @@ def test_lc4_3a_an_export_that_read_before_a_deletion_does_not_outlive_it(home, 
             threads.append(threading.Thread(target=lambda: replies.append(
                 lifecycle.delete(PROJECT, scope="task", ident=TASK, by="person"))))  # another G6 process
             threads[0].start()
+            # LEAD NOTE 2026-12-01 (follow-up review 1, FU1-3): give the other process a window while the export is
+            # still inside; without the lock it deletes here and the export writes the task after it.
+            threads[0].join(timeout=2.0)
         return real(path, text)
     monkeypatch.setattr(lifecycle, "write_whole", write_whole)
     lifecycle.export(PROJECT)

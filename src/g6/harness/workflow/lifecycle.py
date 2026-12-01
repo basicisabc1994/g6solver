@@ -19,6 +19,7 @@ import os
 import re
 import stat
 from collections.abc import Callable
+from contextlib import nullcontext
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -57,6 +58,15 @@ def _age_days(at: str, now: datetime) -> float:
 # -- receipts ---------------------------------------------------------------------------------------------------
 def _receipt_path(record: ProjectRecord) -> Path:
     return record.root / policy.RECEIPTS
+
+
+def _receipt_lock_unopenable(record: ProjectRecord) -> bool:
+    """Only a known non-regular lock path permits inspection without the receipt lock."""
+    path = record.root / (policy.RECEIPTS + policy.LOCK)
+    try:
+        return not stat.S_ISREG(path.lstat().st_mode)
+    except FileNotFoundError:
+        return False
 
 
 def receipts(project: str) -> tuple[dict, ...]:
@@ -202,15 +212,19 @@ def _prune(record: ProjectRecord) -> None:
             _remove([folder])
 
 
-def _drop_export(record: ProjectRecord, now: datetime | None = None, *, written_before: datetime | None = None) -> int:
+def _drop_export(record: ProjectRecord, now: datetime | None = None, *, written_before: datetime | None = None,
+                 scope: str = "", ident: str = "") -> int:
     """Remove ``inspection.json``: always when ``now`` is None (what it showed has changed), else only when it is
-    past its period or G6 cannot tell when it was written. A line-only retry keeps an export newer than its line."""
+    past its period or G6 cannot tell when it was written. A line-only retry keeps a newer export only when it does
+    not list the task or run being deleted."""
     path = record.root / policy.INSPECTION
     readable = record.root / policy.RECORD_MD
     if written_before is not None and not _through_link(path, record.root):
         try:
-            written = _decode_json(path.read_text(encoding="utf-8"))["written_at"]
-            if _age_days(written, written_before) < 0:
+            body = _decode_json(path.read_text(encoding="utf-8"))
+            unnamed = (scope == "task" and all(task["task"] != ident for task in body["tasks"]) or
+                       scope == "run" and all(run["run"] != ident for task in body["tasks"] for run in task["runs"]))
+            if unnamed and _age_days(body["written_at"], written_before) < 0:
                 return 0
         except (OSError, ValueError, KeyError, TypeError, RecursionError, MemoryError):
             pass
@@ -582,6 +596,8 @@ def delete(project: str, *, scope: str, ident: str = "", by: str, now: datetime 
     if not record.root.is_dir():
         return refused("no such " + scope + " in this project's record")
     try:
+        if _receipt_lock_unopenable(record):
+            raise OSError
         with _locked(_receipt_path(record)):
             return _delete_locked(record, scope=scope, ident=ident, moment=moment)
     except OSError:
@@ -646,7 +662,7 @@ def _delete_locked(record: ProjectRecord, *, scope: str, ident: str, moment: dat
             started = True
             if line_only:
                 removed += _drop_export(record, written_before=datetime.strptime(
-                    unfinished_at, TIME_FORMAT).replace(tzinfo=UTC))
+                    unfinished_at, TIME_FORMAT).replace(tzinfo=UTC), scope=scope, ident=ident)
                 remaining = "the receipt update"
                 return completed(_receipt(record, scope, ident, removed, moment, "deletion_requested"))
             removed += _drop_export(record)
@@ -707,6 +723,8 @@ def expire(project: str, *, now: datetime | None = None) -> dict:
         return bool(entries_at) and _age_days(max(entries_at), moment) > policy.RETENTION_DAYS[kind]
 
     try:
+        if _receipt_lock_unopenable(record):
+            raise OSError
         with _locked(_receipt_path(record)):
             snapshot_at = _now(None)
             try:
@@ -818,7 +836,7 @@ def export(project: str, *, now: datetime | None = None, self_lines: list[str] |
     provenance (host observations apart from corrections and derived entries), and repeated rounds as rework."""
     record, moment = ProjectRecord(project), _now(now)
     admit(record.root / policy.INSPECTION)
-    with _locked(_receipt_path(record)):
+    with nullcontext() if _receipt_lock_unopenable(record) else _locked(_receipt_path(record)):
         try:
             _drop_export(record)  # a failed rewrite must not leave an older readable summary beside a new inspection
         except OSError:
@@ -995,6 +1013,7 @@ def apply_corrections(project: str, *, now: datetime | None = None) -> dict:
     adds nothing. The result counts and names problems by line or entry number, and never repeats the file."""
     record, moment = ProjectRecord(project), _now(now)
     path = record.root / policy.CORRECTIONS
+    receipt_lock = not _receipt_lock_unopenable(record)
     cleanup_problems = []
     def drop_old_export(now=None):
         try:
@@ -1005,10 +1024,13 @@ def apply_corrections(project: str, *, now: datetime | None = None) -> dict:
                                         "expiry or the next export will remove them.")
     if not os.path.lexists(path):
         if record.root.is_dir():
-            with _locked(_receipt_path(record)):
+            with _locked(_receipt_path(record)) if receipt_lock else nullcontext():
                 drop_old_export(moment)
         return {"status": "absent", "applied": 0, "already": 0, "problems": cleanup_problems}
-    with _locked(record.root / "corrections"), _locked(_receipt_path(record)):
+    def blocked_deletion():
+        raise ValueError("A file of the record is in use. Nothing was removed. Ask again to finish the deletion.")
+
+    with _locked(record.root / "corrections"), (_locked(_receipt_path(record)) if receipt_lock else nullcontext()):
         drop_old_export(moment)
         try:
             plain(path)
@@ -1025,7 +1047,8 @@ def apply_corrections(project: str, *, now: datetime | None = None) -> dict:
                         row.get("action"), str) else None
                     if check is None:
                         raise ValueError("its action is not one of " + ", ".join(sorted(ACTIONS)))
-                    writes.append(check(record, row, events, moment))
+                    writes.append(blocked_deletion if row["action"] == "delete" and not receipt_lock else
+                                  check(record, row, events, moment))
                 except ValueError as bad:                    # the checkers' own fixed words, never the row
                     problems.append(f"entry {number}: {bad}")
                 except RecordOff as off:                     # it would add to the record, which is off

@@ -52,6 +52,9 @@ def test_lc4_4_a_decision_recorded_while_expiry_runs_is_not_removed_with_the_old
         if not done and any(p == record.root / policy.DECISIONS for p in paths):
             done.append(threading.Thread(target=dismiss_fresh))  # the person dismisses in another G6 process
             done[0].start()
+            # LEAD NOTE 2026-12-01 (follow-up review 1, FU1-3): give the other process a window while expiry is
+            # still inside; without the chain lock the dismissal lands here and expiry removes it.
+            done[0].join(timeout=2.0)
         return real(paths)
     monkeypatch.setattr(lifecycle, "_remove", remove)
     lifecycle.expire(PROJECT)

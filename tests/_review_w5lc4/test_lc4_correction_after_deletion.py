@@ -52,6 +52,9 @@ def test_lc4_8_a_correction_does_not_bring_back_a_task_deleted_while_it_was_appl
             threads.append(threading.Thread(target=lambda: replies.append(
                 lifecycle.delete(PROJECT, scope="task", ident=TASK, by="person"))))  # another G6 process
             threads[0].start()
+            # LEAD NOTE 2026-12-01 (follow-up review 1, FU1-3): give the other process a window while the corrections
+            # are still inside; without the receipt lock the deletion finishes here and the annotation re-creates it.
+            threads[0].join(timeout=2.0)
         return real(self, event)
     monkeypatch.setattr(ProjectRecord, "annotate", annotate)
     result = lifecycle.apply_corrections(PROJECT)

@@ -134,6 +134,8 @@ All three are done by local code, with no model and no network.
 Export reads and writes under the receipt lock. Corrections holds that lock around checking and applying its rows,
 after taking the corrections lock; a deletion row uses the existing receipt-lock hold.
 Expiry holds each chain's lock from its age check through removal of the file and its head, leaving its lock file.
+Limit: while an export or corrections run holds the receipt lock, a deletion or expiry started meanwhile waits up
+to the lock's timeout and then replies `incomplete` or removes nothing; on a large record this can happen.
 
 - **Look.** G6 writes `inspection.json` in the project folder: every task, its runs in order, each entry with where
   it came from (observed by G6, confirmed by you, a label someone attributed, or derived by a rule), and repeated
@@ -166,10 +168,12 @@ never rewritten or merged into by a later deletion, including a later project de
 receipt write fails once but succeeds on the handler's second write reports deleted.
 A task/run no longer held by its own files, readable bound entries or readable session files is
 refused without writing record data, unless its own deletion_unfinished line is still in the receipts: the
-request is then the retry of that deletion and completes it. A retry admitted only by its line drops an export
-written no later than that unfinished line, keeps a later export, and completes the line with its earlier count
-plus any export files removed. A completed line never makes a scope a target. If
-a file of the record is in use and G6 cannot tell whether anything holds the scope, nothing is removed or
+request is then the retry of that deletion and completes it. A retry admitted only by its line keeps a later export
+only if no entry of `tasks[]` has `task == ident` for a task scope, or no entry of any task's `runs[]` has
+`run == ident` for a run scope. An export written no later than that unfinished line, an export that cannot be read
+or parsed, or an export for any other scope (project, session or a scope it does not list by id) is dropped.
+The retry completes the line with its earlier count plus any export files removed. A completed line never makes
+a scope a target. If a file of the record is in use and G6 cannot tell whether anything holds the scope, nothing is removed or
 written and the reply says to ask again. Discovery checks each committed index, accounting and part
 independently under the same gate and index lock as removal. A scope named only by a readable stale part remains a
 target. An absent project's refusal creates no folder, file or lock. Unreadable session data never admits a target
@@ -194,7 +198,9 @@ If the G6 process ends during an expiry, or the receipt cannot be written after 
 receipt line.
 Cost: receipts can miss an expiry; nothing is kept longer because of it.
 If the receipt lock file cannot be opened at all, neither a deletion nor an expiry removes anything.
-Cost: the record stays as it is until that lock file is put right by hand.
+When that lock path exists and `lstat` says it is not a regular file (a folder, link or device), export and corrections
+go on without the receipt lock, and a delete row in corrections removes nothing.
+Cost: deletion and expiry remove nothing until that lock file is put right by hand.
 If both final receipt writes fail, or the G6 process ends during a deletion, or a rewrite of a
 kept file stops between its two moves, the line stays deletion_unfinished and asking again completes it.
 Cost: some or all of what that request removed is not counted, so the completed count can be lower than what
