@@ -54,6 +54,9 @@ def _receipt(row: dict, *, base=False) -> dict | None:
     if not any(row.get('node') == req or row.get('node', '').startswith(req + '::')
                for req in body.get('tests', {}).get('requested', [])):
         return None
+    if 'test' in check and check['test'] != row.get('node', '').partition('::')[2]:
+        # A retained check replays its own selector (``retained_checks``): only the node this receipt ran.
+        return None
     return body
 
 
@@ -71,6 +74,12 @@ def _admitted(row: dict, repository: str) -> bool:
             or not isinstance(row.get('finding'), str) or not isinstance(row.get('method'), str)
             or not isinstance(check.get('sha256'), str) or len(check['sha256']) != 64
             or any(c not in '0123456789abcdef' for c in check['sha256'])):
+        return False
+    from g6.harness.verification_search import _NODE
+
+    # The selector a retained check replays (``retained_checks``), as pytest names a test inside its file.
+    test = check.get('test', '')
+    if not isinstance(test, str) or (test and not _NODE.fullmatch(test)):
         return False
     if check['source'] and hashlib.sha256(check['source'].encode('utf-8')).hexdigest() != check.get('sha256'):
         return False
@@ -313,7 +322,7 @@ def exercised(source: str, changed=()) -> list[str]:
     """Import names from check bytes; changed modules are used only when no import is named."""
     try:
         tree = ast.parse(source)
-    except SyntaxError:
+    except (SyntaxError, RecursionError, MemoryError):   # text too deep for the parser names no import either
         return []
     names = {alias.name.split('.')[0] for node in ast.walk(tree) if isinstance(node, ast.Import) for alias in node.names}
     names |= {node.module.split('.')[0] for node in ast.walk(tree) if isinstance(node, ast.ImportFrom) and node.module}
