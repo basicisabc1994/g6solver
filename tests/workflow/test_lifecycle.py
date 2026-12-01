@@ -19,6 +19,81 @@ from tests.workflow.kit import OTHER_TASK, PROJECT, T0, TASK, event, started
 MARK = "ZEBRA-MARKER-7731"
 
 
+def test_fu2r1_unreadable_reply_does_not_claim_no_prior_changes():
+    from g6.mcp import workflow
+
+    reply = workflow._unreadable(PROJECT, rec.RecordUnreadable("its receipts cannot be read"))
+    card = json.dumps(reply["warning_card"])
+    assert "nothing was changed" not in card
+    assert "not a plain file" in card and "receipts.jsonl" in card and "second name" in card
+    assert "put it right by hand" in card and "ask again" in card
+    assert "Delete that part of the record (g6_workflow_delete), or leave it" in card
+
+
+def test_fu2r1_not_plain_receipts_stop_an_unheld_corrections_delete_before_any_write(home, tmp_path):
+    record = rec.ProjectRecord(PROJECT)
+    run = started(record)
+    started(record, task=OTHER_TASK, origin="other")
+    assert lifecycle.delete(PROJECT, scope="task", ident=OTHER_TASK, by="person", now=T0)["status"] == "deleted"
+    target = record.events(run=run)[0].event_id
+    _corrections(home, [{"target": target, "action": "annotate", "note": "kept out", "by": "person"},
+                        {"action": "delete", "scope": "task", "id": "f" * 64, "by": "person"}])
+    before = _snapshot(home)
+    backup = tmp_path / "backup-receipts.jsonl"
+    os.link(record.root / policy.RECEIPTS, backup)
+    try:
+        with pytest.raises(OSError):
+            lifecycle.apply_corrections(PROJECT, now=T0)
+        assert record.annotations(TASK) == ()
+        assert _snapshot(home) == before
+    finally:
+        backup.unlink()
+
+
+def test_fu2r1_not_plain_receipts_leave_the_existing_export_untouched(home, tmp_path):
+    record = rec.ProjectRecord(PROJECT)
+    started(record)
+    started(record, task=OTHER_TASK, origin="other")
+    assert lifecycle.delete(PROJECT, scope="task", ident=OTHER_TASK, by="person", now=T0)["status"] == "deleted"
+    inspection = lifecycle.export(PROJECT, now=T0)
+    before = _snapshot(home)
+    backup = tmp_path / "backup-receipts.jsonl"
+    os.link(record.root / policy.RECEIPTS, backup)
+    try:
+        with pytest.raises(rec.RecordUnreadable):
+            lifecycle.export(PROJECT, now=T0)
+        assert inspection.exists()
+        assert _snapshot(home) == before
+    finally:
+        backup.unlink()
+
+
+def test_fu2r1_unreadable_export_reply_after_expiry_names_manual_repair(home, tmp_path, monkeypatch):
+    from g6.mcp import workflow
+
+    record = rec.ProjectRecord(PROJECT)
+    started(record)
+    started(record, task=OTHER_TASK, origin="other")
+    assert lifecycle.delete(PROJECT, scope="task", ident=OTHER_TASK, by="person", now=T0)["status"] == "deleted"
+    backup = tmp_path / "backup-receipts.jsonl"
+    os.link(record.root / policy.RECEIPTS, backup)
+    real_expire = lifecycle.expire
+    monkeypatch.setattr(workflow, "_project", lambda repo: PROJECT)
+    monkeypatch.setattr(workflow, "_self_changes", lambda repo: [])
+    monkeypatch.setattr(lifecycle, "expire", lambda project: real_expire(project, now=T0 + timedelta(days=181)))
+    try:
+        reply = workflow.export("unused")
+        assert reply["result"]["status"] == "unreadable"
+        assert not (record.root / "tasks" / TASK).exists()
+        card = json.dumps(reply["warning_card"])
+        assert "nothing was changed" not in card
+        assert "not a plain file" in card and "receipts.jsonl" in card and "second name" in card
+        assert "put it right by hand" in card and "ask again" in card
+        assert "Delete that part of the record (g6_workflow_delete), or leave it" in card
+    finally:
+        backup.unlink()
+
+
 @pytest.mark.parametrize("operation", ["expiry", "later_deletion"])
 def test_fu4_not_plain_receipts_preserve_earlier_lines_and_block_deletion(home, tmp_path, operation):
     record = rec.ProjectRecord(PROJECT)
@@ -52,6 +127,9 @@ def test_lc4_mcp_inspection_lock_error_keeps_the_envelope(monkeypatch, operation
     assert reply["result"]["status"] == "incomplete"
     assert "is open or in use elsewhere" in json.dumps(reply)
     assert "private file name" not in json.dumps(reply)
+    if operation == "export":
+        # follow-up 2 repair 1 (2026-12-02): reply reworded (ruling R1-1)
+        assert "Ask again in a moment." in json.dumps(reply)
 
 
 @pytest.mark.parametrize("name,kind", [(policy.DECISIONS, "decisions"), (policy.FEEDBACK, "feedback")])
