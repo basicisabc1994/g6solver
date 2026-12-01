@@ -161,15 +161,20 @@ def _prediction_counts(events, checkpoint):
                 predictions.setdefault(ident, []).append(event)
             else:
                 reassessments[ident] = (index, event)
-        elif event.kind == "check_observed" and data.get("result") in observations:
+        elif event.kind == "check_observed":
+            result = data.get("result")
+            hash(result)  # Preserve the unavailable view for unhashable results.
+            if type(result) is not str:
+                unreadable.update(("predictions", "hypotheses"))
+                continue
+            if result not in observations:
+                continue
             # Both the existing direct id and W2b's SHA-256(UTF-8 id) join.
             ident, observable = data.get("hypothesis"), data.get("observable")
             if type(ident) is str and type(observable) is str:
                 observable = _OBSERVABLE_JOIN.get(observable, observable)
                 if observable in _OBSERVABLE_JOIN.values():
                     checks[(ident, observable)] = index
-        elif event.kind == "check_observed" and not isinstance(data.get("result"), str):
-            unreadable.update(("predictions", "hypotheses"))
 
     if any(ident not in predictions for ident in reassessments):
         unreadable.update(("predictions", "hypotheses"))

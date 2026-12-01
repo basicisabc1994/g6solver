@@ -4,8 +4,14 @@ These functions observe supplied facts. They make zero model requests, use no ne
 and change no review outcome. The write adapters call `EventBoundary.write` at most once and return its
 `WriteResult` unchanged. A writer called with its declared parameters, given a value it cannot use, returns the writer's
 `missing` result with `internal_error` and stores nothing; no writer so called raises an exception derived from `Exception`.
-A value a writer passes through unchanged (such as `risk="R3"`) is refused by the boundary as `field_type`;
-a summary that is not the template is also refused as `field_type`. Host interruption keeps normal Python semantics.
+With recording enabled and otherwise valid inputs, an invalid plain built-in value a writer passes through unchanged
+(such as `risk="R3"`) is refused by the boundary as `field_type`. A list or tuple (including subclasses) with more than
+50 items is refused as `item_limit` before key and field-type validation; the payload itself is also capped at 50 fields.
+The schema's other refusal codes are `unknown_kind`, `data_type`, `unknown_key` and `required_key`. Boundary guards can
+instead return `off` with `G6_E_WORKFLOW_RECORD_OFF`, or `missing` with `envelope_invalid`, `append_failed` or
+`internal_error`; these examples do not replace its other envelope, session, record, lock and storage checks.
+When `delivered != "none"`, a summary that is not the template is refused by the self-view writer as `field_type`;
+when `delivered == "none"`, the summary argument is not read. Host interruption keeps normal Python semantics.
 Hooks, artifact persistence, delivery switches, enforcement and continuation budgets
 belong to W2b.
 The four outcomes and three reliability states are unchanged.
