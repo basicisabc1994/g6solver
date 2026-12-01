@@ -1,8 +1,11 @@
 # W2a control data and self-view contract
 
 These functions observe supplied facts. They make zero model requests, use no network, execute no checks,
-and change no review outcome. The only write adapters call `EventBoundary.write` exactly once and return its
-`WriteResult`. Hooks, artifact persistence, delivery switches, enforcement and continuation budgets belong to W2b.
+and change no review outcome. The write adapters call `EventBoundary.write` at most once and return its
+`WriteResult` unchanged. A writer given an argument it cannot use returns the writer's `missing` result with
+`internal_error` and stores nothing; no writer raises an exception derived from `Exception`. Host interruption
+keeps normal Python semantics. Hooks, artifact persistence, delivery switches, enforcement and continuation budgets
+belong to W2b.
 The four outcomes and three reliability states are unchanged.
 
 ## Frozen tables and scope
@@ -12,11 +15,13 @@ Languages are `python,other`; AST kinds `function,method,module,mixed`; test loa
 `low,medium,high,unknown`. Oracle mask is an unsigned safe integer, with bit assignment supplied by the caller's
 oracle inventory. Invalid feature values raise `ValueError('invalid_feature')`; they are never hashed as text.
 `risk(text)` calls only the shared `risk_signals.classify(text)` interface, maps R0 to low, R1 to medium, R2/R3
-to high, and makes errors/unknown tiers unknown. No classifier reason text enters these observations.
+to high, and makes errors/unknown tiers unknown. Absent, non-text or empty task text is `unknown`; a text with no
+signal word is `medium`. No classifier reason text enters these observations.
 
 `read_registry(path=None)` and `read_confidence_table(path=None)` read local JSON without writing. Defaults live
 beside this module in `data/`. Each read is capped at 1 MiB, checks a one-second deadline, rejects duplicate JSON
-keys/nonfinite constants, and returns `None` on any error. Schema validation happens in the consuming pure function.
+keys/nonfinite constants, decodes through the shared guarded decoder, and returns `None` on any error. Schema
+validation happens in the consuming pure function.
 There is no cache or session learning. Like any synchronous read, a blocked OS read cannot be preempted here.
 
 Frozen scope registry shape (all keys exact):
@@ -28,15 +33,18 @@ Frozen scope registry shape (all keys exact):
 ```
 
 `competence(cell, registry)` uses exactly one matching row, n >= 20, and correct/n >= 0.80; it never pools.
+There is one row per scope id: a second row for a scope id, or a row whose schema digest is not the table's,
+makes the registry invalid and every cell unknown. `FEATURE_SCHEMA` cannot be changed after import.
 Missing, empty, stale or malformed registries yield `outside_scope='unknown', n=0`; a demonstrated matching row
 yields a boolean. A missing row in a nonempty current registry is unseen. Low n and below-threshold rows are
 outside measured scope. The caller must supply a registry bound to its current runner/candidate/family/phase:
 the specified two-argument interface has no independent context identity to compare. This part does not certify
 that caller binding. Both tables ship empty, so no measured competence is claimed at installation.
 
-The existing `competence_assessed.outside_scope` field is boolean and cannot be tightened or widened. Its writer
-encodes unknown as `outside_scope=false` with `reason=unknown` or `version_mismatch`; readers must inspect reason
-before interpreting the boolean. Unknown/novel competence routes slow through novelty `unknown`/`unseen`.
+`outside_scope` in the event means no demonstrated cell covers the change; read
+`reason` to tell an unseen cell from an unmeasured installation.
+The function's return value keeps three states: `True`, `False`, `"unknown"`. `novelty(competence)` is `seen` for
+`measured`, `unseen` for `unseen`, `unknown` otherwise, including an unusable argument; it never raises.
 
 Frozen confidence table shape (all keys exact):
 
@@ -55,12 +63,24 @@ Only `supported_within_scope` gets hit rate correct/n and `defect_detected` gets
 carry no verdict-correctness hit rate. An unavailable cell never produces 0.5 or a refusal.
 
 `cold_mode(risk, novelty, contradiction)` is slow for high/unknown risk, novelty other than seen, or contradiction;
-otherwise fast. Fixed reason priority is risk, novelty, contradiction, fallback. No clock or history is read.
+a contradiction that was not observed also routes slow. Only `contradiction is False` allows fast. Fixed reason
+priority is risk, novelty, contradiction, fallback. No clock or history is read.
+Limit: `choice_reason=contradiction` says a contradiction was observed or its observation was missing; the event does not tell the two apart.
 `advice(confidence, outside_scope, contradiction)` returns only slow or advise, threshold 0.80, calibrated false,
-zero extra continuations. A measured confidence below threshold, outside_scope true or a contradiction requests
-slow. Other cases record advice. W2b adds event references, class admission and any ask/defer behavior.
+zero extra continuations, and never raises. It reads a number only from a mapping with `available is True`,
+`reason=measured`, unsigned safe integer `n` of at least 20, a table digest and a valid probability.
+A measured confidence below threshold, outside_scope true or an executed contradiction requests slow.
+An exception reading confidence makes it unavailable; an exception reading contradiction counts as true.
+`None` is not an executed contradiction for advice. Other cases record advice. W2b adds event references,
+class admission and any ask/defer behavior.
 
 `write_competence`, `write_mode`, `write_confidence` emit the registered rows. Mode always uses cold_rule.
+`write_mode(boundary, risk, competence, contradiction, *, competence_event, self_view_event=None)` takes the
+competence result where it formerly took a novelty word. It stores `cold_mode(risk, novelty(competence), contradiction)`.
+The caller passes the value `competence(cell, registry)` returned for the same cell and registry that
+`write_competence` wrote as `competence_event`. A caller needing the mode computes
+`cold_mode(risk, novelty(result), contradiction)[0]` from the same inputs.
+Limit: `write_mode` does not read the record to check that the competence result it is given produced the event it cites.
 An optional mode self_view_event is included only if it already exists as self_view in the boundary's task/run
 and session. Unknown/foreign references are omitted without changing the mode; the typed writer records absence.
 
@@ -68,7 +88,9 @@ and session. Unknown/foreign references are omitted without changing the mode; t
 
 `self_view.self_view(events, history=empty, *, clock)` accepts a materialized sequence from
 `record.events(task=..., run=...)`, preselected by its caller to one coding session. It rejects mixed explicit
-session ids or projects. It reads the newest at most 2,000 events. Under lead ruling W2A-P (2026-11-30),
+session ids or projects. Text or bytes given as the events are unavailable. It reads the newest at most 2,000 events.
+Typed rows of two sessions in one run make the view unavailable. W2b filters the run's events
+to its own session id before it calls `self_view`, and keeps the rows that carry no session id. Under lead ruling W2A-P (2026-11-30),
 "this session's typed events" includes version-1 typed observations plus the workflow record's existing
 `prediction` and `hypothesis_reassessed` kinds, with the schemas `diagnose.py` writes. No other legacy kind
 is added to the reading rule; no registry row or existing writer changes. The existing direct-id
@@ -77,17 +99,26 @@ History is called with the repository's project digest, read-only; prior-session
 session's execution counts or affect bytes. No referenced artifact is opened. Callbacks must be nonblocking.
 
 The deadline covers event selection/processing and reduction; hits yield partial with bounds `events` and/or
-`time`. Exceptions yield unavailable with no exception text, and never escape. Host interruption keeps normal
+`time`. A `limit_reached` of category `storage` or `events` makes the view partial with bound `record_storage`
+or `record_events`. Bounds are ordered `events`, `time`, `record_storage`, `record_events`, without duplicates.
+A clock reading that is not finite is the time bound reached; then every inventory count is unknown.
+Exceptions yield unavailable with no exception text, and never escape. Host interruption keeps normal
 Python semantics. A synchronous function cannot interrupt a clock/history callback or OS operation that never
 returns; a literal wall-time guarantee for arbitrary callbacks is not established. No worker/thread is started.
 
 The returned frozen dataclasses contain only closed literals, counts, digest tuples or explicit unknown `None`.
-Requirements use the newest inventory and its bound requirement ids. Execution links must name an earlier
-executed check with matching identity. Positive admitted patch passes establish requirements; admitted findings
-remain open until a later patch-side pass of that check. A base-side pass cannot repair a patch finding.
-Retained execution links must join an earlier retrieval and executed check with matching check digests.
-Repeated-unchanged count is the newest recorded loop repeats value; missing loop observation stays unknown.
-The latest complete session budget uses the maximum used/cap ratio: >= 1 exhausted, >= 0.80 low, otherwise ample.
+Requirements use the newest inventory and its bound requirement ids. An invalid `intent_requirement` is one
+of its inventory's `count` rows and is not a requirement. W2b's `requirement_inventory.count` counts every row it writes for that inventory, valid or not.
+A complete inventory's total counts only requirements; an incomplete inventory keeps the inventory's count.
+Only requirements can be checked, established, listed as not established, or traced as requirement sources.
+Execution links must name an earlier executed check with matching identity. Positive admitted patch passes
+establish requirements; a requirement that an open finding names is not established. A base-side pass cannot repair a patch finding.
+Limit: a finding is repaired only by a patch-side pass of its check recorded after the authority decision that admitted it; a pass recorded between the failed run and that decision leaves the finding open.
+A retrieval counts and is traced only when `admitted` is true; even a refused retrieval observes the retained inventory.
+Retained execution links must join an earlier counted retrieval and executed check with matching check digests.
+Repeated-unchanged count is the newest valid `loop_observed`: its repeats when the patch is unchanged, 0 when
+it says the patch changed. Only that newest row can be a source, and only above 0; missing valid observation stays unknown.
+The latest session budget, when complete, uses the maximum used/cap ratio: >= 1 exhausted, >= 0.80 low, otherwise ample.
 Missing/incomplete meters are unknown, including an incomplete latest snapshot after an earlier complete one.
 Missing inventories produce partial and a closed not_observed list. Absence of a record is never a zero.
 
@@ -99,10 +130,12 @@ Missing required fields or a value outside these literals makes that event unrea
 traced, status is partial, and predictions/hypotheses are named in not_observed. Readable rows still contribute
 their counts. No field value is copied into the view or summary; only counts and event ids leave the reducer.
 
-The prediction and hypothesis fields stay unknown, with both inventories not observed, until at least one
-readable prediction or reassessment exists for the session's task and run. An isolated readable reassessment
-observes the inventories but contributes no hypothesis without a recorded prediction. Per hypothesis id with
-at least one readable prediction:
+The prediction and hypothesis fields stay unknown, with both inventories not observed, until a readable
+prediction exists for the session's task and run. A readable reassessment whose hypothesis has no readable
+prediction among the events (in another run, outside the newest 2,000, or never recorded) leaves both inventories
+not observed and every prediction and hypothesis count unknown; no prediction or reassessment is traced.
+Cost: one such reassessment hides the counts of every other hypothesis in the run.
+Otherwise, per hypothesis id with at least one readable prediction:
 
 - made counts hypotheses, rather than explanation rows. The first recorded prediction is the rule's own
   explanation, following `diagnose.reassess`.
@@ -110,8 +143,12 @@ at least one readable prediction:
 - failed counts latest recorded results revised or retired.
 - failed_not_rechecked contains the first prediction event id for each failed hypothesis with no later
   check_observed for that hypothesis and the same observable. It contains at most 50 event ids in first-prediction
-  order; failed remains the full count over the bounded input. A later recheck clears this list entry without
-  inventing a newer reassessment or changing the recorded failed count.
+  order. `failed_not_rechecked_count` is the full count before that cut, and the summary prints it;
+  failed remains the full failed count over the bounded input. A `check_observed` whose result is `unknown`
+  clears nothing. A later known recheck clears this list entry without inventing a newer reassessment or
+  changing the recorded failed count.
+  Limit: a `check_observed` row whose result is not text makes the view partial when the result can be hashed
+  (such as `0` or `None`) and makes the whole view unavailable when it cannot (such as a list or a mapping).
 - hypotheses standing counts no reassessment, unresolved, retained or revised; refuted counts retired.
 
 Latest and later use the supplied record order, which ProjectRecord.events preserves within a run; timestamp
@@ -149,10 +186,16 @@ It emits counts, closed state names and explicit unknowns. It does not interpola
 text, paths, test names, content or arbitrary ids. Forged string fields become unknown. The summary gives no
 instruction or correctness assurance. The word `verified` is not emitted by this template.
 
-`write(boundary, view, *, point, delivered, summary)` emits one self_view event. No-delivery or unavailable views
-have delivered none, summary_chars 0 and no summary digest. A delivered summary must exactly match the fixed
-template; its digest is SHA-256 of UTF-8 summary bytes, and chars is the character count. This writer does not
-store the summary artifact or assert delivery happened; W2b supplies that observation and owns artifact custody.
+`write(boundary, view, *, point, delivered, summary)` emits at most one self_view event. It stores `delivered`
+exactly as given. When `delivered != "none"`, summary must be a plain string exactly equal to `summary(view)`;
+otherwise it returns `missing` with `field_type` and stores nothing. Exact text is hashed as SHA-256 of its
+UTF-8 bytes, with its character count. When `delivered == "none"`, the summary argument is not read,
+summary_chars is 0 and there is no digest. An unavailable view follows these same rules.
+W2b passes the summary's own bytes, exactly as `summary(view)`
+returned them, and nothing around them: text joined before or after is refused and nothing is stored.
+With an unavailable view W2b delivers nothing and passes `delivered='none'`.
+This writer does not store the summary artifact or assert delivery happened; W2b supplies that observation
+and owns artifact custody.
 
 ## Stated limits
 
@@ -160,6 +203,9 @@ A measured-support boundary is not out-of-distribution detection. An unmeasured 
 emission is not calibration. The cold rule is not a trained router. G6 cannot show the agent read or used the
 summary. Absence of a record is never a zero. The registry and confidence table ship empty. No current task's
 truth is consulted and no weight, threshold, ordering or template learns from this view.
+
+Limit: `test_integrity_compromised` carries no `outcome_hit_rate`; the reject reading is applied to `defect_detected` only.
+Cost: a mode write that names a self-view reads the run once more before the typed writer reads it.
 
 Digest preimages: schema_sha256 hashes FEATURE_SCHEMA via ledger.digest; scope_id hashes
 `['g6.scope_cell', schema_sha256, language, ast_kind, test_loading, risk, oracle_mask]` via ledger.digest.
