@@ -30,6 +30,21 @@ def module():
     return importlib.import_module("g6.harness.session_frame")
 
 
+def state_lstat(monkeypatch, path, present=lambda: True):
+    """N3: model the state-file status check without touching disk or other paths."""
+    sf = module()
+    real = sf.os.lstat
+
+    def lstat(candidate, *args, **kwargs):
+        if candidate is path:
+            if not present():
+                raise FileNotFoundError
+            return SimpleNamespace()
+        return real(candidate, *args, **kwargs)
+
+    monkeypatch.setattr(sf.os, "lstat", lstat)
+
+
 @pytest.fixture
 def capture(monkeypatch):
     sf = module()
@@ -395,7 +410,7 @@ def test_manifest_with_required_shape_but_no_ledger_anchor_is_rejected(monkeypat
                 previous=sf.Frame._encode_manifest(pair))
     raw = json.dumps(body).encode()
     path = SimpleNamespace(open=lambda mode: io.BytesIO(raw))
-    monkeypatch.setattr(sf.os.path, "lexists", lambda path: True)
+    state_lstat(monkeypatch, path)
     monkeypatch.setattr(sf, "plain_file", lambda path: SimpleNamespace(st_size=len(raw)))
     frame = sf.Frame.__new__(sf.Frame)
     frame._baseline = frame._previous = None
@@ -415,7 +430,7 @@ def test_saved_manifest_cannot_upgrade_partial_ledger_snapshot(monkeypatch, anch
     raw = json.dumps(dict(schema="g6.session_frame.manifest.v1", baseline=sf.Frame._encode_manifest(pair),
                           previous=sf.Frame._encode_manifest(pair))).encode()
     path = SimpleNamespace(open=lambda mode: io.BytesIO(raw))
-    monkeypatch.setattr(sf.os.path, "lexists", lambda path: True)
+    state_lstat(monkeypatch, path)
     monkeypatch.setattr(sf, "plain_file", lambda path: SimpleNamespace(st_size=len(raw)))
     frame = sf.Frame.__new__(sf.Frame)
     frame._baseline = frame._previous = None
@@ -1069,12 +1084,13 @@ def test_m33_later_before_cannot_anchor_saved_baseline(monkeypatch):
         previous=sf.Frame._encode_manifest(pair))).encode()
     frame._baseline = frame._previous = None
     frame._state_valid, frame._breached = True, False
-    frame._state_path = lambda: SimpleNamespace(open=lambda mode: io.BytesIO(raw))
+    path = SimpleNamespace(open=lambda mode: io.BytesIO(raw))
+    frame._state_path = lambda: path
     data = dict(status="complete", set_sha256=value.set_sha256, manifest_sha256=value.sha256,
                 files=1, bytes=4, moment="before")
     frame._events = lambda: [SimpleNamespace(kind="protected_snapshot", event_id=ident,
         data={**data, "seq": seq}) for ident, seq in ((H, 0), (J, 1))]
-    monkeypatch.setattr(sf.os.path, "lexists", lambda path: True)
+    state_lstat(monkeypatch, path)
     monkeypatch.setattr(sf, "plain_file", lambda path: SimpleNamespace(st_size=len(raw)))
     frame._restore()
     assert not frame._state_valid and frame._baseline is None
@@ -1089,9 +1105,10 @@ def test_m34_hold_restores_before_missing_state(monkeypatch):
     frame = sf.Frame.__new__(sf.Frame)
     frame._baseline = frame._previous = None
     frame._state_valid, frame._breached = True, False
-    frame._state_path = lambda: Path("missing.frame.json")
+    path = Path("missing.frame.json")
+    frame._state_path = lambda: path
     frame._events = lambda: [SimpleNamespace(kind="protected_breach", data={"action": "stop_improvement"})]
-    monkeypatch.setattr(sf.os.path, "lexists", lambda path: False)
+    state_lstat(monkeypatch, path, lambda: False)
     frame._restore()
     assert frame._breached and frame._state_valid
 
@@ -1325,8 +1342,9 @@ def test_t23_oversized_integer_holds_without_raising(monkeypatch):
     try:
         raw = b'{"schema":' + b'9' * 641 + b'}'
         frame._events = lambda: []
-        frame._state_path = lambda: SimpleNamespace(open=lambda mode: io.BytesIO(raw))
-        monkeypatch.setattr(sf.os.path, "lexists", lambda path: True)
+        path = SimpleNamespace(open=lambda mode: io.BytesIO(raw))
+        frame._state_path = lambda: path
+        state_lstat(monkeypatch, path)
         monkeypatch.setattr(sf, "plain_file", lambda path: SimpleNamespace(st_size=len(raw)))
         frame._restore()
         assert not frame._state_valid and frame._baseline is None
@@ -1395,10 +1413,11 @@ def test_t04_hold_restored_before_absent_manifest(monkeypatch, fact):
     frame = sf.Frame.__new__(sf.Frame)
     frame._baseline = frame._previous = None
     frame._state_valid, frame._breached = True, False
-    frame._state_path = lambda: Path("missing.frame.json")
+    path = Path("missing.frame.json")
+    frame._state_path = lambda: path
     data = {"action": "stop_improvement"} if fact == "protected_breach" else {"status": "changed", "seq": 0}
     frame._events = lambda: [SimpleNamespace(kind=fact, data=data)]
-    monkeypatch.setattr(sf.os.path, "lexists", lambda path: False)
+    state_lstat(monkeypatch, path, lambda: False)
     frame._restore()
     assert frame._breached and frame._state_valid
 
@@ -1568,7 +1587,7 @@ def test_r3_1_unstored_drift_hold_survives_state_roundtrip(memory_writer, monkey
                            open=lambda mode: io.BytesIO(saved[-1].encode()))
     monkeypatch.setenv("G6_WORKFLOW_RECORD", "on")
     monkeypatch.setattr(sf.Frame, "_state_path", lambda self: path)
-    monkeypatch.setattr(sf.os.path, "lexists", lambda candidate: bool(saved))
+    state_lstat(monkeypatch, path, lambda: bool(saved))
     monkeypatch.setattr(sf, "plain_file", lambda candidate: SimpleNamespace(st_size=len(saved[-1].encode())))
     monkeypatch.setattr(_store, "plain", lambda candidate: False)
     monkeypatch.setattr(_store, "write_whole", lambda candidate, body: saved.append(body))
@@ -1598,7 +1617,7 @@ def test_r3_1_unstored_drift_hold_survives_state_roundtrip(memory_writer, monkey
 
 
 @pytest.fixture
-def persisted_frames(memory_writer, monkeypatch):
+def unsaved_frames(memory_writer, monkeypatch):
     """Real frame/writer decisions and state encoding, with only byte IO in memory."""
     import io
     from g6.harness.workflow import _store
@@ -1610,7 +1629,7 @@ def persisted_frames(memory_writer, monkeypatch):
                            open=lambda mode: io.BytesIO(saved[-1].encode()))
     monkeypatch.setenv("G6_WORKFLOW_RECORD", "on")
     monkeypatch.setattr(sf.Frame, "_state_path", lambda self: path)
-    monkeypatch.setattr(sf.os.path, "lexists", lambda candidate: bool(saved))
+    state_lstat(monkeypatch, path, lambda: bool(saved))
     monkeypatch.setattr(sf, "plain_file", lambda candidate: SimpleNamespace(st_size=len(saved[-1].encode())))
     monkeypatch.setattr(_store, "plain", lambda candidate: False)
     monkeypatch.setattr(_store, "write_whole", lambda candidate, body: saved.append(body))
@@ -1620,6 +1639,12 @@ def persisted_frames(memory_writer, monkeypatch):
     def new_frame():
         return sf.Frame(boundary, Path.cwd(), H, attachments=())
 
+    return new_frame, saved
+
+
+@pytest.fixture
+def persisted_frames(unsaved_frames):
+    new_frame, saved = unsaved_frames
     first = new_frame()
     assert first.snapshot("before").snapshot.status == "written"
     return first, new_frame, saved
@@ -1862,10 +1887,17 @@ def test_f3_read_oserror_never_overwrites_saved_state(persisted_frames, monkeypa
     assert first.snapshot("after").snapshot.status == "written" and first._unsaved is False
 
 
-def test_f3_missing_saved_state_reads_as_not_held(persisted_frames):
+def test_f3_missing_previously_saved_state_reads_as_held(persisted_frames):
     first, _, saved = persisted_frames
     saved.clear()
-    assert first._saved_held() is False
+    # N1 (2026-12-01): a frame that saw or wrote state fails closed on removal.
+    assert first._saved_held() is True
+
+
+def test_n1_never_seen_missing_state_reads_as_not_held(persisted_frames):
+    _, new_frame, saved = persisted_frames
+    saved.clear()
+    assert new_frame()._saved_held() is False
 
 
 def test_f4_monitor_off_clause_is_scoped_to_drift():
@@ -1873,3 +1905,114 @@ def test_f4_monitor_off_clause_is_scoped_to_drift():
     contract = " ".join(path.read_text(encoding="utf-8").split())
     assert ("A drift (a difference other than `missing_manifest`) observed while the monitor is off "
             "(snapshot `off`) also sets the saved hold.") in contract
+
+
+# Follow-up review 2 (2026-12-01): pending saves must fail closed.
+
+
+@pytest.mark.parametrize("origin", ["written", "restored"])
+def test_n1_pending_save_remembers_removed_state(persisted_frames, origin):
+    first, new_frame, saved = persisted_frames
+    server = first if origin == "written" else new_frame()
+    server._unsaved = True
+    saved.clear()
+    assert server.snapshot("after").snapshot.status == "written"
+    assert server._unsaved is False and json.loads(saved[-1])["held"] is True
+    assert (server.learning_allowed(), new_frame().learning_allowed()) == (False, False)
+
+
+@pytest.mark.parametrize("unavailable", ["record-off", "run-absent"])
+def test_n2_pending_save_takes_no_gate_when_record_unavailable(persisted_frames, monkeypatch, unavailable):
+    from contextlib import nullcontext
+
+    first, _, saved = persisted_frames
+    sf = module()
+    observation = first.snapshot("after")
+    before = list(saved)
+    first._unsaved = True
+    if unavailable == "record-off":
+        monkeypatch.setenv("G6_WORKFLOW_RECORD", "off")
+    else:
+        monkeypatch.setattr(first._boundary.record, "run_chain",
+                            lambda *args: SimpleNamespace(exists=lambda: False))
+    gates = []
+    monkeypatch.setattr(sf.typed_writer, "_locked", lambda path: gates.append(path) or nullcontext())
+    monkeypatch.setattr(sf, "record_snapshot", lambda *args, **kwargs: observation)
+    assert first.snapshot("after") is observation
+    assert gates == [] and saved == before and first._unsaved is True
+    assert first.learning_allowed() is False
+
+
+@pytest.mark.parametrize("site", ["lstat", "open"])
+@pytest.mark.parametrize("error", [OSError, PermissionError])
+def test_n3_non_permission_read_oserror_retries_without_writing(persisted_frames, monkeypatch, site, error):
+    """The open case kills m15: an ordinary OSError must never become a saved hold."""
+    first, _, saved = persisted_frames
+    sf = module()
+    observation = first.snapshot("after")
+    before = list(saved)
+    first._unsaved = True
+    path = first._state_path()
+    attempts, waits = [], []
+
+    def failed(*args, **kwargs):
+        attempts.append(1)
+        raise error("synthetic read failure")
+
+    with monkeypatch.context() as failure:
+        if site == "lstat":
+            real_lstat = sf.os.lstat
+
+            def lstat(candidate, *args, **kwargs):
+                if candidate is path:
+                    return failed()
+                return real_lstat(candidate, *args, **kwargs)
+
+            failure.setattr(sf.os, "lstat", lstat)
+        else:
+            failure.setattr(path, "open", failed)
+        failure.setattr(sf, "record_snapshot", lambda *args, **kwargs: observation)
+        failure.setattr(sf.time, "sleep", waits.append)
+        assert first.snapshot("after") is observation
+    assert attempts == [1, 1, 1] and waits == [0.02, 0.05]
+    assert first._unsaved is True and saved == before and first._held is False
+    assert first.snapshot("after").snapshot.status == "written" and first._unsaved is False
+
+
+def test_n1_first_failed_save_still_saves_and_learns(unsaved_frames, monkeypatch):
+    from g6.harness.workflow import _store
+
+    new_frame, saved = unsaved_frames
+    first = new_frame()
+    assert first._saved_held() is False
+    attempts = []
+
+    def failed(*args):
+        attempts.append(1)
+        raise OSError("synthetic first save failure")
+
+    with monkeypatch.context() as failure:
+        failure.setattr(_store, "write_whole", failed)
+        failure.setattr(module().time, "sleep", lambda seconds: None)
+        assert first.snapshot("before").snapshot.status == "written"
+    assert attempts == [1, 1, 1] and first._unsaved is True and saved == []
+    assert first._saved_held() is False
+    assert first.snapshot("after").snapshot.status == "written" and first._unsaved is False
+    assert (first.learning_allowed(), new_frame().learning_allowed()) == (True, True)
+
+
+def test_n3_refused_file_status_is_saved_as_held(persisted_frames, monkeypatch):
+    from g6.core.storage import PathRefused
+
+    first, _, saved = persisted_frames
+    first._unsaved = True
+    attempts = []
+
+    def refused(path):
+        attempts.append(1)
+        raise PathRefused("synthetic unreadable file status")
+
+    monkeypatch.setattr(module(), "plain_file", refused)
+    assert first.snapshot("after").snapshot.status == "written"
+    assert attempts == [1] and first._unsaved is False
+    assert first._held is True and json.loads(saved[-1])["held"] is True
