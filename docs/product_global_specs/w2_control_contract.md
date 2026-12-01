@@ -5,8 +5,9 @@ and change no review outcome. The write adapters call `EventBoundary.write` at m
 `WriteResult` unchanged. A writer called with its declared parameters, given a value it cannot use, returns the writer's
 `missing` result with `internal_error` and stores nothing; no writer so called raises an exception derived from `Exception`.
 With recording enabled and otherwise valid inputs, an invalid plain built-in value a writer passes through unchanged
-(such as `risk="R3"`) is refused by the boundary as `field_type`. A list or tuple (including subclasses) with more than
-50 items is refused as `item_limit` before key and field-type validation; the payload itself is also capped at 50 fields.
+(such as `risk="R3"`) is refused by the boundary as `field_type`. A list or tuple whose `len()` reports more than
+50 items is refused as `item_limit` before key and field-type validation (a subclass that overrides `len()` can instead
+reach the `field_type` refusal or the `internal_error` guard); the payload itself is also capped at 50 fields.
 The schema's other refusal codes are `unknown_kind`, `data_type`, `unknown_key` and `required_key`. Boundary guards can
 instead return `off` with `G6_E_WORKFLOW_RECORD_OFF`, or `missing` with `envelope_invalid`, `append_failed` or
 `internal_error`; these examples do not replace its other envelope, session, record, lock and storage checks.

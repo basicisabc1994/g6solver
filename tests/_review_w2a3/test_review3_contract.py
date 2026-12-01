@@ -85,7 +85,9 @@ def test_finding_w3_passed_through_invalid_collection_is_field_type(writer, monk
     from pathlib import Path
     contract = ' '.join((Path(__file__).resolve().parents[2] / 'docs' / 'product_global_specs'
                          / 'w2_control_contract.md').read_text(encoding='utf-8').split())
-    assert 'with more than 50 items is refused as `item_limit`' in contract
+    # review 4 (2026-12-02, W5): the sentence now names the len() predicate and the subclass exception.
+    assert 'whose `len()` reports more than 50 items is refused as `item_limit`' in contract
+    assert 'a subclass that overrides `len()` can instead reach the `field_type` refusal' in contract
 
 
 def test_control_w3_scalar_invalid_values_are_field_type(monkeypatch):
