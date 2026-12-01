@@ -24,6 +24,7 @@ from __future__ import annotations
 from g6.core.decoder_limits import json_value as _decode_json
 
 import ast
+import importlib.util
 import json
 import re
 import subprocess
@@ -120,14 +121,15 @@ def test_selection(workdir: Path, changed: list[str], candidates: list[str] | No
 
     Parse only repository Python files; never import repository code. Package initialisers are
     dependencies too. Ambiguous module names conservatively reach every repository candidate.
-    Check a 1,000,000-byte file-size cap before each read; name size and OS read omissions in ``not_read``.
+    Check a 1,000,000-byte file-size cap before each read; name size, OS read, decoding and parse omissions in
+    ``not_read``. The default reader decodes as Python does: a byte order mark or an encoding cookie, else UTF-8.
     Check ``time_up`` between files; interrupted selection keeps no partial result.
     """
     from g6.workforce import repo_tests
 
     if time_up and time_up():
         return None
-    reader = read_file or (lambda path: path.read_text(encoding="utf-8", errors="replace"))
+    reader = read_file or (lambda path: importlib.util.decode_source(path.read_bytes()))
     unread = not_read if not_read is not None else {}
     if candidates is None:
         known = set()
@@ -193,11 +195,15 @@ def test_selection(workdir: Path, changed: list[str], candidates: list[str] | No
         except OSError as exc:
             unread[rel] = f"could not read ({type(exc).__name__})"
             continue
+        except (SyntaxError, UnicodeError, LookupError) as exc:   # review 3: a cookie or bytes Python cannot decode
+            unread[rel] = f"could not be decoded as Python source ({type(exc).__name__}); not read"
+            continue
         if _is_test_file(rel):
             texts[rel] = text
         try:
             tree = ast.parse(text.removeprefix("\ufeff"))
-        except (SyntaxError, ValueError, RecursionError, MemoryError):
+        except (SyntaxError, ValueError, RecursionError, MemoryError) as exc:
+            unread[rel] = f"does not parse as Python ({type(exc).__name__}); its imports not read"
             continue   # name matches still apply; execution reports collection failures
         imports = set()
         for node in ast.walk(tree):

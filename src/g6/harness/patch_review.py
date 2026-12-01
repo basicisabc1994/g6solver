@@ -1921,10 +1921,14 @@ def _on_base(root, change, derived, second, deadline, runs, unknowns, reason, ro
         elif out.get("baseline") == "passed":
             uncompared(f"{shown(rel)} fails on the patch, and its run there could not be compared with its passing run at "
                        f"the base commit ({out.get('said') or out.get('patched')})")
-        elif out.get("baseline") in (repo_tests.FAILED, "collection_error"):
+        elif out.get("baseline") in (repo_tests.FAILED, "collection_error") and not out.get("baseline_withheld"):
             unknowns.append(f"{shown(rel)} fails on the patch and did not pass at the base commit either "
                             f"({out['baseline']}), so G6 does not count it as a defect of this patch"
                             + (f" ({out['said']})" if out.get("said") else ""))
+        elif out.get("baseline_withheld"):   # review 3: a base failure of code from elsewhere, or of unknown code
+            uncompared(f"{shown(rel)} fails on the patch, and its run at the base commit does not show whose code failed "
+                       f"there ({repo_tests.NO_AUTHORITY.get(out['baseline_withheld'], out['baseline_withheld'])}), so "
+                       "G6 cannot say whether the patch broke it")
         else:   # review I6: the base run never happened, so nothing says the file failed there
             uncompared(f"{shown(rel)} fails on the patch and could not be run at the base commit, so G6 cannot say whether "
                        f"the patch broke it ({out.get('said') or out.get('verdict')})")

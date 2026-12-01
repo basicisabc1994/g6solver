@@ -16,8 +16,9 @@ each (``changed_lines``); and the tests the change touches (``derive_tests``: it
 ``test_*.py`` file whose static imports reach a changed module, then stem matches, with a named safety ceiling).
 Selection stops between files when its caller's clock expires; oversized and OS-unreadable files are named, not read,
 and give no import edge from their own text and no stem match in it. Tests which import or name them are still
-selected. Each file is capped at 1,000,000 bytes before its read. A byte order mark
-is removed before parsing. Pytest's other default name, *_test.py, is not selected. Git is asked with the owner's
+selected. Each file is capped at 1,000,000 bytes before its read. Source is decoded as
+Python decodes it (a byte order mark or an encoding cookie, else UTF-8); a file that cannot be decoded or parsed is
+named too. Pytest's other default name, *_test.py, is not selected. Git is asked with the owner's
 diff settings that would change the answer turned off, and paths read literally.
 
 How it runs (``run``), and what that does and does not protect:
@@ -404,7 +405,7 @@ for _name in ("seconds",):
     REPORT_FIELDS[_name] = ReportField(float, 0.0, "elapsed time", "finite and nonnegative",
                                       predicate=lambda value: math.isfinite(value) and value >= 0)
 for _name in ("python", "interpreter_source", "command", "source_before", "receipt", "receipt_withheld",
-              "receipt_error", "baseline", "patched"):
+              "receipt_error", "baseline", "patched", "baseline_withheld"):
     REPORT_FIELDS[_name] = ReportField(str, "", "execution or receipt annotation", "text only")
 for _name in ("changed", "os_errors", "import_path", "env_set_by_g6", "ignored_loadable"):
     REPORT_FIELDS[_name] = ReportField([str], [], "execution identity listing", "text members; os_errors annotate recorded failures")
@@ -1416,7 +1417,7 @@ def derive_tests(change: Change, limit: int = MAX_DERIVED, *,
     ``limit`` is a high safety ceiling; time, not file count, budgets execution. The list
     carries ``reasons`` and ``unreached`` names while the legacy (list, int) return is kept.
     ``completed`` is false after a clock interruption; no partial selection is returned.
-    ``not_read`` names size and OS read omissions; other reader refusals still propagate.
+    ``not_read`` names size, OS read, decoding and parse omissions; other reader refusals still propagate.
     """
     completed = not (time_up and time_up())
     known = ((_paths(_git(change.repo, "ls-files", "-z"))
@@ -3198,11 +3199,13 @@ def _said(verdict: str, *, seconds: int, python: str, output: str = "") -> str:
     return SAID[verdict]
 
 
-def _not_run_report(said: str, *, baseline: str | None = None, patched: str | None = None) -> dict:
+def _not_run_report(said: str, *, baseline: str | None = None, patched: str | None = None,
+                    baseline_withheld: str = "") -> dict:
     """Replay never started: no root, output or test dispositions were observed.
 
     Write every required field explicitly. An absent field remains a schema
-    error in a reader; it is never filled in there.
+    error in a reader; it is never filled in there. ``baseline_withheld``: a base failure not shown to be the base
+    code's own, by its ``NO_AUTHORITY`` state (``foreign_code`` or ``loading_unknown``).
     """
     found = {"verdict": "not_run", "said": said, "output": "", "rootdir": "", "test_outcomes": None,
              "failed_ids": [], "setup_errors": {}, "collected_ids": [], "omitted_ids": []}
@@ -3210,6 +3213,8 @@ def _not_run_report(said: str, *, baseline: str | None = None, patched: str | No
         found["baseline"] = baseline
     if patched is not None:
         found["patched"] = patched
+    if baseline_withheld:
+        found["baseline_withheld"] = baseline_withheld
     return found
 
 
@@ -4640,7 +4645,13 @@ def run_before(change: Change, *, roots: tuple[str, ...] = (), timeout_s: int = 
                 if (established(base_report, sources=getattr(change, "sources", None)).of() != PASSED
                         or baseline.get("not_passed") or baseline.get("deselected") or not base_report.phases):
                     reason = baseline.get("said") or "; ".join(baseline.get("setup_errors", {}).values())
-                    results[rel] = _not_run_report(reason or OLD_BASELINE_NOT_RUN, baseline=baseline["verdict"])
+                    whose = ""   # review 3: a base failure counts as the base code's own only where its loading says so
+                    if baseline["verdict"] in (FAILED, "collection_error"):
+                        sources = getattr(change, "sources", None)
+                        found = shadowed(sources, base_report) if sources is not None else loaded_from(None, base_report)
+                        whose = "loading_unknown" if found is None else "foreign_code" if found else ""
+                    results[rel] = _not_run_report(reason or OLD_BASELINE_NOT_RUN, baseline=baseline["verdict"],
+                                                   baseline_withheld=whose)
                     continue
                 remaining = bound - (time.monotonic() - started)
                 if remaining < 1:
