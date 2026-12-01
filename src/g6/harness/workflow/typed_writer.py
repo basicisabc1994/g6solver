@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import os
 import uuid
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -103,12 +104,15 @@ def _append(record: ProjectRecord, event: Event, usage: dict, entries: list[dict
     # The counter is deliberately conservative; the event bytes themselves remain unchanged.
     updated = {**usage, "event_count": usage["event_count"] + 1, "new_bytes": usage["new_bytes"] + addition + 16}
     with _locked(session_path(record, event.data["session_id"])):
+        index = session_path(record, event.data["session_id"])
+        existed = (os.path.lexists(index), os.path.lexists(index.with_name(
+            event.data["session_id"] + policy.SESSION_ACCOUNTING)))
         previous_state = load_session(record, event.data["session_id"], event.task)
         previous_usage = load_accounting(record, event.data["session_id"])
     seq = reserve_sequence(record, event.data["session_id"], event.task, accounting=updated)
     # The gate is still held: deletion either lists this reservation, or this check withdraws it.
     if not record.run_chain(event.task, event.run).exists():
-        _withdraw_reservation(record, event, previous_state, previous_usage)
+        _withdraw_reservation(record, event, previous_state, previous_usage, existed=existed)
         raise EventRefused("the run is no longer held")
     usage.update(updated)
     event = dataclasses.replace(event, data={**event.data, "seq": seq})
@@ -118,9 +122,10 @@ def _append(record: ProjectRecord, event: Event, usage: dict, entries: list[dict
     return event
 
 
-def _withdraw_reservation(record: ProjectRecord, event: Event, state: dict, usage: dict) -> None:
+def _withdraw_reservation(record: ProjectRecord, event: Event, state: dict, usage: dict, *,
+                          existed: tuple[bool, bool] = (True, True)) -> None:
     """Take back this writer's reservation and any prior references to runs already removed."""
-    from g6.harness.workflow.lifecycle import _change_session_files
+    from g6.harness.workflow.lifecycle import _change_session_files, _remove
 
     session = event.data["session_id"]
     index = session_path(record, session)
@@ -129,18 +134,25 @@ def _withdraw_reservation(record: ProjectRecord, event: Event, state: dict, usag
     with _locked(index):
         paths = [index, index.with_name(index.name + policy.PART),
                  accounting, accounting.with_name(accounting.name + policy.PART)]
+        if not any(existed):
+            _change_session_files(paths, preserve_time=False)
+            return
         if runs:
             tasks = sorted({pair[0] for pair in runs})
             current = state.get("current_task")
-            _change_session_files(paths, [
+            updates = [
                 (accounting, canonical({**usage, "runs": runs}) + "\n"),
-                (index, canonical({**state, "current_task": current if current in tasks else tasks[0]}) + "\n")])
+                (index, canonical({**state, "current_task": current if current in tasks else tasks[0]}) + "\n")]
         elif state.get("current_task") and (record.root / "tasks" / state["current_task"]).is_dir():
             # A retained task's earlier bare reservations belong to it even without touched-run accounting.
-            _change_session_files(paths, [(accounting, canonical({**usage, "runs": []}) + "\n"),
-                                          (index, canonical(state) + "\n")])
+            updates = [(accounting, canonical({**usage, "runs": []}) + "\n"), (index, canonical(state) + "\n")]
         else:
-            _change_session_files(paths)
+            _change_session_files(paths, preserve_time=False)
+            return
+        missing = [p for p, present in zip((index, accounting), existed, strict=True) if not present]
+        _change_session_files(paths, [(p, text) for p, text in updates if str(p) not in {str(m) for m in missing}],
+                              preserve_time=False)
+        _remove(missing)
 
 
 def _limit(record: ProjectRecord, event: Event, events: list[Event], size: int, category: str,

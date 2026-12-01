@@ -186,9 +186,10 @@ def test_session_expiry_and_project_deletion(home):
     record, run = setup_record()
     assert send(record, run, at=T0.strftime("%Y-%m-%dT%H:%M:%SZ")).status == "written"
     path = module.session_path(record, SESSION)
-    # LEAD NOTE 2026-11-30 (storage policy v6): a session index with no retained event lives from its last write.
-    # This test backdates its event to T0 but wrote the file today, a state use cannot produce (an event's time is
-    # its write time), so the file is given the event's time. The assertions are unchanged.
+    # LEAD NOTE 2026-11-30 (storage policy v6; reworded after review 2, ruling LD-1): the period of a session's
+    # files runs from the session's own last write of the index, not from an event's `at` (the writer accepts a
+    # past `at`). This test backdates its event to T0 and wrote the file today, so the file is given T0.
+    # The assertions are unchanged.
     os.utime(path, (T0.timestamp(), T0.timestamp()))
     lifecycle.expire(PROJECT, now=T0 + timedelta(days=181))
     assert not path.exists()

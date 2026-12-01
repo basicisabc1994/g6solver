@@ -312,8 +312,10 @@ def _refused(why: str) -> dict:
 
 def _unreadable(project: str, exc: RecordUnreadable) -> dict:
     return _reply(project, "unreadable", {"status": "unreadable", "code": exc.code, "why": exc.why},
-                  "A part of the workflow record cannot be read; nothing was changed.",
-                  "Delete that part of the record (g6_workflow_delete), or leave it: the review is not affected.")
+                  "A part of the workflow record cannot be read.",
+                  "If that part is not a plain file (such as receipts.jsonl with a second name), put it right by hand, "
+                  "then ask again. For other unreadable parts: Delete that part of the record (g6_workflow_delete), "
+                  "or leave it: the review is not affected.")
 
 
 def _self_changes(repo) -> list[str]:
@@ -369,6 +371,10 @@ def export(repo: str) -> dict:
         events = record.events()
     except RecordUnreadable as exc:
         return _unreadable(project, exc)
+    except OSError:
+        return _reply(project, "export", {"status": "incomplete"},
+                      "A file of the export is open or in use elsewhere; the inspection files could not be written now.",
+                      "Ask again in a moment.")
     adapters.observe_project(repo, "inspection", cloud.sha256(str(path) + now()), at=now())
     on, why = policy.enabled()
     from g6.harness.workflow import record_md
@@ -393,6 +399,10 @@ def correct(repo: str) -> dict:
         result = lifecycle.apply_corrections(project)
     except RecordUnreadable as exc:
         return _unreadable(project, exc)
+    except OSError:
+        return _reply(project, "correct", {"status": "incomplete"},
+                      "A file of the record is open or in use elsewhere; corrections could not be applied now.",
+                      "Ask again to apply the corrections.")
     if result.get("applied"):
         adapters.observe_project(repo, "correction_applied", cloud.sha256(json.dumps(result) + now()), at=now(),
                                  data={"applied": result["applied"]})

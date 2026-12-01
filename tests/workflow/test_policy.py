@@ -97,3 +97,39 @@ def test_the_default_is_one_constant(monkeypatch):
 
 def test_receipt_fields_are_the_declared_minimum():
     assert policy.RECEIPT_FIELDS == ("policy_version", "scope", "scope_id_sha256", "removed", "at", "reason")
+
+
+def test_fu4_surviving_policy_sentences_stay_stated():
+    text = " ".join(_DOC.read_text(encoding="utf-8").split())
+    sentences = (
+        # Follow-up 2 repair 2: R2-1 includes the corrections-lock wait, with the receipt lock still busy.
+        "Likewise an export or corrections started while a deletion, an expiry, another export or corrections "
+        "holds that lock can reply `incomplete`. While the receipt lock stays busy, the lock waits total "
+        "up to the lock's timeout for a direct export, or up to twice the lock's timeout for direct corrections, "
+        "which takes the corrections lock first. They total up to twice the lock's timeout for "
+        "g6_workflow_export, or up to three times the lock's timeout for g6_workflow_correct, because "
+        "their expiry waits first; asking again works.",
+        # Follow-up 2 repair 1: D3 pins the non-plain receipt state and its cost and way out.
+        "If receipts.jsonl cannot be read because of a file error or because it is not a plain file "
+        "(for example, it has a second name), deletion is incomplete before removal and expiry skips "
+        "receipt retention; the earlier receipts are kept.",
+        "Cost: until receipts.jsonl is put right by hand (for example, its other name removed), deletion "
+        "and expiry remove nothing from it, receipt lines past their period stay, and a deletion replies "
+        "`incomplete`; once it is put right, asking again finishes the deletion.",
+        # Review 2 mutant D5: retained unreadable receipts are an exception to the retention claim.
+        "Cost: receipts can miss an expiry; this alone keeps nothing longer, except for receipt lines kept "
+        "when receipts.jsonl cannot be read, as stated above.",
+        # D3: only project is named as the other scope.
+        "An export written no later than that unfinished line, an export that cannot be read "
+        "or parsed, or an export for any other scope (project) is dropped.",
+        # D4: task, run and expiry can leave empty session locks.
+        "A task or run deletion, or an expiry, can also leave a session's empty lock files.",
+        # D5: junctions, pipes and every symbolic link are covered.
+        "When that lock path exists and `lstat` says it is not a regular file (anything but a regular file: "
+        "a folder or junction, a device or pipe, or any symbolic link, even one to a regular file), export and "
+        "corrections go on without the receipt lock, and a delete row in corrections removes nothing.",
+        # D6: a retry's count includes the export files it removes.
+        "The retry completes the line with its earlier count plus any export files removed.",
+    )
+    for sentence in sentences:
+        assert " ".join(sentence.split()) in text, sentence
