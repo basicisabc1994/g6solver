@@ -304,10 +304,12 @@ def _root_final_path(root):
 def file_sources(path, directories, *, opened=None, content=None):
     """Bind an open file to a repository source, or retain UNKNOWN.
 
-    Limit: the read handle's normalized final path must equal the root directory handle's normalized final path
-    joined with the relative name (case-insensitively on Windows), in addition to the link-refusing walk and identity
-    check; unavailable handle paths or any mismatch give UNKNOWN; this is not an atomic filesystem snapshot, and
-    hard links inside the root are treated as inside; content_sha256 records the raw bytes read from that handle.
+    Limit: the root's final path is taken once, after the read, from a handle on the root directory, and must name the
+    root's own spelling (normalized, with the extended-length prefix removed, case-insensitively on Windows); an
+    aliased root spelling (8.3 name, subst drive, junction) reads as UNKNOWN. The read handle's normalized final path
+    must then equal that path joined with the relative name, in addition to the link-refusing walk and identity check;
+    unavailable handle paths or any mismatch give UNKNOWN; this is not an atomic filesystem snapshot, and hard links
+    inside the root are treated as inside; content_sha256 records the raw bytes read from that handle.
     """
     scope = _REQUEST.get()
     if scope is None or scope.llm is None:
@@ -338,7 +340,10 @@ def file_sources(path, directories, *, opened=None, content=None):
             if not lexical.is_relative_to(anchor):
                 continue
             refs = cloud.boundary_sources(directories=(anchor,), inherit=False)
-            expected = os.path.join(_root_final_path(anchor), str(lexical.relative_to(anchor)))
+            root_final = _root_final_path(anchor)
+            if os.path.normcase(os.path.normpath(root_final.removeprefix('\\\\?\\'))) != os.path.normcase(str(anchor)):
+                continue
+            expected = os.path.join(root_final, str(lexical.relative_to(anchor)))
             if final != os.path.normcase(os.path.normpath(expected)):
                 continue
             contained(anchor, lexical, refuse_links=True)
