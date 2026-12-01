@@ -36,6 +36,7 @@ NAMED_READS = {
     "_plain_from", "getattr",  # R-F1: check the named anchor; identify junctions by tag.
     "DuplicateDestination", "enumerate", "_portable", "_validate_names", "ord", "repr",  # R-F5: portable names.
     "_journal_refusal",  # R-F6: name the retained journal.
+    "_recover_named",  # F3: share the journal-naming recovery wrapper; no new mutation site.
     "_before", "release_trees", "tree_digest",  # R-F3: recognise exact historical copies by identity.
 }
 READS = {
