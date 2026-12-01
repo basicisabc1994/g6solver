@@ -613,8 +613,9 @@
       "if out.get('baseline') == 'passed' and out.get('patched') in (repo_tests.FAILED, 'collection_error')",
       "if out.get('verdict') == 'passed'",
       "if out.get('baseline') == 'passed'",
-      "if out.get('baseline')",
-      "if out.get('said')"
+      "if out.get('baseline') in (repo_tests.FAILED, 'collection_error') and (not out.get('baseline_withheld'))",
+      "if out.get('said')",
+      "if out.get('baseline_withheld')"
     ],
     "_on_base": [
       "None",

@@ -36,6 +36,7 @@
       ],
       "_on_base": [
         "baseline",
+        "baseline_withheld",
         "failed_ids",
         "output",
         "patched",
@@ -602,6 +603,14 @@
     },
     "patched": {
       "meaning": "a replay's verdict on the patch when it did not match its tests (run_before): _on_base reads it",
+      "consumers": [
+        "harness/patch_review.py:_on_base"
+      ],
+      "type": "<class 'str'>",
+      "constraint": "text only"
+    },
+    "baseline_withheld": {
+      "meaning": "why a replay's failure at the base commit is not shown to be the base code's own (run_before): _on_base reads it",
       "consumers": [
         "harness/patch_review.py:_on_base"
       ],
