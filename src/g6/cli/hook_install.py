@@ -371,24 +371,32 @@ def offer(target: Path, config: dict, ask, say, *, code: str, trust: str, remove
                 if _receipt_version(receipt) != receipt_status or (held is not None and _checked(receipt) != held):
                     raise _LeftAlone("its installation receipt changed while setup waited")
                 receipt.unlink()
-            receipt.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-            record = {"before": base64.b64encode(rollback).decode("ascii") if rollback is not None else None,
-                      "installed_sha256": hashlib.sha256(updated).hexdigest(), "hooks": own}
-            fd = os.open(receipt, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o600)
+        fd = None
         try:
             if not remove:
+                receipt.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+                record = {"before": base64.b64encode(rollback).decode("ascii") if rollback is not None else None,
+                          "installed_sha256": hashlib.sha256(updated).hexdigest(), "hooks": own}
+                fd = os.open(receipt, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o600)
                 with os.fdopen(fd, "wb") as stream:
                     stream.write((json.dumps(record) + "\n").encode("utf-8"))
             _replace(target, seen, updated, say)
         except (_LeftAlone, OSError, ValueError, TypeError, KeyError, RecursionError):
             if not remove:
-                discard()
+                if fd is not None:
+                    discard()
                 if has_receipt and held is not None:
+                    fd = None
                     try:
                         fd = os.open(receipt, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o600)
                         with os.fdopen(fd, "wb") as stream:
                             stream.write(held[2])
                     except (OSError, ValueError, TypeError):
+                        if fd is not None:
+                            try:
+                                receipt.unlink(missing_ok=True)
+                            except OSError:
+                                pass
                         receipt_restore_failure = f"; G6's record of its earlier entries could not be put back at {receipt}"
             raise
         say(f"G6's hook commands {'were removed from' if remove else 'were written to'} {target}.")
