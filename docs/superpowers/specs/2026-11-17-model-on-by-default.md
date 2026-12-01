@@ -164,6 +164,9 @@ admission read the nearest capture owning the request's client through its paren
 
 ## Limits
 
+Limit: when a knowledge revoke reads an unknown provider spelling from a ledger grant row, its reply names that spelling, not the two calling-client providers its no suspends.
+Cost: the person must infer which clients were suspended; the reply does not describe D-3's effect on those clients.
+
 Limit: legacy `openai` and `anthropic` spellings map to the coding clients, not their API providers.
 
 Limit: over MCP, g6_disclosures and g6_cloud_grants carry the source consent_metadata, so a client whose provider has no grant of it gets them withheld, suspended_providers included; the person learns of a suspension from the revoke and decline replies and from each refused send's repair step, and learns which provider and since when only after granting consent_metadata to that provider after the "no".
