@@ -1517,3 +1517,78 @@ def test_t15_only_accounted_runs_are_read(memory_frame, monkeypatch):
     held.runs = lambda *args: ("e" * 32, "f" * 32, "0" * 32)
     assert frame._events() == []
     assert calls == [own, *sorted((own, accounted))]
+
+
+# Repair 3 (review 3 of 43fdf9ea)
+
+
+def test_r3_2_uncounted_interrupt_preserves_entry_counts(memory_frame, monkeypatch):
+    frame, _ = memory_frame
+    lock = frame._entry_lock
+
+    class InterruptOnce:
+        armed = True
+
+        def __enter__(self):
+            if self.armed:
+                self.armed = False
+                raise KeyboardInterrupt
+            return lock.__enter__()
+
+        def __exit__(self, *exc):
+            return lock.__exit__(*exc)
+
+    interrupted = InterruptOnce()
+    monkeypatch.setattr(frame, "_entry_lock", interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        with frame.entry("stop", H, J, occurrence_id=H):
+            pytest.fail("interrupted entry dispatched")
+    assert dict(frame._entries) == {}
+    with frame.entry("stop", H, J, occurrence_id=H):
+        invocation = frame.boundary.invocation_id
+        interrupted.armed = True
+        with pytest.raises(KeyboardInterrupt):
+            with frame.entry("stop", H, J, occurrence_id=H):
+                pytest.fail("interrupted nested entry dispatched")
+        assert dict(frame._entries) == {invocation: 1}
+        assert frame.close().status == "missing"
+        assert frame.boundary.invocation_id == invocation
+    assert dict(frame._entries) == {}
+    assert frame.close().status == "written"
+
+
+def test_r3_1_unstored_drift_hold_survives_state_roundtrip(memory_writer, monkeypatch):
+    """Exercise real state encoding/restoring with byte IO stand-ins, no disk or scan."""
+    import io
+    from g6.harness.workflow import _store
+    sf = module()
+    held, events, _, _ = memory_writer
+    saved = []
+    path = SimpleNamespace(name="session.frame.json", with_name=lambda name: path,
+                           open=lambda mode: io.BytesIO(saved[-1].encode()))
+    monkeypatch.setenv("G6_WORKFLOW_RECORD", "on")
+    monkeypatch.setattr(sf.Frame, "_state_path", lambda self: path)
+    monkeypatch.setattr(sf.os.path, "lexists", lambda candidate: bool(saved))
+    monkeypatch.setattr(sf, "plain_file", lambda candidate: SimpleNamespace(st_size=len(saved[-1].encode())))
+    monkeypatch.setattr(_store, "plain", lambda candidate: False)
+    monkeypatch.setattr(_store, "write_whole", lambda candidate, body: saved.append(body))
+    snapshots(monkeypatch, manifest())
+    boundary = EventBoundary(held, H, "c" * 32, J, "repair")
+    first = sf.Frame(boundary, Path.cwd(), H, attachments=())
+    assert first.snapshot("before").snapshot.status == "written"
+    snapshots(monkeypatch, dataclasses.replace(manifest(), entries=()))
+    with monkeypatch.context() as failure:
+        def denied(event):
+            raise OSError("snapshot append failed")
+        failure.setattr(held, "append", denied)
+        seen = first.snapshot("after")
+    assert seen.snapshot.status == "missing" and seen.difference.kinds
+    assert first.learning_allowed() is False
+    snapshots(monkeypatch, manifest())
+    later = sf.Frame(boundary, Path.cwd(), H, attachments=())
+    assert later.learning_allowed() is False
+    assert json.loads(saved[-1])["held"] is True
+    assert later.snapshot("after").snapshot.status == "written"
+    assert json.loads(saved[-1])["held"] is True
+    assert sf.Frame(boundary, Path.cwd(), H, attachments=()).learning_allowed() is False
+    assert len([event for event in events if event.kind == "protected_snapshot"]) == 2

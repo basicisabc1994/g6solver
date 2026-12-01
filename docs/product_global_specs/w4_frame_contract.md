@@ -75,6 +75,8 @@ A replay under other task text is another run. Another phase, or changed
 `stop_hook_active`, yields `retry_mismatch`. A hook inside the entry on one
 delivery and outside it on the other also yields `retry_mismatch`.
 
+Limit: nested entries with one host occurrence id store one start and one finish; the finish is the first to leave (the inner), whatever the outer's status. W4b must not nest two entries with one occurrence id.
+
 `frame.open(*, settings_sha256=None, installed_manifest_sha256=None)` writes one
 `session_open` across the session's runs. Bootstrap should supply the actual
 nonsecret settings digest. Without it, the digest covers only canonical JSON
@@ -190,8 +192,8 @@ composition is the latest complete one, including one composed after a recorded
 difference. A Stop tries the foundation's `rescan` against that inventory; only
 a complete hash result matching its saved manifest and set digest is returned.
 Otherwise it composes and scans afresh, including when `rescan` is absent or
-raises. Differences and breach kinds compare against the previous recorded
-snapshot. One drift produces one `stop_improvement` breach; later snapshots
+raises. Differences and breach kinds compare against the latest recorded snapshot whose manifest the frame holds: after a failed save, a later process compares with the last saved one unless the bytes equal the newest recorded snapshot.
+One drift produces one `stop_improvement` breach; later snapshots
 still record observations, with no second breach for the same difference.
 
 `learning_allowed()` returns false without scanning after a recorded breach.
@@ -201,14 +203,16 @@ stored observations, readable state, and no previously observed drift. Missing
 baseline, partial scans, changed scope/bytes, record off/failure, monitor off or
 `G6_LEARNING=off` holds learning. A protected breach remains held when bytes are
 subsequently restored; it cannot be cleared by another hook.
-Only a new host session lifts the hold: its first before snapshot is a new baseline. Nothing a hook, a task text, a run or a process of the same session does lifts it, and neither does putting the bytes back or removing the saved state.
+A new host session lifts the hold: its first before snapshot is a new baseline. Nothing a hook, a task text, a run or a process of the same session does lifts it, and neither does putting the bytes back.
+Limit: removing the session's `.frame.json` lifts a hold that was kept only there (a drift whose snapshot was never stored); if the save of that hold also fails, the hold is kept only in the process that saw the drift.
 
 Manifest state is a bounded (16 MiB) canonical JSON artifact in
 the completion session folder, named by the digest of canonical JSON
 `["g6.session_frame.manifest.v1", project_id, session_id]` plus `.frame.json`.
 There is one saved state per project and session. The folder name is the first
 32 hex digits of SHA-256 of the session digest's UTF-8 bytes.
-The artifact contains baseline/previous manifests and snapshot write status/id,
+The artifact contains baseline/previous manifests, snapshot write status/id, and
+the sticky boolean `held` for an observed drift whose snapshot was not stored,
 not task prose or file contents. Relative protected member names belong only in
 this local artifact, never in events. Reads and replacement refuse links and
 multiple-name files using existing storage checks; writes use the existing atomic

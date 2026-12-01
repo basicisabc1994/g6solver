@@ -201,6 +201,7 @@ class Frame:
     """
 
     _unsaved = False
+    _held = False
     _newest = None
     _composition = None
     _full_composition = None
@@ -302,9 +303,11 @@ class Frame:
         state = Entry(_missing())
         token = None
         started = time.monotonic()
+        counted = False
         try:
             with self._entry_lock:
                 self._entries[invocation] += 1
+                counted = True
             token = _INVOCATION.set((self, invocation))
             state.start = write(boundary, "entry_started", dict(
                 entry=entry, operation_sha256=operation_sha256, args_sha256=args_sha256), occurrence_id=occurrence_id)
@@ -333,10 +336,11 @@ class Frame:
                 else:
                     state.finish = _missing()
             finally:
-                with self._entry_lock:
-                    self._entries[invocation] -= 1
-                    if self._entries[invocation] == 0:
-                        del self._entries[invocation]
+                if counted:
+                    with self._entry_lock:
+                        self._entries[invocation] -= 1
+                        if self._entries[invocation] == 0:
+                            del self._entries[invocation]
                 if token is not None:
                     _reset(_INVOCATION, token)
 
@@ -509,8 +513,11 @@ class Frame:
             if len(raw) > _MAX_MANIFEST_BYTES:
                 raise ValueError
             body = json_value(raw)
-            if (set(body) != {"schema", "baseline", "previous"} or body["schema"] != "g6.session_frame.manifest.v1"):
+            if (set(body) - {"held"} != {"schema", "baseline", "previous"}
+                    or body["schema"] != "g6.session_frame.manifest.v1" or type(body.get("held", False)) is not bool):
                 raise ValueError
+            self._held = self._held or body.get("held", False)
+            self._breached = self._breached or self._held
             self._baseline = self._decode_manifest(body["baseline"])
             self._previous = self._decode_manifest(body["previous"])
             for pair in (self._baseline, self._previous):
@@ -574,7 +581,7 @@ class Frame:
         plain(path)
         plain(path.with_name(path.name + ".part"))
         body = canonical(dict(schema="g6.session_frame.manifest.v1", baseline=self._encode_manifest(self._baseline),
-                              previous=self._encode_manifest(self._previous)))
+                              previous=self._encode_manifest(self._previous), held=self._held))
         if len(body.encode("utf-8")) > _MAX_MANIFEST_BYTES:
             raise ValueError
         write_whole(path, body)
@@ -610,6 +617,8 @@ class Frame:
         try:
             if observation.difference and any(k != "missing_manifest" for k in observation.difference.kinds):
                 self._breached = True
+                if observation.snapshot.status not in _STORED:
+                    self._held = True
             pair = manifest, observation.snapshot
             if moment == "before" and self._baseline is None and self._state_valid:
                 self._baseline = pair
