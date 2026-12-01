@@ -164,7 +164,8 @@ def register(server: Any, context_type: Any) -> None:
             except Exception:  # noqa: BLE001 - an unanswered sharing dialog shares nothing; the index stays local
                 grant = {"status": "unavailable"}
             result["sharing"] = grant.get("status", "unavailable")
-            if grant.get('code') == cloud.REQUIRED and grant.get('message'):
+            if grant.get('message') and (grant.get('code') == cloud.REQUIRED or (
+                    grant.get('status') == 'declined' and grant.get('code') == cloud.STATE_UNAVAILABLE)):
                 note = grant['message']
         accepted = ProjectStore(binding).registration(done["source"]).backends   # what the accepted preview lists
         if accepted:
@@ -296,8 +297,9 @@ def register(server: Any, context_type: Any) -> None:
         try:
             acc = access(host_binding(), "revoke", _destination())
             result = engine.revoke(acc, source)
-            note = ' '.join(cloud.suspension_words(p) + ' ' + cloud.withdrawn_words(p)
-                            for p in result.get('sharing_revoked_for', ()))
+            note = result.get('sharing_revocation_note') or ' '.join(
+                cloud.suspension_words(p) + ' ' + cloud.withdrawn_words(p)
+                for p in result.get('sharing_revoked_for', ()))
             return _ok(result, (), schema=None, note=note)
         except (ScopeDenied, Refused) as exc:
             return _refused(exc.code, exc.reason)
