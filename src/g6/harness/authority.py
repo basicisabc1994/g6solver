@@ -3,8 +3,9 @@
 
 This consumes the shared ProbeResult interface without importing the investigator. It
 does not execute probes, infer scope from a target name, or
-reuse completion_loop.reviewer_cases: that remains the K loop's parent rule. It asks G6's receipt store about the
-receipts of every admitted result; only an accusation depends on the answer (the receipt Limit below).
+reuse completion_loop.reviewer_cases: that remains the K loop's parent rule. For each admitted result it tries to
+match the receipts: it asks G6's receipt store only when both run digests are supplied, and an absent digest is
+no match without a store call. Only an accusation depends on the answer (the receipt Limit below).
 The caller must supply results from G6's confined runner for this final patch.
 Classes are the probe kinds symptom, variant, sibling and kept. Every finding and every lift needs admission.
 

@@ -82,7 +82,9 @@ def admitted(tmp_path, value, **digests):
 def test_the_module_says_the_store_is_consulted_for_every_admitted_result(tmp_path, monkeypatch):
     words = " ".join(a.__doc__.split())
     assert "only before an accusation" not in words
-    assert "every admitted result" in words
+    # LEAD NOTE 2026-12-02 (review 4, R4-1): the store is asked only when both run digests are supplied.
+    assert "For each admitted result it tries to match the receipts" in words
+    assert "asks G6's receipt store only when both run digests are supplied" in words
     seen = store(monkeypatch, matches=RECORD_PAIRS)   # as said: a supporting reading is matched too
     value = admitted(tmp_path, record(), base_digest=BASE_DIGEST, patch_digest=PATCH_DIGEST)
     assert a.prepare(value, ["R1"])[0]["disposition"] == "positive"
