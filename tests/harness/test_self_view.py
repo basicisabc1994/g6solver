@@ -797,3 +797,83 @@ def test_mutant_S21_one_character_mismatch_is_refused():
 def test_mutant_S22_unknown_reason_precedes_scope_boolean():
     for outside in (False, True):
         assert view([event("competence_assessed", reason="unknown", outside_scope=outside)]).outside_scope == "unknown"
+
+
+# Repair 2: L1/B1 regressions and review 2 controls (M2).
+@pytest.mark.parametrize("value", [0, None, 1.5, True], ids=["zero", "none", "float", "bool"])
+def test_repair2_nontext_check_result_makes_complete_view_partial(value):
+    rows = complete_rows()
+    assert view(rows).status == "complete"
+    got = view([*rows, observed_check("b" * 32, result=value)])
+    assert got.status == "partial"
+    assert {"predictions", "hypotheses"} <= set(got.not_observed)
+    assert got.predictions == view(rows).predictions
+
+
+@pytest.mark.parametrize("meter", ["requests", "runs", "seconds"])
+def test_repair2_incomplete_meter_overrides_exhausted_meter(meter):
+    meters = dict(max_requests=10, requests=1, max_runs=10, runs=1, max_seconds=10, seconds=1,
+                  max_input_tokens=100)
+    meters[meter] = 10
+    assert view([event("budget_snapshot", scope="session", complete=True, **meters)]).budget == "unknown"
+
+
+def test_repair2_zero_cap_and_zero_reading_remain_exhausted():
+    assert view([event("budget_snapshot", scope="session", complete=True, max_requests=0, requests=0,
+                       max_runs=10, runs=1, max_seconds=10, seconds=1)]).budget == "exhausted"
+
+
+def unknown_counts(got):
+    S = api()
+    return (got.requirements == S.Requirements() and got.predictions == S.Predictions() and
+            got.checks == S.Checks() and got.hypotheses == S.Hypotheses() and got.retained == S.Retained() and
+            (got.mode, got.outside_scope, got.action, got.budget) == ("unknown",) * 4)
+
+
+def test_control_a_nonfinite_reading_anywhere_makes_every_inventory_count_unknown():
+    rows = complete_rows()
+    reads = [0]
+
+    def counting():
+        reads[0] += 1
+        return 0.0
+    assert api().self_view(rows, clock=counting).status == "complete"
+    total = reads[0]
+    for bad in (float("nan"), float("inf"), float("-inf")):
+        for at in range(1, total + 1):
+            seen = [0]
+
+            def clock():
+                seen[0] += 1
+                return bad if seen[0] == at else 0.0
+            got = api().self_view(rows, clock=clock)
+            assert got.status == "partial" and "time" in got.bounds and unknown_counts(got), (bad, at)
+            assert api().summary(got).count("unknown") >= 19
+
+
+def test_control_bound_order_events_time_record_storage_record_events():
+    filler = [event("hook_observed", position=n) for n in range(2000)]
+    markers = [event("limit_reached", category="events"), event("limit_reached", category="storage")]
+    rows = [*filler, *markers]
+    assert view(rows).bounds == ("events", "record_storage", "record_events")
+    reads = [0]
+
+    def counting():
+        reads[0] += 1
+        return 0.0
+    api().self_view(rows, clock=counting)
+    total = reads[0]
+    seen = [0]
+
+    def late_at_the_last_read():
+        seen[0] += 1
+        return 0.0 if seen[0] < total else 5.0
+    got = api().self_view(rows, clock=late_at_the_last_read)
+    assert got.bounds == ("events", "time", "record_storage", "record_events") and unknown_counts(got)
+
+
+def test_control_the_current_mode_is_the_newest_mode_selected():
+    slow = event("mode_selected", mode="slow")
+    fast = event("mode_selected", mode="fast")
+    assert view([slow, fast]).mode == "fast" and view([fast, slow]).mode == "slow"
+    assert slow.event_id not in view([slow, fast]).sources and fast.event_id in view([slow, fast]).sources

@@ -2,6 +2,8 @@
 import importlib
 import itertools
 import json
+from collections.abc import Mapping
+from types import SimpleNamespace
 
 import pytest
 
@@ -412,3 +414,34 @@ def test_mutant_C24_weak_scope_cells_are_outside_scope():
     cell = a.feature_cell("python", "function", "yes", "low", 1)
     for changes in (dict(n=19), dict(correct=15)):
         assert a.competence(cell, scope_table(cell, **changes))["outside_scope"] is True
+
+
+# Repair 2: review 2 control for M2/R17.
+def test_control_advice_exception_and_none_sentences():
+    C = api()
+    good = conf(confidence_table("supported_within_scope", n=25, correct=19), "supported_within_scope")
+    assert C.advice(good, False, False)["action"] == "slow"  # 0.76 measured, below threshold
+
+    class Raising(Mapping):
+        def __init__(self, bad):
+            self.bad = bad
+        def __getitem__(self, key):
+            if key == self.bad:
+                raise RuntimeError
+            return good[key]
+        def __iter__(self):
+            return iter(good)
+        def __len__(self):
+            return len(good)
+    for key in ("available", "reason", "n", "table_sha256", "confidence_correct"):
+        got = C.advice(Raising(key), False, False)
+        assert (got["action"], got["needed"]) == ("advise", "unknown"), key
+
+    class Bad:
+        def __bool__(self):
+            raise ValueError
+    assert (C.advice(None, False, Bad())["action"], C.advice(None, False, Bad())["needed"]) == ("slow", "execution")
+    assert C.advice(None, False, None)["action"] == "advise"
+    assert C.advice(good, False, None)["action"] == "slow"
+    assert C.advice(None, "yes", None)["action"] == "advise"
+    assert C.advice(SimpleNamespace(get=dict(good).get), False, False)["action"] == "advise"
