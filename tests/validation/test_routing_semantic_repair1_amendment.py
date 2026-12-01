@@ -1,0 +1,21 @@
+# SPDX-License-Identifier: Apache-2.0
+"""S-6 rebinds only select and preserves the full frozen development task list."""
+from tests.validation.test_routing_release_skill_rebind_amendment import HERE, run, freeze
+
+
+def test_repair1_rebinds_only_select_and_retains_every_task_and_bar():
+    record = freeze.read(HERE / 'amendments/2026-11-30/routing_semantic_select_repair1.json')
+    previous = freeze.read(HERE / 'amendments/2026-11-29/routing_semantic_select_rebind.json')
+    assert record['date'] == '2026-11-30' and 'calls no model' in record['reason']
+    assert record['previous_pins'] == previous['pins']
+    assert record['pins'] == freeze.read(run.PINS)
+    assert record['pins']['bars_digest'] == previous['pins']['bars_digest']
+    before = freeze.read(HERE / record['retired']['tasks.json'])
+    assert before['digest'] == freeze.digest(before['retired']) == previous['pins']['tasks_digest']
+    assert freeze.read(HERE / record['retired']['frozen.json'])['retired'] == previous['pins']
+    after = freeze.bound(run.TASKS, record['pins']['tasks_digest'])
+    assert set(record['routes']) == {'select'}
+    assert record['routes']['select'] == {'before': before['retired']['routes']['select'],
+                                          'after': run.route_digests()['select']}
+    assert after == {**before['retired'], 'routes': {**before['retired']['routes'],
+                                                    'select': record['routes']['select']['after']}}
