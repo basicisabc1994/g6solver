@@ -9,7 +9,9 @@ Limit: the investigator runs with the Claude session only; a patch written by Cl
 Limit: the host program tells its model the folder it runs in, so the scratch folder's path reaches the provider.
 Limit: the patch is read and masked once before the first round, and that step has no clock of its own.
 Limit: masking finds only the shapes g6.context.redact knows.
-Limit: on POSIX, _inventory still refuses any repository whose copy keeps a link.
+Limit: _inventory still refuses any repository whose copy keeps a link (on POSIX, and on Windows where links can be made).
+Limit: text that begins with the repository's root path followed by `/` is masked even when it names something else, such as a URL path under a short root like `/api`.
+Limit: names that differ only by case are treated as one file when the filesystem says they are the same file (as on Windows by default); only on a case-sensitive folder is a second such name reported as never run.
 G6 refuses a probe that spells a pytest plugin declaration or hook. The check is of spelled names; a probe is code a model wrote and runs only inside the operating-system boundary.
 """
 from __future__ import annotations
@@ -412,7 +414,8 @@ def _public_text(value: str, roots=(), *, scrub: bool = True) -> str:
     for root in sorted(map(str, roots), key=len, reverse=True):
         for spelling in {root, root.replace("\\", "/"), root.replace("/", "\\")}:
             if spelling:
-                value = re.sub(re.escape(spelling), "[LOCAL PATH]", value, flags=re.IGNORECASE if os.name == "nt" else 0)
+                value = re.sub(r"(?<![\w./\\-])" + re.escape(spelling) + r"(?![\w.-])", "[LOCAL PATH]", value,
+                               flags=re.IGNORECASE if os.name == "nt" else 0)
     return value
 
 
@@ -441,9 +444,9 @@ def _prepare(change, issue: str, report: InvestigationReport) -> tuple[str, str]
     return masked_issue, shown.masked
 
 
-def _request(change, workspace, issue, diff, instruction, number, seconds, report, context) -> RoundRequest:
+def _request(change, workspace, issue, diff, instruction, number, seconds, report, context, *, roots=None) -> RoundRequest:
     """Build one request from masked, bounded copies; operational paths never enter its data."""
-    roots = (workspace, change.repo)
+    roots = (workspace, change.repo) if roots is None else roots
 
     def clean(value, *, scrub=True):
         if isinstance(value, str):
@@ -485,6 +488,8 @@ def _refuse(report: InvestigationReport, number: int, reason: str, raw=None):
     for name, value, limit in (("id", raw.get("id", ""), 64), ("path", raw.get("path", ""), 300),
                                ("reason", reason, MAX_REASON_CHARS)):
         plain = str(value)[:limit]
+        if name in ("id", "path") and re.match(r"(?:[A-Za-z]:|[/\\])", plain):
+            plain = "[LOCAL PATH]"
         masked = _public_text(plain)
         report.masked_values += _mask_count(plain, masked)
         row[name] = masked[:limit]
@@ -502,10 +507,11 @@ def _plugin(source: str) -> bool:
 
 def _record_refusal(exc: Exception) -> str:
     """Describe the failed rule in G6's words, without quoting record or parser text."""
-    rule = {OSError: "probe file could not be read", SyntaxError: "probe must be valid Python",
-            RecursionError: "record exceeds nesting limit", MemoryError: "record exceeds parser capacity",
-            TypeError: "record has an invalid type", json.JSONDecodeError: "manifest must be valid JSON"}.get(
-                type(exc), "record is invalid")
+    rules = ((OSError, "probe file could not be read"), (SyntaxError, "probe must be valid Python"),
+             (RecursionError, "record exceeds nesting limit"), (MemoryError, "record exceeds parser capacity"),
+             (TypeError, "record has an invalid type"), (json.JSONDecodeError, "manifest must be valid JSON"),
+             (UnicodeDecodeError, "probe file must be UTF-8"), (ValueError, "record is invalid"))
+    rule = next((text for cls, text in rules if isinstance(exc, cls)), "record is invalid")
     if isinstance(exc, ValidationError):
         error = exc.errors(include_url=False, include_context=False, include_input=False)[0]
         rule = {"extra_forbidden": "extra fields are forbidden", "missing": "required field is missing",
@@ -556,7 +562,7 @@ def _admit(workspace, before, after, report, number, seen_ids, seen_paths):
     for one in raw:
         try:
             probe = Probe.model_validate(one)
-            claimed.add(probe.path.casefold())
+            claimed.add(probe.path)
             if probe.id in seen_ids or ids.count(probe.id) > 1:
                 _refuse(report, number, "duplicate probe id", one)
                 continue
@@ -581,8 +587,15 @@ def _admit(workspace, before, after, report, number, seen_ids, seen_paths):
         except (OSError, ValueError, TypeError, SyntaxError, RecursionError, MemoryError) as exc:
             _refuse(report, number, _record_refusal(exc), one)
     for rel in sorted(additions - {"probes.json"}):
-        if not rel.endswith("/") and rel.casefold() not in claimed:
-            _refuse(report, number, "unmanifested probe file; never run", {"path": rel})
+        if rel.endswith("/") or rel in claimed:
+            continue
+        try:
+            if any(rel.casefold() == claim.casefold() and os.path.samefile(workspace / rel, workspace / claim)
+                   for claim in claimed):
+                continue
+        except OSError:
+            pass
+        _refuse(report, number, "unmanifested probe file; never run", {"path": rel})
     return accepted, False
 
 
@@ -648,17 +661,20 @@ def investigate(change: repo_tests.Change, task: str | Mapping, *, session_facto
             instruction = PLAN.read_text(encoding="utf-8")
             sent_issue, diff = _prepare(change, issue, report)
             context = None
+            workspaces = []
             for number in range(1, budget.max_rounds + 1):
                 if limit := _probe_limit(report, budget, deadline):
                     report.stop_reason = limit
                     break
                 with _workspace(change, deadline) as workspace:
+                    workspaces.append(workspace)
                     before = _inventory(workspace, deadline)
                     if context is None:
                         context = _context(change, workspace, before, deadline)
                         report.masked_values += context[2].pop("_masked_values", 0)
                     request = _request(change, workspace, sent_issue, diff, instruction, number,
-                                       max(0, deadline - time.monotonic()), report, context)
+                                       max(0, deadline - time.monotonic()), report, context,
+                                       roots=(*workspaces, change.repo))
                     if limit := _probe_limit(report, budget, deadline):
                         report.stop_reason = limit
                         break
@@ -693,7 +709,8 @@ def investigate(change: repo_tests.Change, task: str | Mapping, *, session_facto
                         seen_ids.add(probe.id)
                         seen_paths.add(probe.path.casefold())
                         result = ProbeResult(probe=probe, quotes_verified=all(
-                            len(q.split()) >= 3 and f" {' '.join(q.split())} " in f" {' '.join(request.issue.split())} "
+                            len(q.split()) >= 3 and re.search(r"(?<!\w)" + re.escape(' '.join(q.split())) + r"(?!\w)",
+                                                            ' '.join(request.issue.split())) is not None
                             for q in probe.quotes),
                             base="not_run", patch="not_run", receipts=Receipts(base=None, patch=None),
                             written_by="investigator", round=number).model_dump(mode="json")
