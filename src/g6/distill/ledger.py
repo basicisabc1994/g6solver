@@ -616,18 +616,32 @@ class RecordStore:
                 return value
         raise KeyError(ident)
 
-    def _references(self, record: Record, *, writing=True, stack=frozenset()):
+    def _references(self, record: Record, *, writing=True, stack=frozenset(), rows=None, checked=None):
+        from .records import ReplayMethodManifest
+
+        if rows is None:
+            rows = {}
+        if checked is None:
+            checked = set()
         key = (type(record), record.content_id)
         if key in stack:
             raise LedgerError("cyclic record reference")
+        if key in checked:
+            return
         stack = stack | {key}
 
+        def read(cls):
+            if cls not in rows:
+                store = self.stores.for_model(cls)
+                rows[cls] = (store, store._read(references=False))
+            return rows[cls]
+
         def get(cls, ident):
-            store = self.stores.for_model(cls)
-            found = next((value for value in store._read(references=False) if value.content_id == ident), None)
+            store, values = read(cls)
+            found = next((value for value in values if value.content_id == ident), None)
             if found is None:
                 raise LedgerError(f"missing {cls.__name__} reference {ident}")
-            store._references(found, writing=False, stack=stack)
+            store._references(found, writing=False, stack=stack, rows=rows, checked=checked)
             return found
 
         if isinstance(record, FailureRecord):
@@ -640,7 +654,7 @@ class RecordStore:
                     raise LedgerError("concept requires independent training failures")
         if isinstance(record, VerifierCandidate):
             get(Concept, record.concept_id)
-            failures = self.stores.for_model(FailureRecord)._read(references=False)
+            _, failures = read(FailureRecord)
             for ident in record.training_case_ids:
                 if not any(f.case_ref == ident and f.split == "training" for f in failures):
                     raise LedgerError("candidate requires training case references")
@@ -648,11 +662,19 @@ class RecordStore:
                 get(LibraryEntry, ident)
             if record.form == "reuse":
                 get(LibraryEntry, record.body)
+            if record.form == 'replay_only':
+                get(ReplayMethodManifest, record.body)
             if record.form == "composition":
                 for ident in record.body.entries:
                     get(LibraryEntry, ident)
+        if isinstance(record, ReplayMethodManifest):
+            for ident in record.parent_manifest_digests:
+                if get(ReplayMethodManifest, ident).scope_id != record.scope_id:
+                    raise LedgerError('parent replay manifest scope disagrees')
         if isinstance(record, LibraryEntry):
             candidate = get(VerifierCandidate, record.candidate_id)
+            if (candidate.form == 'replay_only') != (record.purpose == 'replay_selection'):
+                raise LedgerError('entry purpose and candidate form disagree')
             contract = get(MethodContract, record.contract_sha256)
             if (candidate.concept_id != record.concept_id or candidate.contract != contract
                     or contract.family != record.family):
@@ -660,7 +682,7 @@ class RecordStore:
             for ident in record.parents:
                 get(LibraryEntry, ident)
             if writing:
-                previous = self._read()
+                _, previous = read(LibraryEntry)
                 versions = [v.version for v in previous if v.candidate_id == record.candidate_id]
                 if versions and record.version <= max(versions):
                     raise LedgerError("library version must increase for a candidate")
@@ -681,7 +703,7 @@ class RecordStore:
                 # rectification (even an open proposal) can enter the log.
                 from .rectify_gate import Rectifier, _key
                 Rectifier(self.stores)._pinning(record, require_current=record.outcome != "failed")
-                failures = self.stores.for_model(FailureRecord)._read(references=False)
+                _, failures = read(FailureRecord)
                 same = [row for row in failures if _key(row) == record.failure_mode]
                 met = any(row.met_before or earlier([f for f in failures if f != row], row) for row in same)
                 if met and record.instance_or_class != "class":
@@ -693,6 +715,7 @@ class RecordStore:
                         raise LedgerError("class replay must pass the fixed code")
                     if not same or set(record.pinning.replayed) != {row.record_id for row in same}:
                         raise LedgerError("class removal requires replay of every known failure")
+        checked.add(key)
 
     def put(self, value: Record) -> str:
         with failure_writer():
