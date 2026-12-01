@@ -20,14 +20,15 @@ def test_prepare_admits_every_origin_before_entering_the_scout(tmp_path, monkeyp
     observed = cloud.Source.text('document:scout-read', 'file', marker)
     carried = cloud.UNKNOWN if missing == 'unknown' else cloud.Source.text('document:retained', 'passage', marker)
     state = {'sets': {}, 'consent_sources': [asdict(carried)]}
+    if missing == 'retained':
+        # Owner's rule: a revoke withdraws every earlier grant, so revoke before granting the other origins.
+        cloud.revoke(carried.source_id, 'openai:codex')
     for source in ('model_inputs', cloud.repository_source(tmp_path)):
         grant(source)
     if missing != 'task':
         grant(cloud.input_source(marker))
     if missing != 'retained':
         grant(carried.source_id)
-    else:
-        cloud.revoke(carried.source_id, 'openai:codex')
     monkeypatch.setattr(loop, '_before_fix', lambda: True)
     monkeypatch.setattr(loop, 'critic_host', lambda: None)
     monkeypatch.setattr(loop.repo_tests, 'checked_repo', lambda repo: tmp_path)
