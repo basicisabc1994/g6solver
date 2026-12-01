@@ -39,8 +39,10 @@ Owner ruling, 2026-11-30, replacing negative name matching:
    client's provider, the exact id to use. Only revoke also accepts `cloud:unknown`:
    it writes the named row alone, with an exact-source veto on failure and its own
    words about a client G6 cannot name. No grant covers that client.
-6. Exact source revokes still win over supplied bytes and the exemption; exact
-   grants retain their release meaning. Tool sessions always need grants. The four
+6. Exact source revokes and withdrawn exact grants count as negatives for that
+   source, winning over supplied bytes and the exemption. A withdrawn grant never
+   reads as never decided for admission; its supplied input bytes are refused until
+   a later exact grant. Exact grants retain their release meaning. Tool sessions always need grants. The four
    existing tool-less send opt-ins remain the only `calling_client=True` sites.
    Program lookup, key-file `none`, both disable sources and SDK retries stay unchanged.
 7. Suspended send refusals retain the consent-required code. Their repair step
@@ -48,6 +50,9 @@ Owner ruling, 2026-11-30, replacing negative name matching:
    decline replies explain suspension too. The existing disclosure/status reply
    lists each suspended provider and the first recorded negative's time. Words
    distinguish recorded suspension from a process-local unsaved veto.
+   Knowledge add retains a declined dialog's words even when its no was half saved
+   or unsaved. Knowledge revoke attempts every provider separately, lists each
+   provider whose no was fully or half recorded, and reports each unsaved no too.
    Over MCP the status reply is withheld without a grant of consent_metadata (see Limits).
 
 Review-one ruling: the built-in default covers tool-less completions only. Every
@@ -114,13 +119,17 @@ The suspension write precedes the release's named-scope computation
 and write. Extra relative-folder records remain solely for acceptance-pinned reply
 identifiers: after those writes, outside the consent lock, look under the server
 folder only. Refused or failed lookups and extra
-writes are skipped; they cannot change suspension or the named decision. G6 scope
+writes are skipped; they cannot change suspension or the named decision, and never
+withdraw a later grant. Save the ledger head immediately after the required named
+write; under the extra write's new lock, skip that write if the head changed. G6 scope
 ids, including the reserved suspension id, are never read as folders. A successfully
 recorded extra folder is listed, with "A folder of that name was recorded too."
 Dialog declines use the same policy path. Errors saving the required decisions
-retain a home/provider veto as well as any computable failed exact scope's veto.
+retain a home/provider veto only if the suspension row was not saved, as well as
+any computable failed exact scope's veto. A half-saved no keeps the failed exact
+name veto; the saved suspension permits later grants recorded by other processes.
 Grant dialogs retain revision checks; an explicit decline is never dropped as stale,
-even after a concurrent grant. A revoke or decline whose required write fails suspends
+even after a concurrent grant. A revoke or decline whose suspension write fails suspends
 automatic sharing with that provider for one process lifetime. The reply says the decision
 could not be saved; a decline says nothing was sent, and a revoke describes this process's
 automatic-sharing veto. Cancellation,
@@ -129,7 +138,9 @@ Do not silently make an old decline a grant.
 
 A no in progress is counted for the home and provider before taking the consent
 lock. While it waits, this process refuses both grant and calling-client bases for
-that provider; exact supplied bytes keep their existing rule. The count ends only
+that provider; preview and the grant tool also refuse an old grant while either the
+home/provider or unknown-home/provider count is positive, retaining its revision
+so the dialog opens. Exact supplied bytes keep their existing rule. The count ends only
 after the suspension append returns, or after a failed no has set its process veto.
 The required no retries Windows lock contention without an upper bound, until the
 holding process releases the lock when its admitted send ends or the process ends
@@ -153,6 +164,8 @@ admission read the nearest capture owning the request's client through its paren
 
 ## Limits
 
+Limit: legacy `openai` and `anthropic` spellings map to the coding clients, not their API providers.
+
 Limit: over MCP, g6_disclosures and g6_cloud_grants carry the source consent_metadata, so a client whose provider has no grant of it gets them withheld, suspended_providers included; the person learns of a suspension from the revoke and decline replies and from each refused send's repair step, and learns which provider and since when only after granting consent_metadata to that provider after the "no".
 Cost: the client the person said "no" in cannot read the suspension's time without a grant to the provider they said "no" to.
 
@@ -168,8 +181,8 @@ Cost: sharing a home with an older G6 can send a source whose grant the new G6 w
 Limit: deleting a knowledge source revokes sharing for every provider that held its grant, suspending automatic sharing and withdrawing every earlier grant of each such provider; the deletion dialog and reply do not yet say this.
 Cost: deleting one source withdraws other grants too, and the person learns it only from a later refusal.
 
-Limit: after a failed no, this process admits a new grant only if this process recorded it after that failure.
-Cost: a grant made in another process after the failed no is refused here until this process ends.
+Limit: after a no whose suspension row was not saved, this process admits a new grant only if this process recorded it after that failure.
+Cost: a grant made in another process after that unsaved no is refused here until this process ends; a half-saved no does not impose this limit.
 
 The MCP client's name is self-declared, not authenticated. State that limitation
 in reply limits. This policy assumes trusted server code and same-user processes;
