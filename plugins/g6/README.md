@@ -30,7 +30,7 @@ Or run `g6 setup --client claude --allow patch_review.review`, which registers G
 `g6 setup --client claude` (or `--client codex`) now allows `patch_review.review` by default.
 Review runs the repository's tests, confined. `--refuse-patch-review` declines that default allowance;
 explicit `--allow` choices still apply. No other sensitive operation is allowed by default. An earlier registration
-keeps its allowances until you run setup again. `g6 doctor` reports whether review is allowed in its own G6 process;
+keeps its allowances until you remove it and register G6 anew. `g6 doctor` reports whether review is allowed in its own G6 process;
 each client registration has its own environment. You then have two G6
 servers, and only that one allows the review. To keep one, use `/plugin` to disable this plugin's server, or `claude mcp
 remove --scope user g6` to remove the other.
@@ -188,7 +188,8 @@ Codex's Stop event names the model, and G6 does not record it: a Codex run recor
 no prompt hook before it tests nothing, as G6 reads no Codex transcript to find the task. `g6 doctor` run in a
 terminal says whether patch review is allowed in its own process only; each client registration keeps its own
 allowance, which doctor does not read. `--refuse-patch-review` is not remembered: a later plain setup allows the
-review again and says so. `G6_E_CODEX_HOOK_OUTPUT_UNSUPPORTED` is not reached by G6's own hook results; it guards
+review again and says so when setup registers G6 anew; an entry Codex already holds keeps its allowances until you remove it.
+`G6_E_CODEX_HOOK_OUTPUT_UNSUPPORTED` is not reached by G6's own hook results; it guards
 against a result shape the adapter cannot express.
 
 A project's `.codex/hooks.json` loads only in a trusted project; the user-level file loads everywhere.

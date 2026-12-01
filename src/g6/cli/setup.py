@@ -444,7 +444,11 @@ def register_clients(args, clients: list[str], say: Say, ask: Ask = input) -> in
         binary = find_program(client)
         if binary is None:
             say(f"{client} is not on PATH; install its CLI, then run g6 setup --client {client}.")
-            return 2
+            exit_code = 2
+            if client == "codex":
+                codex_agents(ask, say)
+                codex_hooks(ask, say)
+            continue
         command = [binary, "mcp", "add", "g6"]
         if client == "claude":
             command += ["--scope", "user"]
@@ -458,13 +462,17 @@ def register_clients(args, clients: list[str], say: Say, ask: Ask = input) -> in
             result = subprocess.run(command, capture_output=True, text=True, timeout=30)
         except (OSError, subprocess.TimeoutExpired) as exc:
             say(f"{client} registration did not finish: {type(exc).__name__}")
-            return 2
+            exit_code = 2
+            if client == "codex":
+                codex_agents(ask, say)
+                codex_hooks(ask, say)
+            continue
         existing = False
         if result.returncode:
             if client == "codex":
                 try:
-                    existing = subprocess.run([binary, "mcp", "get", "g6"], capture_output=True,
-                                              text=True, timeout=30).returncode == 0
+                    existing = subprocess.run([binary, "mcp", "get", "g6"], stdout=subprocess.DEVNULL,
+                                              stderr=subprocess.DEVNULL, timeout=30).returncode == 0
                 except (OSError, subprocess.TimeoutExpired):
                     pass
             if existing:
@@ -472,11 +480,10 @@ def register_clients(args, clients: list[str], say: Say, ask: Ask = input) -> in
             else:
                 say(f"{client} refused registration. Inspect its existing g6 entry with '{client} mcp get g6'; to "
                     f"replace it, remove it with '{REMOVE[client]}' and run g6 setup again.")
-                if client != "codex":
-                    return 2
                 exit_code = 2
-                codex_agents(ask, say)
-                codex_hooks(ask, say)
+                if client == "codex":
+                    codex_agents(ask, say)
+                    codex_hooks(ask, say)
                 continue
         else:
             registered.append(client)
@@ -526,7 +533,7 @@ def _record_codex_setup(say: Say) -> None:
             json.dump({"client": "codex", "recorded_at": datetime.now(UTC).isoformat()}, stream)
             stream.write("\n")
         os.replace(name, target)
-    except OSError as exc:
+    except (OSError, ValueError) as exc:
         say(f"G6 could not record this Codex setup in its state folder ({type(exc).__name__}); "
             "g6 doctor treats its Codex hook check as information.")
     finally:
