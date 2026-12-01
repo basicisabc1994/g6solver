@@ -236,11 +236,14 @@ def test_a_twin_install_while_a_cleanup_is_held_stops_as_the_limit_states(tmp_pa
     if other == "Elsewhere":
         assert reply.startswith(install.INSTALLED), reply
     else:
-        assert reply.startswith("raised: ") and install.RECOVERY in reply, reply
+        # LEAD NOTE 2026-12-01 (follow-up review 4, R4-2): these twins differ in a parent folder, so the refusal
+        # starts with the code and does not name the journal.
+        assert reply.startswith("raised: " + install.RECOVERY + ": ") and "Journal:" not in reply, reply
         assert (first / "SKILL.md").exists()
     assert ("Limit: in a case-sensitive folder, two destinations whose names differ only in case share one state "
-            "record and one install journal; while a cleanup for one is held, an install to the other stops with "
-            "G6_SKILL_RECOVERY_REQUIRED and its refusal does not name the journal.") in install.__doc__
+            "record and one install journal; while a cleanup for one is held, an install to the other replies "
+            "G6_SKILL_NOT_INSTALLED when the two share a parent folder, and otherwise stops with "
+            "G6_SKILL_RECOVERY_REQUIRED without naming the journal; nothing is removed.") in install.__doc__
 
 
 # --- controls ------------------------------------------------------------------------------------------------

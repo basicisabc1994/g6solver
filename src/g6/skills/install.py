@@ -7,7 +7,8 @@ Limit: file names are compared part by part without regard to case; names that d
 Limit: one install journal that cannot be read stops every install until the person moves it aside.
 Limit: a copy with no record is refreshed only when its bytes equal a tree listed in release_trees.json; any other copy with no record is kept, and so is every copy when G6's state folder is lost.
 Limit: a folder with no record at a G6 skill's name is read whole to compare its digest with release_trees.json; a copy whose digest is listed is read whole again at each later check before it is replaced.
-Limit: in a case-sensitive folder, two destinations whose names differ only in case share one state record and one install journal; while a cleanup for one is held, an install to the other stops with G6_SKILL_RECOVERY_REQUIRED and its refusal does not name the journal.
+Limit: in a case-sensitive folder, two destinations whose names differ only in case share one state record and one install journal; while a cleanup for one is held, an install to the other replies G6_SKILL_NOT_INSTALLED when the two share a parent folder, and otherwise stops with G6_SKILL_RECOVERY_REQUIRED without naming the journal; nothing is removed.
+Limit: a journal written before install journals recorded the destination's spelling is recovered at the lower-case spelling, so in a case-sensitive folder it can be retired while its transaction folder remains; nothing is deleted.
 Limit: an edit that lands in a destination between G6's last check and its rename is kept in the transaction folder beside the destination while the destination gets the new copy; installs to that destination then stop with G6_SKILL_RECOVERY_REQUIRED until the person puts the kept folder back in the destination's place.
 Limit: on POSIX an empty folder a person creates at the destination's name between G6's last check and its rename is replaced by the installed copy.
 Limit: an install of unchanged content still replaces the folder, so on Windows it fails and changes nothing while another program holds a file in that folder open.
@@ -412,7 +413,7 @@ def _cleanup(staging: Path, pending: Path, journal: dict) -> list[str]:
         _sync_dir(staging.parent)
         _save(pending, None)
     except OSError as exc:
-        if RECOVERY in str(exc):
+        if str(exc).startswith(RECOVERY + ": "):
             raise
         journal["cleanup_error"] = str(exc)
         try:
@@ -572,6 +573,8 @@ def recover_installs(target: Path, *, children: bool = False) -> list[str]:
                 if message.startswith(RECOVERY + ": ") and "Journal:" not in message:
                     raise _journal_refusal(message.split(RECOVERY + ": ", 1)[1], pending) from exc
                 raise
+            except (ValueError, TypeError, KeyError) as exc:
+                raise _journal_refusal("malformed transaction", pending) from exc
     for notice in notices:
         warnings.warn(notice, RuntimeWarning, stacklevel=2)
     return notices
