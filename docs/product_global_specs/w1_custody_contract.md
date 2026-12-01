@@ -10,7 +10,9 @@ responsible for consent, approved source routes, receipt authentication, scope a
 `completion_hook.folder(session_id)` under the configured G6_HOME. The folder must be given as that function
 returns it. Custody finds the home through the same `state_path`, so the folder is accepted however G6_HOME is
 spelled, including through a link or a short name. A link or short name for the home or any folder above it is
-`unsafe_path`; a short name, `..` or case variant of the two names below the home is read as that same folder. Other folders, linked ancestors in the supplied spelling, reparse points, hard-linked files
+`unsafe_path`; a short name, `..` or (on Windows) case variant of the two names below the home, once they exist, is
+read as that same folder. A case variant of a session folder not yet made is `unsafe_path`; on POSIX a case variant
+names another folder and is `unsafe_path`. Other folders, linked ancestors in the supplied spelling, reparse points, hard-linked files
 and nonregular existing files are refused through the existing storage guards. A folder that is no path is `io`.
 The host, rather than task/model/tool data, chooses the folder and identities. Product G6_HOME must be outside
 the editable repository; tests intentionally use the owner-authorized in-tree home.

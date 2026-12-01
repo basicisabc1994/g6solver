@@ -2,9 +2,7 @@
 import ctypes
 import hashlib
 import importlib.util
-import json
 import os
-import shutil
 from pathlib import Path
 
 import pytest
@@ -66,7 +64,7 @@ def manifest_paths(session):
 # A Windows 8.3 short name for the session's own two names below the home is accepted as the session.
 # ---------------------------------------------------------------------------------------------------------------
 @pytest.mark.skipif(os.name != "nt", reason="8.3 short names are a Windows file-system feature")
-def test_w2_1_a_short_name_of_the_session_folder_is_unsafe_path_as_the_contract_states(session):
+def test_w2_1_a_short_name_of_the_session_folder_is_read_as_that_folder_as_the_contract_states(session):
     from g6.harness import probe_custody
     session.mkdir(parents=True)
     short = short_name(session)
@@ -75,11 +73,13 @@ def test_w2_1_a_short_name_of_the_session_folder_is_unsafe_path_as_the_contract_
     alias = Path(*session.parent.parent.parts) / short_name(session.parent).name / short.name
     assert alias != session and alias.resolve() == session          # the same folder, spelled by its short names
     saved = probe_custody.save(str(alias), b"assert True\n", manifest())
-    # LEAD NOTE 2026-12-01 (W2-1, contract wording): the code is right (the files land in the real session and share
-    # its caps); the contract now says a short name, `..` or case variant of the two names below the home is read as
-    # that same folder. The reviewer's code alternative would refuse a G6_HOME spelled by its short name.
+    # LEAD NOTE 2026-12-01 (W2-1, contract wording; renamed and strengthened after review 3's W3-4): the code is right
+    # (the files land in the real session and share its caps); the contract says a short name of the two existing
+    # names below the home is read as that same folder. This node pins both the behaviour and that sentence.
     assert (saved.status, saved.reason) == ("saved", "none"), (saved.status, saved.reason)
     assert (session / "probe_custody").is_dir()
+    contract = " ".join((ROOT / "docs/product_global_specs/w1_custody_contract.md").read_text(encoding="utf-8").split())
+    assert "below the home, once they exist, is read as that same folder" in contract
 
 
 @pytest.mark.skipif(os.name != "nt", reason="8.3 short names are a Windows file-system feature")
