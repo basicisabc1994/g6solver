@@ -711,6 +711,7 @@ def _time() -> str:
 
 
 def _decisions(ledger: ChainLedger) -> dict:
+    """A grant counts as made after a "no" by its ledger position, not by the moment the person accepted."""
     latest = {}
     grants_by_provider = {}
     for row in ledger.entries():
@@ -774,6 +775,10 @@ def _grant(source: str, provider: str, revision: str, attribution: str) -> str:
             raise ValueError('the automatic-sharing suspension identifier cannot be granted')
         if _decision(ledger, scope, provider)[1] != revision:
             return 'stale'
+        with _DECLINE_LOCK:
+            if (_NEGATIVES_IN_PROGRESS.get((_negative_home(), provider), 0)
+                    or _NEGATIVES_IN_PROGRESS.get((None, provider), 0)):
+                return 'pending'
         _append(ledger, 'grant', {'source': scope, 'provider': provider, 'time': _time(),
                                 'attribution_sha256': sha256(attribution)})
         if unsaved_suspension(provider):
@@ -1038,6 +1043,8 @@ def _basis(decisions: dict, provider: str, source: Source, supplied: Sequence[st
             return ''  # An exact negative still wins over supplied bytes.
         if not pending and (not unsaved_suspension(provider) or fresh):
             return 'grant'
+        if unsaved_suspension(provider) and not fresh:
+            return ''
     capture = capture if calling_client else None
     if (not pending and not suspended(provider, decisions)
             and provider in ('anthropic:claude_code', 'openai:codex') and capture is not None
