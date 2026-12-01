@@ -2,9 +2,11 @@
 
 These functions observe supplied facts. They make zero model requests, use no network, execute no checks,
 and change no review outcome. The write adapters call `EventBoundary.write` at most once and return its
-`WriteResult` unchanged. A writer given an argument it cannot use returns the writer's `missing` result with
-`internal_error` and stores nothing; no writer raises an exception derived from `Exception`. Host interruption
-keeps normal Python semantics. Hooks, artifact persistence, delivery switches, enforcement and continuation budgets
+`WriteResult` unchanged. A writer called with its declared parameters, given a value it cannot use, returns the writer's
+`missing` result with `internal_error` and stores nothing; no writer so called raises an exception derived from `Exception`.
+A value a writer passes through unchanged (such as `risk="R3"`) is refused by the boundary as `field_type`;
+a summary that is not the template is also refused as `field_type`. Host interruption keeps normal Python semantics.
+Hooks, artifact persistence, delivery switches, enforcement and continuation budgets
 belong to W2b.
 The four outcomes and three reliability states are unchanged.
 

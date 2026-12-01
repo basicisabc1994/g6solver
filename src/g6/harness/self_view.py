@@ -110,10 +110,9 @@ def _budget(data):
         cap, value = data[maximum], data.get(used)
         if not accepts("N", cap) or not accepts("N", value):
             return "unknown"
-        if value >= cap:
-            return "exhausted"
-        ratios.append(value / cap)
-    return "low" if any(value >= .8 for value in ratios) else "ample"
+        ratios.append(value / cap if cap else math.inf)
+    ratio = max(ratios)
+    return "exhausted" if ratio >= 1 else "low" if ratio >= .8 else "ample"
 
 
 def _hypothesis_id(value):
@@ -169,6 +168,8 @@ def _prediction_counts(events, checkpoint):
                 observable = _OBSERVABLE_JOIN.get(observable, observable)
                 if observable in _OBSERVABLE_JOIN.values():
                     checks[(ident, observable)] = index
+        elif event.kind == "check_observed" and not isinstance(data.get("result"), str):
+            unreadable.update(("predictions", "hypotheses"))
 
     if any(ident not in predictions for ident in reassessments):
         unreadable.update(("predictions", "hypotheses"))
