@@ -36,14 +36,19 @@ def _hash(value):
         raise ValueError('expected a SHA-256 digest')
 
 
+def _frozen(value):
+    # Any spelling Windows reads as distill/held_out (case, trailing dots or spaces), on every platform.
+    return [part.rstrip('. ').casefold() for part in value.split('/')][:2] == ['distill', 'held_out']
+
+
 def _relative(value):
     if not isinstance(value, str) or '\\' in value or ':' in value or any(
             part in ('', '.', '..') for part in value.split('/')):
         raise ValueError('expected a plain relative store path')
+    if _frozen(value):
+        raise ValueError('frozen evaluator data is not portable learning')
     if not any(value == root or value.startswith(root + '/') for root in ROOTS):
         raise ValueError('outside the learning allowlist')
-    if value == 'distill/held_out' or value.startswith('distill/held_out/'):
-        raise ValueError('frozen evaluator data is not portable learning')
     # Includes credential-like names before any file is opened.
     from g6.harness.protected_inventory import _secret
     if _secret(value) or any(ord(c) < 32 for c in value):
@@ -193,7 +198,7 @@ def _scan(home_scope, *, total_bound):
                 relative = pending.pop()
                 # Coordination and frozen evaluator artifacts are not learning
                 # bytes. Pending undo is never a carryable committed snapshot.
-                if relative == 'distill/held_out':
+                if _frozen(relative):
                     continue
                 if _coordination(relative):
                     if relative.casefold() == 'distill/failure_records.lock':
