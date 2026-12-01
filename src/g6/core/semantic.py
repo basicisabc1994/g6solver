@@ -244,6 +244,23 @@ def directory_sources(directories):
         yield
 
 
+def file_sources(path, directories):
+    """Capture an escaped file's unknown origin at read time, only with an explicit caller."""
+    scope = _REQUEST.get()
+    if scope is None or scope.llm is None:
+        return ()
+    from pathlib import Path
+    from g6.core import cloud_consent as cloud
+
+    try:
+        resolved = path.resolve()
+        if any(resolved.is_relative_to(Path(root).absolute()) for root in directories):
+            return ()
+    except (OSError, ValueError, RuntimeError):
+        pass
+    return (cloud.UNKNOWN,)
+
+
 def reply_scope(function):
     """Explicit opt-in for host-declared dictionary replies, before MCP freezes them."""
     @wraps(function)

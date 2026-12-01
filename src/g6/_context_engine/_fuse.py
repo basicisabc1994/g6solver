@@ -71,11 +71,12 @@ def _facts(text: str) -> tuple[frozenset[str], bool, frozenset[str]]:
 @scoped
 def fuse(results: Sequence[tuple[BackendReport, Sequence[Hit], int]], *, top_k: int,
          budget_tokens: int | None = None, render: Render | None = None,
-         query: str = "") -> Fused:
+         query: str = "", readable: set[str] | None = None) -> Fused:
     """Fuse each backend's hits (its report, its hits in its own order, the generation they came from).
 
     ``render`` builds the model-bound item for a hit (the engine's renderer re-reads the passage and returns
     ``None`` for one that may no longer be used); without it only the order and the contributions are returned.
+    ``readable`` limits semantic pairs to usable passage ids; ``None`` permits all ids.
     """
     reports = tuple(report for report, _, _ in results)
     total = sum(len(hits) for _, hits, _ in results)
@@ -131,7 +132,7 @@ def fuse(results: Sequence[tuple[BackendReport, Sequence[Hit], int]], *, top_k: 
                              "note": "these passages read alike and state different numbers; both are cited"})
     from g6.core import semantic
     # An additional semantic caution may only keep uncertainty visible. It never merges citations.
-    for left, right in islice(combinations(ranked, 2), 8):
+    for left, right in islice(combinations([p for p in ranked if readable is None or p in readable], 2), 8):
         texts = [first[left].passage.text, first[right].passage.text]
         conflict = semantic.decide("conflict", json.dumps(texts), False)
         if conflict.value:

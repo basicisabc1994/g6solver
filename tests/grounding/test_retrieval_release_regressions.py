@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Grounding supplied text stays offline unless the host injects a caller."""
+"""Grounding supplied text stays offline unless the host declares its source and injects a caller."""
 import json
 from contextlib import nullcontext
 
@@ -23,8 +23,11 @@ def test_supplied_text_does_not_resolve_a_host_model(monkeypatch, outer_scope):
 
 
 def test_supplied_text_keeps_an_explicit_host_caller():
+    from g6.core import cloud_consent as cloud
+
     fake = FakeLLM(default='{"value":["0"]}')
-    with semantic.request(llm=fake) as scope:
+    sources = (cloud.Source.text("fixture:passages", "texts", "Dogs bark. Felines nap."),)
+    with cloud.request_sources(sources), semantic.request(llm=fake) as scope:
         hits = TextRetriever([("dogs", "Dogs bark."), ("cats", "Felines nap.")]).search("felines")
         assert scope.mechanisms[-1]["by"] == "model"
     assert [hit.source for hit in hits] == ["dogs"]

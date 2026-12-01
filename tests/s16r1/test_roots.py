@@ -69,6 +69,7 @@ def source_sites(extra=()):
             if isinstance(node, ast.Call):
                 name = qualified(node.func)
                 if name in {'g6.core.consent_declarations.model_sources',
+                            'g6.core.semantic.directory_sources',
                             'g6.harness.completion_loop._scouts', 'g6.harness.completion_loop._scout'} or (
                     name.startswith('g6.core.cloud_consent.') and name.rsplit('.', 1)[-1] in {
                     'Source', 'text', 'boundary_sources', 'request_sources', 'bind_output',
@@ -103,6 +104,14 @@ SOURCE_SITES = {
     # test_semantic_repair1.test_s2_folder_text_needs_its_own_grant,
     # test_semantic_repair2.test_device_named_root_with_explicit_cloud_caller_keeps_fixed_result.
     'g6.core.semantic.directory_sources',
+    # Repair 3: file-origin refusals and each directory helper caller remain visible to this inventory.
+    # Planted cases: test_semantic_repair2.test_read_outside_root_is_unknown_even_if_root_changes_before_declaration,
+    # test_every_root_of_a_two_root_retriever_is_declared, test_workspace_note_lists_the_reading, and
+    # test_semantic_repair1.test_s2_folder_text_needs_its_own_grant.
+    'g6.core.semantic.file_sources',
+    'g6.context.retrieve.Retriever.retrieve',
+    'g6.context.workspace.Workspace._notes',
+    'g6.grounding.retrieval.TextRetriever.search',
     # Planted knowledge passages: test_lc1_knowledge_search.py (local search, no folder grant).
     'g6._context_engine._engine._fused',
     'g6.harness.completion_loop.ToolSession.run',

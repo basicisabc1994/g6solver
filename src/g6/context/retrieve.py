@@ -17,6 +17,7 @@ from g6.core.semantic import scoped
 
 import os
 from collections.abc import Callable, Iterable, Mapping, Sequence
+from contextlib import nullcontext
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -134,6 +135,9 @@ class Retriever:
     @scoped
     def retrieve(self, query: str, *, budget: int = 2000) -> Retrieval:
         """The keyword candidates for ``query`` in file order, at most ``max(64, budget)`` of them."""
+        from g6.core import semantic
+
+        refs = []
         terms = query_terms(query)
         files, truncated, missing, skipped = self._files()
         cap = max(64, int(budget))
@@ -148,6 +152,7 @@ class Retriever:
             lines: list[tuple[int, str]] = []
             try:
                 text = path.read_text(encoding="utf-8-sig", errors="replace")
+                refs.extend(semantic.file_sources(path, self.roots))
             except OSError:
                 unreadable += 1
                 text = ""
@@ -167,13 +172,16 @@ class Retriever:
             if len(handles) >= cap:
                 capped = True
                 break
-        from g6.core import semantic
         # Lexical candidates are retained in the offered pool, including later matching lines.
         pool = {h.identity: h for h in [*handles, *offered]}
         choices = list(pool.values())[:cap]
         ids = {h.identity: str(n) for n, h in enumerate(choices)}
         floor = [ids[h.identity] for h in handles if h.identity in ids]
-        with semantic.directory_sources(self.roots):
+        sources = nullcontext()
+        if refs:
+            from g6.core import cloud_consent as cloud
+            sources = cloud.request_sources(refs)
+        with sources, semantic.directory_sources(self.roots):
             reading = semantic.decide("retrieval", query, floor,
                         [semantic.Candidate(str(n), h.summary) for n, h in enumerate(choices)])
         if reading.by != "floor":
