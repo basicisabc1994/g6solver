@@ -1,19 +1,19 @@
 # SPDX-License-Identifier: Apache-2.0
 """One ownership rule and recoverable transaction for every skill writer.
 
-Limit: G6 follows a link above the destination, above its state folder and above its source; it refuses a link only at the destination itself, in its own transaction folders, and at its state folder and state files.
+Limit: G6 follows a link above the destination, above its state folder and above its source; it refuses a link only at the destination itself, in its own transaction folders, at its state folder and state files, and at and below its source.
 Limit: on Windows only a symbolic link or a junction counts as a link; other reparse points are read as the files and folders the system presents.
 Limit: file names are compared part by part without regard to case; names that differ only in Unicode normalisation are not compared.
 Limit: one install journal that cannot be read stops every install until the person moves it aside.
-Limit: a copy with no record is refreshed only when its bytes equal a tree listed in release_trees.json; any other copy with no record is kept, and so is every copy when G6's state folder is lost.
+Limit: a copy with no record is refreshed only when its bytes equal a tree listed in release_trees.json; any other copy with no record is kept, and so is every copy whose bytes are not listed, even one G6 installed, when G6's state folder is lost.
 Limit: a folder with no record at a G6 skill's name is read whole to compare its digest with release_trees.json; a copy whose digest is listed is read whole again at each later check before it is replaced.
-Limit: in a case-sensitive folder, two destinations whose names differ only in case share one state record and one install journal; while a cleanup for one is held, an install to the other replies G6_SKILL_NOT_INSTALLED when the two share a parent folder (G6_SKILL_KEPT_PERSONAL when the other already holds a folder G6 did not install), and otherwise stops with G6_SKILL_RECOVERY_REQUIRED naming that journal (or installs and retires the journal, leaving the empty transaction folder, when only that empty folder is held); nothing is removed.
+Limit: in a case-sensitive folder, two destinations whose names differ only in case share one state record and one install journal; while a cleanup for one is held, an install to the other replies G6_SKILL_NOT_INSTALLED when the two share a parent folder (G6_SKILL_KEPT_PERSONAL when the other already holds a folder G6 did not install), and otherwise stops with G6_SKILL_RECOVERY_REQUIRED naming that journal (or retires the journal, leaving the empty transaction folder, and installs unless the other holds a folder G6 did not install, when only that empty folder is held); nothing is removed.
 Limit: On Windows, a journal written before install journals recorded the destination's spelling is recovered at the lower-case spelling, so in a case-sensitive folder it can be retired while its transaction folder remains; nothing is deleted.
 Limit: an unexpected ValueError, TypeError or KeyError during recovery is reported as a malformed transaction naming its journal; the journal is kept.
 Limit: an edit that lands in a destination between G6's last check and its rename is kept in the transaction folder beside the destination while the destination gets the new copy; installs to that destination then stop with G6_SKILL_RECOVERY_REQUIRED until the person puts the kept folder back in the destination's place.
 Limit: on POSIX an empty folder a person creates at the destination's name between G6's last check and its rename is replaced by the installed copy.
 Limit: an install of unchanged content still replaces the folder, so on Windows it fails and changes nothing while another program holds a file in that folder open.
-Limit: on POSIX, a recovery refusal whose path itself contains `Journal:` is passed on without naming the journal again.
+Limit: a recovery refusal whose message already contains `Journal:` (a POSIX path, or a file name an earlier journal listed) is passed on without naming the journal.
 """
 from __future__ import annotations
 
@@ -697,5 +697,5 @@ def _install(files, target, state, pending, before, canonical_destination, skill
         # Read the durable phase: a raised write may already have replaced its file.
         _recover_named(target, pending, state, canonical_destination, skill_id)
         raise
-    notices = _cleanup(staging, pending, journal)
+    notices = _recover_named(target, pending, state, canonical_destination, skill_id)
     return ": ".join([UPDATED if present else INSTALLED, *notices])

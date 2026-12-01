@@ -179,12 +179,14 @@ def test_a_twin_in_another_parent_stops_as_the_limit_states(tmp_path, monkeypatc
         # LEAD NOTE 2026-12-01 (ruling C, stated limit): Limit 10 now states that when only the empty transaction
         # folder is held, an install to a twin in another parent installs and retires the journal, leaving that empty
         # folder; nothing is removed. Assert that text and the behaviour it describes. The control [a file] is unchanged.
+        # repair 3 (2026-12-01): Limit reworded (F4)
         limit = ("Limit: in a case-sensitive folder, two destinations whose names differ only in case share one state "
                  "record and one install journal; while a cleanup for one is held, an install to the other replies "
                  "G6_SKILL_NOT_INSTALLED when the two share a parent folder (G6_SKILL_KEPT_PERSONAL when the other "
                  "already holds a folder G6 did not install), and otherwise stops with G6_SKILL_RECOVERY_REQUIRED "
-                 "naming that journal (or installs and retires the journal, leaving the empty transaction folder, when "
-                 "only that empty folder is held); nothing is removed.")
+                 "naming that journal (or retires the journal, leaving the empty transaction folder, and installs "
+                 "unless the other holds a folder G6 did not install, when only that empty folder is held); "
+                 "nothing is removed.")
         assert " ".join(limit.split()) in " ".join(install.__doc__.split())
         assert reply.startswith(("returned '" + install.INSTALLED + ": ", 'returned "' + install.INSTALLED + ": ")), \
             reply
@@ -249,8 +251,9 @@ def test_a_refusal_whose_path_holds_the_word_journal_still_names_the_journal(tmp
         # LEAD NOTE 2026-12-01 (ruling E, stated limit): on POSIX a recovery refusal whose path itself contains
         # `Journal:` is passed on without naming the journal again. Assert that Limit text and that the refusal passes
         # through unchanged and unnamed. The control [notes] is unchanged.
-        limit = ("Limit: on POSIX, a recovery refusal whose path itself contains `Journal:` is passed on without "
-                 "naming the journal again.")
+        # repair 3 (2026-12-01): Limit reworded (F3)
+        limit = ("Limit: a recovery refusal whose message already contains `Journal:` (a POSIX path, or a file name "
+                 "an earlier journal listed) is passed on without naming the journal.")
         assert " ".join(limit.split()) in " ".join(install.__doc__.split())
         assert outcome == ("OSError: " + install.RECOVERY + ": retained changed transaction tree at "
                            f"/home/u/{folder}/skills/.g6-install-x"), outcome

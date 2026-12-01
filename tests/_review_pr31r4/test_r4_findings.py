@@ -153,10 +153,12 @@ def test_a_twin_install_while_a_cleanup_is_held_stops_with_the_recovery_code(tmp
     # LEAD NOTE 2026-12-01 (installer follow-up review 1, F3 and F4): the Limit names the personal-folder reply and
     # says the refusal names the journal.
     # repair 2 (2026-12-01): Limit 10 names the empty-folder case
+    # repair 3 (2026-12-01): Limit reworded (F4)
     assert ("an install to the other replies G6_SKILL_NOT_INSTALLED when the two share a parent folder "
             "(G6_SKILL_KEPT_PERSONAL when the other already holds a folder G6 did not install), and otherwise "
-            "stops with G6_SKILL_RECOVERY_REQUIRED naming that journal (or installs and retires the journal, leaving "
-            "the empty transaction folder, when only that empty folder is held); nothing is removed.") in install.__doc__
+            "stops with G6_SKILL_RECOVERY_REQUIRED naming that journal (or retires the journal, leaving the empty "
+            "transaction folder, and installs unless the other holds a folder G6 did not install, when only that "
+            "empty folder is held); nothing is removed.") in install.__doc__
 
 
 # --- R4-3: a draft journal is retired while its real folder still holds bytes (section 3 of review 3) -----------
