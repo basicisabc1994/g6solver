@@ -41,6 +41,7 @@ def isolated(monkeypatch, tmp_path):
     # The defaults let the new tests run red on the unchanged base.
     monkeypatch.setattr(policy, '_NEGATIVES_IN_PROGRESS', {}, raising=False)
     monkeypatch.setattr(policy, '_FRESH_GRANTS', {}, raising=False)
+    monkeypatch.setattr(policy, '_NEGATIVE_GENERATIONS', {}, raising=False)
     monkeypatch.setattr(repair, '_LOCAL', policy._LOCAL_CONSENT)
     monkeypatch.setattr(repair, '_log', lambda row: None)
     monkeypatch.chdir(tmp_path)
@@ -94,11 +95,165 @@ def test_n1_alias_grant_is_withdrawn(tmp_path):
     repo = tmp_path / 'repo'
     repo.mkdir()
     grant(repo)
-    legacy('unrelated', 'Codex')
     scope = policy.repository_source(repo)
+    granted_revision = policy.preview(scope, P)[1]
+    legacy('unrelated', 'Codex')
     # LEAD NOTE 2026-12-01 (G-1): a withdrawn row keeps its own revision, so a grant accepted after a "no" is recorded.
-    assert policy.preview(scope, P) == (False, policy._written()[scope, P]['entry_sha256'])
+    assert policy.preview(scope, P) == (False, granted_revision)
     assert policy.grants() == []
+
+
+def test_followup_h1_unsaved_no_refuses_earlier_granted_supplied_input(monkeypatch):
+    text = 'earlier granted exact input'
+    scope = policy.input_source(text)
+    assert policy._grant(scope, P, '', 'person') == 'granted'
+    append = policy._append
+
+    def fail_no(ledger, kind, body):
+        if kind == 'revoke':
+            raise OSError('synthetic write failure')
+        return append(ledger, kind, body)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(policy, '_append', fail_no)
+        with pytest.raises(llm.LLMError):
+            policy.revoke('unrelated', P)
+    ref = policy.Source.text(scope, 'argument', text)
+    with pytest.raises(llm.LLMError, match=policy.REQUIRED):
+        with policy.admission(P, (ref,), policy.sha256(text), supplied=(scope,)):
+            pass
+    assert policy.disclosures() == []
+    other = policy.Source.text(policy.input_source('never decided'), 'argument', 'never decided')
+    with policy.admission(P, (other,), policy.sha256('other'), supplied=(other.source_id,)):
+        pass
+    assert policy.disclosures()[-1]['sources'][0]['basis'] == 'client-supplied'
+    assert policy._grant(scope, P, policy.preview(scope, P)[1], 'person again') == 'granted'
+    with policy.admission(P, (ref,), policy.sha256(text), supplied=(scope,)):
+        pass
+    assert policy.disclosures()[-1]['sources'][0]['basis'] == 'grant'
+
+
+@pytest.mark.parametrize('unknown_home', [False, True], ids=['home', 'unknown-home'])
+@pytest.mark.parametrize('earlier', [False, True], ids=['never-decided', 'earlier-grant'])
+def test_followup_h2_accepted_dialog_waits_for_pending_no(monkeypatch, unknown_home, earlier):
+    scope = 'source-s'
+    if earlier:
+        assert policy._grant(scope, P, '', 'person') == 'granted'
+    before = policy.grants()
+    policy._NEGATIVES_IN_PROGRESS[(None if unknown_home else policy._negative_home(), P)] = 1
+
+    async def accept(*args, **kwargs):
+        return Consent('accepted', 'person')
+
+    monkeypatch.setattr(adapter, 'request_consent', accept)
+    result = asyncio.run(adapter.request_grant(SimpleNamespace(session=object()), scope, P))
+    assert result['status'] == 'pending'
+    assert policy.grants() == before
+    reply = asyncio.run(tools()['g6_cloud_grant'](scope, P, SimpleNamespace(session=object())))
+    assert not reply['ok']
+    assert 'nothing was recorded' in reply['error']
+    assert 'Ask again' in reply['error']
+    assert 'did not grant' not in reply['error']
+    policy._NEGATIVES_IN_PROGRESS.clear()
+    policy.revoke('unrelated', P)
+    assert not policy.is_granted(scope, P)
+    assert asyncio.run(adapter.request_grant(SimpleNamespace(session=object()), scope, P))['status'] == 'granted'
+    assert policy.is_granted(scope, P)
+    with policy.admission(P, (policy.Source.text(scope, 'file', 'synthetic'),), policy.sha256('payload')):
+        pass
+    assert policy.disclosures()[-1]['sources'][0]['basis'] == 'grant'
+
+
+def test_followup_h3_stale_accepted_dialog_explains_changed_state(monkeypatch):
+    async def accept(*args, **kwargs):
+        policy.revoke('source-s', P)
+        return Consent('accepted', 'person')
+
+    monkeypatch.setattr(adapter, 'request_consent', accept)
+    reply = asyncio.run(tools()['g6_cloud_grant']('source-s', P, SimpleNamespace(session=object())))
+    # follow-up (2026-12-02): stale-dialog reply reworded (ruling H-3)
+    # repair 1 (2026-12-02): stale reply no longer dated to the open dialog (ruling R2)
+    assert reply['error'] == (
+        '[G6_E_CLOUD_CONSENT_REQUIRED] The sharing state changed after this question was prepared; '
+        'the answer was not applied, nothing was recorded and no data was sent. Ask again.')
+    assert not policy.is_granted('source-s', P)
+
+
+def test_followup_l1_after_means_ledger_order_not_acceptance_time():
+    sentence = ('A grant counts as made after a "no" by its ledger position, '
+                'not by the moment the person accepted.')
+    assert sentence in (policy._decisions.__doc__ or '')
+    contract = Path(__file__).resolve().parents[2] / 'docs/superpowers/specs/2026-11-17-model-on-by-default.md'
+    assert sentence in contract.read_text(encoding='utf-8')
+    cost = ('Cost: the window lasts until the grant is written, including the time the grant waits '
+            'for a worker or for the consent lock.')
+    assert cost in ' '.join(contract.read_text(encoding='utf-8').split())
+
+
+@pytest.mark.parametrize('negative', ['revoke', 'veto'])
+def test_repair1_earlier_grant_cannot_become_fresh_after_unknown_home_no(monkeypatch, negative):
+    text = 'synthetic input written before the no'
+    scope = policy.input_source(text)
+    appended, release = threading.Event(), threading.Event()
+    append = policy._append
+    results, errors = [], []
+
+    def pause_after_append(ledger, kind, body):
+        append(ledger, kind, body)
+        if kind == 'grant':
+            appended.set()
+            assert release.wait(10), 'grant was not released'
+
+    def grant_in_worker():
+        try:
+            results.append(policy._grant(scope, P, '', 'person'))
+        except BaseException as exc:
+            errors.append(exc)
+
+    monkeypatch.setattr(policy, '_append', pause_after_append)
+    worker = threading.Thread(target=grant_in_worker)
+    worker.start()
+    try:
+        assert appended.wait(10), 'grant was not appended'
+        with monkeypatch.context() as patch:
+            def unavailable():
+                raise OSError('synthetic unknown home')
+            patch.setattr(policy, '_negative_home', unavailable)
+            if negative == 'revoke':
+                with pytest.raises(llm.LLMError, match=policy.STATE_UNAVAILABLE):
+                    policy.revoke('unrelated', P)
+            else:
+                # The adapter also records a veto if its decline worker never starts.
+                assert policy.unsaved_suspension(P, remember='decline') == 'decline'
+    finally:
+        release.set()
+        worker.join(10)
+    assert not worker.is_alive()
+    assert not errors, errors
+    assert results == ['granted']
+    assert policy.unsaved_suspension(P)
+    ref = policy.Source.text(scope, 'argument', text)
+    with pytest.raises(llm.LLMError, match=policy.REQUIRED):
+        with policy.admission(P, (ref,), policy.sha256(text), supplied=(scope,)):
+            pass
+    assert policy.disclosures() == []
+
+
+def test_repair1_second_pending_no_keeps_k6_exact_supplied_rule(monkeypatch):
+    with monkeypatch.context() as patch:
+        def unavailable():
+            raise OSError('synthetic unknown home')
+        patch.setattr(policy, '_negative_home', unavailable)
+        with pytest.raises(llm.LLMError, match=policy.STATE_UNAVAILABLE):
+            policy.revoke('unrelated', P)
+    text = 'synthetic exact supplied input after the failed no'
+    scope = policy.input_source(text)
+    assert policy._grant(scope, P, '', 'person') == 'granted'
+    policy._NEGATIVES_IN_PROGRESS[policy._negative_home(), P] = 1
+    ref = policy.Source.text(scope, 'argument', text)
+    with policy.admission(P, (ref,), policy.sha256(text), supplied=(scope,)):
+        pass
+    assert policy.disclosures()[-1]['sources'][0]['basis'] == 'client-supplied'
 
 
 def test_d3_unattributed_legacy_no_suspends_clients_without_withdrawing_grants(tmp_path):
@@ -121,6 +276,8 @@ def test_n4_no_withdraws_all_prior_grants_only_for_its_provider(tmp_path, monkey
     grant(one)
     grant(two)
     grant(one, Q)
+    granted_revisions = {policy.repository_source(repo): policy.preview(policy.repository_source(repo), P)[1]
+                         for repo in (one, two)}
     if negative == 'revoke':
         policy.revoke('unrelated', P)
     else:
@@ -132,7 +289,7 @@ def test_n4_no_withdraws_all_prior_grants_only_for_its_provider(tmp_path, monkey
     for repo in (one, two):
         scope = policy.repository_source(repo)
         # LEAD NOTE 2026-12-01 (G-1): a withdrawn row keeps its own revision, so a grant accepted after a "no" is recorded.
-        assert policy.preview(scope, P) == (False, policy._written()[scope, P]['entry_sha256'])
+        assert policy.preview(scope, P) == (False, granted_revisions[scope])
         assert not policy.is_granted(policy.repository_source(repo), P)
         with pytest.raises(llm.LLMError, match=policy.REQUIRED):
             send(repo)
@@ -150,7 +307,7 @@ def test_n4_no_withdraws_all_prior_grants_only_for_its_provider(tmp_path, monkey
         spec.loader.exec_module(fresh)
         scope = fresh.repository_source(two)
         # LEAD NOTE 2026-12-01 (G-1): a withdrawn row keeps its own revision, so a grant accepted after a "no" is recorded.
-        assert fresh.preview(scope, P) == (False, fresh._written()[scope, P]['entry_sha256'])
+        assert fresh.preview(scope, P) == (False, granted_revisions[scope])
     finally:
         sys.modules.pop(spec.name)
 
@@ -161,10 +318,11 @@ def test_n4_withdrawal_uses_ledger_order_not_time(tmp_path, monkeypatch):
     with monkeypatch.context() as patch:
         patch.setattr(policy, '_time', lambda: '2099-01-01T00:00:00+00:00')
         grant(repo)
-    policy.revoke('unrelated', P)
     scope = policy.repository_source(repo)
+    granted_revision = policy.preview(scope, P)[1]
+    policy.revoke('unrelated', P)
     # LEAD NOTE 2026-12-01 (G-1): a withdrawn row keeps its own revision, so a grant accepted after a "no" is recorded.
-    assert policy.preview(scope, P) == (False, policy._written()[scope, P]['entry_sha256'])
+    assert policy.preview(scope, P) == (False, granted_revision)
     with monkeypatch.context() as patch:
         patch.setattr(policy, '_time', lambda: '1999-01-01T00:00:00+00:00')
         grant(repo)
@@ -552,9 +710,10 @@ def test_n1_legacy_grant_spelling_joins_canonical_decisions(tmp_path):
     scope = policy.repository_source(repo)
     legacy(scope, 'Codex', 'grant')
     assert policy.preview(scope, P)[0]
+    granted_revision = policy.preview(scope, P)[1]
     legacy('unrelated', P)
     # LEAD NOTE 2026-12-01 (G-1): a withdrawn row keeps its own revision, so a grant accepted after a "no" is recorded.
-    assert policy.preview(scope, P) == (False, policy._written()[scope, P]['entry_sha256'])
+    assert policy.preview(scope, P) == (False, granted_revision)
 
 
 def test_n4_withdrawal_adds_no_per_grant_rows(tmp_path):
@@ -586,6 +745,13 @@ def test_k6_exact_supplied_input_survives_unrelated_no_with_prior_grant(monkeypa
             patch.setattr(policy, '_append', fail)
             with pytest.raises(llm.LLMError):
                 policy.revoke('unrelated', P)
+    if negative == 'failed':
+        # LEAD NOTE 2026-12-02 (follow-up ruling H-1, owner ruling 12-01 "a no withdraws them all"): after an unsaved
+        # no, an earlier-granted input's supplied bytes no longer go out.
+        with pytest.raises(llm.LLMError):
+            with policy.admission(P, (ref,), policy.sha256(text), supplied=(ref.source_id,)):
+                pass
+        return
     with policy.admission(P, (ref,), policy.sha256(text), supplied=(ref.source_id,)):
         pass
     assert policy.disclosures()[-1]['sources'][0]['basis'] == 'client-supplied'

@@ -1015,6 +1015,7 @@ def test_repair3_g6_scope_names_are_never_folders(tmp_path, monkeypatch, name, n
     folder.mkdir()
     scope, provider = policy.repository_source(folder), 'openai:api'
     assert policy._grant(scope, provider, '', 'synthetic exact repository grant') == 'granted'
+    granted_revision = policy.preview(scope, provider)[1]
     assert policy._grant(name, provider, '', 'synthetic exact record grant') == 'granted'
     resolve, looked_up = policy.contained, []
 
@@ -1036,7 +1037,7 @@ def test_repair3_g6_scope_names_are_never_folders(tmp_path, monkeypatch, name, n
     ref = policy.Source.text(scope, 'file', 'synthetic')
     # N-4 (owner ruling 2026-12-01): the no withdrew the folder's grant; the folder was never recorded.
     # LEAD NOTE 2026-12-01 (G-1): a withdrawn row keeps its own revision, so a grant accepted after a "no" is recorded.
-    assert policy.preview(scope, provider) == (False, policy._written()[scope, provider]['entry_sha256'])
+    assert policy.preview(scope, provider) == (False, granted_revision)
     with pytest.raises(llm.LLMError, match=policy.REQUIRED):
         with policy.admission(provider, (ref,), policy.sha256('payload')):
             pass

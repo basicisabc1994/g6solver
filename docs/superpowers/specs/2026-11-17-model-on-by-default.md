@@ -178,6 +178,10 @@ Cost: a long admitted send can keep the no call open indefinitely; this process 
 Limit: the cross-process consent lock does not serve waiters in arrival order; a send in another process that starts after a no can take the lock first.
 Cost: that other process can admit a send from the old ledger before the suspension is written.
 
+Limit: A grant counts as made after a "no" by its ledger position, not by the moment the person accepted. A dialog accepted just before a "no" whose grant is written after it shares that source.
+Cost: the window lasts until the grant is written, including the time the grant waits
+for a worker or for the consent lock.
+
 Limit: an older G6 reading the same home still honours grants made before a no, because it does not apply the new withdrawal read rule or calling-client suspension.
 Cost: sharing a home with an older G6 can send a source whose grant the new G6 withdrew.
 

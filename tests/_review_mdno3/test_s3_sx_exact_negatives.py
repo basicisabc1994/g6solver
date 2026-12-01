@@ -79,13 +79,15 @@ def test_a_second_no_withdraws_the_regrant_again_and_a_third_grant_lifts_it_agai
 
 def test_the_withdrawn_marker_never_reaches_the_grants_listing_or_a_ledger_row():
     grant(policy.input_source(S))
+    # repair 2 (2026-12-02): pin against the revision captured before the no (F2)
+    granted_revision = policy._written()[policy.input_source(S), P]['entry_sha256']
     policy.revoke('unrelated', P)
     assert all(row['source'] != policy.input_source(S) for row in policy.grants())
     text = policy.ledger_path().read_text(encoding='utf-8')
     assert 'withdrawn' not in text
     # LEAD NOTE 2026-12-01 (G-1): a withdrawn row keeps its own revision, so a grant accepted after a "no" is recorded.
     source = policy.input_source(S)
-    assert policy.preview(source, P) == (False, policy._written()[source, P]['entry_sha256'])
+    assert policy.preview(source, P) == (False, granted_revision)
 
 
 def test_a_cloud_unknown_requester_reply_is_not_refused_by_a_named_providers_withdrawal():
