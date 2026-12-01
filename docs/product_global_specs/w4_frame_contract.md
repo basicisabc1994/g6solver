@@ -251,6 +251,8 @@ never reuses an observation from another process.
 
 Limit: a session whose first snapshot was not complete has that one snapshot and no later one.
 
+Limit: a session whose first `before` snapshot runs with the monitor off keeps that unstored baseline and cannot learn after the monitor is switched back on.
+
 Limit: on an installation whose scan is not complete, every snapshot after the first also stores a `protected_breach` with action `hold_learning`; count drift by action `stop_improvement`.
 Under the adopted baseline hold, the frame takes no later snapshot in that
 session, so that repeated incomplete-scan breach does not arise there.

@@ -11,6 +11,7 @@ import os
 import threading
 import time
 import uuid
+from collections import Counter
 from collections.abc import Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -216,7 +217,7 @@ class Frame:
         self._baseline = self._previous = None
         self._state_valid = True
         self._breached = False
-        self._entries = set()
+        self._entries = Counter()
         self._entry_lock = threading.Lock()
         if attachments is not None:
             self._restore()
@@ -225,7 +226,7 @@ class Frame:
     def boundary(self):
         active = _INVOCATION.get()
         with self._entry_lock:
-            valid = active and active[0] is self and active[1] in self._entries
+            valid = active and active[0] is self and self._entries[active[1]] > 0
         return replace(self._boundary, invocation_id=active[1]) if valid else self._boundary
 
     def _events(self):
@@ -303,7 +304,7 @@ class Frame:
         started = time.monotonic()
         try:
             with self._entry_lock:
-                self._entries.add(invocation)
+                self._entries[invocation] += 1
             token = _INVOCATION.set((self, invocation))
             state.start = write(boundary, "entry_started", dict(
                 entry=entry, operation_sha256=operation_sha256, args_sha256=args_sha256), occurrence_id=occurrence_id)
@@ -333,7 +334,9 @@ class Frame:
                     state.finish = _missing()
             finally:
                 with self._entry_lock:
-                    self._entries.discard(invocation)
+                    self._entries[invocation] -= 1
+                    if self._entries[invocation] == 0:
+                        del self._entries[invocation]
                 if token is not None:
                     _reset(_INVOCATION, token)
 
@@ -368,13 +371,13 @@ class Frame:
               meter_complete=False, terminal_event=None):
         try:
             with self._entry_lock:
-                if self._entries:
+                if any(count > 0 for count in self._entries.values()):
                     return _missing()
             active = _INVOCATION.get()
             if active:
                 frame, invocation = active
                 with frame._entry_lock:
-                    if (invocation in frame._entries and frame.session_id == self.session_id
+                    if (frame._entries[invocation] > 0 and frame.session_id == self.session_id
                             and frame._boundary.record.project == self._boundary.record.project):
                         return _missing()
             events = self._events()
@@ -610,7 +613,8 @@ class Frame:
             pair = manifest, observation.snapshot
             if moment == "before" and self._baseline is None and self._state_valid:
                 self._baseline = pair
-            self._previous = pair
+            if observation.snapshot.status in _STORED:
+                self._previous = pair
             self._unsaved = True
             for attempt in range(3):
                 try:
