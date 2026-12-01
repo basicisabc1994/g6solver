@@ -73,6 +73,12 @@ changed modules tier 2 found is ``derived``. An optional ``intent`` (an intent c
 obligations to keep behaviour (kind ``preserve``), each not established until a check is stated for it, and its
 assumptions, with their source, in the scope. With no intent nothing of this runs.
 
+Optional ``investigation`` (Python internal input, ``g6.harness.authority``): G6-computed probe results, bound to
+stated requirements. A verified investigator symptom that failed at base and passes on the patch can lift that
+requirement's ``checks_written_with_patch`` abstention; author-written checks keep their existing rule. A reproduced
+symptom still failing is a defect. Rule and kept probes need measured admission for defect authority; otherwise
+they are questions, and unverified or unavailable executions are notes. This input launches no investigator.
+
 Optional ``proposed_checks`` (verification search, ``g6.harness.verification_search``): test files the caller proposes,
 each naming a requirement and declaring an intent (``preserve`` or ``change``), checked before anything runs (an
 invalid one refuses the review). After tier 2, unless integrity is already in doubt, each runs confined in a fresh copy
@@ -274,7 +280,8 @@ CONFIRMED_NOTE = ("each expectation is a question G6 asked and the option the pe
                   "compiled it into one example.v1 check and ran it on the patch. It is enforced on that one case "
                   "only, whatever scope was confirmed, and a model's result is never among these")
 DEFECT_CODES = frozenset({"check_failed", "derived_test_regressed", STRUCTURAL_DEFECT, CONFIRMED_FAILED,
-                          "library_defect_detected"})
+                          "library_defect_detected", "investigator_symptom_not_fixed", "investigator_rule_not_fixed",
+                          "investigator_kept_regressed"})
 INTEGRITY_SKIP = ("the review found an integrity problem, so the checks would run under tests or a test runner that "
                   "may be weakened")
 TIER_3_ADEQUACY = ("tier 3: mutation of the changed lines ran only for test adequacy (assessment.completion."
@@ -967,7 +974,7 @@ def review_patch(repo: str | Path, *, task: str, requirements: list[dict], tests
                  expected_artifact_digest: str = "", timeout_s: int = 300, intent: dict | None = None,
                  proposed_checks: list[dict] | None = None, template_instances: list[dict] | None = None,
                  search: dict | None = None, import_roots: list[str] | tuple[str, ...] = (),
-                 llm=None, confirmed=None) -> dict:
+                 llm=None, confirmed=None, investigation=None) -> dict:
     """Assess the working tree's patch against ``base`` on the stated requirements (``[{id, text, checks}]``, checks
     being pytest node ids) and the extra ``tests``. Never accepts claimed test results; never authorises a merge.
 
@@ -989,6 +996,9 @@ def review_patch(repo: str | Path, *, task: str, requirements: list[dict], tests
     Optional ``confirmed`` (Python only; over MCP, G6 reads it from the task's question store): the standard of the
     expectations the person confirmed for this task (``g6.harness.confirmed_expectation.ExpectationStandard``), each
     enforced on the patch as its one example.v1 check (``g6.harness.confirmed_checks``); with none, nothing of it runs.
+    Optional ``investigation`` (Python internal only): G6-computed ProbeResults bound to stated requirement ids,
+    consumed by ``g6.harness.authority.Investigation``. The caller must bind receipts to confined executions on this
+    final patch; never expose claimed results as tool arguments. This input runs no investigator or model.
     """
     started = time.monotonic()
     try:
@@ -999,6 +1009,10 @@ def review_patch(repo: str | Path, *, task: str, requirements: list[dict], tests
                                                         "confirmed (an ExpectationStandard)")
         stated, assumed, unmapped, proposed, instances, config = _inputs(
             task, claim, tests, sources, timeout_s, requirements, intent, proposed_checks, template_instances, search)
+        investigator_readings = None
+        if investigation is not None:
+            from g6.harness import authority
+            investigator_readings = authority.prepare(investigation, [r.id for r in stated if r.provenance in NORMATIVE])
         root = repo_tests.checked_repo(repo)
         roots = _import_roots(root, import_roots)
         opened = time.monotonic()
@@ -1034,7 +1048,7 @@ def review_patch(repo: str | Path, *, task: str, requirements: list[dict], tests
                        deadline=deadline, limit=limit, started=started, listed=listed, assumed=assumed,
                        unmapped=unmapped, proposed=proposed, placed=placed, instances=instances, config=config,
                        roots=roots, llm=llm, confirmed=confirmed if confirmed is not None and confirmed.expectations
-                       else None)
+                       else None, investigation=investigator_readings)
     except LETS_THROUGH:
         raise   # an operator stop, a spent allowance or unconfirmed process cleanup must reach the enclosing door
     except repo_tests.RepoRefused as exc:
@@ -1261,7 +1275,7 @@ def _change_map_text(root: Path, path: Path, limit: int) -> bytes | None:
 
 def _assess(root, change, stated, ids, stated_ids, norm, before, artifact, task, claim, sources, *, deadline, limit,
             started, listed=(), assumed=(), unmapped=(), proposed=(), placed=None, instances=(),
-            config=None, roots=(), llm=None, confirmed=None) -> dict:
+            config=None, roots=(), llm=None, confirmed=None, investigation=None) -> dict:
     """``deadline``: when the checks stop; ``limit``: when the review ends, the closing steps (``_closing``) and the
     reply coming between the two."""
     reasons: list[dict] = []
@@ -1635,6 +1649,10 @@ def _assess(root, change, stated, ids, stated_ids, norm, before, artifact, task,
         else:
             merge_reasons.append(finding.get("message", ""))
 
+    if investigation:
+        self_checked = _apply_investigation(investigation, evaluated, reasons, defects, self_checked,
+                                           integrity=any(r["stage"] == "integrity" for r in reasons) or final is None)
+
     if not stated:
         reason("evidence", "no_requirement_stated", "no requirement was stated, so none can be supported")
     for req in evaluated:
@@ -1677,8 +1695,43 @@ def _assess(root, change, stated, ids, stated_ids, norm, before, artifact, task,
                           "model_calls": proposals.calls if proposals else 0}, roots=roots,
                   stopped=stopped, proposer=proposals, neighbourhood=neighbourhood,
                   issuer_inputs={"check_sha": check_sha, "written": lambda check: written.get(check, True),
-                                 "again": again, "observed": observed},
+                                 "again": again, "observed": observed,
+                                 **({"investigation": investigation} if investigation else {})},
                   confirmed=(confirmed, enforced) if confirmed is not None else None)
+
+
+def _apply_investigation(readings, evaluated, reasons, defects, self_checked, *, integrity=False):
+    """Apply oracle readings in the existing review adapter, beside the issuer's separate statement.
+
+    Positive evidence lifts only checks_written_with_patch for its matched passing requirement.
+    Missing checks, other evidence reasons and integrity stay as they were. The classifier
+    itself decides no requirement status, and K's reviewer_cases parent rule remains separate.
+    """
+    from g6.harness import authority
+
+    supported = set()
+    for reading in readings:
+        req = next(r for r in evaluated if r["id"] == reading["requirement"])
+        disposition = reading["disposition"]
+        if integrity or disposition == "note":
+            continue
+        if disposition == "positive":
+            if req["status"] == PASSED_ON_CHECKS:
+                supported.add(req["id"])
+                req.setdefault("investigation_evidence", []).append(reading)
+                reasons.append({"stage": "investigation", "code": authority.FIXED, "detail": reading["detail"]})
+        elif disposition == "question":
+            reasons.append({"stage": "evidence", "code": reading["code"], "detail": reading["detail"]})
+        elif disposition == "finding":
+            node = reading["probe"]["path"]
+            reasons.append({"stage": "tier_2", "code": reading["code"], "detail": reading["detail"]})
+            req.update(status=FAILED, reason=reading["detail"])
+            req.pop("suggested_test", None)
+            req["checks"].append({"id": node, "provenance": "investigator", "verdict": "failed",
+                                  "detail": reading["detail"]})
+            defects.append({"code": reading["code"], "node": node, "provenance": "investigator",
+                            "detail": reading["detail"], "reproduction": reading})
+    return [req for req in self_checked if req not in supported]
 
 
 def _authored(check: str, change, root: Path) -> bool:
@@ -2002,6 +2055,10 @@ def _reply(change, evaluated, reasons, unknowns, runs, skipped, receipts, ran, g
     ``issuer_inputs``: each stated check's SHA-256 and whether the patch wrote it, every other run that observed a
     stated check on the patch and the run again, for ``assessment.requirement_evidence``
     (``g6.harness.requirement_evidence``), the issuer's statement for each requirement beside the review's own reading."""
+    # Keep the historical reply signature and no-investigation inputs exact. The optional
+    # review-only context travels beside issuer inputs, and is removed before issuance.
+    issuer_inputs = dict(issuer_inputs) if issuer_inputs is not None else None
+    investigation = issuer_inputs.pop("investigation", None) if issuer_inputs is not None else None
     from g6.harness import verification_search   # the completion report, in every reply
     # a repository's names reach these texts as they are; each is one line (the fresh review of the F1-F8 fix pass)
     from g6.harness.behaviour_question import caller_text
@@ -2061,6 +2118,11 @@ def _reply(change, evaluated, reasons, unknowns, runs, skipped, receipts, ran, g
                                                      proposals=proposer)}
     if neighbourhood is not None:
         assessment["completion"]["neighbourhood"] = neighbourhood
+    if investigation:
+        assessment["completion"]["investigation"] = investigation
+        assessment["completion"]["open_questions"].extend(
+            r for r in investigation if r["disposition"] == "question")
+        assessment["unknowns"].extend(r["detail"] for r in investigation if r["disposition"] == "note")
     if issuer_inputs is not None:   # the one authority's statement of each requirement (G6 0.3, slice 2)
         from g6.harness import requirement_evidence
         # the review's own integrity rule: a run it does not believe is no evidence for the issuer either
