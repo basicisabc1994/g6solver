@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Read-bound origins: real read-only handles, no scratch-directory fixture or transport."""
+"""Read-bound origins: real handles, owned scratch directories and no live transport."""
 import os
 from contextlib import nullcontext
 from pathlib import Path
@@ -14,6 +14,84 @@ from g6.grounding.retrieval import TextRetriever
 HERE = Path(__file__).absolute()
 ROOT = HERE.parent
 OTHER = ROOT / 'test_semantic_repair2.py'
+
+
+@pytest.fixture
+def origin_files():
+    # Ordinary, owned scratch directories avoid pytest's owner-only ACL fixture.
+    from uuid import uuid4
+
+    base = ROOT.parents[1] / '.build' / 'tmp' / uuid4().hex
+    base.mkdir(parents=True)
+    return base
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='real Windows junction race')
+def test_junction_swap_cannot_join_separate_containment_and_identity_walks(origin_files, monkeypatch):
+    import _winapi
+    from g6.core import storage
+
+    repo, outside = origin_files / 'repo', origin_files / 'outside'
+    repo.mkdir()
+    outside.mkdir()
+    planted = 'ledger external handle origin'
+    (outside / 'note.md').write_text(planted, encoding='utf-8')
+    plain, slot = repo / 'plain', repo / 'slot'
+    plain.mkdir()
+    (plain / 'note.md').write_text('ledger decoy', encoding='utf-8')
+
+    def junction():
+        try:
+            _winapi.CreateJunction(str(outside), str(slot))
+        except OSError as error:
+            pytest.skip(f'sandbox-limited: {error}')
+
+    junction()
+    original_fstat, original_contained = os.fstat, storage.contained
+    triggered = armed = False
+
+    def fstat(fd):
+        nonlocal triggered, armed
+        result = original_fstat(fd)
+        if not triggered:
+            triggered = armed = True
+            os.rmdir(slot)
+            plain.rename(slot)
+        return result
+
+    def contained(root, raw, **kwargs):
+        nonlocal armed
+        result = original_contained(root, raw, **kwargs)
+        if armed and Path(root) == repo and Path(raw) == slot / 'note.md':
+            slot.rename(plain)
+            junction()
+            armed = False
+        return result
+
+    monkeypatch.setattr(os, 'fstat', fstat)
+    monkeypatch.setattr(storage, 'contained', contained)
+    try:
+        with semantic.request(llm=FakeLLM()):
+            text, refs = semantic.read_text(slot / 'note.md', (repo,))
+        assert triggered and text == planted
+        assert refs == (cloud.UNKNOWN,)
+    finally:
+        if slot.is_junction():
+            os.rmdir(slot)
+
+
+def test_file_origin_digest_records_raw_handle_bytes(origin_files):
+    import hashlib
+
+    raw = b'ledger\r\ninvalid: \xff\r'
+    path = origin_files / 'note.md'
+    path.write_bytes(raw)
+    with semantic.request(llm=FakeLLM()):
+        text, refs = semantic.read_text(path, (origin_files,))
+    assert text == 'ledger\ninvalid: \ufffd\n'
+    assert len(refs) == 1 and refs[0].recorded
+    assert refs[0].source_id == cloud.repository_source(origin_files)
+    assert refs[0].content_sha256 == hashlib.sha256(raw).hexdigest()
 
 
 def folder(monkeypatch, path=HERE, root=ROOT):
