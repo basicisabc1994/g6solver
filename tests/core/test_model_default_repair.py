@@ -1035,7 +1035,8 @@ def test_repair3_g6_scope_names_are_never_folders(tmp_path, monkeypatch, name, n
     assert not allowed and revision
     ref = policy.Source.text(scope, 'file', 'synthetic')
     # N-4 (owner ruling 2026-12-01): the no withdrew the folder's grant; the folder was never recorded.
-    assert policy.preview(scope, provider) == (False, '')
+    # LEAD NOTE 2026-12-01 (G-1): a withdrawn row keeps its own revision, so a grant accepted after a "no" is recorded.
+    assert policy.preview(scope, provider) == (False, policy._written()[scope, provider]['entry_sha256'])
     with pytest.raises(llm.LLMError, match=policy.REQUIRED):
         with policy.admission(provider, (ref,), policy.sha256('payload')):
             pass
@@ -1499,7 +1500,8 @@ def test_no_r6_provider_separation_exact_grants_and_supplied_bytes(tmp_path, oth
     with pytest.raises(llm.LLMError, match=policy.REQUIRED):
         _no_send(tmp_path, repo, _NO_PROVIDER)
     assert _no_send(tmp_path, repo, other) == 'grant'
-    assert policy._grant(scope, _NO_PROVIDER, '', 'person') == 'granted'
+    # LEAD NOTE 2026-12-01 (G-1): a withdrawn row keeps its own revision, so a grant accepted after a "no" is recorded.
+    assert policy._grant(scope, _NO_PROVIDER, policy.preview(scope, _NO_PROVIDER)[1], 'person') == 'granted'
     assert _no_send(tmp_path, repo, _NO_PROVIDER) == 'grant'
     text = 'exact task bytes'
     ref = policy.Source.text(policy.input_source(text), 'input', text)

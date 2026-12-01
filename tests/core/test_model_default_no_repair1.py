@@ -95,7 +95,9 @@ def test_n1_alias_grant_is_withdrawn(tmp_path):
     repo.mkdir()
     grant(repo)
     legacy('unrelated', 'Codex')
-    assert policy.preview(policy.repository_source(repo), P) == (False, '')
+    scope = policy.repository_source(repo)
+    # LEAD NOTE 2026-12-01 (G-1): a withdrawn row keeps its own revision, so a grant accepted after a "no" is recorded.
+    assert policy.preview(scope, P) == (False, policy._written()[scope, P]['entry_sha256'])
     assert policy.grants() == []
 
 
@@ -128,7 +130,9 @@ def test_n4_no_withdraws_all_prior_grants_only_for_its_provider(tmp_path, monkey
         asyncio.run(adapter.request_grant(SimpleNamespace(session=object()), 'unrelated', P))
     before = policy.disclosures()
     for repo in (one, two):
-        assert policy.preview(policy.repository_source(repo), P) == (False, '')
+        scope = policy.repository_source(repo)
+        # LEAD NOTE 2026-12-01 (G-1): a withdrawn row keeps its own revision, so a grant accepted after a "no" is recorded.
+        assert policy.preview(scope, P) == (False, policy._written()[scope, P]['entry_sha256'])
         assert not policy.is_granted(policy.repository_source(repo), P)
         with pytest.raises(llm.LLMError, match=policy.REQUIRED):
             send(repo)
@@ -144,7 +148,9 @@ def test_n4_no_withdraws_all_prior_grants_only_for_its_provider(tmp_path, monkey
     sys.modules[spec.name] = fresh
     try:
         spec.loader.exec_module(fresh)
-        assert fresh.preview(fresh.repository_source(two), P) == (False, '')
+        scope = fresh.repository_source(two)
+        # LEAD NOTE 2026-12-01 (G-1): a withdrawn row keeps its own revision, so a grant accepted after a "no" is recorded.
+        assert fresh.preview(scope, P) == (False, fresh._written()[scope, P]['entry_sha256'])
     finally:
         sys.modules.pop(spec.name)
 
@@ -156,7 +162,9 @@ def test_n4_withdrawal_uses_ledger_order_not_time(tmp_path, monkeypatch):
         patch.setattr(policy, '_time', lambda: '2099-01-01T00:00:00+00:00')
         grant(repo)
     policy.revoke('unrelated', P)
-    assert policy.preview(policy.repository_source(repo), P) == (False, '')
+    scope = policy.repository_source(repo)
+    # LEAD NOTE 2026-12-01 (G-1): a withdrawn row keeps its own revision, so a grant accepted after a "no" is recorded.
+    assert policy.preview(scope, P) == (False, policy._written()[scope, P]['entry_sha256'])
     with monkeypatch.context() as patch:
         patch.setattr(policy, '_time', lambda: '1999-01-01T00:00:00+00:00')
         grant(repo)
@@ -545,7 +553,8 @@ def test_n1_legacy_grant_spelling_joins_canonical_decisions(tmp_path):
     legacy(scope, 'Codex', 'grant')
     assert policy.preview(scope, P)[0]
     legacy('unrelated', P)
-    assert policy.preview(scope, P) == (False, '')
+    # LEAD NOTE 2026-12-01 (G-1): a withdrawn row keeps its own revision, so a grant accepted after a "no" is recorded.
+    assert policy.preview(scope, P) == (False, policy._written()[scope, P]['entry_sha256'])
 
 
 def test_n4_withdrawal_adds_no_per_grant_rows(tmp_path):

@@ -119,7 +119,8 @@ def test_an_exact_grant_withdrawn_by_a_later_no_refuses_its_supplied_bytes():
     policy.revoke(source, OWN)
     assert policy._grant(source, OWN, policy.preview(source, OWN)[1], 'synthetic attribution') == 'granted'
     policy.revoke('unrelated', OWN)
-    assert policy.preview(source, OWN) == (False, '')
+    # LEAD NOTE 2026-12-01 (G-1): a withdrawn row keeps its own revision, so a grant accepted after a "no" is recorded.
+    assert policy.preview(source, OWN) == (False, policy._written()[source, OWN]['entry_sha256'])
     with pytest.raises(llm.LLMError, match=policy.REQUIRED):
         send(source, supplied=text)
 
