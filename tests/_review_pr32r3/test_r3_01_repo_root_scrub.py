@@ -45,8 +45,10 @@ def test_limit_a_url_path_under_a_short_repository_root_is_masked_and_stated(kit
     assert request.data["diff"] == DIFF
     assert request.data["issue"] == ISSUE.replace("/api/users", "[LOCAL PATH]/users")
     assert report.not_reached == ["path scrubbing changed the issue or diff"]
-    limit = ("Limit: text that begins with the repository's root path followed by `/` is masked even when it names "
-             "something else, such as a URL path under a short root like `/api`.")
+    # follow-up (2026-12-01): Limit reworded
+    limit = ("Limit: text that begins with the repository's root path followed by anything but a letter, digit, "
+             "`_`, `.` or `-`, by a `.` not followed by a letter, digit or `_`, or by the end of the text is masked "
+             "even when it names something else, such as a URL path under a short root like `/api`.")
     assert " ".join(limit.split()) in " ".join((inv.__doc__ or "").split())
 
 
