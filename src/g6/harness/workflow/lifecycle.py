@@ -98,7 +98,7 @@ def _receipt_lines(record: ProjectRecord) -> tuple[list[dict], bool]:
     except OSError:
         raise _RemovalFailed(0) from None
     except RecordUnreadable:
-        return [], True
+        raise _RemovalFailed(0) from None
     rows, dropped = [], False
     for line in lines:
         if not line.strip():
@@ -837,6 +837,7 @@ def export(project: str, *, now: datetime | None = None, self_lines: list[str] |
     record, moment = ProjectRecord(project), _now(now)
     admit(record.root / policy.INSPECTION)
     with nullcontext() if _receipt_lock_unopenable(record) else _locked(_receipt_path(record)):
+        receipt_count = len(receipts(project))
         try:
             _drop_export(record)  # a failed rewrite must not leave an older readable summary beside a new inspection
         except OSError:
@@ -865,7 +866,7 @@ def export(project: str, *, now: datetime | None = None, self_lines: list[str] |
                 "expires_at": _stamp(moment + timedelta(days=policy.RETENTION_DAYS["exports"])),
                 "what_this_is": "What G6 recorded about its own review activity in this repository: codes, counts, "
                                 "times and digests. It holds no task text, code or answers. Work outside G6 is not here.",
-                "how_to_correct": HOW_TO_CORRECT, "tasks": tasks, "receipts": len(receipts(project))}
+                "how_to_correct": HOW_TO_CORRECT, "tasks": tasks, "receipts": receipt_count}
         path = record.root / policy.INSPECTION
         write_whole(path, json.dumps(body, indent=1) + "\n")
         from g6.harness.workflow import record_md

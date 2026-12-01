@@ -88,8 +88,10 @@ def _policy_text():
     return " ".join(path.read_text(encoding="utf-8").split())
 
 
-LIMIT_FU2_2 = ("If that lock file is put right while such an export or corrections run is going on, a deletion started "
-               "then can finish first, and that export or correction can still show or re-create what it removed.")
+# FU4-1 (2026-12-01): the window sentence now names expiry
+LIMIT_FU2_2 = ("If that lock file is put right while such an export or corrections run is going on, a deletion or expiry "
+               "started then can finish first, and that export or correction can still show or re-create what it removed; "
+               "an expiry started then can also make that export fail; asking again works.")
 
 
 def test_fu2_2a_a_lock_free_export_can_outlive_a_deletion_made_after_the_lock_was_put_right_as_the_limit_states(

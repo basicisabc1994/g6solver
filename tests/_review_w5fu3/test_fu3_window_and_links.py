@@ -82,7 +82,10 @@ def test_fu3_1_an_expiry_started_after_the_lock_is_put_right_can_fail_a_live_loc
     from pathlib import Path
     text = " ".join((Path(__file__).resolve().parents[2] / "docs/product_global_specs/workflow_storage_policy.md")
                     .read_text(encoding="utf-8").split())
-    assert "An expiry started then can likewise make that export fail; asking again works." in text
+    # FU4-1 (2026-12-01): the window sentence now names expiry
+    assert ("If that lock file is put right while such an export or corrections run is going on, a deletion or expiry "
+            "started then can finish first, and that export or correction can still show or re-create what it removed; "
+            "an expiry started then can also make that export fail; asking again works.") in text
 
 
 def test_fu3_1_control_without_the_repair_the_expiry_removes_nothing_and_the_export_completes(home, monkeypatch):
