@@ -810,6 +810,56 @@ def test_repair2_nontext_check_result_makes_complete_view_partial(value):
     assert got.predictions == view(rows).predictions
 
 
+class _Repair3EqualsPass:
+    def __hash__(self):
+        return hash("passes")
+
+    def __eq__(self, other):
+        return other == "passes"
+
+
+class _Repair3PretendsText:
+    @property
+    def __class__(self):
+        return str
+
+
+def _repair3_check_result(value):
+    row = observed_check("b" * 32)
+    row.data["result"] = value  # Keep hostile values out of fixture hashing.
+    return row
+
+
+@pytest.mark.parametrize("value", [_Repair3EqualsPass(), _Repair3PretendsText()],
+                         ids=["equals-pass", "pretends-text"])
+def test_repair3_hashable_nontext_result_is_partial_and_clears_nothing(value):
+    assert type(value) is not str
+    hash(value)
+    rows = complete_rows()
+    rows[2] = reassessed("retired")
+    assert view(rows).status == "complete"
+    got = view([*rows, _repair3_check_result(value)])
+    assert (got.status, got.predictions.failed_not_rechecked_count) == ("partial", 1)
+    assert {"predictions", "hypotheses"} <= set(got.not_observed)
+    assert got.predictions == view(rows).predictions
+
+
+def test_repair3_plain_and_unhashable_result_controls():
+    rows = complete_rows()
+    rows[2] = reassessed("retired")
+    assert view(rows).status == "complete"
+    known = view([*rows, _repair3_check_result("passes")])
+    assert (known.status, known.predictions.failed_not_rechecked_count) == ("complete", 0)
+    unknown = view([*rows, _repair3_check_result("unknown")])
+    assert (unknown.status, unknown.predictions.failed_not_rechecked_count) == ("complete", 1)
+    for value in (0, None, 1.5, True, b"passes"):
+        got = view([*rows, _repair3_check_result(value)])
+        assert (got.status, got.predictions.failed_not_rechecked_count) == ("partial", 1)
+        assert {"predictions", "hypotheses"} <= set(got.not_observed)
+    for value in ([], {}):
+        assert view([*rows, _repair3_check_result(value)]) == api().SelfView()
+
+
 @pytest.mark.parametrize("meter", ["requests", "runs", "seconds"])
 def test_repair2_incomplete_meter_overrides_exhausted_meter(meter):
     meters = dict(max_requests=10, requests=1, max_runs=10, runs=1, max_seconds=10, seconds=1,
