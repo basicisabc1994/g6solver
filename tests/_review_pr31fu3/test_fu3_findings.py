@@ -214,6 +214,9 @@ def test_a_twin_in_another_parent_with_only_the_empty_folder_held_replies_as_lim
     # LEAD NOTE 2026-12-02 (ruling F4): the Limit now says G6 installs only when the other twin holds no folder G6
     # did not install; a twin holding a personal folder is kept (G6_SKILL_KEPT_PERSONAL), its files untouched.
     kept = reply.startswith("returned ") and "G6_SKILL_KEPT_PERSONAL" in reply
+    # LEAD NOTE 2026-12-02 (review 4, R4-1): pin the corrected Limit 10 words too, so a revert of them fails here.
+    assert ("(or retires the journal, leaving the empty transaction folder, and installs unless the other holds a "
+            "folder G6 did not install, when only that empty folder is held)" in install.__doc__)
     if twin == "a personal folder":
         assert stopped or kept, (reply, "journal kept" if pending.exists() else "journal retired")
     else:
