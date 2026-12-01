@@ -151,8 +151,9 @@ class Retriever:
             offered.append(_handle("file_path", rel))
             lines: list[tuple[int, str]] = []
             try:
-                text = path.read_text(encoding="utf-8-sig", errors="replace")
-                refs.extend(semantic.file_sources(path, self.roots))
+                text, origin = semantic.read_text(path, self.roots, encoding="utf-8-sig")
+                if origin:
+                    refs.extend(origin)
             except OSError:
                 unreadable += 1
                 text = ""

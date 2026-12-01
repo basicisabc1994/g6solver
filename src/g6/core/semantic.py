@@ -244,21 +244,61 @@ def directory_sources(directories):
         yield
 
 
-def file_sources(path, directories):
-    """Capture an escaped file's unknown origin at read time, only with an explicit caller."""
+def file_sources(path, directories, *, opened=None):
+    """Bind an open file to a repository source, or retain UNKNOWN.
+
+    Limit: this checks an opened file's identity against a link-refusing contained pathname walk, not an atomic
+    filesystem snapshot; a file changed in place between the identity check and the read is still read under that
+    origin; hard links inside the root are treated as inside.
+    """
     scope = _REQUEST.get()
     if scope is None or scope.llm is None:
-        return ()
+        return None
     from pathlib import Path
+    import stat
     from g6.core import cloud_consent as cloud
+    from g6.core.storage import contained
 
     try:
-        resolved = path.resolve()
-        if any(resolved.is_relative_to(Path(root).absolute()) for root in directories):
-            return ()
+        if opened is None:
+            return (cloud.UNKNOWN,)
+        held = os.fstat(opened.fileno())
+        spelled = Path(path).absolute()
+        roots = tuple(Path(root).absolute() for root in directories)
+        # Normalization must not erase a link followed by '..' from the refusal walk.
+        for raw in (spelled, *roots):
+            if '..' in raw.parts:
+                for step in (*reversed(raw.parents), raw):
+                    status = os.lstat(step)
+                    if (stat.S_ISLNK(status.st_mode) or getattr(status, 'st_file_attributes', 0)
+                            & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+                        return (cloud.UNKNOWN,)
+        lexical = Path(os.path.normpath(spelled))
+        for root in roots:
+            anchor = Path(os.path.normpath(root))
+            if not lexical.is_relative_to(anchor):
+                continue
+            refs = cloud.boundary_sources(directories=(anchor,), inherit=False)
+            contained(anchor, lexical, refuse_links=True)
+            found = os.lstat(lexical)
+            if (stat.S_ISREG(found.st_mode) and not getattr(found, 'st_file_attributes', 0)
+                    & stat.FILE_ATTRIBUTE_REPARSE_POINT
+                    and (held.st_dev, held.st_ino) == (found.st_dev, found.st_ino)):
+                # Windows st_dev/st_ino carry the volume serial and file index.
+                return refs
     except (OSError, ValueError, RuntimeError):
         pass
     return (cloud.UNKNOWN,)
+
+
+def read_text(path, directories, *, encoding="utf-8", errors="replace"):
+    """Read once, carrying the open handle's origin; None means unverified offline text."""
+    scope = _REQUEST.get()
+    if scope is None or scope.llm is None:
+        return path.read_text(encoding=encoding, errors=errors), None
+    with path.open(encoding=encoding, errors=errors) as opened:
+        refs = file_sources(path, directories, opened=opened)
+        return opened.read(), refs
 
 
 def reply_scope(function):

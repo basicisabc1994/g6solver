@@ -6,7 +6,6 @@ from g6.core.semantic import scoped
 import math
 import re
 from collections import Counter
-from contextlib import nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol, runtime_checkable
@@ -71,8 +70,7 @@ class TextRetriever:
     def __init__(self, passages: list[tuple[str, str]], *, k1: float = 1.5, b: float = 0.75) -> None:
         self._docs = [(src, txt, Counter(content_terms(txt))) for src, txt in passages if txt.strip()]
         self._roots: tuple[Path, ...] = ()
-        self._files: tuple[Path, ...] = ()
-        self._file_sources = ()
+        self._origins = ()  # one read-bound origin per cached document; absent/None is UNKNOWN
         self._k1, self._b = k1, b
         lengths = [sum(c.values()) for _, _, c in self._docs]
         self._avg = (sum(lengths) / len(lengths)) if lengths else 0.0
@@ -92,14 +90,13 @@ class TextRetriever:
 
         root = Path(root)
         files = sorted({p for pat in patterns for p in root.rglob(pat) if p.is_file()})
-        texts, refs = {}, []
+        texts, origins = {}, {}
         for path in files:
-            texts[str(path.relative_to(root))] = path.read_text(encoding="utf-8", errors="replace")
-            refs.extend(semantic.file_sources(path, (root,)))
+            label = str(path.relative_to(root))
+            texts[label], origins[label] = semantic.read_text(path, (root,))
         retriever = cls.from_texts(texts)
-        retriever._roots = (root.absolute(),)
-        retriever._files = tuple(files)
-        retriever._file_sources = tuple(refs)
+        retriever._roots = (root,)
+        retriever._origins = tuple(origins[src] for src, _, _ in retriever._docs)
         return retriever
 
     def __len__(self) -> int:
@@ -125,15 +122,16 @@ class TextRetriever:
             if scope.llm is None:
                 return scored[:top_k]
         from g6.core import cloud_consent as cloud
-        if not self._roots and not cloud.current_sources():
+        if not self._roots:
             return scored[:top_k]
         # Offer only passages already supplied to this retriever; preserve their source identities.
         offered = [Passage(txt, src, 0.0, "semantic", "caller_supplied") for src, txt, _ in self._docs]
         index = {(p.source, p.text): str(n) for n, p in enumerate(offered)}
         floor = [index[(p.source, p.text)] for p in scored[:top_k]]
-        refs = [*self._file_sources, *(s for path in self._files
-                                     for s in semantic.file_sources(path, self._roots))]
-        with (cloud.request_sources(refs) if refs else nullcontext()), semantic.directory_sources(self._roots):
+        origins = getattr(self, '_origins', ())
+        refs = [s for n in range(len(self._docs))
+                for s in (origins[n] if n < len(origins) and origins[n] else (cloud.UNKNOWN,))]
+        with cloud.request_sources(refs):
             reading = semantic.decide("retrieval", query, floor,
                        [semantic.Candidate(str(n), p.text) for n, p in enumerate(offered)])
         if reading.by == "floor":
