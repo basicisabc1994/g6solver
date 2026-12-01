@@ -5,14 +5,14 @@ does not observe hooks, execute checks, call models, read referenced artifacts o
 The existing `workflow.event.v1` envelope, event identities and run hash chains remain in use. Historical events
 retain their existing validation. Existing read and export paths preserve typed events too.
 
-`typed_schema.REGISTRY` is the single executable field catalogue: 62 closed kinds. `validate(kind, data)` returns
+`typed_schema.REGISTRY` is the single executable field catalogue: 63 closed kinds. `validate(kind, data)` returns
 an empty tuple or one of `unknown_kind`, `data_type`, `item_limit`, `unknown_key`, `required_key`, `field_type`.
 It returns no offending value. These kinds are registered:
 
 | Owning table | Kinds |
 |---|---|
 | Execution | requirement_bound, source_checked, template_decision, custody_saved, check_recorded, authority_decision, step_link, repair_transition |
-| Intent and control | requirement_inventory, intent_requirement, plan_risk, competence_assessed, mode_selected, confidence_assessed, claim_fingerprint, overclaim_observed, control_decision, check_observed, question_dispatched, question_received, answer_checkpoint |
+| Intent and control | self_view, requirement_inventory, intent_requirement, plan_risk, competence_assessed, mode_selected, confidence_assessed, claim_fingerprint, overclaim_observed, control_decision, check_observed, question_dispatched, question_received, answer_checkpoint |
 | Retained learning | failure_captured, memory_retrieved, memory_reused, knowledge_version, consolidation_finished, competence_tally, routing_policy, memory_manifest, memory_cost, memory_removed |
 | Protection and activation | protected_snapshot, protected_tool, protected_breach, improvement_checked, candidate_proposed, candidate_gated, candidate_approval, candidate_activated, candidate_monitored, candidate_rollback, state_bound |
 | Record | session_open, hook_observed, turn_open, edit_observed, turn_close, entry_started, entry_finished, review_invoked, request_observed, budget_snapshot, signal_calibration, limit_reached, terminal_assessed, claim_traced, score_dimension, composition_selected, loop_observed, session_close, disclosure_observed, event_schema_audit |

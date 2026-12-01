@@ -12,8 +12,10 @@ def schema():
 
 
 def test_registry_equals_the_five_transcribed_tables():
-    assert len(EXPECTED) == 62
-    assert dict(schema().REGISTRY) == EXPECTED
+    assert len(EXPECTED) == 63
+    from tests.workflow.test_w2a_registry import ADDITIONS
+    expected = {kind: {**fields, **ADDITIONS.get(kind, {})} for kind, fields in EXPECTED.items()}
+    assert dict(schema().REGISTRY) == expected
     assert dict(schema().COMMON) == COMMON
 
 
