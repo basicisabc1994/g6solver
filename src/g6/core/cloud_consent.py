@@ -719,9 +719,9 @@ def _decisions(ledger: ChainLedger) -> dict:
         key_provider = provider or body['provider']
         if row['kind'] == 'revoke':
             if provider and provider != 'cloud:unknown':
-                # Ledger order alone withdraws prior grants. Each grant key is removed at most once per grant.
+                # Ledger order alone withdraws prior grants. Keep an exact negative for supplied-byte admission.
                 for key in grants_by_provider.pop(provider, ()):
-                    latest.pop(key, None)
+                    latest[key] = {**latest[key], 'kind': 'withdrawn'}  # Read-only marker; never a ledger row kind.
                 latest.setdefault((SUSPENSION_SOURCE, provider), row)
             elif provider is None:
                 # An unattributable legacy no suspends both clients, but withdraws no provider's grants.
@@ -740,12 +740,16 @@ def _decisions(ledger: ChainLedger) -> dict:
 
 def _decision(ledger: ChainLedger, source: str, provider: str) -> tuple[bool, str]:
     row = _decisions(ledger).get((source, provider))
-    if row is None:
+    if row is None or row['kind'] == 'withdrawn':
         return False, ''
     allowed = row['kind'] == 'grant'
     if allowed and unsaved_suspension(provider):
         with _DECLINE_LOCK:
             allowed = row['entry_sha256'] in _FRESH_GRANTS.get((_negative_home(), provider), ())
+    with _DECLINE_LOCK:
+        if (_NEGATIVES_IN_PROGRESS.get((_negative_home(), provider), 0)
+                or _NEGATIVES_IN_PROGRESS.get((None, provider), 0)):
+            allowed = False
     # Keep the revision so a dialog can replace an old grant refused by this process's veto.
     return allowed, row['entry_sha256']
 
@@ -818,7 +822,7 @@ def _record_negative(source: str, provider: str, *, kind: str = 'revocation') ->
             return
         vetoed = True
         # Suspend before resolving the name. Unknown home means provider-only fallback.
-        if not unnamed:
+        if not unnamed and not saved:
             _memo_negative(SUSPENSION_SOURCE, provider, home, remember=kind)
             with _DECLINE_LOCK:
                 for key in tuple(_FRESH_GRANTS):
@@ -860,6 +864,7 @@ def _record_negative(source: str, provider: str, *, kind: str = 'revocation') ->
                         raise NegativeNameRefused(message) from exc
                     if unnamed or scopes[0] != SUSPENSION_SOURCE:
                         _append(ledger, 'revoke', {'source': scopes[0], 'provider': provider, 'time': _time()})
+                    required_head = ledger.head()
                 except NegativeNameRefused:
                     raise
                 except BaseException:
@@ -889,7 +894,10 @@ def _record_negative(source: str, provider: str, *, kind: str = 'revocation') ->
             continue
         try:
             with _locked() as ledger:
+                if ledger.head() != required_head:
+                    continue  # Best effort only: never withdraw a grant recorded after the required rows.
                 _append(ledger, 'revoke', {'source': scope, 'provider': provider, 'time': _time()})
+                required_head = ledger.head()
         except Exception:
             continue
         scopes.append(scope)
