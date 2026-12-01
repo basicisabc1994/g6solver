@@ -45,7 +45,8 @@ def test_s2_repository_candidates_declare_their_source(monkeypatch):
         return SimpleNamespace(value=floor, by="floor")
 
     monkeypatch.setattr(semantic, "decide", observe)
-    retriever.retrieve("semantic")
+    with semantic.request(llm=FakeLLM()):
+        retriever.retrieve("semantic")
     assert cloud.repository_source(root) in seen
 
 
@@ -62,7 +63,8 @@ def test_s2_folder_retriever_keeps_its_repository_origin(monkeypatch):
         return SimpleNamespace(value=floor, by="floor")
 
     monkeypatch.setattr(semantic, "decide", observe)
-    retriever.search("semantic")
+    with semantic.request(llm=FakeLLM()):
+        retriever.search("semantic")
     assert cloud.repository_source(root) in seen
 
 
@@ -367,3 +369,34 @@ def test_s11_each_report_observes_only_its_own_readings():
         second = preflight("rename a local variable")
     assert first.mechanisms
     assert len(second.mechanisms) == len(first.mechanisms)
+
+
+def test_s7_two_named_levels_keep_the_words_and_ask_no_model():
+    from g6.intent_engine.elicitor import IntentElicitor
+
+    caller = FakeLLM(default='{"value":"high"}')
+    with semantic.request(llm=caller):
+        session = IntentElicitor().elicit("draft a plan", answers={"risk_tolerance": "low to medium"})
+    assert session.contract.risk_tolerance == "unknown"
+    assert any("low to medium" in a.statement for a in session.contract.assumptions)
+    assert caller.calls == []
+
+
+def test_s7_an_unparsed_answer_may_be_read_control():
+    from g6.intent_engine.elicitor import IntentElicitor
+
+    caller = FakeLLM(default='{"value":"high"}')
+    with semantic.request(llm=caller):
+        session = IntentElicitor().elicit("draft a plan", answers={"risk_tolerance": "whatever the auditors accept"})
+    assert len(caller.calls) == 1 and session.contract.risk_tolerance == "high"
+
+
+def test_s9_exemplar_bank_lists_the_reading_that_kept_its_fixed_result():
+    from g6.metaharness.exemplars import Bank
+
+    bank = Bank([SimpleNamespace(input=f"refund the ledger entry {word}", expected="finance")
+                 for word in ("alpha", "beta", "gamma")])
+    with semantic.request(llm=FakeLLM(default='{"value":[]}')):
+        found = bank.nearest("refund the ledger entry 9", 1)
+    assert found, "the fixed rule found no example: the test shows nothing"
+    assert any(m["kind"] == "exemplars" and "empty" in m["reason"] for m in bank.mechanisms), bank.mechanisms
