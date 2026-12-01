@@ -53,7 +53,8 @@ def test_fu2_obs_a_read_only_regular_receipt_lock_gives_the_ask_again_replies_fo
         for _ in range(2):                                           # asking again changes nothing
             exported, corrected = workflow.export(repo), workflow.correct(repo)
             assert exported["result"] == {"status": "incomplete"}
-            assert "open elsewhere" in card(exported) and "Ask again after the file is closed" in card(exported)
+            # FU4-2 (2026-12-01): the reply also names a file or lock in use.
+            assert "open or in use elsewhere" in card(exported) and "Ask again after the file is closed" in card(exported)
             assert corrected["result"] == {"status": "incomplete"}
             assert "in use" in card(corrected) and "Ask again" in card(corrected)
         assert record.annotations(TASK) == () and not (record.root / policy.INSPECTION).exists()
@@ -90,6 +91,7 @@ def test_fu2_obs_c_a_lock_replaced_by_a_folder_after_the_check_fails_once_then_w
         return answer
     monkeypatch.setattr(lifecycle, "_receipt_lock_unopenable", check)
     first = workflow.export(repo)
-    assert first["result"] == {"status": "incomplete"} and "open elsewhere" in card(first)
+    # FU4-2 (2026-12-01): the reply also names a file or lock in use.
+    assert first["result"] == {"status": "incomplete"} and "open or in use elsewhere" in card(first)
     second = workflow.export(repo)
     assert second["result"]["status"] == "written"

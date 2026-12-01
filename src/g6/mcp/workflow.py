@@ -371,7 +371,7 @@ def export(repo: str) -> dict:
         return _unreadable(project, exc)
     except OSError:
         return _reply(project, "export", {"status": "incomplete"},
-                      "A file of the export is open elsewhere; the inspection files could not be written now.",
+                      "A file of the export is open or in use elsewhere; the inspection files could not be written now.",
                       "Ask again after the file is closed.")
     adapters.observe_project(repo, "inspection", cloud.sha256(str(path) + now()), at=now())
     on, why = policy.enabled()
@@ -399,7 +399,7 @@ def correct(repo: str) -> dict:
         return _unreadable(project, exc)
     except OSError:
         return _reply(project, "correct", {"status": "incomplete"},
-                      "A file of the record is in use; corrections could not be applied now.",
+                      "A file of the record is open or in use elsewhere; corrections could not be applied now.",
                       "Ask again to apply the corrections.")
     if result.get("applied"):
         adapters.observe_project(repo, "correction_applied", cloud.sha256(json.dumps(result) + now()), at=now(),

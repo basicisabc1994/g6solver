@@ -98,7 +98,7 @@ def _receipt_lines(record: ProjectRecord) -> tuple[list[dict], bool]:
     except OSError:
         raise _RemovalFailed(0) from None
     except RecordUnreadable:
-        return [], True
+        raise _RemovalFailed(0) from None
     rows, dropped = [], False
     for line in lines:
         if not line.strip():
