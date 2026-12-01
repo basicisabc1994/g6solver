@@ -1211,7 +1211,7 @@ _DERIVED_RUN = "tests that touch the changed modules"
 
 def completion(evaluated: list[dict], receipts: list[dict], runs: list[dict], skipped: list[dict], defects: list[dict],
                done: Search | None, *, artifact: str, base_commit: str, templates=None,
-               adequacy: tuple[list[dict], list[dict]] | None = None, stopped=(), proposals=None) -> dict:
+               adequacy: tuple[list[dict], list[dict]] | None = None, stopped=(), proposals=None, investigation=()) -> dict:
     """``assessment.completion``, from what ran only (the module's rules). ``templates``: the review's prepared
     template instances (``verification_templates.Prepared``); ``adequacy``: test adequacy and its mutation runs;
     ``stopped``: each search stage that stopped on an error in G6's own work (``STOPPED``); ``proposals``: what the
@@ -1237,8 +1237,9 @@ def completion(evaluated: list[dict], receipts: list[dict], runs: list[dict], sk
                                                                                           else "derived"),
                        **({"contract_provenance": found["contract_provenance"]} if "contract_provenance" in found
                           else {}),
-                       "requirements": [req["id"] for req in evaluated
-                                        if any(c["id"] == found["node"] for c in req["checks"])],
+                       "requirements": ([found["requirement"]] if found.get("provenance") == "investigator" else
+                                        [req["id"] for req in evaluated
+                                         if any(c["id"] == found["node"] for c in req["checks"])]),
                        "code": found["code"], "detail": found["detail"], "reproduction": reproduction})
     proposed = done.activities if done else []
     structural = list(templates.structural) if templates is not None else []
@@ -1266,7 +1267,8 @@ def completion(evaluated: list[dict], receipts: list[dict], runs: list[dict], sk
                       "provenance": s["contract_provenance"], "check": s["id"], "requirement": s["requirement"],
                       "result": s["activity"]["result"]} for s in structural]
     status = {req["id"]: req["status"] for req in evaluated}
-    questions = sorted([*(done.questions if done else []), *(proposals.questions if proposals else [])],
+    questions = sorted([*(done.questions if done else []), *(proposals.questions if proposals else []),
+                        *(r for r in investigation if r["disposition"] == "question")],
                        # open obligations first, then behaviour to keep (safety); a run's question before a scenario
                        key=lambda q: (status.get(q["requirement"]) == PASSED_ON_CHECKS, q["intent"] != "preserve",
                                       q.get("result") == "scenario"))

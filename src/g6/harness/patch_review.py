@@ -74,10 +74,21 @@ obligations to keep behaviour (kind ``preserve``), each not established until a 
 assumptions, with their source, in the scope. With no intent nothing of this runs.
 
 Optional ``investigation`` (Python internal input, ``g6.harness.authority``): G6-computed probe results, bound to
-stated requirements. A verified investigator symptom that failed at base and passes on the patch can lift that
+stated requirements. An investigator symptom quoting the task verbatim that failed at base and passes on the patch can lift that
 requirement's ``checks_written_with_patch`` abstention; author-written checks keep their existing rule. A reproduced
-symptom still failing is a defect. Rule and kept probes need measured admission for defect authority; otherwise
-they are questions, and unverified or unavailable executions are notes. This input launches no investigator.
+symptom still failing needs measured admission for defect authority, as do rule and kept probes; otherwise
+they are questions. A passed/failed observation with both receipts always asks at least a question.
+Unavailable executions are notes. This input launches no investigator.
+Limit: the lift of the authorship abstention still rests on a kind the model wrote; how often a
+lifted patch is wrong is not measured here, and the review wiring places the lift under class admission.
+Limit: the lift of `checks_written_with_patch` rests on a probe the investigating model wrote and
+labelled `symptom`. G6 checks that it failed at the base commit, passes on the patch and quotes the task word for
+word, not that it tests the requirement; how often it supports a wrong patch is not measured.
+Limit: G6 does not check a probe result's receipts against its own runs here, so a result that names the receipts of no run counts like a real one.
+`investigation` is internal wiring input and is never a tool argument. A later stage (W1b) binds each receipt to the
+artifact digest and the base commit of its run.
+Limit: investigator findings have no persisted check identity, so workflow check identity lists omit them and
+the card's reproduced count may not include them until probes get a persisted identity.
 
 Optional ``proposed_checks`` (verification search, ``g6.harness.verification_search``): test files the caller proposes,
 each naming a requirement and declaring an intent (``preserve`` or ``change``), checked before anything runs (an
@@ -999,6 +1010,9 @@ def review_patch(repo: str | Path, *, task: str, requirements: list[dict], tests
     Optional ``investigation`` (Python internal only): G6-computed ProbeResults bound to stated requirement ids,
     consumed by ``g6.harness.authority.Investigation``. The caller must bind receipts to confined executions on this
     final patch; never expose claimed results as tool arguments. This input runs no investigator or model.
+    Limit: G6 does not check a probe result's receipts against its own runs here, so a result that names the receipts of no run counts like a real one.
+    `investigation` is internal wiring input and is never a tool argument. A later stage (W1b) binds each receipt to the
+    artifact digest and the base commit of its run.
     """
     started = time.monotonic()
     try:
@@ -1687,10 +1701,9 @@ def _apply_investigation(readings, evaluated, reasons, defects, self_checked, *,
             reasons.append({"stage": "tier_2", "code": reading["code"], "detail": reading["detail"]})
             req.update(status=FAILED, reason=reading["detail"])
             req.pop("suggested_test", None)
-            req["checks"].append({"id": node, "provenance": "investigator", "verdict": "failed",
-                                  "detail": reading["detail"]})
+            req.setdefault("investigation_findings", []).append(reading)
             defects.append({"code": reading["code"], "node": node, "provenance": "investigator",
-                            "detail": reading["detail"], "reproduction": reading})
+                            "requirement": reading["requirement"], "detail": reading["detail"], "reproduction": reading})
     return [req for req in self_checked if req not in supported]
 
 
@@ -2025,7 +2038,12 @@ def _reply(change, evaluated, reasons, unknowns, runs, skipped, receipts, ran, g
 
     reasons = [{**r, "detail": caller_text(r['detail'], literal=False)
                 if r['code'] in {CONFIRMED_FAILED, CONFIRMED_NOT_RUN} else _one_line(r["detail"])} for r in reasons]
+    investigator_questions = [r for r in investigation or () if r["disposition"] == "question" and any(
+        reason["stage"] == "evidence" and reason["code"] == r["code"] and reason["detail"] == _one_line(r["detail"])
+        for reason in reasons)]
     unknowns = [_one_line(text) for text in unknowns]
+    if investigation:
+        unknowns.extend(_one_line(r["detail"]) for r in investigation if r["disposition"] == "note")
     follow_ups, first_action = [_one_line(text) for text in follow_ups], _one_line(first_action)
     evaluated = [{**req, **{key: _one_line(req[key]) for key in ("reason", "suggested_test")
                             if isinstance(req.get(key), str)}} for req in evaluated]
@@ -2075,14 +2093,12 @@ def _reply(change, evaluated, reasons, unknowns, runs, skipped, receipts, ran, g
         "completion": verification_search.completion(evaluated, receipts, runs, skipped, list(defects), search,
                                                      artifact=artifact, base_commit=change.base_commit,
                                                      templates=prepared, adequacy=adequacy, stopped=stopped,
-                                                     proposals=proposer)}
+                                                     proposals=proposer, **({"investigation": investigator_questions}
+                                                                           if investigation else {}))}
     if neighbourhood is not None:
         assessment["completion"]["neighbourhood"] = neighbourhood
     if investigation:
         assessment["completion"]["investigation"] = investigation
-        assessment["completion"]["open_questions"].extend(
-            r for r in investigation if r["disposition"] == "question")
-        assessment["unknowns"].extend(r["detail"] for r in investigation if r["disposition"] == "note")
     if issuer_inputs is not None:   # the one authority's statement of each requirement (G6 0.3, slice 2)
         from g6.harness import requirement_evidence
         # the review's own integrity rule: a run it does not believe is no evidence for the issuer either

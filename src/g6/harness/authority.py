@@ -5,7 +5,17 @@ This consumes the shared ProbeResult interface without importing the investigato
 does not execute probes, authenticate receipts, infer scope from a target name, or
 reuse completion_loop.reviewer_cases: that remains the K loop's parent rule.
 The caller must supply results from G6's confined runner for this final patch.
-Classes are the probe kinds variant, sibling and kept; symptom rules need no admission.
+Classes are the probe kinds symptom, variant, sibling and kept. Every finding needs admission.
+
+Limit: the lift of the authorship abstention still rests on a kind the model wrote; how often a
+lifted patch is wrong is not measured here, and the review wiring places the lift under class admission.
+Limit: the lift of `checks_written_with_patch` rests on a probe the investigating model wrote and
+labelled `symptom`. G6 checks that it failed at the base commit, passes on the patch and quotes the task word for
+word, not that it tests the requirement; how often it supports a wrong patch is not measured.
+Limit: a probe that passed at the base commit and could not run to a result on the patch is a note and does not lower the outcome.
+Limit: G6 does not check a probe result's receipts against its own runs here, so a result that names the receipts of no run counts like a real one.
+`investigation` is internal wiring input and is never a tool argument. A later stage (W1b) binds each receipt to the
+artifact digest and the base commit of its run.
 """
 from __future__ import annotations
 
@@ -77,9 +87,9 @@ class ProbeResult(_Strict):
 
 class Calibration(_Strict):
     """One development calibration record; the saved bound is descriptive only."""
-    class_: Literal["variant", "sibling", "kept"] = Field(alias="class")
-    false_alarms: int = Field(ge=0)
-    n: int = Field(gt=0)
+    class_: Literal["symptom", "variant", "sibling", "kept"] = Field(alias="class")
+    false_alarms: int = Field(ge=0, le=2**63 - 1)
+    n: int = Field(gt=0, le=2**63 - 1)
     wilson_95_upper: float = Field(ge=0, le=1, allow_inf_nan=False)
     calibration_digest: str = Field(pattern=r"^[0-9a-f]{64}$")
     date: str
@@ -125,7 +135,21 @@ def load_classes(path: str | Path | None = None) -> dict[str, dict]:
 
 def classify(result: dict | ProbeResult, *, requirement: str, admitted: bool = False,
              target_in_scope: bool | None = None) -> dict:
-    """One oracle reading. Missing execution, receipt, provenance or quote verification is a note.
+    """One table of observations; a kind selects its admitted class, never admission itself.
+
+    base    patch   kind                     quotes verbatim  disposition
+    failed  passed  symptom                  yes              positive
+    failed  passed  any other state                           note
+    failed  failed  symptom/variant/sibling  yes              finding if admitted, else question
+    failed  failed  symptom/variant/sibling  no               note
+    failed  failed  kept                                     question
+    passed  failed  variant/sibling          yes              finding if admitted, else question
+    passed  failed  variant/sibling          no               question
+    passed  failed  symptom                  either           question
+    passed  failed  kept                     yes              finding if admitted and scope is False, else question
+    passed  failed  kept                     no               question
+    passed  passed  any                                       note
+    error/not_run on either side, missing/blank receipts, or schema refusal: note.
 
     target_in_scope is supplied by the trusted caller independently of the probe; unknown
     scope is a question, as is kept behaviour inside the rule even if kept is admitted.
@@ -138,22 +162,22 @@ def classify(result: dict | ProbeResult, *, requirement: str, admitted: bool = F
     out.update(probe=one.probe.model_dump(), base=one.base, patch=one.patch,
                receipts=one.receipts.model_dump(), round=one.round,
                detail=f"{one.probe.id}: base {one.base}; patch {one.patch}")
-    if (not one.quotes_verified or one.base not in {"passed", "failed"}
+    if (one.base not in {"passed", "failed"}
             or one.patch not in {"passed", "failed"}
             or not all(r and r.strip() for r in (one.receipts.base, one.receipts.patch))):
         return {**out, "detail": out["detail"] + "; unverified quotes or unavailable executed oracle/receipts"}
-    if one.probe.kind == "symptom":
-        if one.base == "failed":
-            return {**out, "disposition": "positive" if one.patch == "passed" else "finding",
-                    "code": FIXED if one.patch == "passed" else INCOMPLETE}
-        return out
+    kind = one.probe.kind
+    if one.base == "failed" and one.patch == "passed" and kind == "symptom" and one.quotes_verified:
+        return {**out, "disposition": "positive", "code": FIXED}
     if one.patch != "failed":
-        return out
-    if one.probe.kind in {"variant", "sibling"}:
-        finding, code = admitted is True, RULE_FAILED
-    else:
-        finding = admitted is True and target_in_scope is False and one.base == "passed"
-        code = REGRESSION
+        return out if one.quotes_verified else {**out, "detail": out["detail"] +
+            "; unverified quotes or unavailable executed oracle/receipts"}
+    if one.base == "failed" and kind != "kept" and not one.quotes_verified:
+        return {**out, "detail": out["detail"] + "; unverified quotes or unavailable executed oracle/receipts"}
+    code = {"symptom": INCOMPLETE, "variant": RULE_FAILED, "sibling": RULE_FAILED, "kept": REGRESSION}[kind]
+    finding = (admitted is True and one.quotes_verified and
+               ((kind in {"symptom", "variant", "sibling"} and (one.base == "failed" or kind != "symptom"))
+                or (kind == "kept" and one.base == "passed" and target_in_scope is False)))
     if finding:
         return {**out, "disposition": "finding", "code": code}
     quoted = "; ".join(one.probe.quotes) or "none in this kept probe; confirm the issue's scope"

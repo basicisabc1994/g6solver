@@ -35,8 +35,9 @@ def classify(value=None, **kwargs):
 
 @pytest.mark.parametrize("kind,base,patch,admitted,scope,expected", [
     ("symptom", "failed", "passed", False, None, "positive"),
-    ("symptom", "failed", "failed", False, None, "finding"),
-    ("symptom", "passed", "failed", True, None, "note"),
+    ("symptom", "failed", "failed", False, None, "question"),  # R-A2
+    ("symptom", "failed", "failed", True, None, "finding"),  # R-A2
+    ("symptom", "passed", "failed", True, None, "question"),  # R-A1
     ("variant", "failed", "failed", False, None, "question"),
     ("variant", "passed", "failed", False, None, "question"),
     ("variant", "failed", "failed", True, None, "finding"),
@@ -144,7 +145,7 @@ def test_positive_evidence_only_lifts_its_requirement_with_intact_integrity(inte
 
 @pytest.mark.parametrize("changes", [{"n": 0}, {"n": True}, {"false_alarms": -1},
                                       {"calibration_digest": "missing"}, {"date": "yesterday"},
-                                      {"class": "symptom"}, {"wilson_95_upper": float("nan")}])
+                                      {"wilson_95_upper": float("nan")}])  # R-A2: symptom is admissible
 def test_loader_rejects_malformed_calibration(tmp_path, changes):
     with pytest.raises(ValueError):
         api().load_classes(calibration(tmp_path, **changes))
@@ -200,7 +201,8 @@ def test_off_preserves_every_reply_field(review_fixture, monkeypatch):
 
 @pytest.mark.parametrize("kind,base,patch,admitted,scope,outcome", [
     ("symptom", "failed", "passed", False, None, "supported_within_scope"),
-    ("symptom", "failed", "failed", False, None, "defect_detected"),
+    ("symptom", "failed", "failed", False, None, "insufficient_evidence"),  # R-A2
+    ("symptom", "failed", "failed", True, None, "defect_detected"),  # R-A2
     ("variant", "failed", "failed", False, None, "insufficient_evidence"),
     ("variant", "failed", "failed", True, None, "defect_detected"),
     ("kept", "passed", "failed", True, True, "insufficient_evidence"),
