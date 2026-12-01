@@ -79,11 +79,12 @@ def test_w2_1_a_short_name_of_the_session_folder_is_read_as_that_folder_as_the_c
     assert (saved.status, saved.reason) == ("saved", "none"), (saved.status, saved.reason)
     assert (session / "probe_custody").is_dir()
     contract = " ".join((ROOT / "docs/product_global_specs/w1_custody_contract.md").read_text(encoding="utf-8").split())
-    # LEAD NOTE 2026-12-01 (W1a follow-up, R4-5): the whole sentence, so dropping "short name", "(on Windows)" or
-    # the POSIX clause (review 4's surviving contract mutants CM2, CM3, CM5) fails here.
-    assert ("a short name, `..` or (on Windows) case variant of the two names below the home, once they exist, is "
-            "read as that same folder (unless that folder is case-sensitive, when it is `unsafe_path`). A case "
-            "variant of a name not yet made is `unsafe_path`; on POSIX a case variant is `unsafe_path`.") in contract
+    # LEAD NOTE 2026-12-01 (W1a follow-up, R4-5; reworded under follow-up review 1's F1): the whole sentence, so
+    # dropping "short name", "(on Windows)" or the POSIX clause (review 4's contract mutants CM2, CM3, CM5) fails.
+    assert ("a short name or `..` of the two names below the home, once they exist, is read as that same folder, and "
+            "so (on Windows) is a case variant of them unless the folder holding that name is case-sensitive, when "
+            "it is `unsafe_path`. A case variant of a name not yet made is `unsafe_path`; on POSIX a case variant is "
+            "`unsafe_path`.") in contract
 
 
 @pytest.mark.skipif(os.name != "nt", reason="8.3 short names are a Windows file-system feature")

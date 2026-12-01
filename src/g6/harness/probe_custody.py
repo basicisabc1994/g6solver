@@ -261,8 +261,12 @@ def load(folder, check_sha256: str) -> bytes:
             raise ValueError("io")
         path = _checked(root, root / "probe_custody" / "blobs" / (check_sha256 + ".bin"))
         return _read_bytes(path, check_sha256)
-    except (OSError, ValueError, TypeError, RecursionError, MemoryError, TimeoutError) as exc:
-        raise ValueError(_reason(exc)) from None
+    except Exception as exc:  # as save: a host object's own failure is a closed reason, read safely
+        try:
+            reason = _reason(exc)
+        except Exception:
+            reason = "io"
+        raise ValueError(reason) from None
 
 
 def record(boundary: EventBoundary, saved: Saved) -> typed_writer.WriteResult:

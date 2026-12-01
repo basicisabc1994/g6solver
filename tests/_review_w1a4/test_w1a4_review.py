@@ -239,7 +239,8 @@ def test_r4_4_a_case_variant_in_a_case_sensitive_loop_folder_is_unsafe_path_as_t
     session.mkdir()
     saved = probe_custody.save(str(session.parent / session.name.upper()), b"x", manifest())
     assert (saved.status, saved.reason) == ("error", "unsafe_path"), (saved.status, saved.reason)
-    assert "(unless that folder is case-sensitive, when it is `unsafe_path`)" in " ".join(
+    # Follow-up review 1 (F1): the rule is the folder holding the name; here the loop folder holds it.
+    assert "unless the folder holding that name is case-sensitive, when it is `unsafe_path`" in " ".join(
         CONTRACT.read_text(encoding="utf-8").split())
 
 
@@ -269,8 +270,9 @@ def test_c_case_variants_naming_the_session_not_made_yet_are_unsafe_path_and_mak
 
 
 def test_c_the_rewritten_sentence_is_in_the_contract_whole():
-    # LEAD NOTE 2026-12-01 (rulings R4-2, R4-3, R4-4): the sentence as the follow-up rewrote it, whole.
+    # LEAD NOTE 2026-12-01 (rulings R4-2, R4-3, R4-4; reworded under follow-up review 1's F1): the sentence, whole.
     text = " ".join(CONTRACT.read_text(encoding="utf-8").split())
-    assert ("a short name, `..` or (on Windows) case variant of the two names below the home, once they exist, is "
-            "read as that same folder (unless that folder is case-sensitive, when it is `unsafe_path`). A case "
-            "variant of a name not yet made is `unsafe_path`; on POSIX a case variant is `unsafe_path`.") in text
+    assert ("a short name or `..` of the two names below the home, once they exist, is read as that same folder, and "
+            "so (on Windows) is a case variant of them unless the folder holding that name is case-sensitive, when "
+            "it is `unsafe_path`. A case variant of a name not yet made is `unsafe_path`; on POSIX a case variant is "
+            "`unsafe_path`.") in text
