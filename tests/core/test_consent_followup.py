@@ -2038,6 +2038,10 @@ PATH_PLACES = {
     ('workforce/_collection_effects.py', '<module>'): (WORDS, 7, 'installed collection lookup table and source-policy comments name import paths; no child path is built'),
     ('workforce/_collection_effects.py', '__init__'): (NOT_IMPORT, 1, 'reject an absolute declared repository import root in the static source reader'),
     ('core/cloud_consent.py', '_negative_sources'): (NOT_IMPORT, 1, 'relative folders named by negative sharing decisions; never a child interpreter or import path'),
+    # I1 trial (2026-12-01): the W4 foundation's destination reader and the investigator's probe-path check
+    ('harness/protected_inventory.py', 'resolve_destination'): (NOT_IMPORT, 1, 'a tool destination made relative to the '
+                                                                               'installation root when absolute; never an import path'),
+    ('harness/investigator.py', 'test_path'): (NOT_IMPORT, 1, "a probe's relative test file path, refused when absolute"),
 }
 #: Each place that builds a G6 child's import path or names its interpreter, which decides by the rule.
 RULED = (("mcp/improve.py", "_import_path"), ("mcp/improve.py", "_pinned_python"),
