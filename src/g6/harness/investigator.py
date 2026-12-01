@@ -8,9 +8,9 @@ discover no provider. Only G6's existing confined runner executes accepted probe
 Limit: the investigator runs with the Claude session only; a patch written by Claude gets no investigation until a Codex session is built, checked against a real run, and added to the launch inventories as its own change.
 Limit: the host program tells its model the folder it runs in, so the scratch folder's path reaches the provider.
 Limit: the patch is read and masked once before the first round, and that step has no clock of its own.
-Limit: masking finds only the shapes g6.context.redact knows.
+Limit: masking finds only the secret shapes `g6.context.redact.scrub` knows; e-mail addresses, host names and IP addresses are not masked.
 Limit: _inventory still refuses any repository whose copy keeps a link (on POSIX, and on Windows where links can be made).
-Limit: text that begins with the repository's root path followed by `/` is masked even when it names something else, such as a URL path under a short root like `/api`.
+Limit: text that begins with the repository's root path followed by anything but a letter, digit, `_`, `.` or `-`, by a `.` not followed by a letter, digit or `_`, or by the end of the text is masked even when it names something else, such as a URL path under a short root like `/api`.
 Limit: names that differ only by case are treated as one file when the filesystem says they are the same file (as on Windows by default); only on a case-sensitive folder is a second such name reported as never run.
 G6 refuses a probe that spells a pytest plugin declaration or hook. The check is of spelled names; a probe is code a model wrote and runs only inside the operating-system boundary.
 """
@@ -28,6 +28,7 @@ from collections.abc import Callable, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
+from functools import partial
 from pathlib import Path, PurePosixPath
 from typing import Literal, Protocol
 
@@ -285,9 +286,13 @@ def _workspace(change: repo_tests.Change, deadline: float):
                                         base=change.base_commit) as original:
             base = workspace / "base"
             original.rename(base)
-            with repo_tests._base_revision(change, base, deadline, materialised=links.get("links_materialised")):
-                (workspace / "tests").mkdir()
-                yield workspace
+            original.mkdir()
+            # Restore patch bytes outside the workspace before the session can edit base/.
+            with repo_tests._base_revision(change, base, deadline, materialised=links.get("links_materialised"),
+                                           restore_to=original):
+                pass
+            (workspace / "tests").mkdir()
+            yield workspace
 
 
 def _tick(deadline: float) -> None:
@@ -414,7 +419,7 @@ def _public_text(value: str, roots=(), *, scrub: bool = True) -> str:
     for root in sorted(map(str, roots), key=len, reverse=True):
         for spelling in {root, root.replace("\\", "/"), root.replace("/", "\\")}:
             if spelling:
-                value = re.sub(r"(?<![\w./\\-])" + re.escape(spelling) + r"(?![\w.-])", "[LOCAL PATH]", value,
+                value = re.sub(r"(?<![\w.\\-])(?<![\w.-]/)" + re.escape(spelling) + r"(?![\w-]|\.\w)", "[LOCAL PATH]", value,
                                flags=re.IGNORECASE if os.name == "nt" else 0)
     return value
 
@@ -479,7 +484,7 @@ def _request(change, workspace, issue, diff, instruction, number, seconds, repor
                         grep=data["changed_name_grep"], context_cuts=data["context_cuts"], data=data)
 
 
-def _refuse(report: InvestigationReport, number: int, reason: str, raw=None):
+def _refuse(report: InvestigationReport, number: int, reason: str, raw=None, *, roots=()):
     if len(report.refused) >= MAX_REFUSALS:
         report.refusals_dropped += 1
         return
@@ -487,10 +492,10 @@ def _refuse(report: InvestigationReport, number: int, reason: str, raw=None):
     row = {"round": number}
     for name, value, limit in (("id", raw.get("id", ""), 64), ("path", raw.get("path", ""), 300),
                                ("reason", reason, MAX_REASON_CHARS)):
-        plain = str(value)[:limit]
-        if name in ("id", "path") and re.match(r"(?:[A-Za-z]:|[/\\])", plain):
+        plain = (value if isinstance(value, str) else "")[:limit]
+        if name in ("id", "path") and re.search(r"[A-Za-z]:[\\/]|(?:^|[\s'\"(=:])[/\\]", plain):
             plain = "[LOCAL PATH]"
-        masked = _public_text(plain)
+        masked = _public_text(plain, roots)
         report.masked_values += _mask_count(plain, masked)
         row[name] = masked[:limit]
     report.refused.append(row)
@@ -530,30 +535,32 @@ def _record_refusal(exc: Exception) -> str:
     return f"record refused ({type(exc).__name__}): {rule}"
 
 
-def _admit(workspace, before, after, report, number, seen_ids, seen_paths):
+def _admit(workspace, before, after, report, number, seen_ids, seen_paths, roots=()):
+    refuse = partial(_refuse, report, number, roots=roots)
     violations = [rel for rel, value in before.items() if after.get(rel) != value]
     additions = set(after) - set(before)
     violations.extend(rel for rel in additions if rel != "probes.json" and not rel.startswith("tests/"))
     if violations:
         for rel in sorted(set(violations)):
-            _refuse(report, number, "only new probe test files may be added; existing file or outside path changed",
-                    {"path": rel})
+            refuse("only new probe test files may be added; existing file or outside path changed", {"path": rel})
         return [], True
     manifest = workspace / "probes.json"
     if not manifest.is_file():
         if any(not rel.endswith("/") for rel in additions):
-            _refuse(report, number, "new files without probes.json")
+            refuse("new files without probes.json")
         return [], False
     try:
         if manifest.stat().st_size > MAX_MANIFEST_BYTES:
-            _refuse(report, number, "manifest exceeds byte limit")
+            refuse("manifest exceeds byte limit")
             return [], False
         raw = json.loads(manifest.read_text(encoding="utf-8"))
         if not isinstance(raw, list) or len(raw) > MAX_PROBES:
-            _refuse(report, number, "probes.json must be a bounded array of Probe records")
+            refuse("probes.json must be a bounded array of Probe records")
             return [], False
     except (OSError, ValueError, RecursionError, MemoryError) as exc:
-        _refuse(report, number, _record_refusal(exc))
+        rule = ("probes.json must be UTF-8 JSON" if isinstance(exc, UnicodeDecodeError) else
+                "probes.json could not be read" if isinstance(exc, OSError) else None)
+        refuse(f"record refused ({type(exc).__name__}): {rule}" if rule else _record_refusal(exc))
         return [], False
     accepted, claimed = [], set()
     # Pre-count duplicates: neither occurrence of a duplicate record is run.
@@ -564,28 +571,28 @@ def _admit(workspace, before, after, report, number, seen_ids, seen_paths):
             probe = Probe.model_validate(one)
             claimed.add(probe.path)
             if probe.id in seen_ids or ids.count(probe.id) > 1:
-                _refuse(report, number, "duplicate probe id", one)
+                refuse("duplicate probe id", one)
                 continue
             if probe.path.casefold() in seen_paths or paths.count(probe.path.casefold()) > 1:
-                _refuse(report, number, "existing probe path cannot be edited or reused", one)
+                refuse("existing probe path cannot be edited or reused", one)
                 continue
             if any((workspace / side / probe.path).exists() for side in ("base", "patch")):
-                _refuse(report, number, "probe would edit an existing repository file", one)
+                refuse("probe would edit an existing repository file", one)
                 continue
             path = workspace / probe.path
             if not path.resolve().is_relative_to((workspace / "tests").resolve()) or not path.is_file():
-                _refuse(report, number, "probe file is missing or outside the scratch tests folder", one)
+                refuse("probe file is missing or outside the scratch tests folder", one)
                 continue
             if path.stat().st_size > MAX_SOURCE_BYTES:
-                _refuse(report, number, "probe exceeds source byte limit", one)
+                refuse("probe exceeds source byte limit", one)
                 continue
             source = path.read_text(encoding="utf-8")
             if _plugin(source):
-                _refuse(report, number, "pytest plugin declarations and hooks are forbidden", one)
+                refuse("pytest plugin declarations and hooks are forbidden", one)
                 continue
             accepted.append((probe, source))
         except (OSError, ValueError, TypeError, SyntaxError, RecursionError, MemoryError) as exc:
-            _refuse(report, number, _record_refusal(exc), one)
+            refuse(_record_refusal(exc), one)
     for rel in sorted(additions - {"probes.json"}):
         if rel.endswith("/") or rel in claimed:
             continue
@@ -595,7 +602,7 @@ def _admit(workspace, before, after, report, number, seen_ids, seen_paths):
                 continue
         except OSError:
             pass
-        _refuse(report, number, "unmanifested probe file; never run", {"path": rel})
+        refuse("unmanifested probe file; never run", {"path": rel})
     return accepted, False
 
 
@@ -622,6 +629,22 @@ def _probe_limit(report: InvestigationReport, budget: InvestigationBudget, deadl
     if budget.run_timeout_s < verification_search.MIN_RUN_S or budget.max_runs - report.runs_used < 2:
         return "run budget"
     return ""
+
+
+def _quoted(quote: str, issue: str) -> bool:
+    """Find a normalised quote at word boundaries in the normalised issue."""
+    words = quote.split()
+    if len(words) < 3:
+        return False
+    quote = " ".join(words)
+    start = 0
+    while (hit := issue.find(quote, start)) != -1:
+        end = hit + len(quote)
+        if ((hit == 0 or not (issue[hit - 1].isalnum() or issue[hit - 1] == "_"))
+                and (end == len(issue) or not (issue[end].isalnum() or issue[end] == "_"))):
+            return True
+        start = hit + 1
+    return False
 
 
 def investigate(change: repo_tests.Change, task: str | Mapping, *, session_factory: SessionFactory,
@@ -692,16 +715,19 @@ def investigate(change: repo_tests.Change, task: str | Mapping, *, session_facto
                     try:
                         after = _inventory(workspace, deadline)
                     except ValueError as exc:
-                        _refuse(report, number, _exception("investigation unavailable", exc))
+                        _refuse(report, number, _exception("investigation unavailable", exc),
+                                roots=(*workspaces, change.repo))
                         report.stop_reason = "refused workspace edits"
                         break
-                    probes, edited = _admit(workspace, before, after, report, number, seen_ids, seen_paths)
+                    probes, edited = _admit(workspace, before, after, report, number, seen_ids, seen_paths,
+                                            (*workspaces, change.repo))
                     if edited:
                         report.stop_reason = "refused workspace edits"
                         break
                     if not probes:
                         report.stop_reason = "no new probes"
                         break
+                    issue_norm = " ".join(request.issue.split())
                     for probe, source in probes:
                         if limit := _probe_limit(report, budget, deadline):
                             report.stop_reason = limit
@@ -709,9 +735,7 @@ def investigate(change: repo_tests.Change, task: str | Mapping, *, session_facto
                         seen_ids.add(probe.id)
                         seen_paths.add(probe.path.casefold())
                         result = ProbeResult(probe=probe, quotes_verified=all(
-                            len(q.split()) >= 3 and re.search(r"(?<!\w)" + re.escape(' '.join(q.split())) + r"(?!\w)",
-                                                            ' '.join(request.issue.split())) is not None
-                            for q in probe.quotes),
+                            _quoted(q, issue_norm) for q in probe.quotes),
                             base="not_run", patch="not_run", receipts=Receipts(base=None, patch=None),
                             written_by="investigator", round=number).model_dump(mode="json")
                         # Append before execution: a refused boundary preserves the partial record.
