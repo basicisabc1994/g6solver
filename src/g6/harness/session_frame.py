@@ -202,6 +202,7 @@ class Frame:
 
     _unsaved = False
     _held = False
+    _seen_state = False
     _newest = None
     _composition = None
     _full_composition = None
@@ -497,7 +498,9 @@ class Frame:
 
     def _read_state(self):
         path = self._state_path()
-        if not os.path.lexists(path):
+        try:
+            os.lstat(path)
+        except FileNotFoundError:
             return None
         if plain_file(path).st_size > _MAX_MANIFEST_BYTES:
             raise ValueError
@@ -522,7 +525,7 @@ class Frame:
             raise
         except Exception:
             return True
-        return False
+        return self._seen_state
 
     def _restore(self):
         try:
@@ -537,6 +540,7 @@ class Frame:
                 if self._baseline is not None:
                     raise ValueError
                 return
+            self._seen_state = True
             self._held = self._held or body.get("held", False)
             self._breached = self._breached or self._held
             self._baseline = self._decode_manifest(body["baseline"])
@@ -598,6 +602,8 @@ class Frame:
 
         if not self._state_valid:
             raise ValueError("damaged frame state remains held")
+        if not policy.enabled()[0] or not self._boundary.record.run_chain(self._boundary.task, self._boundary.run).exists():
+            raise ValueError("frame record is unavailable")
         path = self._state_path()
         plain(path)
         plain(path.with_name(path.name + ".part"))
@@ -610,6 +616,7 @@ class Frame:
             if len(body.encode("utf-8")) > _MAX_MANIFEST_BYTES:
                 raise ValueError
             write_whole(path, body)
+            self._seen_state = True
 
     def snapshot(self, moment) -> SnapshotObservation:
         if self.attachments is None:

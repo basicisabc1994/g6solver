@@ -215,7 +215,7 @@ There is one saved state per project and session. The folder name is the first
 32 hex digits of SHA-256 of the session digest's UTF-8 bytes.
 The artifact contains baseline/previous manifests, snapshot write status/id, and
 the sticky boolean `held` for an observed drift whose snapshot was not stored
-or a damaged saved state seen during a save,
+or a saved state that could not be validated during a save,
 not task prose or file contents. Relative protected member names belong only in
 this local artifact, never in events. Reads and replacement refuse links and
 multiple-name files using existing storage checks; writes use the existing atomic
@@ -225,11 +225,14 @@ baseline must name the first before snapshot. Removed/stale ledger anchors hold
 learning. Ledger drift facts also restore the learning hold after process restart.
 Concurrent inconsistent sidecar replacement is not repaired into a complete claim.
 A save merges the saved hold and replaces the state under the session writer lock;
-lock or read OS errors leave the save pending.
+lock or read OS errors leave the save pending, except a file status G6 refuses
+or cannot read, which reads as held.
 The record restores the session's hold before the saved file is looked at, across
 all of its accounted runs. A stored observation is returned even if the manifest
 save fails. The frame tries a save up to three times, waiting 0.02 and 0.05 seconds
-after the first two OS errors; learning stays held until a save works. In-memory
+after the first two OS errors; each save attempt can also wait up to the session
+writer gate's 5 s timeout. A snapshot under contention can take about 20 s.
+Learning stays held until a save works. In-memory
 state survives that failure; after restart, a matching newest recorded snapshot
 supplies the previous anchor so that the same drift gets no second breach.
 The saved manifest is read and written only through a session folder that is not
