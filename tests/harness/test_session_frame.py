@@ -1907,6 +1907,32 @@ def test_f4_monitor_off_clause_is_scoped_to_drift():
             "(snapshot `off`) also sets the saved hold.") in contract
 
 
+def test_repair3_contract_sentences():
+    path = Path(__file__).resolve().parents[2] / "docs/product_global_specs/w4_frame_contract.md"
+    contract = " ".join(path.read_text(encoding="utf-8").split())
+    sentences = (
+        # repair 3 (2026-12-02): contract reworded (ruling P1)
+        "Limit: a process whose save has failed since before the saved state first existed reads a removed saved "
+        "state as not held, so removing it can lift a hold that another process of the session saved.",
+        "Corrupt/oversize/unreadable state holds learning; removing a saved state on purpose also holds learning "
+        "until a new host session.",
+        # repair 3 (2026-12-02): contract reworded (ruling P2)
+        "A save merges the saved hold and replaces the state under the session writer lock; lock or read OS errors "
+        "leave the save pending and are retried; a refused file (such as a link or a hard link), or a file status "
+        "error in the check before the lock, leaves it pending without a retry; a file status error once the lock "
+        "is held reads as held.",
+        # repair 3 (2026-12-02): contract reworded (ruling P3)
+        "A snapshot under contention can take about 30 s (up to six writer-gate waits of 5 s each), and "
+        "`learning_allowed` can add the same again.",
+        # Review 3, section 3: reuse also hides saved-state changes.
+        "Limit: inside one process, a call to `learning_allowed()` made less than 5 seconds after a stored, complete "
+        "`pre_learning` observation that matched the baseline reuses that observation: it scans nothing and writes "
+        "no event, so a protected file or the saved state changed inside those 5 seconds is not seen by that call.",
+    )
+    missing = [sentence for sentence in sentences if sentence not in contract]
+    assert not missing, "Missing contract sentences:\n" + "\n".join(missing)
+
+
 # Follow-up review 2 (2026-12-01): pending saves must fail closed.
 
 
