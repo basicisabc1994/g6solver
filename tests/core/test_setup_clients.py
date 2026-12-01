@@ -48,9 +48,9 @@ def test_setup_ends_with_the_first_review_call_when_patch_review_is_allowed(tmp_
     assert "Merging stays your decision." in setup.FIRST_REVIEW and "verified" not in setup.FIRST_REVIEW
 
 
-def test_setup_says_how_to_allow_patch_review_when_it_was_left_out(tmp_path, monkeypatch, capsys):
+def test_setup_says_how_to_allow_patch_review_when_it_was_declined(tmp_path, monkeypatch, capsys):
     setup = _registering(tmp_path, monkeypatch)
-    assert main(["setup", "--client", "codex", "--refuse-unconfined"]) == 0
+    assert main(["setup", "--client", "codex", "--refuse-unconfined", "--refuse-patch-review"]) == 0
     out = capsys.readouterr().out
     assert setup.FIRST_REVIEW not in out
     assert out.rstrip().endswith(setup.NOT_ALLOWED.format(remove="codex mcp remove g6").rstrip())

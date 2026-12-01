@@ -112,7 +112,9 @@ def _viewed(reply: Any, repo: str, task: str, where: tuple[str, ...], **given: A
 
 def finishing(finish: Any, repo: str, task: str, intent: Any = None) -> Any:
     """The compact step of a review job (``review_reply.finish``), followed by the record of that finished review and,
-    after its whole report, the view of the task."""
+    after its whole report, the view of the task. Client attribution uses the self-declared name, which is not
+    authenticated, as client_provider does."""
+    client = {"openai:codex": "codex", "anthropic:claude_code": "claude"}.get(_provider())
     started_at, began = now(), time.monotonic()
     notes = {}
     contexts = {}
@@ -181,7 +183,7 @@ def finishing(finish: Any, repo: str, task: str, intent: Any = None) -> Any:
                 contexts[job_id] = {"scope": {"base_commit": (assessment.get("scope") or {}).get("base_commit", "")},
                                     "not_checked": list(assessment.get("not_checked") or [])}
             notes[job_id] = (adapters.observe_review(repo, task, job_id, reply, started_at=started_at, finished_at=now(),
-                                                    seconds=time.monotonic() - began) if policy.enabled()[0] else "")
+                                                    seconds=time.monotonic() - began, client=client) if policy.enabled()[0] else "")
         if shapes.get(job_id, {}).get("legacy"):
             return reply
         return refresh(reply, job_id, include_view=False)
