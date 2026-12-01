@@ -66,8 +66,9 @@ is not run here, except mutation for test adequacy and old-against-new probes as
 For a selected file, "did not load the changed code" means its complete session-end module inventory contains none
 of the paths audited by ``repo_tests.changed_modules`` (production changes when present, otherwise edited tests).
 The inventory cannot see a module whose import raised, a module imported in a child process, or one removed before
-the session ended; this absence is information only. Files never started for time are named unknowns, without an
-evidence reason; selection stops between files at the checks' deadline and discards an interrupted selection.
+the session ended; this absence decides no outcome. A stated check's verdict seen in such a run reaches the issuer
+as ``changed_code_not_loaded``. Files never started for time are named unknowns, without an evidence reason;
+selection stops between files at the checks' deadline and discards an interrupted selection.
 
 Each requirement and each check says where it came from (``provenance``). A request's requirements are ``stated``, of
 kind ``requirement``; only a ``stated``, ``repository_stated`` or ``person_confirmed`` one is assessed. An ``inferred``
@@ -122,7 +123,8 @@ change between is the review's integrity problem; and a review with an integrity
 count, as the runs it does not believe are no evidence. The run again lets an operator stop and unconfirmed cleanup
 through, as every handler of the review does (``LETS_THROUGH``). Every other run of a stated check on the patch, the
 tests that touch the changed modules and their replays in a copy, adds what it saw of that check, in the order it ran
-(``_observed``), so a failure seen between two passes reaches the issuer too; none of it decides a field. Every run is
+(``_observed``), so a failure seen between two passes reaches the issuer too, as ``changed_code_not_loaded`` when
+that run's complete inventory lacks the changed code; none of it decides a field. Every run is
 read by phase, from the runner's own report, in one place (``phases_of``, ``body_of``; review 4's finding 1): only a call
 phase that ran and failed is a failure of a test's body. A set-up or teardown error is an error (``ERROR``): the review's
 own verdict counts it as ``failed``, as it always has, and the issuer is told it is unknown, never a control killed and
@@ -1919,7 +1921,7 @@ def _on_base(root, change, derived, second, deadline, runs, unknowns, reason, ro
         elif out.get("baseline") == "passed":
             uncompared(f"{shown(rel)} fails on the patch, and its run there could not be compared with its passing run at "
                        f"the base commit ({out.get('said') or out.get('patched')})")
-        elif out.get("baseline"):
+        elif out.get("baseline") in (repo_tests.FAILED, "collection_error"):
             unknowns.append(f"{shown(rel)} fails on the patch and did not pass at the base commit either "
                             f"({out['baseline']}), so G6 does not count it as a defect of this patch"
                             + (f" ({out['said']})" if out.get("said") else ""))

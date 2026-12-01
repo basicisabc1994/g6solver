@@ -15,7 +15,8 @@ with the same line endings, and the test files moved since the base; the changed
 each (``changed_lines``); and the tests the change touches (``derive_tests``: its changed test files, then every
 ``test_*.py`` file whose static imports reach a changed module, then stem matches, with a named safety ceiling).
 Selection stops between files when its caller's clock expires; oversized and OS-unreadable files are named, not read,
-and give no import edge or stem match. Each file is capped at 1,000,000 bytes before its read. A byte order mark
+and give no import edge from their own text and no stem match in it. Tests which import or name them are still
+selected. Each file is capped at 1,000,000 bytes before its read. A byte order mark
 is removed before parsing. Pytest's other default name, *_test.py, is not selected. Git is asked with the owner's
 diff settings that would change the answer turned off, and paths read literally.
 
