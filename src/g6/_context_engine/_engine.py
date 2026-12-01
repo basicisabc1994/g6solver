@@ -746,16 +746,31 @@ def fetch(acc: Access, passage_id: str, *, raw: bool = False, clock: Clock = _ut
     return {"passage": item, "withheld": [], "denied": []}, (_source(member, passage),)
 
 
-def _revoke_sharing(registration_id: str) -> list[str]:
+def _revoke_sharing(registration_id: str, *, notes: list[str] | None = None) -> list[str]:
     scope = consent_scope(registration_id)
     revoked = []
     try:
-        for row in cloud_consent.grants():
-            if row.get("source") == scope:
-                cloud_consent.revoke(scope, row["provider"])
-                revoked.append(row["provider"])
+        rows = cloud_consent.grants()
     except Exception:  # noqa: BLE001 - unreadable sharing state already denies every disclosure
-        pass
+        if notes is not None:
+            notes.append('Sharing state could not be read; sharing revocations could not be recorded. Tell the person.')
+        return []
+    for provider in sorted({row["provider"] for row in rows if row.get("source") == scope}):
+        recorded = True
+        try:
+            result = cloud_consent.revoke(scope, cloud_consent.canonical_provider(provider) or provider)
+            message = result['message']
+        except cloud_consent.NegativeNameUnsaved:
+            message = cloud_consent.half_saved_words(provider, 'revocation')
+        except cloud_consent.NegativeNameRefused as exc:
+            message = str(exc)
+        except Exception:  # noqa: BLE001 - one failed no must not stop the remaining providers
+            recorded = False
+            message = cloud_consent.unsaved_suspension_words(provider, 'revocation')
+        if recorded:
+            revoked.append(provider)
+        if notes is not None:
+            notes.append(message)
     return sorted(revoked)
 
 
@@ -764,8 +779,10 @@ def revoke(acc: Access, registration_id: str) -> dict[str, Any]:
     grant for it is revoked too. Text already delivered cannot be recalled."""
     store = ProjectStore(acc.binding)
     tombstone = store.revoke(registration_id)
+    notes: list[str] = []
+    revoked = _revoke_sharing(registration_id, notes=notes)
     return {"source": registration_id, "state": "revoked", "deny_epoch": tombstone.epoch,
-            "sharing_revoked_for": _revoke_sharing(registration_id)}
+            "sharing_revoked_for": revoked, "sharing_revocation_note": ' '.join(notes)}
 
 
 def refresh(acc: Access, registration_id: str | None = None, *, clock: Clock = _utc) -> dict[str, Any]:

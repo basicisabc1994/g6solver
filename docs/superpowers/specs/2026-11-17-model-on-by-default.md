@@ -9,6 +9,52 @@ Sandbox basetemp access remains limited; no permission or runner workaround is u
 
 ## Rule
 
+Owner ruling, 2026-11-30, replacing negative name matching:
+
+1. Any revoke or declined sharing dialog for provider P, recorded or attempted
+   and failed, suspends the calling-client exemption for P throughout this G6 home.
+   No source name, folder, root, parent or client comparison decides suspension.
+2. Suspension follows the existence of any negative in the home's ledger history
+   for P. Each revoke also withdraws every earlier grant for P, in ledger order,
+   without adding a row per withdrawn source. A later exact grant admits only its
+   source, on basis `grant`; it never resumes automatic sharing. One canonical
+   provider table joins recognised legacy spellings. An unrecognised legacy revoke
+   keeps its exact-source effect and suspends both calling-client providers, but
+   withdraws no grant. A `cloud:unknown` revoke withdraws no grant and suspends nothing.
+3. The policy first writes an ordinary revoke for the code-defined reserved source
+   `g6_calling_client_suspended`, inside its failure-veto block, before computing the
+   release's named scope. This id is never looked up as a folder and cannot be
+   granted. Older G6 reads it as an ordinary revoke for a source nobody sends.
+   A refused name leaves suspension recorded; the reply says the name was refused
+   and automatic sharing with P is now off, without claiming nothing was shared.
+   The revoke tool does not request client roots before reaching this policy path.
+4. A failed suspension write, lock or ledger read sets a process-lifetime veto,
+   keyed by ledger folder and provider, or provider alone if the folder is unknown.
+   The veto also refuses earlier grants, except grants this process records after
+   that failed no. A second failed no refuses those intervening grants too. The
+   reply says the negative could not be saved. Unreadable state refuses sends.
+5. The revoke tool accepts the same provider ids as the grant dialog and refuses
+   other spellings with `G6_E_CLOUD_CONSENT_INPUT`, before recording anything.
+   Its words give the id format and, for a recognisable spelling of the calling
+   client's provider, the exact id to use. Only revoke also accepts `cloud:unknown`:
+   it writes the named row alone, with an exact-source veto on failure and its own
+   words about a client G6 cannot name. No grant covers that client.
+6. Exact source revokes and withdrawn exact grants count as negatives for that
+   source, winning over supplied bytes and the exemption. A withdrawn grant never
+   reads as never decided for admission; its supplied input bytes are refused until
+   a later exact grant. Exact grants retain their release meaning. Tool sessions always need grants. The four
+   existing tool-less send opt-ins remain the only `calling_client=True` sites.
+   Program lookup, key-file `none`, both disable sources and SDK retries stay unchanged.
+7. Suspended send refusals retain the consent-required code. Their repair step
+   explains the earlier "no" and the need for a grant for each source. Revoke and
+   decline replies explain suspension too. The existing disclosure/status reply
+   lists each suspended provider and the first recorded negative's time. Words
+   distinguish recorded suspension from a process-local unsaved veto.
+   Knowledge add retains a declined dialog's words even when its no was half saved
+   or unsaved. Knowledge revoke attempts every provider separately, lists each
+   provider whose no was fully or half recorded, and reports each unsaved no too.
+   Over MCP the status reply is withheld without a grant of consent_metadata (see Limits).
+
 Review-one ruling: the built-in default covers tool-less completions only. Every
 host session with tools, file access, edits or a session spending budget needs its
 provider explicitly named in the key file. `host_models.session_approved` is the
@@ -64,27 +110,47 @@ model-send sites opt in. The reply-path pre-check does not opt in. Keep the dura
 disclosure before send, existing locks, source union and nested-send handling.
 Record `calling_client` as the source's disclosure basis when this exemption
 authorises it; update the existing strict basis validator for that one value.
-An existing grant continues to have basis `grant`.
+An admitted exact grant has basis `grant`.
 
-A recorded revoke or decline for the source or a containing folder and recipient
-takes precedence over the exemption. A containing-folder negative gates only that
-exemption, after the source's own decision; exact grants keep their release meaning
-for every provider, with or without a calling capture. Positive grants remain exact-scope.
-A negative writes the named scope first, exactly as in the release, for every provider.
-Only then it looks for relative folders under the server folder and each client root;
-any error resolving a root or folder skips that root and never drops the named negative.
-G6's own scope ids are never read as folders. Other names that resolve to folders also
-record those folder scopes; the reply lists the identifiers and says a folder of that
-name was recorded too. A name resolving to no folder remains an opaque id.
-If any scope write fails, every intended scope/provider pair is vetoed for this process,
-including after a partial write. Dialog declines use the same policy path; any error
-from it is reported as an unsaved decline with a veto. Positive grants are not widened.
+A recorded revoke or decline anywhere in the home's history suspends the exemption
+for its provider and withdraws every earlier grant of that provider. Exact source
+decisions still precede the exemption; grants recorded afterwards remain exact-scope.
+The suspension write precedes the release's named-scope computation
+and write. Extra relative-folder records remain solely for acceptance-pinned reply
+identifiers: after those writes, outside the consent lock, look under the server
+folder only. Refused or failed lookups and extra
+writes are skipped; they cannot change suspension or the named decision, and never
+withdraw a later grant. Save the ledger head immediately after the required named
+write; under the extra write's new lock, skip that write if the head changed. G6 scope
+ids, including the reserved suspension id, are never read as folders. A successfully
+recorded extra folder is listed, with "A folder of that name was recorded too."
+Dialog declines use the same policy path. Errors saving the required decisions
+retain a home/provider veto only if the suspension row was not saved, as well as
+any computable failed exact scope's veto. A half-saved no keeps the failed exact
+name veto; the saved suspension permits later grants recorded by other processes.
 Grant dialogs retain revision checks; an explicit decline is never dropped as stale,
-even after a concurrent grant. A revoke or decline whose write fails vetoes this scope/provider
-for one process lifetime. The reply says the decision could not be saved; a decline says
-nothing was sent, and a revoke says this process will send nothing for that pair. Cancellation,
+even after a concurrent grant. A revoke or decline whose suspension write fails suspends
+automatic sharing with that provider for one process lifetime. The reply says the decision
+could not be saved; a decline says nothing was sent, and a revoke describes this process's
+automatic-sharing veto. Cancellation,
 unavailable dialogs and invalid answers do not record a person's negative decision.
 Do not silently make an old decline a grant.
+
+A no in progress is counted for the home and provider before taking the consent
+lock. While it waits, this process refuses both grant and calling-client bases for
+that provider; preview and the grant tool also refuse an old grant while either the
+home/provider or unknown-home/provider count is positive, retaining its revision
+so the dialog opens. Exact supplied bytes keep their existing rule. The count ends only
+after the suspension append returns, or after a failed no has set its process veto.
+The required no retries Windows lock contention without an upper bound, until the
+holding process releases the lock when its admitted send ends or the process ends
+(release on process exit follows the operating system's lock semantics). Optional
+extra records, reads and sends keep their existing lock limits. Every send of this
+process waits behind the no for the lock. Other processes use the ledger until the
+suspension row lands. Meanwhile the revoke or decline call stays open in the client.
+If the client gives up the call, a started revoke thread runs on and the received
+decline's write is shielded from call cancellation: it completes or sets a failure
+veto. Cancelling a dialog itself records nothing and withdraws no grant.
 
 Keep unrecorded origins fail closed. `cloud:unknown`, absent captures, Python API
 calls and different providers keep their existing consent path. No tool argument
@@ -98,6 +164,29 @@ admission read the nearest capture owning the request's client through its paren
 
 ## Limits
 
+Limit: when a knowledge revoke reads an unknown provider spelling from a ledger grant row, its reply names that spelling, not the two calling-client providers its no suspends.
+Cost: the person must infer which clients were suspended; the reply does not describe D-3's effect on those clients.
+
+Limit: legacy `openai` and `anthropic` spellings map to the coding clients, not their API providers.
+
+Limit: over MCP, g6_disclosures and g6_cloud_grants carry the source consent_metadata, so a client whose provider has no grant of it gets them withheld, suspended_providers included; the person learns of a suspension from the revoke and decline replies and from each refused send's repair step, and learns which provider and since when only after granting consent_metadata to that provider after the "no".
+Cost: the client the person said "no" in cannot read the suspension's time without a grant to the provider they said "no" to.
+
+Limit: a revoke or received decline can wait until the process holding the consent lock releases it; G6 sets no upper bound and the client's call stays open meanwhile.
+Cost: a long admitted send can keep the no call open indefinitely; this process refuses later grant and calling-client sends while the no waits.
+
+Limit: the cross-process consent lock does not serve waiters in arrival order; a send in another process that starts after a no can take the lock first.
+Cost: that other process can admit a send from the old ledger before the suspension is written.
+
+Limit: an older G6 reading the same home still honours grants made before a no, because it does not apply the new withdrawal read rule or calling-client suspension.
+Cost: sharing a home with an older G6 can send a source whose grant the new G6 withdrew.
+
+Limit: deleting a knowledge source revokes sharing for every provider that held its grant, suspending automatic sharing and withdrawing every earlier grant of each such provider; the deletion dialog and reply do not yet say this.
+Cost: deleting one source withdraws other grants too, and the person learns it only from a later refusal.
+
+Limit: after a no whose suspension row was not saved, this process admits a new grant only if this process recorded it after that failure.
+Cost: a grant made in another process after that unsaved no is refused here until this process ends; a half-saved no does not impose this limit.
+
 The MCP client's name is self-declared, not authenticated. State that limitation
 in reply limits. This policy assumes trusted server code and same-user processes;
 it does not defend against arbitrary code running as that operating-system user.
@@ -108,16 +197,25 @@ A process controlling the server's environment, including its search path, can
 still decide which program runs; ordinary lookup does not authenticate a program.
 
 An unsaved negative veto lasts only until this process ends.
-Cost: a second process sharing the same home does not see it and can honour a recorded grant.
+Cost: another process cannot see the unsaved veto and can use recorded grants or an exemption with no recorded suspension.
 
-A revoke reply reveals whether a one-part name is a folder under the server folder or a declared root.
+One "no" brings back per-source sharing dialogs for that provider for the life of the home; no resume step is built.
+Cost: a later exact grant cannot restore automatic sharing, so each additional source needs a grant.
+
+A "no" from any client, or with no client, suspends P for every client of that G6 home.
+Cost: another client's decision can bring back per-source dialogs in the person's current client too.
+
+Suspension is as local and same-user as the rest of the sharing ledger.
+Cost: another home does not inherit it, and arbitrary code running as the same OS user can alter the ledger.
+
+A revoke reply can still reveal whether a one-part name is a folder under the server folder.
 Cost: a caller can probe that existence even when G6 cannot name the client.
 
-The unsaved-negative memo grows by one small entry per distinct failed scope/provider pair while the ledger is unavailable.
-Cost: repeated distinct failed negatives consume process memory until the process ends.
+The unsaved-negative memo grows for distinct failed home/provider and computable exact-scope/provider entries.
+Cost: repeated failed negatives across homes or names consume process memory until the process ends.
 
-A declared root given as a network share is looked at when a negative names a relative folder.
-Cost: this can contact that share and expose the lookup to its server.
+The former declared-network-share lookup limit is removed: negatives no longer look up client roots.
+The remaining best-effort server-folder lookup decides no exemption and holds no consent lock.
 
 Job snapshots retain the starting client's identity for the job's life.
 Cost: disconnecting does not end that identity; current negative decisions still win.
@@ -128,23 +226,7 @@ Cost: the client controls that breadth, and a failing or unanswered roots reques
 A relative `repo` can resolve against the client root and server folder differently.
 Cost: that mismatch only withholds a send; it supplies no additional authority.
 
-### Open after the fourth review (owner, 2026-11-30: stated here, closed by one follow-up change)
-
-The fourth security review reproduced four cases in which a person's "no" does not stop a send to the
-calling client's own provider. Its tests are kept failing in `tests/_review_md_sec4/`. The follow-up
-replaces name matching: any revoke or decline for a provider suspends the exemption for that provider.
-
-A "no" named `.`, by a path of two or more parts, or by a name with a space is dropped whole when the server folder is reached through a link.
-Cost: nothing is recorded, the reply says nothing was shared, and the folder is still sent (W-1).
-
-A revoke that names the project by its own folder name, from inside the project, records an identifier only.
-Cost: the reply says `revoked` with no word that no folder matched, and the project is still sent (W-2).
-
-A revoke whose provider is not a provider id (`codex`, `openai`) is recorded for a recipient that does not exist.
-Cost: the reply says `revoked` and the send to the real provider goes on (W-3).
-
-A "no" for a folder inside the declared repository does not withhold the exemption for the repository.
-Cost: files under that folder still leave as part of the repository's send (W-4).
+W-1 to W-4 are closed by provider-wide suspension written before name resolution (W-1, W-2, W-4) and shared provider-id validation before any revoke record (W-3); outside-sandbox acceptance remains the lead's decision.
 
 ## Bound-file change inventory
 
@@ -155,7 +237,7 @@ These bound-file changes are for the issuance window:
 | `src/g6/core/llm.py` | Per-call auto resolution, existing explicit provider authority, opt-out and kill switch; provider/reason/availability metadata and guidance. |
 | `src/g6/core/host_models.py` | Describe default host sign-in use and opt-out; preserve launch, environment and process checks. |
 | `src/g6/core/consent_callers.py` | Carry selection evidence through existing guarded callers and owned-host admission terms without bypassing classification or admission. |
-| `src/g6/core/cloud_consent.py` | Opt-in model exemption, generic scope and containing-folder negatives, durable or process-memo negative-decision veto, strict basis handling, request-owner lookup and nested model evidence; preserve send ordering and reply restrictions. |
+| `src/g6/core/cloud_consent.py` | Opt-in model exemption, generic scope, canonical provider table, historical suspension and grant withdrawal, home/provider failure veto and fresh grants, count of nos in progress and patient required writes; preserve strict bases, request-owner lookup, nested model evidence, send ordering and reply restrictions. |
 | `src/g6/core/consent_declarations.py` | Preserve `model_inputs` beside `model_sources()`'s constructed origins. |
 
 Discovery help text also changes in the merge, but is outside the computed bound-input set.

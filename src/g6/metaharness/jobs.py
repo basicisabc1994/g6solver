@@ -68,8 +68,8 @@ class Jobs:
     def start(self, operation, *, compact=None):
         capture = cloud.calling_capture()
         origin = (capture.client, frozenset(capture.supplied)) if capture is not None else (None, frozenset())
-        workspace = ((capture.client_roots, frozenset(capture.client_repositories),
-                      dict(capture.client_repository_parents)) if capture is not None else ((), frozenset(), {}))
+        workspace = ((capture.client_roots, frozenset(capture.client_repositories))
+                     if capture is not None else ((), frozenset()))
         context = copy_context()
         with self._lock:
             if sum(not job.done() for job in self._jobs.values()) >= 16:
@@ -93,7 +93,6 @@ class Jobs:
         with cloud.collect_sources() as capture:
             capture.client, capture.supplied = origin[0], set(origin[1])
             capture.client_roots, capture.client_repositories = workspace[0], set(workspace[1])
-            capture.client_repository_parents = dict(workspace[2])
             try:
                 result = operation()
                 prepare = getattr(compact, "prepare", None)
