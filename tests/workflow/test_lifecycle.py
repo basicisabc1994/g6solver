@@ -19,6 +19,59 @@ from tests.workflow.kit import OTHER_TASK, PROJECT, T0, TASK, event, started
 MARK = "ZEBRA-MARKER-7731"
 
 
+@pytest.mark.parametrize("operation", ["correct", "export"])
+def test_lc4_mcp_inspection_lock_error_keeps_the_envelope(monkeypatch, operation):
+    from g6.mcp import workflow
+
+    monkeypatch.setattr(workflow, "_project", lambda repo: PROJECT)
+    monkeypatch.setattr(lifecycle, "expire", lambda project: None)
+    monkeypatch.setattr(workflow, "_self_changes", lambda repo: [])
+    def busy(*args, **kwargs):
+        raise TimeoutError("private file name")
+    monkeypatch.setattr(lifecycle, "apply_corrections" if operation == "correct" else "export", busy)
+    reply = getattr(workflow, operation)("unused")
+    assert reply["result"]["status"] == "incomplete"
+    assert "private file name" not in json.dumps(reply)
+
+
+@pytest.mark.parametrize("name,kind", [(policy.DECISIONS, "decisions"), (policy.FEEDBACK, "feedback")])
+@pytest.mark.parametrize("partial_failure", [False, True])
+def test_lc4_expiry_keeps_the_chain_lock_through_removal(monkeypatch, name, kind, partial_failure):
+    from contextlib import contextmanager
+    from types import SimpleNamespace
+    from g6.harness.workflow import _store
+
+    path, held, removals = Path("unused") / name, [], []
+    record = SimpleNamespace(root=path.parent)
+    @contextmanager
+    def locked(target):
+        assert not held
+        held.append(target)
+        try:
+            yield
+        finally:
+            held.pop()
+    def ledger(chain):
+        assert held == [path]
+        return SimpleNamespace(entries=lambda: [{"body": {"at": "2020-01-01T00:00:00Z"}}]), False
+    def remove(paths):
+        assert held == [path]
+        assert path.with_name(path.name + policy.LOCK) not in paths
+        removals.append(paths)
+        if partial_failure:
+            raise lifecycle._RemovalFailed(1)
+        return 1
+    real_exists = os.path.lexists
+    monkeypatch.setattr(os.path, "lexists", lambda p: True if p == path else real_exists(p))
+    monkeypatch.setattr(lifecycle, "_safe_tasks", lambda record: ())
+    monkeypatch.setattr(lifecycle, "_locked", locked)
+    monkeypatch.setattr(_store, "_locked", locked)
+    monkeypatch.setattr(_store.Chain, "_ledger", ledger)
+    monkeypatch.setattr(lifecycle, "_remove", remove)
+    assert lifecycle._expire_chain_files(record, name, kind, T0) == 1
+    assert len(removals) == 1 and held == []
+
+
 @pytest.mark.parametrize("blocked", ["body", "part"])
 def test_expiry_keeps_session_events_exactly_while_their_run_body_stays(monkeypatch, blocked):
     """RV-F2 / M14: a busy body retains its session; a busy sidecar alone does not."""
@@ -37,7 +90,10 @@ def test_expiry_keeps_session_events_exactly_while_their_run_body_stays(monkeypa
     usage = index.with_name(session + policy.SESSION_ACCOUNTING)
     files = {body: b"run", part: b"stage", index: b"index", usage: b"accounting"}
     record = SimpleNamespace(root=root, tasks=lambda: (TASK,), events=lambda **kw: [observed],
-                             annotations=lambda task: ())
+                             annotations=lambda task: (),
+                             run_chain=lambda *args: SimpleNamespace(path=body, _ledger=lambda: (
+                                 SimpleNamespace(entries=lambda: [{"body": observed.to_body()}]), False)),
+                             annotation_chain=lambda task: SimpleNamespace(exists=lambda: False))
     monkeypatch.setattr(lifecycle, "ProjectRecord", lambda project: record)
     monkeypatch.setattr(lifecycle, "_locked", lambda path: nullcontext())
     monkeypatch.setattr(lifecycle, "_safe_tasks", lambda record: (TASK,))
@@ -50,7 +106,8 @@ def test_expiry_keeps_session_events_exactly_while_their_run_body_stays(monkeypa
     monkeypatch.setattr(Path, "is_dir", lambda path: path in (root, runs))
     monkeypatch.setattr(Path, "glob", lambda path, pattern: [body] if path == runs else [])
     real_stat = Path.stat
-    monkeypatch.setattr(Path, "stat", lambda path, *args, **kw: SimpleNamespace(st_mtime=T0.timestamp())
+    monkeypatch.setattr(Path, "stat", lambda path, *args, **kw: SimpleNamespace(
+                            st_mtime=T0.timestamp(), st_mtime_ns=int(T0.timestamp()) * 1_000_000_000)
                         if path == index or path == usage else real_stat(path, *args, **kw))
     monkeypatch.setattr(Path, "lstat", lambda path: SimpleNamespace(st_mode=stat.S_IFREG, st_file_attributes=0))
     monkeypatch.setattr(Path, "read_bytes", lambda path: files[path])
@@ -231,7 +288,8 @@ def test_preserving_scrub_and_failed_stage_leave_the_existing_part(monkeypatch, 
     monkeypatch.setattr(os.path, "lexists", lambda p: str(p) in files if str(p).startswith("unused") else original_exists(p))
     monkeypatch.setattr(lifecycle, "plain", lambda p: str(p) in files)
     monkeypatch.setattr(Path, "read_bytes", lambda p: files[str(p)] if str(p).startswith("unused") else original_read(p))
-    monkeypatch.setattr(Path, "stat", lambda p, *a, **kw: SimpleNamespace(st_mtime=T0.timestamp())
+    monkeypatch.setattr(Path, "stat", lambda p, *a, **kw: SimpleNamespace(
+                            st_mtime=T0.timestamp(), st_mtime_ns=int(T0.timestamp()) * 1_000_000_000 + 100)
                         if str(p).startswith("unused") else original_stat(p, *a, **kw))
     monkeypatch.setattr(Path, "mkdir", lambda p, *a, **kw: None if str(p).startswith("unused")
                         else original_mkdir(p, *a, **kw))
@@ -252,12 +310,12 @@ def test_preserving_scrub_and_failed_stage_leave_the_existing_part(monkeypatch, 
     monkeypatch.setattr(os, "open", create)
     monkeypatch.setattr(os, "fdopen", lambda *args: Handle())
     monkeypatch.setattr(os, "fsync", lambda *args: None)
-    monkeypatch.setattr(os, "utime", lambda p, value: clocks.__setitem__(str(p), value[1]))
+    monkeypatch.setattr(os, "utime", lambda p, *, ns: clocks.__setitem__(str(p), ns[1]))
     def move(source, target):
         if failed is True:
             raise OSError
         if failed == "normal_stop":
-            assert clocks.get(str(source)) == T0.timestamp()
+            assert clocks.get(str(source)) == int(T0.timestamp()) * 1_000_000_000 + 100
         files[str(target)] = files.pop(str(source))
         if failed == "normal_stop":
             raise Stop  # The file is already moved: no later utime can rescue its clock.

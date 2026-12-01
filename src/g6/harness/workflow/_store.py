@@ -27,7 +27,7 @@ CODE = "G6_E_WORKFLOW_RECORD_UNREADABLE"
 OFF_CODE = "G6_E_WORKFLOW_RECORD_OFF"
 _HEX64 = re.compile(r"[0-9a-f]{64}\Z")
 # A removal-only caller can preserve a session clock without changing the two-argument rewrite hook.
-_rewrite_mtime: ContextVar[float | None] = ContextVar("workflow_rewrite_mtime", default=None)
+_rewrite_mtime: ContextVar[int | None] = ContextVar("workflow_rewrite_mtime", default=None)
 
 
 class RecordOff(Exception):
@@ -88,7 +88,7 @@ def _replace(path: Path, text: str) -> None:
     _replace_bytes(path, text.encode("utf-8"), mtime=_rewrite_mtime.get())
 
 
-def _replace_bytes(path: Path, data: bytes, *, preserve_part: bool = False, mtime: float | None = None) -> None:
+def _replace_bytes(path: Path, data: bytes, *, preserve_part: bool = False, mtime: int | None = None) -> None:
     """Replace exact bytes; a rollback/scrub can leave an existing unreadable part untouched."""
     path.parent.mkdir(parents=True, exist_ok=True)
     # A stopped preserving write must still be discoverable by session expiry, without touching its peer's part.
@@ -102,7 +102,7 @@ def _replace_bytes(path: Path, data: bytes, *, preserve_part: bool = False, mtim
             os.fsync(handle.fileno())
         if mtime is not None:
             try:
-                os.utime(part, (mtime, mtime))
+                os.utime(part, ns=(mtime, mtime))
             except OSError:
                 pass
         os.replace(part, path)

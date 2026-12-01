@@ -7,7 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from g6.harness.workflow import session_store as ss
+from g6.harness.workflow import policy, session_store as ss
 from g6.harness.workflow.lifecycle import _prune as prune_tasks
 from tests.workflow.kit import PROJECT, TASK
 
@@ -442,10 +442,18 @@ def test_expiry_snapshot_tracks_whole_run_removal(session_lifetime, monkeypatch,
                    data={**old.data, "session_id": "b" * 64})
     monkeypatch.setattr(record, "events", lambda **kwargs: [old, recent] if retained_run else [old], raising=False)
     monkeypatch.setattr(record, "annotations", lambda task: (), raising=False)
+    class RunFile(str):
+        @property
+        def name(self):
+            return str(self)
+    run_file = RunFile("run-file")
+    monkeypatch.setattr(record, "run_chain", lambda *args: SimpleNamespace(path=run_file, _ledger=lambda: (
+        SimpleNamespace(entries=lambda: [{"body": e.to_body()} for e in record.events()]), False)), raising=False)
+    monkeypatch.setattr(record, "annotation_chain", lambda task: SimpleNamespace(exists=lambda: False), raising=False)
     monkeypatch.setattr(lc, "ProjectRecord", lambda project: record)
     times = {SESSION: [old.at], **({"b" * 64: [recent.at]} if retained_run else {})}
     monkeypatch.setattr(lc, "_session_times", lambda record: times)
-    monkeypatch.setattr(lc, "_run_files", lambda *args: ["run-file"])
+    monkeypatch.setattr(lc, "_run_files", lambda *args: [run_file])
     monkeypatch.setattr(lc, "_expire_chain_files", lambda *args: 0)
     monkeypatch.setattr(lc, "_drop_export", lambda *args: 0)
     monkeypatch.setattr(lc, "_prune", lambda *args: None)
@@ -548,7 +556,8 @@ def deletion_disk(monkeypatch):
             names = {key[len(self.key) + 1:].split("/", 1)[0] for key in files if key.startswith(self.key + "/")}
             return [self / name for name in sorted(names)]
         def stat(self):
-            return SimpleNamespace(st_mtime=T0.timestamp(), st_size=len(files[self.key]))
+            return SimpleNamespace(st_mtime=T0.timestamp(), st_mtime_ns=int(T0.timestamp()) * 1_000_000_000,
+                                   st_size=len(files[self.key]))
         def read_bytes(self):
             log.append(("read", self.key, tuple(locks)))
             return files[self.key]
@@ -581,7 +590,10 @@ def deletion_disk(monkeypatch):
     record = SimpleNamespace(project=PROJECT, root=root, events=events,
         tasks=lambda: tuple(task for task in (TASK, OTHER_TASK) if (root / "tasks" / task).is_dir()),
         annotations=lambda task: (),
+        annotation_chain=lambda task: SimpleNamespace(exists=lambda: False),
         run_chain=lambda task, run: SimpleNamespace(path=root / "tasks" / task / "runs" / (run + policy.RUN_SUFFIX),
+            _ledger=lambda: (SimpleNamespace(entries=lambda: [
+                {"body": e.to_body()} for e in events(task=task, run=run)]), False),
             files=lambda: [root / "tasks" / task / "runs" / (run + policy.RUN_SUFFIX)]))
     @contextmanager
     def lock(path):
@@ -736,10 +748,14 @@ def test_expiry_failure_or_stop_preserves_progress(deletion_disk, monkeypatch, s
             return original(*args, **kwargs)
         raise error
     if step == "annotations":
+        from tests.workflow.kit import event
         monkeypatch.setattr(d.record, "annotations", lambda task: [SimpleNamespace(at="2020-01-01T00:00:00Z")])
         note = d.root / "tasks" / TASK / "annotations.jsonl"
         d.files[str(note)] = b"old annotation"
-        monkeypatch.setattr(d.record, "annotation_chain", lambda task: SimpleNamespace(files=lambda: [note]), raising=False)
+        monkeypatch.setattr(d.record, "annotation_chain", lambda task: SimpleNamespace(
+            path=note, exists=lambda: True, files=lambda: [note], _ledger=lambda: (
+                SimpleNamespace(entries=lambda: [{"body": event(d.run, "loop_round", data={"round": 1}).to_body()}]),
+                False)), raising=False)
     if step == "receipt":
         # Guarantee real progress independently of the session snapshot's retained events.
         monkeypatch.setattr(d.lc, "_drop_export", lambda *args: 1)
@@ -833,11 +849,11 @@ def test_scrub_and_restore_preserve_session_clock(deletion_disk, monkeypatch):
         changed.append(str(path))
         replace(path, text)
     monkeypatch.setattr(_store, "_replace", write)
-    monkeypatch.setattr(d.lc.os, "utime", lambda path, times: restored.append((str(path), times)))
+    monkeypatch.setattr(d.lc.os, "utime", lambda path, *, ns: restored.append((str(path), ns)))
     d.files[str(d.usage)] = json.dumps({**accounting(), "runs": [[TASK, 1], [OTHER_TASK, 2]]}).encode()
     assert d.lc.delete(PROJECT, scope="task", ident=TASK, by="P")["status"] == "deleted"
     assert set(changed) <= {p for p, _ in restored}
-    assert all(abs(times[1] - d.now.timestamp()) <= 2 for _, times in restored)
+    assert all(times[1] == int(d.now.timestamp()) * 1_000_000_000 for _, times in restored)
 
 
 def test_first_withdrawal_removes_files_absent_before_reservation(deletion_disk, monkeypatch):
@@ -902,7 +918,7 @@ def test_lifecycle_lock_ranks_and_receipt_ownership(deletion_disk, monkeypatch, 
     if operation == "expire":
         d.lc.expire(PROJECT, now=d.now + timedelta(days=400))
     elif operation == "corrections":
-        with ordered(d.root / "corrections"):
+        with ordered(d.root / "corrections"), ordered(d.root / policy.RECEIPTS):
             write = d.lc._deletion(d.record, {"action": "delete", "scope": "task", "id": TASK, "by": "P"}, {}, d.now)
             assert write()
     else:
@@ -914,13 +930,13 @@ def test_lifecycle_lock_ranks_and_receipt_ownership(deletion_disk, monkeypatch, 
 def test_failed_pair_removal_restores_its_clock(deletion_disk, monkeypatch):
     d = deletion_disk
     times = []
-    monkeypatch.setattr(d.lc.os, "utime", lambda path, value: times.append((str(path), value[1])))
+    monkeypatch.setattr(d.lc.os, "utime", lambda path, *, ns: times.append((str(path), ns[1])))
     d.denied.add(str(d.usage))
     before = dict(d.files)
     with pytest.raises(OSError):
         d.lc._change_session_files([d.index, d.usage])
     assert d.files == before
-    assert (str(d.index), d.now.timestamp()) in times
+    assert (str(d.index), int(d.now.timestamp()) * 1_000_000_000) in times
 
 
 @pytest.mark.parametrize("damage", ["index_folder", "lock_folder"])
@@ -1485,6 +1501,13 @@ def test_expiry_does_not_subtract_legacy_session_lookalikes(deletion_disk, monke
         rows = ([legacy] if str(d.run_file) in d.files else []) + [typed, recent]
         return [row for row in rows if all(getattr(row, key) == value for key, value in kwargs.items())]
     monkeypatch.setattr(d.record, "events", events)
+    run_chain = d.record.run_chain
+    def chain(task, run):
+        result = run_chain(task, run)
+        result._ledger = lambda: (SimpleNamespace(entries=lambda: [
+            {"body": e.to_body()} for e in events(task=task, run=run)]), False)
+        return result
+    monkeypatch.setattr(d.record, "run_chain", chain)
     d.lc.expire(PROJECT, now=d.now + timedelta(days=201))
     assert str(d.index) in d.files and str(d.usage) in d.files
 
@@ -1879,3 +1902,85 @@ def test_rl_h_busy_gate_cannot_hide_a_readable_scope_reference(deletion_disk, mo
         assert d.lc.receipts(PROJECT)[0]["reason"] == "deletion_unfinished"
         monkeypatch.setattr(d.lc, "_locked", lock)
         assert d.lc.delete(PROJECT, scope="task", ident=TASK, by="P")["status"] == "deleted"
+
+
+def test_lc4_busy_discovery_without_a_retry_line_writes_nothing(deletion_disk, monkeypatch):
+    from g6.harness.workflow._store import RecordLockFailed
+
+    d = deletion_disk
+    d.files.clear()
+    d.files[str(d.root / "unrelated")] = b"keep"
+    saved = dict(d.files)
+    def busy(*args):
+        raise RecordLockFailed("its lock could not be acquired")
+    monkeypatch.setattr(d.lc, "_holds", busy)
+    result = d.lc.delete(PROJECT, scope="task", ident=TASK, by="P")
+    assert (result["status"], result["removed"]) == ("incomplete", 0)
+    assert d.files == saved
+
+
+def test_lc4_receipt_read_error_precedes_every_removal(deletion_disk, monkeypatch):
+    d = deletion_disk
+    path = d.root / policy.RECEIPTS
+    d.files[str(path)] = b"earlier receipts"
+    saved = dict(d.files)
+    read = type(path).read_bytes
+    def failed_read(self):
+        if str(self) == str(path):
+            raise OSError("transient read failure")
+        return read(self)
+    monkeypatch.setattr(type(path), "read_bytes", failed_read)
+    result = d.lc.delete(PROJECT, scope="task", ident=TASK, by="P")
+    assert (result["status"], result["removed"]) == ("incomplete", 0)
+    assert d.files == saved
+
+
+def test_lc4_export_read_and_write_share_the_receipt_lock(deletion_disk, monkeypatch):
+    d = deletion_disk
+    def tasks(record):
+        assert record is d.record
+        assert d.log[-1] == ("lock", policy.RECEIPTS)
+        return ()
+    monkeypatch.setattr(d.lc, "_safe_tasks", tasks)
+    assert str(d.lc.export(PROJECT)) == str(d.root / policy.INSPECTION)
+    writes = [row for row in d.log if row[0] == "replace"]
+    assert [row[1] for row in writes] == [str(d.root / policy.INSPECTION), str(d.root / policy.RECORD_MD)]
+    assert all(row[2] == (policy.RECEIPTS,) for row in writes)
+
+
+@pytest.mark.parametrize("action", ["annotate", "delete"])
+def test_lc4_corrections_check_and_write_share_one_receipt_hold(deletion_disk, monkeypatch, action):
+    d = deletion_disk
+    target = d.record.events()[0]
+    row = ({"action": "annotate", "target": target.event_id, "note": "a note", "by": "P"}
+           if action == "annotate" else {"action": "delete", "scope": "task", "id": TASK, "by": "P"})
+    d.files[str(d.root / policy.CORRECTIONS)] = json.dumps(
+        {"schema": d.lc.CORRECTIONS_SCHEMA, "corrections": [row]}).encode()
+    if action == "annotate":
+        def check(record, row, events, moment):
+            assert d.log[-1][0] == "read"
+            assert d.log[-1][-1] == ("corrections", policy.RECEIPTS)
+            def write():
+                # Re-entering a real receipt lock would time out; the write must still own the original hold.
+                with pytest.raises(TimeoutError):
+                    with serial(d.root / policy.RECEIPTS):
+                        pass
+                return True
+            return write
+        monkeypatch.setitem(d.lc.ACTIONS, "annotate", check)
+    lock, held = d.lc._locked, []
+    @contextmanager
+    def serial(path):
+        if path.name == policy.RECEIPTS and policy.RECEIPTS in held:
+            raise TimeoutError
+        assert path.name not in held
+        held.append(path.name)
+        try:
+            with lock(path):
+                yield
+        finally:
+            held.pop()
+    monkeypatch.setattr(d.lc, "_locked", serial)
+    result = d.lc.apply_corrections(PROJECT)
+    assert result["status"] == "applied" and result["applied"] == 1
+    assert d.log.count(("lock", policy.RECEIPTS)) == 1
