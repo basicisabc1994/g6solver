@@ -662,7 +662,7 @@ def _disk_sinks(flow: _Flow) -> list[str]:
 #: The modules a git name starts from: the reader and every module that imports it.
 ROOTS = ('g6.workforce.repo_tests', 'g6.workforce._collection_effects', 'g6.harness.patch_review', 'g6.harness.change_map',
          'g6.harness.patch_report',   # imports the selection ceiling for the report's complete ledger
-         'g6.harness.completion_loop', 'g6.harness.completion_hook',
+         'g6.harness.completion_loop', 'g6.harness.completion_hook', 'g6.harness.investigator',
          'g6.harness.verification_templates', 'g6.harness.verification_search', 'g6.harness.verification_proposer',
          'g6.harness.verification_controller', 'g6.workforce.verify', 'g6.bundles.agent_change', 'g6.mcp.review_loop',
          'g6.mcp.mission', 'g6.metaharness.coding', 'g6.code.swe_diagnostics.block', 'g6.workforce.receipt_store',
@@ -868,6 +868,17 @@ ALLOWED = {
         "a decided reading and its withholding state, data; neither is rendered here",
     "g6.workforce.repo_tests: Established(report, 'loading_unknown' if found is None else 'foreign_code' if found else '')":
         "the decided reading holds the report and ownership state as data, never display text",
+    "g6.harness.investigator: side + '/'": "side is base or patch, names G6 chose; the scan ignores control flow",
+    "g6.harness.investigator: RoundRequest(workspace=workspace, base=workspace / 'base', patch=workspace / 'patch', "
+    "repo=change.repo, issue=data['issue'], diff=data['diff'], instruction=instruction, round=number, seconds=seconds, "
+    "results=data['results'], refused=data['refused'], change_map=data['change_map'], grep=data['changed_name_grep'], "
+    "context_cuts=data['context_cuts'], data=data)":
+        "masked issue and diff, change map names written by shown_name and os.walk match paths; repo is a folder",
+    "g6.harness.completion_loop: row + '\\n'": "investigator _seen inputs hold no GitName; str.split returns plain str",
+    "g6.harness.completion_loop: Seen(rows, cuts, alike)":
+        "investigator _seen inputs hold no GitName; str.split returns plain str",
+    "g6.workforce.repo_tests: line":
+        "_seen reaches _cut_lines only with limit; investigator never passes one",
     "g6.core.git_name: ''.join((_ESCAPED.get(ch) or _octal(ch) for ch in path))": "the rule itself: the text it quotes",
     "g6.workforce.repo_tests: str.__str__(rel)": ("_on_disk: the name given to the system as given, where its bytes name "
                                                    "another file for git there: looked at, never opened; " + _NEVER_SHOWN),
