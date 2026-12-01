@@ -102,10 +102,12 @@ def test_receipt_fields_are_the_declared_minimum():
 def test_fu4_surviving_policy_sentences_stay_stated():
     text = " ".join(_DOC.read_text(encoding="utf-8").split())
     sentences = (
-        # Follow-up 2 repair 1: D2 pins the tools' two receipt-lock waits.
+        # Follow-up 2 repair 2: R2-1 includes the corrections-lock wait, with the receipt lock still busy.
         "Likewise an export or corrections started while a deletion, an expiry, another export or corrections "
-        "holds that lock waits up to the lock's timeout and then replies `incomplete`; through "
-        "g6_workflow_export and g6_workflow_correct the wait is up to twice the lock's timeout because "
+        "holds that lock can reply `incomplete`. While the receipt lock stays busy, the lock waits total "
+        "up to the lock's timeout for a direct export, or up to twice the lock's timeout for direct corrections, "
+        "which takes the corrections lock first. They total up to twice the lock's timeout for "
+        "g6_workflow_export, or up to three times the lock's timeout for g6_workflow_correct, because "
         "their expiry waits first; asking again works.",
         # Follow-up 2 repair 1: D3 pins the non-plain receipt state and its cost and way out.
         "If receipts.jsonl cannot be read because of a file error or because it is not a plain file "
@@ -114,6 +116,9 @@ def test_fu4_surviving_policy_sentences_stay_stated():
         "Cost: until receipts.jsonl is put right by hand (for example, its other name removed), deletion "
         "and expiry remove nothing from it, receipt lines past their period stay, and a deletion replies "
         "`incomplete`; once it is put right, asking again finishes the deletion.",
+        # Review 2 mutant D5: retained unreadable receipts are an exception to the retention claim.
+        "Cost: receipts can miss an expiry; this alone keeps nothing longer, except for receipt lines kept "
+        "when receipts.jsonl cannot be read, as stated above.",
         # D3: only project is named as the other scope.
         "An export written no later than that unfinished line, an export that cannot be read "
         "or parsed, or an export for any other scope (project) is dropped.",

@@ -24,6 +24,8 @@ def test_fu2r1_unreadable_reply_does_not_claim_no_prior_changes():
 
     reply = workflow._unreadable(PROJECT, rec.RecordUnreadable("its receipts cannot be read"))
     card = json.dumps(reply["warning_card"])
+    # Review 2 mutant W8: an unreadable part does not mean no part can be read.
+    assert reply["warning_card"]["message"].startswith("A part ")
     assert "nothing was changed" not in card
     assert "not a plain file" in card and "receipts.jsonl" in card and "second name" in card
     assert "put it right by hand" in card and "ask again" in card
