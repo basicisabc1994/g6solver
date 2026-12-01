@@ -226,9 +226,11 @@ baseline must name the first before snapshot. Removed/stale ledger anchors hold
 learning. Ledger drift facts also restore the learning hold after process restart.
 Concurrent inconsistent sidecar replacement is not repaired into a complete claim.
 A save merges the saved hold and replaces the state under the session writer lock;
-lock or read OS errors leave the save pending and are retried; a refused file
-(such as a link or a hard link), or a file status error in the check before the lock,
-leaves it pending without a retry; a file status error once the lock is held reads as held.
+lock or read OS errors, including a status error from the first status read once the lock is held,
+leave the save pending and are retried; a refused file (such as a link or a hard link), or a status
+error from the plain-file check before the lock, leaves it pending without a retry (a status error the
+existence test before the lock absorbs reads as no file there, and the save goes on to the lock); a
+status error from the plain-file check once the lock is held reads as held.
 The record restores the session's hold before the saved file is looked at, across
 all of its accounted runs. A stored observation is returned even if the manifest
 save fails. The frame tries a save up to three times, waiting 0.02 and 0.05 seconds

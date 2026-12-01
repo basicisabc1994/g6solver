@@ -1916,10 +1916,12 @@ def test_repair3_contract_sentences():
         "state as not held, so removing it can lift a hold that another process of the session saved.",
         "Corrupt/oversize/unreadable state holds learning; removing a saved state on purpose also holds learning "
         "until a new host session.",
-        # repair 3 (2026-12-02): contract reworded (ruling P2)
-        "A save merges the saved hold and replaces the state under the session writer lock; lock or read OS errors "
-        "leave the save pending and are retried; a refused file (such as a link or a hard link), or a file status "
-        "error in the check before the lock, leaves it pending without a retry; a file status error once the lock "
+        # repair 3 (2026-12-02): contract reworded (ruling P2); review 4 (2026-12-02): narrowed to the code's paths
+        "A save merges the saved hold and replaces the state under the session writer lock; lock or read OS errors, "
+        "including a status error from the first status read once the lock is held, leave the save pending and are "
+        "retried; a refused file (such as a link or a hard link), or a status error from the plain-file check before "
+        "the lock, leaves it pending without a retry (a status error the existence test before the lock absorbs reads "
+        "as no file there, and the save goes on to the lock); a status error from the plain-file check once the lock "
         "is held reads as held.",
         # repair 3 (2026-12-02): contract reworded (ruling P3)
         "A snapshot under contention can take about 30 s (up to six writer-gate waits of 5 s each), and "
