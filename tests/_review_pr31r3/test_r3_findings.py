@@ -231,19 +231,23 @@ def test_a_twin_install_while_a_cleanup_is_held_stops_as_the_limit_states(tmp_pa
     except OSError as exc:
         reply = f"raised: {exc}"
     # LEAD NOTE 2026-12-01 (ruling R3-3, stated limit, older than repair 2): case twins share one record and one
-    # journal; while the cleanup is held, the twin's install stops with the recovery code (its refusal does not name
-    # the journal) and removes nothing. "Elsewhere" has its own key, so it installs.
+    # journal; while the cleanup is held, the twin's install stops with the recovery code (since the installer
+    # follow-up's F3, its refusal names the journal) and removes nothing. "Elsewhere" has its own key, so it installs.
     if other == "Elsewhere":
         assert reply.startswith(install.INSTALLED), reply
     else:
         # LEAD NOTE 2026-12-01 (follow-up review 4, R4-2): these twins differ in a parent folder, so the refusal
-        # starts with the code and does not name the journal.
-        assert reply.startswith("raised: " + install.RECOVERY + ": ") and "Journal:" not in reply, reply
+        # starts with the code. LEAD NOTE 2026-12-01 (installer follow-up review 1, F3): install_files now names the
+        # journal in every recovery refusal, this one included.
+        assert reply.startswith("raised: " + install.RECOVERY + ": ") and "Journal:" in reply, reply
         assert (first / "SKILL.md").exists()
+    # LEAD NOTE 2026-12-01 (installer follow-up review 1, F3 and F4): the Limit names the personal-folder reply and
+    # says the refusal names the journal.
     assert ("Limit: in a case-sensitive folder, two destinations whose names differ only in case share one state "
             "record and one install journal; while a cleanup for one is held, an install to the other replies "
-            "G6_SKILL_NOT_INSTALLED when the two share a parent folder, and otherwise stops with "
-            "G6_SKILL_RECOVERY_REQUIRED without naming the journal; nothing is removed.") in install.__doc__
+            "G6_SKILL_NOT_INSTALLED when the two share a parent folder (G6_SKILL_KEPT_PERSONAL when the other already "
+            "holds a folder G6 did not install), and otherwise stops with G6_SKILL_RECOVERY_REQUIRED naming that "
+            "journal; nothing is removed.") in install.__doc__
 
 
 # --- controls ------------------------------------------------------------------------------------------------

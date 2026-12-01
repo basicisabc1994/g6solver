@@ -142,14 +142,19 @@ def test_a_twin_install_while_a_cleanup_is_held_stops_with_the_recovery_code(tmp
         reply = f"raised: {exc}"
     assert not second.exists() and (first / "SKILL.md").read_bytes() == b"version two\n"
     # LEAD NOTE 2026-12-01 (ruling R4-2, the Limit text corrected): twins sharing a parent folder share the staging
-    # folder, so the install replies G6_SKILL_NOT_INSTALLED; twins differing in a parent stop with the recovery code,
-    # without naming the journal. Nothing is removed in either.
+    # folder, so the install replies G6_SKILL_NOT_INSTALLED; twins differing in a parent stop with the recovery code
+    # (naming the journal since the installer follow-up's F3). Nothing is removed in either.
     if where == "leaf":
         assert reply.startswith("G6_SKILL_NOT_INSTALLED: "), reply
     else:
-        assert reply.startswith("raised: " + install.RECOVERY + ": ") and "Journal:" not in reply, reply
-    assert ("an install to the other replies G6_SKILL_NOT_INSTALLED when the two share a parent folder, and otherwise "
-            "stops with G6_SKILL_RECOVERY_REQUIRED without naming the journal; nothing is removed.") in install.__doc__
+        # LEAD NOTE 2026-12-01 (installer follow-up review 1, F3): install_files now names the journal in every
+        # recovery refusal, this one included.
+        assert reply.startswith("raised: " + install.RECOVERY + ": ") and "Journal:" in reply, reply
+    # LEAD NOTE 2026-12-01 (installer follow-up review 1, F3 and F4): the Limit names the personal-folder reply and
+    # says the refusal names the journal.
+    assert ("an install to the other replies G6_SKILL_NOT_INSTALLED when the two share a parent folder "
+            "(G6_SKILL_KEPT_PERSONAL when the other already holds a folder G6 did not install), and otherwise "
+            "stops with G6_SKILL_RECOVERY_REQUIRED naming that journal; nothing is removed.") in install.__doc__
 
 
 # --- R4-3: a draft journal is retired while its real folder still holds bytes (section 3 of review 3) -----------
@@ -174,7 +179,9 @@ def test_a_draft_journal_is_not_retired_while_its_folder_holds_bytes(tmp_path, p
     # lower-case spelling, so in a case-sensitive folder named in another case it is retired while its folder remains;
     # nothing is deleted (asserted above). Where the spellings agree, the journal is kept.
     assert pending.exists() is (project == "myproject"), (project, outcome)
-    assert ("Limit: a journal written before install journals recorded the destination's spelling is recovered at the "
+    # LEAD NOTE 2026-12-01 (installer follow-up review 1): the Limit now says it is a Windows case.
+    assert ("Limit: On Windows, a journal written before install journals recorded the destination's spelling is "
+            "recovered at the "
             "lower-case spelling, so in a case-sensitive folder it can be retired while its transaction folder "
             "remains; nothing is deleted.") in install.__doc__
 
