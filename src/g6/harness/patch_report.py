@@ -244,7 +244,15 @@ def _findings(assessment: dict) -> list[list[str]]:
         reproduction = found.get("reproduction") or {}
         head = (f"- **{FAILED.get(found.get('code'), 'A check failed')}** ({found.get('code')}) for {requirements}: "
                 f"{show(found.get('check', ''))}")
-        if reproduction.get("kind") == "static":
+        if found.get("provenance") == "investigator":
+            head = (f"- **Investigator probe failed** ({code(found.get('code'))}) for "
+                    f"{', '.join(code(r) for r in found.get('requirements', []))}: {code(found.get('check', ''))}")
+            receipts = reproduction.get("receipts") or {}
+            how = (f"  - Reproduce: investigator probe {code(found.get('check', ''))}; "
+                   f"base {code(reproduction.get('base', ''))} (receipt {code(receipts.get('base', ''))}); "
+                   f"patch {code(reproduction.get('patch', ''))} (receipt {code(receipts.get('patch', ''))}); "
+                   "the probe's text is not in this reply.")
+        elif reproduction.get("kind") == "static":
             imports = reproduction.get("imports") or [{}]
             first = imports[0]
             how = (f"  - Read from the files, no code runs: {code(first.get('file', ''))} line {first.get('line', '?')} "
@@ -293,7 +301,11 @@ def _shown(assessment: dict) -> list[list[str]]:
     for item in (assessment.get("completion") or {}).get("demonstrated", []):
         checks = item.get("checks", [])
         line = f"- {code(item.get('requirement', ''), 40)} on " + ", ".join(code(c, 80) for c in checks)
-        if item.get("kind") != "preserve" and checks and all(base.get(c) in ("failed", "timed_out") for c in checks):
+        req = next((r for r in assessment.get("requirements", []) if r.get("id") == item.get("requirement")), {})
+        if req.get("status") == "passed_on_stated_checks" and req.get("investigation_evidence"):
+            line += "; rests on investigator probe " + ", ".join(
+                code(r["probe"]["path"], 80) for r in req["investigation_evidence"])
+        elif item.get("kind") != "preserve" and checks and all(base.get(c) in ("failed", "timed_out") for c in checks):
             line += ": fails at the base commit, passes on the patch"
         items.append([line + _issuer(assessment, item.get("requirement"))])
     return items
@@ -397,6 +409,13 @@ def _steps(assessment: dict) -> list[str]:
                                if str(r.get("stage", "")).startswith(stage.get(outcome, "-"))))
     rule = RULES.get(outcome, "") + (f" ({', '.join(codes[:4])}" + (", ..." if len(codes) > 4 else "") + ")"
                                      if codes else "")
+    lifted = [r for r in requirements if r.get("status") == "passed_on_stated_checks" and r.get("investigation_evidence")]
+    if outcome == "supported_within_scope" and lifted:
+        rule = (", ".join(code(r["id"]) for r in lifted) + ": stated checks were written with the patch; each rests on "
+                "an investigator probe that failed at the base commit and passes on the patch; no other problem was found")
+    elif outcome == "defect_detected" and any(f.get("provenance") == "investigator" for f in
+            (assessment.get("completion") or {}).get("defects_reproduced", {}).get("stated_and_repository_checks", [])):
+        rule = "an admitted investigator probe failed on the patch"
     return [f"- **Proposed:** the patch {code(str(scope.get('artifact_digest', ''))[:12])} on base "
             f"{code(str(scope.get('base_commit', ''))[:12])}, {len(requirements)} requirement(s); checks from "
             f"{', '.join(who)}.",
