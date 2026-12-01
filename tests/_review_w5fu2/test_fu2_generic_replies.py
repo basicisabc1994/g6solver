@@ -54,7 +54,9 @@ def test_fu2_obs_a_read_only_regular_receipt_lock_gives_the_ask_again_replies_fo
             exported, corrected = workflow.export(repo), workflow.correct(repo)
             assert exported["result"] == {"status": "incomplete"}
             # FU4-2 (2026-12-01): the reply also names a file or lock in use.
-            assert "open or in use elsewhere" in card(exported) and "Ask again after the file is closed" in card(exported)
+            # LEAD NOTE 2026-12-02 (fu2 review 1, ruling R1-2): the export's next step now fits a busy lock too
+            # ("Ask again in a moment."); the reply still names a file or lock in use.
+            assert "open or in use elsewhere" in card(exported) and "Ask again" in card(exported)
             assert corrected["result"] == {"status": "incomplete"}
             assert "in use" in card(corrected) and "Ask again" in card(corrected)
         assert record.annotations(TASK) == () and not (record.root / policy.INSPECTION).exists()
