@@ -172,7 +172,7 @@ refused without writing record data, unless its own deletion_unfinished line is 
 request is then the retry of that deletion and completes it. A retry admitted only by its line keeps a later export
 only if no entry of `tasks[]` has `task == ident` for a task scope, or no entry of any task's `runs[]` has
 `run == ident` for a run scope. An export written no later than that unfinished line, an export that cannot be read
-or parsed, or an export for any other scope (project or a scope it does not list by id) is dropped.
+or parsed, or an export for any other scope (project) is dropped.
 The retry completes the line with its earlier count plus any export files removed. A completed line never makes
 a scope a target. If a file of the record is in use and G6 cannot tell whether anything holds the scope, nothing is removed or
 written and the reply says to ask again. Discovery checks each committed index, accounting and part
@@ -200,12 +200,13 @@ receipt line.
 Cost: receipts can miss an expiry; nothing is kept longer because of it.
 If an existing receipt lock path is not a regular file, or the receipt lock file cannot be opened at all, neither
 a deletion nor an expiry removes anything.
-When that lock path exists and `lstat` says it is not a regular file (a folder, a device or any symbolic link, even
-one to a regular file), export and corrections go on without the receipt lock, and a delete row in corrections
-removes nothing.
+When that lock path exists and `lstat` says it is not a regular file (anything but a regular file: a folder or
+junction, a device or pipe, or any symbolic link, even one to a regular file), export and corrections go on without
+the receipt lock, and a delete row in corrections removes nothing.
 In that state two exports, or an export and corrections, at the same moment can make one of them fail; asking again works.
 If that lock file is put right while such an export or corrections run is going on, a deletion started then can
 finish first, and that export or correction can still show or re-create what it removed.
+An expiry started then can likewise make that export fail; asking again works.
 Cost: deletion and expiry remove nothing until that lock file is put right by hand.
 A regular receipt lock that cannot be opened (for example a read-only file) stops export and corrections too, with
 their "ask again" replies, until the file is put right.
