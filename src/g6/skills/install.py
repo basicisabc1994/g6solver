@@ -6,7 +6,8 @@ Limit: on Windows only a symbolic link or a junction counts as a link; other rep
 Limit: file names are compared part by part without regard to case; names that differ only in Unicode normalisation are not compared.
 Limit: one install journal that cannot be read stops every install until the person moves it aside.
 Limit: a copy with no record is refreshed only when its bytes equal a tree listed in release_trees.json; any other copy with no record is kept, and so is every copy when G6's state folder is lost.
-Limit: a folder with no record at a G6 skill's name is read whole once, to compare its digest with release_trees.json.
+Limit: a folder with no record at a G6 skill's name is read whole to compare its digest with release_trees.json; a copy whose digest is listed is read whole again at each later check before it is replaced.
+Limit: in a case-sensitive folder, two destinations whose names differ only in case share one state record and one install journal; while a cleanup for one is held, an install to the other stops with G6_SKILL_RECOVERY_REQUIRED and its refusal does not name the journal.
 Limit: an edit that lands in a destination between G6's last check and its rename is kept in the transaction folder beside the destination while the destination gets the new copy; installs to that destination then stop with G6_SKILL_RECOVERY_REQUIRED until the person puts the kept folder back in the destination's place.
 Limit: on POSIX an empty folder a person creates at the destination's name between G6's last check and its rename is replaced by the installed copy.
 Limit: an install of unchanged content still replaces the folder, so on Windows it fails and changes nothing while another program holds a file in that folder open.
@@ -568,7 +569,7 @@ def recover_installs(target: Path, *, children: bool = False) -> list[str]:
                 notices.extend(_recover(folder, pending, root / f"{identity}.json", destination, skill_id))
             except OSError as exc:
                 message = str(exc)
-                if RECOVERY in message and "Journal:" not in message:
+                if message.startswith(RECOVERY + ": ") and "Journal:" not in message:
                     raise _journal_refusal(message.split(RECOVERY + ": ", 1)[1], pending) from exc
                 raise
     for notice in notices:
