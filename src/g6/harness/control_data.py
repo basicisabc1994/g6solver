@@ -2,11 +2,12 @@
 """Frozen exact-cell observations. These functions neither enforce nor train a policy."""
 from __future__ import annotations
 
-import json
 import time
 from collections.abc import Mapping
 from pathlib import Path
+from types import MappingProxyType
 
+from g6.core.decoder_limits import json_value
 from g6.core.ledger import digest
 from g6.harness.workflow.typed_schema import accepts
 from g6.harness.workflow.typed_writer import WriteResult
@@ -15,7 +16,7 @@ VERSION = 1
 MIN_N = 20
 THRESHOLD = 0.80
 MAX_TABLE_BYTES = 1024 * 1024
-FEATURE_SCHEMA = {
+_FEATURE_SCHEMA = {
     "version": VERSION,
     "language": ["python", "other"],
     "ast_kind": ["function", "method", "module", "mixed"],
@@ -24,7 +25,10 @@ FEATURE_SCHEMA = {
     # Bits are supplied by the oracle inventory; unknown bits are not inferred.
     "oracle_mask": "unsigned_safe_integer",
 }
-SCHEMA_SHA256 = digest(FEATURE_SCHEMA)
+SCHEMA_SHA256 = digest(_FEATURE_SCHEMA)
+FEATURE_SCHEMA = MappingProxyType({key: tuple(value) if type(value) is list else value
+                                   for key, value in _FEATURE_SCHEMA.items()})
+del _FEATURE_SCHEMA
 OUTCOMES = frozenset({"supported_within_scope", "defect_detected", "test_integrity_compromised",
                       "insufficient_evidence", "none"})
 TARGET = "locked_patch_oracle_correct"
@@ -45,6 +49,8 @@ def risk(text) -> str:
     """Adapt only the shared classifier's documented result; never copy its policy."""
     from g6.core.risk_signals import classify
     try:
+        if not isinstance(text, str) or not text.strip():
+            return "unknown"
         tier, _ = classify(text)
         return {"R0": "low", "R1": "medium", "R2": "high", "R3": "high"}.get(tier, "unknown")
     except Exception:
@@ -68,7 +74,7 @@ def _read(path, *, clock=time.monotonic):
             raw = stream.read(MAX_TABLE_BYTES + 1)
         if len(raw) > MAX_TABLE_BYTES or clock() - began >= 1:
             return None
-        result = json.loads(raw, object_pairs_hook=_pairs,
+        result = json_value(raw, object_pairs_hook=_pairs,
                             parse_constant=lambda _: (_ for _ in ()).throw(ValueError("nonfinite")))
         return result if type(result) is dict and clock() - began < 1 else None
     except Exception:
@@ -101,7 +107,9 @@ def _rows(table, fields, *, scope=False):
             return None
         if row["correct"] > row["n"]:
             return None
-        key = tuple(row[key] for key in fields if key not in ("n", "correct"))
+        if scope and row["schema_sha256"] != table["schema_sha256"]:
+            return None
+        key = row["scope_id"] if scope else tuple(row[key] for key in fields if key not in ("n", "correct"))
         if key in seen:
             return None
         seen.add(key)
@@ -109,7 +117,7 @@ def _rows(table, fields, *, scope=False):
 
 
 def competence(cell, registry) -> dict:
-    """Unknown is explicit in Python; the existing boolean event uses reason=unknown.
+    """The return value keeps unknown; the event marks no demonstrated coverage true.
 
     The caller supplies the registry frozen for its runner/candidate/family/phase.
     No samples from different cells are pooled.
@@ -125,8 +133,6 @@ def competence(cell, registry) -> dict:
     row = next((row for row in rows if row["scope_id"] == cell[0]), None)
     if row is None:
         return dict(outside_scope=True, n=0, reason="unseen", registry_sha256=digest(registry))
-    if row["schema_sha256"] != cell[1]:
-        return dict(unknown, reason="version_mismatch")
     reason = "low_sample" if row["n"] < MIN_N else (
         "below_threshold" if row["correct"] / row["n"] < THRESHOLD else "measured")
     return dict(outside_scope=reason != "measured", n=row["n"], reason=reason,
@@ -139,7 +145,7 @@ def cold_mode(risk, novelty, contradiction) -> tuple[str, str]:
         return "slow", "risk"
     if novelty != "seen":
         return "slow", "novelty"
-    if contradiction:
+    if contradiction is not False:
         return "slow", "contradiction"
     return "fast", "fallback"
 
@@ -175,7 +181,19 @@ def confidence(outcome, phase, family, candidate, table) -> dict:
 
 
 def advice(confidence, outside_scope, contradiction) -> dict:
-    value = confidence.get("confidence_correct") if confidence.get("available") is True else None
+    value = None
+    try:
+        if (isinstance(confidence, Mapping) and confidence.get("available") is True and
+                confidence.get("reason") == "measured" and accepts("U", confidence.get("n")) and
+                confidence.get("n") >= MIN_N and accepts("H", confidence.get("table_sha256")) and
+                accepts("P", confidence.get("confidence_correct"))):
+            value = confidence.get("confidence_correct")
+    except Exception:
+        value = None
+    try:
+        contradiction = bool(contradiction)
+    except Exception:
+        contradiction = True
     low = accepts("P", value) and value < THRESHOLD
     return dict(threshold=THRESHOLD, action="slow" if low or outside_scope is True or contradiction else "advise",
                 calibrated=False, needed="execution" if contradiction else "scope" if outside_scope is True else "unknown",
@@ -183,26 +201,47 @@ def advice(confidence, outside_scope, contradiction) -> dict:
 
 
 def write_competence(boundary, cell, registry) -> WriteResult:
-    data = competence(cell, registry)
-    # Boolean W5 row is immutable; reason carries the Python unknown state.
-    data["outside_scope"] = data["outside_scope"] is True
-    return boundary.write("competence_assessed", dict(scope_id=cell[0], **data))
+    try:
+        data = competence(cell, registry)
+        # The event means no demonstrated cell covers the change; reason distinguishes unknown.
+        data["outside_scope"] = data["outside_scope"] is not False
+        return boundary.write("competence_assessed", dict(scope_id=cell[0], **data))
+    except Exception:
+        return WriteResult("missing", missing=("internal_error",))
 
 
-def write_mode(boundary, risk, novelty, contradiction, *, competence_event, self_view_event=None) -> WriteResult:
-    mode, reason = cold_mode(risk, novelty, contradiction)
-    data = dict(mode=mode, choice_reason=reason, router_kind="cold_rule", risk=risk,
-                novelty=novelty, competence_event=competence_event)
-    if self_view_event is not None:
-        try:
-            prior = boundary.record.events(task=boundary.task, run=boundary.run)
-            if any(event.event_id == self_view_event and event.kind == "self_view" and
-                   event.data.get("session_id") == boundary.session_id for event in prior):
-                data["self_view_event"] = self_view_event
-        except Exception:
-            pass  # Unknown linkage is omitted; it cannot block or change the mode.
-    return boundary.write("mode_selected", data)
+def novelty(competence) -> str:
+    """Read the competence result's reason without trusting a caller's route word."""
+    try:
+        reason = competence.get("reason") if isinstance(competence, Mapping) else None
+        if type(reason) is str:
+            return {"measured": "seen", "unseen": "unseen"}.get(reason, "unknown")
+    except Exception:
+        pass
+    return "unknown"
+
+
+def write_mode(boundary, risk, competence, contradiction, *, competence_event, self_view_event=None) -> WriteResult:
+    try:
+        observed_novelty = novelty(competence)
+        mode, reason = cold_mode(risk, observed_novelty, contradiction)
+        data = dict(mode=mode, choice_reason=reason, router_kind="cold_rule", risk=risk,
+                    novelty=observed_novelty, competence_event=competence_event)
+        if self_view_event is not None:
+            try:
+                prior = boundary.record.events(task=boundary.task, run=boundary.run)
+                if any(event.event_id == self_view_event and event.kind == "self_view" and
+                       event.data.get("session_id") == boundary.session_id for event in prior):
+                    data["self_view_event"] = self_view_event
+            except Exception:
+                pass  # Unknown linkage is omitted; it cannot block or change the mode.
+        return boundary.write("mode_selected", data)
+    except Exception:
+        return WriteResult("missing", missing=("internal_error",))
 
 
 def write_confidence(boundary, outcome, phase, family, candidate, table) -> WriteResult:
-    return boundary.write("confidence_assessed", confidence(outcome, phase, family, candidate, table))
+    try:
+        return boundary.write("confidence_assessed", confidence(outcome, phase, family, candidate, table))
+    except Exception:
+        return WriteResult("missing", missing=("internal_error",))
