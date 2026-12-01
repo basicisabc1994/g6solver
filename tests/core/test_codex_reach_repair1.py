@@ -264,7 +264,9 @@ def registering(monkeypatch, *, get=0, add=1, client="codex"):
     monkeypatch.setattr("g6.core.outside.find_program", lambda name: "fixture-client")
     def run(command, **kw):
         commands.append(command)
-        assert kw == {"capture_output": True, "text": True, "timeout": 30}
+        # R2-7: get uses only the exit code and must not capture or decode output.
+        assert kw == ({"stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL, "timeout": 30}
+                      if command[2] == "get" else {"capture_output": True, "text": True, "timeout": 30})
         if command[2] == "get" and isinstance(get, Exception):
             raise get
         return SimpleNamespace(returncode=add if command[2] == "add" else get)
@@ -335,7 +337,8 @@ def test_readme_states_the_adopted_limits():
               "records no agent model. A Codex Stop with no prompt hook before it tests nothing, as G6 reads no "
               "Codex transcript to find the task. `g6 doctor` run in a terminal says whether patch review is allowed "
               "in its own process only; each client registration keeps its own allowance, which doctor does not read. "
-              "`--refuse-patch-review` is not remembered: a later plain setup allows the review again and says so. "
+              "`--refuse-patch-review` is not remembered: a later plain setup allows the review again and says so "
+              "when setup registers G6 anew; an entry Codex already holds keeps its allowances until you remove it. "
               "`G6_E_CODEX_HOOK_OUTPUT_UNSUPPORTED` is not reached by G6's own hook results; it guards against a "
               "result shape the adapter cannot express.")
     assert limits in readme
