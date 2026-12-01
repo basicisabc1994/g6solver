@@ -7,12 +7,13 @@ Limit: file names are compared part by part without regard to case; names that d
 Limit: one install journal that cannot be read stops every install until the person moves it aside.
 Limit: a copy with no record is refreshed only when its bytes equal a tree listed in release_trees.json; any other copy with no record is kept, and so is every copy when G6's state folder is lost.
 Limit: a folder with no record at a G6 skill's name is read whole to compare its digest with release_trees.json; a copy whose digest is listed is read whole again at each later check before it is replaced.
-Limit: in a case-sensitive folder, two destinations whose names differ only in case share one state record and one install journal; while a cleanup for one is held, an install to the other replies G6_SKILL_NOT_INSTALLED when the two share a parent folder (G6_SKILL_KEPT_PERSONAL when the other already holds a folder G6 did not install), and otherwise stops with G6_SKILL_RECOVERY_REQUIRED naming that journal; nothing is removed.
+Limit: in a case-sensitive folder, two destinations whose names differ only in case share one state record and one install journal; while a cleanup for one is held, an install to the other replies G6_SKILL_NOT_INSTALLED when the two share a parent folder (G6_SKILL_KEPT_PERSONAL when the other already holds a folder G6 did not install), and otherwise stops with G6_SKILL_RECOVERY_REQUIRED naming that journal (or installs and retires the journal, leaving the empty transaction folder, when only that empty folder is held); nothing is removed.
 Limit: On Windows, a journal written before install journals recorded the destination's spelling is recovered at the lower-case spelling, so in a case-sensitive folder it can be retired while its transaction folder remains; nothing is deleted.
 Limit: an unexpected ValueError, TypeError or KeyError during recovery is reported as a malformed transaction naming its journal; the journal is kept.
 Limit: an edit that lands in a destination between G6's last check and its rename is kept in the transaction folder beside the destination while the destination gets the new copy; installs to that destination then stop with G6_SKILL_RECOVERY_REQUIRED until the person puts the kept folder back in the destination's place.
 Limit: on POSIX an empty folder a person creates at the destination's name between G6's last check and its rename is replaced by the installed copy.
 Limit: an install of unchanged content still replaces the folder, so on Windows it fails and changes nothing while another program holds a file in that folder open.
+Limit: on POSIX, a recovery refusal whose path itself contains `Journal:` is passed on without naming the journal again.
 """
 from __future__ import annotations
 
@@ -558,7 +559,10 @@ def recover_installs(target: Path, *, children: bool = False) -> list[str]:
             pending = root / f"{key}.pending"
             if pending not in root.glob("*.pending"):
                 continue
-            journal = _load(pending)
+            try:
+                journal = _load(pending)
+            except OSError as exc:
+                raise _journal_refusal("linked transaction journal", pending) from exc
             if journal is None and not os.path.lexists(pending):
                 continue
             after = journal.get("after") if journal else None
@@ -666,12 +670,12 @@ def _install(files, target, state, pending, before, canonical_destination, skill
         _save(pending, journal)
         if present:
             if not _matches(target, before):
-                _recover(target, pending, state, canonical_destination, skill_id)
+                _recover_named(target, pending, state, canonical_destination, skill_id)
                 return KEPT
             target.rename(backup)
             incoming.rename(target)
         elif not _plain_from(target, target) or os.path.lexists(target):
-            _recover(target, pending, state, canonical_destination, skill_id)
+            _recover_named(target, pending, state, canonical_destination, skill_id)
             return KEPT
         else:
             incoming.rename(target)
@@ -683,7 +687,7 @@ def _install(files, target, state, pending, before, canonical_destination, skill
                 # moved. Never turn these personal hashes into install authority.
                 journal["personal_return"] = {"tree": _tree(backup)}
                 _save(pending, journal)
-                _recover(target, pending, state, canonical_destination, skill_id)
+                _recover_named(target, pending, state, canonical_destination, skill_id)
                 return KEPT
             raise OSError(f"{RECOVERY}: retained changed earlier tree at {backup}")
         _save(state, after)
@@ -691,7 +695,7 @@ def _install(files, target, state, pending, before, canonical_destination, skill
         _save(pending, journal)
     except BaseException:
         # Read the durable phase: a raised write may already have replaced its file.
-        _recover(target, pending, state, canonical_destination, skill_id)
+        _recover_named(target, pending, state, canonical_destination, skill_id)
         raise
     notices = _cleanup(staging, pending, journal)
     return ": ".join([UPDATED if present else INSTALLED, *notices])
