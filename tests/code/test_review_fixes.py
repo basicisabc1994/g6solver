@@ -343,6 +343,8 @@ def test_patch_reads_confined_and_bounded(tmp_path, monkeypatch, kind, changed):
         # LEAD NOTE 2026-12-01 (lane B ruling D-6 B / R-F5): an unchanged Python file over the read cap is noted and
         # patch_check still answers; the bound holds, as nothing outside the repository is opened (asserted below).
         assert out["completion_state"] == "qualified-draft", out
+        assert "test_external.py: exceeds 1000000 bytes; not read" in out["selection_notes"]
+        assert "test_external.py" not in out["tests_to_run"]
     else:
         assert out["completion_state"] == "blocked-escalated"
         assert out["code"] in ("G6_E_CODE_OUTSIDE_ROOT", "G6_E_CODE_PATH_INVALID")
