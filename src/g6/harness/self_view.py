@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import hashlib
+import math
 from collections.abc import Sequence
 from dataclasses import asdict, dataclass
+from types import MappingProxyType
 
 from g6.core.ledger import canonical
 from g6.harness.workflow.diagnose import RESULTS, RULES
@@ -15,12 +17,12 @@ MAX_EVENTS = 2000
 MAX_SECONDS = 1.0
 INVENTORIES = ("requirements", "predictions", "checks", "hypotheses", "retained", "control", "budget", "tool_use")
 # W2A-P3: only the recheck join treats these diagnose/registry spellings alike.
-_OBSERVABLE_JOIN = {
+_OBSERVABLE_JOIN = MappingProxyType({
     "accepted_check_at_base_commit": "accepted_check_at_base_commit",
     "next_run_after_the_setup_is_changed": "next_run_after_setup_is_changed",
     "next_review_after_the_answer": "next_review_after_answer",
     "next_round_after_the_intent_is_stated": "next_round_after_intent_stated",
-}
+})
 
 
 @dataclass(frozen=True)
@@ -36,6 +38,7 @@ class Predictions:
     checked: int | None = None
     failed: int | None = None
     failed_not_rechecked: tuple[str, ...] | None = None
+    failed_not_rechecked_count: int | None = None
 
 
 @dataclass(frozen=True)
@@ -125,7 +128,7 @@ def _prediction_counts(events, checkpoint):
     """
     rules = {rule.name: rule for rule in RULES}
     explanations = {code for rule in RULES for code, _ in rule.explanations}
-    observations = {expected for rule in RULES for _, expected in rule.explanations} | {"unknown"}
+    observations = {expected for rule in RULES for _, expected in rule.explanations}
     # The session frame binds the task/run, even if foreign rows precede it.
     frame = next((e for e in events if e.kind == "session_open" and e.data.get("w_version") == 1), None)
     if frame is None:
@@ -167,6 +170,9 @@ def _prediction_counts(events, checkpoint):
                 if observable in _OBSERVABLE_JOIN.values():
                     checks[(ident, observable)] = index
 
+    if any(ident not in predictions for ident in reassessments):
+        unreadable.update(("predictions", "hypotheses"))
+        return Predictions(), Hypotheses(), set(), unreadable, False
     if not observed:
         return Predictions(), Hypotheses(), sources, unreadable, False
     checked = failed = standing = refuted = 0
@@ -190,7 +196,7 @@ def _prediction_counts(events, checkpoint):
             if recheck <= latest[0]:
                 # Only event ids may leave this reducer, never the legacy id.
                 unrechecked.append(own.event_id)
-    return (Predictions(len(predictions), checked, failed, tuple(unrechecked[:50])),
+    return (Predictions(len(predictions), checked, failed, tuple(unrechecked[:50]), len(unrechecked)),
             Hypotheses(standing, refuted), sources, unreadable, True)
 
 
@@ -202,9 +208,16 @@ def self_view(events, history=_empty_history, *, clock) -> SelfView:
     History is read-only and cannot add prior-session counts to this session.
     """
     try:
-        began = clock()
-        if not isinstance(events, Sequence):
+        if isinstance(events, (str, bytes, bytearray, memoryview)) or not isinstance(events, Sequence):
             return SelfView()
+        began = clock()
+
+        def late():
+            reading = clock()
+            reading_finite = math.isfinite(reading)
+            began_finite = math.isfinite(began)
+            return not reading_finite or not began_finite or reading - began >= MAX_SECONDS
+
         bounds = ["events"] if len(events) > MAX_EVENTS else []
         selected = events[-MAX_EVENTS:]
         repository = selected[0].project if selected else ""
@@ -212,9 +225,8 @@ def self_view(events, history=_empty_history, *, clock) -> SelfView:
         held = []
         sessions = set()
         for event in selected:
-            if clock() - began >= MAX_SECONDS:
-                bounds.append("time")
-                break
+            if late():
+                return SelfView(status="partial", events_read=len(held), bounds=(*bounds, "time"))
             if not accepts("H", event.event_id) or event.project != repository:
                 return SelfView()
             session = event.data.get("session_id")
@@ -226,14 +238,16 @@ def self_view(events, history=_empty_history, *, clock) -> SelfView:
                 return SelfView()
             held.append(event)
         def checkpoint():
-            if clock() - began >= MAX_SECONDS:
+            if late():
                 raise _TimeBound
         try:
             result = _reduce(held, tuple(bounds), checkpoint)
         except _TimeBound:
             return SelfView(status="partial", events_read=len(held), bounds=tuple(dict.fromkeys([*bounds, "time"])))
-        if clock() - began >= MAX_SECONDS and "time" not in result.bounds:
-            return SelfView(status="partial", events_read=len(held), bounds=tuple([*bounds, "time"]))
+        if late() and "time" not in result.bounds:
+            timed_bounds = tuple(name for name in ("events", "time", "record_storage", "record_events")
+                                 if name == "time" or name in result.bounds)
+            return SelfView(status="partial", events_read=len(held), bounds=timed_bounds)
         return result
     except Exception:
         return SelfView()
@@ -249,6 +263,7 @@ def _reduce(events, bounds, checkpoint):
     if prediction_observed:
         observed.update(("predictions", "hypotheses"))
     requirements = {}
+    requirement_rows = 0
     inventory = None
     inventory_id = None
     latest = {}
@@ -257,6 +272,7 @@ def _reduce(events, bounds, checkpoint):
     retrieved, reused, retained_findings = set(), set(), set()
     findings, repaired = {}, set()
     repeated = None
+    record_bounds = set()
     reuse_observed = False
     mode = scope = action = budget = "unknown"
 
@@ -282,11 +298,14 @@ def _reduce(events, bounds, checkpoint):
             inventory = data
             inventory_id = event.event_id
             requirements = {}
+            requirement_rows = 0
             observed.add("requirements")
             latest_source(event)
         elif kind == "intent_requirement" and accepts("H", data.get("requirement_sha256")):
             if inventory is not None and data.get("inventory_event", inventory_id) == inventory_id:
-                requirements[data["requirement_sha256"]] = event
+                requirement_rows += 1
+                if data.get("valid", True) is True:
+                    requirements[data["requirement_sha256"]] = event
         elif kind == "check_recorded":
             observed.add("checks")
             if (data.get("completed") is True and data.get("verdict") in ("passed", "failed") and
@@ -309,14 +328,16 @@ def _reduce(events, bounds, checkpoint):
                 source(event)
         elif kind == "memory_retrieved":
             observed.add("retained")
-            retrieved.add(event.event_id)
-            source(event)
+            if data.get("admitted") is True:
+                retrieved.add(event.event_id)
+                source(event)
         elif kind == "memory_reused":
             reuse_observed = True
             observed.add("retained")
             retrieval = earlier(data.get("retrieval_event"), event, "memory_retrieved")
             check = earlier(data.get("check_event"), event, "check_recorded")
-            if (retrieval and check and check.event_id in executed and data.get("complete") is True and
+            if (retrieval and retrieval.event_id in retrieved and check and check.event_id in executed and
+                    data.get("complete") is True and
                     data.get("check_sha256") == retrieval.data.get("check_sha256") == check.data["check_sha256"]):
                 reused.add(data["check_event"])
                 source(event)
@@ -341,10 +362,16 @@ def _reduce(events, bounds, checkpoint):
             observed.add("budget")
             budget = _budget(data)
             latest_source(event)
-        elif kind == "loop_observed" and data.get("unchanged_patch") is True and accepts("U", data.get("repeats")):
-            repeated = data["repeats"]
+        elif (kind == "loop_observed" and type(data.get("unchanged_patch")) is bool and
+              accepts("U", data.get("repeats"))):
+            repeated = data["repeats"] if data["unchanged_patch"] else 0
+            if kind in latest:
+                sources.discard(latest[kind])
+            latest[kind] = event.event_id
             if repeated:
                 source(event)
+        elif kind == "limit_reached" and data.get("category") in ("storage", "events"):
+            record_bounds.add("record_" + data["category"])
         elif kind == "protected_tool" and data.get("status") == "observed":
             observed.add("tool_use")
 
@@ -354,23 +381,29 @@ def _reduce(events, bounds, checkpoint):
         data = event.data
         check = earlier(data.get("patch_check_event"), event, "check_recorded")
         requirement = data.get("requirement_sha256")
-        if (requirement in requirements and check and check.event_id in executed and
+        if (accepts("H", requirement) and requirement in requirements and check and check.event_id in executed and
                 check.data["check_sha256"] == data.get("check_sha256")):
             checked_requirements.add(requirement)
             source(event)
             if (data.get("admitted") is True and data.get("disposition") == "positive" and
                     check.data.get("side") == "patch" and check.data["verdict"] == "passed"):
                 established.add(requirement)
+    for ident in findings:
+        checkpoint()
+        requirement = by_id[ident].data.get("requirement_sha256")
+        if accepts("H", requirement):
+            established.discard(requirement)
     req = Requirements()
     if inventory is not None:
         for event in requirements.values():
             source(event)
-        req = Requirements(inventory["count"], len(checked_requirements) if "checks" in observed else None,
+        req = Requirements(len(requirements), len(checked_requirements) if "checks" in observed else None,
                            tuple(sorted(set(requirements) - established)))
-        if inventory.get("status") != "complete" or len(requirements) != inventory["count"]:
+        if inventory.get("status") != "complete" or requirement_rows != inventory["count"]:
             observed.discard("requirements")
             req = Requirements(inventory["count"], len(checked_requirements) if "checks" in observed else None, None)
 
+    bounds = (*bounds, *(name for name in ("record_storage", "record_events") if name in record_bounds))
     missing = tuple(name for name in INVENTORIES if name not in observed or name in unreadable)
     source_ids = tuple(event.event_id for event in reversed(events) if event.event_id in sources)
     # Duplicate occurrence ids cannot inflate the bounded source trace.
@@ -409,7 +442,7 @@ def summary(view) -> str:
             "G6's record of this session.\n"
             f"Status {_literal(view.status, ('complete', 'partial', 'unavailable'))}. "
             f"Requirements {_number(r.total)}; checked {_number(r.with_executed_check)}; not established {_count(r.not_established)}.\n"
-            f"Predictions {_number(p.made)}; checked {_number(p.checked)}; failed {_number(p.failed)}; unrechecked {_count(p.failed_not_rechecked)}.\n"
+            f"Predictions {_number(p.made)}; checked {_number(p.checked)}; failed {_number(p.failed)}; unrechecked {_number(p.failed_not_rechecked_count)}.\n"
             f"Checks {_number(c.executed)}; open {_number(c.findings_open)}; repaired {_number(c.repaired)}; repeated {_number(c.repeated_unchanged)}.\n"
             f"Hypotheses standing {_number(h.standing)}; refuted {_number(h.refuted)}. "
             f"Retained retrieved {_number(k.retrieved)}; executed {_number(k.executed)}; findings {_number(k.findings)}.\n"
@@ -427,16 +460,15 @@ def summary(view) -> str:
 
 
 def write(boundary, view, *, point, delivered, summary) -> WriteResult:
-    """Exactly one typed write. W2b owns immutable summary artifact storage/delivery."""
-    data = dict(point=point, view_sha256=view.view_sha256, status=view.status, events_read=view.events_read,
-                sources=view.sources, truncated=view.truncated, delivered=delivered, summary_chars=0)
-    if view.status == "unavailable":
-        data["delivered"] = "none"
-    if data["delivered"] != "none":
-        # Never hash caller text as if it came from the template.
-        expected = globals()["summary"](view)
-        if summary != expected:
-            data["delivered"] = "none"
-        else:
+    """At most one typed write. W2b owns summary artifact storage and delivery."""
+    try:
+        data = dict(point=point, view_sha256=view.view_sha256, status=view.status, events_read=view.events_read,
+                    sources=view.sources, truncated=view.truncated, delivered=delivered, summary_chars=0)
+        if delivered != "none":
+            expected = globals()["summary"](view)
+            if type(summary) is not str or summary != expected:
+                return WriteResult("missing", missing=("field_type",))
             data.update(summary_sha256=hashlib.sha256(summary.encode("utf-8")).hexdigest(), summary_chars=len(summary))
-    return boundary.write("self_view", data)
+        return boundary.write("self_view", data)
+    except Exception:
+        return WriteResult("missing", missing=("internal_error",))

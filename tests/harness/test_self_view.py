@@ -176,8 +176,10 @@ def test_delivered_summary_hash_and_unavailable_never_delivers():
     api().write(boundary, result, point="prompt", delivered="prompt_context", summary=text)
     assert calls[-1][1]["summary_sha256"] == hashlib.sha256(text.encode()).hexdigest()
     assert calls[-1][1]["summary_chars"] == len(text)
-    api().write(boundary, api().SelfView(), point="stop", delivered="stop_reason", summary=text)
-    assert calls[-1][1]["delivered"] == "none"
+    # R-S5 (D-8): text that is not this view's template is refused, nothing is stored and nothing is rewritten.
+    before = len(calls)
+    refused = api().write(boundary, api().SelfView(), point="stop", delivered="stop_reason", summary=text)
+    assert (refused.status, refused.missing) == ("missing", ("field_type",)) and len(calls) == before
 
 
 def test_incomplete_budget_overrides_older_complete_budget():
@@ -253,7 +255,8 @@ def test_ruling_prediction_counts(result, checked, failed, standing, refuted):
 def test_ruling_two_hypotheses_mixed():
     first, second = prediction(), prediction("c" * 32)
     got = view([first, second, reassessed("retained"), reassessed("retired", "c" * 32)])
-    assert got.predictions == api().Predictions(2, 2, 1, (second.event_id,))
+    # R-S1 (D-3): the full count beside the capped list
+    assert got.predictions == api().Predictions(2, 2, 1, (second.event_id,), 1)
     assert got.hypotheses == api().Hypotheses(1, 1)
 
 
@@ -272,7 +275,8 @@ def test_ruling_latest_and_recheck_use_record_order():
     failed = reassessed("revised", at="2026-11-30T00:00:04Z")
     check = observed_check("b" * 32, at="2026-11-30T00:00:01Z")
     got = view([own, reassessed("retained", at="2026-11-30T00:00:05Z"), check, failed])
-    assert got.predictions == api().Predictions(1, 1, 1, (own.event_id,))
+    # R-S1 (D-3): the full count beside the capped list
+    assert got.predictions == api().Predictions(1, 1, 1, (own.event_id,), 1)
     assert view([own, failed, check]).predictions.failed_not_rechecked == ()
     assert view([own, failed, reassessed("unresolved")]).hypotheses == api().Hypotheses(1, 0)
 
@@ -282,20 +286,22 @@ def test_ruling_task_and_run_scope(foreign):
     # The frame, rather than the first legacy row, supplies the binding.
     got = view([prediction("c" * 32, **foreign), session_frame(), prediction(),
                 reassessed("retired", "c" * 32, **foreign), reassessed("retained")])
-    assert got.predictions == api().Predictions(1, 1, 0, ())
+    # R-S1 (D-3): the full count beside the capped list
+    assert got.predictions == api().Predictions(1, 1, 0, (), 0)
     assert got.hypotheses == api().Hypotheses(1, 0)
     # Foreign observations must not clear this run's unrechecked failure either.
     got = view([session_frame(), prediction(), reassessed("revised"), observed_check("b" * 32, **foreign)])
     assert got.predictions.failed_not_rechecked
 
 
-def test_ruling_absence_stays_unknown_and_reassessment_alone_is_observed():
+def test_ruling_absence_stays_unknown_and_reassessment_alone_stays_unknown():
     empty = view([session_frame()])
     assert empty.predictions == api().Predictions() and empty.hypotheses == api().Hypotheses()
     assert "predictions" in empty.not_observed and "hypotheses" in empty.not_observed
+    # R-S2 (D-1): a reassessment whose predictions are not among the events leaves both inventories unknown.
     got = view([session_frame(), reassessed("unresolved")])
-    assert got.predictions == api().Predictions(0, 0, 0, ())
-    assert got.hypotheses == api().Hypotheses(0, 0)
+    assert got.predictions == api().Predictions() and got.hypotheses == api().Hypotheses()
+    assert got.status == "partial" and {"predictions", "hypotheses"} <= set(got.not_observed)
 
 
 @pytest.mark.parametrize("bad_kind,field", [
@@ -307,7 +313,8 @@ def test_ruling_unreadable_closed_value_is_not_counted(bad_kind, field):
     bad = prediction("c" * 32) if bad_kind == "prediction" else reassessed("retired")
     bad.data[field] = "PLANTED_OUTSIDE_LITERALS"
     got = view([prediction(), bad])
-    assert got.predictions == api().Predictions(1, 0, 0, ())
+    # R-S1 (D-3): the full count beside the capped list
+    assert got.predictions == api().Predictions(1, 0, 0, (), 0)
     assert got.hypotheses == api().Hypotheses(1, 0)
     assert got.status == "partial"
     assert "predictions" in got.not_observed and "hypotheses" in got.not_observed
@@ -430,7 +437,8 @@ def test_ruling_reads_actual_diagnose_writers(rule_name):
                      result=rule.explanations[1][1], at="2026-11-30T00:00:01Z")
     assert reassess(record, "b" * 64, hypothesis.id, [check], at="2026-11-30T00:00:02Z") == "revised"
     got = view(rows)
-    assert got.predictions == api().Predictions(1, 1, 1, (rows[1].event_id,))
+    # R-S1 (D-3): the full count beside the capped list
+    assert got.predictions == api().Predictions(1, 1, 1, (rows[1].event_id,), 1)
     assert got.hypotheses == api().Hypotheses(1, 0)
 
 
@@ -470,7 +478,8 @@ def test_base_pass_cannot_repair_a_patch_finding():
 
 
 def test_retained_execution_requires_matching_check_identity():
-    retrieval = event("memory_retrieved", entry_sha256="a" * 64, check_sha256="b" * 64)
+    # R-N1 (D-18): only an admitted retrieval can be reused
+    retrieval = event("memory_retrieved", entry_sha256="a" * 64, check_sha256="b" * 64, admitted=True)
     check = event("check_recorded", check_sha256="c" * 64, completed=True, verdict="passed")
     reused = event("memory_reused", retrieval_event=retrieval.event_id, check_event=check.event_id,
                    check_sha256="b" * 64, complete=True, result="passed")
@@ -485,3 +494,306 @@ def test_base_check_link_cannot_establish_a_patch_requirement():
     authority = event("authority_decision", requirement_sha256=req, check_sha256="b" * 64,
                       patch_check_event=check.event_id, admitted=True, disposition="positive")
     assert view([inventory, requirement, check, authority]).requirements.not_established == (req,)
+
+
+# Repair 1 (review 1 of 8a8a758d)
+def complete_rows():
+    rows = [session_frame(), prediction(), reassessed("retained"),
+            event("requirement_inventory", count=0, status="complete"),
+            event("check_recorded", completed=False), event("memory_retrieved", admitted=False),
+            event("mode_selected", mode="fast"), event("budget_snapshot", scope="session", complete=False),
+            event("protected_tool", status="observed")]
+    for row in rows:
+        if not hasattr(row, "task"):
+            row.task, row.run = "b" * 64, "c" * 32
+    return rows
+
+
+def regression_rows():
+    req, check_id = "1" * 64, "2" * 64
+    inventory = event("requirement_inventory", count=1, status="complete")
+    requirement = event("intent_requirement", inventory_event=inventory.event_id, requirement_sha256=req, valid=True)
+    passed = event("check_recorded", check_sha256=check_id, completed=True, verdict="passed")
+    positive = event("authority_decision", patch_check_event=passed.event_id, check_sha256=check_id,
+                     requirement_sha256=req, admitted=True, disposition="positive")
+    failed = event("check_recorded", check_sha256=check_id, completed=True, verdict="failed")
+    finding = event("authority_decision", patch_check_event=failed.event_id, check_sha256=check_id,
+                    requirement_sha256=req, admitted=True, disposition="finding")
+    return [inventory, requirement, passed, positive, failed, finding]
+
+
+def test_repair_T11_self_view_writer_contains_errors():
+    from g6.harness.workflow.typed_writer import WriteResult
+    calls = []
+    boundary = SimpleNamespace(write=lambda *args: calls.append(args))
+    for junk in (None, "unavailable", {}):
+        assert api().write(boundary, junk, point="review", delivered="none", summary=None) == (
+            WriteResult("missing", missing=("internal_error",)))
+    assert calls == []
+    def broken(*args):
+        raise RuntimeError
+    boundary.write = broken
+    assert api().write(boundary, view(), point="review", delivered="none", summary=None) == (
+        WriteResult("missing", missing=("internal_error",)))
+    def interrupted(*args):
+        raise KeyboardInterrupt
+    boundary.write = interrupted
+    with pytest.raises(KeyboardInterrupt):
+        api().write(boundary, view(), point="review", delivered="none", summary=None)
+
+
+def test_repair_T12_orphan_reassessment_hides_both_inventories():
+    for result in ("retained", "revised", "retired", "unresolved"):
+        orphan = reassessed(result, "c" * 32)
+        for rows in ([session_frame(), orphan],
+                     [session_frame(), prediction(), reassessed("retained"), orphan],
+                     [session_frame(), prediction(), reassessed("retained"),
+                      prediction("c" * 32, expected="unreadable"), orphan]):
+            got = view(rows)
+            assert got.predictions == api().Predictions() and got.hypotheses == api().Hypotheses()
+            assert {"predictions", "hypotheses"} <= set(got.not_observed) and got.status == "partial"
+            assert got.sources == ()
+            lines = api().summary(got).splitlines()
+            assert lines[2].count("unknown") + lines[4].split(" Retained")[0].count("unknown") == 6
+    for foreign in (dict(task="f" * 64), dict(run="f" * 32)):
+        got = view([session_frame(), prediction(), reassessed("retained"), reassessed("retired", "c" * 32, **foreign)])
+        assert got.predictions.made == 1 and got.predictions.failed == 0
+
+
+def test_repair_T13_full_unrechecked_count_is_separate_from_trace_cap():
+    assert api().Predictions(1, 1, 1, ("f" * 64,), 1).failed_not_rechecked_count == 1
+    rows = []
+    for n in range(60):
+        rows.extend([prediction(f"{n:032x}"), reassessed("retired", f"{n:032x}")])
+    got = view(rows)
+    assert got.predictions.failed_not_rechecked_count == 60
+    assert len(got.predictions.failed_not_rechecked) == 50
+    assert "failed 60; unrechecked 60." in api().summary(got)
+    assert view([*rows, observed_check(f"{0:032x}")]).predictions.failed_not_rechecked_count == 59
+    assert view().predictions.failed_not_rechecked_count is None
+
+
+def test_repair_T14_newest_valid_loop_decides_and_is_the_only_loop_source():
+    check = event("check_recorded", completed=False)
+    first = event("loop_observed", unchanged_patch=True, repeats=3)
+    changed = event("loop_observed", unchanged_patch=False, repeats=99)
+    latest = event("loop_observed", unchanged_patch=True, repeats=2)
+    got = view([check, first, changed])
+    assert got.checks.repeated_unchanged == 0
+    assert first.event_id not in got.sources and changed.event_id not in got.sources
+    got = view([check, changed, first, latest])
+    assert got.checks.repeated_unchanged == 2
+    assert latest.event_id in got.sources and first.event_id not in got.sources
+    bad = event("loop_observed", unchanged_patch=True, repeats=-1)
+    assert view([check, latest, bad]).checks.repeated_unchanged == 2
+    assert view([check]).checks.repeated_unchanged is None
+
+
+def test_repair_T15_open_finding_removes_requirement_until_later_patch_pass():
+    rows = regression_rows()
+    assert view(rows).requirements.not_established == ("1" * 64,)
+    repair = event("check_recorded", check_sha256="2" * 64, completed=True, verdict="passed", index=1)
+    assert view([*rows, repair]).requirements.not_established == ()
+    rows[-1].data["requirement_sha256"] = []
+    got = view(rows)
+    assert got.status != "unavailable" and got.requirements.not_established == ()
+
+
+def test_repair_T16_delivery_refuses_mismatch_and_keeps_caller_fact():
+    class Spoof(str):
+        def __ne__(self, other):
+            return False
+    calls, token = [], object()
+    boundary = SimpleNamespace(write=lambda kind, data: (calls.append(data), token)[1])
+    got = view()
+    text = api().summary(got)
+    for wrong in ("wrapped\n" + text, text + "\n", None, text.encode(), Spoof("other text")):
+        result = api().write(boundary, got, point="prompt", delivered="prompt_context", summary=wrong)
+        assert (result.status, result.missing) == ("missing", ("field_type",)) and calls == []
+    assert api().write(boundary, got, point="prompt", delivered="prompt_context", summary=text) is token
+    assert calls[-1]["delivered"] == "prompt_context"
+    assert calls[-1]["summary_sha256"] == hashlib.sha256(text.encode()).hexdigest()
+    assert calls[-1]["summary_chars"] == len(text)
+    for ignored in (None, b"anything", object()):
+        assert api().write(boundary, got, point="review", delivered="none", summary=ignored) is token
+        assert calls[-1]["delivered"] == "none" and calls[-1]["summary_chars"] == 0
+        assert "summary_sha256" not in calls[-1]
+
+
+def test_repair_T17_unknown_recheck_clears_nothing():
+    own = prediction()
+    rows = [own, reassessed("retired")]
+    assert view([*rows, observed_check("b" * 32, result="unknown")]).predictions.failed_not_rechecked == (own.event_id,)
+    assert view([*rows, observed_check("b" * 32, result="passes")]).predictions.failed_not_rechecked == ()
+
+
+def test_repair_T18_record_limits_are_distinct_ordered_bounds():
+    rows = complete_rows()
+    assert view(rows).status == "complete"
+    storage = event("limit_reached", category="storage")
+    events = event("limit_reached", category="events")
+    for markers, bounds in (([storage], ("record_storage",)), ([events], ("record_events",)),
+                            ([events, storage], ("record_storage", "record_events")),
+                            ([storage, events], ("record_storage", "record_events"))):
+        got = view([*rows, *markers])
+        assert got.status == "partial" and got.bounds == bounds
+        assert all(row.event_id not in got.sources for row in markers)
+    assert view([*rows, event("limit_reached", category="time")]).status == "complete"
+    filler = [event("hook_observed", index=n) for n in range(2000)]
+    assert view([*filler, storage]).bounds == ("events", "record_storage")
+    reads = [0]
+    class Marker:
+        kind, data, project = "limit_reached", {"w_version": 1, "category": "storage"}, "a" * 64
+        @property
+        def event_id(self):
+            reads[0] += 1
+            return "c" * 64
+    late = api().self_view([Marker()], clock=lambda: float(reads[0] >= 4))
+    assert late.bounds == ("time", "record_storage") and late.requirements == api().Requirements()
+
+
+def test_repair_T19_text_and_bytes_are_unavailable():
+    for value in ("", b"", bytearray(), memoryview(b""), "abc"):
+        assert api().self_view(value, clock=lambda: 0) == api().SelfView()
+
+
+def test_repair_T20_only_admitted_retrieval_can_be_counted_or_reused():
+    for admitted in (False, True):
+        retrieval = event("memory_retrieved", check_sha256="1" * 64, admitted=admitted)
+        got = view([retrieval])
+        assert got.retained == api().Retained(int(admitted), None, None)
+        assert "retained" not in got.not_observed
+        assert (retrieval.event_id in got.sources) is admitted
+        check = event("check_recorded", check_sha256="1" * 64, completed=True, verdict="passed")
+        reuse = event("memory_reused", retrieval_event=retrieval.event_id, check_event=check.event_id,
+                      check_sha256="1" * 64, complete=True, result="passed")
+        assert view([retrieval, check, reuse]).retained.executed == int(admitted)
+
+
+def test_repair_T21_invalid_requirement_is_only_an_inventory_row():
+    inventory = event("requirement_inventory", count=2, status="complete")
+    valid = event("intent_requirement", inventory_event=inventory.event_id, requirement_sha256="1" * 64, valid=True)
+    invalid = event("intent_requirement", inventory_event=inventory.event_id, requirement_sha256="2" * 64, valid=False)
+    check = event("check_recorded", check_sha256="3" * 64, completed=True, verdict="passed")
+    positive = event("authority_decision", patch_check_event=check.event_id, check_sha256="3" * 64,
+                     requirement_sha256="2" * 64, disposition="positive", admitted=True)
+    got = view([inventory, valid, invalid, check, positive])
+    assert got.requirements == api().Requirements(1, 0, ("1" * 64,))
+    assert "requirements" not in got.not_observed and invalid.event_id not in got.sources
+    incomplete = view([inventory, valid])
+    assert incomplete.requirements.total == 2 and "requirements" in incomplete.not_observed
+
+
+def test_repair_T22_nonfinite_clock_is_time_bound_and_text_is_error():
+    for ticks in ([float("nan")], [0.0, float("inf")]):
+        readings = iter(ticks)
+        got = api().self_view(complete_rows(), clock=lambda: next(readings, ticks[-1]))
+        assert got.status == "partial" and "time" in got.bounds
+        assert got.requirements == api().Requirements() and got.mode == "unknown"
+        assert got.predictions == api().Predictions() and got.checks == api().Checks()
+    assert api().self_view(complete_rows(), clock=lambda: "text") == api().SelfView()
+    for ticks in (("text", float("nan")), ("text", float("inf")),
+                  (float("nan"), "text"), (float("inf"), "text")):
+        readings = iter(ticks)
+        assert api().self_view(complete_rows(), clock=lambda: next(readings, ticks[-1])) == api().SelfView()
+    from types import MappingProxyType
+    assert isinstance(api()._OBSERVABLE_JOIN, MappingProxyType)
+    with pytest.raises(TypeError):
+        api()._OBSERVABLE_JOIN["new"] = "new"
+
+
+def test_repair_T23_late_finding_and_session_filter_pins():
+    rows = regression_rows()
+    got = view([rows[4], rows[2], rows[5]])
+    assert got.checks.findings_open == 1 and got.checks.repaired == 0
+    first = event("hook_observed", session_id="a" * 64)
+    second = event("hook_observed", session_id="b" * 64)
+    rows = [first, prediction(), second]
+    assert view(rows).status == "unavailable"
+    assert view([row for row in rows if row.data.get("session_id", "a" * 64) == "a" * 64]).status != "unavailable"
+
+
+def test_mutant_S03_newest_event_window():
+    oldest = event("budget_snapshot", scope="session", complete=True, max_requests=1, requests=1,
+                   max_runs=1, runs=1, max_seconds=1, seconds=1)
+    rows = [oldest, *(event("hook_observed", index=n) for n in range(1999)), event("mode_selected", mode="slow")]
+    got = view(rows)
+    assert got.budget == "unknown" and got.mode == "slow" and oldest.event_id not in got.sources
+
+
+def test_mutant_S04_exactly_two_thousand_has_no_bound():
+    rows = [event("hook_observed", index=n) for n in range(2000)]
+    assert view(rows).events_read == 2000 and view(rows).bounds == ()
+
+
+def test_mutant_S06_final_clock_read_catches_tail_work():
+    reads = [0]
+    class Row:
+        kind, data, project = "hook_observed", {"w_version": 1}, "a" * 64
+        @property
+        def event_id(self):
+            reads[0] += 1
+            return "b" * 64
+    def clock():
+        return float(reads[0] >= 4)
+    got = api().self_view([Row()], clock=clock)
+    assert got.status == "partial" and got.bounds == ("time",)
+    assert got.checks == api().Checks()
+
+
+def test_mutant_S07_foreign_project_is_unavailable():
+    foreign = event("mode_selected", mode="fast")
+    foreign.project = "f" * 64
+    assert view([event("hook_observed"), foreign]) == api().SelfView()
+
+
+def test_mutant_S11_partial_inventory_stays_not_observed():
+    got = view([event("requirement_inventory", count=0, status="partial")])
+    assert "requirements" in got.not_observed and got.requirements.not_established is None
+
+
+def test_mutant_S12_eighty_percent_budget_is_low():
+    got = view([event("budget_snapshot", scope="session", complete=True, max_requests=10, requests=8,
+                      max_runs=10, runs=0, max_seconds=10, seconds=0)])
+    assert got.budget == "low"
+
+
+def test_mutant_S14_incomplete_full_meters_stay_unknown():
+    got = view([event("budget_snapshot", scope="session", complete=False, max_requests=10, requests=1,
+                      max_runs=10, runs=0, max_seconds=10, seconds=0)])
+    assert got.budget == "unknown"
+
+
+def test_mutant_S19_widest_counts_summary_cap():
+    maximum = 2**53 - 1
+    ids = tuple(digest(n) for n in range(3000))
+    got = api().SelfView(status="partial", requirements=api().Requirements(maximum, maximum, ids),
+                        predictions=api().Predictions(maximum, maximum, maximum, ids, maximum),
+                        checks=api().Checks(maximum, maximum, maximum, maximum),
+                        hypotheses=api().Hypotheses(maximum, maximum),
+                        retained=api().Retained(maximum, maximum, maximum))
+    assert len(api().summary(got)) <= 600
+
+
+def test_mutant_S20_unavailable_exact_summary_preserves_delivery():
+    calls = []
+    boundary = SimpleNamespace(write=lambda kind, data: calls.append(data))
+    got = api().SelfView()
+    text = api().summary(got)
+    api().write(boundary, got, point="stop", delivered="stop_reason", summary=text)
+    assert len(calls) == 1 and calls[0]["delivered"] == "stop_reason"
+    assert calls[0]["summary_chars"] == len(text)
+    assert calls[0]["summary_sha256"] == hashlib.sha256(text.encode()).hexdigest()
+
+
+def test_mutant_S21_one_character_mismatch_is_refused():
+    calls = []
+    boundary = SimpleNamespace(write=lambda kind, data: calls.append(data))
+    got = view()
+    result = api().write(boundary, got, point="prompt", delivered="prompt_context", summary=api().summary(got) + ".")
+    assert (result.status, result.missing) == ("missing", ("field_type",)) and not calls
+
+
+def test_mutant_S22_unknown_reason_precedes_scope_boolean():
+    for outside in (False, True):
+        assert view([event("competence_assessed", reason="unknown", outside_scope=outside)]).outside_scope == "unknown"
