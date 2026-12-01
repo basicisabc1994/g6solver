@@ -7,6 +7,11 @@ restores prior bytes on a match, otherwise removes only exactly matching groups.
 
 Limit: after a stale receipt is set aside, the new receipt's `before` is the file without G6's older entries, so a
 later removal leaves the file without them, not as it was before G6's first install.
+
+Limit: a hard stop between removing the old receipt and writing the new one's last byte loses the old receipt.
+Limit: if the cleanup's own removal of a partial file fails, that error is not reported and the partial file stays at the named path; the reply still gives the ruled line with the original error.
+Limit: discard and restore act by path name, so a second setup that runs inside the first one's write window can lose its receipt when the first fails.
+Limit: after a stop before the write, the ruled {what} text says the file was changed after G6 wrote it, although G6 never wrote it; the ruled wording is kept verbatim.
 """
 from __future__ import annotations
 
