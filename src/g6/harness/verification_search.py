@@ -81,8 +81,9 @@ behaviours, at most ``MAX_QUESTIONS``.
 ``completion`` builds ``assessment.completion`` for every reply, from what ran only: the requirements demonstrated on
 their stated checks with the receipts, those not established with the activity that would settle them, the defects
 reproduced kept apart by authority, each preservation obligation and what was checked for it, test adequacy, the open
-questions, and every activity with its result, seconds and model calls (none). With no proposed checks, no template
-instance and no search setting, nothing of part 2 or 3 runs but that report, and every decided field is as before.
+questions, and every activity with its result, seconds and model calls. With no proposed checks, no template
+instance and no proposer (``search`` without ``propose``, or no model available), nothing of part 2, 3 or 5 runs but
+that report, and every decided field is as before.
 
 Part 3. Template instances (``g6.harness.verification_templates``) compile to checks this executor runs exactly as it
 runs a proposed check; each carries its ``Origin`` (the template, and how its activity, reasons and reproduction say
@@ -1017,8 +1018,9 @@ def annotate(evaluated: list[dict], done: Search) -> None:
 #: What ``search`` may set, and each setting's default: template instances run (``templates``; false runs free-form
 #: checks only), and test adequacy is measured (``test_adequacy``, off unless asked: it adds mutation runs).
 SEARCH_SETTINGS = {"templates": True, "test_adequacy": False}
-#: The proposer's settings (``g6.harness.verification_proposer``): whether G6 asks a model for checks (``propose``, off
-#: unless asked), which configuration (``proposer``: ``templates_first``, or ``free_form`` alone), the model-call cap,
+#: The proposer's settings (``g6.harness.verification_proposer``): whether G6 asks a model for checks (``propose``,
+#: off unless asked in an explicit ``search``; with no ``search`` the review turns it on when a model is available),
+#: which configuration (``proposer``: ``templates_first``, or ``free_form`` alone), the model-call cap,
 #: one call's limits on its request (characters) and its reply (tokens), and how much of the repository the context
 #: holds (characters). Each limit is a whole number within ``PROPOSER_LIMITS``.
 PROPOSER_FREE_FORM, PROPOSER_TEMPLATES_FIRST = "free_form", "templates_first"
@@ -1282,4 +1284,4 @@ def completion(evaluated: list[dict], receipts: list[dict], runs: list[dict], sk
             "preservation": preservation, "test_adequacy": list(measured), "open_questions": questions[:MAX_QUESTIONS],
             "activities": [*activities, *(proposals.activities if proposals else []), *proposed,
                            *(templates.activities if templates is not None else []), *mutations, *stopped],
-            **({"model_exchanges": list(proposals.exchanges)} if proposals else {})}
+            **({"model_exchanges": list(proposals.exchanges)} if proposals and proposals.built else {})}

@@ -51,7 +51,8 @@ def test_default_stop_reviews_task_without_any_model_and_reports_seconds(default
     assert len(world.calls) == 1
     assert world.calls[0][1] == {"task": "Keep value equal to one", "base": world.base,
                                "requirements": [{"id": "task", "text": "Keep value equal to one", "checks": []}],
-                               "timeout_s": loop.REVIEW_S}
+                               # LEAD NOTE 2026-12-01 (R-F1 point 1 / D-1): default review asks no proposer
+                               "timeout_s": loop.REVIEW_S, "search": {"propose": False}}
     assert step.action == loop.STOP and step.ending == "untested" and not step.code and not step.text
     assert "changed-module tests ran" in step.note and "2.5 seconds" in step.note
     assert "reviewer loop" in step.note and "G6_LOOP_CRITIC=codex" in step.note

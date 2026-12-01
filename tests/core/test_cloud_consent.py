@@ -427,7 +427,8 @@ def test_proposer_program_instructions_do_not_add_personal_source_scopes(monkeyp
     one = object.__new__(proposer.Proposer)
     one.model, one.ready, one.stopped = 'fake', '', ''
     one.deadline, one.room, one.stage = float('inf'), 1, ['']
-    one.found, one.limits = SimpleNamespace(activities=[]), SimpleNamespace(calls=[])
+    # LEAD NOTE 2026-12-01 (R-F2 point 3 / D-2): the stand-in gains admission(); _ask now asks it
+    one.found, one.limits = SimpleNamespace(activities=[]), SimpleNamespace(calls=[], admission=lambda: (True, 100.0))
     ref = c.Source.text('requirements', 'input', 'personal requirement')
     one.context = SimpleNamespace(text='personal requirement', sources=(ref,))
     one._record = lambda calls: None

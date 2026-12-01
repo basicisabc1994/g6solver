@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Verification search, part 5: the proposer. With ``search={"propose": true}`` G6 asks a model for checks, and
+"""Verification search, part 5: the proposer. With ``search`` absent and a model available, or with
+``search={"propose": true}``, G6 asks a model for checks, and
 everything the model returns stays untrusted data.
 
 What the model sees: the review's normative requirements and the repository context ``context`` selects (the diff and
@@ -30,6 +31,22 @@ holds for every request the provider receives (reviewer B's B4); reaching one is
 never an error. Every call is an
 activity with the provider's token counts and the model that answered where the caller says them (``StudyCaller``),
 and every request and reply is kept in ``assessment.completion.model_exchanges``.
+
+Tier 1, the caller's template instances, tier 2 and the base-commit run finish before the first proposer request.
+Before every request, including a retry, the share left after the reserve must cover the longest request already
+sent in this review, with a minimum of 30 seconds.
+Limit: a model request that is already sent cannot be interrupted; a request slower than the share it was admitted
+under makes the review end late by that request's overrun.
+This includes a single attempt slower than its share by a caller without a timeout; this includes the Anthropic
+SDK's own retries, which G6 neither sees nor bounds.
+A provider that takes a time limit (its `timeout`) is given at most the share left as that limit. A rate-limited
+resend is refused if its captured timeout exceeds the share left after the wait; otherwise the same admission rule
+holds, counting the time already spent on this request too. The Anthropic SDK caller and a caller of your own take
+no timeout.
+A wait for a rate-limited request is never taken past the review's share; a sleep that ran longer than asked is
+refused after it.
+With a provider timeout at or above the share (the default 600 s), a rate-limited request is not sent again; that
+stage proposes nothing and later stages are still asked.
 """
 from __future__ import annotations
 
@@ -42,10 +59,10 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from g6.core import cloud_consent as cloud
+from g6.core import cloud_consent as cloud, llm
 from g6.core.consent_callers import SDKClientWrapper, guard, sdk_send
 
-from g6.core.llm import (AnthropicCaller, EmptyRetry, LLMCaller, LLMError, NoModel, UnusableModel,
+from g6.core.llm import (AnthropicCaller, EmptyRetry, LLMCaller, LLMError, NoModel,
                          complete_structured)
 from g6.core.git_name import shown
 from g6.harness import verification_search as vs
@@ -65,6 +82,8 @@ MAX_SCENARIOS = 3
 RETRIES = 1
 #: The least time a stage starts with: the checks it proposes still have to run.
 RESERVE_S = 4 * vs.MIN_RUN_S
+#: The minimum share left for admitting one provider request, including a retry.
+REQUEST_MIN_S = 30
 #: One call's reply may hold at most this many characters for each output token it may hold.
 CHARS_PER_TOKEN = 8
 #: Anthropic's own address: the study's caller never takes another from the environment.
@@ -209,9 +228,17 @@ class _Limits:
     ``max_output_tokens`` tokens and refused past that many tokens' worth of characters, every attempt kept (request,
     reply, seconds, the provider's usage where the caller gives it) for the activities and the exchanges."""
 
-    def __init__(self, metered: MeteredCaller, raw: LLMCaller, settings: dict, stage: list[str]) -> None:
+    def __init__(self, metered: MeteredCaller, raw: LLMCaller, settings: dict, stage: list[str],
+                 deadline: float) -> None:
         self.metered, self.raw, self.settings, self.stage = metered, raw, settings, stage
         self.calls: list[dict] = []
+        self.deadline = deadline
+
+    def admission(self, wait_s: float = 0.0) -> tuple[bool, float]:
+        """Whether the share left can hold a request as long as any already sent, with a 30-second floor."""
+        share_left = self.deadline - RESERVE_S - time.monotonic() - wait_s
+        longest = max((call["seconds"] for call in self.calls if call.get("sent")), default=0.0)
+        return share_left >= max(REQUEST_MIN_S, longest), share_left
 
     def complete(self, system: str, user: str, *, max_tokens: int = 0) -> str:
         record = {"stage": self.stage[0], "system": system, "user": user, "reply": None, "error": "",
@@ -222,6 +249,11 @@ class _Limits:
             record["sent"] = False
             self.calls.append(record)
             raise OverLimit(record["error"])
+        admitted, share_left = self.admission()
+        if not admitted:
+            record.update(sent=False, error=vs.OUT_OF_TIME, limit="max_wall_clock_s")
+            self.calls.append(record)
+            raise BudgetExhausted(record["error"])
         cap = self.metered.check()
         if cap:
             record.update(sent=False, error=CAP.get(cap, cap).format(**self.settings), limit=cap)
@@ -229,8 +261,38 @@ class _Limits:
             raise BudgetExhausted(record["error"])
         started = time.monotonic()
         before = getattr(self.raw, "last_usage", None)
+        timeout = getattr(self.raw, "timeout", None)
+        takes_timeout = isinstance(timeout, (int, float)) and not isinstance(timeout, bool) and timeout > 0
+        attempt_timeout = min(timeout, share_left) if takes_timeout else None
+        limits = self
+
+        class Resends(list):
+            def append(self, wait: dict) -> None:
+                waited = wait["waited_s"]
+                admitted, left = limits.admission(waited)
+                if (not admitted or left < time.monotonic() - started + waited
+                        or (takes_timeout and left < attempt_timeout)):
+                    record["refused_resend"] = True
+                    raise BudgetExhausted(vs.OUT_OF_TIME)
+                super().append(wait)
+
+            def woke(self, wait: dict) -> None:
+                admitted, left = limits.admission()
+                if (not admitted or left < time.monotonic() - started
+                        or (takes_timeout and left < attempt_timeout)):
+                    record["refused_resend"] = True
+                    raise BudgetExhausted(vs.OUT_OF_TIME)
+
         try:
-            text = self.metered.complete(system, user, max_tokens=self.settings["max_output_tokens"])
+            if takes_timeout:
+                self.raw.timeout = attempt_timeout
+            with llm.waits():
+                # The HTTP loop captures timeout once; refuse a resend it can no longer fit.
+                token = llm._WAITS.set((*llm._WAITS.get(), Resends()))
+                try:
+                    text = self.metered.complete(system, user, max_tokens=self.settings["max_output_tokens"])
+                finally:
+                    llm._WAITS.reset(token)
         except BudgetExhausted as exc:
             record.update(sent=True, error=str(exc), limit="max_wall_clock_s")
             raise
@@ -239,6 +301,8 @@ class _Limits:
             record.update(sent=not withheld, error=f"{type(exc).__name__}: {' '.join(str(exc).split())[:200]}")
             raise
         finally:
+            if takes_timeout:
+                self.raw.timeout = timeout
             record["seconds"] = round(time.monotonic() - started, 3)
             usage = getattr(self.raw, "last_usage", None)
             record["usage"] = usage if usage is not before else None
@@ -282,6 +346,7 @@ class Proposals:
     activities: list[dict] = field(default_factory=list)
     exchanges: list[dict] = field(default_factory=list)
     calls: int = 0
+    built: bool = True   # False only for a default-selection skip with no Proposer.
 
 
 #: How the person's model is found when the review is given none (a test sets it): only one they opted into.
@@ -289,6 +354,22 @@ def default_caller() -> LLMCaller:
     from g6.core.consent_callers import provider_from_env
 
     return provider_from_env()
+
+
+def unavailable(caller: LLMCaller) -> str:
+    """Why the model cannot be asked, shared with the default selection.
+
+    A non-empty text ``reason`` is the public mark of an unusable caller, including a provider with no key.
+    """
+    if isinstance(caller, NoModel):
+        return ("no model is configured for G6 (G6_LLM_PROVIDER in your key file), so the proposer asked "
+                "none; a review asks one by default only when a model is available")
+    reason = getattr(caller, "reason", None)
+    if isinstance(reason, str) and reason:
+        return "the configured model cannot be used: " + reason
+    if not callable(getattr(caller, "complete", None)):
+        return f"the configured model cannot be used: {getattr(caller, 'reason', 'it has no complete method')}"
+    return ""
 
 
 #: The VS-5 smoke (df55a78): state_invariant.v1's own schema shows its model as any object, so a model filled it with
@@ -360,11 +441,8 @@ class Proposer:
         raw = llm if llm is not None else default_caller()
         if skip:
             self.ready = skip
-        elif isinstance(raw, NoModel):
-            self.ready = ("no model is configured for G6 (G6_LLM_PROVIDER in your key file), so the proposer asked "
-                          "none; a review asks a model only when the person opted in")
-        elif isinstance(raw, UnusableModel) or not callable(getattr(raw, "complete", None)):
-            self.ready = f"the configured model cannot be used: {getattr(raw, 'reason', 'it has no complete method')}"
+        elif why := unavailable(raw):
+            self.ready = why
         else:
             why = boundary(root)
             if why:
@@ -376,7 +454,7 @@ class Proposer:
                         max_output_chars=settings["max_model_calls"] * settings["max_output_tokens"] * CHARS_PER_TOKEN,
                         max_wall_clock_s=left)
         backend = guard(_backend(raw))
-        self.limits = _Limits(MeteredCaller(backend, budget), backend, settings, self.stage)
+        self.limits = _Limits(MeteredCaller(backend, budget), backend, settings, self.stage, deadline)
         self.context: RepositoryContext | None = None
         self.stopped = ""   # why every later stage is skipped (the cap, the time)
         if not self.ready:
@@ -393,7 +471,7 @@ class Proposer:
                     "seconds": 0.0}
         self.found.activities.append(activity)
         why = self.ready or self.stopped
-        if not why and self.deadline - time.monotonic() < RESERVE_S:
+        if not why and not self.limits.admission()[0]:
             why = self.stopped = vs.OUT_OF_TIME
         if not why and self.room <= 0:
             why = f"the review's limit of {vs.MAX_CHECKS} checks in all leaves no room for another"
@@ -413,8 +491,9 @@ class Proposer:
                         seconds=round(time.monotonic() - started, 3))
         self._record(calls)
         limited = next((call for call in calls if call.get("limit")), None)
-        if limited is not None:   # the cap or the time: every later stage is skipped too
-            self.stopped = limited["error"]
+        if limited is not None:
+            if not limited.get("refused_resend"):
+                self.stopped = limited["error"]
             activity.update(result="skipped", reason=limited["error"])
             return None
         unsent = next((call for call in calls if not call.get("sent")), None)
