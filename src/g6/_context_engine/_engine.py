@@ -758,7 +758,7 @@ def _revoke_sharing(registration_id: str, *, notes: list[str] | None = None) -> 
     for provider in sorted({row["provider"] for row in rows if row.get("source") == scope}):
         recorded = True
         try:
-            result = cloud_consent.revoke(scope, provider)
+            result = cloud_consent.revoke(scope, cloud_consent.canonical_provider(provider) or provider)
             message = result['message']
         except cloud_consent.NegativeNameUnsaved:
             message = cloud_consent.half_saved_words(provider, 'revocation')

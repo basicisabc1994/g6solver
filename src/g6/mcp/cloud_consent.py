@@ -247,6 +247,8 @@ async def request_grant(ctx: Any, source: str, provider: str, *, description: st
     unsaved = {'status': 'declined', 'code': policy.STATE_UNAVAILABLE,
                'message': policy.unsaved_suspension_words(provider, negative or 'decline')}
     if negative:
+        if not policy.unsaved_suspension(provider) and policy.suspended(provider):
+            unsaved['message'] = policy.half_saved_words(provider, negative)
         return unsaved
     previous = declined(session, scope, provider)
     if previous:

@@ -740,7 +740,7 @@ def _decisions(ledger: ChainLedger) -> dict:
 
 def _decision(ledger: ChainLedger, source: str, provider: str) -> tuple[bool, str]:
     row = _decisions(ledger).get((source, provider))
-    if row is None or row['kind'] == 'withdrawn':
+    if row is None:
         return False, ''
     allowed = row['kind'] == 'grant'
     if allowed and unsaved_suspension(provider):
