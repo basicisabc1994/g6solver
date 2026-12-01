@@ -154,6 +154,9 @@ def test_f1_d_a_short_name_of_a_case_sensitive_session_is_read_as_that_folder(se
         pytest.skip("no 8.3 name made inside a case-sensitive folder")
     saved = probe_custody.save(str(session.parent / short.name), b"x", manifest())
     assert (saved.status, saved.reason) == ("saved", "none"), (short.name, saved.status, saved.reason)
+    # LEAD NOTE 2026-12-01 (follow-up review 2, G4): tie the short-name clause to what this node observed.
+    assert "a short name or `..` of the two names below the home, once they exist, is read as that same folder" in (
+        contract_text())
 
 
 # ---------------------------------------------------------------------------------------------------------------

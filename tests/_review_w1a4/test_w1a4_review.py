@@ -271,8 +271,10 @@ def test_c_case_variants_naming_the_session_not_made_yet_are_unsafe_path_and_mak
 
 def test_c_the_rewritten_sentence_is_in_the_contract_whole():
     # LEAD NOTE 2026-12-01 (rulings R4-2, R4-3, R4-4; reworded under follow-up review 1's F1): the sentence, whole.
+    # LEAD NOTE 2026-12-01 (follow-up review 2, G2): a case variant of a short name follows the same rule.
     text = " ".join(CONTRACT.read_text(encoding="utf-8").split())
     assert ("a short name or `..` of the two names below the home, once they exist, is read as that same folder, and "
-            "so (on Windows) is a case variant of them unless the folder holding that name is case-sensitive, when "
+            "so (on Windows) is a case variant of them or of their short names unless the folder holding that name "
+            "is case-sensitive, when "
             "it is `unsafe_path`. A case variant of a name not yet made is `unsafe_path`; on POSIX a case variant is "
             "`unsafe_path`.") in text

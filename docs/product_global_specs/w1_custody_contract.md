@@ -11,9 +11,11 @@ responsible for consent, approved source routes, receipt authentication, scope a
 returns it. Custody finds the home through the same `state_path`, so the folder is accepted however G6_HOME is
 spelled, including through a link or a short name. A link or short name for the home or any folder above it is
 `unsafe_path`; a short name or `..` of the two names below the home, once they exist, is read as that same folder,
-and so (on Windows) is a case variant of them unless the folder holding that name is case-sensitive, when it is
-`unsafe_path`. A case variant of a name not yet made is `unsafe_path`; on POSIX a case variant is `unsafe_path`. Other folders, linked ancestors in the supplied spelling, reparse points, hard-linked files
+and so (on Windows) is a case variant of them or of their short names unless the folder holding that name is
+case-sensitive, when it is `unsafe_path`. A case variant of a name not yet made is `unsafe_path`; on POSIX a case variant is `unsafe_path`. Other folders, linked ancestors in the supplied spelling, reparse points, hard-linked files
 and nonregular existing files are refused through the existing storage guards. A folder that is no path is `io`.
+Limit: on Windows, a loop or session folder that was made on disk under another case (`Completion_Loop`, or a
+session in upper-case hex) is `unsafe_path`, even as `completion_hook.folder()` returns it.
 The host, rather than task/model/tool data, chooses the folder and identities. Product G6_HOME must be outside
 the editable repository; tests intentionally use the owner-authorized in-tree home.
 
