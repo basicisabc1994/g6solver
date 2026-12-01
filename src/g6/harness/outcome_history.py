@@ -60,6 +60,14 @@ def _receipt(row: dict, *, base=False) -> dict | None:
     return body
 
 
+def _selector(row: dict) -> str:
+    """The test a retained check replays: its stored selector, else the one its receipt-backed node names, so a replay
+    never selects more than its receipt ran. A node naming only a file selects the whole file, and ``_receipt`` admits
+    that only on a receipt that ran the whole file."""
+    check = row['check']
+    return check['test'] if 'test' in check else row.get('node', '').partition('::')[2]
+
+
 def _admitted(row: dict, repository: str) -> bool:
     if row.get('schema') != SCHEMA or row.get('repository_id') != repository:
         return False
@@ -78,7 +86,7 @@ def _admitted(row: dict, repository: str) -> bool:
     from g6.harness.verification_search import _NODE
 
     # The selector a retained check replays (``retained_checks``), as pytest names a test inside its file.
-    test = check.get('test', '')
+    test = _selector(row)
     if not isinstance(test, str) or (test and not _NODE.fullmatch(test)):
         return False
     if check['source'] and hashlib.sha256(check['source'].encode('utf-8')).hexdigest() != check.get('sha256'):
@@ -453,7 +461,7 @@ def retained_checks(change, requirement: str):
         try:
             # Apply all of the existing proposed-check byte and placement restrictions again.
             one = vs.proposed_checks([{'id': ident, 'requirement_id': requirement, 'intent': intent,
-                                      'file': check['file'], 'source': check['source'], 'test': check.get('test', '')}],
+                                      'file': check['file'], 'source': check['source'], 'test': _selector(row)}],
                                      {requirement})[0]
             vs.placements(change.repo, [one])
         except ValueError:
@@ -515,7 +523,9 @@ def _judging(judging) -> dict | None:
     judge = judging.get('judge')
     if judge is None:
         return found
-    if (not isinstance(judge, dict) or judge.get('call') not in JUDGES or type(judge.get('args')) is not list
+    # A stored name is checked as text before it is looked up: any other value names no judge and restores none.
+    if (not isinstance(judge, dict) or type(judge.get('call')) is not str or judge['call'] not in JUDGES
+            or type(judge.get('args')) is not list
             or not all(type(arg) in (int, str, bool) for arg in judge['args'])):
         return None
     module, _, name = judge['call'].rpartition('.')
