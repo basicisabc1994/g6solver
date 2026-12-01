@@ -214,8 +214,6 @@ def _scan(home_scope, *, total_bound):
                         & stat.FILE_ATTRIBUTE_REPARSE_POINT):
                     raise ValueError('unsafe learning member')
                 if stat.S_ISDIR(info.st_mode):
-                    if relative != root:
-                        path = _path(home_scope, relative)
                     with os.scandir(path) as stream:
                         names = sorted(child.name for child in stream)
                     if len({name.casefold() for name in names}) != len(names):
