@@ -3,8 +3,8 @@
 
 This consumes the shared ProbeResult interface without importing the investigator. It
 does not execute probes, infer scope from a target name, or
-reuse completion_loop.reviewer_cases: that remains the K loop's parent rule. It asks G6's receipt store about a
-result's receipts only before an accusation (the receipt Limit below).
+reuse completion_loop.reviewer_cases: that remains the K loop's parent rule. It asks G6's receipt store about the
+receipts of every admitted result; only an accusation depends on the answer (the receipt Limit below).
 The caller must supply results from G6's confined runner for this final patch.
 Classes are the probe kinds symptom, variant, sibling and kept. Every finding and every lift needs admission.
 
@@ -22,13 +22,14 @@ probe never accuses: it stays a question (`insufficient_evidence`). Any error wh
 """
 from __future__ import annotations
 
-import json
 import math
 from datetime import date
 from pathlib import Path, PurePosixPath
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
+
+from g6.core.decoder_limits import decode
 
 DEFAULT_CLASSES = Path(__file__).with_name("data") / "authority_classes.json"
 FIXED = "investigator_reproduced_and_fixed"
@@ -141,8 +142,8 @@ def _unique_members(pairs: list[tuple[str, object]]) -> dict:
 
 def load_classes(path: str | Path | None = None) -> dict[str, dict]:
     """Load only local admission data; unreadable or invalid data never increases authority."""
-    return parse_classes(json.loads((Path(path) if path is not None else DEFAULT_CLASSES).read_text(encoding="utf-8"),
-                                    object_pairs_hook=_unique_members))
+    return parse_classes(decode((Path(path) if path is not None else DEFAULT_CLASSES).read_text(encoding="utf-8"),
+                                object_pairs_hook=_unique_members))
 
 
 def match_receipts(receipts: object, base_digest: str | None, patch_digest: str | None) -> bool:
