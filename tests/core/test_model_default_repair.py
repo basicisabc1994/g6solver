@@ -1069,7 +1069,8 @@ def test_repair3_failed_write_vetoes_even_later_intended_folders(tmp_path, monke
                 else:
                     policy._decline(name, provider, '')
             assert policy.unsaved_decline(name, provider)
-            assert policy.unsaved_suspension(provider)
+            # F-4: the saved suspension covers the provider; only the failed exact name needs a memo.
+            assert not policy.unsaved_suspension(provider)
         elif negative == 'revoke':
             assert policy.revoke(name, provider)['sources'] == [name]
         else:

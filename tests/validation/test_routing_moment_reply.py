@@ -92,6 +92,8 @@ def test_a_reviews_reply_is_withheld_at_its_poll_while_the_review_calls_own_argu
     # for the provider, so the revoked input is among the unshared sources, not the only one, and every source is
     # granted again before the reply can come back.
     assert refused["reply"] == "withheld" and review in refused["unshared"], {"probe": refused, "polls": polls}
+    # LEAD NOTE 2026-12-01 (model-default follow-up review 2, T-1): pin the exact unshared set, as observed on Windows.
+    assert set(refused["unshared"]) == {"jobs", "host_configuration", cloud.repository_source(repo), review}
     assert {"jobs", "host_configuration", cloud.repository_source(repo), review} <= set(refused["named"])
     for source in ("agent_environment", "host_configuration", "jobs", "completion_history",
                    cloud.repository_source(repo), reviews, review):

@@ -1,4 +1,9 @@
-"""U-2: revoking one of G6's own scope names must not cancel an exact grant of a repository that shares the name.
+"""U-2: revoking one of G6's own scope names writes no revoke row naming a repository that shares the name.
+
+LEAD NOTE 2026-12-01 (model-default follow-up review 2, T-1): under the owner's ruling N-4 ("a no withdraws them
+all") any revoke for a provider withdraws every earlier grant for it, the same-named repository's included, so the
+repository's admission is no longer what this file pins. What stays of U-2 is the ledger: the scope name's revoke
+writes no row naming the repository. The text below is the original finding.
 
 ``jobs``, ``workflows``, ``missions``, ``improvement`` and the other names ``withheld_message`` prints are G6's own
 record scopes, and a withheld reply tells the person to name them. Repair 2 reads any such name as a folder too
@@ -33,7 +38,7 @@ def send(scope, item):
 
 
 @pytest.mark.parametrize('name', ['jobs', 'workflows'])
-def test_revoking_a_g6_scope_name_leaves_the_same_named_repositorys_grant(tmp_path, monkeypatch, name):
+def test_revoking_a_g6_scope_name_writes_no_row_for_the_same_named_repository(tmp_path, monkeypatch, name):
     workspace = tmp_path / 'workspace'
     (workspace / name).mkdir(parents=True)
     monkeypatch.chdir(workspace)
