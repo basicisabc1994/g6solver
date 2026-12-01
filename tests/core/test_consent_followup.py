@@ -1932,6 +1932,9 @@ PATH_PLACES = {
     ("distill/rectify_gate.py", "_pinning"): (NOT_IMPORT, 1, "a pinning test's repository path, refused when absolute"),
     ("mcp/stdio.py", "_placeholder_path"): (NOT_IMPORT, 1, "the stdin placeholder's temporary folder, which must be "
                                                               "absolute"),
+    # the skill installer's repair 1 (PR #31): recovery reads a retained journal's destination
+    ("skills/install.py", "recover_installs"): (NOT_IMPORT, 1, "a retained install journal's destination, refused when "
+                                                                "not absolute"),
     ("mcp/improve.py", "_stands_alone"): (THE_RULE, 2, "names the two predicates it does not use, and why"),
     ("mcp/improve.py", "_import_path"): (BY_RULE, 1, "the server's one root as an absolute argument"),
     ("mcp/improve.py", "<module>"): (FROM_RULE, 3, "the bootstrap inserts the exact roots from its list argument"),

@@ -63,6 +63,7 @@ the one-time access grant; on macOS they refuse. On `G6_E_ISOLATION_UNAVAILABLE`
 On Windows, a check that runs git can fail inside the boundary until the person runs the grants `g6 doctor` prints:
 tell the person, never run a grant yourself, and do not rewrite a correct patch.
 Superpowers lifecycle skills are optional companions, not prerequisites for using G6.
+Bundled `langextract-usage` is Google's guide to the `langextract` library; G6's extraction guidance is in `g6-ctx-langextract`.
 
 Loop: in Claude Code with G6's plugin, its Stop hook runs the review-until-clean loop when you finish; elsewhere,
 call `g6_review_until_clean` (`references/lifecycle.md`).
