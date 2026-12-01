@@ -202,9 +202,12 @@ requires complete matching baseline/current manifests,
 stored observations, readable state, and no previously observed drift. Missing
 baseline, partial scans, changed scope/bytes, record off/failure, monitor off or
 `G6_LEARNING=off` holds learning. A protected breach remains held when bytes are
-subsequently restored; it cannot be cleared by another hook.
-A new host session lifts the hold: its first before snapshot is a new baseline. Nothing a hook, a task text, a run or a process of the same session does lifts it, and neither does putting the bytes back.
-Limit: removing the session's `.frame.json` lifts a hold that was kept only there (a drift whose snapshot was never stored); if the save of that hold also fails, the hold is kept only in the process that saw the drift.
+subsequently restored; it cannot be cleared by another hook of the same project and session.
+A new host session lifts the hold: its first before snapshot is a new baseline. Nothing a hook, a task text, a run or a process of the same project and session does lifts it, and neither does putting the bytes back or removing the saved state.
+Limit: a hold whose snapshot was never stored is kept in the saved state; if the save of that hold also fails, the hold is kept only in the process that saw the drift.
+Limit: a process whose save has failed since before the saved state first existed reads a removed saved state as not held, so removing it can lift a hold that another process of the session saved.
+Limit: the hold is kept per project and session: a hook of the same host session bound to another project (another repository, or another worktree of one) takes its own baseline and can learn.
+A drift (a difference other than `missing_manifest`) observed while the monitor is off (snapshot `off`) also sets the saved hold. Putting the bytes back before the monitor is switched on stays held.
 
 Manifest state is a bounded (16 MiB) canonical JSON artifact in
 the completion session folder, named by the digest of canonical JSON
@@ -212,19 +215,28 @@ the completion session folder, named by the digest of canonical JSON
 There is one saved state per project and session. The folder name is the first
 32 hex digits of SHA-256 of the session digest's UTF-8 bytes.
 The artifact contains baseline/previous manifests, snapshot write status/id, and
-the sticky boolean `held` for an observed drift whose snapshot was not stored,
+the sticky boolean `held` for an observed drift whose snapshot was not stored
+or a saved state that could not be validated during a save,
 not task prose or file contents. Relative protected member names belong only in
 this local artifact, never in events. Reads and replacement refuse links and
 multiple-name files using existing storage checks; writes use the existing atomic
-whole-file helper. Corrupt/oversize/unreadable state holds learning. Restored stored
+whole-file helper. Corrupt/oversize/unreadable state holds learning; removing a saved state on purpose also holds learning until a new host session. Restored stored
 manifests must match their ledger snapshot's set/content digests and counts; the
 baseline must name the first before snapshot. Removed/stale ledger anchors hold
 learning. Ledger drift facts also restore the learning hold after process restart.
 Concurrent inconsistent sidecar replacement is not repaired into a complete claim.
+A save merges the saved hold and replaces the state under the session writer lock;
+lock or read OS errors, including a status error from the first status read once the lock is held,
+leave the save pending and are retried; a refused file (such as a link or a hard link), or a status
+error from the plain-file check before the lock, leaves it pending without a retry (a status error the
+existence test before the lock absorbs reads as no file there, and the save goes on to the lock); a
+status error from the plain-file check once the lock is held reads as held.
 The record restores the session's hold before the saved file is looked at, across
 all of its accounted runs. A stored observation is returned even if the manifest
 save fails. The frame tries a save up to three times, waiting 0.02 and 0.05 seconds
-after the first two OS errors; learning stays held until a save works. In-memory
+after the first two OS errors; each save attempt can also wait up to the session
+writer gate's 5 s timeout. A snapshot under contention can take about 30 s (up to six writer-gate waits of 5 s each), and `learning_allowed` can add the same again.
+Learning stays held until a save works. In-memory
 state survives that failure; after restart, a matching newest recorded snapshot
 supplies the previous anchor so that the same drift gets no second breach.
 The saved manifest is read and written only through a session folder that is not
@@ -245,7 +257,7 @@ no observation. No hashes are cached; no background process or timer is added.
 
 Measured on one Windows desktop under load on 2026-11-30, with G6 alone in its folder: the first prompt's composition and hash took 4.2 seconds (5.0 at worst) on files already read once and 11.0 seconds (11.3 at worst) on freshly written files; a hash pass took 0.9 seconds (1.1 at worst) and 2.2 seconds (2.4 at worst). These are measurements, not promises; the foundation's allowances are the bounds.
 
-Limit: inside one process, a call to `learning_allowed()` made less than 5 seconds after a stored, complete `pre_learning` observation that matched the baseline reuses that observation: it scans nothing and writes no event, so a protected file changed inside those 5 seconds is not seen by that call.
+Limit: inside one process, a call to `learning_allowed()` made less than 5 seconds after a stored, complete `pre_learning` observation that matched the baseline reuses that observation: it scans nothing and writes no event, so a protected file or the saved state changed inside those 5 seconds is not seen by that call.
 
 Cost: a learning write can follow such a change by up to 5 seconds; the next check after the window records the difference and holds learning.
 

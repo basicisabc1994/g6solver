@@ -202,6 +202,7 @@ class Frame:
 
     _unsaved = False
     _held = False
+    _seen_state = False
     _newest = None
     _composition = None
     _full_composition = None
@@ -427,7 +428,7 @@ class Frame:
     def _state_path(self):
         home = state_path()
         folder = hashlib.sha256(self.session_id.encode("utf-8")).hexdigest()[:32]
-        name = digest(["g6.session_frame.manifest.v1", self.boundary.record.project,
+        name = digest(["g6.session_frame.manifest.v1", self._boundary.record.project,
                        self.session_id]) + ".frame.json"
         return contained(home, Path("completion_loop", folder, name), refuse_links=True)
 
@@ -495,6 +496,37 @@ class Frame:
         except Exception:
             pass
 
+    def _read_state(self):
+        path = self._state_path()
+        try:
+            os.lstat(path)
+        except FileNotFoundError:
+            return None
+        if plain_file(path).st_size > _MAX_MANIFEST_BYTES:
+            raise ValueError
+        with path.open("rb") as handle:
+            raw = handle.read(_MAX_MANIFEST_BYTES + 1)
+        if len(raw) > _MAX_MANIFEST_BYTES:
+            raise ValueError
+        body = json_value(raw)
+        if (set(body) - {"held"} != {"schema", "baseline", "previous"}
+                or body["schema"] != "g6.session_frame.manifest.v1" or type(body.get("held", False)) is not bool):
+            raise ValueError
+        return body
+
+    def _saved_held(self):
+        try:
+            body = self._read_state()
+            if body is not None:
+                self._decode_manifest(body["baseline"])
+                self._decode_manifest(body["previous"])
+                return body.get("held", False)
+        except OSError:
+            raise
+        except Exception:
+            return True
+        return self._seen_state
+
     def _restore(self):
         try:
             events = self._events()
@@ -503,19 +535,12 @@ class Frame:
                 or e.kind == "protected_breach" and e.data["action"] == "stop_improvement" for e in events)
             self._newest = max((e for e in events if e.kind == "protected_snapshot"),
                                key=lambda e: e.data["seq"], default=None)
-            path = self._state_path()
-            if not os.path.lexists(path):
+            body = self._read_state()
+            if body is None:
+                if self._baseline is not None:
+                    raise ValueError
                 return
-            if plain_file(path).st_size > _MAX_MANIFEST_BYTES:
-                raise ValueError
-            with path.open("rb") as handle:
-                raw = handle.read(_MAX_MANIFEST_BYTES + 1)
-            if len(raw) > _MAX_MANIFEST_BYTES:
-                raise ValueError
-            body = json_value(raw)
-            if (set(body) - {"held"} != {"schema", "baseline", "previous"}
-                    or body["schema"] != "g6.session_frame.manifest.v1" or type(body.get("held", False)) is not bool):
-                raise ValueError
+            self._seen_state = True
             self._held = self._held or body.get("held", False)
             self._breached = self._breached or self._held
             self._baseline = self._decode_manifest(body["baseline"])
@@ -577,14 +602,21 @@ class Frame:
 
         if not self._state_valid:
             raise ValueError("damaged frame state remains held")
+        if not policy.enabled()[0] or not self._boundary.record.run_chain(self._boundary.task, self._boundary.run).exists():
+            raise ValueError("frame record is unavailable")
         path = self._state_path()
         plain(path)
         plain(path.with_name(path.name + ".part"))
-        body = canonical(dict(schema="g6.session_frame.manifest.v1", baseline=self._encode_manifest(self._baseline),
-                              previous=self._encode_manifest(self._previous), held=self._held))
-        if len(body.encode("utf-8")) > _MAX_MANIFEST_BYTES:
-            raise ValueError
-        write_whole(path, body)
+        session = typed_writer.session_path(self._boundary.record, self.session_id)
+        with typed_writer._locked(session.with_name(self.session_id + policy.SESSION_WRITER)):
+            self._held = self._held or self._saved_held()
+            self._breached = self._breached or self._held
+            body = canonical(dict(schema="g6.session_frame.manifest.v1", baseline=self._encode_manifest(self._baseline),
+                                  previous=self._encode_manifest(self._previous), held=self._held))
+            if len(body.encode("utf-8")) > _MAX_MANIFEST_BYTES:
+                raise ValueError
+            write_whole(path, body)
+            self._seen_state = True
 
     def snapshot(self, moment) -> SnapshotObservation:
         if self.attachments is None:
