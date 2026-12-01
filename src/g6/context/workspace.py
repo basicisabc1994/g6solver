@@ -18,6 +18,7 @@ from g6.core.semantic import scoped
 import json
 import os
 import time
+from contextlib import nullcontext
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -159,17 +160,22 @@ class Workspace:
     @scoped
     def _notes(self, directory: Path, section: str, authority: str, query: str, run_id: str,
                limit: int) -> list[ContextItem]:
+        from g6.core import semantic
+
         if not directory.is_dir():
             return []
         limit = max(1, limit)  # the release returns its first match even when limit is zero
         terms = query_terms(query)
         items: list[ContextItem] = []
         matched: list[str] = []
+        refs = []
         for note in sorted(directory.glob("*.md")):
             if not note.is_file() or not note.resolve().is_relative_to(self.root):
                 continue
             try:
-                text = note.read_text(encoding="utf-8-sig", errors="replace")
+                text, origin = semantic.read_text(note, (self.root,), encoding="utf-8-sig")
+                if origin:
+                    refs.extend(origin)
                 mtime = note.stat().st_mtime
             except OSError:
                 continue
@@ -188,8 +194,11 @@ class Workspace:
                 token_estimate=estimate_tokens(value), metadata={"run_id": run_id}))
             if len(matched) >= limit:
                 break
-        from g6.core import semantic
-        with semantic.directory_sources((self.root,)):
+        sources = nullcontext()
+        if refs:
+            from g6.core import cloud_consent as cloud
+            sources = cloud.request_sources(refs)
+        with sources, semantic.directory_sources((self.root,)):
             reading = semantic.decide("retrieval", query, matched[:limit],
                         [semantic.Candidate(str(n), item.value) for n, item in enumerate(items)])
         if semantic.mechanisms():

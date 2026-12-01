@@ -55,7 +55,8 @@ def test_s2_folder_retriever_keeps_its_repository_origin(monkeypatch):
     from g6.core import cloud_consent as cloud
 
     root = Path(__file__).parent
-    retriever = TextRetriever.from_folder(root, patterns=(Path(__file__).name,))
+    with semantic.request(llm=FakeLLM()):
+        retriever = TextRetriever.from_folder(root, patterns=(Path(__file__).name,))
     seen = []
 
     def observe(kind, text, floor, candidates=()):
@@ -74,13 +75,11 @@ def test_s2_folder_text_needs_its_own_grant(monkeypatch):
 
     root, file = Path(__file__).parent, Path(__file__)
     planted = "ledger event 8842 belongs to Example Pty"
-    original = Path.read_text
-
-    def read(path, *args, **kwargs):
-        return planted if path == file else original(path, *args, **kwargs)
-
-    monkeypatch.setattr(Path, "read_text", read)
-    retriever = TextRetriever.from_folder(root, patterns=(file.name,))
+    # Supply a verified read observation at the new handle-bound seam.
+    monkeypatch.setattr(semantic, "read_text", lambda path, roots, **kwargs:
+                        (planted, (cloud.Source.text(cloud.repository_source(root), file.name, planted),)))
+    with semantic.request(llm=FakeLLM()):
+        retriever = TextRetriever.from_folder(root, patterns=(file.name,))
     caller = FakeLLM(default='{"value":["0"]}')
     seen = []
     _cloud_recipient(monkeypatch)

@@ -13,6 +13,7 @@ import hashlib
 import json
 import os
 import queue
+import sys
 import threading
 import time
 from collections.abc import Callable, Iterator, Sequence
@@ -244,21 +245,130 @@ def directory_sources(directories):
         yield
 
 
-def file_sources(path, directories):
-    """Capture an escaped file's unknown origin at read time, only with an explicit caller."""
+def _windows_final_path(handle):
+    import ctypes
+    from ctypes import wintypes
+
+    kernel = ctypes.WinDLL('kernel32', use_last_error=True)
+    final_path = kernel.GetFinalPathNameByHandleW
+    final_path.argtypes = (wintypes.HANDLE, wintypes.LPWSTR, wintypes.DWORD, wintypes.DWORD)
+    final_path.restype = wintypes.DWORD
+    size = 32768
+    buffer = ctypes.create_unicode_buffer(size)
+    length = final_path(handle, buffer, size, 0)  # FILE_NAME_NORMALIZED | VOLUME_NAME_DOS
+    if not length or length >= size:
+        raise OSError('handle final path unavailable')
+    return buffer.value
+
+
+def _final_path(fd):
+    if os.name == 'nt':
+        import msvcrt
+        return _windows_final_path(msvcrt.get_osfhandle(fd))
+    if sys.platform.startswith('linux'):
+        return os.readlink(f'/proc/self/fd/{fd}')
+    if sys.platform == 'darwin':
+        import fcntl
+        return os.fsdecode(fcntl.fcntl(fd, 50, bytes(1024)).split(b'\0', 1)[0])  # F_GETPATH
+    raise OSError('no handle final-path API')
+
+
+def _root_final_path(root):
+    if os.name == 'nt':
+        import ctypes
+        from ctypes import wintypes
+
+        kernel = ctypes.WinDLL('kernel32', use_last_error=True)
+        create = kernel.CreateFileW
+        create.argtypes = (wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID,
+                           wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE)
+        create.restype = wintypes.HANDLE
+        close = kernel.CloseHandle
+        close.argtypes = (wintypes.HANDLE,)
+        close.restype = wintypes.BOOL
+        # FILE_READ_ATTRIBUTES, share read/write/delete, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS.
+        handle = create(str(root), 0x80, 7, None, 3, 0x02000000, None)
+        if handle == wintypes.HANDLE(-1).value:
+            raise OSError('root directory handle unavailable')
+        try:
+            return _windows_final_path(handle)
+        finally:
+            close(handle)
+    fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        return _final_path(fd)
+    finally:
+        os.close(fd)
+
+
+def file_sources(path, directories, *, opened=None, content=None):
+    """Bind an open file to a repository source, or retain UNKNOWN.
+
+    Limit: the root's final path is taken once, after the read, from a handle on the root directory, and must name the
+    root's own spelling (normalized, with the extended-length prefix removed, case-insensitively on Windows); an
+    aliased root spelling (8.3 name, subst drive, junction) reads as UNKNOWN. The read handle's normalized final path
+    must then equal that path joined with the relative name, in addition to the link-refusing walk and identity check;
+    unavailable handle paths or any mismatch give UNKNOWN; this is not an atomic filesystem snapshot, and hard links
+    inside the root are treated as inside; content_sha256 records the raw bytes read from that handle.
+    """
     scope = _REQUEST.get()
     if scope is None or scope.llm is None:
-        return ()
+        return None
     from pathlib import Path
+    import stat
     from g6.core import cloud_consent as cloud
+    from g6.core.storage import contained
 
     try:
-        resolved = path.resolve()
-        if any(resolved.is_relative_to(Path(root).absolute()) for root in directories):
-            return ()
-    except (OSError, ValueError, RuntimeError):
+        if opened is None or content is None:
+            return (cloud.UNKNOWN,)
+        held = os.fstat(opened.fileno())
+        final = os.path.normcase(os.path.normpath(_final_path(opened.fileno())))
+        spelled = Path(path).absolute()
+        roots = tuple(Path(root).absolute() for root in directories)
+        # Normalization must not erase a link followed by '..' from the refusal walk.
+        for raw in (spelled, *roots):
+            if '..' in raw.parts:
+                for step in (*reversed(raw.parents), raw):
+                    status = os.lstat(step)
+                    if (stat.S_ISLNK(status.st_mode) or getattr(status, 'st_file_attributes', 0)
+                            & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+                        return (cloud.UNKNOWN,)
+        lexical = Path(os.path.normpath(spelled))
+        for root in roots:
+            anchor = Path(os.path.normpath(root))
+            if not lexical.is_relative_to(anchor):
+                continue
+            refs = cloud.boundary_sources(directories=(anchor,), inherit=False)
+            root_final = _root_final_path(anchor)
+            if os.path.normcase(os.path.normpath(root_final.removeprefix('\\\\?\\'))) != os.path.normcase(str(anchor)):
+                continue
+            expected = os.path.join(root_final, str(lexical.relative_to(anchor)))
+            if final != os.path.normcase(os.path.normpath(expected)):
+                continue
+            contained(anchor, lexical, refuse_links=True)
+            found = os.lstat(lexical)
+            if (stat.S_ISREG(found.st_mode) and not getattr(found, 'st_file_attributes', 0)
+                    & stat.FILE_ATTRIBUTE_REPARSE_POINT
+                    and (held.st_dev, held.st_ino) == (found.st_dev, found.st_ino)):
+                # Windows st_dev/st_ino carry the volume serial and file index.
+                return tuple(cloud.Source.text(ref.source_id, str(lexical), content) for ref in refs)
+    except Exception:
+        # Origin checks fail closed even when a platform's handle API is unavailable.
         pass
     return (cloud.UNKNOWN,)
+
+
+def read_text(path, directories, *, encoding="utf-8", errors="replace"):
+    """Read once, carrying the open handle's origin; None means unverified offline text."""
+    scope = _REQUEST.get()
+    if scope is None or scope.llm is None:
+        return path.read_text(encoding=encoding, errors=errors), None
+    with path.open(encoding=encoding, errors=errors) as opened:
+        content = opened.buffer.read()
+        refs = file_sources(path, directories, opened=opened, content=content)
+        text = content.decode(opened.encoding, opened.errors).replace('\r\n', '\n').replace('\r', '\n')
+        return text, refs
 
 
 def reply_scope(function):
