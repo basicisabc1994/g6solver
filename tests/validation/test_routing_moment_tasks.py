@@ -350,9 +350,13 @@ def test_a_sessions_copy_of_the_decisions_only_loses_the_sharing_its_task_withho
 
     monkeypatch.setenv("G6_HOME", str(tmp_path / "home"))
     for source, provider in (("jobs", "openai:codex"), ("host_configuration", "openai:codex"),
-                             ("host_configuration", "anthropic:claude_code"), ("agent_environment", "openai:codex")):
+                             ("host_configuration", "anthropic:claude_code")):
         assert cloud._grant(source, provider, cloud.preview(source, provider)[1], "the stand-in person") == "granted"
     cloud.revoke("jobs", "openai:codex")
+    # LEAD NOTE 2026-12-01 (owner ruling N-4): a revoke withdraws every EARLIER grant for its provider, so the grant
+    # that must stay shared is made after the revoke; what the overlay removes and keeps is unchanged.
+    assert cloud._grant("agent_environment", "openai:codex", cloud.preview("agent_environment", "openai:codex")[1],
+                        "the stand-in person") == "granted"
     person = (tmp_path / "home" / "cloud_consent" / "events.jsonl").read_bytes()
     rows = _ledger(tmp_path / "home")
     plain = run.trial_home(tmp_path / "out", "moment.before_done.1.0")

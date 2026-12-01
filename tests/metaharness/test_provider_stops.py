@@ -767,6 +767,8 @@ def test_ref1_6_a_session_prompt_is_known_by_what_is_sent_whatever_the_outer_req
     from g6.core import cloud_consent
     from g6.harness.completion_loop import ToolSession
 
+    # Enroll the synthetic tool session independently of its source grants.
+    monkeypatch.setattr(host_models.key_file, "read", lambda: {"G6_LLM_PROVIDER": "claude_code"})
     # a session also sends its folder and its environment, each granted as ``test_consent_watched_hosts`` grants them
     for scope in (cloud_consent.repository_source(tmp_path), "agent_environment"):
         accepted_cloud_dialog(scope, "anthropic:claude_code", text="synthetic scout request")

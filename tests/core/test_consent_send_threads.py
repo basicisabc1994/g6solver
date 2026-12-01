@@ -176,7 +176,8 @@ def test_a_joined_send_still_out_when_its_send_ends_holds_the_lock_until_it_ends
     release.set()
     revoking.join(5)
     assert order == ['enclosing send ended', 'joined send ended', 'revoked']
-    assert kinds() == ['disclosure', 'revoke']
+    # LEAD NOTE 2026-12-01 (ruling D-1 A): a named revoke writes its suspension row, then its named row
+    assert kinds() == ['disclosure', 'revoke', 'revoke']
 
 
 def test_a_send_ends_although_a_send_joined_to_it_waits_for_what_its_caller_does_next():
@@ -314,7 +315,8 @@ def test_a_worker_started_inside_a_watched_send_waits_for_it_and_its_revoke_too(
         send(P, A, body=body)
     seen.pop('thread').join(5)
     assert seen == {'admitted': False, 'send': 'sent', 'revoke': 'revoked', 'waited': True}
-    assert kinds() == ['disclosure', 'disclosure', 'revoke']
+    # LEAD NOTE 2026-12-01 (ruling D-1 A): a named revoke writes its suspension row, then its named row
+    assert kinds() == ['disclosure', 'disclosure', 'revoke', 'revoke']
 
 
 def test_threads_inside_one_send_read_decide_and_append_one_at_a_time(monkeypatch):
@@ -346,7 +348,8 @@ def test_threads_inside_one_send_read_decide_and_append_one_at_a_time(monkeypatc
 
     send(P, A, body=body)
     assert got[0] == 'sent' and got[1]['status'] == 'revoked'
-    assert kinds() == ['disclosure', 'disclosure', 'revoke']
+    # LEAD NOTE 2026-12-01 (ruling D-1 A): a named revoke writes its suspension row, then its named row
+    assert kinds() == ['disclosure', 'disclosure', 'revoke', 'revoke']
 
 
 def test_many_threads_inside_one_send_each_disclose_once_on_one_unbroken_chain():

@@ -2025,6 +2025,8 @@ PATH_PLACES = {
     # a full path, and none builds a child's import path or names its interpreter
     ("core/cloud_consent.py", "repository_source"): (NOT_IMPORT, 1, "the repository a sharing grant names, resolved to "
                                                                     "the identifier it is granted by"),
+    ("mcp/cloud_consent.py", "client_roots"): (NOT_IMPORT, 1, "a workspace root declared by the MCP client: only a "
+                                                            "full local file path can scope repository sharing"),
     ("_context_engine/_scope.py", "_plain_folder"): (NOT_IMPORT, 1, "the folder a server starts in, or a root its "
                                                                     "configuration lists: a full path, or it is no root"),
     ("_context_engine/_scope.py", "inside"): (NOT_IMPORT, 1, "a path a caller asks to index, held inside a listed root"),
@@ -2035,6 +2037,7 @@ PATH_PLACES = {
     ('workforce/repo_tests.py', '_read_collection'): (NOT_IMPORT, 1, 'normalize an absolute collected definition path within the reviewed repository'),
     ('workforce/_collection_effects.py', '<module>'): (WORDS, 7, 'installed collection lookup table and source-policy comments name import paths; no child path is built'),
     ('workforce/_collection_effects.py', '__init__'): (NOT_IMPORT, 1, 'reject an absolute declared repository import root in the static source reader'),
+    ('core/cloud_consent.py', '_negative_sources'): (NOT_IMPORT, 1, 'relative folders named by negative sharing decisions; never a child interpreter or import path'),
 }
 #: Each place that builds a G6 child's import path or names its interpreter, which decides by the rule.
 RULED = (("mcp/improve.py", "_import_path"), ("mcp/improve.py", "_pinned_python"),

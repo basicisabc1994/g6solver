@@ -454,9 +454,12 @@ class ToolSession(consent.ConsentClaude):
 
 def scout_host() -> Host | None:
     """The scouts' session, when the key file's own ``G6_LLM_PROVIDER`` line approves Claude Code; else None."""
-    if (keys.get("G6_LLM_PROVIDER") or "").strip().lower() != "claude_code":
+    if not host_models.session_approved('claude_code'):
         return None
-    caller = proposer._backend(provider_from_env())
+    try:
+        caller = proposer._backend(provider_from_env())
+    except (LLMError, ValueError):
+        return None
     return ToolSession(caller.model).run if isinstance(caller, host_models.ClaudeCodeCaller) else None
 
 

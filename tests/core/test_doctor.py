@@ -68,18 +68,21 @@ def _program(folder, name: str):
 
 
 def test_a_host_model_in_the_key_file_says_where_the_program_is_and_that_doctor_did_not_contact_it(monkeypatch,
-                                                                                                    tmp_path):
-    monkeypatch.setenv("G6_HOME", str(tmp_path))
+                                                                                                    tmp_path, key_file):
     claude, codex = _program(tmp_path, "claude"), _program(tmp_path, "codex")
     monkeypatch.setenv("G6_CLAUDE", str(claude))
     monkeypatch.setenv("G6_CODEX", str(codex))
+    key_file("G6_LLM_PROVIDER=claude_code\n")
     check = _model({"G6_LLM_PROVIDER": "claude_code"}, {"G6_LLM_PROVIDER": "claude_code"})
     assert check.status == "ok" and str(claude) in check.detail
-    assert "signed in as you; not contacted by doctor" in check.detail
+    assert "uses your local session when signed in as you" in check.detail
+    assert "not contacted by doctor; sign-in was not checked" in check.detail
+    key_file("G6_LLM_PROVIDER=codex\n")
     check = _model({"G6_LLM_PROVIDER": "codex"}, {"G6_LLM_PROVIDER": "codex"})
     assert check.status == "ok" and str(codex) in check.detail and "not contacted by doctor" in check.detail
     assert "shell" in check.detail and "claude_code is the one G6 recommends" in check.detail
     monkeypatch.setenv("G6_CLAUDE", str(tmp_path / "not-there.exe"))
+    key_file("G6_LLM_PROVIDER=claude_code\n")
     missing = _model({"G6_LLM_PROVIDER": "claude_code"}, {"G6_LLM_PROVIDER": "claude_code"})
     assert missing.status == "fail" and "npm install -g @anthropic-ai/claude-code" in missing.fix
     # Removing the HOST_PROVIDERS branch of _model makes this fail (unknown G6_LLM_PROVIDER).

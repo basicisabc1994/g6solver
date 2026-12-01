@@ -492,7 +492,10 @@ def test_scout_same_run_without_each_grant_starts_no_process(tmp_path, monkeypat
     assert sent == []
 
 
-def test_workspace_and_environment_do_not_attribute_an_unscoped_prompt(tmp_path):
+def test_workspace_and_environment_do_not_attribute_an_unscoped_prompt(tmp_path, monkeypatch):
+    # Session approval is separate from the source grants challenged below.
+    from g6.core import keys as session_keys
+    monkeypatch.setattr(session_keys, 'read', lambda: {'G6_LLM_PROVIDER': 'codex'})
     from g6.agents._runtime.consent import consent_run
     from g6.agents._runtime.model import AgentRefusal
     sent = []
@@ -571,6 +574,8 @@ def test_scout_retry_carries_unknown_child_diagnostics(tmp_path, monkeypatch):
     monkeypatch.setattr(host_models, '_environment', lambda *args: {})
     monkeypatch.setattr(loop.ToolSession, 'locate', lambda self: 'fake')
     stand_in_hosts(monkeypatch, lambda system, text: sent.append(text) or 'fake reply')
+    # Approve the synthetic tool session; unknown retry diagnostics remain withheld.
+    monkeypatch.setattr(host_models.key_file, 'read', lambda: {'G6_LLM_PROVIDER': 'claude_code'})
     loop._scout(SimpleNamespace(repo=cwd), 'task', '{title} {text}', where, loop.ToolSession().run,
                 time.monotonic() + 10000)
     assert len(sent) == 1
@@ -649,8 +654,10 @@ def test_sdk_enclosing_admission_cannot_hide_new_carried_sources():
     class SDK(callers.SDKClient):
         base_url = 'https://api.anthropic.com'
     sdk = SDK()
-    grant('model_inputs', 'anthropic:api')
+    # LEAD NOTE 2026-12-01 (owner ruling N-4): a revoke withdraws every EARLIER grant for the provider, so the revoke
+    # comes first and the model_inputs grant after it; the test still pins that a late carried source is refused.
     cloud.revoke('document:revoked', 'anthropic:api')
+    grant('model_inputs', 'anthropic:api')
     carried = cloud.Source.text('document:revoked', 'late-passage', 'PRIVATE_LATE_SDK_SOURCE')
     with (cloud.admission('anthropic:api', declarations.model_sources(), cloud.sha256('original')),
           callers._sdk_call(sdk, 'anthropic:api')):
@@ -739,6 +746,8 @@ OPERATIONAL_FACTORIES = {
     # the override kernel's tool: its fixed refusal while agentic.run is not allowed, and the door's refusal of a
     # sensitive op the person has not allowed (as invoke_reply does), neither carrying source content
     'g6.mcp.agentic.register.g6_agentic_run',
+    # R5: fixed provider-id refusal and canonical calling-provider hint; no argument bytes.
+    'g6.mcp.cloud_consent.register.g6_cloud_revoke',
 }
 
 

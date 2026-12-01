@@ -100,9 +100,11 @@ def test_a_host_outside_any_tick_without_its_grant_is_refused_by_consent(program
     assert programs == [] and cloud.disclosures() == [] and not usage._SENT
 
 
-def test_a_session_outside_any_tick_starts_with_its_grants(programs, accepted_cloud_dialog, tmp_path):
+def test_a_session_outside_any_tick_starts_with_its_grants(programs, accepted_cloud_dialog, tmp_path, monkeypatch):
     from g6.harness.completion_loop import ToolSession
 
+    # Tool-session enrollment is separate from the source grants challenged here.
+    monkeypatch.setattr(host_models.key_file, "read", lambda: {"G6_LLM_PROVIDER": "claude_code"})
     for scope in (cloud.repository_source(tmp_path), "model_inputs", "agent_environment"):
         accepted_cloud_dialog(scope, "anthropic:claude_code", text="synthetic scout request")
     assert ToolSession().run("PLANTED_SCOUT_PROMPT", tmp_path, tmp_path, 1) == "answer"

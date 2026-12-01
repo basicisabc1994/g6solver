@@ -10,6 +10,8 @@ from g6.self_maintenance import usage
 def test_session_reader_interruption_bars_the_actual_launch(review_host, monkeypatch, consented_provider_fakes,
                                                             accepted_cloud_dialog):
     root, launches = review_host
+    # Enroll the synthetic tool session independently of its source grants.
+    monkeypatch.setattr(host_models.key_file, "read", lambda: {"G6_LLM_PROVIDER": "claude_code"})
     session = ToolSession()
     usage.read_stops(session)
     original = host_models._result

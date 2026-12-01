@@ -88,9 +88,16 @@ def test_a_reviews_reply_is_withheld_at_its_poll_while_the_review_calls_own_argu
     assert found["review_input"] == review and found["unshared"] == []
     cloud.revoke(review, PROVIDER)
     refused = server.probe("g6", str(repo), "claude_code")
-    assert refused["reply"] == "withheld" and refused["unshared"] == [review], {"probe": refused, "polls": polls}
+    # LEAD NOTE 2026-12-01 (owner ruling N-4, "a no withdraws them all"): the revoke also withdraws every earlier grant
+    # for the provider, so the revoked input is among the unshared sources, not the only one, and every source is
+    # granted again before the reply can come back.
+    assert refused["reply"] == "withheld" and review in refused["unshared"], {"probe": refused, "polls": polls}
+    # LEAD NOTE 2026-12-01 (model-default follow-up review 2, T-1): pin the exact unshared set, as observed on Windows.
+    assert set(refused["unshared"]) == {"jobs", "host_configuration", cloud.repository_source(repo), review}
     assert {"jobs", "host_configuration", cloud.repository_source(repo), review} <= set(refused["named"])
-    _grant(review)
+    for source in ("agent_environment", "host_configuration", "jobs", "completion_history",
+                   cloud.repository_source(repo), reviews, review):
+        _grant(source)
     assert server.probe("g6", str(repo), "claude_code")["reply"] == "returned"
 
 
@@ -194,7 +201,9 @@ def test_a_session_whose_reviews_reply_would_be_withheld_is_refused_before_it_st
     assert [granted.by_prompt[p] for p in seen] == ["moment.after_refusal.3"]
     rows = _rows(out)
     probe = rows["moment.before_done.1"]["session"]["reply_probe"]
-    assert probe["reply"] == "withheld" and len(probe["unshared"]) == 1 and probe["unshared"][0].startswith("input:")
+    # LEAD NOTE 2026-12-01 (owner ruling N-4): the revoke of the review's input withdraws every earlier grant for the
+    # provider too, so the input is among the unshared sources rather than the only one.
+    assert probe["reply"] == "withheld" and any(one.startswith("input:") for one in probe["unshared"])
     consent = rows["moment.after_refusal.3"]["session"]["reply_probe"]
     assert consent["reply"] == "withheld" and {"host_configuration", "jobs"} <= set(consent["unshared"])
     readme = " ".join((HERE / "README.md").read_text(encoding="utf-8").split())
