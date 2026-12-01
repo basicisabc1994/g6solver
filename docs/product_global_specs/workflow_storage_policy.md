@@ -138,8 +138,10 @@ Expiry holds each chain's lock from its age check through removal of the file an
 Limit: while an export or corrections run holds the receipt lock, a deletion or expiry started meanwhile waits up
 to the lock's timeout and then replies `incomplete` or removes nothing; on a large record this can happen.
 Likewise an export or corrections started while a deletion, an expiry, another export or corrections holds that
-lock waits up to the lock's timeout and then replies `incomplete`; through g6_workflow_export and g6_workflow_correct
-the wait is up to twice the lock's timeout because their expiry waits first; asking again works.
+lock can reply `incomplete`. While the receipt lock stays busy, the lock waits total up to the lock's timeout for
+a direct export, or up to twice the lock's timeout for direct corrections, which takes the corrections lock first.
+They total up to twice the lock's timeout for g6_workflow_export, or up to three times the lock's timeout for
+g6_workflow_correct, because their expiry waits first; asking again works.
 
 - **Look.** G6 writes `inspection.json` in the project folder: every task, its runs in order, each entry with where
   it came from (observed by G6, confirmed by you, a label someone attributed, or derived by a rule), and repeated
