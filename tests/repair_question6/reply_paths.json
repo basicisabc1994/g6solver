@@ -440,6 +440,7 @@
       "if prepared is not None",
       "if _stage(stopped, \"the proposer's free-form checks\", proposer.rest, applied) is not None",
       "if prepared is not None",
+      "if found['activity'].get('note_only')",
       "if found['verdict'] == FAILED",
       "if found['verdict'] == 'counterexample'",
       "if any((r['stage'] in ('integrity', 'tier_1') for r in reasons))",
@@ -454,6 +455,8 @@
       "if second['verdict'] in (repo_tests.FAILED, 'collection_error')",
       "if second['verdict'] not in repo_tests.RAN",
       "if missing",
+      "if second",
+      "if any((r['stage'] in ('integrity', 'tier_1', 'tier_2') for r in reasons))",
       "if prepared is not None and (prepared.formal or prepared.symbolic)",
       "if any((r['stage'] == 'integrity' for r in reasons))",
       "if prepared is not None",
@@ -505,10 +508,11 @@
       "if missing",
       "if self_checked",
       "if proposals",
+      "if mf is not None",
       "if confirmed is not None"
     ],
     "_assess": [
-      "_reply(change, evaluated, reasons, unknowns, runs, skipped, receipts, first or second, gate, merge_reasons, artifact, claim, sources, started, follow_ups, listed, assumed, search=search, defects=defects, first_action=MISSING_IMPORT_ASK.format(name=missing[0]) if missing else SELF_CHECKED_ASK.format(ids=self_checked) if self_checked else '', prepared=prepared, adequacy=adequacy, config=config, counts={'template_instances': len(instances), 'proposed_checks': len(proposed), 'model_calls': proposals.calls if proposals else 0}, roots=roots, stopped=stopped, proposer=proposals, neighbourhood=neighbourhood, issuer_inputs={'check_sha': check_sha, 'written': lambda check: written.get(check, True), 'again': again, 'observed': observed}, confirmed=(confirmed, enforced) if confirmed is not None else None)"
+      "_reply(change, evaluated, reasons, unknowns, runs, skipped, receipts, first or second, gate, merge_reasons, artifact, claim, sources, started, follow_ups, listed, assumed, search=search, defects=defects, first_action=MISSING_IMPORT_ASK.format(name=missing[0]) if missing else SELF_CHECKED_ASK.format(ids=self_checked) if self_checked else '', prepared=prepared, adequacy=adequacy, config=config, counts={'template_instances': len(instances), 'proposed_checks': len(proposed), 'model_calls': proposals.calls if proposals else 0}, roots=roots, stopped=stopped, proposer=proposals, neighbourhood=neighbourhood, probe_notes=model_free_probes.notes(mf) if mf is not None else None, issuer_inputs={'check_sha': check_sha, 'written': lambda check: written.get(check, True), 'again': again, 'observed': observed}, confirmed=(confirmed, enforced) if confirmed is not None else None)"
     ],
     "_authored": [
       "_written(check, change, root)",
@@ -642,6 +646,7 @@
       "if unknowns",
       "if run.get('provenance') == 'library'",
       "if neighbourhood is not None",
+      "if probe_notes is not None",
       "if issuer_inputs is not None",
       "if confirmed is not None",
       "if library_block"
@@ -985,6 +990,24 @@
     ],
     "safe_render/branches": [
       "except Exception"
+    ],
+    "project/branches": [
+      "if isinstance(value, dict)",
+      "if key == 'probe_notes' and isinstance(item, dict)",
+      "if item.get('readings') is not None",
+      "if isinstance(value, list)"
+    ],
+    "project": [
+      "{key: {'count': len(item['readings']) if item.get('readings') is not None else item.get('count', 0), 'held_for_person': True} if key == 'probe_notes' and isinstance(item, dict) else project(item) for key, item in value.items()}",
+      "[project(item) for item in value]",
+      "value"
+    ],
+    "probe_report/branches": [
+      "if not held"
+    ],
+    "probe_report": [
+      "''",
+      "'\\n'.join(lines)"
     ]
   },
   "src/g6/mcp/review_reply.py": {
