@@ -68,6 +68,9 @@ class _ProjectId(str):
         value.legacy = legacy
         return value
 
+    def __getnewargs__(self):
+        return (str(self), self.legacy)
+
 
 def cleanup_ids(project: str) -> tuple[str, ...]:
     """Current and pre-upgrade ids for a repository-bound deletion or expiry; no read uses this."""
@@ -83,6 +86,8 @@ def project_id(repo: str | os.PathLike) -> str:
     Limit: the exact-case upgrade re-keys workflow records, knowledge registrations and workflow grants; older
     records stay readable to deletion and expiry, not to new reads, and grants are asked again. Keep the returned
     id for cleanup: a serialized hash alone cannot recover the repository's pre-upgrade id.
+    Folders whose paths differ only in case shared one pre-upgrade id, so deleting either one's record also removes
+    that shared earlier record.
     """
     return _ProjectId(repository_source(repo).split(":", 1)[1], legacy_project_id(repo))
 
