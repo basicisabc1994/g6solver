@@ -1,6 +1,10 @@
 # SPDX-License-Identifier: Apache-2.0
 """Follow-up 2: grants, empty retrieval pools and surviving over-refusal mutants."""
 import os
+import hashlib
+import subprocess
+from dataclasses import replace
+from datetime import timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from uuid import uuid4
@@ -11,6 +15,8 @@ from g6.context.retrieve import Retriever
 from g6.context.workspace import Workspace
 from g6.core import cloud_consent as cloud, consent_callers, semantic
 from g6.core.llm import FakeLLM
+from g6.core.storage import contained
+from g6.harness.workflow import lifecycle, policy, record
 
 
 @pytest.fixture
@@ -102,3 +108,276 @@ def test_repository_id_preserves_folder_case_and_folds_only_drive(lane_files):
     expected = 'repository:' + cloud.sha256(words[:1].upper() + words[1:])
     assert cloud.repository_source(repo) == expected
     assert cloud.repository_source(words[:1].lower() + words[1:]) == expected
+
+
+def legacy_id(repo):
+    # repository_source at 60e0fada, before RV4-2: keep this independent of the repair.
+    given = Path(repo)
+    root = given.anchor if given.is_absolute() else Path.cwd()
+    resolved = contained(root, repo, refuse_links=True)
+    return hashlib.sha256(os.path.normcase(str(resolved)).encode('utf-8')).hexdigest()
+
+
+def test_legacy_id_matches_repository_source_at_60e0fada(lane_files):
+    repo = lane_files / 'Repo'
+    repo.mkdir()
+    assert record.legacy_project_id(repo) == legacy_id(repo)
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='Windows repository id upgrade')
+@pytest.mark.parametrize('operation', ['delete', 'expire'])
+def test_workflow_cleanup_reaches_both_ids_without_new_reads(lane_files, monkeypatch, operation):
+    from tests.workflow.kit import T0, TASK, event, started
+
+    monkeypatch.setenv('G6_HOME', str(lane_files / 'home'))
+    repo = lane_files / 'Repo'
+    repo.mkdir()
+    project = record.project_id(repo)
+    legacy = legacy_id(repo)
+    assert project != legacy
+    current = record.ProjectRecord(project)
+    current_run = started(current, 'new-session')
+    old = record.ProjectRecord(legacy)
+    run = started(old)
+    old.annotate(event(run, 'annotation', project=legacy, provenance='attributed_label',
+                       data={'note': 'before upgrade', 'by': 'Fixture'}))
+    assert [e.run for e in record.ProjectRecord(project).events()] == [current_run]
+    if operation == 'delete':
+        reply = lifecycle.delete(project, scope='project', by='Fixture', now=T0)
+        assert reply['status'] == 'deleted'
+        assert not old.root.exists()
+    else:
+        reply = lifecycle.expire(project, now=T0 + timedelta(days=3660))
+        assert reply['status'] == 'expired'
+    assert not old.annotation_chain(TASK).path.exists()
+    assert not old.run_chain(TASK, run).path.exists()
+    assert not current.run_chain(TASK, current_run).path.exists()
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='Windows repository id upgrade')
+def test_workflow_cleanup_never_creates_a_legacy_record(lane_files, monkeypatch):
+    monkeypatch.setenv('G6_HOME', str(lane_files / 'home'))
+    repo = lane_files / 'Repo'
+    repo.mkdir()
+    project = record.project_id(repo)
+    old = record.ProjectRecord(legacy_id(repo)).root
+    assert not old.exists()
+    assert lifecycle.delete(project, scope='project', by='Fixture')['status'] == 'deleted'
+    assert not old.exists()
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='Windows repository id upgrade')
+def test_workflow_legacy_removal_failure_is_incomplete(lane_files, monkeypatch):
+    import shutil
+
+    monkeypatch.setenv('G6_HOME', str(lane_files / 'home'))
+    repo = lane_files / 'Repo'
+    repo.mkdir()
+    project = record.project_id(repo)
+    old = record.ProjectRecord(legacy_id(repo))
+    task = old.root / 'tasks' / ('a' * 64)
+    task.mkdir(parents=True)
+    (task / policy.ANNOTATIONS).write_text('old record', encoding='utf-8')
+    remove = shutil.rmtree
+
+    def blocked(path, *args, **kwargs):
+        if old.root == Path(path) or old.root in Path(path).parents:
+            raise OSError('fixture holds the legacy file open')
+        return remove(path, *args, **kwargs)
+
+    monkeypatch.setattr(shutil, 'rmtree', blocked)
+    reply = lifecycle.delete(project, scope='project', by='Fixture')
+    assert reply['status'] == 'incomplete'
+    assert (task / policy.ANNOTATIONS).exists()
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='Windows repository id upgrade')
+@pytest.mark.parametrize('both', [False, True])
+def test_knowledge_deletion_reaches_legacy_registration_only_for_cleanup(lane_files, monkeypatch, both):
+    from g6._context_engine import _engine as engine
+    from g6._context_engine._registry import ProjectStore
+    from g6._context_engine._scope import access
+    from tests.knowledge.corpus import SUBJECTS
+    from tests.knowledge.corpus.rig import NOW, make
+
+    rig = make(lane_files, monkeypatch, name='Repo')
+    current = rig.binding
+    rig.binding = replace(current, project=legacy_id(rig.project))
+    source = rig.add(backends=())['source']
+    old = ProjectStore(rig.binding)
+    rig.binding = current
+    assert rig.items(SUBJECTS[0]) == []
+    if both:
+        # The same registration may exist under both ids. Both deletions must finish.
+        import shutil
+        shutil.copytree(old.folder, ProjectStore(current).folder)
+    reply = engine.delete(access(current, 'delete', 'local'), source, complete=True, attribution='Fixture')
+    assert reply['state'] == 'deleted' and reply['audit_copies'] == 'removed'
+    assert old.registration(source).state == 'deleted'
+    assert not old.members(old.published().number)
+    assert not old.pending_removals()
+    assert not rig.items(SUBJECTS[0], clock=lambda: NOW)
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='Windows repository id upgrade')
+def test_knowledge_deletion_reports_legacy_held_index(lane_files, monkeypatch):
+    from g6._context_engine import _engine as engine, _jobs
+    from tests.knowledge.corpus.rig import make
+
+    rig = make(lane_files, monkeypatch, name='Repo')
+    current = rig.binding
+    rig.binding = replace(current, project=legacy_id(rig.project))
+    source = rig.add(backends=())['source']
+    held = [{'backend': 'elastic_managed', 'index': 'legacy-index', 'records_sent': 1}]
+    monkeypatch.setattr(_jobs, 'held', lambda store, ident: held)
+    rig.binding = current
+    reply = engine.delete(rig.local('delete'), source, complete=True, attribution='Fixture')
+    assert reply['held_elsewhere'] == held
+    assert 'legacy-index' in reply['note']
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='Windows repository id upgrade')
+def test_knowledge_legacy_pending_removal_never_reports_deleted(lane_files, monkeypatch):
+    from g6._context_engine import _engine as engine
+    from g6._context_engine._registry import ProjectStore, Refused
+    from tests.knowledge.corpus.rig import make
+
+    rig = make(lane_files, monkeypatch, name='Repo')
+    current = rig.binding
+    rig.binding = replace(current, project=legacy_id(rig.project))
+    source = rig.add(backends=())['source']
+    old = ProjectStore(rig.binding)
+    blocked = old.index_path('sqlite', old.published().number)
+    remove = ProjectStore.remove_file
+
+    def cannot_remove(store, path):
+        if path == blocked:
+            store.pend([path])
+            return False
+        return remove(store, path)
+
+    monkeypatch.setattr(ProjectStore, 'remove_file', cannot_remove)
+    rig.binding = current
+    with pytest.raises(Refused) as refused:
+        engine.delete(rig.local('delete'), source, complete=True, attribution='Fixture')
+    assert refused.value.code == engine.DELETION_PENDING
+    assert blocked.exists()
+    monkeypatch.setattr(ProjectStore, 'remove_file', remove)
+    assert engine.delete(rig.local('delete'), source, complete=True, attribution='Fixture')['state'] == 'deleted'
+    assert not blocked.exists()
+
+
+@pytest.fixture
+def lane_case_sensitive(lane_files):
+    folder = lane_files / 'P'
+    folder.mkdir()
+    done = subprocess.run(['fsutil.exe', 'file', 'setCaseSensitiveInfo', str(folder), 'enable'],
+                          capture_output=True, text=True)
+    if done.returncode:
+        pytest.skip(f'sandbox-limited: {done.stdout.strip()} {done.stderr.strip()}')
+    return folder
+
+
+@pytest.fixture
+def lane_junction():
+    import _winapi
+    made = []
+
+    def make(link, target):
+        try:
+            _winapi.CreateJunction(str(target), str(link))
+        except OSError as error:
+            pytest.skip(f'sandbox-limited: {error}')
+        made.append(link)
+    yield make
+    for link in made:
+        if link.is_junction():
+            os.rmdir(link)
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='Windows case-sensitive roots')
+def test_second_root_case_variant_keeps_its_own_origin(lane_case_sensitive, transport):
+    repo, other = lane_case_sensitive / 'Repo', lane_case_sensitive / 'repo'
+    repo.mkdir()
+    other.mkdir()
+    (other / 'note.md').write_text('ledger external origin', encoding='utf-8')
+    caller, sent = transport((repo,))
+    with semantic.request(llm=caller):
+        text, refs = semantic.read_text(other / 'note.md', (repo, other))
+    assert text == 'ledger external origin'
+    assert {r.source_id for r in refs} == {cloud.repository_source(other)}
+    assert not sent
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='real Windows junction at read')
+def test_junction_at_read_with_real_root_at_final_path_is_unknown(lane_case_sensitive, lane_junction, monkeypatch):
+    from g6.core import storage
+
+    repo, parked, outside = (lane_case_sensitive / name for name in ('Repo', 'parked', 'repo'))
+    repo.mkdir()
+    outside.mkdir()
+    (repo / 'note.md').write_text('ledger inside origin', encoding='utf-8')
+    (outside / 'note.md').write_text('ledger external origin', encoding='utf-8')
+
+    def to_junction():
+        if not repo.is_junction():
+            repo.rename(parked)
+            lane_junction(repo, outside)
+
+    def to_real():
+        if repo.is_junction():
+            os.rmdir(repo)
+        if parked.exists():
+            parked.rename(repo)
+
+    stage = 0
+    boundary, walk = cloud.boundary_sources, storage.contained
+
+    def boundary_hook(*args, **kwargs):
+        nonlocal stage
+        if stage == 0 and kwargs.get('directories'):
+            to_real()
+            stage = 1
+        return boundary(*args, **kwargs)
+
+    def contained_hook(root, raw, **kwargs):
+        nonlocal stage
+        if stage == 1 and Path(raw).name == 'note.md':
+            try:
+                return walk(root, raw, **kwargs)
+            finally:
+                to_junction()
+                stage = 2
+        return walk(root, raw, **kwargs)
+
+    monkeypatch.setattr(cloud, 'boundary_sources', boundary_hook)
+    monkeypatch.setattr(storage, 'contained', contained_hook)
+    try:
+        to_junction()
+        with semantic.request(llm=FakeLLM()):
+            text, refs = semantic.read_text(repo / 'note.md', (repo,))
+        assert stage in (1, 2) and text == 'ledger external origin'
+        assert refs == (cloud.UNKNOWN,)
+    finally:
+        to_real()
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='Windows lower-case drive')
+def test_lower_drive_root_binds(lane_files):
+    words = str(lane_files)
+    root = words[:1].lower() + words[1:]
+    (lane_files / 'note.md').write_text('ledger origin', encoding='utf-8')
+    with semantic.request(llm=FakeLLM()):
+        text, refs = semantic.read_text(Path(root) / 'note.md', (root,))
+    assert text == 'ledger origin'
+    assert {r.source_id for r in refs} == {cloud.repository_source(lane_files)}
+
+
+def test_filesystem_root_binds_without_an_extra_separator(lane_files):
+    note = lane_files / 'note.md'
+    note.write_text('ledger origin', encoding='utf-8')
+    root = Path(note.anchor)
+    with semantic.request(llm=FakeLLM()):
+        text, refs = semantic.read_text(note, (root,))
+    assert text == 'ledger origin'
+    assert {r.source_id for r in refs} == {cloud.repository_source(root)}

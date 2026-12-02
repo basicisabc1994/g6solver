@@ -228,10 +228,10 @@ def test_identity_mismatch_alone_gives_unknown(origin_files, monkeypatch):
 
 LIMIT = ("Limit: the root's final path is taken once, after the read, from a handle on the root directory, and must "
          "name the root's own spelling exactly (normalized, with the extended-length prefix removed, folding only "
-         "the drive letter on Windows); through TextRetriever.from_folder, a root spelled in a case other than its "
+         "the drive letter on Windows); for any caller passing an unresolved root, a root spelled in a case other than its "
          "on-disk case reads UNKNOWN. Aliased root spellings (8.3 name, subst drive, junction), \\\\?\\UNC\\, \\\\?\\ and "
          "volume-GUID root spellings read UNKNOWN. The read handle's raw normalized final path must start with the "
-         "root's final path plus os.sep, and its case-folded form must equal that path joined with the relative name, "
+         "root's final path with a trailing os.sep (using an existing separator as it is), and its case-folded form must equal that path joined with the relative name, "
          "in addition to the "
          "link-refusing walk and identity check; unavailable handle paths or any mismatch give UNKNOWN; this is not "
          "an atomic filesystem snapshot, and hard links inside the root are treated as inside; content_sha256 records "
