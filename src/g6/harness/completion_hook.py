@@ -259,19 +259,26 @@ def _frame(event: dict, asked: dict, *, client="claude", phase="repair"):
 
 
 def _prompt_frame(frame, asked):
-    from g6.core.ledger import digest
-    from g6.harness import completion_loop as loop, session_frame as frames
+    try:
+        from g6.core.ledger import digest
+        from g6.harness import completion_loop as loop, session_frame as frames
+        from g6.harness.workflow import session_store
 
-    frames.observe(frame, "open")
-    if frame is not None:
-        try:
-            checkpoint = loop._patch_now(Path(asked["repo"]), asked["base"])
-            if checkpoint:
-                frames.observe(frame, "bind_state", checkpoint, digest(asked["base"]), checkpoint, "new")
-                frames.observe(frame, "turn_open", checkpoint)
-        except Exception:
-            pass
-    frames.observe(frame, "snapshot", "before")
+        if frame is not None:
+            boundary = frame.boundary
+            session_store.bind_current_task(boundary.record, frame.session_id, boundary.task)
+        frames.observe(frame, "open")
+        if frame is not None:
+            try:
+                checkpoint = loop._patch_now(Path(asked["repo"]), asked["base"])
+                if checkpoint:
+                    frames.observe(frame, "bind_state", checkpoint, digest(asked["base"]), checkpoint, "new")
+                    frames.observe(frame, "turn_open", checkpoint)
+            except Exception:
+                pass
+        frames.observe(frame, "snapshot", "before")
+    except Exception:
+        pass
     return frame
 
 
