@@ -292,6 +292,9 @@ def _findings(assessment: dict) -> list[list[str]]:
                         f"holds {code(first.get('text', ''))}"
                         + (f"; reported linter: {code(reproduction['command'])}" if reproduction.get("command") else "")
                         + ".")
+            elif found.get("code") == "confirmed_expectation_failed":
+                how += (f" Reported file: {code(reproduction.get('file', ''), 80)}; reported compiler origin: "
+                        f"{code('example.v1')} and the person's answer. Execution caution: {code(CAUTION)}")
         elif reproduction.get("kind") == "static":
             imports = reproduction.get("imports") or [{}]
             first = imports[0]
@@ -313,7 +316,10 @@ def _findings(assessment: dict) -> list[list[str]]:
         head = (f"- **{UNCONFIRMED.get(found.get('result'), 'A proposed check found a difference, not confirmed')}** "
                 f"({_inert(found.get('code'))}) for {code(found.get('requirement', ''))}: {code(found.get('check', ''))}")
         if not _observed(assessment, found):
-            items.append([head, f"  - {_assertion(found)}; reported reproduction: {code(reproduction.get('node', ''))}."])
+            items.append([head, f"  - {_assertion(found)}; reported reproduction: {code(reproduction.get('node', ''))}. "
+                          f"Reported file: {code(reproduction.get('file', ''), 80)}; reported result at the base commit: "
+                          f"{code(reproduction.get('at_base', 'not run'), 80)}. "
+                          f"The check is code someone other than G6 wrote. Execution caution: {code(CAUTION)}"])
             continue
         if found.get("result") == "counterexample":
             base = "passes at the base commit, fails on the patch"
@@ -430,7 +436,7 @@ def _steps(assessment: dict) -> list[str]:
     for run in runs[:3]:
         name = RUNS.get(run.get("check"), str(run.get("check", "")))
         if not _observed(assessment, run):
-            shown.append(f"{_inert(name)}: {_assertion(run)}")
+            shown.append(f"{_inert(name)}: {_assertion(run)}; reported verdict: {code(run.get('verdict', ''), 30)}")
         elif run.get("check") == "stated checks at the base commit" and run.get("outcomes"):
             shown.append(_base_words(_at_base(assessment, [run])))
         elif run.get("verdict") == "run_inconsistent":   # the owner's ruling (2026-10-29): said plainly, no accusation
@@ -709,6 +715,7 @@ def _review_lines(loop: dict) -> list[str]:
                 f"- {PARENT_RULE}",
                 *_note_lines(notes),
                 f"- Reported reason: {code(loop.get('reason'))}.",
+                *([f"- Reported ending: {code(loop['ending'])}."] if loop.get('ending') else []),
                 f"- Reported reviews: {code(len(reviews))}; repairs: {code(loop.get('repairs'))} "
                 f"of at most {code(loop.get('max_repairs'))}.",
                 *([f"- The agent's reported reason for leaving the code unchanged: {code(loop['left'], 300)}."]
