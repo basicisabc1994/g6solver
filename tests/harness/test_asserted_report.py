@@ -563,10 +563,15 @@ def test_cr3_asserted_records_keep_every_detail_shown_by_observed_renderer(kind,
                          and raw.startswith("- **Tested:**") and kind in ("run", "base-run", "activity") else "report")
                 append(owner, raw, line)
                 continue
-            if line.startswith("- **No clean review:**") and len(re.findall(span_pattern, line)) > 1:
+            if line.startswith("- **No clean review:**") and (
+                    len(re.findall(span_pattern, line)) > 1
+                    or line.startswith("- **No clean review:** a review failed: ")):
                 spans = list(re.finditer(span_pattern, line))
                 assert re.fullmatch(r"- \*\*No clean review:\*\* <value>: <value>\.",
-                                    re.sub(span_pattern, "<value>", line)), (kind, "observed details missing: unrecognised", raw)
+                                    re.sub(span_pattern, "<value>", line)) or re.fullmatch(
+                                        r"- \*\*No clean review:\*\* a review failed: <value>\.",
+                                        re.sub(span_pattern, "<value>", line)), (
+                                            kind, "observed details missing: unrecognised", raw)
                 line, review_error = line[:spans[-1].start() - 2], line[spans[-1].start():]
                 key = ("review", str(reviews[-1]["n"]))
                 append(key, review_error, review_error)
@@ -576,6 +581,7 @@ def test_cr3_asserted_records_keep_every_detail_shown_by_observed_renderer(kind,
                 note_counts[identity] = note_counts.get(identity, 0) + 1
                 group = ("note", *identity, note_counts[identity])
                 groups.setdefault(group, note_attribution)
+                inventory.setdefault(group, [(note_attribution, "", section)])
             elif line.startswith(("- Ran ", "- Left out ", "- Reported set ")):
                 set_count += 1
                 group = ("set", set_count)
@@ -657,8 +663,12 @@ def test_cr3_asserted_records_keep_every_detail_shown_by_observed_renderer(kind,
         assertion = (r"(?:the agent reports )?(?:\0+|(?:\d+|an unspecified number) passed); "
                      r"(?:G6 did not run it; )?(?:reported )?verdict: ")
         for reported, prefix in ((True, assertion), (False, "")):
+            verdict = (r"\0+" if reported else
+                       r"(?:\0+|the test process crashed \(\0+\), so this run counts neither way|"
+                       r"passed by pytest's own count, but the process exited with an error afterwards "
+                       r"\(\0+\), so they are not counted as passed)")
             match = re.match(r"- \*\*Tested:\*\* (?P<check>.+): " + prefix
-                             + r"\0+; isolation \0+; 0\.0 seconds\.(?= |$)", masked)
+                             + verdict + r"; isolation \0+; 0\.0 seconds\.(?= |$)", masked)
             if match:
                 return (line[match.start("check"):match.end("check")], match.end("check") + 2, reported)
         return None
@@ -699,6 +709,7 @@ def test_cr3_asserted_records_keep_every_detail_shown_by_observed_renderer(kind,
         "- **Masked:** G6 put <redaction> in place of <number> values that look like secrets before the reviewer "
         "read the patch, so none was sent, and none was reviewed.",
         "- **No clean review:** <value>", "- **No clean review:** <value>.", "<value>.",
+        "- **No clean review:** a review failed", "- **No clean review:** a review failed.",
         "- **Not the loop the worked examples measured:** <value> ran after the agent stopped, "
         "not before it started: <value>.",
         "- **Note:** <value> (<value>): <value>.",
@@ -717,6 +728,10 @@ def test_cr3_asserted_records_keep_every_detail_shown_by_observed_renderer(kind,
         "<number> passes there too (it may not exercise the change), <number> could not run there; "
         "isolation <value>; 0.0 seconds.",
         "- **Tested:** <check>: <value>; isolation <value>; 0.0 seconds.",
+        "- **Tested:** <check>: the test process crashed (<value>), so this run counts neither way; "
+        "isolation <value>; 0.0 seconds.",
+        "- **Tested:** <check>: passed by pytest's own count, but the process exited with an error afterwards "
+        "(<value>), so they are not counted as passed; isolation <value>; 0.0 seconds.",
         "- **Tested:** the proposed checks and template instances, which never pass a requirement: "
         "<value> for <value>: <value>; isolation <value>; 0.0 seconds.",
         "- **The agent left the code as it was.** Its reason: <value>.",
@@ -928,11 +943,11 @@ def test_cr3_asserted_records_keep_every_detail_shown_by_observed_renderer(kind,
 
         result, occurrences = {}, {}
 
-        def put(field, value, fenced, raw):
-            result.setdefault(field, []).append((value, fenced, raw))
+        def put(field, value, fenced, raw, attribution=None):
+            result.setdefault(field, []).append((value, fenced, raw, line if attribution is None else attribution))
 
         family = record[0] if isinstance(record, tuple) else record
-        for raw, line, section in accounted:
+        for index, (raw, line, section) in enumerate(accounted):
             if not line:
                 # Asserted synthetic aggregates are intentionally detail-bearing.
                 if raw.startswith("- Reported masking total:"):
@@ -958,7 +973,13 @@ def test_cr3_asserted_records_keep_every_detail_shown_by_observed_renderer(kind,
                 key = ("extension", label)
                 count = occurrences.get(key, 0)
                 occurrences[key] = count + 1
-                put((*key, count), value, bool(fenced), raw)
+                # Preserve this field's own label before removing its value. A
+                # label inside another plain value is not a structural boundary.
+                before = line[:extension.start()].rstrip()
+                boundary = (not before or before.endswith((";", "."))
+                            or re.search(span_pattern + r"$", before))
+                attribution = "- " + line[extension.start():end].strip().removeprefix("- ") if boundary else ""
+                put((*key, count), value, bool(fenced), raw, attribution)
                 if line[end:end + 1] == ".":
                     end += 1
                 line = line[:extension.start()].rstrip() + line[end:]
@@ -1106,12 +1127,28 @@ def test_cr3_asserted_records_keep_every_detail_shown_by_observed_renderer(kind,
                 # an equal value from a recognised field elsewhere in the clause.
                 template = re.sub(span_pattern, "<value>", line)
                 names = [(section, template, i) for i in range(len(tokens))]
+            attribution = line
+            if family == "note" and re.fullmatch(
+                    r"- \*\*Note:\*\* <value> \(<value>\): <value>\.",
+                    re.sub(span_pattern, "<value>", line)):
+                # Only the renderer's Note form inherits its explicit review
+                # attribution seed; extensions on that line retain their own.
+                attribution = next((raw for raw, _, _ in accounted
+                                    if raw == "- The agent reports review results; G6 did not run it."), "")
+            elif family == "record" and line.startswith("- **") and not line.startswith("- **Tested:**"):
+                # A finding head and its immediately following assertion are one
+                # recognised renderer record, never the entire assessment section.
+                template = re.sub(span_pattern, "<value>", line)
+                if template in framing and index + 1 < len(accounted):
+                    following, _, following_section = accounted[index + 1]
+                    if following_section == section and following.startswith("  - the agent reports "):
+                        attribution = following
             for i, (start, end, value) in enumerate(tokens):
                 name = names[i] if i < len(names) else ("extra-position", i)
                 # Repeated displays of the SAME semantic field are redundant;
                 # distinct fields/positions, including equal values, stay distinct.
                 fenced = any(match.start() <= start and match.end() >= end for match in matches)
-                put((name, 0), value, fenced, raw)
+                put((name, 0), value, fenced, raw, attribution)
         return result
 
     def attributed(raw):
@@ -1182,19 +1219,19 @@ def test_cr3_asserted_records_keep_every_detail_shown_by_observed_renderer(kind,
         for field, entries in located.items():
             if field[0] == "pointer" or isinstance(field[0], tuple) and field[0][0] == "navigation":
                 continue  # Already consumed only at their exact framing positions.
-            for detail, _, _ in entries:
+            for detail, _, _, _ in entries:
                 counterparts_at_field = counterparts.get(field, [])
                 matching = [entry for entry in counterparts_at_field if entry[0] == detail]
                 assert matching, (kind, record, "observed details missing from their field", field, detail)
                 assert any(entry[1] or inert_counterpart(field, detail, entry) for entry in matching), (
                     kind, record, "reported details must be fenced in their field", field, detail)
-                assert record != "loop" or any(attributed(entry[2]) for entry in matching if entry[1]), (
+                assert any(attributed(entry[3]) for entry in matching
+                           if entry[1] or inert_counterpart(field, detail, entry)), (
                     kind, record, "reported detail lacks attribution", field, detail)
         for detail in details:
-            lines = [line for line in reported.splitlines() if detail in line]
-            assert any(attributed(line)
-                       or record != "loop"
-                       for line in lines), (kind, record, "reported detail lacks attribution", detail, lines)
+            lines = [entry[3] for entries in counterparts.values() for entry in entries if detail in entry[0]]
+            assert any(attributed(line) for line in lines), (
+                kind, record, "reported detail lacks attribution", detail, lines)
     assert inventoried, (kind, "the observed control must exercise real details")
 
 
