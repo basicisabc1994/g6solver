@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import json
 import time
+from contextlib import contextmanager
 from typing import Any
 
 from g6.core import cloud_consent as cloud
@@ -110,6 +111,30 @@ def _viewed(reply: Any, repo: str, task: str, where: tuple[str, ...], **given: A
         return reply
 
 
+@contextmanager
+def _frame_entry(repo, task, entry, args, *, frame=None, recover=True):
+    """Use an exact coding-session binding; an unattributed call creates none."""
+    from g6.core.ledger import digest
+    from g6.harness import session_frame as frames
+
+    try:
+        if not policy.enabled()[0]:
+            frame = None
+        elif frame is None and recover:
+            active = frames.current()
+            if active is not None and adapters.identities(active.repo, active.task) == adapters.identities(repo, task):
+                frame = active
+            else:
+                frame = frames.bound(repo, task)
+        if frame is not None and adapters.identities(frame.repo, frame.task) != adapters.identities(repo, task):
+            frame = None
+        args_sha256 = digest(args)
+    except Exception:
+        frame, args_sha256 = None, digest([])
+    with frames.use(frame), frames.observing_entry(frame, entry, digest(entry), args_sha256) as observed:
+        yield observed
+
+
 def finishing(finish: Any, repo: str, task: str, intent: Any = None) -> Any:
     """The compact step of a review job (``review_reply.finish``), followed by the record of that finished review and,
     after its whole report, the view of the task. Client attribution uses the self-declared name, which is not
@@ -119,6 +144,11 @@ def finishing(finish: Any, repo: str, task: str, intent: Any = None) -> Any:
     notes = {}
     contexts = {}
     shapes = {}
+    from g6.harness import session_frame as frames
+
+    # Jobs copy this request's context. Keep its exact attribution for callbacks,
+    # even if another prompt binds another task while the job is running.
+    frame = frames.current()
 
     def refresh(reply: Any, job_id: str, *, include_view: bool = True, detail: str | None = None) -> Any:
         note = notes.get(job_id, "")
@@ -210,6 +240,13 @@ def finishing(finish: Any, repo: str, task: str, intent: Any = None) -> Any:
         return reply
 
     def done(reply: Any, job_id: str) -> Any:
+        with _frame_entry(repo, task, "tool_review_patch", {"job_id": job_id, "stage": "finish"},
+                          frame=frame, recover=False) as entry:
+            if entry is not None and isinstance(reply, dict) and reply.get("ok") is False:
+                entry.status, entry.code = "refused", "unknown"
+            return complete(reply, job_id)
+
+    def complete(reply: Any, job_id: str) -> Any:
         reply = prepare(reply, job_id)
         shown = finish(reply, job_id)
         if isinstance(reply, dict) and isinstance(reply.get("assessment"), dict) and policy.enabled()[0]:
@@ -255,9 +292,40 @@ def install(server: Any) -> None:
     from fastmcp.server.middleware import Middleware
 
     class WorkflowObserver(Middleware):
+        def __init__(self):
+            self._jobs = {}
+
         async def on_call_tool(self, context: Any, call_next: Any) -> Any:
             started_at, began = now(), time.monotonic()
             try:
+                args = context.message.arguments or {}
+                name = context.message.name
+                repo, task = args.get("repo"), args.get("task")
+                frame = None
+                poll = name == "metaharness_job"
+                if poll:
+                    repo, task, frame = self._jobs.get(args.get("job_id"), (None, None, None))
+                entries = {"g6_review_patch": "tool_review_patch", "g6_review_until_clean": "tool_review_loop"}
+                if (name in entries or poll) and isinstance(repo, str) and isinstance(task, str):
+                    from g6.harness import session_frame as frames
+
+                    with _frame_entry(repo, task, "job_poll" if poll else entries[name], args, frame=frame) as entry:
+                        active = frames.current()
+                        result = await call_next(context)
+                        try:
+                            # FastMCP may return a ToolResult rather than a raw dictionary.
+                            body = result if isinstance(result, dict) else getattr(result, "structured_content", None)
+                            if isinstance(body, dict) and body.get("status") == "pending" and entry is not None:
+                                entry.status = "pending"
+                            elif isinstance(body, dict) and body.get("ok") is False and entry is not None:
+                                entry.status, entry.code = "refused", "unknown"
+                            if not poll and active is not None and isinstance(body, dict) and isinstance(body.get("job_id"), str):
+                                if len(self._jobs) >= 64:
+                                    self._jobs.pop(next(iter(self._jobs)))
+                                self._jobs[body["job_id"]] = (repo, task, active)
+                        except Exception:
+                            pass
+                        return result
                 return await call_next(context)
             finally:
                 try:

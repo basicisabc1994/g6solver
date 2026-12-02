@@ -36,6 +36,18 @@ _STORED = ("written", "duplicate")
 _MAX_MANIFEST_BYTES = 16 * 1024 * 1024
 PRE_LEARNING_REUSE_SECONDS = 5.0
 
+# Frozen bootstrap identities, relative to the running package's parent (normally src).
+# Never add a client home, a task argument, or a live secret/settings file here.
+INSTALL_ATTACHMENTS = (
+    "g6/skills", "g6/harness/data", "g6/harness/completion_hook.py", "g6/harness/codex_hooks.py",
+    "g6/harness/shared_budget.py", "g6/core/stop.py",
+    "g6/embodied/adapt_physical_ai/certificate/certificate.json",
+    "g6/jobs/duty_of_care/certificate/certificate.json",
+    "g6/ml/adapt_automl/certificate/certificate.json",
+    "g6/ml/adapt_bayesian/certificate/certificate.json",
+    "g6/ml/adapt_sklearn/certificate/certificate.json",
+)
+
 
 def _missing() -> WriteResult:
     return WriteResult("missing", missing=("internal_error",))
@@ -81,6 +93,77 @@ class _Boundary(EventBoundary):
 
 def current() -> Frame | None:
     return _CURRENT.get()
+
+
+def observe(frame, method, *args, **kwargs):
+    """An observer's failure never changes the dispatched work or its reply."""
+    try:
+        return getattr(frame, method)(*args, **kwargs) if frame is not None else None
+    except Exception:
+        return None
+
+
+@contextmanager
+def observing_entry(frame, entry, operation_sha256, args_sha256):
+    """Fail open only for observation errors; preserve all work exceptions."""
+    scope = state = None
+    if frame is not None:
+        try:
+            scope = frame.entry(entry, operation_sha256, args_sha256)
+            state = scope.__enter__()
+        except Exception:
+            scope = None
+    try:
+        yield state
+    except BaseException:
+        import sys
+
+        if scope is not None:
+            try:
+                scope.__exit__(*sys.exc_info())
+            except Exception:
+                pass
+        raise
+    else:
+        if scope is not None:
+            try:
+                scope.__exit__(None, None, None)
+            except Exception:
+                pass
+
+
+def bound(repo, task) -> Frame | None:
+    """Recover only one explicitly bound, still-open session for this exact task.
+
+    Multiple host sessions are ambiguous. No latest-repository or prose-only guess
+    is made. The session index must still name this task; polls use their job context.
+    """
+    try:
+        if not policy.enabled()[0]:
+            return None
+        project, task_id = adapters.identities(repo, task)
+        held = record.ProjectRecord(project)
+        candidates = {}
+        for event in held.events(task=task_id):
+            if (event.kind != "state_bound" or type(event.data.get("w_version")) is not int
+                    or event.data["w_version"] != 1):
+                continue
+            sid = event.data["session_id"]
+            path = typed_writer.session_path(held, sid)
+            with typed_writer._locked(path.with_name(sid + policy.SESSION_WRITER)):
+                index = typed_writer.load_session(held, sid, task_id)
+            if (not index["closed"] and index["current_task"] == task_id
+                    and index["next_seq"] > event.data["seq"]):
+                prior = candidates.get(sid)
+                if prior is None or prior.data["seq"] < event.data["seq"]:
+                    candidates[sid] = event
+        if len(candidates) != 1:
+            return None
+        sid, anchor = next(iter(candidates.items()))
+        return Frame(EventBoundary(held, task_id, anchor.run, sid, anchor.data["phase"]),
+                     Path(repo), task, attachments=INSTALL_ATTACHMENTS)
+    except Exception:
+        return None
 
 
 @contextmanager
@@ -296,6 +379,48 @@ class Frame:
         except Exception:
             return _missing()
 
+    def turn_open(self, checkpoint_sha256):
+        """A host prompt is a new turn even when its words are identical."""
+        try:
+            turns = [e for e in self._events() if e.kind == "turn_open"]
+            parent = max(turns, key=lambda e: e.data["seq"], default=None)
+            data = dict(turn_id=digest(uuid.uuid4().hex), checkpoint_sha256=checkpoint_sha256,
+                        inventory_source="host_hook")
+            if parent is not None:
+                data["parent_turn_event"] = parent.event_id
+            return write(self.boundary, "turn_open", data)
+        except Exception:
+            return _missing()
+
+    def turn_close(self, checkpoint_sha256, *, tool_event=None, changed_files=None, finish=True):
+        """Snapshot-only changes do not establish an edit-tool inventory or a check receipt."""
+        try:
+            events = self._events()
+            turns = [e for e in events if e.kind == "turn_open" and e.task == self.boundary.task]
+            turn = max(turns, key=lambda e: e.data["seq"], default=None)
+            if turn is None or any(e.kind == "turn_close" and e.data["turn_id"] == turn.data["turn_id"]
+                                   for e in events):
+                return _missing()
+            edits = [e for e in events if e.kind == "edit_observed" and e.data["turn_id"] == turn.data["turn_id"]]
+            previous = max(edits, key=lambda e: e.data["seq"], default=None)
+            before = previous.data["after_sha256"] if previous is not None else turn.data["checkpoint_sha256"]
+            data = dict(turn_id=turn.data["turn_id"], checkpoint_sha256=checkpoint_sha256, status="unknown")
+            edit = None
+            if before != checkpoint_sha256 and tool_event is not None and changed_files is not None:
+                count = changed_files() if callable(changed_files) else changed_files
+                edit = write(self.boundary, "edit_observed", dict(turn_id=turn.data["turn_id"],
+                    tool_event=tool_event, before_sha256=before, after_sha256=checkpoint_sha256,
+                    changed_files=count, observation="snapshot_only"))
+                if edit.status in _STORED:
+                    data.update(first_edit_event=edit.event_id, last_edit_event=edit.event_id)
+            if edits:
+                data["first_edit_event"] = min(edits, key=lambda e: e.data["seq"]).event_id
+                if edit is None or edit.status not in _STORED:
+                    data["last_edit_event"] = previous.event_id
+            return write(self.boundary, "turn_close", data) if finish else edit
+        except Exception:
+            return _missing()
+
     @contextmanager
     def entry(self, entry, operation_sha256, args_sha256, *, occurrence_id=None):
         derived = occurrence_id is not None and typed_schema.accepts("H", occurrence_id)
@@ -424,6 +549,11 @@ class Frame:
         if inventory.status == "complete" and manifest.status == "complete":
             self._composition = inventory, manifest
         return manifest
+
+    def tool_inventory(self):
+        """Refresh the existing union; tool observations never freeze a smaller scope."""
+        return protection.compose_protected_set(self.protection_root, attachments=self.attachments or (),
+                                                workflow_root=self.boundary.record.root.parent)
 
     def _state_path(self):
         home = state_path()
@@ -698,4 +828,5 @@ class Frame:
             return False
 
 
-__all__ = ["Frame", "Entry", "Review", "bind", "current", "use", "write"]
+__all__ = ["Frame", "Entry", "Review", "bind", "bound", "current", "use", "write",
+           "observe", "observing_entry", "INSTALL_ATTACHMENTS"]
