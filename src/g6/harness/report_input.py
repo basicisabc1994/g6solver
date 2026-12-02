@@ -23,4 +23,5 @@ def observation_records(assessment: dict) -> list[dict]:
         *(one.get("check") or {} for one in (assessment.get("confirmed_expectations") or {}).get("expectations") or []),
         *(assessment.get("reviews") or []),
         *(assessment.get("sets") or []),
+        *([assessment["critic"]] if assessment.get("critic") is not None else []),
     ]
