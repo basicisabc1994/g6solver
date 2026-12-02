@@ -25,7 +25,10 @@ def test_unbound_mcp_lookup_is_nonfatal_with_record_off(monkeypatch):
 
 @pytest.fixture
 def wired(memory_writer, monkeypatch, tmp_path):
-    held, events, _, _ = memory_writer
+    from g6.harness.workflow import session_store
+
+    held, events, state, _ = memory_writer
+    monkeypatch.setattr(session_store, "bind_current_task", lambda held, sid, task: state.update(current_task=task))
     monkeypatch.setenv("G6_WORKFLOW_RECORD", "on")
     monkeypatch.setenv("G6_WORKFLOW_VIEW", "off")
     monkeypatch.setattr(sf.Frame, "_restore", lambda self: None)
