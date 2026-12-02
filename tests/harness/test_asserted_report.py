@@ -645,6 +645,24 @@ def test_cr3_asserted_records_keep_every_detail_shown_by_observed_renderer(kind,
 
     span_pattern = r"(?<!`)(`+)(?!`)(.*?)\1(?!`)"
 
+    def run_field(line):
+        """Locate the whole name by the verdict/isolation/duration suffix.
+
+        Equal-length span masks preserve offsets in the original line. Interior
+        colons, code spans and label-looking words belong entirely to the name.
+        """
+        if kind != "run":
+            return None
+        masked = re.sub(span_pattern, lambda match: "\0" * len(match[0]), line)
+        assertion = (r"(?:the agent reports )?(?:\0+|(?:\d+|an unspecified number) passed); "
+                     r"(?:G6 did not run it; )?(?:reported )?verdict: ")
+        for reported, prefix in ((True, assertion), (False, "")):
+            match = re.match(r"- \*\*Tested:\*\* (?P<check>.+): " + prefix
+                             + r"\0+; isolation \0+; 0\.0 seconds\.(?= |$)", masked)
+            if match:
+                return (line[match.start("check"):match.end("check")], match.end("check") + 2, reported)
+        return None
+
     # Fixed framing, with spans and scalars masked, is not a detail exemption.
     # Scalars, spans and prose-valued details are inventoried below. Any new
     # residual prose must be inventoried too, or fail with its original line.
@@ -864,13 +882,13 @@ def test_cr3_asserted_records_keep_every_detail_shown_by_observed_renderer(kind,
             residual = re.sub(r"(?<![\w.-])\d+(?![\w.])", "<number>", residual)
             residual = re.sub(r"(?<=G6 compiled it from )\S+(?= and)", "<origin>", residual)
             if kind == "run" and residual.startswith("- **Tested:** "):
-                check = re.match(r"- \*\*Tested:\*\* (.+?): (?=`)", line)
+                check = run_field(line)
                 assert check, (kind, "observed details missing: unrecognised", line)
-                check = check[1]
+                check = check[0]
                 details.add(check)
                 check_frame = re.sub(span_pattern, "<value>", check)
                 check_frame = re.sub(r"(?<![\w.-])\d+(?![\w.])", "<number>", check_frame)
-                residual = residual.replace(check_frame, "<check>", 1)
+                residual = "- **Tested:** <check>" + residual[len("- **Tested:** ") + len(check_frame):]
             if kind == "base-run" and line.startswith("- **Tested:** "):
                 details.add(line[len("- **Tested:** "):line.index("; isolation ")])
             # Consume exact framing only. Appended prose on a mixed code/prose
@@ -923,6 +941,9 @@ def test_cr3_asserted_records_keep_every_detail_shown_by_observed_renderer(kind,
                     continue
             # Extension labels are separate fields even inline after a known form.
             outside_spans = re.sub(span_pattern, lambda match: " " * len(match[0]), line)
+            run = run_field(line) if family == "record" else None
+            if run:
+                outside_spans = " " * run[1] + outside_spans[run[1]:]
             extension = re.search(r"(?:^|- | )(?:(?:Observed|Reported) )?"
                                   r"(source digest|note digest)(?:: | is )", outside_spans, re.I)
             if extension:
@@ -1011,15 +1032,13 @@ def test_cr3_asserted_records_keep_every_detail_shown_by_observed_renderer(kind,
             elif family == "record":
                 if line.startswith("- **Tested:**"):
                     if kind == "run":
-                        check = re.match(r"- \*\*Tested:\*\* (.+): (?=the agent reports)", line) if (
-                            "reported verdict:" in plain) else re.match(r"- \*\*Tested:\*\* (.+?): (?=`)", line)
-                        if check:
-                            text = check[1]
+                        if run:
+                            text = run[0]
                             fenced = re.fullmatch(span_pattern, text)
                             put(("run-check", 0), fenced[2].strip() if fenced else text, bool(fenced), raw)
-                            tokens = [t for t in tokens if t[0] >= check.end()]
+                            tokens = [t for t in tokens if t[0] >= run[1]]
                         # The asserted form adds a passed count before its verdict.
-                        names = (["passed", "verdict", "isolation"] if "reported verdict:" in plain else
+                        names = (["passed", "verdict", "isolation"] if run and run[2] else
                                  ["verdict", "isolation"])
                     elif kind == "base-run":
                         outcome = re.search(r"reported base outcomes: (.+?); isolation", line)
@@ -1098,13 +1117,38 @@ def test_cr3_asserted_records_keep_every_detail_shown_by_observed_renderer(kind,
     def attributed(raw):
         # Attribution belongs to renderer labels, never a displayed value or span.
         structural = re.sub(span_pattern, "<value>", raw)
-        structural = re.sub(r"((?:(?:Observed|Reported) )?(?:source digest|note digest)(?:: | is )).*",
-                            r"\1<value>", structural, flags=re.I)
         if structural.startswith("- **Tested:**") and kind == "run":
+            run = run_field(raw)
+            if not run:
+                return False
+            structural = re.sub(span_pattern, "<value>", raw[run[1]:])
             return bool(re.fullmatch(
-                r"- \*\*Tested:\*\* .+: the agent reports (?:<value>|(?:\d+|an unspecified number) passed); "
+                r"the agent reports (?:<value>|(?:\d+|an unspecified number) passed); "
                 r"G6 did not run it; reported verdict: <value>; isolation <value>; 0\.0 seconds\.", structural))
-        return bool(re.search(r"\breported\b|\breports\b|G6 did not run it", structural, re.I))
+        enclosing = {
+            "base-run": "- **Tested:** the stated checks at the base commit: ",
+            "activity": "- **Tested:** the proposed checks and template instances, which never pass a requirement: "
+                        "<value> for <value>: ",
+            "demonstrated": "- <value> on <value>: ",
+            "confirmed-expectation": "- <value>: the person chose <value>, <value> (question SHA-256 <value>), "
+                                     "scope shown in full below, answered by <value> "
+                                     "(recorded as given, not authenticated); ",
+        }.get(kind)
+        if enclosing and structural.startswith(enclosing):
+            return bool(re.match(r"the agent reports (?:<value>|(?:\d+|an unspecified number) passed); "
+                                 r"G6 did not run it(?:;|$)", structural[len(enclosing):]))
+        # Mask plain values too, before examining any label. A preceding field's
+        # value or prose cannot attribute an extension, even on the same line.
+        structural = re.sub(r"((?:^|[;.]\s+)(?:- )?[^:;\n]+(?:: | is ))"
+                            r"[^;\n]*?(?=[;.](?:\s|$)|$)", r"\1<value>", structural)
+        extension = re.search(r"(?:^|[;.]\s+)(?:- )?((?:(?:Observed|Reported) )?"
+                              r"(?:source digest|note digest))(?:: | is )<value>", structural, re.I)
+        if extension:
+            return extension[1].lower().startswith("reported ")
+        return bool(re.match(r"(?:- |  - )(?:Reported [^:;]+:|"
+                             r"The agent's reported reason for leaving the code unchanged:|"
+                             r"[Tt]he agent reports (?:review results;|probe results;|<value>|\d+ passed))",
+                             structural))
 
     def inert_counterpart(field, detail, entry):
         # CFR4: only the run-name position uses _inert on the asserted path.
