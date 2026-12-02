@@ -218,6 +218,8 @@ def lookup_learning(receipt_id: str, *, artifact_digest: str, _observations: boo
                 and e['id'] == digest(e['body']) and e['body'].get('receipt') == receipt_id]
     if len(bindings) != 1:
         return None
+    from g6.workforce.repo_tests import report_covers
+
     # A sidecar can qualify the original run, never invent a collected node or change its outcome.
     tests, result = body.get('tests', {}), body.get('result', {})
     readings = bindings[0].get('readings', {})
@@ -229,10 +231,11 @@ def lookup_learning(receipt_id: str, *, artifact_digest: str, _observations: boo
         if verdict not in ('passed', 'failed'):
             admitted[node] = reading
             continue
-        if (node not in tests.get('collected', []) or node in tests.get('omitted', [])
+        covered = [leaf for leaf in tests.get('collected', []) if report_covers(node, leaf)]
+        if (not covered or any(report_covers(node, leaf) for leaf in tests.get('omitted', []))
                 or result.get('degraded') not in (None, False) or type(result.get('completed')) is not bool
                 or result.get('verdict') != verdict
-                or (verdict == 'failed') != (node in result.get('failed_ids', []))
+                or (verdict == 'failed') != any(leaf in result.get('failed_ids', []) for leaf in covered)
                 or (verdict == 'passed' and result['completed'] is not True)):
             continue
         admitted[node] = reading

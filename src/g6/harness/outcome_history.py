@@ -115,15 +115,15 @@ def _admitted(row: dict, repository: str) -> bool:
         if not failed or base is None:
             return False
         base_passed, base_failed = _status(base, row['node'])
-        if classification == 'counterexample' and base_failed and check.get('intent') == 'preserve':
+        if classification == 'counterexample' and check.get('intent') == 'preserve':
             restored = _judging(judging)
             if (restored and restored.get('judge') and restored['keep_observations']
                     and not restored['patch_only']):
-                # An already broken base is evidence only when the formal judge finds a newly broken trace.
+                # Pytest's base status alone cannot establish that a receipted trace is newly broken.
                 patch_reading = {'result': 'failed', 'detail': '',
                                  'observations': body.get('probe_observations',
                                                          body.get('result', {}).get('probe_observations'))}
-                base_reading = {'result': 'failed', 'detail': '',
+                base_reading = {'result': 'passed' if base_passed else 'failed' if base_failed else 'error', 'detail': '',
                                 'observations': base.get('probe_observations',
                                                         base.get('result', {}).get('probe_observations'))}
                 try:
