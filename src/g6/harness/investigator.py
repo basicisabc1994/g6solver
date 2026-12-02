@@ -563,11 +563,10 @@ def _rooted_path_view(value: str, components=frozenset()) -> bool:
     scheme_pair = -1
     path_starts = []
 
-    def shared_component(end, *, terminal=False):
+    def shared_component(end):
         for component_start, prefix in path_starts:
             part = value[component_start:end].casefold()
-            if (prefix + (part,) in components
-                    or terminal and prefix + (part.partition(" ")[0],) in components):
+            if prefix + (part,) in components:
                 return True
         return False
 
@@ -610,15 +609,17 @@ def _rooted_path_view(value: str, components=frozenset()) -> bool:
             letters = 0
             i = end
             continue
-        elif char in boundaries or char in "\r\n\t":
-            if shared_component(i, terminal=True):
+        elif char in '<>:"|?*' or ord(char) < 32:
+            # Legal Windows name punctuation and spaces stay in the component.
+            # Only separators advance it; reserved/control characters end a path.
+            if shared_component(i):
                 return True
             path_starts = []
         if char == ":" and letters >= 2:
             scheme_pair = i + 1
         letters = letters + 1 if ascii_letter else 0
         i += 1
-    return shared_component(len(value), terminal=True)
+    return shared_component(len(value))
 
 
 def _masking_root_components(roots):
@@ -677,6 +678,9 @@ class _MaskWork:
 def _public_text(value: str, roots=(), *, scrub: bool = True, deadline: float = math.inf,
                  workspace_drive: str | None = None, unknown_path: bool = False) -> str:
     """Mask exact known roots, then fail closed on the closed residual grammar.
+
+    The exact pass allows 128 * (n + 1) charged units for a field of length n.
+    Exhausting that allowance replaces the whole field with WITHHELD_FIELD.
 
     After exact masking, a field is withheld whole for (a) drive roots; (b) two or more separators followed by a non-separator, non-space character only at field start or after whitespace, one of `,;:([{<"'=|`, or `file:` (never after a letter, digit, `.`, `_` or `-`, and excluding non-file URL schemes); (c) residual `file:` text except prefixes before `[LOCAL PATH]` containing only separators (`/`, `\\`, `%2f`, `%5c`, any case) and optionally `localhost` (any case) followed by separators, including when exact masking consumes the slash after `//localhost`; and (d) single-separator rooted paths whose first k components, compared case-folded on raw and decoded views, equal the first k components of a masking root after its drive or UNC anchor, where k = min(2, number of the root's components).
     """
@@ -738,13 +742,17 @@ def _exact_public_text(value: str, roots, *, deadline, workspace_drive, work) ->
         starts = iter(_PATH_START.finditer(view))
         match = next(starts, None)
         candidates = []
-        spaced_roots = [known for known in known_roots if any(part.endswith(" ") for part in known[:-1])]
+        # A legal name character that also admits an independent path start
+        # cannot split a matching known component from its next separator.
+        component_boundary = re.compile(r'[^\w./\\\uff1a<>:"|?*\x00-\x1f-]').fullmatch
+        continuation_roots = [known for known in known_roots
+                              if any(part and component_boundary(part[-1]) for part in known[:-1])]
         space_states = {}
 
-        def interior_space(begin, stop):
-            # Only a matching known-root prefix may carry a component's space
+        def interior_component(begin, stop):
+            # Only a matching known-root prefix may carry legal name punctuation
             # across the next separator. In particular, prose cannot do so.
-            if not spaced_roots or stop <= begin or view[stop - 1] != " ":
+            if not continuation_roots or stop <= begin or not component_boundary(view[stop - 1]):
                 return False
             if begin not in space_states:
                 work.charge(len(view) - begin)
@@ -769,13 +777,13 @@ def _exact_public_text(value: str, roots, *, deadline, workspace_drive, work) ->
                         # UNC yields its server/share anchor together. At the
                         # server's interior space only that first slot exists.
                         agrees = any(len(known) > 2 and known[0] == "//" and parts[1] == known[1]
-                                     for known in spaced_roots)
+                                     for known in continuation_roots)
                     break
                 pending = None
                 work.charge()
-                states = prefixes.setdefault(parts[0], [[] for _ in spaced_roots])
+                states = prefixes.setdefault(parts[0], [[] for _ in continuation_roots])
                 agrees = False
-                for known, equal in zip(spaced_roots, states):
+                for known, equal in zip(continuation_roots, states):
                     work.charge()
                     del equal[len(parts) - 1:]
                     while len(equal) < len(parts):
@@ -801,7 +809,7 @@ def _exact_public_text(value: str, roots, *, deadline, workspace_drive, work) ->
                 _tick(deadline)
                 dot = re.compile(r"/+\.{1,2}(?:/|$)").match(view, following.start())
                 if not (namespace and re.fullmatch(r"/+", anchor) or dot
-                        or interior_space(begin, following.start())):
+                        or interior_component(begin, following.start())):
                     break
                 skipped.append(following)
                 following = next(starts, None)
@@ -824,7 +832,7 @@ def _exact_public_text(value: str, roots, *, deadline, workspace_drive, work) ->
                 # A later rooted name can itself contain a known space-bearing
                 # component; extend only while that known prefix still agrees.
                 next_index = index + 1
-                while next_index < len(skipped) and interior_space(later.start("anchor"), end):
+                while next_index < len(skipped) and interior_component(later.start("anchor"), end):
                     next_index += 1
                     end = skipped[next_index].start() if next_index < len(skipped) else stop
                 candidates.append((later, end))
