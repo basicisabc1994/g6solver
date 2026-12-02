@@ -448,14 +448,15 @@ def _path_components(value: str, *, final: bool = True, deadline: float = math.i
     """Yield lexical component prefixes and their original view offsets, without I/O."""
     start = 0
     unc = value.startswith("//")
-    if value.startswith("//?/"):
+    namespace = value.startswith(("//?/", "//./"))
+    if namespace:
         start = 4
         unc = value[4:8].lower() == "unc/"
         if unc:
             start = 8
-    drive = re.match(r"[A-Za-z]:", value[start:])
+    drive = re.match(r"[A-Za-z][:|]", value[start:])
     if drive:
-        parts = [drive.group(), "/"]
+        parts = [drive.group()[0] + ":", "/"]
         start += 2
         floor = 2
     else:
@@ -465,7 +466,7 @@ def _path_components(value: str, *, final: bool = True, deadline: float = math.i
     if os.name == "nt":
         parts[:] = [part.lower() for part in parts]
     stacks = [(parts, floor)]
-    if unc and not drive and posix_alias and not value.startswith("//?/"):
+    if unc and not drive and posix_alias and not namespace:
         # Repeated leading separators also spell a rooted POSIX path. Track its
         # parent floor alongside the UNC floor, without scanning the path again.
         stacks.append((["/"], 1))
@@ -476,27 +477,34 @@ def _path_components(value: str, *, final: bool = True, deadline: float = math.i
         yield parts, start, start
     for match in re.compile(r"[^/]+").finditer(value, start):
         _tick(deadline)
-        part = match.group()
-        if os.name == "nt":
-            part = _windows_component(part, final=final and match.end() == len(value))
-        if part in ("", "."):
-            continue
-        if part == "..":
-            for parts, floor in stacks:
+        for parts, floor in stacks:
+            part = match.group()
+            # Server/share spelling is preserved, except Windows trims the end
+            # of the whole path even when that end belongs to the UNC anchor.
+            anchor_part = floor == 3 and len(parts) < floor
+            terminal = final and match.end() == len(value)
+            # GetFullPathNameW keeps the namespace itself as the UNC anchor;
+            # server/share after its UNC marker receive ordinary rewriting.
+            if os.name == "nt" and (not anchor_part or namespace or terminal):
+                part = _windows_component(part, final=terminal)
+            if not anchor_part and part in ("", "."):
+                continue
+            if not anchor_part and part == "..":
                 if len(parts) > floor:
                     parts.pop()
-            continue
-        part = part.lower() if os.name == "nt" else part
-        for parts, _ in stacks:
+                continue
+            part = part.lower() if os.name == "nt" else part
             parts.append(part)
             yield parts, match.start(), match.end()
 
 
 _PATH_START = re.compile(
     r"(?<![\w./\\-])"
-    r"(?P<uri>(?i:file://localhost)(?:/(?=[A-Za-z]:/))?|"
-    r"(?i:file:///)(?=[A-Za-z]:/)|(?i:file://)(?=/)|(?i:file:)(?=//))?"
-    r"(?P<anchor>//\?/(?:(?i:UNC)/+|[A-Za-z]:/+)|[A-Za-z]:/+|/+)")
+    # Windows url2pathname discards everything before a URL's drive letter,
+    # including an authority. A second colon/pipe would make that form invalid.
+    r"(?P<uri>(?i:file:)[^:|\r\n]*?(?=[A-Za-z][:|]/)|"
+    r"(?i:file:)//localhost(?=/)|(?i:file://)(?=/)|(?i:file:)(?=//))?"
+    r"(?P<anchor>//[?.]/(?:(?i:UNC)/+|[A-Za-z]:/+)|[A-Za-z](?(uri)[:|]|:)/+|/+)")
 
 
 def _public_text(value: str, roots=(), *, scrub: bool = True, deadline: float = math.inf) -> str:
@@ -538,10 +546,23 @@ def _public_text(value: str, roots=(), *, scrub: bool = True, deadline: float = 
             path = view[begin:stop]
             final = stop == len(view) or view[stop] != "/"
             end = None
+            prefixes = {}
             for parts, component_start, component_end in _path_components(
                     path, final=final, deadline=deadline, posix_alias=True):
-                for known in known_roots:
-                    if len(parts) != len(known) or parts[:-1] != list(known[:-1]):
+                states = prefixes.setdefault(parts[0], [[] for _ in known_roots])
+                for known, equal in zip(known_roots, states):
+                    # Each yield pushes one component after zero or more pops.
+                    # Keep equality at every depth, so siblings reuse the prefix
+                    # instead of copying/comparing the entire known root again.
+                    del equal[len(parts) - 1:]
+                    while len(equal) < len(parts):
+                        depth = len(equal)
+                        equal.append((not depth or equal[-1]) and depth < len(known)
+                                     and parts[depth] == known[depth])
+                    if len(parts) != len(known) or (len(parts) > 1 and not equal[-2]):
+                        continue
+                    # UNC server/share names are whole anchor components.
+                    if parts[0] == "//" and len(parts) <= 3 and parts[-1] != known[-1]:
                         continue
                     if not parts[-1].startswith(known[-1]):
                         continue
@@ -641,7 +662,7 @@ def _refuse(report: InvestigationReport, number: int, reason: str, raw=None, *, 
                                ("reason", reason, MAX_REASON_CHARS)):
         plain = value if isinstance(value, str) else ""
         masked = _public_text(plain, roots, deadline=deadline)
-        if name in ("id", "path") and re.search(r"[A-Za-z]:/|(?:^|[^\w./-])/", _path_text(masked)[0]):
+        if name in ("id", "path") and _PATH_START.search(_path_text(masked)[0]):
             masked = "[LOCAL PATH]"
         report.masked_values += _mask_count(plain, masked)
         row[name] = masked[:limit]
