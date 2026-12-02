@@ -122,6 +122,8 @@ def test_retention_and_identity_use_the_replayed_selector(monkeypatch, explicit)
         original.update(repository_id=REPOSITORY, check_digests={FILE: SHA},
                         readings={node: {'result': 'failed', 'collection': False}})
         original['result']['failed_ids'] = [node]
+        # LEAD NOTE 2026-12-02 (ruling LPF2-R): the replayed node really failed its call, matching failed_ids.
+        original['test_outcomes'][node]['call'] = 'failed'
         row = stored_row(original, node, explicit=explicit)
         h.ChainLedger(h.store_path(REPOSITORY)).append(h.KIND, digest(row), row)
     checks, origins, skipped = h.retained_checks(SimpleNamespace(repo=Path.cwd(), files=[]), 'R')

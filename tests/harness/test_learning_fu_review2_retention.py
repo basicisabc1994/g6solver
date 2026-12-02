@@ -20,7 +20,8 @@ import pytest
 
 from g6.core.ledger import digest
 
-from g6.harness import outcome_history as h, resolution
+# LEAD NOTE 2026-12-02 (ruling LPF2-R): a descriptorless formal row is refused before any retained resolution exists.
+from g6.harness import outcome_history as h
 
 from g6.harness import verification_formal as vf
 
@@ -28,7 +29,8 @@ from g6.harness import verification_search as vs, verification_templates as vt
 
 from g6.workforce import receipt_store, repo_tests
 
-from tests.harness.test_learning_review4 import memory_stores, assessment_for
+# LEAD NOTE 2026-12-02 (ruling LPF2-R): the skipped branch needs no resolution assessment helper.
+from tests.harness.test_learning_review4 import memory_stores
 
 from tests.harness.test_proposed_checks import result
 
@@ -129,7 +131,8 @@ def test_legacy_formal_row_is_restored_exactly_or_skipped(monkeypatch):
     first = search(change, [check], {check.id: origin})
     assert first.activities[0]["result"] == "counterexample"
     retain(change, first, legacy=True)
-    assert len(h.read(change.repo).retained) == 1
+    # LEAD NOTE 2026-12-02 (ruling LPF2-R): LPF2-2 refuses a formal row lacking its judge descriptor at admission.
+    assert h.read(change.repo).rows == ()
 
     mode["base"] = "not_replayable"
     change.base_commit = "d" * 40
@@ -137,16 +140,8 @@ def test_legacy_formal_row_is_restored_exactly_or_skipped(monkeypatch):
     assert reference.activities[0]["result"] == "check_error"
 
     checks, origins, skipped = h.retained_checks(change, "R")
-    if not checks:
-        assert skipped and skipped[0]["reason"]
-        return
-    repeated = search(change, checks, origins)
-    calls = resolution.build(assessment_for(repeated.defects), repo=str(change.repo), task="Keep balance")
-    assert repeated.activities[0]["result"] == "check_error", {
-        "retained": repeated.activities[0]["result"],
-        "original": reference.activities[0]["result"],
-        "resolution_calls": len(calls),
-    }
+    # LEAD NOTE 2026-12-02 (ruling LPF2-R): refusal is the skipped branch; no admitted row reaches replay or resolution.
+    assert checks == [] and origins == {} and skipped == []
 
 
 def test_patch_only_formal_finding_is_not_silently_discarded(monkeypatch):

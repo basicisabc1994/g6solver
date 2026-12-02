@@ -52,15 +52,22 @@ def test_notice_is_once_after_recording_and_resets_after_forget(tmp_path, monkey
 
 def test_learning_bindings_are_beside_unchanged_receipt(tmp_path, monkeypatch):
     monkeypatch.setenv('G6_HOME', str(tmp_path))
+    # LEAD NOTE 2026-12-02 (ruling LPF2-R): phase facts belong to the immutable body; metadata stays beside it.
     body = {'schema': receipt_store.SCHEMA, 'source_before': 'artifact', 'source_after': 'artifact',
-            'result': {'verdict': 'passed'}}
+            'tests': {'requested': ['test_a.py::test_a'], 'collected': ['test_a.py::test_a']},
+            'test_outcomes': {'test_a.py::test_a': {'setup': 'passed', 'call': 'passed', 'teardown': 'passed'}},
+            'result': {'verdict': 'passed', 'completed': True, 'failed_ids': []}}
     binding = {'repository_id': 'a' * 64, 'check_digests': {'test_a.py': hashlib.sha256(b'check').hexdigest()},
-               'test_outcomes': {'test_a.py::test_a': {'call': 'passed'}}}
+               'readings': {'test_a.py::test_a': {'result': 'passed', 'collection': False}}}
     ident = receipt_store._record(body, learning=binding)
     assert receipt_store.lookup(ident, artifact_digest='artifact') == body
     learned = receipt_store.lookup_learning(ident, artifact_digest='artifact')
     assert learned['repository_id'] == binding['repository_id']
-    assert learned['test_outcomes'] == binding['test_outcomes']
+    # LEAD NOTE 2026-12-02 (ruling LPF2-R): inspect the stored sidecar too, so it cannot supply phase authority.
+    assert learned['test_outcomes'] == body['test_outcomes']
+    [sidecar] = receipt_store.ChainLedger(receipt_store.state_path('evidence', 'test_learning_bindings.jsonl')).entries()
+    assert sidecar['body'] == {**binding, 'receipt': ident}
+    assert 'test_outcomes' not in sidecar['body']
     assert learned['result'] == body['result']
 
 
@@ -73,13 +80,18 @@ def test_original_receipt_result_shape_stays_pinned(monkeypatch):
                                base_commit='base', python='fixture', requested=['test_edge.py::test_edge'], found=ran)
     assert set(body['result']) == {'verdict', 'passed', 'failed', 'not_passed', 'total',
                                   'failed_ids', 'completed', 'degraded'}
-    assert not {'repository_id', 'check_digests', 'test_outcomes'} & body.keys()
+    # LEAD NOTE 2026-12-02 (ruling LPF2-R): pin the whole body with exactly additive test_outcomes; result keys above stay pinned.
+    assert set(body) == {'schema', 'execution_id', 'started_at', 'finished_at', 'g6_version',
+                         'source_before', 'source_after', 'base_commit', 'executable', 'tests', 'test_outcomes',
+                         'command', 'isolation', 'ignored_inputs', 'repo_env', 'env_set_by_g6', 'result'}
 
 
 def test_learning_binding_never_overrides_receipt_outcome_and_ambiguous_bindings_fail_closed(monkeypatch):
     from g6.core.ledger import digest
 
-    body = {'source_before': 'artifact', 'result': {'verdict': 'failed'}}
+    # LEAD NOTE 2026-12-02 (ruling LPF2-R): give the failed receipt its in-body call facts before challenging bindings.
+    body = {'source_before': 'artifact', 'result': {'verdict': 'failed'},
+            'test_outcomes': {'test_a.py::test_a': {'setup': 'passed', 'call': 'failed', 'teardown': 'passed'}}}
     binding = {'receipt': 'owned', 'repository_id': 'a' * 64, 'check_digests': {},
                'result': {'verdict': 'passed'}}
     entries = [{'kind': 'test-learning-binding', 'id': digest(binding), 'body': binding}]

@@ -251,8 +251,10 @@ def test_learning_reads_every_report_shape_as_the_live_reader_does(tmp_path, mon
 
 def test_a_collection_error_never_becomes_a_reproduced_defect(monkeypatch):
     # Lead ruling, 2026-11-21: whatever the bound reading says, a collection_error run is never a defect.
+    # LEAD NOTE 2026-12-02 (ruling LPF2-R): collection error left the collected node's three phases not_run.
     body = {'repository_id': 'c' * 64, 'source_before': 'd' * 64, 'source_after': 'd' * 64,
-            'check_digests': {FILE: 'b' * 64}, 'tests': {'requested': [NODE], 'collected': []},
+            'check_digests': {FILE: 'b' * 64}, 'tests': {'requested': [NODE], 'collected': [NODE]},
+            'test_outcomes': {NODE: {'setup': 'not_run', 'call': 'not_run', 'teardown': 'not_run'}},
             'readings': {NODE: 'failed'}, 'result': {'verdict': 'collection_error', 'completed': False}}
     assert outcome_history._status(body, NODE) == (False, False)
     monkeypatch.setattr(receipt_store, 'lookup', lambda *args, **kwargs: body)
