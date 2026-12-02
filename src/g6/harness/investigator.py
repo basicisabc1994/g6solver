@@ -675,6 +675,19 @@ class _MaskWork:
             raise _MaskWorkExceeded
 
 
+def _namespace_field_break(component, work):
+    # Ignore terminal Unicode whitespace without stripping/retrying its run.
+    # CR/LF still introduce an independent field even at the component's end.
+    spaced = False
+    for char in component:
+        work.charge()
+        whitespace = char.isspace()
+        if char in "\r\n" or spaced and not whitespace:
+            return True
+        spaced = whitespace
+    return False
+
+
 def _public_text(value: str, roots=(), *, scrub: bool = True, deadline: float = math.inf,
                  workspace_drive: str | None = None, unknown_path: bool = False) -> str:
     """Mask exact known roots, then fail closed on the closed residual grammar.
@@ -826,7 +839,7 @@ def _exact_public_text(value: str, roots, *, deadline, workspace_drive, work) ->
                     # A lone terminal component space remains part of the full
                     # namespace body. Prose words or a line break introduce an
                     # independent field; neither is consumed by that body.
-                    if not re.search(r"[\r\n]|\s+\S", component.rstrip(" \t")):
+                    if not _namespace_field_break(component, work):
                         continue
                 end = skipped[index + 1].start() if index + 1 < len(skipped) else stop
                 # A later rooted name can itself contain a known space-bearing
