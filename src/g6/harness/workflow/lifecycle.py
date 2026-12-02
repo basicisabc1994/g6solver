@@ -212,21 +212,20 @@ def delete(project: str, *, scope: str, ident: str = "", by: str, now: datetime 
     """Apply the storage policy to both repository identities; a failed removal never reports deletion."""
     results = []
     try:
-        for one in cleanup_ids(project):
+        for one in reversed(cleanup_ids(project)):
             root = ProjectRecord(one).root
             if one != project and not root.exists():
                 continue
             result = _delete_one(one, scope=scope, ident=one if scope == 'project' and ident == project else ident,
                                  by=by, now=now)
+            if result['status'] == 'incomplete':
+                return result  # a failed legacy step leaves the current record untouched
             if one != project and scope == 'project' and result['status'] == 'deleted':
                 shutil.rmtree(root)  # only the current id keeps the policy's minimal receipt
-            results.append(result)
+            results.insert(0, result)  # keep the current id's reply and receipt first
     except OSError:
         return {'status': 'incomplete', 'removed': 0,
                 'why': 'a record folder could not be removed; nothing is reported as deleted'}
-    failed = next((r for r in results if r['status'] == 'incomplete'), None)
-    if failed is not None:
-        return failed
     done = [r for r in results if r['status'] == 'deleted']
     if not done:
         return results[0]
