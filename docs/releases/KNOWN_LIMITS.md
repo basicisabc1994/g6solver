@@ -265,7 +265,7 @@ All but the last are (repair landed, not re-checked).
 - `review-rfu4#1`: A saved context pack nested deeper than the JSON decoder allows is not used, but the reply gives
   a plain decoding error instead of G6's usual refusal code.
 
-## Workflow record, on by default (14)
+## Workflow record, on by default (16)
 
 The record is on by default; `G6_WORKFLOW_RECORD=off`, set where the server is registered, turns it off. Its view in
 review replies stays off unless the person names a level in `G6_WORKFLOW_VIEW` or sets `G6_WORKFLOW_RECORD=on`.
@@ -294,6 +294,12 @@ review replies stays off unless the person names a level in `G6_WORKFLOW_VIEW` o
   and gives no counts. It fails closed: nothing is shared.
 - `limit-card-collection-repair`: A repair that changes a product value from which a test's own parameters are
   built at collection counts as a new check, not a repair, so the card at done reports fewer repairs than were made.
+- `review-lcfu2r4#R4-1`: A record deletion that stops partway through one step (a run file held open) reports
+  `removed: 0` and "Nothing was deleted." although that step had already removed files before it (an export, for
+  example). The reply ends `incomplete`, and running the deletion again finishes it. It says less was deleted, never
+  more.
+- `review-lcfu2r4#R4-2`: Deleting a project whose pre-upgrade record holds only receipts removes that folder, yet the
+  reply says `removed: 0` and "Nothing was deleted." It says less was deleted, never more.
 
 ## Tool routing, the skill and the routing instrument (27)
 
