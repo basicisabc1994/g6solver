@@ -76,10 +76,25 @@ def receipt_id(body: dict) -> str:
                                      allow_nan=False).encode("utf-8")).hexdigest()
 
 
+def _mkdir_guarded(path: Path, guard: Callable[[], object], mode: int = 0o777) -> None:
+    missing, directory = [], path
+    while not directory.is_dir():
+        missing.append(directory)
+        if directory.parent == directory:
+            break
+        directory = directory.parent
+    for directory in reversed(missing):
+        guard()
+        directory.mkdir(mode=mode if directory == path else 0o777, exist_ok=True)
+
+
 @contextmanager
 def _locked(path: Path, guard: Callable[[], object] | None = None) -> Iterator[None]:
     """One writer at a time across processes (``action_gating.operation_budget``'s sidecar lock)."""
-    path.parent.mkdir(parents=True, exist_ok=True)
+    if guard is None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+    else:
+        _mkdir_guarded(path.parent, guard)
     if guard is not None:
         guard()
     with path.with_name(path.name + ".lock").open("a+b") as handle:

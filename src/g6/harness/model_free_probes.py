@@ -528,7 +528,7 @@ def _person_report(folder, artifact, result, in_time):
             raise ValueError("unsafe_path")
         path = contained(session, session / "model_free_probes" / artifact / "report.md", refuse_links=True)
         in_time()
-        path.parent.mkdir(parents=True, exist_ok=True)
+        probe_custody._mkdir_guarded(path.parent, in_time)
         receipt = path.with_suffix(".sha256")
         for target in (path, path.with_name(path.name+".new"), receipt, receipt.with_name(receipt.name+".new")):
             contained(session, target, refuse_links=True)

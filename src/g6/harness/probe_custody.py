@@ -19,7 +19,7 @@ from g6.core.ledger import canonical
 from g6.core.storage import PathRefused, contained, plain_file, state_path
 from g6.harness.workflow import typed_schema, typed_writer
 from g6.harness.workflow_boundary import EventBoundary
-from g6.workforce.receipt_store import _locked
+from g6.workforce.receipt_store import _locked, _mkdir_guarded
 
 MAX_SOURCES = 20
 MAX_SOURCE_BYTES = 64 * 1024
@@ -114,7 +114,10 @@ def _publish(root: Path, path: Path, body: bytes, guard: Callable[[], object] | 
     contained(root, path, refuse_links=True)  # Before mkdir: even directory creation must not follow a link.
     if guard is not None:
         guard()
-    path.parent.mkdir(parents=True, exist_ok=True)
+    if guard is None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+    else:
+        _mkdir_guarded(path.parent, guard)
     for target in (path, path.with_name(path.name + ".new"), path.with_suffix(".sha256"),
                    path.with_suffix(".sha256").with_name(path.with_suffix(".sha256").name + ".new")):
         _checked(root, target)
@@ -200,7 +203,10 @@ def save(folder, check_source: bytes, manifest: Mapping, guard: Callable[[], obj
         custody = root / "probe_custody"
         if guard is not None:
             guard()
-        root.mkdir(parents=True, exist_ok=True, mode=0o700)
+        if guard is None:
+            root.mkdir(parents=True, exist_ok=True, mode=0o700)
+        else:
+            _mkdir_guarded(root, guard, mode=0o700)
         if guard is not None:
             guard()
         custody.mkdir(exist_ok=True)
