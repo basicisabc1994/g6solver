@@ -741,6 +741,7 @@
       "if not _observed(assessment, found)",
       "if reproduction.get('kind') == 'static'",
       "if reproduction.get('command')",
+      "if found.get('code') == 'confirmed_expectation_failed'",
       "if reproduction.get('kind') == 'static'",
       "if reproduction.get('command')",
       "if found.get('code') == 'confirmed_expectation_failed'",
@@ -927,6 +928,7 @@
       "if reviews",
       "if not _observed(loop) or any((type(one.get('masked', 0)) is not int for one in reviews))",
       "if any((_observed(loop, one) for one in reviews))",
+      "if loop.get('ending')",
       "if loop.get('left')",
       "if loop.get('boundary')",
       "if reviews",
@@ -953,7 +955,7 @@
       "if loop.get('boundary')"
     ],
     "_review_lines": [
-      "['## What the reviews reported', '- Each review below is attributed separately; reported results were not run by G6.' if any((_observed(loop, one) for one in reviews)) else '- The agent reports review results; G6 did not run it.', f'- {PARENT_RULE}', *_note_lines(notes), f\"- Reported reason: {code(loop.get('reason'))}.\", f\"- Reported reviews: {code(len(reviews))}; repairs: {code(loop.get('repairs'))} of at most {code(loop.get('max_repairs'))}.\", *([f\"- The agent's reported reason for leaving the code unchanged: {code(loop['left'], 300)}.\"] if loop.get('left') else []), *([f\"- Reported boundary: {code(loop['boundary'])}.\"] if loop.get('boundary') else []), *_cut([_review_record_lines(loop, one) for one in reviews], BUDGET['findings'], 'loop.reviews'), '', '## What this loop does not show', *LOOP_LIMITS]",
+      "['## What the reviews reported', '- Each review below is attributed separately; reported results were not run by G6.' if any((_observed(loop, one) for one in reviews)) else '- The agent reports review results; G6 did not run it.', f'- {PARENT_RULE}', *_note_lines(notes), f\"- Reported reason: {code(loop.get('reason'))}.\", *([f\"- Reported ending: {code(loop['ending'])}.\"] if loop.get('ending') else []), f\"- Reported reviews: {code(len(reviews))}; repairs: {code(loop.get('repairs'))} of at most {code(loop.get('max_repairs'))}.\", *([f\"- The agent's reported reason for leaving the code unchanged: {code(loop['left'], 300)}.\"] if loop.get('left') else []), *([f\"- Reported boundary: {code(loop['boundary'])}.\"] if loop.get('boundary') else []), *_cut([_review_record_lines(loop, one) for one in reviews], BUDGET['findings'], 'loop.reviews'), '', '## What this loop does not show', *LOOP_LIMITS]",
       "[*lines, '', '## What this loop does not show', *LOOP_LIMITS]"
     ],
     "completion_report/branches": [

@@ -328,3 +328,117 @@ def test_review_report_keeps_agents_reason_inert_and_attributed(status, left):
     assert "\n## agent reason" not in report
     assert ("G6 did not run it" in report) == (status != "observed_by_g6")
     assert report.endswith("FINAL REVIEW")
+
+
+@pytest.mark.parametrize("kind", [
+    "scout-ran", "scout-left-out", "critic-verdict", "critic-error", "review-loop",
+    "reviewer-claim", "failing-probe", "static-finding", "proposed-reproduction",
+    "confirmed-reproduction", "run", "activity", "demonstrated", "confirmed-expectation",
+])
+def test_cr3_asserted_records_keep_every_detail_shown_by_observed_renderer(kind):
+    """Use the observed renderer as the detail inventory, independently of observation_records()."""
+    from copy import deepcopy
+    from dataclasses import asdict
+    import re
+
+    from g6.harness.completion_loop import ProbeRun
+    from g6.harness.patch_report import CAUTION
+
+    def marker(field):
+        return f"parity_{field} `value`"
+
+    def leaves(value):
+        if isinstance(value, dict):
+            for key, child in value.items():
+                yield key
+                yield from leaves(child)
+        elif isinstance(value, list):
+            for child in value:
+                yield from leaves(child)
+        elif isinstance(value, (str, int)) and not isinstance(value, bool):
+            yield str(value)
+
+    loop = {"reason": marker("reason"), "repairs": 107, "max_repairs": 109,
+            "boundary": marker("boundary"), "late_because": marker("late_because"),
+            "left": marker("left"), "ending": "contested", "no_clean": True}
+    assessment = {"outcome": "insufficient_evidence", "completion": {}}
+    file, case = marker("file"), marker("case")
+    review = {"n": 113, "verdict": "defect", "rule": marker("rule"), "why": marker("why"),
+              "file": file, "error": marker("error"), "unrun": marker("unrun"),
+              "claimed": marker("claimed"), "told": marker("told"), "masked": 127,
+              "results": {file: "failed"}, "failed": {file: [case]},
+              "observations": {file: {"patch": asdict(ProbeRun(1, {case: "failed"}, {})),
+                                      "parent": asdict(ProbeRun(1, {case: "failed"}, {}))}},
+              "notes": {file: [{"case": marker("note_case"), "reason": marker("note_reason")}]}}
+    reproduction = {"kind": "executable", "file": file, "node": marker("node"),
+                    "command": marker("command"), "at_base": marker("at_base")}
+    found = {"code": "confirmed_expectation_failed", "result": "unconfirmed_failure",
+             "check": marker("check"), "requirements": [marker("requirements")],
+             "requirement": marker("requirement"), "reproduction": reproduction}
+    if kind.startswith("scout-"):
+        loop["sets"] = [{"label": marker("label"), "ran": 131, "hidden": True, "late": True,
+                         "left_out": marker("left_out") if kind == "scout-left-out" else "",
+                         "refused": [marker("refused")]}]
+    elif kind.startswith("critic-"):
+        loop["sets"] = []
+        loop["critic"] = {"verdict": marker("verdict"),
+                          "error": marker("critic_error") if kind == "critic-error" else ""}
+    elif kind in ("review-loop", "reviewer-claim"):
+        loop["reviews"] = [review]
+        if kind == "reviewer-claim":
+            review["observations"] = {}
+            review["results"] = {file: "did not run"}
+    elif kind == "failing-probe":
+        loop["sets"] = []
+        loop["failing"] = [marker("failing_probe")]
+    elif kind in ("static-finding", "proposed-reproduction", "confirmed-reproduction"):
+        if kind == "static-finding":
+            found["code"] = "forbidden_dependency_added"
+            reproduction.update(kind="static", imports=[
+                {"file": marker("import_file"), "line": 137, "text": marker("import_text")}])
+        bucket = "proposed_checks" if kind == "proposed-reproduction" else "stated_and_repository_checks"
+        assessment["completion"]["defects_reproduced"] = {bucket: [found]}
+    elif kind == "run":
+        assessment["scope"] = {"checks_run": [{"check": marker("run_check"),
+                                                "verdict": marker("run_verdict"), "passed": 139}]}
+    elif kind == "activity":
+        assessment["completion"]["activities"] = [{"activity": "proposed check", "check": marker("activity_check"),
+                                                    "requirement": marker("activity_requirement"),
+                                                    "result": marker("activity_result")}]
+    elif kind == "demonstrated":
+        assessment["completion"]["demonstrated"] = [{"requirement": marker("shown_requirement"),
+                                                       "checks": [marker("shown_check")]}]
+    else:
+        assessment["confirmed_expectations"] = {"expectations": [{
+            "expectation_id": marker("expectation_id"),
+            "question": {"scope": marker("scope"), "function": marker("function"),
+                         "args": [marker("arg")], "kwargs": {"key": marker("kwarg")},
+                         "outcomes": {"A": {"returns": marker("returns")}}},
+            "answer": {"option": "A", "answered_by": marker("answered_by")},
+            "check": {"result": marker("confirmed_result")}}]}
+
+    is_loop = kind.startswith(("scout-", "critic-")) or kind in ("review-loop", "reviewer-claim", "failing-probe")
+    value = loop if is_loop else assessment
+
+    def rendered(status):
+        attributed = deepcopy(value)
+        attributed["evidence_status"] = status
+        return completion_report(attributed, "FINAL REVIEW") if is_loop else render(attributed)
+
+    observed, asserted = rendered("observed_by_g6"), rendered("asserted")
+    candidates = {leaf for leaf in leaves(value)
+                  if leaf.startswith("parity_") or leaf.isdigit() and int(leaf) >= 100}
+    # Fixed compiler/caution and ending values are details too. Enum/boolean controls
+    # select branches; all free-text fields and counts above carry distinct markers.
+    candidates.update((CAUTION, "example.v1", "contested"))
+    shown = {detail for detail in candidates if detail in observed}
+    assert shown, (kind, "the observed control must exercise real details")
+    # CR3-2 permits no intentional asserted-path omissions; each future exception
+    # would need its explicit lead ruling here.
+    missing = sorted(detail for detail in shown if detail not in asserted)
+    assert not missing, (kind, "observed details missing from asserted rendering", missing)
+    spans = [match[1] for match in re.findall(r"(?<!`)(`+)(?!`)(.*?)\1(?!`)", asserted)]
+    unfenced = sorted(detail for detail in shown if not any(detail in span for span in spans))
+    assert not unfenced, (kind, "reported details must be fenced", unfenced)
+    assert "G6 did not run it" in asserted
+    assert "G6 compiled it" not in asserted
