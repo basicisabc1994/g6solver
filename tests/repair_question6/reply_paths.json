@@ -452,6 +452,7 @@
       "if _left(deadline) < 1",
       "if not derived",
       "if not derived",
+      "if getattr(selected, 'not_read', None)",
       "if _left(deadline) >= 1",
       "if _left(deadline) < 1",
       "if second.get('verdict') == 'not_run'",

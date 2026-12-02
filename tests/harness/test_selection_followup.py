@@ -1,6 +1,9 @@
 """Recorded and in-memory controls for the per-file selection integration."""
+from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
+
+import pytest
 
 from g6.core.git_name import GitName
 from g6.harness import patch_report, patch_review as review
@@ -124,3 +127,115 @@ def test_recorded_security_failure_belongs_to_its_selected_file(monkeypatch):
     more = review._execute(Path.cwd(), ["test_more.py"], timeout_s=5)
     assert rt.established(calc).of() == rt.PASSED
     assert rt.established(more).of() == rt.FAILED
+
+
+@pytest.mark.parametrize("state", ["own", "degraded", "unreadable", "loading_unknown", "foreign_code",
+                                   "no_result", "empty_pass", "incomplete"])
+def test_followup_base_reserves_every_unestablished_reading(monkeypatch, state):
+    from tests.harness.test_patch_review import result
+    from tests.harness.test_selection_repair1 import PATH, assessment
+
+    inventory = {"loaded_complete": True, "loaded_inside": {"calc": "calc.py"}, "loaded_outside": {}}
+    baseline = {**result(failed=[PATH + "::test_bad"]), **inventory}
+    if state == "degraded":
+        baseline["degraded"] = True
+    elif state == "unreadable":
+        baseline["test_outcomes"] = None
+    elif state == "loading_unknown":
+        baseline["loaded_complete"] = False
+    elif state == "foreign_code":
+        baseline["loaded_outside"] = {"calc": "elsewhere/calc.py"}
+    elif state == "no_result":
+        baseline = {**result(verdict="timed_out"), **inventory, "degraded": False}
+    elif state == "empty_pass":
+        baseline = {**result(), **inventory}
+    elif state == "incomplete":
+        baseline = {**result(failed=[PATH + "::test_bad"], messages={"tests/test_stopped.py": "collection stopped"},
+                             collection_stopped=True), **inventory}
+    reading = rt.established(baseline, sources=("calc.py",))
+    assert reading.of() == (rt.FAILED if state == "own" else "unknown")
+    if state == "incomplete":
+        assert reading.report.valid and reading.withheld == "incomplete"
+
+    @contextmanager
+    def copy(*args, **kwargs):
+        yield Path.cwd()
+
+    @contextmanager
+    def restore(*args, **kwargs):
+        yield
+
+    monkeypatch.setattr(rt, "repository_copy", copy)
+    monkeypatch.setattr(rt, "_base_revision", restore)
+    monkeypatch.setattr(rt, "interpreter", lambda repo: "recorded-python")
+    calls = []
+    monkeypatch.setattr(rt, "_run", lambda *args, **kwargs: calls.append(args) or baseline)
+    change = rt.Change(Path.cwd(), "HEAD", "a" * 40, "a" * 40, ("calc.py",), {PATH: "import calc\n"}, {},
+                       ("calc.py",), ())
+    replay = rt.run_before(change, timeout_s=3)[PATH]
+    assert len(calls) == 1 and replay["verdict"] == "not_run"
+    expected = "" if state == "own" else reading.withheld or "no_result"
+    assert replay.get("baseline_withheld", "") == expected
+    got, _ = assessment(monkeypatch, [PATH], {**result(failed=[PATH + "::test_bad"]), **inventory}, replay=replay)
+    codes = {reason["code"] for reason in got["reasons"]}
+    if state == "own":
+        assert got["outcome"] == "supported_within_scope" and "derived_test_not_compared" not in codes
+        assert any("did not pass at the base commit either" in text for text in got["unknowns"])
+    else:
+        assert got["outcome"] == "insufficient_evidence" and "derived_test_not_compared" in codes
+        assert not any("did not pass at the base commit either" in text for text in got["unknowns"])
+
+
+@pytest.mark.parametrize("omitted", [False, True], ids=["fully_read", "unread_file"])
+def test_followup_empty_review_selection_qualifies_unread_files(monkeypatch, omitted):
+    from tests.harness.test_selection_repair1 import assessment
+
+    selected = rt.TestSelection({}, rt.MAX_DERIVED)
+    selected.not_read = {"test_big.py": "exceeds 1000000 bytes; not read"} if omitted else {}
+    got, _ = assessment(monkeypatch, selected, {})
+    words = " ".join(row["reason"] for row in got["scope"]["checks_skipped"] if row["tier"] == 2)
+    if omitted:
+        assert "no test was selected" in words and "not read" in words
+        assert "no other test file touches" not in words
+        assert "test_big.py: exceeds 1000000 bytes; not read" in got["unknowns"]
+    else:
+        assert words == "no other test file touches a changed module"
+
+
+@pytest.mark.parametrize("started", [False, True], ids=["never_started", "started_timeout"])
+def test_followup_timeout_audit_names_unfinished_execution(started):
+    from tests.harness.test_patch_review import result
+
+    path = "tests/test_calc.py"
+    raw = ({**result([path + "::test_ok"], verdict="timed_out"), "loaded_complete": True,
+            "loaded_inside": {"calc": "calc.py"}, "loaded_outside": {}} if started else
+           rt._not_run_report("time budget"))
+    change = rt.Change(Path.cwd(), "HEAD", "a" * 40, "a" * 40, ("calc.py",), {}, {}, ("calc.py",), ())
+    assert rt.read_report(raw).valid and bool(rt.read_report(raw).started) == started
+    notes = rt.selection_audit(change, {path: raw})
+    assert notes == [f"{path}: unfinished; no result (time budget)" if started else
+                     f"{path}: not run (time budget)"]
+
+
+@pytest.mark.parametrize("passing_sibling", [False, True])
+def test_followup_g6check_names_only_failing_selected_files(monkeypatch, passing_sibling):
+    from tests.harness.test_patch_review import result
+    from validation.v7_swebench import g6check
+
+    good, bad, other_bad = "tests/test_good.py", "tests/test_bad.py", "tests/test_other_bad.py"
+    selected = [good, bad, other_bad] if passing_sibling else [bad]
+    change = rt.Change(Path.cwd(), "HEAD", "a" * 40, "a" * 40, ("calc.py",), {}, {}, (), ())
+    monkeypatch.setattr(rt, "checked_repo", lambda repo: Path.cwd())
+    monkeypatch.setattr(rt, "change", lambda *args: change)
+    monkeypatch.setattr(rt, "diff_text", lambda *args: "")
+    monkeypatch.setattr(rt, "derive_tests", lambda *args: (selected, 0))
+
+    def run(repo, ids, **kwargs):
+        return result([good + "::test_ok"]) if ids == [good] else result(failed=[ids[0] + "::test_bad"])
+
+    got = g6check.check(Path.cwd(), run_tests=run)
+    words = next(finding["said"] for finding in got["findings"] if finding["check"] == "visible_tests")
+    assert got["flag"] and bad in words and good not in words
+    if passing_sibling:
+        assert got["replies"]["selected_runs"][good]["verdict"] == rt.PASSED
+        assert other_bad in words
