@@ -265,7 +265,7 @@ All but the last are (repair landed, not re-checked).
 - `review-rfu4#1`: A saved context pack nested deeper than the JSON decoder allows is not used, but the reply gives
   a plain decoding error instead of G6's usual refusal code.
 
-## Workflow record, on by default (14)
+## Workflow record, on by default (17)
 
 The record is on by default; `G6_WORKFLOW_RECORD=off`, set where the server is registered, turns it off. Its view in
 review replies stays off unless the person names a level in `G6_WORKFLOW_VIEW` or sets `G6_WORKFLOW_RECORD=on`.
@@ -294,6 +294,14 @@ review replies stays off unless the person names a level in `G6_WORKFLOW_VIEW` o
   and gives no counts. It fails closed: nothing is shared.
 - `limit-card-collection-repair`: A repair that changes a product value from which a test's own parameters are
   built at collection counts as a new check, not a repair, so the card at done reports fewer repairs than were made.
+- `review-w4b4#1`: If two prompt hooks of one session overlap and the older one binds last, the session's current
+  task points at the older task, so later MCP review entries are recorded under it. Clients that handle one prompt at
+  a time do not overlap their prompt hooks.
+- `review-w4b4#2`: A Stop that asks for a repair in a session with no accepted prompt binds the transcript's last
+  prompt as the task, so later MCP review entries are recorded under a task no prompt hook accepted.
+- `review-w4b4#3`: A `metaharness_job` call whose `job_id` is not a string makes the workflow observer raise before
+  the tool's own argument check, so the client gets an internal error instead of `G6_E_INPUT_VALIDATION`. Nothing
+  runs.
 
 ## Tool routing, the skill and the routing instrument (27)
 
