@@ -172,3 +172,53 @@ def test_parent_rule_notes_survive_every_report_attribution(status, before):
     report = completion_report(loop, "")
     assert "Parent rule" in report and "**Note:**" in report and case in report
     assert "result `defect`" not in report and "**Open:**" not in report
+
+
+@pytest.mark.parametrize("status", [None, "asserted", "observed_by_g6"])
+@pytest.mark.parametrize("critic", [None, {"verdict": "none"}, {"error": "# reviewer error `x`"}])
+def test_scout_report_keeps_refusals_and_reviewer_details_inert(status, critic):
+    loop = {"reason": "cap", "repairs": 1, "max_repairs": 3,
+            "boundary": "fixture-boundary", "late_because": "# late reason",
+            "sets": [{"label": "scout", "ran": 1, "hidden": True, "late": True,
+                      "refused": ["**refused** `x`"], "left_out": ""}], "critic": critic}
+    if status is not None:
+        loop["evidence_status"] = status
+    report = completion_report(loop, "FINAL REVIEW")
+    assert "`` **refused** `x` ``" in report
+    assert "`fixture-boundary`" in report and "`# late reason`" in report
+    assert "hidden from the agent" in report
+    assert "none of them passes a requirement" in report
+    if critic is None:
+        assert ("Reported reviewer: none." if status != "observed_by_g6" else
+                "No reviewer from another model family") in report
+    elif critic.get("error"):
+        assert "`` # reviewer error `x` ``" in report
+    else:
+        assert "`none`" in report
+    if status != "observed_by_g6":
+        assert "The agent reports probe results; G6 did not run it." in report
+        assert "Reported refusal:" in report
+        assert "Reported reviewer" in report
+        assert "**Boundary:**" not in report
+    else:
+        assert "G6 did not run it" not in report
+    assert report.endswith("FINAL REVIEW")
+
+
+@pytest.mark.parametrize("status", [None, "asserted", "observed_by_g6"])
+@pytest.mark.parametrize("left", ["\n## agent reason `x`", ""])
+def test_review_report_keeps_agents_reason_inert_and_attributed(status, left):
+    loop = {"reason": "cap", "left": left, "reviews": [], "repairs": 0, "max_repairs": 3}
+    if status is not None:
+        loop["evidence_status"] = status
+    report = completion_report(loop, "FINAL REVIEW")
+    if left:
+        assert "`` ## agent reason `x` ``" in report
+        assert ("The agent's reported reason for leaving the code unchanged:" if status != "observed_by_g6" else
+                "The agent left the code as it was.") in report
+    else:
+        assert "reason for leaving the code unchanged" not in report
+        assert "The agent left the code as it was." not in report
+    assert "\n## agent reason" not in report
+    assert ("G6 did not run it" in report) == (status != "observed_by_g6")
+    assert report.endswith("FINAL REVIEW")
