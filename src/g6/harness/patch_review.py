@@ -1469,7 +1469,10 @@ def _assess(root, change, stated, ids, stated_ids, norm, before, artifact, task,
     else:
         if not derived:
             skipped.append({"tier": 2, "check": "tests that touch the changed modules",
-                            "reason": "no other test file touches a changed module"})
+                            "reason": ("no test was selected, and G6 did not read some files (each is named in the "
+                                       "notes), so a test may still touch the change through one of them"
+                                       if getattr(selected, "not_read", None) else
+                                       "no other test file touches a changed module")})
         pending = repo_tests.TestSelection({rel: getattr(selected, "reasons", {}).get(rel, [{"rule": "names"}])
                                            for rel in derived}, len(derived))
         from g6.harness.workflow.evidence import capture_sources
@@ -1907,6 +1910,15 @@ def _on_base(root, change, derived, second, deadline, runs, unknowns, reason, ro
                              else seen})
         if elsewhere:   # review C1: a replay of code the patch did not change says nothing of the patch
             uncompared(f"{shown(rel)} fails on the patch, and its replay in a copy is not read: {elsewhere}")
+        elif out.get("baseline_withheld"):
+            withheld = out["baseline_withheld"]
+            detail = repo_tests.NO_AUTHORITY.get(withheld, withheld)
+            if withheld == "no_result" and out.get("baseline") in repo_tests.RAN:
+                detail = ("the recorded base failure could not be read authoritatively"
+                          if out["baseline"] == repo_tests.FAILED else
+                          "the base run established no authoritative test result")
+            uncompared(f"{shown(rel)} fails on the patch, and its base-commit result could not be read authoritatively "
+                       f"({detail}), so G6 cannot say whether the patch broke it")
         elif out.get("verdict") == repo_tests.FAILED:
             # The released diagnostic lists only failed_ids, in its raw scope
             # and emission order. Setup/collection hints serve other readers.
@@ -1921,14 +1933,10 @@ def _on_base(root, change, derived, second, deadline, runs, unknowns, reason, ro
         elif out.get("baseline") == "passed":
             uncompared(f"{shown(rel)} fails on the patch, and its run there could not be compared with its passing run at "
                        f"the base commit ({out.get('said') or out.get('patched')})")
-        elif out.get("baseline") in (repo_tests.FAILED, "collection_error") and not out.get("baseline_withheld"):
+        elif out.get("baseline") in (repo_tests.FAILED, "collection_error"):
             unknowns.append(f"{shown(rel)} fails on the patch and did not pass at the base commit either "
                             f"({out['baseline']}), so G6 does not count it as a defect of this patch"
                             + (f" ({out['said']})" if out.get("said") else ""))
-        elif out.get("baseline_withheld"):   # review 3: a base failure of code from elsewhere, or of unknown code
-            uncompared(f"{shown(rel)} fails on the patch, and its run at the base commit does not show whose code failed "
-                       f"there ({repo_tests.NO_AUTHORITY.get(out['baseline_withheld'], out['baseline_withheld'])}), so "
-                       "G6 cannot say whether the patch broke it")
         else:   # review I6: the base run never happened, so nothing says the file failed there
             uncompared(f"{shown(rel)} fails on the patch and could not be run at the base commit, so G6 cannot say whether "
                        f"the patch broke it ({out.get('said') or out.get('verdict')})")

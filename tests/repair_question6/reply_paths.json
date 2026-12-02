@@ -452,6 +452,7 @@
       "if _left(deadline) < 1",
       "if not derived",
       "if not derived",
+      "if getattr(selected, 'not_read', None)",
       "if _left(deadline) >= 1",
       "if _left(deadline) < 1",
       "if second.get('verdict') == 'not_run'",
@@ -609,13 +610,15 @@
       "if seen",
       "if elsewhere",
       "if elsewhere",
+      "if out.get('baseline_withheld')",
+      "if withheld == 'no_result' and out.get('baseline') in repo_tests.RAN",
+      "if out['baseline'] == repo_tests.FAILED",
       "if out.get('verdict') == repo_tests.FAILED",
       "if out.get('baseline') == 'passed' and out.get('patched') in (repo_tests.FAILED, 'collection_error')",
       "if out.get('verdict') == 'passed'",
       "if out.get('baseline') == 'passed'",
-      "if out.get('baseline') in (repo_tests.FAILED, 'collection_error') and (not out.get('baseline_withheld'))",
-      "if out.get('said')",
-      "if out.get('baseline_withheld')"
+      "if out.get('baseline') in (repo_tests.FAILED, 'collection_error')",
+      "if out.get('said')"
     ],
     "_on_base": [
       "None",
