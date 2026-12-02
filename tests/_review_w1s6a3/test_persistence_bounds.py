@@ -28,7 +28,8 @@ def test_no_custody_save_starts_after_local_end(monkeypatch, slow):
     monkeypatch.setattr(vs, 'search', search)
     starts = []
 
-    def save(folder, source, manifest):
+    # LEAD NOTE 2026-12-02 (ruling FR1-1): custody.save also takes the stage's `guard`; the stub accepts it.
+    def save(folder, source, manifest, guard=None):
         starts.append(now[0])
         now[0] += 0.5 if slow else 0.01
         return mf.probe_custody.Saved('d' * 64, 'f' * 64, len(source), 1, 'saved', 'none')

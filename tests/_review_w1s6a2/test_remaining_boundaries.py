@@ -81,11 +81,12 @@ def test_review_wires_person_report_and_custody(monkeypatch, through_review):
     expected_session = Path.cwd() / '.review' / 'mut' / 'session-control'
     original_save, original_report = mf.probe_custody.save, mf._person_report
 
-    def save(folder, source, manifest):
+    # LEAD NOTE 2026-12-02 (ruling FR1-1): custody.save also takes the stage's `guard`; the stub accepts it.
+    def save(folder, source, manifest, guard=None):
         from g6.harness.probe_custody import Saved
         saves.append(folder)
         if folder is None:
-            return original_save(folder, source, manifest)
+            return original_save(folder, source, manifest, guard)
         return Saved('d' * 64, 'f' * 64, len(source), 1,
                      'saved', 'none')
 
