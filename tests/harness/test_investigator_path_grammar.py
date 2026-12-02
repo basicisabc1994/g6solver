@@ -9,10 +9,14 @@ Filesystem aliases, nested percent encoding, device names other than drive/UNC,
 and unbounded recursion are outside this grammar.
 Namespace separator runs, raw/encoded URL CR/LF prefixes, workspace-drive
 rooted paths, and distinct three-or-more-separator anchors are productions.
+Known-root forms and both root orders are generated; exact masked spans and
+authored suffixes are compared, independently of production parser helpers.
 """
 import ctypes
-from itertools import product
+from functools import lru_cache
+from itertools import chain, product
 import os
+import re
 import time
 from urllib.parse import unquote
 from urllib.request import url2pathname
@@ -75,10 +79,10 @@ def test_rooted_path_binds_only_to_workspace_drive(drive, text):
     workspace = drive + "/scratch"
     root = drive + "/Review/Person Name/project"
     other = ("D:" if drive == "C:" else "C:") + "/Review/Person Name/project"
-    assert inv._public_text(text, (workspace, root, other), scrub=False) == "[LOCAL PATH]/leaf%20name.py"
-    assert inv._public_text(text, (workspace, other), scrub=False) == text
+    assert inv._public_text(text, (workspace, root, other), scrub=False, workspace_drive=drive) == "[LOCAL PATH]/leaf%20name.py"
+    assert inv._public_text(text, (workspace, other), scrub=False, workspace_drive=drive) == text
     relative = "name" + text
-    assert inv._public_text(relative, (workspace, root), scrub=False) == relative
+    assert inv._public_text(relative, (workspace, root), scrub=False, workspace_drive=drive) == relative
 
 
 def _encode(value, mode):
@@ -159,47 +163,176 @@ def spellings():
                 yield pair
 
 
+def anchor_spellings():
+    """Rewrite every server/share/body position, including empty anchor slots."""
+    roots = ("//server/share/project", "//server/share./project",
+             "///server/share/project", "///server./share/project")
+    for server, share, body, lead in product(
+            ("server", "", ".", "..", "server.", "server "),
+            ("share", "", ".", "..", "share.", "share "),
+            ("share/project", "share./project", "../share/project", "project"),
+            ("//", "///", "////")):
+        path = lead + server + "/" + share + "/" + body
+        for prefix, sep, encoding, suffix in product(
+                ("", "file:"), ("/", "\\", "/\\"), ("plain", "combined"), ("", "/leaf%20name.py")):
+            text = prefix + _encode(path.replace("/", sep), encoding) + suffix
+            for root in roots:
+                yield root, text
+    # Here every namespace-body position is ordinary, including the marker
+    # itself: a parent can remove UNC (or C:) before alias projection.
+    for marker, run, token, position, component, insert in product(
+            ("?", "."), ("/", "//", "///"), ("UNC", "C:"), range(4),
+            ("", ".", "..", "discard/..", "name.", "name "), (False, True)):
+        body = [token, "server", "share", "project"]
+        component = component.replace("name", body[position])
+        if insert:
+            body.insert(position, component)
+        else:
+            body[position] = component
+        if "project " in body[:-1]:
+            continue  # Standing project-space/separator privacy pin.
+        path = "//" + marker + run + run.join(body)
+        for prefix, encoding, suffix in product(("", "file:"), ("plain", "combined"),
+                                                ("", "/leaf%20name.py")):
+            # The standing prose-space pin is checked separately; it is not
+            # an oracle-equivalence case when that space follows the root.
+            if body[-1].endswith(" ") and suffix:
+                continue
+            for root in (*roots, "C:/server/share/project", "/server/share/project"):
+                yield root, prefix + _encode(path, encoding) + suffix
+
+
+def grammar_cases():
+    """(Known-root list, explicit workspace drive, authored candidate)."""
+    seen = set()
+    for root, text in chain(spellings(), anchor_spellings()):
+        if text[:5].lower() == "file:":
+            try:
+                url2pathname(unquote(text[5:]).replace("\\", "/"))
+            except OSError:
+                # Multiple colon/pipe tokens are outside accepted file URLs.
+                continue
+        drive = root[:2] if root[1:3] == ":/" else None
+        case = ((root,), drive, text)
+        if case not in seen:
+            seen.add(case)
+            yield case
+    # Known roots are productions too, rather than a fixed canonical operand.
+    root_forms = ("C:/Review/Person Name/project", "/Review/Person Name/project",
+                  "//?/C:/Review/Person Name/project", "file:///C:/Review/Person%20Name/project",
+                  "//server/share/project", "//server//share./project",
+                  "///server/share/project", "////server./share/project",
+                  "//?/UNC/server/./share/project", "//.//UNC///server/share/project",
+                  "//?/C:./server/share/project", "file://?/C:./server/share/project")
+    texts = ("C:/Review/Person Name/project", "/Review/Person Name/project",
+             "/../Review/Person Name/project", "D:/Review/Person Name/project",
+             "//server/share/project", "//server//share./project",
+             "///server/share/project", "////server./share/project",
+             "//?/UNC/server/./share/project", "//?/UNC/discard/../server/share/project",
+             "//?/UNC/../server/share/project", "C:/server/share/project")
+    for root, text, drive, reverse, suffix, url in product(
+            root_forms, texts, (None, "C:", "D:"), (False, True),
+            ("", "/leaf%20name.py", "\\leaf.py"), (False, True)):
+        roots = ((drive or "") + "/scratch", root, "D:/repository")
+        if reverse:
+            roots = roots[::-1]
+        yield roots, drive, ("file:" if url else "") + text + suffix
+    # A namespace must never gain the separate unbound POSIX alternate (M11),
+    # and neither a UNC nor an unrelated drive root may supply a binding (M18).
+    for roots, text in product(
+            (("/server/share/project", "//elsewhere/share"),
+             ("/server/share/project", "D:/repository")),
+            ("//?/UNC/server/share/project", "//?/server/share/project")):
+        for ordered in (roots, roots[::-1]):
+            yield ordered, None, text
+
+
+@lru_cache(maxsize=32768)
 def _windows_full_path(value):
     buffer = ctypes.create_unicode_buffer(32768)
     size = ctypes.windll.kernel32.GetFullPathNameW(value, len(buffer), buffer, None)
     assert 0 < size < len(buffer), (value, size)
     path = buffer.value.replace("\\", "/")
-    # The rulings treat DOS/device drive and UNC namespaces as lexical aliases.
+    # Projection follows normalization, including parents that remove UNC/C:.
     if path[:4] in ("//?/", "//./"):
         path = "//" + path[8:] if path[4:8].lower() == "unc/" else path[4:]
     return path.rstrip("/").lower()
 
 
+def _oracle_path(text):
+    """Independent URL conversion and original offsets (ASCII grammar only)."""
+    chars, offsets = [], []
+    for match in re.finditer(r"%[0-9a-fA-F]{2}|.", text, re.S):
+        chars.append(unquote(match.group()).replace("\\", "/"))
+        offsets.append(match.start())
+    offsets.append(len(text))
+    decoded = "".join(chars)
+    if decoded[:5].lower() == "file:":
+        path = url2pathname(decoded[5:]).replace("\\", "/")
+        start = len(decoded) - len(path)
+        return path, offsets[start:]
+    return decoded, offsets
+
+
+def _oracle_resolve(path, drive):
+    if path.startswith("/") and not path.startswith("//"):
+        # An unbound root has its own comparison domain; the ambient drive
+        # must not qualify it. Z: is only an oracle scaffold and is removed.
+        resolved = _windows_full_path((drive or "Z:") + path)
+        return resolved if drive else "unbound:" + resolved[2:]
+    return _windows_full_path(path)
+
+
+def oracle_mask(roots, drive, text):
+    """Find the exact root span via Windows, retaining authored suffix bytes.
+
+    Prefixes with remaining components get a sentinel child so Windows sees
+    their true intermediate context (especially UNC shares ending in dots).
+    No production matcher/parser/offset helper is used for expectations.
+    """
+    known = {_oracle_resolve(_oracle_path(root)[0], drive) for root in roots}
+    path, offsets = _oracle_path(text)
+    end = None
+    for component in re.finditer(r"[^/]+", path):
+        stop = component.end()
+        prefix = path[:stop]
+        tail = "/oracle-sentinel" if stop < len(path) else ""
+        resolved = _oracle_resolve(prefix + tail, drive)
+        if tail:
+            resolved = resolved.removesuffix(tail)
+        if resolved not in known:
+            continue
+        # Mask the name itself; authored terminal trimming stays in the suffix.
+        short = stop
+        while short > component.start() and path[short - 1] in " .":
+            candidate = _oracle_resolve(path[:short - 1] + tail, drive)
+            if tail:
+                candidate = candidate.removesuffix(tail)
+            if candidate != resolved:
+                break
+            short -= 1
+        end = max(end or 0, short)
+    return text if end is None else text[:offsets[0]] + "[LOCAL PATH]" + text[offsets[end]:]
+
+
 @pytest.mark.skipif(os.name != "nt", reason="Windows lexical API")
 def test_generated_spellings_agree_with_windows(record_property):
     started = time.monotonic()
-    roots = {}
     failures = []
     count = 0
-    for root, text in spellings():
-        if root not in roots:
-            roots[root] = _windows_full_path(root)
-        if text[:5].lower() == "file:":
-            # Decode before anchor recognition, as ruled for encoded separators.
-            path = url2pathname(unquote(text[5:]).replace("\\", "/"))
-        else:
-            path = unquote(text)
-        # Bind a driveless rooted spelling to this workspace's drive, rather
-        # than the process's ambient drive, then let Windows resolve it.
-        path = path.replace("\\", "/")
-        if root[1:3] == ":/" and path.startswith("/") and not path.startswith("//"):
-            path = root[:2] + path
-        resolved = _windows_full_path(path)
-        expected = resolved == roots[root] or resolved.startswith(roots[root] + "/")
-        masked = inv._public_text(text, (root,), scrub=False)
-        if ("[LOCAL PATH]" in masked) != expected:
-            failures.append((root, text, resolved, masked, expected))
+    for roots, drive, text in grammar_cases():
+        expected = oracle_mask(roots, drive, text)
+        masked = inv._public_text(text, roots, scrub=False, workspace_drive=drive)
+        if masked != expected:
+            failures.append((roots, drive, text, masked, expected))
         count += 1
+    elapsed = time.monotonic() - started
     record_property("spellings", count)
-    record_property("elapsed_s", time.monotonic() - started)
-    assert 30_000 <= count <= 60_000, count
+    record_property("mismatches", len(failures))
+    record_property("elapsed_s", elapsed)
+    assert 80_000 <= count <= 160_000, count
     assert not failures, f"{len(failures)}/{count} mismatches; first 20: {failures[:20]!r}"
-    assert time.monotonic() - started < 30
+    assert elapsed < 30
 
 
 def test_parent_sibling_matching_reads_linear_components(monkeypatch):
