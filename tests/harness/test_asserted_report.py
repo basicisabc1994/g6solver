@@ -205,6 +205,112 @@ def test_scout_report_keeps_refusals_and_reviewer_details_inert(status, critic):
     assert report.endswith("FINAL REVIEW")
 
 
+@pytest.mark.parametrize("route", ["scout", "reviews"])
+@pytest.mark.parametrize("statuses", [
+    ("observed_by_g6", "asserted"), ("asserted", "observed_by_g6"),
+    ("observed_by_g6", "observed_by_g6"), ("asserted", "asserted"),
+])
+def test_cr2_each_loop_record_keeps_its_own_attribution(route, statuses):
+    loop = {"evidence_status": "observed_by_g6", "reason": "cap", "ending": "clean",
+            "repairs": 0, "max_repairs": 3}
+    if route == "scout":
+        loop["sets"] = [{"label": f"probe-{n}", "ran": 1, "left_out": "", "evidence_status": status}
+                        for n, status in enumerate(statuses)]
+    else:
+        loop["reviews"] = [{"n": n + 1, "file": f"probe-{n}.py", "rule": "sum", "why": "reason",
+                            "verdict": "defect", "results": {f"probe-{n}.py": "passed"},
+                            "evidence_status": status} for n, status in enumerate(statuses)]
+    report = completion_report(loop, "FINAL REVIEW")
+    for n, status in enumerate(statuses):
+        if route == "scout":
+            expected = (f"- Ran `probe-{n}`" if status == "observed_by_g6" else
+                        f"- Reported set `probe-{n}`")
+        else:
+            expected = ("its test passes on the patch" if status == "observed_by_g6" else
+                        f"`probe-{n}.py`: the agent reports an unspecified number passed; G6 did not run it")
+        assert expected in report
+    if "asserted" in statuses:
+        assert "G6 did not run it" in report
+        assert "**Ending:**" not in report and "**Found:**" not in report
+        assert "**Result:**" not in report and "**Fixed:**" not in report
+    else:
+        assert "G6 did not run it" not in report
+    assert report.endswith("FINAL REVIEW")
+
+
+@pytest.mark.parametrize("status", [None, "asserted", "observed_by_g6"])
+@pytest.mark.parametrize("ran", [1, "\n## count `x`"])
+def test_cr2_explicit_observed_set_keeps_attribution_with_an_unusable_count(status, ran):
+    loop = {"reason": "cap", "repairs": 0, "max_repairs": 3, "sets": [
+        {"label": "own", "ran": ran, "evidence_status": "observed_by_g6"},
+        {"label": "caller", "ran": 1, "evidence_status": "asserted"}]}
+    if status is not None:
+        loop["evidence_status"] = status
+    report = completion_report(loop, "FINAL REVIEW")
+    assert "- Ran `own`" in report and "Reported set `own`" not in report
+    assert "Reported set `caller`" in report and "G6 did not run it" in report
+    assert "**Result:**" not in report
+    if not isinstance(ran, int):
+        assert "Reported probes:" not in report
+        assert "`` ## count `x` ``" in report and "\n## count" not in report
+
+
+@pytest.mark.parametrize("status", [None, "asserted", "observed_by_g6"])
+def test_cr2_static_reproduction_keeps_location_source_and_linter_inert(status):
+    found = {"code": "forbidden_dependency_added", "check": "layer", "requirements": ["R1"],
+             "reproduction": {"kind": "static", "imports": [
+                 {"file": "module/core.py", "line": 9, "text": "import module.web # `source`"}],
+                 "command": "ruff check module/core.py # `command`"}}
+    assessment = {"completion": {"defects_reproduced": {"stated_and_repository_checks": [found]}}}
+    if status is not None:
+        assessment["evidence_status"] = status
+    report = render(assessment)
+    assert "`module/core.py`" in report
+    assert "`` import module.web # `source` ``" in report
+    assert "`` ruff check module/core.py # `command` ``" in report
+    assert ("G6 did not run it" in report) == (status != "observed_by_g6")
+    if status != "observed_by_g6":
+        assert "Reported" in report and "`9`" in report
+        assert "Read from the files, no code runs" not in report
+
+
+@pytest.mark.parametrize("status", [None, "asserted", "observed_by_g6"])
+def test_cr2_review_retry_and_masking_details_keep_their_attribution(status):
+    loop = {"reason": "cap", "repairs": 0, "max_repairs": 3, "reviews": [
+        {"n": 1, "file": "probe.py", "rule": "sum", "verdict": "none", "results": {}, "masked": 2,
+         "claimed": "first **claim** `x`", "told": "first answer failed: `missing import`"}]}
+    if status is not None:
+        loop["evidence_status"] = status
+    report = completion_report(loop, "FINAL REVIEW")
+    assert "`` first **claim** `x` ``" in report
+    assert "`` first answer failed: `missing import` ``" in report
+    assert "mask" in report.lower()
+    if status != "observed_by_g6":
+        assert "Reported" in report and "`2`" in report
+        assert "G6 did not run it" in report
+        assert "**Masked:** G6 put" not in report
+    else:
+        assert "**Masked:** G6 put" in report and "2 values" in report
+        assert "G6 did not run it" not in report
+    assert report.endswith("FINAL REVIEW")
+
+
+@pytest.mark.parametrize("status", ["asserted", "observed_by_g6"])
+@pytest.mark.parametrize("count", [1, 11])
+def test_cr2_cut_failing_probes_names_the_omitted_count_and_location(status, count):
+    loop = {"evidence_status": status, "reason": "cap", "repairs": 0, "max_repairs": 3,
+            "sets": [{"label": "scout", "ran": count, "left_out": ""}],
+            "failing": [f"probe.py::case_{n}" for n in range(count)]}
+    report = completion_report(loop, "FINAL REVIEW")
+    shown = sum(f"`probe.py::case_{n}`" in report for n in range(count))
+    if count == 11:
+        assert f"and {count - shown} more" in report
+        assert "loop.failing" in report or "state.json" in report
+    else:
+        assert shown == count and "and 1 more" not in report
+    assert ("G6 did not run it" in report) == (status == "asserted")
+
+
 @pytest.mark.parametrize("status", [None, "asserted", "observed_by_g6"])
 @pytest.mark.parametrize("left", ["\n## agent reason `x`", ""])
 def test_review_report_keeps_agents_reason_inert_and_attributed(status, left):
