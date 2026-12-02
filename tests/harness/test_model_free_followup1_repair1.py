@@ -22,8 +22,10 @@ def custody_transport(monkeypatch, clock):
     state = dict(stopped=False, hook=lambda event: None)
 
     @contextmanager
-    def lock(index):
+    def lock(index, guard=None):
         state["hook"]("lock")
+        if guard is not None:
+            guard()
         yield
 
     def read(path, expected=None, cap=pc.MAX_SOURCE_BYTES):
