@@ -9,6 +9,7 @@ from types import SimpleNamespace
 import pytest
 
 from g6.harness import investigator as inv
+from tests.harness.test_investigator_path_grammar import policy_expected
 
 
 @pytest.mark.parametrize("root,spelling", [
@@ -43,7 +44,8 @@ def test_fu1_01_keeps_authored_name_boundaries(text):
     ("C:/Review/project", "file://localhost/C:/Review/project/file", "file://localhost/[LOCAL PATH]/file"),
 ])
 def test_fu1_01_file_uri_authority_and_literal_percent_roots(root, text, expected):
-    assert inv._public_text(text, (root,), scrub=False) == expected
+    # B4R-D clause (c) also withholds a remaining file: authority.
+    assert inv._public_text(text, (root,), scrub=False) == policy_expected(expected)
 
 
 def test_fu1_01_feedback_and_refusal_reason_mask_scratch_uri():
@@ -179,7 +181,8 @@ def test_fu1_04_limit_describes_unicode_alphanumeric_in_both_clauses():
 ])
 def test_fu2_01_canonical_components_keep_original_suffix(root, alias, prefix):
     suffix = r"/authored%20name\..\module.py), keep %41."
-    assert inv._public_text("Open (" + alias + suffix, (root,), scrub=False) == (
+    # B4R-D clause (c) withholds a remaining file: authority.
+    assert inv._public_text("Open (" + alias + suffix, (root,), scrub=False) == policy_expected(
         "Open (" + prefix + "[LOCAL PATH]" + suffix)
 
 
@@ -207,7 +210,8 @@ def test_fu2_01_case_normalization_keeps_original_component_offsets(suffix):
 @pytest.mark.parametrize("text", ["C:/Review/Person Namex", "C:/Review/./Person Namex/file.py",
                                       "C:/Review/Person%20Name%78/file.py"])
 def test_fu2_01_distinct_component_sharing_a_prefix_is_kept(text):
-    assert inv._public_text(text, ("C:/Review/Person Name",), scrub=False) == text
+    # B4R-D clause (a): the distinct drive root forces whole-field withholding.
+    assert inv._public_text(text, ("C:/Review/Person Name",), scrub=False) == inv.WITHHELD_FIELD
 
 
 def test_fu2_01_canonical_scratch_root_masks_stored_rationale_and_feedback(monkeypatch):
@@ -335,7 +339,8 @@ def test_fu3_01_alias_masks_authored_span_in_prompt_and_stored_record(monkeypatc
     "C:/Review/Person Name/projectile/file.py",
 ])
 def test_fu3_01_windows_distinct_names_are_kept(text):
-    assert inv._public_text(text, ("C:/Review/Person Name/project",), scrub=False) == text
+    # B4R-D clause (a): these distinct drive roots remain after exact masking.
+    assert inv._public_text(text, ("C:/Review/Person Name/project",), scrub=False) == inv.WITHHELD_FIELD
 
 
 @pytest.mark.parametrize("text", ["a///app/views.py", "b////app/views.py", "a%2f%2f%2fapp/views.py"])

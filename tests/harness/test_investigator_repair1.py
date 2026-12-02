@@ -845,7 +845,9 @@ def test_r3_retained_links_limit_is_exact():
 
 def test_r2_public_text_preserves_authored_absolute_looking_text():
     for text in ("/api/users returns an error", "C:/example is an input", "\\\\server is an input"):
-        assert inv._public_text(text, scrub=False) == text
+        # B4R-D clauses (a)/(b) withhold drive/UNC roots; D2 keeps unrelated /api text.
+        expected = text if text.startswith("/api/") else inv.WITHHELD_FIELD
+        assert inv._public_text(text, scrub=False) == expected
 
 
 def test_r2_request_scrubs_only_its_own_roots_and_reports_changed_inputs():

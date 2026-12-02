@@ -1,0 +1,225 @@
+"""B4R-D: one fail-closed policy on every public text surface, with bounded work."""
+from contextlib import nullcontext
+import os
+from pathlib import Path
+from types import SimpleNamespace
+from urllib.parse import quote
+
+import pytest
+
+from g6.harness import investigator as inv
+
+
+ROOT = "C:/Review/Person Name/project"
+NOTICE = "[withheld: this text named a local path G6 could not mask exactly]"
+
+
+def surfaces(monkeypatch, text, workspace=None, repo=ROOT):
+    workspace = Path("C:/scratch") if workspace is None else workspace
+    probe = inv.Probe(id="symptom", kind="symptom", path="tests/test_symptom.py",
+                      target="calc:add", rationale=text, quotes=["add returns the sum"])
+    monkeypatch.setattr(inv, "_workspace", lambda *a: nullcontext(workspace))
+    monkeypatch.setattr(inv, "_inventory", lambda *a: {})
+    monkeypatch.setattr(inv, "_prepare", lambda *a: (text, text))
+    monkeypatch.setattr(inv, "_context", lambda *a: ({}, [], {}))
+    monkeypatch.setattr(inv, "_admit", lambda *a: ([(probe, "def test_probe(): pass\n")], False))
+    monkeypatch.setattr(inv, "_run", lambda *a, **kw: ("passed", None))
+    session = inv.ScriptedSession([])
+    report = inv.investigate(SimpleNamespace(repo=Path(repo)), text,
+        session_factory=inv.SessionFactory({"codex": lambda: session}),
+        budget=inv.InvestigationBudget(max_rounds=1, wall_s=12))
+    assert report.stop_reason == "round limit", report.stop_reason
+    assert session.requests[0].workspace is workspace
+    drive = Path(os.path.abspath(workspace)).drive if os.name == "nt" else None
+    drive = drive if drive and len(drive) == 2 and drive[1] == ":" else None
+    refused = inv.InvestigationReport()
+    inv._refuse(refused, 1, text, roots=(workspace, repo), workspace_drive=drive)
+    feedback = inv._request(SimpleNamespace(repo=Path(repo)), workspace, text, text,
+                           "plan", 2, 100, report, ({}, [], {}))
+    return (session.requests[0].issue, report.results[0]["probe"]["rationale"],
+            feedback.results[0]["probe"]["rationale"], refused.refused[0]["reason"])
+
+
+@pytest.mark.parametrize("path", [
+    "C:/other", "a C:\\other", "\\\\?\\C:\\other", "file:///C:/other",
+    "//server/share", "\\\\server\\share", "/\\server/share", "\\/server/share",
+    "\\\\?\\", "//?/", "//./", "file://server/share", "FiLe:opaque",
+])
+@pytest.mark.parametrize("encodings", [0, 1, 2])
+def test_unrelated_root_withholds_every_surface(monkeypatch, path, encodings):
+    for _ in range(encodings):
+        path = quote(path, safe="")
+    assert surfaces(monkeypatch, "Observed " + path) == (NOTICE,) * 4
+
+
+@pytest.mark.parametrize("text,expected", [
+    *[(s, s) for s in ("plain prose", "https://example.test/x", "http://example.test/x",
+                       "and/or", "tests/x.py", "./x", "../x", "t:probe", "1/2",
+                       "[LOCAL PATH]", "file:///[LOCAL PATH]", "[LOCAL PATH]/sub",
+                       "https:/", "ab://server/share")],
+    (ROOT, "[LOCAL PATH]"), ("file:///" + ROOT, "file:///[LOCAL PATH]"),
+    (ROOT + "/sub", "[LOCAL PATH]/sub"),
+])
+def test_over_withholding_controls(monkeypatch, text, expected):
+    assert surfaces(monkeypatch, text) == (expected,) * 4
+
+
+@pytest.mark.parametrize("text", [
+    ", /Review/Person Name/project", "/review/PERSON NAME/x", "/Review/%50erson Name",
+    r", \Review\Person Name\project", r"\review\PERSON NAME\x", r"\Review\%50erson Name",
+])
+@pytest.mark.parametrize("encoded", [False, True])
+def test_d2_shared_component_withholds_every_surface(monkeypatch, text, encoded):
+    if encoded:
+        text = quote(text, safe="")
+    # No workspace drive binds this single-slash spelling to the protected C: root.
+    assert surfaces(monkeypatch, text, workspace=Path("//other/safe/scratch")) == (NOTICE,) * 4
+
+
+@pytest.mark.parametrize("text", [
+    "/api/users returns an error", "/tmp is an input", "[LOCAL PATH]/x",
+    r"\api\users returns an error", r"\tmp is an input", r"[LOCAL PATH]\x",
+    "/ReviewX/Person Names/projectile", "/Users/x",
+    *[boundary + "/other" for boundary in ",;:([{<\"'=|"],
+])
+@pytest.mark.parametrize("encoded", [False, True])
+def test_d2_unrelated_component_keeps_every_surface(monkeypatch, text, encoded):
+    if encoded:
+        text = quote(text, safe="")
+    assert surfaces(monkeypatch, text) == (text,) * 4
+
+
+@pytest.mark.parametrize("root,text,expected", [
+    ("C:/tmp/project", "/tmp is an input", "/tmp is an input"),
+    ("C:/Review/%50erson Name/project", "/PERSON NAME/x", "/PERSON NAME/x"),
+    ("C:/Review/Person Name/project", "/c/x", "/c/x"),
+    ("//server/share/project", "/server/share/x", "/server/share/x"),
+    ("//?/UNC/server/share/project", "/server/share/x", "/server/share/x"),
+    ("//?/C:/Review/project", "/c/x", "/c/x"),
+    ("C:/./../Review/project", "/./../x", "/./../x"),
+])
+@pytest.mark.parametrize("encoded", [False, True])
+def test_d2_root_components_exclude_anchors_and_dots(root, text, expected, encoded):
+    if encoded:
+        text = quote(text, safe="")
+    assert inv._public_text(text, (root,), scrub=False) == (NOTICE if expected == NOTICE else text)
+
+
+@pytest.mark.parametrize("root,text,withheld", [
+    (ROOT, ", /Review/Person Name/project", True),
+    (ROOT, "/review/PERSON NAME/x", True),
+    (ROOT, "/Review/%50erson Name", True),
+    (ROOT, "/Review//Person Name/x", True),
+    ("C:/Users/Person/AppData/project", "/Users/Person/AppData/cache", True),
+    ("C:/Users/Person/AppData/project", "/api/users returns 500 ...", False),
+    (ROOT, "/Review/other", False),
+    (ROOT, "/review/PERSON", False),
+    ("C:/tmp/project", "/tmp is an input", False),
+    (ROOT, "/other/Review/Person Name", False),
+    ("C:/Review", "/review/x", True),
+    ("//server/share/Review/Person Name/project", "/review/PERSON NAME/x", True),
+    ("C:/Review/%50erson Name/project", "/review/PERSON NAME/x", True),
+])
+@pytest.mark.parametrize("encoded", [False, True])
+def test_d3_root_prefix_on_every_surface(monkeypatch, root, text, withheld, encoded):
+    if encoded:
+        text = quote(text, safe="")
+    # An unrelated UNC workspace leaves the single-separator shape unbound.
+    expected = NOTICE if withheld else text
+    assert surfaces(monkeypatch, text, workspace=Path("//other/safe/scratch"), repo=root) == (expected,) * 4
+
+
+@pytest.mark.parametrize("text,withheld", [
+    ("a///app/views.py", False), ("b////app/views.py", False),
+    ("a%2f%2f%2fapp/views.py", False),
+    ("//server/share", True), (r" \\server", True), ("(//?/C:/x", True),
+    ("///server/share", True),
+    *[(prefix + "//server/share", True) for prefix in [" ", "\t", *",;:([{<\"'=|"]],
+    *[(prefix + "///app/views.py", False) for prefix in "aZ0._-"],
+])
+@pytest.mark.parametrize("encoded", [False, True])
+def test_d3_separator_boundaries_on_every_surface(monkeypatch, text, withheld, encoded):
+    if encoded:
+        text = quote(text, safe="")
+    assert surfaces(monkeypatch, text) == ((NOTICE if withheld else text),) * 4
+
+
+@pytest.mark.parametrize("prefix,withheld", [
+    ("file:", False), ("file:///", False), ("file:/", False), ("file:%2f", False),
+    ("file://localhost/", False), ("FiLe:%5C%2fLOCALHOST%5c", False),
+    ("file:prefix", True), ("file://server/", True), ("file:localhost", True),
+])
+@pytest.mark.parametrize("encoded", [False, True])
+def test_d3_masked_file_prefix_on_every_surface(monkeypatch, prefix, withheld, encoded):
+    if encoded:
+        prefix = quote(prefix, safe="")
+    text = prefix + "[LOCAL PATH]"
+    assert surfaces(monkeypatch, text) == ((NOTICE if withheld else text),) * 4
+
+
+@pytest.mark.parametrize("root,text,expected", [
+    (ROOT, "file:" + ROOT, "file:[LOCAL PATH]"),
+    (ROOT, "file:///" + ROOT, "file:///[LOCAL PATH]"),
+    (ROOT, "file:/" + ROOT, "file:/[LOCAL PATH]"),
+    (ROOT, "file:%2fC%3a%2fReview%2fPerson%20Name%2fproject", "file:%2f[LOCAL PATH]"),
+    ("/home/person/project", "file://localhost/home/person/project/module.py",
+     "file://localhost[LOCAL PATH]/module.py"),
+    (ROOT, "file:prefixC|/Review/Person%20Name/project", NOTICE),
+    (ROOT, "file://server/other", NOTICE),
+])
+def test_d3_file_exact_output_on_every_surface(monkeypatch, root, text, expected):
+    assert surfaces(monkeypatch, text, repo=root) == (expected,) * 4
+
+
+def test_shared_check_serves_every_surface(monkeypatch):
+    check = inv._withhold_rooted_paths
+    monkeypatch.setattr(inv, "_withhold_rooted_paths",
+                        lambda value, components: "checked" if value in ("plain prose", "checked")
+                        else check(value, components))
+    assert surfaces(monkeypatch, "plain prose") == ("checked",) * 4
+
+
+@pytest.mark.parametrize("unit", ["/", "%2f", "file:", "a:", "/unrelated/x ", "/unrelated "])
+def test_check_work_is_linear(monkeypatch, unit):
+    original = inv._rooted_path_view
+    counts = []
+    for n in (10_000, 20_000):
+        work = [0]
+
+        def counted(value, components):
+            work[0] += len(value)
+            return original(value, components)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(inv, "_rooted_path_view", counted)
+            inv._withhold_rooted_paths(unit * n, {("review", "person name")})
+        counts.append(work[0])
+        assert work[0] <= 3 * len(unit * n)
+    assert counts[1] <= 2.01 * counts[0], counts
+
+
+def test_exact_work_budget_withholds(monkeypatch):
+    monkeypatch.setattr(inv, "_EXACT_WORK_FACTOR", 0)
+    assert inv._public_text(ROOT, (ROOT,), scrub=False) == NOTICE
+
+
+@pytest.mark.parametrize("field", ["id", "path"])
+def test_existing_unknown_identifier_mask_precedes_check(field):
+    report = inv.InvestigationReport()
+    inv._refuse(report, 1, "fixed rule", {field: "prefix|/private/person/file.py"})
+    assert report.refused[0][field] == "[LOCAL PATH]"
+
+
+@pytest.mark.parametrize("root,url", [(ROOT, "file:///" + ROOT),
+                                      ("//server/share/project", "file://server/share/project")])
+@pytest.mark.parametrize("tail", [": failed", ":\nfailed"])
+def test_colon_straddling_url_endpoint_masks_exactly(monkeypatch, root, url, tail):
+    prefix = "file:///" if root == ROOT else "file:"
+    assert surfaces(monkeypatch, url + tail, repo=root) == (prefix + "[LOCAL PATH]" + tail,) * 4
+
+
+@pytest.mark.parametrize("spelling", ["%2fscratch", "./%2fscratch", "%43%3a%2fscratch"])
+def test_raw_relative_workspace_masks_lexical_absolute(monkeypatch, spelling):
+    workspace = Path(spelling)
+    concrete = os.path.abspath(workspace).replace("\\", "/")
+    assert surfaces(monkeypatch, "Used " + concrete, workspace) == ("Used [LOCAL PATH]",) * 4

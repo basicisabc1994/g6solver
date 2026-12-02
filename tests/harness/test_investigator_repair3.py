@@ -26,8 +26,8 @@ def test_prose_after_url_or_namespace_does_not_veto_root(anchor, tail):
 @pytest.mark.parametrize("separator", [" and ", "\n"])
 def test_later_root_keeps_its_own_start(first, separator):
     text = first + separator + "/Review/Person Name/project"
-    assert inv._public_text(text, (ROOT,), scrub=False, workspace_drive="C:") == (
-        first + separator + "[LOCAL PATH]")
+    # B4R-D clauses (a)/(b)/(c): the independent drive/namespace/file: root remains.
+    assert inv._public_text(text, (ROOT,), scrub=False, workspace_drive="C:") == inv.WITHHELD_FIELD
 
 
 @pytest.mark.parametrize("root", ["C:/Review /Person Name/project", "//server /share/project",
@@ -35,7 +35,8 @@ def test_later_root_keeps_its_own_start(first, separator):
 def test_trailing_space_components_belong_to_the_known_name(root):
     plain = root.replace(" /", "/")
     for known, text in ((root, root), (root, plain), (plain, root)):
-        expected = "Used [LOCAL PATH]" if known == text else "Used " + text
+        # B4R-D clauses (a)/(b): distinct drive/UNC roots withhold; exact names mask.
+        expected = "Used [LOCAL PATH]" if known == text else inv.WITHHELD_FIELD
         assert inv._public_text("Used " + text, (known,), scrub=False) == expected
 
 
