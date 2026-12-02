@@ -290,6 +290,7 @@
       "except ValueError",
       "raise _Refused('G6_E_INPUT_VALIDATION', str(exc))",
       "if confirmed is not None and confirmed.expectations",
+      "if os.environ.get('G6_W1_MODEL_FREE_PROBES', '').lower() == 'on' and os.environ.get('G6_W1_REVIEW', '').lower() != 'off' and (config or {}).get('templates', True)",
       "except LETS_THROUGH",
       "raise *",
       "except repo_tests.RepoRefused",
@@ -299,7 +300,7 @@
     ],
     "review_patch": [
       "blocked_reply('[G6_E_PATCH_STALE] working tree differs from the supplied artifact digest')",
-      "_assess(root, change, stated, ids, stated_ids, norm, before, artifact, task, claim, sources, deadline=deadline, limit=limit, started=started, listed=listed, assumed=assumed, unmapped=unmapped, proposed=proposed, placed=placed, instances=instances, config=config, roots=roots, llm=llm, confirmed=confirmed if confirmed is not None and confirmed.expectations else None)",
+      "_assess(root, change, stated, ids, stated_ids, norm, before, artifact, task, claim, sources, deadline=deadline, limit=limit, started=started, listed=listed, assumed=assumed, unmapped=unmapped, proposed=proposed, placed=placed, instances=instances, config=config, roots=roots, llm=llm, confirmed=confirmed if confirmed is not None and confirmed.expectations else None, **{'session_folder': session_folder} if os.environ.get('G6_W1_MODEL_FREE_PROBES', '').lower() == 'on' and os.environ.get('G6_W1_REVIEW', '').lower() != 'off' and (config or {}).get('templates', True) else {})",
       "refused",
       "blocked_reply(f'[{CODE}] {exc}')"
     ],

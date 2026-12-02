@@ -99,7 +99,10 @@ def test_preparation_local_exhaustion_is_a_note_outer_signals_propagate(monkeypa
     else:
         got = run()
         assert not got.search.reasons
-        assert bool(got.not_reached) is (signal in {"local", "local-refusal"})
+        report_note = {"check": "person probe report", "reason": "no session folder"}
+        assert bool([note for note in got.not_reached if note != report_note]) is (signal in {"local", "local-refusal"})
+        if signal == "control":
+            assert got.not_reached == [report_note]
         if signal == "local-refusal":
             assert got.not_reached[0]["reason"] == "unavailable"
 
@@ -158,7 +161,7 @@ def test_review_seam_guards_import_and_argument_reads(monkeypatch, setting, conf
     monkeypatch.setattr(mf, "stage", lambda *a, **kw: mf.Result())
     namespace = dict(os=os, config=config, root=Path.cwd(), change=object(), deadline=1300,
                      artifact="e" * 64, before={}, roots=(), present=Present(), derived=[], second=None,
-                     instances=[], proposed=[], reasons=[])
+                     instances=[], proposed=[], reasons=[], session_folder=None)
     exec(compile(ast.Module(body=body, type_ignores=[]), "review probe seam", "exec"), namespace)
     assert bool(imports) is want
     assert bool(reads) is want

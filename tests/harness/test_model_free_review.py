@@ -107,7 +107,9 @@ def test_M11_no_model_calls_and_M12_attempt_budget(mf, setup_probe, monkeypatch)
     assert metered() == 0
     assert len(calls) == 2
     assert got.not_reached
-    assert all(row["reason"] == "budget" for row in got.not_reached)
+    report_note = {"check": "person probe report", "reason": "no session folder"}
+    assert report_note in got.not_reached
+    assert all(row["reason"] == "budget" for row in got.not_reached if row != report_note)
     assert all(a.get("model_calls", 0) == 0 for a in got.search.activities)
 
 
