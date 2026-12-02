@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Mutation controls for CFR1-1 and CFR1-2; only copies of the renderer change."""
+"""Mutation controls for CFR1 and CFR2; only copies of the renderer change."""
 from pathlib import Path
 from types import ModuleType
 import uuid
@@ -127,3 +127,121 @@ def test_cfr1_multiple_reviews_keep_their_own_verdicts(monkeypatch, fault):
     else:
         with pytest.raises(AssertionError, match="observed details missing"):
             lane.test_cr3_asserted_records_keep_every_detail_shown_by_observed_renderer("review-loop", review_count=2)
+
+
+@pytest.mark.parametrize("fault", ["moved", "kept"])
+@pytest.mark.parametrize("same_verdict", [False, True])
+@pytest.mark.parametrize("destination", ["head", "continuation", "note"])
+def test_cfr2_quoted_family_text_cannot_change_record_ownership(monkeypatch, fault, same_verdict, destination):
+    from copy import deepcopy
+
+    original = copied_renderer().completion_report
+
+    def changed(loop, review):
+        loop = deepcopy(loop)
+        if same_verdict:
+            loop["reviews"][1]["verdict"] = "defect"
+        text = original(loop, review)
+        if loop["evidence_status"] == "asserted":
+            if fault == "moved":
+                text = text.replace("Reported reviewer verdict: `defect`.", "", 1)
+            quote = "`reviewer from another model family`. Reported other verdict: `defect`."
+            lines = text.splitlines()
+            for index, line in enumerate(lines):
+                if line.startswith("- Reported review `149`:"):
+                    if destination == "head":
+                        lines[index] += " Reported quote: " + quote
+                    else:
+                        prefix = ("  - Reported quote: " if destination == "continuation" else
+                                  "- **Note:** `other-case` (`other.py`): Reported quote: ")
+                        lines.insert(index + 1, prefix + quote)
+                    break
+            text = "\n".join(lines)
+        return text
+
+    monkeypatch.setattr(lane, "completion_report", changed)
+    if fault == "kept":
+        lane.test_cr3_asserted_records_keep_every_detail_shown_by_observed_renderer("review-loop", review_count=2)
+    else:
+        with pytest.raises(AssertionError, match="observed details missing"):
+            lane.test_cr3_asserted_records_keep_every_detail_shown_by_observed_renderer("review-loop", review_count=2)
+
+
+@pytest.mark.parametrize("fault", ["dropped", "repeated-elsewhere"])
+@pytest.mark.parametrize("placement", ["checked-card", "not-checked-card", "after-limits"])
+def test_cfr2_whole_loop_rendering_is_inventoried(monkeypatch, fault, placement):
+    original = copied_renderer().completion_report
+
+    def changed(loop, review):
+        text = original(loop, review)
+        if loop["evidence_status"] == "observed_by_g6":
+            label = {"checked-card": "**Checked:**", "not-checked-card": "**Not checked:**",
+                     "after-limits": "Source digest:"}[placement]
+            line = f"- {label} source digest: `future-digest-alpha`."
+            if placement == "after-limits":
+                return text.replace("## What this loop does not show", "## What this loop does not show\n" + line)
+            return text.replace("## What the reviews found", "## What the reviews found\n" + line)
+        if fault == "repeated-elsewhere":
+            text = text.replace("- Reported reason:", "- Reported source digest: `future-digest-alpha`.\n"
+                                "- Reported reason:")
+        return text
+
+    monkeypatch.setattr(lane, "completion_report", changed)
+    # Unknown card/limit text may fail closed even if its value is repeated elsewhere.
+    with pytest.raises(AssertionError, match="observed details missing"):
+        lane.test_cr3_asserted_records_keep_every_detail_shown_by_observed_renderer("review-loop")
+
+
+@pytest.mark.parametrize("placement", ["before-isolation", "after-isolation", "after-seconds"])
+def test_cfr2_whole_tested_line_is_inventoried(monkeypatch, placement):
+    original = lane.render
+
+    def changed(assessment):
+        text = original(assessment)
+        if assessment["evidence_status"] == "observed_by_g6":
+            anchor = {"before-isolation": "; isolation", "after-isolation": "; 0.0 seconds",
+                      "after-seconds": "0.0 seconds."}[placement]
+            text = text.replace(anchor, anchor + " Source digest: `future-digest-alpha`.")
+        return text
+
+    monkeypatch.setattr(lane, "render", changed)
+    with pytest.raises(AssertionError, match="observed details missing"):
+        lane.test_cr3_asserted_records_keep_every_detail_shown_by_observed_renderer("run")
+
+
+@pytest.mark.parametrize("fault", ["dropped", "kept"])
+@pytest.mark.parametrize("detail", ["assessment.source_digest", "reproduction.command", "[REDACTED]"])
+def test_cfr2_navigation_and_redaction_values_are_details_elsewhere(monkeypatch, fault, detail):
+    original = copied_renderer().completion_report
+
+    def changed(loop, review):
+        text = original(loop, review)
+        if loop["evidence_status"] == "observed_by_g6":
+            text = text.replace("## What the reviews found", "## What the reviews found\n"
+                                f"- Source digest: `{detail}`.")
+        elif fault == "kept":
+            text = text.replace("- Reported reason:", f"- Reported source digest: `{detail}`.\n- Reported reason:")
+        return text
+
+    monkeypatch.setattr(lane, "completion_report", changed)
+    if fault == "kept":
+        lane.test_cr3_asserted_records_keep_every_detail_shown_by_observed_renderer("review-loop")
+    else:
+        with pytest.raises(AssertionError, match="observed details missing"):
+            lane.test_cr3_asserted_records_keep_every_detail_shown_by_observed_renderer("review-loop")
+
+
+@pytest.mark.parametrize("fault", ["kept"])
+@pytest.mark.parametrize("token", ["<value>", "<number>", "<origin>", "<check>"])
+def test_cfr2_real_fenced_parser_tokens_are_details(monkeypatch, fault, token):
+    from copy import deepcopy
+
+    original = lane.completion_report
+
+    def supplied(loop, review):
+        loop = deepcopy(loop)
+        loop["reason"] += token
+        return original(loop, review)
+
+    monkeypatch.setattr(lane, "completion_report", supplied)
+    lane.test_cr3_asserted_records_keep_every_detail_shown_by_observed_renderer("review-loop")
