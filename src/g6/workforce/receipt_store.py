@@ -227,6 +227,8 @@ def lookup_learning(receipt_id: str, *, artifact_digest: str, _observations: boo
         return None
     admitted = {}
     for node, reading in readings.items():
+        if not any(report_covers(requested, node) for requested in tests.get('requested', [])):
+            continue
         verdict = reading.get('result') if isinstance(reading, dict) else reading
         if verdict not in ('passed', 'failed'):
             admitted[node] = reading
@@ -236,7 +238,9 @@ def lookup_learning(receipt_id: str, *, artifact_digest: str, _observations: boo
                 or result.get('degraded') not in (None, False) or type(result.get('completed')) is not bool
                 or result.get('verdict') != verdict
                 or (verdict == 'failed') != any(leaf in result.get('failed_ids', []) for leaf in covered)
-                or (verdict == 'passed' and result['completed'] is not True)):
+                or (verdict == 'passed' and (result['completed'] is not True
+                    # Receipts hold no per-leaf dispositions: a mixed run cannot establish an aggregate pass.
+                    or (any(leaf != node for leaf in covered) and result.get('not_passed') != 0)))):
             continue
         admitted[node] = reading
     return {**body, **{key: bindings[0][key] for key in LEARNING if key in bindings[0]}, 'readings': admitted}

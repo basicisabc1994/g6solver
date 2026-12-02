@@ -117,6 +117,10 @@ def _admitted(row: dict, repository: str) -> bool:
         base_passed, base_failed = _status(base, row['node'])
         if classification == 'counterexample' and check.get('intent') == 'preserve':
             restored = _judging(judging)
+            if 'judging' in check and not (restored and restored.get('judge')
+                                          and restored['keep_observations'] and not restored['patch_only']):
+                # A stored judge that cannot be used establishes nothing through pytest's fallback.
+                return False
             if (restored and restored.get('judge') and restored['keep_observations']
                     and not restored['patch_only']):
                 # Pytest's base status alone cannot establish that a receipted trace is newly broken.
