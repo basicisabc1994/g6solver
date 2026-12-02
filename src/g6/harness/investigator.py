@@ -435,7 +435,16 @@ def _path_text(value: str):
     return "".join(parts), offsets
 
 
-def _path_components(value: str):
+def _windows_component(part: str, *, final: bool) -> str:
+    """GetFullPathNameW's component rewriting, without consulting the filesystem."""
+    if part in (".", ".."):
+        return part
+    if final:
+        return part.rstrip(" .")
+    return part[:-1] if part.endswith(".") and not part.endswith("..") else part
+
+
+def _path_components(value: str, *, final: bool = True, deadline: float = math.inf, posix_alias: bool = False):
     """Yield lexical component prefixes and their original view offsets, without I/O."""
     start = 0
     unc = value.startswith("//")
@@ -455,89 +464,113 @@ def _path_components(value: str):
         floor = 3 if unc else 1
     if os.name == "nt":
         parts[:] = [part.lower() for part in parts]
-    separators = re.match(r"/+", value[start:])
+    stacks = [(parts, floor)]
+    if unc and not drive and posix_alias and not value.startswith("//?/"):
+        # Repeated leading separators also spell a rooted POSIX path. Track its
+        # parent floor alongside the UNC floor, without scanning the path again.
+        stacks.append((["/"], 1))
+    separators = re.compile(r"/+").match(value, start)
     if separators:
-        start += separators.end()
-    yield parts, start, start
-    for match in re.finditer(r"[^/]+", value[start:]):
+        start = separators.end()
+    for parts, _ in stacks:
+        yield parts, start, start
+    for match in re.compile(r"[^/]+").finditer(value, start):
+        _tick(deadline)
         part = match.group()
-        if part == ".":
+        if os.name == "nt":
+            part = _windows_component(part, final=final and match.end() == len(value))
+        if part in ("", "."):
             continue
         if part == "..":
-            if len(parts) > floor:
-                parts.pop()
+            for parts, floor in stacks:
+                if len(parts) > floor:
+                    parts.pop()
             continue
-        parts.append(part.lower() if os.name == "nt" else part)
-        yield parts, start + match.start(), start + match.end()
+        part = part.lower() if os.name == "nt" else part
+        for parts, _ in stacks:
+            parts.append(part)
+            yield parts, match.start(), match.end()
 
 
 _PATH_START = re.compile(
-    r"(?<![\w.\\-])(?<![\w.-]/)"
+    r"(?<![\w./\\-])"
     r"(?P<uri>(?i:file://localhost)(?:/(?=[A-Za-z]:/))?|"
     r"(?i:file:///)(?=[A-Za-z]:/)|(?i:file://)(?=/)|(?i:file:)(?=//))?"
-    r"(?=[A-Za-z]:/|/)")
+    r"(?P<anchor>//\?/(?:(?i:UNC)/+|[A-Za-z]:/+)|[A-Za-z]:/+|/+)")
 
 
-def _public_text(value: str, roots=(), *, scrub: bool = True) -> str:
+def _public_text(value: str, roots=(), *, scrub: bool = True, deadline: float = math.inf) -> str:
     if scrub:
         from g6.harness.completion_loop import _seen
 
         value = _seen(value).masked()
-    for root in sorted(map(str, roots), key=len, reverse=True):
+    canonical, literal = [], []
+    for root in map(str, roots):
+        _tick(deadline)
         root = root.replace("\\", "/")
         if not root:
             continue
         root_views = (_path_text(root)[0], root) if "%" in root else (root,)
-        canonical = []
         for root_view in root_views:
             origin = _PATH_START.match(root_view)
             if origin is None:
                 continue
-            begin = origin.end("uri") if origin.group("uri") else origin.start()
-            for parts, _, _ in _path_components(root_view[begin:]):
+            begin = origin.start("anchor")
+            for parts, _, _ in _path_components(root_view[begin:], deadline=deadline):
                 pass
             canonical.append(tuple(parts))
-        for decode in ((True, False) if "%" in root else (True,)):
-            view, offsets = (_path_text(value) if decode else (value.replace("\\", "/"), range(len(value) + 1)))
-            spans = []
-            for match in _PATH_START.finditer(view):
-                begin = match.end("uri") if match.group("uri") else match.start()
-                for parts, component_start, component_end in _path_components(view[begin:]):
-                    ends = []
-                    for known in canonical:
-                        if len(parts) != len(known) or parts[:-1] != list(known[:-1]):
-                            continue
-                        if not parts[-1].startswith(known[-1]):
-                            continue
-                        end, width = component_start, 0
-                        # Case normalization can expand a character (for example U+0130).
-                        # Count normalized characters, but keep the endpoint in the view.
-                        for char in view[begin + component_start:begin + component_end]:
-                            end += 1
-                            width += len(char.lower()) if os.name == "nt" else 1
-                            if width >= len(known[-1]):
-                                break
-                        if component_end > component_start and width != len(known[-1]):
-                            continue
-                        if component_end == component_start or not re.match(r"[\w-]|\.\w", view[begin + end:]):
-                            ends.append(begin + end)
-                    if ends:
-                        spans.append((begin, max(ends)))
-                        break
-            # Nested path starts (URI separators, for example) may cover the same span.
-            merged = []
-            for begin, end in sorted(spans):
-                if merged and begin <= merged[-1][1]:
-                    merged[-1] = (merged[-1][0], max(end, merged[-1][1]))
-                else:
-                    merged.append((begin, end))
-            for begin, end in reversed(merged):
-                value = value[:offsets[begin]] + "[LOCAL PATH]" + value[offsets[end]:]
+            if "%" in root:
+                literal.append(tuple(parts))
+    for decode, known_roots in ((True, canonical), (False, literal)):
+        if not known_roots:
+            continue
+        _tick(deadline)
+        view, offsets = (_path_text(value) if decode else (value.replace("\\", "/"), range(len(value) + 1)))
+        spans = []
+        starts = iter(_PATH_START.finditer(view))
+        match = next(starts, None)
+        while match is not None:
+            _tick(deadline)
+            following = next(starts, None)
+            begin = match.start("anchor")
+            stop = following.start() if following is not None else len(view)
+            # Disjoint spans: no candidate scans the suffix of another candidate.
+            path = view[begin:stop]
+            final = stop == len(view) or view[stop] != "/"
+            end = None
+            for parts, component_start, component_end in _path_components(
+                    path, final=final, deadline=deadline, posix_alias=True):
+                for known in known_roots:
+                    if len(parts) != len(known) or parts[:-1] != list(known[:-1]):
+                        continue
+                    if not parts[-1].startswith(known[-1]):
+                        continue
+                    endpoint, width = component_start, 0
+                    # Case normalization can expand a character (for example U+0130).
+                    # Count normalized characters, but keep the endpoint in the view.
+                    for char in path[component_start:component_end]:
+                        endpoint += 1
+                        width += len(char.lower()) if os.name == "nt" else 1
+                        if width >= len(known[-1]):
+                            break
+                    if component_end > component_start and width != len(known[-1]):
+                        continue
+                    if component_end == component_start or not re.compile(r"[\w-]|\.\w").match(view, begin + endpoint):
+                        end = max(end or begin, begin + endpoint)
+            if end is not None:
+                spans.append((offsets[begin], offsets[end]))
+            match = following
+        chunks, start = [], 0
+        for begin, end in spans:
+            chunks.extend((value[start:begin], "[LOCAL PATH]"))
+            start = end
+        chunks.append(value[start:])
+        value = "".join(chunks)
     return value
 
 
-def _bounded_text(value, limit: int, roots=()) -> str:
-    return _public_text(str(value), roots)[:limit]
+def _bounded_text(value, limit: int, roots=(), *, deadline: float = math.inf) -> str:
+    return _public_text(str(value), roots, deadline=deadline)[:limit]
 
 
 def _copy_visible(change, one: repo_tests.FileRead) -> bool:
@@ -561,13 +594,14 @@ def _prepare(change, issue: str, report: InvestigationReport) -> tuple[str, str]
     return masked_issue, shown.masked
 
 
-def _request(change, workspace, issue, diff, instruction, number, seconds, report, context, *, roots=None) -> RoundRequest:
+def _request(change, workspace, issue, diff, instruction, number, seconds, report, context, *, roots=None,
+             deadline: float = math.inf) -> RoundRequest:
     """Build one request from masked, bounded copies; operational paths never enter its data."""
     roots = (workspace, change.repo) if roots is None else roots
 
     def clean(value, *, scrub=True):
         if isinstance(value, str):
-            masked = _public_text(value, roots, scrub=scrub)
+            masked = _public_text(value, roots, scrub=scrub, deadline=deadline)
             report.masked_values += _mask_count(value, masked) if scrub and "[REDACTED]" in masked else 0
             return masked
         if isinstance(value, dict):
@@ -577,9 +611,10 @@ def _request(change, workspace, issue, diff, instruction, number, seconds, repor
         return value
 
     neighbourhood, grep, cuts = context
-    refusals = [{"id": _bounded_text(one.get("id", ""), 64, roots),
-                 "path": _bounded_text(one.get("path", ""), 300, roots), "round": one["round"],
-                 "reason": _bounded_text(one["reason"], MAX_REASON_CHARS, roots)} for one in report.refused[:MAX_REFUSALS]]
+    refusals = [{"id": _bounded_text(one.get("id", ""), 64, roots, deadline=deadline),
+                 "path": _bounded_text(one.get("path", ""), 300, roots, deadline=deadline), "round": one["round"],
+                 "reason": _bounded_text(one["reason"], MAX_REASON_CHARS, roots, deadline=deadline)}
+                for one in report.refused[:MAX_REFUSALS]]
     data = clean({"issue": issue, "diff": diff, "round": number, "base": "base/", "patch": "patch/", "tests": "tests/",
                   "refusals_dropped": report.refusals_dropped + max(0, len(report.refused) - MAX_REFUSALS),
                   "change_map": neighbourhood, "changed_name_grep": grep,
@@ -596,7 +631,7 @@ def _request(change, workspace, issue, diff, instruction, number, seconds, repor
                         grep=data["changed_name_grep"], context_cuts=data["context_cuts"], data=data)
 
 
-def _refuse(report: InvestigationReport, number: int, reason: str, raw=None, *, roots=()):
+def _refuse(report: InvestigationReport, number: int, reason: str, raw=None, *, roots=(), deadline: float = math.inf):
     if len(report.refused) >= MAX_REFUSALS:
         report.refusals_dropped += 1
         return
@@ -605,7 +640,7 @@ def _refuse(report: InvestigationReport, number: int, reason: str, raw=None, *, 
     for name, value, limit in (("id", raw.get("id", ""), 64), ("path", raw.get("path", ""), 300),
                                ("reason", reason, MAX_REASON_CHARS)):
         plain = value if isinstance(value, str) else ""
-        masked = _public_text(plain, roots)
+        masked = _public_text(plain, roots, deadline=deadline)
         if name in ("id", "path") and re.search(r"[A-Za-z]:/|(?:^|[^\w./-])/", _path_text(masked)[0]):
             masked = "[LOCAL PATH]"
         report.masked_values += _mask_count(plain, masked)
@@ -647,8 +682,8 @@ def _record_refusal(exc: Exception) -> str:
     return f"record refused ({type(exc).__name__}): {rule}"
 
 
-def _admit(workspace, before, after, report, number, seen_ids, seen_paths, roots=()):
-    refuse = partial(_refuse, report, number, roots=roots)
+def _admit(workspace, before, after, report, number, seen_ids, seen_paths, roots=(), deadline: float = math.inf):
+    refuse = partial(_refuse, report, number, roots=roots, deadline=deadline)
     violations = [rel for rel, value in before.items() if after.get(rel) != value]
     additions = set(after) - set(before)
     violations.extend(rel for rel in additions if rel != "probes.json" and not rel.startswith("tests/"))
@@ -809,7 +844,7 @@ def investigate(change: repo_tests.Change, task: str | Mapping, *, session_facto
                         report.masked_values += context[2].pop("_masked_values", 0)
                     request = _request(change, workspace, sent_issue, diff, instruction, number,
                                        max(0, deadline - time.monotonic()), report, context,
-                                       roots=(*workspaces, change.repo))
+                                       roots=(*workspaces, change.repo), deadline=deadline)
                     if limit := _probe_limit(report, budget, deadline):
                         report.stop_reason = limit
                         break
@@ -828,11 +863,11 @@ def investigate(change: repo_tests.Change, task: str | Mapping, *, session_facto
                         after = _inventory(workspace, deadline)
                     except ValueError as exc:
                         _refuse(report, number, _exception("investigation unavailable", exc),
-                                roots=(*workspaces, change.repo))
+                                roots=(*workspaces, change.repo), deadline=deadline)
                         report.stop_reason = "refused workspace edits"
                         break
                     probes, edited = _admit(workspace, before, after, report, number, seen_ids, seen_paths,
-                                            (*workspaces, change.repo))
+                                            (*workspaces, change.repo), deadline)
                     if edited:
                         report.stop_reason = "refused workspace edits"
                         break
@@ -846,15 +881,15 @@ def investigate(change: repo_tests.Change, task: str | Mapping, *, session_facto
                             break
                         seen_ids.add(probe.id)
                         seen_paths.add(probe.path.casefold())
-                        result = ProbeResult(probe=probe, quotes_verified=all(
-                            _quoted(q, issue_norm, deadline=deadline) for q in probe.quotes),
+                        result = ProbeResult(probe=probe, quotes_verified=False,
                             base="not_run", patch="not_run", receipts=Receipts(base=None, patch=None),
                             written_by="investigator", round=number).model_dump(mode="json")
                         for name, value in result["probe"].items():
                             roots = (*workspaces, change.repo)
-                            result["probe"][name] = ([_public_text(q, roots, scrub=False) for q in value]
+                            result["probe"][name] = ([_public_text(q, roots, scrub=False, deadline=deadline) for q in value]
                                                      if isinstance(value, list) else
-                                                     _public_text(value, roots, scrub=False))
+                                                     _public_text(value, roots, scrub=False, deadline=deadline))
+                        result["quotes_verified"] = all(_quoted(q, issue_norm, deadline=deadline) for q in probe.quotes)
                         # Append before execution: a refused boundary preserves the partial record.
                         report.results.append(result)
                         for side in ("base", "patch"):
