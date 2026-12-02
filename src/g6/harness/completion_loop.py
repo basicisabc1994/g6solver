@@ -1244,10 +1244,12 @@ class _ReviewText(str):
         return value
 
 
-def _final_review(root: Path, task: str, base: str) -> str:
+def _final_review(root: Path, task: str, base: str, session: Path | None = None) -> str:
     """The patch review of what stopped the loop, on the task's text alone: what the loop ran is not given to it."""
     reply = review_patch(root, task=task, requirements=[{"id": REQUIREMENT, "text": task[:20_000], "checks": []}], base=base,
-                         timeout_s=REVIEW_S)
+                         timeout_s=REVIEW_S, **({'session_folder': session} if
+                             os.environ.get("G6_W1_MODEL_FREE_PROBES", "").lower() == "on"
+                             and os.environ.get("G6_W1_REVIEW", "").lower() != "off" else {}))
     assessment = reply.get("assessment") or {}
     return _ReviewText(assessment.get("report") or ("The patch review gave no report: " + patch_report.code(
         (reply.get("warning_card") or {}).get("message", ""), 300)), assessment)
@@ -1270,7 +1272,9 @@ def _record_report(root: Path, task: str, base: str, session: Path, state: dict,
 
 def _report(root: Path, task: str, base: str, state: dict, reason: str, session: Path | None = None) -> str:
     """What the probes did, above the patch review of what stopped the loop. They are not given to the review."""
-    review = _final_review(root, task, base)
+    review = _final_review(root, task, base, **({'session': session} if
+        os.environ.get("G6_W1_MODEL_FREE_PROBES", "").lower() == "on"
+        and os.environ.get("G6_W1_REVIEW", "").lower() != "off" else {}))
     if session is not None:
         _record_report(root, task, base, session, state, Step(STOP), review)
     rounds, ran = state.get("rounds") or [], state.get("ran") or {}
@@ -1428,7 +1432,9 @@ def _review_end(root: Path, task: str, base: str, session: Path, state: dict, re
     state["left"] = (" ".join(said.split())[:MAX_CASE_CHARS] or state.get("left") or NO_REASON) if reason == LEFT else ""
     reviews = state.get("reviews") or []
     _owe_row(task, base, session, state, _patch_now(root, base))
-    review = _final_review(root, task, base)
+    review = _final_review(root, task, base, **({'session': session} if
+        os.environ.get("G6_W1_MODEL_FREE_PROBES", "").lower() == "on"
+        and os.environ.get("G6_W1_REVIEW", "").lower() != "off" else {}))
     _write_row(session, state)
     # The last read of the patch: nothing this step does waits between here and the clean result, as the slow review and the
     # log's lock are behind it. It promises only that the patch at this read is the one the last review read. It does not hold
@@ -1653,7 +1659,9 @@ def _advance_inner(repo: str | Path, task: str, base: str, session: Path, scout:
             cloud.record_sources((cloud.Source.text('host:configuration', 'configuration-path', str(path)),))
             reviewed = digest(repo_tests.diff_text(change))
             started = _clock()
-            report = _final_review(root, task, base)
+            report = _final_review(root, task, base, **({'session': session} if
+                os.environ.get("G6_W1_MODEL_FREE_PROBES", "").lower() == "on"
+                and os.environ.get("G6_W1_REVIEW", "").lower() != "off" else {}))
             seconds = _clock() - started
             report += (f"\n\nThe model-free patch review ran in {seconds:.1f} seconds (limit {REVIEW_S} seconds). "
                        "No reviewer loop ran; loop ending: untested.\n"

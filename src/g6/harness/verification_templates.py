@@ -505,7 +505,7 @@ class TemplateInstance(BaseModel):
     requirement_id: str = Field(min_length=1, max_length=200)
     intent: Literal["preserve", "change"]
     bindings: dict[str, Any]
-    provenance: Literal["stated", "model_hypothesis", "person_confirmed"] = "stated"
+    provenance: Literal["stated", "model_hypothesis", "person_confirmed", "g6_derived"] = "stated"
 
 
 # --- the tree under review, read from files only ------------------------------------------------------------------------
@@ -526,9 +526,17 @@ class Tree:
 
     @classmethod
     def read(cls, root: Path, change: repo_tests.Change, deadline: float | None = None,
-             roots: tuple[str, ...] = ()) -> Tree:
-        known = repo_tests._paths(repo_tests._git(root, "ls-files", "-co", "--exclude-standard", "-z"))
-        at_base = repo_tests._paths(repo_tests._git(root, "ls-tree", "-r", "-z", "--name-only", change.base_commit))
+             roots: tuple[str, ...] = (), *, bounded: bool = False) -> Tree:
+        def git(*args):
+            if bounded and deadline is not None:
+                left = deadline - _clock()
+                if left <= 0:
+                    raise Inapplicable(OUT_OF_TIME)
+                return repo_tests._git(root, *args, timeout_s=left)
+            return repo_tests._git(root, *args)
+
+        known = repo_tests._paths(git("ls-files", "-co", "--exclude-standard", "-z"))
+        at_base = repo_tests._paths(git("ls-tree", "-r", "-z", "--name-only", change.base_commit))
         return cls(root, change, frozenset(known), frozenset(at_base), deadline=deadline, roots=tuple(roots))
 
     def folders(self) -> tuple[str, ...]:
@@ -1560,7 +1568,7 @@ TEMPLATES["example.v1"] = _ORDINARY_EXAMPLE
 
 def instance_definition(one: TemplateInstance) -> TemplateDefinition:
     """Select the binding policy; confirmed examples retain their resolved repository file."""
-    return (_CONFIRMED_EXAMPLE if one.template == "example.v1" and one.provenance == "person_confirmed"
+    return (_CONFIRMED_EXAMPLE if one.template == "example.v1" and one.provenance in {"person_confirmed", "g6_derived"}
             else REGISTRY[one.template])
 
 
@@ -1590,7 +1598,8 @@ def _listing(one: TemplateInstance) -> dict:
     definition = REGISTRY[one.template]
     return {"activity": "template instance", "check": one.id, "template": one.template, "family": definition.family,
             "requirement": one.requirement_id, "intent": one.intent, "instance_sha256": instance_digest(one),
-            "bindings_provenance": one.provenance, "seconds": 0.0, "model_calls": 0}
+            "bindings_provenance": one.provenance, "seconds": 0.0, "model_calls": 0,
+            **({"note_only": True} if one.provenance == "g6_derived" else {})}
 
 
 def compiled_check(root: Path, one: TemplateInstance, data: dict, notes: list[str], *, ident: str = "",
@@ -1611,7 +1620,7 @@ def compiled_check(root: Path, one: TemplateInstance, data: dict, notes: list[st
     if type(source) is ExecutableSource:
         check = check.model_copy(update={"source": source})
     elif (one.template == "differential.v1" or
-          one.template == "example.v1" and one.provenance == "person_confirmed"):
+          one.template == "example.v1" and one.provenance in {"person_confirmed", "g6_derived"}):
         check = check.model_copy(update={"source": ExecutableSource(source, data)})
     try:
         placed = vs.placements(root, [check])[check.id]
@@ -1628,12 +1637,17 @@ def compiled_check(root: Path, one: TemplateInstance, data: dict, notes: list[st
                           "it only inside its operating-system boundary, with no network. Read it before you run it, "
                           "or run it in a container."),
               "template": one.template,
-              "refuted_by_difference": one.template == "differential.v1" and one.intent == "preserve", **origin}
+              "refuted_by_difference": (one.template == "differential.v1" and one.intent == "preserve"
+                                        and one.provenance != "g6_derived"), **origin}
+    if one.provenance == "g6_derived":
+        fields.update(note_only=True, proposed_by="G6, from the repository's own literals; no model")
+        fields["about"] = {**about, "note_only": True}
     return check, placed, vs.Origin(**fields)
 
 
 def prepare(root: Path, change: repo_tests.Change, instances: list[TemplateInstance], *,
-            enabled: bool = True, deadline: float | None = None, roots: tuple[str, ...] = ()) -> Prepared:
+            enabled: bool = True, deadline: float | None = None, roots: tuple[str, ...] = (),
+            bounded: bool = False) -> Prepared:
     """Each instance checked against the tree and, where it applies, compiled and placed (or, for the structural
     template, checked): reading files only (the review calls it after tier 1, so it never takes tier 1's time), and
     the structural check no further than ``deadline`` (the review's, on ``_clock``); names resolve in the review's
@@ -1646,7 +1660,8 @@ def prepare(root: Path, change: repo_tests.Change, instances: list[TemplateInsta
     if not enabled:
         found.activities = [{**_listing(one), "result": "skipped", "reason": TEMPLATES_OFF} for one in instances]
         return found
-    tree = found.tree = Tree.read(root, change, deadline, roots)
+    tree = found.tree = (Tree.read(root, change, deadline, roots, bounded=True) if bounded else
+                         Tree.read(root, change, deadline, roots))
     for one in instances:
         definition = REGISTRY[one.template]
         try:
@@ -1664,7 +1679,7 @@ def prepare(root: Path, change: repo_tests.Change, instances: list[TemplateInsta
                 found.checks.append(check)
                 found.placed[one.id] = placed
                 found.origins[one.id] = origin
-                if one.template in ("relation.v1", "differential.v1"):   # the formal path may search it too
+                if one.template in ("relation.v1", "differential.v1") and one.provenance != "g6_derived":
                     found.symbolic.append({"instance": one, "bindings": bindings, "data": applied.data,
                                            "notes": applied.notes, "root": root})
             else:
@@ -1786,7 +1801,7 @@ def _normative(one: TemplateInstance) -> bool:
     """Whether ``one``'s result decides its requirement: never for an instance a model proposed
     (``model_hypothesis``), whatever contract its bindings name, the repository's included (reviewer B's B1); its
     failure is an unconfirmed finding, so at most insufficient evidence."""
-    return one.provenance != "model_hypothesis" and _contract_provenance(one) != "model_hypothesis"
+    return one.provenance not in {"model_hypothesis", "g6_derived"} and _contract_provenance(one) != "model_hypothesis"
 
 
 def _lines(value) -> list[str]:

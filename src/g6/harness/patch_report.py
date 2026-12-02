@@ -846,5 +846,32 @@ def safe_render(assessment: dict) -> str:
                 "assessment's fields. Qualified draft: merging needs your separate approval.")
 
 
+def project(value):
+    """Author surface: retain only the count of held model-free readings, recursively."""
+    if isinstance(value, dict):
+        return {key: ({"count": (len(item["readings"]) if item.get("readings") is not None else item.get("count", 0)),
+                      "held_for_person": True}
+                      if key == "probe_notes" and isinstance(item, dict) else project(item))
+                for key, item in value.items()}
+    if isinstance(value, list):
+        return [project(item) for item in value]
+    return value
+
+
+def probe_report(assessment: dict) -> str:
+    """Person's supplemental saved report; never used as Step.text or author feedback."""
+    import json
+
+    held = assessment.get("completion", {}).get("probe_notes", {})
+    if not held:
+        return ""
+    lines = ["## G6 observed, not counted"]
+    for note in held.get("readings", []):
+        lines.append("- " + code(json.dumps(note, ensure_ascii=True, sort_keys=True), limit=None))
+    for skip in held.get("not_reached", []):
+        lines.append("- Not reached: " + code(json.dumps(skip, ensure_ascii=True, sort_keys=True), limit=None))
+    return "\n".join(lines)
+
+
 __all__ = ["ENDINGS", "MAX_LINES", "NOT_JUDGED", "NOT_PASSED", "STANDING_NOTE", "card", "card_lines", "code", "completion_report", "findings", "render",
            "safe_render", "with_card"]
