@@ -58,23 +58,3 @@ def test_control_twice_encoded_workspace_still_withholds(monkeypatch):
     text = quote(quote('/Users/Profile:' + workspace.as_posix(), safe=''), safe='')
     assert surfaces(monkeypatch, text, workspace=workspace,
                     repo='C:/Users/Profile') == (inv.WITHHELD_FIELD,) * 4
-
-# LEAD NOTE 2026-12-03: ruling FU3R4-01 (must-close, found by the last review of this loop): an exactly masked file: suffix clears an earlier protected rooted prefix, so /Users/Profile stays visible. It is repaired on the follow-up branch, not here.
-# Each node below fails on purpose at this commit and is held strict, so it fails the run the moment it
-# starts passing; the lead removes it then. Nothing else in this file is changed.
-import pytest as _lead_pytest
-
-_LEAD_KNOWN = {
-    'test_exact_masking_cannot_erase_prior_profile_root[0]': 'ruling FU3R4-01 (must-close, found by the last review of this loop): an exactly masked file: suffix clears an earlier protected rooted prefix, so /Users/Profile stays visible. It is repaired on the follow-up branch, not here.',
-    'test_exact_masking_cannot_erase_prior_profile_root[1]': 'ruling FU3R4-01 (must-close, found by the last review of this loop): an exactly masked file: suffix clears an earlier protected rooted prefix, so /Users/Profile stays visible. It is repaired on the follow-up branch, not here.',
-    'test_masked_file_prefix_keeps_prior_rooted_component[0]': 'ruling FU3R4-01 (must-close, found by the last review of this loop): an exactly masked file: suffix clears an earlier protected rooted prefix, so /Users/Profile stays visible. It is repaired on the follow-up branch, not here.',
-    'test_masked_file_prefix_keeps_prior_rooted_component[1]': 'ruling FU3R4-01 (must-close, found by the last review of this loop): an exactly masked file: suffix clears an earlier protected rooted prefix, so /Users/Profile stays visible. It is repaired on the follow-up branch, not here.',
-    'test_masked_file_prefix_keeps_prior_rooted_component[2]': 'ruling FU3R4-01 (must-close, found by the last review of this loop): an exactly masked file: suffix clears an earlier protected rooted prefix, so /Users/Profile stays visible. It is repaired on the follow-up branch, not here.',
-}
-
-
-@_lead_pytest.fixture(autouse=True)
-def _lead_known_until_repaired(request):
-    reason = _LEAD_KNOWN.get(request.node.name)
-    if reason:
-        request.applymarker(_lead_pytest.mark.xfail(strict=True, reason=reason))
