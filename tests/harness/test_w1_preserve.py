@@ -120,6 +120,46 @@ def test_non_normative_reserved_id_is_refused_before_review(recorded, provenance
     assert state["calls"] == []
 
 
+@pytest.mark.parametrize("setting", ["G6_DEFAULT_REQUIREMENT", "G6_W1_REVIEW"])
+@pytest.mark.parametrize("provenance", ["inferred", "model_hypothesis", "future_non_normative"])
+def test_off_switch_lists_non_normative_reserved_id_without_refusal(recorded, monkeypatch, setting, provenance):
+    # An unconditional reserved-id guard breaks the legacy off path. The same
+    # non-normative input must still be refused while preservation is enabled.
+    root, state = recorded
+    state["selected"] = []
+    requirement = patch_review.Requirement.model_construct(
+        id=DEFAULT, text="Unconfirmed hypothesis", provenance=provenance)
+    enabled = patch_review.review_patch(root, task="Keep existing behavior", requirements=[requirement],
+                                        search={"propose": False})
+    assert enabled["completion_state"] == "blocked-escalated"
+    assert enabled["warning_card"]["code"] == "G6_E_INPUT_VALIDATION"
+    assert enabled["warning_card"]["message"] == "requirement ids must be unique"
+    assert state["calls"] == []
+
+    monkeypatch.setenv(setting, "off")
+    monkeypatch.setattr(patch_review.time, "monotonic", lambda: 100.0)
+    monkeypatch.setattr(patch_review.uuid, "uuid4", lambda: SimpleNamespace(hex="0" * 32))
+    monkeypatch.setattr(patch_review.platform, "python_version", lambda: "fixture-python")
+    monkeypatch.setattr(patch_review.platform, "platform", lambda: "fixture-platform")
+    ordinary = patch_review.Requirement.model_construct(
+        id="ordinary-hypothesis", text=requirement.text, provenance=provenance)
+    expected = patch_review.review_patch(root, task="Keep existing behavior", requirements=[ordinary],
+                                         search={"propose": False})
+    assert expected["ok"] is True
+    listed = (expected["assessment"]["scope"]["assumptions"] if provenance == "inferred"
+              else expected["assessment"]["proposals"])
+    assert len(listed) == 1 and listed[0]["id"] == ordinary.id
+    # df12aed7 lists the non-normative id without assessing it. All other reply
+    # fields must match the ordinary-id control, including digests and report.
+    listed[0]["id"] = DEFAULT
+    got = patch_review.review_patch(root, task="Keep existing behavior", requirements=[requirement],
+                                    search={"propose": False})
+    del expected["assessment"]["scope"]["seconds"]
+    if "assessment" in got:
+        del got["assessment"]["scope"]["seconds"]
+    assert got == expected
+
+
 @pytest.mark.parametrize("provenance", ["inferred", "model_hypothesis", "future_non_normative"])
 def test_non_normative_ordinary_id_cannot_suppress_default(recorded, provenance):
     requirement = patch_review.Requirement.model_construct(

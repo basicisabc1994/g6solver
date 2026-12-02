@@ -284,6 +284,8 @@
       "if confirmed is not None",
       "if type(confirmed) is not ExpectationStandard",
       "raise _Refused('G6_E_INPUT_VALIDATION', 'confirmed is the standard of the expectations the person confirmed (an ExpectationStandard)')",
+      "if review_evidence.default_preservation_enabled() and any((req.id == review_evidence.PRESERVE_ID and req.provenance not in NORMATIVE for req in stated))",
+      "raise _Refused('G6_E_INPUT_VALIDATION', 'requirement ids must be unique')",
       "if investigation is not None",
       "if expected_artifact_digest and artifact != expected_artifact_digest",
       "if confirmed is not None and confirmed.expectations or any((one.template == 'differential.v1' for one in instances))",
