@@ -210,3 +210,135 @@ def test_sidecar_selection_stays_within_requested_scope(monkeypatch, requested, 
                       'readings': {selector: {'result': 'passed', 'collection': False}}})
     learned = rs.lookup_learning(ident, artifact_digest=original['source_before'])
     assert (selector in learned['readings']) is allowed
+
+
+@pytest.mark.parametrize('selector', [FILE, FILE + '::test_b'], ids=['file', 'leaf'])
+@pytest.mark.parametrize('phase', ['setup', 'call', 'teardown'])
+def test_learning_failure_needs_a_receipted_call_failure(monkeypatch, selector, phase):
+    leaf = FILE + '::test_b'
+    raw = result(failed=[leaf])
+    raw['completed'] = False
+    if phase == 'setup':
+        raw['test_outcomes'][leaf] = {'setup': 'failed', 'teardown': 'passed'}
+    elif phase == 'teardown':
+        raw['test_outcomes'][leaf]['call'] = 'passed'
+        raw['test_outcomes'][leaf]['teardown'] = 'failed'
+        raw.update(passed=1, total=2)
+    assert rt.read_report(raw).valid
+    memory_stores(monkeypatch)
+    monkeypatch.setattr(rs, '_executable', lambda _: {})
+    body = rs._body(started_at='s', finished_at='f', before={}, after={}, base_commit='',
+                    python='', requested=[FILE], found=raw)
+    binding = rt._learning_binding(raw, [selector], repository=REPOSITORY, check_digests={FILE: SHA})
+    binding['readings'][selector] = {'result': 'failed', 'collection': False}
+    ident = rs._record(body, learning=binding)
+    learned = rs.lookup_learning(ident, artifact_digest=body['source_before'])
+    assert h._status(learned, selector) == (False, phase == 'call')
+
+
+@pytest.mark.parametrize('bare', [False, True], ids=['qualified', 'bare'])
+@pytest.mark.parametrize('skipped', [False, True], ids=['real-pass', 'skip'])
+def test_learning_leaf_pass_needs_its_own_three_passed_phases(monkeypatch, bare, skipped):
+    a, b = FILE + '::test_a', FILE + '::test_b'
+    raw = result([a, b])
+    raw['completed'] = True
+    if skipped:
+        raw['test_outcomes'][b]['call'] = 'skipped'
+        raw.update(passed=1, total=1, not_passed=1)
+    _, body, _ = store(monkeypatch, raw, FILE)
+    # Only the sidecar is replaced; the receipt retains the actual phase facts.
+    reading = 'passed' if bare else {'result': 'passed', 'collection': False}
+    # Use a fresh store so a duplicate sidecar does not itself refuse admission.
+    memory_stores(monkeypatch)
+    ident = rs._record(body, learning={'repository_id': REPOSITORY, 'readings': {b: reading}})
+    learned = rs.lookup_learning(ident, artifact_digest=body['source_before'])
+    assert h._status(learned, b) == (not skipped, False)
+
+
+@pytest.mark.parametrize('inline', [False, True], ids=['sidecar', 'inline'])
+@pytest.mark.parametrize('passed', [False, True], ids=['failure', 'pass'])
+def test_receipts_without_phase_facts_teach_nothing(monkeypatch, inline, passed):
+    node = FILE + '::test_b'
+    raw = result([node] if passed else [], [] if passed else [node])
+    raw['completed'] = passed
+    _, body, _ = store(monkeypatch, raw, node)
+    body.pop('test_outcomes', None)
+    binding = rt._learning_binding(raw, [node], repository=REPOSITORY, check_digests={FILE: SHA})
+    # Even an old sidecar's phase listing cannot supply missing receipt facts.
+    binding['test_outcomes'] = raw['test_outcomes']
+    if inline:
+        body.update({key: value for key, value in binding.items() if key != 'test_outcomes'})
+    memory_stores(monkeypatch)
+    ident = rs._record(body, learning=None if inline else binding)
+    learned = rs.lookup_learning(ident, artifact_digest=body['source_before'])
+    assert learned is None or h._status(learned, node) == (False, False)
+    h.record_stated(SimpleNamespace(repo=Path.cwd(), files=[]), {node: SOURCE},
+                    [{'receipt': ident, 'provenance': 'stated'}], artifact=body['source_before'])
+    assert not h.read(Path.cwd()).rows
+
+
+def test_receipt_phase_facts_cover_unrun_nodes_and_change_the_digest(monkeypatch):
+    a, b = FILE + '::test_a', FILE + '::test_b'
+    raw = result([a])
+    raw.update(completed=True, collected_ids=[a, b], omitted_ids=[b], deselected=1)
+    assert rt.read_report(raw).valid
+    ident, body, _ = store(monkeypatch, raw, FILE)
+    assert body['test_outcomes'] == {
+        a: {'setup': 'passed', 'call': 'passed', 'teardown': 'passed'},
+        b: {'setup': 'not_run', 'call': 'not_run', 'teardown': 'not_run'},
+    }
+    assert rs._record(body) == ident
+    changed = {**body, 'test_outcomes': {**body['test_outcomes'], b: {
+        'setup': 'passed', 'call': 'passed', 'teardown': 'passed'}}}
+    assert rs._record(changed) != ident
+    assert len(rs.ChainLedger(rs.store_path()).entries()) == 2
+    sidecar = rs.ChainLedger(rs.state_path('evidence', 'test_learning_bindings.jsonl')).entries()
+    assert all('test_outcomes' not in entry['body'] for entry in sidecar)
+
+
+def formal_row(monkeypatch, *, intent='preserve', base='holds'):
+    change, check, _, origin, mode = formal_case(monkeypatch, intent=intent)
+    mode['base'] = base
+    done = search(change, [check], {check.id: origin})
+    one, node, patch, before, classification, label, differs = done.outcomes[0]
+    rows = []
+    with monkeypatch.context() as local:
+        local.setattr(h, '_record', lambda root, row: rows.append(row))
+        h.record_check(change, one, node, patch, before, classification, origin=label,
+                       refuted_by_difference=differs)
+    [row] = rows
+    return change, row
+
+
+@pytest.mark.parametrize('metadata', ['template_instance', 'template', 'template_id', 'judging',
+                                    'unreadable-instance', 'null-instance'])
+def test_formal_metadata_requires_a_usable_judge_at_admission(monkeypatch, metadata):
+    _, row = formal_row(monkeypatch, base='not_replayable')
+    row['classification'] = 'counterexample'
+    if metadata != 'judging':
+        del row['check']['judging']
+    else:
+        row['check']['judging']['judge'] = None
+    if metadata != 'template_instance':
+        del row['check']['template_instance']
+    if metadata in ('template', 'template_id'):
+        row['check'][metadata] = 'state_invariant.v1'
+    elif metadata in ('unreadable-instance', 'null-instance'):
+        row['check']['template_instance'] = [] if metadata == 'unreadable-instance' else None
+    assert not h._admitted(row, REPOSITORY)
+
+
+@pytest.mark.parametrize('metadata', ['intact', 'wrong-count', 'null', 'bad-args', 'no-observations'])
+def test_patch_only_admission_invokes_its_judge(monkeypatch, metadata):
+    _, row = formal_row(monkeypatch, intent='change')
+    assert row['classification'] == 'counterexample' and 'base_receipt' not in row
+    judging = row['check']['judging']
+    if metadata == 'wrong-count':
+        judging['judge']['args'] = [2]
+    elif metadata == 'null':
+        judging['judge'] = None
+    elif metadata == 'bad-args':
+        judging['judge']['args'] = []
+    elif metadata == 'no-observations':
+        judging['keep_observations'] = False
+    assert h._admitted(row, REPOSITORY) is (metadata == 'intact')
