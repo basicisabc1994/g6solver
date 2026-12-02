@@ -1017,9 +1017,10 @@ def review_patch(repo: str | Path, *, task: str, requirements: list[dict], tests
             task, claim, tests, sources, timeout_s, requirements, intent, proposed_checks, template_instances, search)
         from g6.harness import review_evidence
 
+        if any(req.id == review_evidence.PRESERVE_ID and req.provenance not in NORMATIVE for req in stated):
+            raise _Refused("G6_E_INPUT_VALIDATION", "requirement ids must be unique")
         default_preserve = (review_evidence.default_preservation_enabled()
-                            and not any(req.provenance in NORMATIVE for req in stated)
-                            and not any(req.id == review_evidence.PRESERVE_ID for req in stated))
+                            and not any(req.provenance in NORMATIVE for req in stated))
         investigator_readings = None
         if investigation is not None:
             from g6.harness import authority
