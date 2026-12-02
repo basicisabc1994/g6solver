@@ -508,6 +508,9 @@ def test_cr3_asserted_records_keep_every_detail_shown_by_observed_renderer(kind,
         group = "loop"
         reviews = loop.get("reviews") or []
         note_counts = {}
+        set_count = 0
+        summary_seen = False
+        critic_seen = False
         note_attribution = next((line for line in text.splitlines()
                                  if line == "- The agent reports review results; G6 did not run it."), "")
         lines = text.split("\n")
@@ -546,6 +549,8 @@ def test_cr3_asserted_records_keep_every_detail_shown_by_observed_renderer(kind,
                 if index == len(lines) - 1 and section == "How this was decided":
                     fixed = ("The task's specification may be incomplete: G6 checked the requirements as they "
                              "were stated and cannot rule out something they leave out.",)
+            if is_loop and not reviews and index == len(lines) - 3:
+                fixed = ("A model wrote these probes, so none of them passes a requirement.",)
             if is_loop and index == len(lines) - 1:
                 fixed = ("FINAL REVIEW",)
             for frame in fixed:
@@ -572,7 +577,8 @@ def test_cr3_asserted_records_keep_every_detail_shown_by_observed_renderer(kind,
                 group = ("note", *identity, note_counts[identity])
                 groups.setdefault(group, note_attribution)
             elif line.startswith(("- Ran ", "- Left out ", "- Reported set ")):
-                group = "set"
+                set_count += 1
+                group = ("set", set_count)
             elif match := re.match(r"- (?:\*\*(?:Open|Fixed):\*\* review|Review|Reported review) `?(\d+)`?(?=:| )", line):
                 group = ("review", match[1])
             elif line.startswith("  "):
@@ -581,6 +587,9 @@ def test_cr3_asserted_records_keep_every_detail_shown_by_observed_renderer(kind,
                                   "- The reviewer from another model family did not finish: ",
                                   "- No reviewer from another model family read the patch.", "- Reported reviewer")):
                 if reviews and line.startswith("- A reviewer from another model family read the patch "):
+                    assert section == "How the loop ran" and not summary_seen, (
+                        kind, "observed details missing: unrecognised review summary", raw)
+                    summary_seen = True
                     verdicts = re.findall(span_pattern, line)
                     assert len(verdicts) == len(reviews), (kind, "unrecognised review summary", line)
                     summary = re.sub(span_pattern, "<value>", line)
@@ -592,16 +601,46 @@ def test_cr3_asserted_records_keep_every_detail_shown_by_observed_renderer(kind,
                         summary_line = f"- A reviewer from another model family read the patch once: {fence}{verdict}{fence}."
                         append(key, summary_line, summary_line)
                     continue
-                group = ("review", str(reviews[0]["n"])) if reviews else "critic"
+                assert not reviews and not critic_seen and section == "" and re.fullmatch(
+                    r"(?:- A reviewer from another model family read the patch once: <value>\.|"
+                    r"- The reviewer from another model family did not finish: <value>|"
+                    r"- No reviewer from another model family read the patch\.|"
+                    r"- Reported reviewer: none\.|- Reported reviewer (?:verdict: <value>\.|error: <value>))",
+                    re.sub(span_pattern, "<value>", line)), (
+                        kind, "observed details missing: unrecognised critic", raw)
+                critic_seen = True
+                group = "critic"
             elif line.startswith("- **Masked:**"):
-                owners = [one for one in reviews if one.get("masked")]
-                assert len(owners) == 1, (kind, "unrecognised masking summary", line)
-                group = ("review", str(owners[0]["n"]))
+                assert section == "How the loop ran", (kind, "observed details missing: masking position", raw)
+                group = "masking"
             elif line.startswith("- Reported failing probe:") or section == "Probes that still fail" and line.startswith("- `"):
                 group = "probe"
             elif not line.startswith("  "):
                 group = "loop"
             append(group, line, line)
+        if reviews and text.startswith("## What the reviews reported"):
+            # Found is a separate aggregate over finding-record identities, not
+            # the equal-valued total-review field in this fixture.
+            finding_owners = {owner for owner, entries in observed_inventory.items()
+                              if any(raw.startswith(("- **Open:** review ", "- **Fixed:** review "))
+                                     for raw, _, _ in entries)}
+            if finding_owners:
+                count = len(finding_owners.intersection(groups))
+                append("loop", f"- Reported reproduced findings: `{count}`.",
+                       f"- Reported reproduced findings: `{count}`.")
+            # The asserted counterpart of the aggregate comes only from the
+            # masking-count field on each structurally owned review head.
+            counts = []
+            for owner, entries in inventory.items():
+                if not isinstance(owner, tuple) or owner[0] != "review":
+                    continue
+                fields = positioned(owner, entries).get(("masked", 0), [])
+                assert len(fields) <= 1 and all(field[0].isdigit() and field[1] for field in fields), (
+                    kind, "observed details missing: unrecognised reported masking count", owner)
+                counts.append(int(fields[0][0]) if fields else 0)
+            if any(counts):
+                total = sum(counts)
+                append("masking", f"- Reported masking total: `{total}`.", "")
         return groups, inventory
 
     span_pattern = r"(?<!`)(`+)(?!`)(.*?)\1(?!`)"
@@ -676,6 +715,73 @@ def test_cr3_asserted_records_keep_every_detail_shown_by_observed_renderer(kind,
         "A model wrote these probes, so none of them passes a requirement.",
     )
 
+    reviews = loop.get("reviews") or []
+    framing_occurrences = set()
+
+    def framing_position(record, section, line, frame):
+        if not is_loop:
+            if record != "record":
+                return False
+            if frame.startswith("- **Tested:**"):
+                return section == "How this was decided" and (
+                    kind == "run" and frame.startswith("- **Tested:** <check>:")
+                    or kind == "base-run" and frame.startswith("- **Tested:** <number> of")
+                    or kind == "activity" and frame.startswith("- **Tested:** the proposed checks"))
+            if section == "Demonstrated on the stated checks":
+                return kind == "demonstrated" and frame == "- <value> on <value>"
+            if section == "What the person confirmed":
+                return kind == "confirmed-expectation" and frame.startswith("- <value>: the person chose")
+            if section != "Reproduced findings":
+                return False
+            if frame.startswith("  - Read from the files"):
+                return kind == "static-finding"
+            if frame.startswith("  - Reproduce:"):
+                return (kind in ("stated-reproduction", "regression-reproduction")
+                        and frame.startswith("  - Reproduce: <value>;")
+                        or kind in ("proposed-reproduction", "confirmed-reproduction")
+                        and frame.startswith("  - Reproduce: write its text"))
+            labels = {"static-finding": "- **The patch adds", "proposed-reproduction": "- **A proposed check",
+                      "confirmed-reproduction": "- **A case the person", "stated-reproduction": "- **A stated check",
+                      "regression-reproduction": "- **A test of"}
+            return kind in labels and frame.startswith(labels[kind])
+        if frame.startswith("- **Found:**"):
+            valid = bool(reviews) and section == "" and line.startswith("- **Found:**")
+            # Found follows Ending in this fixture, never the heading/card.
+            entries = inventory[record]
+            position = next(i for i, (_, remainder, _) in enumerate(entries) if remainder == line)
+            valid = valid and position > 0 and entries[position - 1][1].startswith("- **Ending:**")
+        elif frame == "A model wrote these probes, so none of them passes a requirement.":
+            valid = False  # Only clauses() consumes the actual closing occurrence.
+        elif frame.startswith("- **Masked:**"):
+            valid = record == "masking" and section == "How the loop ran"
+        elif frame.startswith(("- Ran ", "- Left out ", "  - Refused:")):
+            valid = isinstance(record, tuple) and record[0] == "set" and section == ""
+        elif frame.startswith("- **Note:**"):
+            valid = isinstance(record, tuple) and record[0] == "note" and section == ""
+        elif frame.startswith(("- **Open:**", "- Review ", "  - The reviewer's reasons:",
+                               "- A reviewer from another model family")) or frame == "<value>.":
+            valid = (record == "critic" and not reviews and section == "" and frame.startswith(
+                "- A reviewer from another model family") or isinstance(record, tuple) and record[0] == "review"
+                and section == ("How the loop ran" if frame.startswith(("- Review ", "- A reviewer")) else ""))
+        elif frame.startswith(("- The reviewer from another model family", "- No reviewer from another model family")):
+            valid = record == "critic" and section == ""
+        elif frame == "- <value>":
+            valid = record == "probe" and section == "Probes that still fail"
+        else:
+            loop_frames = ("- **Ending:**", "- **No clean review:**", "- **The agent left") if reviews else (
+                "- **Result:**", "- **Not the loop")
+            valid = record == "loop" and (
+                frame.startswith(loop_frames) and section == "" or
+                frame.startswith(("- **Stopped:**", "- **Boundary:**", "- Parent rule:"))
+                and section == ("How the loop ran" if reviews else ""))
+        if not valid:
+            return False
+        # One template occurrence per section and record; continuations may repeat.
+        key = (record, section, frame)
+        if key in framing_occurrences and not line.startswith("  "):
+            return False
+        return True
+
     def displayed(record, accounted):
         """Every remaining character is a detail or exact framing, otherwise fail.
 
@@ -713,7 +819,7 @@ def test_cr3_asserted_records_keep_every_detail_shown_by_observed_renderer(kind,
                         if other is not None:
                             framing_spans[match.start()] = "<navigation>"
                             framing_spans[other.start()] = ""
-            if (isinstance(record, tuple) and record[0] == "review"
+            if (record == "masking"
                     and line.startswith("- **Masked:** G6 put `[REDACTED]` in place of ")):
                 framing_spans[span_matches[0].start()] = "<redaction>"
 
@@ -754,9 +860,11 @@ def test_cr3_asserted_records_keep_every_detail_shown_by_observed_renderer(kind,
             # Consume exact framing only. Appended prose on a mixed code/prose
             # line remains, even when all its original spans were inventoried.
             candidates = (() if record == "report" or section == "What this loop does not show" else framing)
+            candidates = tuple(frame for frame in candidates if framing_position(record, section, line, frame))
             for frame in sorted(candidates, key=len, reverse=True):
                 if residual == frame or residual.startswith(frame + " "):
                     residual = residual[len(frame):].strip()
+                    framing_occurrences.add((record, section, frame))
                     break
             if not residual:
                 continue
@@ -775,10 +883,206 @@ def test_cr3_asserted_records_keep_every_detail_shown_by_observed_renderer(kind,
         assert not unrecognised, (kind, "observed details missing from inventory: unrecognised", unrecognised)
         return details
 
+    def positioned(record, accounted):
+        """Map each displayed token to its field/position, independently of its value.
+
+        Different observed/reported sentence forms share explicit field names.
+        Extra labels retain their own identity and occurrence, including equal values.
+        The legacy presence/fence checks below remain additional assertions only.
+        """
+        import shlex
+
+        result, occurrences = {}, {}
+
+        def put(field, value, fenced, raw):
+            result.setdefault(field, []).append((value, fenced, raw))
+
+        family = record[0] if isinstance(record, tuple) else record
+        for raw, line, section in accounted:
+            if not line:
+                # Asserted synthetic aggregates are intentionally detail-bearing.
+                if raw.startswith("- Reported masking total:"):
+                    line = raw
+                else:
+                    continue
+            # Extension labels are separate fields even inline after a known form.
+            outside_spans = re.sub(span_pattern, lambda match: " " * len(match[0]), line)
+            extension = re.search(r"(?:^|- | )(?:(?:Observed|Reported) )?"
+                                  r"(source digest|note digest)(?:: | is )", outside_spans, re.I)
+            if extension:
+                label = extension[1].lower()
+                tail = line[extension.end():]
+                fenced = re.match(span_pattern, tail)
+                if fenced:
+                    value, end = fenced[2].strip(), extension.end() + fenced.end()
+                else:
+                    value = tail.split(".", 1)[0]
+                    end = extension.end() + len(value)
+                key = ("extension", label)
+                count = occurrences.get(key, 0)
+                occurrences[key] = count + 1
+                put((*key, count), value, bool(fenced), raw)
+                if line[end:end + 1] == ".":
+                    end += 1
+                line = line[:extension.start()].rstrip() + line[end:]
+            matches = list(re.finditer(span_pattern, line))
+            # Number tokens are recognised outside spans, with their original positions.
+            plain = re.sub(span_pattern, lambda m: " " * len(m[0]), line)
+            tokens = [(m.start(), m.end(), m[2].strip()) for m in matches]
+            tokens += [(m.start(), m.end(), m[0]) for m in re.finditer(r"(?<![\w.-])\d+(?![\w.])", plain)]
+            tokens.sort()
+            names = None
+            if family == "review":
+                if line.startswith("- Reported review "):
+                    names = ["n", "rule", "file"]
+                    labels = {"reviewer verdict": "verdict", "reviewer reason": "why", "reviewer error": "error",
+                              "unrun reason": "unrun", "first rejected claim": "claimed",
+                              "retry explanation (reviewer told once and answered again)": "told",
+                              "masking count": "masked"}
+                    for i, (start, _, _) in enumerate(tokens[3:], 3):
+                        prefix = line[tokens[i - 1][1]:start]
+                        label = re.search(r"Reported ([^:]+): $", prefix)
+                        names.append(labels.get(label[1], ("unknown", prefix)) if label else ("unknown", prefix))
+                elif line.startswith("- **Open:**"):
+                    names = ["n", "rule", "file"]
+                elif line.startswith("  - The reviewer's reasons:"):
+                    names = ["why"]
+                elif line.startswith("- Review "):
+                    names = ["n", "claimed", "told"] if " first named a defect, " in plain else ["n", "rule", "unrun"]
+                elif line.startswith("- A reviewer from another model family"):
+                    names = ["verdict"]
+                elif re.fullmatch(r"<value>\.", re.sub(span_pattern, "<value>", line)):
+                    names = ["error"]
+            elif family == "note":
+                names = ["case", "file", "reason"]
+            elif family == "set":
+                if line.startswith("- Reported set "):
+                    names = ["label", "ran", "left-out"] + [("refused", i) for i in range(len(tokens) - 3)]
+                elif line.startswith("- Ran "):
+                    names = ["label", "ran"]
+                elif line.startswith("- Left out "):
+                    names = ["label", "left-out"]
+                elif line.startswith("  - Refused:"):
+                    i = occurrences.get("refused", 0)
+                    occurrences["refused"] = i + 1
+                    names = [("refused", i)]
+            elif family == "critic":
+                names = ["error" if "did not finish:" in plain or "reviewer error:" in plain else "verdict"]
+            elif family == "probe":
+                names = ["case"]
+            elif family == "masking":
+                tokens = [token for token in tokens if token[2] != "[REDACTED]"]
+                names = ["total"]
+            elif family == "loop":
+                forms = (
+                    (("- **Ending:**", "- Reported ending:"), ["ending"]),
+                    (("- **The agent left", "- The agent's reported reason"), ["left"]),
+                    (("- **No clean review:**", "- Reported reason:"), ["reason"]),
+                    (("- **Boundary:**", "- Reported boundary:"), ["boundary"]),
+                    (("- **Found:**", "- Reported reproduced findings:"), ["findings"]),
+                    (("- Reported reviews:",), ["reviews", "repairs", "max-repairs"]),
+                    (("- Reported repairs:",), ["repairs", "max-repairs"]),
+                    (("- **Stopped:**",), ["reason"] + (["reviews"] if reviews else []) + ["repairs", "max-repairs"]),
+                    (("- Reported probes:",), ["probes", "failing"]),
+                    (("- **Result:** no counterexample",), ["probes"]),
+                    (("- **Result:**",), ["failing", "probes"]),
+                    (("- **Not the loop", "- Reported late sets:"),
+                     [("late-set", i) for i in range(max(0, len(tokens) - 1))] + ["late-because"]),
+                )
+                names = next((fields for prefixes, fields in forms if line.startswith(prefixes)), None)
+            elif family == "record":
+                if line.startswith("- **Tested:**"):
+                    if kind == "run":
+                        check = re.match(r"- \*\*Tested:\*\* (.+?): ", line)
+                        if check:
+                            text = check[1]
+                            fenced = re.fullmatch(span_pattern, text)
+                            put(("run-check", 0), fenced[2].strip() if fenced else text, bool(fenced), raw)
+                            tokens = [t for t in tokens if t[0] >= check.end()]
+                        # The asserted form adds a passed count before its verdict.
+                        names = (["passed", "verdict", "isolation"] if "reported verdict:" in plain else
+                                 ["verdict", "isolation"])
+                    elif kind == "base-run":
+                        outcome = re.search(r"reported base outcomes: (.+?); isolation", line)
+                        text = outcome[1] if outcome else line[len("- **Tested:** "):line.index("; isolation")]
+                        fenced = re.fullmatch(span_pattern, text)
+                        text = fenced[2].strip() if fenced else text
+                        put(("base-outcomes", 0), text, bool(fenced), raw)
+                        for i, number in enumerate(re.findall(r"\d+", text)):
+                            put(("base-count", i), number, bool(fenced), raw)
+                        tokens = [t for t in tokens if t[0] > line.index("; isolation")]
+                        names = ["isolation"]
+                    else:
+                        names = ["activity-check", "activity-requirement", "activity-result", "isolation"]
+                elif line.startswith("  - Read from the files"):
+                    names = ["import-file", "import-line", "import-text", "command"]
+                elif line.startswith("  - Reproduce:"):
+                    # Navigation spans stay distinct, so broadening an exemption
+                    # cannot give a real file/reproduction field the same identity.
+                    names = []
+                    for start, _, value in tokens:
+                        prefix = line[:start]
+                        if prefix.endswith("write its text (in "):
+                            names.append("pointer")
+                        elif prefix.endswith(" to "):
+                            names.append("file")
+                        elif prefix == "  - Reproduce: " or prefix.endswith(", then "):
+                            names.append("node")
+                        elif prefix.endswith("; at the base commit: "):
+                            names.append("base")
+                        else:
+                            names.append(("navigation", len(names)))
+                    tokens = [(a, b, shlex.split(v)[3] if name == "node" and v.startswith("python -m pytest ") else v)
+                              for (a, b, v), name in zip(tokens, names, strict=True)]
+                elif line.startswith("  - the agent reports"):
+                    labels = {"reported reproduction": "node", "Reported file": "file", "Reported import": "import-file",
+                              "holds": "import-text", "line": "import-line", "reported base files": "base-files",
+                              "reported linter": "command", "reported compiler origin": "origin",
+                              "reported result at the base commit": "base", "Execution caution": "caution"}
+                    names = []
+                    for start, _, _ in tokens:
+                        prefix = re.sub(span_pattern, "<value>", line[:start])
+                        names.append(next((name for label, name in labels.items()
+                                           if prefix.endswith(label + ": ") or prefix.endswith(label + " ")), "result"))
+                else:
+                    names = [("head", i) for i in range(len(tokens))]
+                    if kind == "confirmed-expectation":
+                        for i, (start, _, _) in enumerate(tokens):
+                            prefix = line[:start]
+                            if prefix.endswith("the evidence issuer: "):
+                                names[i] = "issuer"
+                            elif prefix.endswith("Scope (exact text): "):
+                                names[i] = "scope"
+                prose = (
+                    (r"(?:; |: )(passes at the base commit, fails on the patch|not run at the base commit)(?=\.)", "base"),
+                    (r"; (the base commit's files have no such import)", "base-files"),
+                    (r"G6 compiled it from (\S+) and", "origin"),
+                    (r"(Read it[^\n]+?container\.)", "caution"),
+                )
+                for pattern, name in prose:
+                    found = re.search(pattern, plain)
+                    if found:
+                        put((name, 0), found[1], False, raw)
+            if names is None:
+                # Same unfamiliar form must occupy the same position, never borrow
+                # an equal value from a recognised field elsewhere in the clause.
+                template = re.sub(span_pattern, "<value>", line)
+                names = [(section, template, i) for i in range(len(tokens))]
+            for i, (start, end, value) in enumerate(tokens):
+                name = names[i] if i < len(names) else ("extra-position", i)
+                # Repeated displays of the SAME semantic field are redundant;
+                # distinct fields/positions, including equal values, stay distinct.
+                fenced = any(match.start() <= start and match.end() >= end for match in matches)
+                put((name, 0), value, fenced, raw)
+        return result
+
     observed_clauses, inventory = clauses(observed)
-    asserted_clauses, _ = clauses(asserted)
+    observed_inventory = inventory
+    asserted_clauses, asserted_inventory = clauses(asserted)
     inventoried = 0
     for record, clause in observed_clauses.items():
+        if isinstance(record, tuple):
+            assert record in asserted_clauses, (kind, record, "observed details missing: record clause")
         details = displayed(record, inventory[record])
         if not details:
             continue
@@ -790,6 +1094,20 @@ def test_cr3_asserted_records_keep_every_detail_shown_by_observed_renderer(kind,
         unfenced = sorted(detail for detail in details if not any(detail in span for span in spans))
         assert not unfenced, (kind, record, "reported details must be fenced", unfenced)
         assert re.search(r"reported|reports|G6 did not run it", reported, re.IGNORECASE), (kind, record, reported)
+        located = positioned(record, inventory[record])
+        counterparts = positioned(record, asserted_inventory.get(record, []))
+        for field, entries in located.items():
+            if field[0] == "pointer" or isinstance(field[0], tuple) and field[0][0] == "navigation":
+                continue  # Already consumed only at their exact framing positions.
+            for detail, _, _ in entries:
+                counterparts_at_field = counterparts.get(field, [])
+                matching = [entry for entry in counterparts_at_field if entry[0] == detail]
+                assert matching, (kind, record, "observed details missing from their field", field, detail)
+                assert any(entry[1] for entry in matching), (
+                    kind, record, "reported details must be fenced in their field", field, detail)
+                assert record != "loop" or any(re.search(r"reported|reports|G6 did not run it", entry[2], re.I)
+                                               for entry in matching if entry[1]), (
+                    kind, record, "reported detail lacks attribution", field, detail)
         for detail in details:
             lines = [line for line in reported.splitlines() if detail in line]
             assert any(re.search(r"reported|reports|G6 did not run it", line, re.IGNORECASE)
