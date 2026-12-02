@@ -3,6 +3,8 @@
 
 Record and snapshot failures are observations with missing data, never hook failures.
 Exceptions from dispatched work (including interruption and containment) still escape.
+A process running as the same user that rewrites both the memo and its digest is outside what G6 can detect here;
+the after-side fresh scan still records a protected breach.
 """
 from __future__ import annotations
 
@@ -559,6 +561,8 @@ class Frame:
 
         Native hooks reconstruct Frames in separate processes. Keep this memo separate
         from snapshot state: a tool-only composition establishes no before attestation.
+        payload_sha256 hashes the canonical policy payload including its session/project
+        binding; rejecting a memo forces a fresh composition, even with a saved snapshot.
         """
         from g6.harness.workflow._store import plain, write_whole
 
@@ -570,39 +574,50 @@ class Frame:
                 binding = digest(["g6.session_frame.tool_inventory.v1", self.boundary.record.project,
                     self.session_id, str(self.protection_root.absolute()),
                     str(self.boundary.record.root.parent.absolute()), self.attachments or ()])
-                if plain(path):
+                present = plain(path)
+                inventory = None
+                if present:
                     if plain_file(path).st_size > _MAX_MANIFEST_BYTES:
                         raise ValueError("oversized tool inventory")
                     with path.open("rb") as handle:
-                        body = json_value(handle.read(_MAX_MANIFEST_BYTES + 1))
-                    if (type(body) is not dict or set(body) != {
-                            "binding", "policy", "patterns", "bound", "complete", "attachments", "paths", "status", "unsafe"}
-                            or body["binding"] != binding or body["status"] not in ("complete", "incomplete", "unsafe")
-                            or type(body["complete"]) is not bool or type(body["policy"]) is not bool
-                            or any(type(body[key]) is not list or any(type(word) is not str for word in body[key])
-                                   for key in ("patterns", "bound", "attachments", "paths", "unsafe"))
-                            or body["paths"] != sorted(set(body["paths"]))
-                            or any(not typed_schema.accepts("H", value) for value in body["unsafe"])
-                            or body["status"] == "complete" and (not body["policy"] or not body["complete"])):
-                        raise ValueError("damaged tool inventory")
-                    inventory = protection.ProtectedInventory(self.protection_root.absolute(),
-                        ProtectedSet(tuple(body["patterns"]), tuple(body["bound"]), complete=body["complete"])
-                            if body["policy"] else None,
-                        tuple(body["attachments"]), str(self.boundary.record.root.parent.absolute()),
-                        tuple(body["paths"]), body["status"], tuple(body["unsafe"]))
-                else:
-                    saved = self._full_composition or self._composition or self._load_inventory()
+                        raw = handle.read(_MAX_MANIFEST_BYTES + 1)
+                    try:
+                        body = json_value(raw)
+                        if (type(body) is not dict or set(body) != {
+                                "binding", "policy", "patterns", "bound", "complete", "attachments", "paths",
+                                "status", "unsafe", "payload_sha256"}):
+                            raise ValueError("damaged tool inventory")
+                        payload_sha256 = body.pop("payload_sha256")
+                        if (body["binding"] != binding or payload_sha256 != digest(body)
+                                or body["status"] not in ("complete", "incomplete", "unsafe")
+                                or type(body["complete"]) is not bool or type(body["policy"]) is not bool
+                                or any(type(body[key]) is not list or any(type(word) is not str for word in body[key])
+                                       for key in ("patterns", "bound", "attachments", "paths", "unsafe"))
+                                or body["paths"] != sorted(set(body["paths"]))
+                                or any(not typed_schema.accepts("H", value) for value in body["unsafe"])
+                                or body["status"] == "complete" and (not body["policy"] or not body["complete"])):
+                            raise ValueError("damaged tool inventory")
+                        inventory = protection.ProtectedInventory(self.protection_root.absolute(),
+                            ProtectedSet(tuple(body["patterns"]), tuple(body["bound"]), complete=body["complete"])
+                                if body["policy"] else None,
+                            tuple(body["attachments"]), str(self.boundary.record.root.parent.absolute()),
+                            tuple(body["paths"]), body["status"], tuple(body["unsafe"]))
+                    except (ValueError, TypeError, KeyError):
+                        pass  # Discard damage or a foreign binding and compose afresh below.
+                if inventory is None:
+                    saved = None if present else self._full_composition or self._composition or self._load_inventory()
                     inventory = saved[0] if saved is not None else protection.compose_protected_set(
                         self.protection_root, attachments=self.attachments or (),
                         workflow_root=self.boundary.record.root.parent)
                     # Preserve incomplete/unsafe observations too; retrying must not
                     # repeatedly discover imports in the same bound session.
-                    body = canonical(dict(binding=binding, policy=inventory.policy is not None,
+                    payload = dict(binding=binding, policy=inventory.policy is not None,
                         patterns=list(inventory.policy.patterns) if inventory.policy else [],
                         bound=list(inventory.policy.bound) if inventory.policy else [],
                         complete=inventory.policy.complete if inventory.policy else False,
                         attachments=list(inventory.attachments), paths=list(inventory.paths),
-                        status=inventory.status, unsafe=list(inventory.unsafe)))
+                        status=inventory.status, unsafe=list(inventory.unsafe))
+                    body = canonical(dict(payload, payload_sha256=digest(payload)))
                     if len(body.encode("utf-8")) > _MAX_MANIFEST_BYTES:
                         raise ValueError("oversized tool inventory")
                     plain(path.with_name(path.name + ".part"))

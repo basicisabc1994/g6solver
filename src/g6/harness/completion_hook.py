@@ -38,7 +38,7 @@ import json
 import os
 import re
 import sys
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -276,7 +276,7 @@ def _prompt_frame(frame, asked):
 
 
 @contextmanager
-def _hook_entry(event, asked, entry, *, client="claude", accepted=False):
+def _hook_entry(event, asked, entry, *, client="claude"):
     """Optional hook observation surrounds dispatch without catching its failures."""
     try:
         from g6.core.ledger import digest
@@ -285,7 +285,7 @@ def _hook_entry(event, asked, entry, *, client="claude", accepted=False):
 
         frame = None
         if policy.enabled()[0]:
-            if asked is None and entry in ("pre_tool", "post_tool"):
+            if asked is None and entry in ("prompt", "pre_tool", "post_tool"):
                 asked = _task(folder(event["session_id"]))
             frame = _frame(event, asked, client=client, phase="precoding" if entry == "prompt" else "repair")
         args_sha256 = digest([event, asked])
@@ -294,32 +294,58 @@ def _hook_entry(event, asked, entry, *, client="claude", accepted=False):
         return
     frames.observe(frame, "hook", {"event": entry})
     with frames.observing_entry(frame, entry, digest(entry), args_sha256), frames.use(frame):
-        if accepted:
-            _prompt_frame(frame, asked)
+        yield frame
+
+
+@contextmanager
+def _accepted_prompt(event, asked, frame, *, client):
+    """Observe the accepted task inside the prompt's already-started entry."""
+    if frame is None:
+        yield None
+        return
+    try:
+        from g6.harness import session_frame as frames
+
+        if asked is None or frame.repo != Path(asked["repo"]) or frame.task != asked["task"]:
+            frame = _frame(event, asked, client=client, phase="precoding")
+    except Exception:
+        yield None
+        return
+    with frames.use(frame):
+        _prompt_frame(frame, asked)
         yield frame
 
 
 def on_prompt(event: dict, *, client: str = "claude") -> dict:
     session = folder(event["session_id"])
     task, known = str(event.get("prompt") or "").strip(), session / "task.json"
-    if not task:
-        asked = None
-        try:
-            if known.exists():
+    asked = None
+    try:
+        if known.exists():
+            if not task:
                 asked = _task(session)
-            else:
-                here = _here(event["cwd"])
-                if here is not None:
-                    asked = dict(repo=str(here[0]), task="", base=here[1])
-        except Exception:
-            pass
+        else:
+            here = _here(event["cwd"])
+            if here is not None:
+                asked = dict(repo=str(here[0]), task=task, base=here[1])
+    except Exception:
+        pass
+    if not task:
         with _hook_entry(event, asked, "prompt", client=client):
             return {}
+    with ExitStack() as entry:
+        return _prompt_dispatch(event, session, task, known, asked, entry, client=client)
+
+
+def _prompt_dispatch(event, session, task, known, observed, entry, *, client):
     armed = False
     with _one_prompt(session):
-        if known.exists():
+        existing = known.exists()
+        asked = _task(session) if existing else None
+        # Read dispatch state first; a separate, optional observer reread cannot consume it.
+        frame = entry.enter_context(_hook_entry(event, None if existing else observed, "prompt", client=client))
+        if existing:
             from g6.harness import completion_loop as loop
-            asked = _task(session)
             run = current(event["session_id"], asked)
             state = loop._load(run)
             idle = "started" not in state and (run / TURN_ENDED).exists() and _moved(event, asked)
@@ -329,7 +355,7 @@ def on_prompt(event: dict, *, client: str = "claude") -> dict:
                 asked = {**asked, "task": _joined(asked['task'], task)}
                 cloud.write_retained(known, json.dumps(asked).encode('utf-8'))
             if not armed:
-                with _hook_entry(event, asked, "prompt", client=client, accepted=True):
+                with _accepted_prompt(event, asked, frame, client=client):
                     return {}
         else:
             asked = _record(session, event["cwd"], task)
@@ -342,13 +368,13 @@ def on_prompt(event: dict, *, client: str = "claude") -> dict:
                 observed = _task(session)
             except Exception:
                 pass
-        with _hook_entry(event, observed, "prompt", client=client, accepted=True):
+        with _accepted_prompt(event, observed, frame, client=client):
             return _context("", task)  # a new loop's scouts do not run (``_again``)
     if asked is None:
         return {}
     from g6.harness import completion_loop as loop
 
-    with _hook_entry(event, asked, "prompt", client=client, accepted=True):
+    with _accepted_prompt(event, asked, frame, client=client):
         return _context(loop.prepare(asked["repo"], task, asked["base"], session), task)
 
 
