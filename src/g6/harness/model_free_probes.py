@@ -3,7 +3,8 @@
 
 Slice A uses the existing owned runner for module functions. It makes no model request,
 performs no admission, and infers no intent from a function's name.
-A single filesystem operation already started may finish after the window ends; G6 bounds when work starts, not how long one write takes.
+G6 bounds when work starts; a single filesystem operation, or the two replacements that publish one report, may finish after the window ends.
+Limit: after a failed report commit, its receipt may mismatch its content if restoring or removing the half-published content also fails.
 """
 from __future__ import annotations
 
@@ -437,7 +438,7 @@ def _skip(result, instances, why):
         result.decisions.append(dict(check=one.id, template=one.template.replace(".", "_"), status="skipped", reason=why))
 
 
-def _save(result, note, check, instance, derived, activity, folder, artifact, change):
+def _save(result, note, check, instance, derived, activity, folder, artifact, change, in_time):
     if len(result.custody) >= MAX_SAVES:
         note["custody"] = {"status": "not persisted", "reason": "budget"}
         return
@@ -459,8 +460,10 @@ def _save(result, note, check, instance, derived, activity, folder, artifact, ch
         "base": base.get("execution_artifact")}, command=note.get("reproduction", {}).get("command", ""),
         at_base_command=note.get("reproduction", {}).get("at_base_command", ""),
         bootstrap_sha256=patch.get("bootstrap_sha256", ""), receipts_sha256=None, authenticated=False)
-    saved = probe_custody.save(folder, check.source.encode(), dict(review_sha256=artifact,
-        artifact_sha256=artifact, outputs=outputs, metadata=metadata))
+    source = check.source.encode()
+    manifest = dict(review_sha256=artifact, artifact_sha256=artifact, outputs=outputs, metadata=metadata)
+    in_time()
+    saved = probe_custody.save(folder, source, manifest)
     result.custody.append(saved)
     note.update(check_sha256=saved.check_sha256, custody=asdict(saved))
     note["persistence"] = "saved" if saved.status == "saved" else "not persisted"
@@ -493,7 +496,7 @@ def _details(note, one, derived, raw_runs):
     note["outputs"] = outputs
 
 
-def _person_report(folder, artifact, result):
+def _person_report(folder, artifact, result, in_time):
     if folder is None:
         return
     from g6.core.storage import contained, state_path
@@ -501,7 +504,7 @@ def _person_report(folder, artifact, result):
 
     published = False
     try:
-        component_process.checkpoint()
+        in_time()
         home = state_path()
         session = contained(home, Path(folder).absolute(), refuse_links=True)
         parts = session.relative_to(home).parts
@@ -509,7 +512,7 @@ def _person_report(folder, artifact, result):
                 or not re.fullmatch(r"[0-9a-f]{64}", artifact)):
             raise ValueError("unsafe_path")
         path = contained(session, session / "model_free_probes" / artifact / "report.md", refuse_links=True)
-        component_process.checkpoint()
+        in_time()
         path.parent.mkdir(parents=True, exist_ok=True)
         receipt = path.with_suffix(".sha256")
         for target in (path, path.with_name(path.name+".new"), receipt, receipt.with_name(receipt.name+".new")):
@@ -519,15 +522,32 @@ def _person_report(folder, artifact, result):
         digest = _hash(content).encode("ascii")
         content_spare = path.with_name(path.name + ".new")
         receipt_spare = receipt.with_name(receipt.name + ".new")
-        component_process.checkpoint()
+        earlier = None
+        try:
+            in_time()
+            previous = path.read_bytes()
+            in_time()
+            if receipt.read_bytes() == _hash(previous).encode("ascii"):
+                earlier = previous
+        except FileNotFoundError:
+            pass
+        in_time()
         content_spare.write_bytes(content)
-        component_process.checkpoint()
+        in_time()
         receipt_spare.write_bytes(digest)
-        component_process.checkpoint()
+        in_time()
+        # Both replacements and any recovery form one commit, with no checkpoint inside.
         os.replace(content_spare, path)
-        component_process.checkpoint()
-        os.replace(receipt_spare, receipt)
-        published = True
+        try:
+            os.replace(receipt_spare, receipt)
+            published = True
+        finally:
+            if not published:
+                if earlier is None:
+                    path.unlink(missing_ok=True)
+                else:
+                    content_spare.write_bytes(earlier)
+                    os.replace(content_spare, path)
     except LETS_THROUGH:
         raise
     except Exception:
@@ -539,7 +559,7 @@ def _person_report(folder, artifact, result):
 
 def run(root, change, derived: Derived, *, config, deadline: float, artifact: str, before, roots=(),
         attempts=None, session_folder: Path | None = None, retained=(), started=None) -> Result:
-    """Run on the existing runner under a hard local budget. Local exhaustion is a note; enclosing controls propagate."""
+    """Run on the existing runner with a hard local budget for work starts; local exhaustion is a note, controls propagate."""
     result = Result(not_reached=list(derived.not_reached), decisions=list(derived.decisions))
     started = _clock() if started is None else started
     left = deadline - started
@@ -613,7 +633,7 @@ def run(root, change, derived: Derived, *, config, deadline: float, artifact: st
                 activity = Activity()
                 activity.probe_runs = raw_runs
                 in_time()
-                _save(result, note, check, one, earlier, activity, session_folder, artifact, change)
+                _save(result, note, check, one, earlier, activity, session_folder, artifact, change, in_time)
         instances = derived.instances[:max(0, slots-len(result.search.notes))]
         _skip(result, derived.instances[len(instances):], "budget")
         prepare_end = min(end, _clock() + 2)
@@ -643,7 +663,8 @@ def run(root, change, derived: Derived, *, config, deadline: float, artifact: st
             if note["result"] in (vs.BEHAVIOUR_CHANGED, vs.COUNTEREXAMPLE, vs.UNCONFIRMED_FAILURE) or (
                     note["result"] == vs.CHECK_ERROR and (note.get("base") or {}).get("result") == "passed"):
                 in_time()
-                _save(result, note, checks[one.id], one, derived, activities[one.id], session_folder, artifact, change)
+                _save(result, note, checks[one.id], one, derived, activities[one.id], session_folder, artifact,
+                      change, in_time)
         for activity in [*prepared.activities, *searched.activities]:
             if activity.get("result") in ("skipped", "error", "refused") or any(
                     r.get("result") == "skipped" for r in activity.get("runs", [])):
@@ -659,7 +680,7 @@ def run(root, change, derived: Derived, *, config, deadline: float, artifact: st
         else:
             with component_process.window(end-_clock()):
                 component_process.checkpoint()
-                _person_report(session_folder, artifact, result)
+                _person_report(session_folder, artifact, result, in_time)
                 component_process.checkpoint()
         return True
 
