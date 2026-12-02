@@ -141,3 +141,72 @@ def test_copied_receipt_scans_python_sources_for_shadowing(monkeypatch, copied_r
     assert calls == [['test_calc.py']]
     assert not raw['receipt'] and 'receipt_withheld' in raw
     assert not recorded
+
+
+@pytest.mark.parametrize('selector,leaves', [
+    (FILE, [FILE + '::test_a', FILE + '::test_b']),
+    (FILE + '::TestPair', [FILE + '::TestPair::test_a', FILE + '::TestPair::test_b']),
+    (FILE + '::test_a', [FILE + '::test_a[1]', FILE + '::test_a[2]']),
+], ids=['file', 'class', 'parameters'])
+@pytest.mark.parametrize('not_passed', [0, 1, None], ids=['control-pass', 'skipped', 'unknown'])
+def test_aggregate_pass_needs_receipted_all_passed(monkeypatch, selector, leaves, not_passed):
+    raw = result(leaves)
+    raw['completed'] = True
+
+    def alter(body):
+        # Current receipts bind counts, not per-leaf dispositions. The sidecar cannot fill that gap.
+        body['result']['not_passed'] = not_passed
+
+    _, _, learned = store(monkeypatch, raw, selector, alter=alter)
+    assert (selector in learned['readings']) is (not_passed == 0)
+
+
+@pytest.mark.parametrize('metadata', [
+    'intact', 'unreadable-call', 'unreadable-args', 'missing-judge', 'no-observations',
+], ids=['control-judge', 'bad-call', 'bad-args', 'no-judge', 'no-observations'])
+def test_formal_counterexample_never_falls_back_from_unusable_judging(monkeypatch, metadata):
+    change, check, _, origin, _ = formal_case(monkeypatch)
+    done = search(change, [check], {check.id: origin})
+    one, node, patch, base, classification, label, differs = done.outcomes[0]
+    assert classification == 'counterexample'
+    rows = []
+    with monkeypatch.context() as local:
+        local.setattr(h, '_record', lambda root, row: rows.append(row))
+        h.record_check(change, one, node, patch, base, classification, origin=label,
+                       refuted_by_difference=differs)
+    [row] = rows
+    judging = row['check']['judging']
+    if metadata == 'unreadable-call':
+        judging['judge']['call'] = ['unreadable']
+    elif metadata == 'unreadable-args':
+        judging['judge']['args'] = {}
+    elif metadata == 'missing-judge':
+        judging['judge'] = None
+    elif metadata == 'no-observations':
+        judging['keep_observations'] = False
+    h.ChainLedger(h.store_path(REPOSITORY)).append(h.KIND, digest(row), row)
+    loaded = h.read(change.repo)
+    assert bool(loaded.rows) is (metadata == 'intact')
+    assert loaded.rejected == (metadata != 'intact')
+
+
+@pytest.mark.parametrize('requested,selector,allowed', [
+    (FILE, FILE, True),
+    (FILE, FILE + '::test_a', True),
+    (FILE + '::test_a', FILE + '::test_a', True),
+    (FILE + '::test_a', FILE, False),
+    (FILE + '::TestPair::test_a', FILE + '::TestPair', False),
+    (FILE + '::test_a[1]', FILE + '::test_a', False),
+], ids=['control-file', 'control-narrower', 'control-leaf', 'widen-file', 'widen-class', 'widen-parameters'])
+def test_sidecar_selection_stays_within_requested_scope(monkeypatch, requested, selector, allowed):
+    memory_stores(monkeypatch)
+    monkeypatch.setattr(rs, '_executable', lambda _: {})
+    leaf = requested if '::' in requested else FILE + '::test_a'
+    raw = result([leaf])
+    raw['completed'] = True
+    original = rs._body(started_at='s', finished_at='f', before={}, after={}, base_commit='b' * 40,
+                        python='', requested=[requested], found=raw)
+    ident = rs._record(original, learning={'repository_id': REPOSITORY,
+                      'readings': {selector: {'result': 'passed', 'collection': False}}})
+    learned = rs.lookup_learning(ident, artifact_digest=original['source_before'])
+    assert (selector in learned['readings']) is allowed
