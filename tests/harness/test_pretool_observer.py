@@ -70,14 +70,14 @@ def test_manifest_comparison_keeps_all_protected_changes(change, kind):
 
 
 @pytest.fixture
-def tool_inventory_store(monkeypatch):
+def tool_inventory_store(monkeypatch, tmp_path):
     """A memo-only storage seam, shared with the pure snapshot counting lane."""
     from g6.harness.workflow import _store
 
     saved = {}
     # Model only the memo's storage. Never bypass the real session cache logic.
     def memo_path(self):
-        return Path("session-" + self.session_id + ".tool-inventory.json")
+        return tmp_path / ("session-" + self.session_id + ".tool-inventory.json")
 
     real_open = Path.open
     monkeypatch.setattr(sf.Frame, "_tool_inventory_path", memo_path, raising=False)
@@ -110,6 +110,11 @@ def counted_inventory(wired, monkeypatch, tool_inventory_store):
     monkeypatch.setattr(protection, "resolve_destination", lambda root, raw:
         protection.Destination(root, raw.relative_to(root).as_posix(), "plain"))
     return frame, events, event, calls, inventory, tool_inventory_store
+
+
+def test_tool_inventory_store_stays_under_tmp_path(counted_inventory, tmp_path):
+    frame, *_ = counted_inventory
+    assert frame._tool_inventory_path().parent == tmp_path
 
 
 @pytest.mark.parametrize("tool", ["Bash", "made_up"])
@@ -185,16 +190,86 @@ def test_incomplete_tool_inventory_is_also_reused(counted_inventory, monkeypatch
     assert frame._baseline is again._baseline is None
 
 
-def test_damaged_tool_memo_does_not_trigger_recomposition(counted_inventory, monkeypatch):
+@pytest.mark.parametrize("damage", ["original", "payload", "session", "project", "missing_digest"])
+def test_tool_memo_validates_payload_and_session_before_reuse(counted_inventory, monkeypatch, damage):
     frame, events, event, calls, _, saved = counted_inventory
     frame.tool_inventory()
     path = frame._tool_inventory_path()
     body = json.loads(saved[path])
-    body["binding"] = "wrong-session"
+    if damage == "payload":
+        body.update(patterns=["unrelated/*"], bound=[], paths=[])
+    elif damage in ("session", "project"):
+        boundary = dataclasses.replace(frame.boundary, session_id="d" * 64) if damage == "session" else (
+            dataclasses.replace(frame.boundary, record=SimpleNamespace(project="d" * 64,
+                                                                        root=frame.boundary.record.root)))
+        other = sf.Frame(boundary, frame.repo, frame.task, protection_root=frame.protection_root, attachments=())
+        other.tool_inventory()
+        body = json.loads(saved[other._tool_inventory_path()])
+    elif damage == "missing_digest":
+        body.pop("payload_sha256", None)
+    compositions = len(calls) + (damage != "original")
     saved[path] = json.dumps(body).encode()
     again = sf.Frame(frame.boundary, frame.repo, frame.task, protection_root=frame.protection_root, attachments=())
+    # A damaged memo must not fall back to a stale snapshot composition either.
+    again._composition = (dataclasses.replace(frame.tool_inventory(), paths=()), None)
     monkeypatch.setattr(sf, "bind", lambda *args, **kwargs: again)
-    payload = dict(event, tool_name="Write", tool_input={"file_path": "task.py", "content": "new"})
+    payload = dict(event, tool_name="Edit", tool_input={
+        "file_path": str(frame.protection_root / "g6/pinned.py"), "old_string": "old", "new_string": "new"})
+    assert hook.on_pretool(payload) == {}
+    assert calls == ["compose"] * compositions
+    assert typed(events, "protected_tool")[-1].data["decision"] == "deny_protected"
+    assert hook.on_tool(payload) == {}
+    assert calls == ["compose"] * compositions
+    repaired = json.loads(saved[path])
+    claimed = repaired.pop("payload_sha256")
+    assert claimed == sf.digest(repaired)
+
+
+@pytest.mark.parametrize("tamper", [False, True], ids=["control_original", "rewritten_payload_and_digest"])
+def test_recomputed_tool_memo_digest_still_records_after_write_breach(counted_inventory, monkeypatch, tamper):
+    """W4R2-2: a rewritten memo cannot suppress the fresh after-side breach."""
+    frame, events, event, calls, inventory, saved = counted_inventory
+    frame.protection_root = frame.repo / "installation"
+    inventory = dataclasses.replace(inventory, root=frame.protection_root)
+
+    def compose(*args, **kwargs):
+        calls.append("compose")
+        return inventory
+
+    monkeypatch.setattr(protection, "compose_protected_set", compose)
+    monkeypatch.setattr(frame, "_scan", sf.Frame._scan.__get__(frame))
+    assert hook.on_prompt(event) == {}
+    path = frame._tool_inventory_path()
+    if tamper:
+        body = json.loads(saved[path])
+        body.update(patterns=["unrelated/*"], bound=[], paths=[])
+        body.pop("payload_sha256", None)
+        body["payload_sha256"] = sf.digest(body)
+        saved[path] = json.dumps(body).encode()
+    again = sf.Frame(frame.boundary, frame.repo, frame.task, protection_root=frame.protection_root, attachments=())
+    # Model reconstruction's saved baseline separately from memo IO.
+    again._baseline, again._previous = frame._baseline, frame._previous
+    monkeypatch.setattr(sf, "bind", lambda *args, **kwargs: again)
+    payload = dict(event, tool_name="Edit", tool_input={
+        "file_path": str(frame.protection_root / "g6/pinned.py"), "old_string": "old", "new_string": "new"})
     assert hook.on_pretool(payload) == {}
     assert calls == ["compose"]
-    assert not typed(events, "protected_tool")
+    # Prove reconstruction received the rewrite; an empty bound list protects all paths.
+    memo = again._tool_protection
+    assert memo.policy.patterns == (("unrelated/*",) if tamper else ("g6/*",))
+    assert memo.policy.bound == (() if tamper else ("g6/pinned.py",))
+    assert memo.paths == (() if tamper else ("g6/pinned.py",))
+    assert typed(events, "protected_tool")[-1].data["decision"] == "deny_protected"
+    # The host writes despite an observe-only classification; scan the resulting bytes afresh.
+    changed = frame.protection_root / "g6/pinned.py"
+    changed.parent.mkdir(parents=True, exist_ok=True)
+    changed.write_text("new", encoding="utf-8")
+    monkeypatch.setattr(protection, "rescan", None, raising=False)
+    monkeypatch.setattr(protection, "scan_manifest", lambda supplied: protection.ProtectedManifest(
+        supplied.sha256, (protection.ManifestEntry("g6/pinned.py", 33188, 3,
+            sf.hashlib.sha256(changed.read_bytes()).hexdigest()),), "complete"))
+    assert hook.on_stop(event) == {"systemMessage": "REPORT"}
+    assert calls == ["compose", "compose"]
+    assert typed(events, "protected_snapshot")[-1].data["status"] == "changed"
+    assert len(typed(events, "protected_breach")) == 1
+    assert not again.learning_allowed()

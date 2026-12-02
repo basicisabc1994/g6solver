@@ -188,6 +188,42 @@ def assert_entry_pair(events, entry, status="completed"):
     assert starts[0].data["seq"] < finishes[0].data["seq"]
 
 
+@pytest.mark.parametrize("operation", ["rearm", "retain", "record"])
+@pytest.mark.parametrize("failure,status", [(None, "completed"), (RuntimeError, "error"),
+                                           (TimeoutError, "timeout")])
+def test_prompt_entry_surrounds_task_writes(wired, monkeypatch, operation, failure, status):
+    """W4R2-1: task writes and rearming belong to the prompt's single entry."""
+    frame, events, _, _, event = wired
+    if operation != "record":
+        (frame.repo / "task.json").write_text("{}", encoding="utf-8")
+        monkeypatch.setattr(loop, "_load", lambda *args: {"done": True} if operation == "rearm" else {})
+    calls = []
+
+    def dispatch(*args, **kwargs):
+        calls.append(operation)
+        assert [e.data["event"] for e in typed(events, "hook_observed")] == ["prompt"]
+        assert [e.data["entry"] for e in typed(events, "entry_started")] == ["prompt"]
+        assert not typed(events, "entry_finished")
+        if failure:
+            raise failure("synthetic task write failure")
+        return dict(repo=str(frame.repo), task="task", base="base") if operation == "record" else True
+
+    if operation == "rearm":
+        monkeypatch.setattr(hook, "_again", dispatch)
+    elif operation == "retain":
+        monkeypatch.setattr(hook.cloud, "write_retained", dispatch)
+    else:
+        monkeypatch.setattr(hook, "_record", dispatch)
+    if failure:
+        with pytest.raises(failure, match="synthetic task write failure"):
+            hook.on_prompt(event)
+    else:
+        assert hook.on_prompt(event) == {}
+    assert calls == [operation]
+    assert_entry_pair(events, "prompt", status)
+    assert sf.current() is None
+
+
 def test_prompt_entry_surrounds_prepare_and_preserves_context(wired, monkeypatch):
     """Moving the prompt start after prepare, or dropping its finally, must fail."""
     frame, events, _, _, event = wired
@@ -252,6 +288,34 @@ def test_rearmed_prompt_observer_binding_failure_preserves_reply(wired, monkeypa
     assert hook.on_prompt(event) == {"hookSpecificOutput": {
         "hookEventName": "UserPromptSubmit", "additionalContext": "existing hint"}}
     assert not events
+
+
+def test_rearmed_prompt_observer_failure_closes_started_entry(wired, monkeypatch):
+    """A failed accepted-task reread must leave an already-started pair complete."""
+    frame, events, _, _, event = wired
+    (frame.repo / "task.json").write_text("{}", encoding="utf-8")
+    first = hook._task(frame.repo)
+    reads = iter((first, first, None))
+
+    def task(*args):
+        value = next(reads)
+        if value is None:
+            raise OSError("synthetic unavailable observer binding")
+        return value
+
+    monkeypatch.setattr(hook, "_task", task)
+    monkeypatch.setattr(loop, "_load", lambda *args: {"done": True})
+    dispatched = []
+    monkeypatch.setattr(hook, "_again", lambda *args: dispatched.append(True) or True)
+    monkeypatch.setattr(hook, "_hint", lambda *args: "existing hint")
+    assert hook.on_prompt(event) == {"hookSpecificOutput": {
+        "hookEventName": "UserPromptSubmit", "additionalContext": "existing hint"}}
+    assert dispatched == [True]
+    assert [e.data["event"] for e in typed(events, "hook_observed")] == ["prompt"]
+    assert_entry_pair(events, "prompt")
+    assert not typed(events, "session_open")
+    assert not typed(events, "protected_snapshot")
+    assert sf.current() is None
 
 
 @pytest.mark.parametrize("prompt", ["", " \t\n "])
