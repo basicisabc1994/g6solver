@@ -145,6 +145,9 @@ WRITERS = {
     ("lifecycle", "_remove"): "removal",
     ("lifecycle", "_prune"): "removal",
     ("lifecycle", "_strip"): "removal",
+    # LEAD NOTE 2026-12-02 (ruling LC2-1): delete also removes the folder under the repository's pre-RV4-2 id
+    # (rmtree); it adds no entry.
+    ("lifecycle", "delete"): "removal",
     ("_store", "_replace"): "primitive",
     ("_store", "Chain._ledger"): "read",
     ("lifecycle", "apply_corrections"): "read",     # the lock beside the person's own corrections.json

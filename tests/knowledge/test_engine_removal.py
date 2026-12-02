@@ -79,12 +79,17 @@ def test_a_holder_that_cannot_be_removed_keeps_the_deletion_from_reporting_done_
 def _steps() -> list[str]:
     """The registry and engine steps a complete deletion takes, read from the code."""
     path = Path(g6._context_engine.__file__).parent / "_engine.py"
-    function = next(n for n in ast.parse(path.read_text(encoding="utf-8")).body
-                    if isinstance(n, ast.FunctionDef) and n.name == "delete")
-    return sorted({c.func.attr for c in ast.walk(function) if isinstance(c, ast.Call) and isinstance(c.func, ast.Attribute)
+    # LEAD NOTE 2026-12-02 (ruling LC2-1): delete now runs each repository id's deletion through _delete_one, so the
+    # steps are read from both functions; reading delete alone would leave only _delete_one as a step. _delete_one is
+    # the wrapper itself (dying at its entry is dying before the first step), so it is not listed as a step.
+    functions = [n for n in ast.parse(path.read_text(encoding="utf-8")).body
+                 if isinstance(n, ast.FunctionDef) and n.name in ("delete", "_delete_one")]
+    assert {f.name for f in functions} >= {"delete"}
+    calls = [c for function in functions for c in ast.walk(function) if isinstance(c, ast.Call)]
+    return sorted({c.func.attr for c in calls if isinstance(c.func, ast.Attribute)
                    and isinstance(c.func.value, ast.Name) and c.func.value.id == "store"} | {
-                  c.func.id for c in ast.walk(function) if isinstance(c, ast.Call) and isinstance(c.func, ast.Name)
-                  and c.func.id.startswith("_") and c.func.id not in ("_revoke_sharing",)})
+                  c.func.id for c in calls if isinstance(c.func, ast.Name)
+                  and c.func.id.startswith("_") and c.func.id not in ("_revoke_sharing", "_delete_one")})
 
 
 class Died(BaseException):
