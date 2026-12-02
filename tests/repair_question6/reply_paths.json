@@ -742,6 +742,7 @@
       "if reproduction.get('kind') == 'static'",
       "if reproduction.get('command')",
       "if found.get('code') == 'confirmed_expectation_failed'",
+      "if found.get('code') == 'derived_test_regressed'",
       "if reproduction.get('kind') == 'static'",
       "if reproduction.get('command')",
       "if found.get('code') == 'confirmed_expectation_failed'",
@@ -808,6 +809,7 @@
       "if search.get('model_calls')",
       "if not _observed(assessment, run)",
       "if run.get('check') == 'stated checks at the base commit' and run.get('outcomes')",
+      "if run.get('check') == 'stated checks at the base commit' and run.get('outcomes')",
       "if run.get('verdict') == 'run_inconsistent'",
       "if run.get('verdict') == 'crashed'",
       "if _proposed(assessment)",
@@ -865,13 +867,15 @@
       "[f\"- Reported set {code(one.get('label'))}: {code(one.get('ran', 0))} probes; left out: {code(one.get('left_out', ''))}. Reported visibility: \" + ('hidden from the agent.' if one.get('hidden') else 'the agent could read it.') + ' G6 did not run it.' + ''.join((f' Reported refusal: {code(why, 200)}.' for why in (one.get('refused') or [])[:2]))]"
     ],
     "_loop_lines/branches": [
+      "if critic is None",
+      "if _observed(loop, critic) and critic.get('error')",
+      "if _observed(loop, critic)",
+      "if critic.get('error')",
       "if not _observed(loop) or any((type(one.get('ran')) is not int for one in sets))",
       "if any((_observed(loop, one) for one in sets))",
       "if all((type(one.get('ran')) is int for one in sets))",
       "if loop.get('boundary')",
       "if any((one.get('late') for one in sets))",
-      "if critic is None",
-      "if critic.get('error')",
       "if failing",
       "if ran",
       "if ran and loop.get('boundary')",
@@ -879,12 +883,11 @@
       "if one.get('hidden')",
       "if one.get('left_out')",
       "if critic is None",
-      "if critic.get('error')",
       "if critic is not None",
       "if failing"
     ],
     "_loop_lines": [
-      "['## What the completion loop reported', '- Each set below is attributed separately; reported probes were not run by G6.' if any((_observed(loop, one) for one in sets)) else '- The agent reports probe results; G6 did not run it.', f\"- Reported reason: {code(loop.get('reason'))}.\", f\"- Reported repairs: {code(loop.get('repairs'))} of at most {code(loop.get('max_repairs'))}.\", *([f\"- Reported probes: {code(sum((one['ran'] for one in sets)))}; still failing: {code(len(failing))}. This does not show the patch is right.\"] if all((type(one.get('ran')) is int for one in sets)) else []), *([f\"- Reported boundary: {code(loop['boundary'])}; scratch copies with no network.\"] if loop.get('boundary') else []), *([f\"- Reported late sets: {', '.join((code(one['label']) for one in sets if one.get('late')))}; after the agent stopped: {code(loop.get('late_because'), 200)}.\"] if any((one.get('late') for one in sets)) else []), f'- {PARENT_RULE}', *_note_lines(loop.get('reviewer_notes') or {}), *_cut([_set_lines(loop, one) for one in sets], BUDGET['findings'], 'loop.sets'), '- Reported reviewer: none.' if critic is None else f\"- Reported reviewer error: {code(critic['error'], 200)}\" if critic.get('error') else f\"- Reported reviewer verdict: {code(critic.get('verdict'))}.\", *_cut([[f'- Reported failing probe: {code(case, 200)}.'] for case in failing], BUDGET['findings'], 'loop.failing'), '', 'A model wrote these probes, so none of them passes a requirement.']",
+      "['## What the completion loop reported', '- Each set below is attributed separately; reported probes were not run by G6.' if any((_observed(loop, one) for one in sets)) else '- The agent reports probe results; G6 did not run it.', f\"- Reported reason: {code(loop.get('reason'))}.\", f\"- Reported repairs: {code(loop.get('repairs'))} of at most {code(loop.get('max_repairs'))}.\", *([f\"- Reported probes: {code(sum((one['ran'] for one in sets)))}; still failing: {code(len(failing))}. This does not show the patch is right.\"] if all((type(one.get('ran')) is int for one in sets)) else []), *([f\"- Reported boundary: {code(loop['boundary'])}; scratch copies with no network.\"] if loop.get('boundary') else []), *([f\"- Reported late sets: {', '.join((code(one['label']) for one in sets if one.get('late')))}; after the agent stopped: {code(loop.get('late_because'), 200)}.\"] if any((one.get('late') for one in sets)) else []), f'- {PARENT_RULE}', *_note_lines(loop.get('reviewer_notes') or {}), *_cut([_set_lines(loop, one) for one in sets], BUDGET['findings'], 'loop.sets'), critic_line, *_cut([[f'- Reported failing probe: {code(case, 200)}.'] for case in failing], BUDGET['findings'], 'loop.failing'), '', 'A model wrote these probes, so none of them passes a requirement.']",
       "[*lines, '', 'A model wrote these probes, so none of them passes a requirement.']"
     ],
     "_times": [

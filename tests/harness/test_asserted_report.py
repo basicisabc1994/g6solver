@@ -36,7 +36,12 @@ def test_all_sections_attribute_assertions(section):
     assert "G6 did not run it" in report
     assert "every requirement passed" not in report
     assert "passes on the patch" not in report
-    assert "checks fail at the base" not in report
+    # LEAD NOTE 2026-12-02 (ruling CF-2): base details survive as fenced caller reports.
+    if section in {"demonstrated", "base"}:
+        assert ("reported base outcomes: `the stated checks fail at the base commit, "
+                "so they exercise the change`") in report
+    else:
+        assert "checks fail at the base" not in report
 
 
 def test_missing_status_and_nested_data_do_not_establish_observation():
@@ -333,7 +338,8 @@ def test_review_report_keeps_agents_reason_inert_and_attributed(status, left):
 @pytest.mark.parametrize("kind", [
     "scout-ran", "scout-left-out", "critic-verdict", "critic-error", "review-loop",
     "reviewer-claim", "failing-probe", "static-finding", "proposed-reproduction",
-    "confirmed-reproduction", "run", "activity", "demonstrated", "confirmed-expectation",
+    "confirmed-reproduction", "stated-reproduction", "regression-reproduction", "base-run",
+    "run", "activity", "demonstrated", "confirmed-expectation",
 ])
 def test_cr3_asserted_records_keep_every_detail_shown_by_observed_renderer(kind):
     """Use the observed renderer as the detail inventory, independently of observation_records()."""
@@ -391,16 +397,22 @@ def test_cr3_asserted_records_keep_every_detail_shown_by_observed_renderer(kind)
     elif kind == "failing-probe":
         loop["sets"] = []
         loop["failing"] = [marker("failing_probe")]
-    elif kind in ("static-finding", "proposed-reproduction", "confirmed-reproduction"):
+    elif kind in ("static-finding", "proposed-reproduction", "confirmed-reproduction",
+                  "stated-reproduction", "regression-reproduction"):
         if kind == "static-finding":
             found["code"] = "forbidden_dependency_added"
             reproduction.update(kind="static", imports=[
                 {"file": marker("import_file"), "line": 137, "text": marker("import_text")}])
+        elif kind in ("stated-reproduction", "regression-reproduction"):
+            found["code"] = "check_failed" if kind == "stated-reproduction" else "derived_test_regressed"
         bucket = "proposed_checks" if kind == "proposed-reproduction" else "stated_and_repository_checks"
         assessment["completion"]["defects_reproduced"] = {bucket: [found]}
     elif kind == "run":
         assessment["scope"] = {"checks_run": [{"check": marker("run_check"),
                                                 "verdict": marker("run_verdict"), "passed": 139}]}
+    elif kind == "base-run":
+        assessment["scope"] = {"checks_run": [{"check": "stated checks at the base commit", "verdict": "failed",
+            "outcomes": {"a": "failed", "b": "passed", "c": "not_run"}}]}
     elif kind == "activity":
         assessment["completion"]["activities"] = [{"activity": "proposed check", "check": marker("activity_check"),
                                                     "requirement": marker("activity_requirement"),
@@ -426,13 +438,11 @@ def test_cr3_asserted_records_keep_every_detail_shown_by_observed_renderer(kind)
         return completion_report(attributed, "FINAL REVIEW") if is_loop else render(attributed)
 
     observed, asserted = rendered("observed_by_g6"), rendered("asserted")
-    candidates = {leaf for leaf in leaves(value)
+    markers = {leaf for leaf in leaves(value)
                   if leaf.startswith("parity_") or leaf.isdigit() and int(leaf) >= 100}
-    # Fixed compiler/caution and ending values are details too. Enum/boolean controls
-    # select branches; all free-text fields and counts above carry distinct markers.
-    candidates.update((CAUTION, "example.v1", "contested"))
-    shown = {detail for detail in candidates if detail in observed}
-    assert shown, (kind, "the observed control must exercise real details")
+    # Retain CR3's marker checks, in addition to the output-derived inventory below.
+    markers.update((CAUTION, "example.v1", "contested"))
+    shown = {detail for detail in markers if detail in observed}
     # CR3-2 permits no intentional asserted-path omissions; each future exception
     # would need its explicit lead ruling here.
     missing = sorted(detail for detail in shown if detail not in asserted)
@@ -442,3 +452,125 @@ def test_cr3_asserted_records_keep_every_detail_shown_by_observed_renderer(kind)
     assert not unfenced, (kind, "reported details must be fenced", unfenced)
     assert "G6 did not run it" in asserted
     assert "G6 compiled it" not in asserted
+
+    def clauses(text):
+        """Locate records, not candidate values; a value elsewhere cannot satisfy parity."""
+        groups = {}
+        if not is_loop:
+            if kind in ("run", "base-run", "activity"):
+                body = next(line for line in text.splitlines() if line.startswith("- **Tested:**"))
+                groups["record"] = body.split("; isolation ", 1)[0]
+            else:
+                title = ("Demonstrated on the stated checks" if kind == "demonstrated" else
+                         "What the person confirmed" if kind == "confirmed-expectation" else "Reproduced findings")
+                groups["record"] = text.split("## " + title + "\n", 1)[1].split("\n## ", 1)[0]
+            return groups
+        group = "loop"
+        for line in text.splitlines():
+            if line == "FINAL REVIEW" or line == "## What this loop does not show":
+                break
+            if line.startswith(("- **Checked:**", "- **Asserted:**", "- **Inferred:**", "- **Not checked:**",
+                                "- **Next check:**")):
+                continue
+            if line.startswith("- **No clean review:**"):
+                line, _, review_error = line.rpartition(": ")
+                groups["review"] = groups.get("review", "") + "\n" + review_error
+            if line.startswith("- **Note:**"):
+                group = "review"
+            elif line.startswith(("- Ran ", "- Left out ", "- Reported set ")):
+                group = "set"
+            elif "reviewer from another model family" in line or line.startswith("- Reported reviewer"):
+                group = "review" if "reviews" in loop else "critic"
+            elif line.startswith(("- **Open:**", "- **Fixed:**", "- Review ", "- Reported review ", "- **Masked:**")):
+                group = "review"
+            elif line.startswith("- Reported failing probe:") or marker("failing_probe") in line:
+                group = "probe"
+            elif not line.startswith("  "):
+                group = "loop"
+            groups[group] = groups.get(group, "") + "\n" + line
+        return groups
+
+    span_pattern = r"(?<!`)(`+)(?!`)(.*?)\1(?!`)"
+
+    def displayed(clause):
+        """Inventory rendered spans and plain scalar/detail clauses, including unknown new spans.
+
+        Field pointers and the redaction token describe report navigation/formatting,
+        rather than values of the record. No record-detail omission is permitted.
+        """
+        import shlex
+
+        details = set()
+        for _, span in re.findall(span_pattern, clause):
+            span = span.strip()
+            if span.startswith("assessment.") or span in ("reproduction.command", "[REDACTED]"):
+                continue
+            if span.startswith("python -m pytest "):
+                span = shlex.split(span)[3]
+            details.add(span)
+        plain = re.sub(span_pattern, "", clause)
+        details.update(re.findall(r"(?<![\w.-])\d+(?![\w.])", plain))
+        # Prose-valued details are read from the observed clause, not supplied leaves
+        # or a list of known detail values. Attribution/instructions are not values.
+        details.update(re.findall(r"(?:; |: )(passes at the base commit, fails on the patch|"
+                                  r"not run at the base commit)(?=\.)", plain))
+        details.update(re.findall(r"; (the base commit's files have no such import)", plain))
+        details.update(re.findall(r"G6 compiled it from (\S+) and", plain))
+        details.update(re.findall(r"(Read it[^\n]+?container\.)", plain))
+        # A newly added labelled detail need not already use code(), or carry a
+        # fixture marker. Read its value from the line, so it cannot disappear
+        # merely because the test has never seen its label or value before.
+        for line in clause.splitlines():
+            if re.search(span_pattern, line) or line.startswith("- Parent rule:"):
+                continue
+            labelled = re.fullmatch(r"- [A-Za-z][A-Za-z -]+: (.+)", line)
+            if labelled:
+                details.add(labelled[1].removesuffix("."))
+        if kind == "base-run":
+            details.add(clause.split("- **Tested:** ", 1)[1].strip())
+        return details
+
+    observed_clauses, asserted_clauses = clauses(observed), clauses(asserted)
+    inventoried = 0
+    for record, clause in observed_clauses.items():
+        details = displayed(clause)
+        if not details:
+            continue
+        inventoried += len(details)
+        reported = asserted_clauses.get(record, "")
+        missing = sorted(detail for detail in details if detail not in reported)
+        assert not missing, (kind, record, "observed details missing from asserted rendering", missing)
+        spans = [span.strip() for _, span in re.findall(span_pattern, reported)]
+        unfenced = sorted(detail for detail in details if not any(detail in span for span in spans))
+        assert not unfenced, (kind, record, "reported details must be fenced", unfenced)
+        assert re.search(r"reported|reports|G6 did not run it", reported, re.IGNORECASE), (kind, record, reported)
+    assert inventoried, (kind, "the observed control must exercise real details")
+
+
+@pytest.mark.parametrize("mutation", ["moved", "unfenced", "unattributed", "new-plain-detail"])
+def test_cf3_parity_checks_detail_location_fencing_and_attribution(monkeypatch, mutation):
+    original = completion_report
+
+    def changed(loop, review):
+        text = original(loop, review)
+        if loop["evidence_status"] == "observed_by_g6":
+            if mutation == "new-plain-detail":
+                return text.replace("## What the reviews found", "## What the reviews found\n"
+                                    "- Observed source digest: fresh-source-digest-alpha")
+            return text
+        verdict = "Reported reviewer verdict: `defect`."
+        if mutation == "moved":
+            return text.replace(verdict, "").replace("- Reported reason:",
+                "- Reported unrelated verdict: `defect`.\n- Reported reason:")
+        if mutation == "unfenced":
+            return text.replace(verdict, "Reported reviewer verdict: defect.")
+        if mutation == "unattributed":
+            lines = text.splitlines()
+            return "\n".join(line.replace("Reported ", "").replace("G6 did not run it", "caller run")
+                             if line.startswith("- Reported review ") or line.startswith("  - ") else line
+                             for line in lines)
+        return text
+
+    monkeypatch.setitem(globals(), "completion_report", changed)
+    with pytest.raises(AssertionError):
+        test_cr3_asserted_records_keep_every_detail_shown_by_observed_renderer("review-loop")

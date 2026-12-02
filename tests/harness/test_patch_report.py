@@ -349,8 +349,9 @@ def test_a_mixed_base_run_counts_each_kind_in_plain_words():
     tested = _tested(report)
     # LEAD NOTE 2026-12-02 (ruling CL-1, clarity port P4): unstamped caller reports remain attributed.
     assert "the stated checks at the base commit: the agent reports `failed`; G6 did not run it" in tested
-    # LEAD NOTE 2026-12-02 (ruling CL-1, clarity port P4): unstamped caller reports remain attributed.
-    assert "1 of the 3 stated checks fails" not in tested
+    # LEAD NOTE 2026-12-02 (ruling CF-2): retain base counts as fenced reported details.
+    assert ("reported base outcomes: `1 of the 3 stated checks fails at the base commit (it exercises the change), "
+            "1 passes there too (it may not exercise the change), 1 could not run there`") in tested
     observed = _tested(patch_report.render({
         **_with_base({"t.py::a": "failed", "t.py::b": "passed", "t.py::c": "not_run"}),
         "evidence_status": "observed_by_g6"}))
