@@ -70,19 +70,23 @@ def test_control_single_namespace_separator(monkeypatch, root, text):
 def test_file_url_drive_after_line_break_is_masked(monkeypatch, text):
     assert alias(url2pathname(unquote(text[5:]))) == alias(DRIVE)
     observed = round_trip(monkeypatch, DRIVE, text)
-    assert all('[LOCAL PATH]' in value for value in observed), observed
+    # LEAD NOTE 2026-12-02 (owner ruling B4R-D): unrelated `file:` text (`file:prefix`) stays visible after exact
+    # masking, so the field is withheld whole; the protected path never appears.
+    assert all(value == inv.WITHHELD_FIELD for value in observed), observed
 
 def test_control_file_url_drive_after_same_line_prefix(monkeypatch):
     text = 'file:prefixfooC|/Review/Person Name/project'
     assert alias(url2pathname(text[5:])) == alias(DRIVE)
-    assert all('[LOCAL PATH]' in value for value in round_trip(monkeypatch, DRIVE, text))
+    # LEAD NOTE 2026-12-02 (owner ruling B4R-D): unrelated `file:` text stays visible, so the field is withheld whole.
+    assert all(value == inv.WITHHELD_FIELD for value in round_trip(monkeypatch, DRIVE, text))
 
 @pytest.mark.parametrize('text', ['///server/share/project/file.py',
                                  'file://////server/share/project/file.py'])
 def test_distinct_three_separator_unc_anchor_is_kept(text):
     path = url2pathname(text[5:]) if text.startswith('file:') else text
     assert alias(path) != alias(UNC + '/file.py')
-    assert inv._public_text(text, (UNC,), scrub=False) == text
+    # LEAD NOTE 2026-12-02 (owner ruling B4R-D): an unrelated rooted path stays visible, so the field is withheld whole.
+    assert inv._public_text(text, (UNC,), scrub=False) == inv.WITHHELD_FIELD
 
 def test_control_two_separator_unc_anchor_is_masked():
     assert inv._public_text(UNC + '/file.py', (UNC,), scrub=False) == '[LOCAL PATH]/file.py'

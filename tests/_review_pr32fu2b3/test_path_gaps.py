@@ -73,15 +73,16 @@ def test_rooted_path_after_namespace_or_url_is_masked(monkeypatch, prefix, separ
     rooted = '/Review/Person Name/project'
     assert full('C:' + rooted) == ROOT
     text = prefix + separator + rooted
-    expected = prefix + separator + '[LOCAL PATH]'
+    # LEAD NOTE 2026-12-02 (owner ruling B4R-D): the unrelated prefix stays visible, so the field is withheld whole.
+    expected = inv.WITHHELD_FIELD
     observed = surfaces(monkeypatch, 'C:/scratch', ROOT, text)
     assert set(observed.values()) == {expected}, observed
 
 
 def test_control_rooted_path_after_ordinary_path_is_masked(monkeypatch):
     text = 'C:/unrelated and /Review/Person Name/project'
-    assert set(surfaces(monkeypatch, 'C:/scratch', ROOT, text).values()) == {
-        'C:/unrelated and [LOCAL PATH]'}
+    # LEAD NOTE 2026-12-02 (owner ruling B4R-D): `C:/unrelated` stays visible, so the field is withheld whole.
+    assert set(surfaces(monkeypatch, 'C:/scratch', ROOT, text).values()) == {inv.WITHHELD_FIELD}
 
 
 @pytest.mark.parametrize('spelling', ['review-relative-scratch', './review-relative-scratch',

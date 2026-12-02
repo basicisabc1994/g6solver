@@ -65,7 +65,8 @@ def test_empty_unc_anchor_components_mask_alias(monkeypatch, text):
 def test_empty_unc_anchor_does_not_merge_distinct_share():
     root, text = '//server/share./project', '//server//share./project'
     assert alias(text) != alias(root)
-    assert inv._public_text(text, (root,), scrub=False) == text
+    # LEAD NOTE 2026-12-02 (owner ruling B4R-D): an unrelated rooted path stays visible, so the field is withheld whole.
+    assert inv._public_text(text, (root,), scrub=False) == inv.WITHHELD_FIELD
 
 @pytest.mark.parametrize('root,text', [
     (UNC, '//server/share/project'),
@@ -79,7 +80,8 @@ def test_control_unc_alias(monkeypatch, root, text):
 def test_control_distinct_nonempty_unc_share():
     text = '//server/share./project'
     assert alias(text) != alias(UNC)
-    assert inv._public_text(text, (UNC,), scrub=False) == text
+    # LEAD NOTE 2026-12-02 (owner ruling B4R-D): an unrelated rooted path stays visible, so the field is withheld whole.
+    assert inv._public_text(text, (UNC,), scrub=False) == inv.WITHHELD_FIELD
 
 @pytest.mark.parametrize('text', [
     '//?/UNC/server/./share/project',
@@ -123,14 +125,18 @@ def test_rooted_workspace_does_not_borrow_repository_drive():
     assert full(text)[:2] == workspace_drive and alias(text) != alias(repo)
     built = inv._request(SimpleNamespace(repo=Path(repo)), Path(workspace), text,
         '', 'plan', 1, 100, inv.InvestigationReport(), ({}, [], {}))
-    assert built.issue == text
+    # LEAD NOTE 2026-12-02 (owner ruling B4R-D, B4R-D3): the driveless spelling of the repository root on another
+    # drive is an unrelated rooted path that stays visible, so the field is withheld whole; it is never masked.
+    assert built.issue == inv.WITHHELD_FIELD
 
 def test_control_root_order_is_an_explicit_caller_dependency():
     # LEAD NOTE 2026-12-02 (ruling B2R-3): root order no longer changes any result. With no explicit drive the
     # driveless spelling stays as authored in both orders; with the workspace's drive it binds to that drive only.
     text = '/Review/Person Name/project'
     workspace, repository = 'C:/scratch', 'D:' + text
-    for drive, expected in ((None, text), ('C:', text), ('D:', '[LOCAL PATH]')):
+    # LEAD NOTE 2026-12-02 (owner ruling B4R-D, B4R-D3): where the driveless spelling is not the bound drive's root,
+    # it is an unrelated rooted path that stays visible, so the field is withheld whole.
+    for drive, expected in ((None, inv.WITHHELD_FIELD), ('C:', inv.WITHHELD_FIELD), ('D:', '[LOCAL PATH]')):
         assert inv._public_text(text, (workspace, repository), scrub=False, workspace_drive=drive) == expected
         assert inv._public_text(text, (repository, workspace), scrub=False, workspace_drive=drive) == expected
 
@@ -139,5 +145,7 @@ def test_control_rooted_spelling_uses_workspace_not_repository_drive():
     text = '/Review/Person Name/project'
     assert inv._public_text(text, ('C:/scratch', DRIVE, 'D:/Review/Person Name/project'), scrub=False,
                             workspace_drive='C:') == '[LOCAL PATH]'
+    # LEAD NOTE 2026-12-02 (owner ruling B4R-D, B4R-D3): unbound, the spelling is an unrelated rooted path that stays
+    # visible, so the field is withheld whole.
     assert inv._public_text(text, ('C:/scratch', 'D:/Review/Person Name/project'), scrub=False,
-                            workspace_drive='C:') == text
+                            workspace_drive='C:') == inv.WITHHELD_FIELD
