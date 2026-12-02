@@ -455,6 +455,7 @@
       "if second['verdict'] in (repo_tests.FAILED, 'collection_error')",
       "if second['verdict'] not in repo_tests.RAN",
       "if missing",
+      "if os.environ.get('G6_W1_MODEL_FREE_PROBES', '').lower() == 'on' and os.environ.get('G6_W1_REVIEW', '').lower() != 'off' and (config or {}).get('templates', True)",
       "if second",
       "if any((r['stage'] in ('integrity', 'tier_1', 'tier_2') for r in reasons))",
       "if prepared is not None and (prepared.formal or prepared.symbolic)",
