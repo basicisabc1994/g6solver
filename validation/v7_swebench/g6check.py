@@ -119,9 +119,10 @@ def check(repo: str | Path, *, python: str | None = None, run_tests: Callable[..
                 result = {"verdict": "refused", "code": exc.code, "said": str(exc)}
         replies["workforce.repo_tests.run"] = _plain(result)
         if result.get("verdict") == repo_tests.FAILED:
+            failed = [rel for rel, run in selected_runs.items() if run.get("verdict") == repo_tests.FAILED]
             tail = str(result.get("output") or "")[-4000:]
             findings.append({"check": "visible_tests", "said": f"the repository's own tests that the change touches "
-                                                               f"fail ({', '.join(shown(test) for test in derived)}): "
+                                                               f"fail ({', '.join(shown(test) for test in failed)}): "
                                                                f"{result.get('said', '')}", "output_tail": tail})
     return {"flag": bool(findings), "findings": findings, "tests": list(derived), "replies": replies,
             "g6_version": getattr(g6, "__version__", "")}

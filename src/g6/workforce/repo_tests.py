@@ -1519,7 +1519,8 @@ def selection_audit(change: Change, runs: Mapping[str, dict]) -> list[str]:
     unknown = [rel for rel, report in reports.items() if report.verdict in attempted and loaded[rel] is None]
     return ([f"{len(missing)} selected files did not load the changed code: " + ", ".join(shown(rel) for rel in missing)]
             if missing else []) + [f"{shown(rel)}: changed-code loading unknown; not counted" for rel in unknown] + [
-                f"{shown(rel)}: not run ({'time budget' if report.verdict == 'timed_out' else report.said or report.verdict})"
+                (f"{shown(rel)}: unfinished; no result (time budget)" if report.verdict == "timed_out" and report.started else
+                 f"{shown(rel)}: not run ({'time budget' if report.verdict == 'timed_out' else report.said or report.verdict})")
                 for rel, report in reports.items() if report.verdict not in attempted]
 
 
@@ -3204,8 +3205,8 @@ def _not_run_report(said: str, *, baseline: str | None = None, patched: str | No
     """Replay never started: no root, output or test dispositions were observed.
 
     Write every required field explicitly. An absent field remains a schema
-    error in a reader; it is never filled in there. ``baseline_withheld``: a base failure not shown to be the base
-    code's own, by its ``NO_AUTHORITY`` state (``foreign_code`` or ``loading_unknown``).
+    error in a reader; it is never filled in there. ``baseline_withheld``: a base result that establishes nothing,
+    by its ``NO_AUTHORITY`` state (or ``no_result`` when no test result was established).
     """
     found = {"verdict": "not_run", "said": said, "output": "", "rootdir": "", "test_outcomes": None,
              "failed_ids": [], "setup_errors": {}, "collected_ids": [], "omitted_ids": []}
@@ -4641,15 +4642,12 @@ def run_before(change: Change, *, roots: tuple[str, ...] = (), timeout_s: int = 
                                     deadline=started + bound, links=report, require_isolation=require_isolation)
                 base_report = read_report(baseline)
                 baseline = base_report.wire()
+                base_reading = established(base_report, sources=getattr(change, "sources", None))
                 # the baseline counts only as the one statement gives it: a pass of the base commit's own code
-                if (established(base_report, sources=getattr(change, "sources", None)).of() != PASSED
+                if (base_reading.of() != PASSED
                         or baseline.get("not_passed") or baseline.get("deselected") or not base_report.phases):
                     reason = baseline.get("said") or "; ".join(baseline.get("setup_errors", {}).values())
-                    whose = ""   # review 3: a base failure counts as the base code's own only where its loading says so
-                    if baseline["verdict"] in (FAILED, "collection_error"):
-                        sources = getattr(change, "sources", None)
-                        found = shadowed(sources, base_report) if sources is not None else loaded_from(None, base_report)
-                        whose = "loading_unknown" if found is None else "foreign_code" if found else ""
+                    whose = base_reading.withheld or ("no_result" if base_reading.of() == "unknown" else "")
                     results[rel] = _not_run_report(reason or OLD_BASELINE_NOT_RUN, baseline=baseline["verdict"],
                                                    baseline_withheld=whose)
                     continue

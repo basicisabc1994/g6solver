@@ -1469,7 +1469,10 @@ def _assess(root, change, stated, ids, stated_ids, norm, before, artifact, task,
     else:
         if not derived:
             skipped.append({"tier": 2, "check": "tests that touch the changed modules",
-                            "reason": "no other test file touches a changed module"})
+                            "reason": ("no test was selected, and G6 did not read some files (each is named in the "
+                                       "notes), so a test may still touch the change through one of them"
+                                       if getattr(selected, "not_read", None) else
+                                       "no other test file touches a changed module")})
         pending = repo_tests.TestSelection({rel: getattr(selected, "reasons", {}).get(rel, [{"rule": "names"}])
                                            for rel in derived}, len(derived))
         from g6.harness.workflow.evidence import capture_sources
