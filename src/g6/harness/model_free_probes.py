@@ -3,6 +3,7 @@
 
 Slice A uses the existing owned runner for module functions. It makes no model request,
 performs no admission, and infers no intent from a function's name.
+A single filesystem operation already started may finish after the window ends; G6 bounds when work starts, not how long one write takes.
 """
 from __future__ import annotations
 
@@ -495,10 +496,10 @@ def _details(note, one, derived, raw_runs):
 def _person_report(folder, artifact, result):
     if folder is None:
         return
-    from g6.core.cloud_consent import write_retained
     from g6.core.storage import contained, state_path
     from g6.harness import patch_report
 
+    published = False
     try:
         component_process.checkpoint()
         home = state_path()
@@ -514,13 +515,26 @@ def _person_report(folder, artifact, result):
         for target in (path, path.with_name(path.name+".new"), receipt, receipt.with_name(receipt.name+".new")):
             contained(session, target, refuse_links=True)
         body = patch_report.probe_report({"completion": {"probe_notes": notes(result)}})
+        content = body.encode("utf-8")
+        digest = _hash(content).encode("ascii")
+        content_spare = path.with_name(path.name + ".new")
+        receipt_spare = receipt.with_name(receipt.name + ".new")
         component_process.checkpoint()
-        write_retained(path, body.encode("utf-8"))
+        content_spare.write_bytes(content)
         component_process.checkpoint()
+        receipt_spare.write_bytes(digest)
+        component_process.checkpoint()
+        os.replace(content_spare, path)
+        component_process.checkpoint()
+        os.replace(receipt_spare, receipt)
+        published = True
     except LETS_THROUGH:
         raise
     except Exception:
-        result.not_reached.append(dict(check="person probe report", reason="not persisted"))
+        pass
+    finally:
+        if not published:
+            result.not_reached.append(dict(check="person probe report", reason="not persisted", count=1))
 
 
 def run(root, change, derived: Derived, *, config, deadline: float, artifact: str, before, roots=(),
@@ -532,9 +546,15 @@ def run(root, change, derived: Derived, *, config, deadline: float, artifact: st
     why = "fast mode" if config.get("mode") == "fast" else "time" if left < MIN_LEFT_S else ""
     if why:
         _skip(result, derived.instances, why)
+        component_process.checkpoint()
         return result
     end = min(deadline, started + min(CAP_S, SHARE * left))
     used = 0
+
+    def in_time():
+        component_process.checkpoint()
+        if _clock() >= end:
+            raise component_process.ExecutionInterrupted("The model-free probe allowance expired")
 
     def reserve():
         nonlocal used
@@ -559,6 +579,7 @@ def run(root, change, derived: Derived, *, config, deadline: float, artifact: st
             if end - _clock() < 2 * vs.MIN_RUN_S or not reserve():
                 result.not_reached.append(dict(check=old["check_sha256"], reason="budget"))
                 continue
+            in_time()
             body = probe_custody.load(session_folder, old["check_sha256"])
             source = body.decode("utf-8")
             program = ast.parse(expanded(source))
@@ -591,6 +612,7 @@ def run(root, change, derived: Derived, *, config, deadline: float, artifact: st
 
                 activity = Activity()
                 activity.probe_runs = raw_runs
+                in_time()
                 _save(result, note, check, one, earlier, activity, session_folder, artifact, change)
         instances = derived.instances[:max(0, slots-len(result.search.notes))]
         _skip(result, derived.instances[len(instances):], "budget")
@@ -620,6 +642,7 @@ def run(root, change, derived: Derived, *, config, deadline: float, artifact: st
             _details(note, one, derived, getattr(activities[one.id], "probe_runs", []))
             if note["result"] in (vs.BEHAVIOUR_CHANGED, vs.COUNTEREXAMPLE, vs.UNCONFIRMED_FAILURE) or (
                     note["result"] == vs.CHECK_ERROR and (note.get("base") or {}).get("result") == "passed"):
+                in_time()
                 _save(result, note, checks[one.id], one, derived, activities[one.id], session_folder, artifact, change)
         for activity in [*prepared.activities, *searched.activities]:
             if activity.get("result") in ("skipped", "error", "refused") or any(
@@ -651,6 +674,8 @@ def run(root, change, derived: Derived, *, config, deadline: float, artifact: st
         _skip(result, derived.instances, "unavailable" if exc.code == ISOLATION_UNAVAILABLE else vs.stopped(exc))
     except Exception as exc:
         result.not_reached.append(dict(check="model-free probes", reason=vs.stopped(exc)))
+    finally:
+        component_process.checkpoint()
     return result
 
 
