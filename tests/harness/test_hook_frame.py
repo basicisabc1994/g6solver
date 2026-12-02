@@ -2,6 +2,8 @@
 # ruff: noqa: F811
 """Offline hook observations: real frame and typed writer, dispatch replaced at its seam."""
 from contextlib import nullcontext
+import asyncio
+import builtins
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -174,3 +176,277 @@ def test_mcp_entry_is_before_dispatch_and_poll_stays_poll(wired, monkeypatch):
         assert sf.current() is frame
     assert len(typed(events, "entry_finished")) == 1
     assert typed(events, "review_invoked") == []
+
+
+def assert_entry_pair(events, entry, status="completed"):
+    starts, finishes = typed(events, "entry_started"), typed(events, "entry_finished")
+    assert [e.data["entry"] for e in starts] == [entry]
+    assert len(finishes) == 1
+    assert finishes[0].data["start_event"] == starts[0].event_id
+    assert finishes[0].data["status"] == status
+    assert finishes[0].data["invocation_id"] == starts[0].data["invocation_id"]
+    assert starts[0].data["seq"] < finishes[0].data["seq"]
+
+
+def test_prompt_entry_surrounds_prepare_and_preserves_context(wired, monkeypatch):
+    """Moving the prompt start after prepare, or dropping its finally, must fail."""
+    frame, events, _, _, event = wired
+
+    def dispatch(*args):
+        assert [e.data["entry"] for e in typed(events, "entry_started")] == ["prompt"]
+        assert not typed(events, "entry_finished")
+        assert sf.current() is frame
+        return "scout context"
+
+    monkeypatch.setattr(loop, "prepare", dispatch)
+    assert hook.on_prompt(event) == {"hookSpecificOutput": {
+        "hookEventName": "UserPromptSubmit", "additionalContext": "scout context"}}
+    assert_entry_pair(events, "prompt")
+    assert sf.current() is None
+
+
+@pytest.mark.parametrize("failure,status", [(RuntimeError, "error"), (TimeoutError, "timeout"),
+                                           (KeyboardInterrupt, "cancelled")])
+def test_prompt_entry_finishes_with_dispatch_status(wired, monkeypatch, failure, status):
+    """Swallowing a dispatch failure or finishing it as completed must fail."""
+    _, events, _, _, event = wired
+
+    def dispatch(*args):
+        raise failure("synthetic dispatch failure")
+
+    monkeypatch.setattr(loop, "prepare", dispatch)
+    with pytest.raises(failure):
+        hook.on_prompt(event)
+    assert_entry_pair(events, "prompt", status)
+    assert sf.current() is None
+
+
+@pytest.mark.parametrize("rearmed", [False, True])
+def test_existing_prompt_has_exactly_one_entry(wired, monkeypatch, rearmed):
+    """An early return for an existing or rearmed task must still finish its entry."""
+    frame, events, _, _, event = wired
+    (frame.repo / "task.json").write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(loop, "_load", lambda *args: {"done": rearmed})
+    monkeypatch.setattr(hook, "_again", lambda *args: True)
+    assert hook.on_prompt(event) == {}
+    assert_entry_pair(events, "prompt")
+
+
+def test_rearmed_prompt_observer_binding_failure_preserves_reply(wired, monkeypatch):
+    """The optional reread after rearming must not become a required dispatch read."""
+    frame, events, _, _, event = wired
+    (frame.repo / "task.json").write_text("{}", encoding="utf-8")
+    first = hook._task(frame.repo)
+    reads = iter((first, None))
+
+    def task(*args):
+        value = next(reads)
+        if value is None:
+            raise OSError("synthetic unavailable observer binding")
+        return value
+
+    monkeypatch.setattr(hook, "_task", task)
+    monkeypatch.setattr(loop, "_load", lambda *args: {"done": True})
+    monkeypatch.setattr(hook, "_again", lambda *args: True)
+    monkeypatch.setattr(hook, "_hint", lambda *args: "existing hint")
+    assert hook.on_prompt(event) == {"hookSpecificOutput": {
+        "hookEventName": "UserPromptSubmit", "additionalContext": "existing hint"}}
+    assert not events
+
+
+@pytest.mark.parametrize("prompt", ["", " \t\n "])
+def test_blank_prompt_observes_entry_without_opening_session(wired, monkeypatch, prompt):
+    """Returning before observing blank prompts, or opening a session for them, must fail."""
+    _, events, _, _, event = wired
+
+    def unexpected(*args):
+        pytest.fail("a blank prompt must not prepare or record a task")
+
+    monkeypatch.setattr(loop, "prepare", unexpected)
+    monkeypatch.setattr(hook, "_record", unexpected)
+    assert hook.on_prompt({**event, "prompt": prompt}) == {}
+    assert [e.data["event"] for e in typed(events, "hook_observed")] == ["prompt"]
+    assert_entry_pair(events, "prompt")
+    assert not typed(events, "session_open")
+    assert not typed(events, "protected_snapshot")
+
+
+@pytest.mark.parametrize("stage,entry", [("pre", "pre_tool"), ("post", "post_tool")])
+def test_tool_entry_surrounds_observation(wired, monkeypatch, stage, entry):
+    """Omitting either tool pair or starting it after classification must fail."""
+    from g6.harness.protected_inventory import ProtectedInventory
+    from g6.self_training.merge_gate import ProtectedSet
+
+    frame, events, _, _, event = wired
+    inventory = ProtectedInventory(frame.repo, ProtectedSet(("g6/*",), ("g6/pinned.py",), complete=True),
+                                   (), "outside", ("g6/pinned.py",), "complete")
+
+    def scan():
+        assert [e.data["entry"] for e in typed(events, "entry_started")] == [entry]
+        assert not typed(events, "entry_finished")
+        assert sf.current() is frame
+        return inventory
+
+    monkeypatch.setattr(frame, "tool_inventory", scan)
+    payload = dict(event, tool_name="Write", tool_input={"file_path": "task.py", "content": "new"},
+                   tool_use_id="native-id")
+    assert (hook.on_pretool(payload) if stage == "pre" else hook.on_tool(payload)) == {}
+    assert len(typed(events, "protected_tool")) == 1
+    assert typed(events, "protected_tool")[0].data["decision"] == "allow"
+    assert_entry_pair(events, entry)
+    assert sf.current() is None
+
+
+def test_post_tool_entry_surrounds_existing_repair_advice(wired, monkeypatch):
+    """Ending the post-tool entry before its existing advice dispatch must fail."""
+    _, events, _, _, event = wired
+    monkeypatch.setattr(hook, "tool_matcher", lambda: "synthetic_tool")
+
+    def advice(name, repair):
+        assert [e.data["entry"] for e in typed(events, "entry_started")] == ["post_tool"]
+        assert not typed(events, "entry_finished")
+        return "existing repair advice"
+
+    monkeypatch.setattr(hook, "repair_line", advice)
+    assert hook.on_tool(dict(event, tool_name="synthetic_tool", tool_response={
+        "repair": {"code": "G6_E_INPUT_VALIDATION", "by": "agent"}})) == {
+            "hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": "existing repair advice"}}
+    assert_entry_pair(events, "post_tool")
+
+
+@pytest.mark.parametrize("stage,entry", [("pre", "pre_tool"), ("post", "post_tool")])
+def test_interrupted_tool_entry_finishes_cancelled(wired, monkeypatch, stage, entry):
+    """Losing a tool entry's finally during cancellation must fail."""
+    frame, events, _, _, event = wired
+
+    def interrupted():
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(frame, "tool_inventory", interrupted)
+    payload = dict(event, tool_name="Write", tool_input={"file_path": "task.py", "content": "new"})
+    with pytest.raises(KeyboardInterrupt):
+        (hook.on_pretool if stage == "pre" else hook.on_tool)(payload)
+    assert_entry_pair(events, entry, "cancelled")
+    assert sf.current() is None
+
+
+@pytest.mark.parametrize("entry", ["prompt", "pre_tool", "post_tool"])
+def test_monitor_off_preserves_hook_pairs_only(wired, monkeypatch, entry):
+    """Treating the protected-monitor switch as a general-record switch must fail."""
+    _, events, _, _, event = wired
+    monkeypatch.setenv("G6_PROTECTED_MONITOR", "off")
+    call = {"prompt": hook.on_prompt, "pre_tool": hook.on_pretool, "post_tool": hook.on_tool}[entry]
+    assert call(dict(event, tool_name="Bash", tool_input={"command": "true"})) == {}
+    assert [e.data["event"] for e in typed(events, "hook_observed")] == [entry]
+    assert_entry_pair(events, entry)
+    assert not any(e.kind in ("protected_tool", "protected_snapshot", "protected_breach") for e in events)
+
+
+@pytest.mark.parametrize("entry", ["prompt", "pre_tool", "post_tool"])
+def test_record_off_disables_hook_pairs(wired, monkeypatch, entry):
+    """The record-off control must still disable general observation."""
+    _, events, _, _, event = wired
+    monkeypatch.setenv("G6_WORKFLOW_RECORD", "off")
+    call = {"prompt": hook.on_prompt, "pre_tool": hook.on_pretool, "post_tool": hook.on_tool}[entry]
+    assert call(dict(event, tool_name="Bash", tool_input={"command": "true"})) == {}
+    assert not events
+
+
+@pytest.mark.parametrize("entry", ["prompt", "stop", "mcp"])
+@pytest.mark.parametrize("failure", ["import", "build"])
+def test_optional_frame_unavailable_preserves_dispatch(wired, monkeypatch, entry, failure):
+    """Observer import/build failures must leave dispatch, reply and record unchanged."""
+    from g6.mcp import workflow
+
+    frame, events, _, calls, event = wired
+    original = builtins.__import__
+
+    def importing(name, globals=None, locals=None, fromlist=(), level=0):
+        if name == "g6.harness" and "session_frame" in (fromlist or ()):
+            raise ImportError("synthetic unavailable frame")
+        return original(name, globals, locals, fromlist, level)
+
+    def broken(*args, **kwargs):
+        raise OSError("synthetic unavailable frame")
+
+    if failure == "import":
+        monkeypatch.setattr(builtins, "__import__", importing)
+    else:
+        monkeypatch.setattr(sf, "bind", broken)
+        monkeypatch.setattr(sf, "bound", broken)
+    if entry == "mcp":
+        dispatched = []
+        with workflow._frame_entry(str(frame.repo), frame.task, "tool_review_patch", {}):
+            dispatched.append("review")
+            assert sf.current() is None
+        assert dispatched == ["review"]
+    elif entry == "stop":
+        assert hook.on_stop(event) == {"systemMessage": "REPORT"}
+        assert calls == [None]
+    else:
+        monkeypatch.setattr(loop, "prepare", lambda *args: "unchanged context")
+        assert hook.on_prompt(event) == {"hookSpecificOutput": {
+            "hookEventName": "UserPromptSubmit", "additionalContext": "unchanged context"}}
+    assert not events
+
+
+def test_repair_rebinds_checkpoint_with_previous_state_as_parent(wired, monkeypatch):
+    """Updating turn observations without refreshing the repair binding must fail."""
+    _, events, _, _, event = wired
+    hook.on_prompt(event)
+    previous = typed(events, "state_bound")[-1]
+    monkeypatch.setattr(loop, "_patch_now", lambda *args: "d" * 64)
+    monkeypatch.setattr(loop, "advance", lambda *args, **kwargs: loop.Step(loop.CONTINUE, "repair"))
+    assert hook.on_stop(event) == {"decision": "block", "reason": "repair"}
+    states = typed(events, "state_bound")
+    assert len(states) == 2
+    assert states[-1].data["checkpoint_sha256"] == "d" * 64
+    assert states[-1].data["parent_state_event"] == previous.event_id
+    assert states[-1].data["step_index"] == 1
+    assert states[-1].data["status"] == "resumed"
+    monkeypatch.setattr(loop, "advance", lambda *args, **kwargs: loop.Step(loop.STOP, "REPORT"))
+    assert hook.on_stop(event) == {"systemMessage": "REPORT"}
+    assert len(typed(events, "state_bound")) == 2
+
+
+@pytest.mark.parametrize("repeats", [1, 2])
+def test_unbound_stop_has_after_snapshot_with_missing_baseline(wired, repeats):
+    """Dropping the unbound after snapshot or fabricating before/open must fail."""
+    frame, events, _, _, event = wired
+    for _ in range(repeats):
+        assert hook.on_stop(event) == {"systemMessage": "REPORT"}
+    snapshots = typed(events, "protected_snapshot")
+    assert [e.data["moment"] for e in snapshots] == ["after"] * repeats
+    assert all("previous_event" not in e.data and "previous_event" in e.missing for e in snapshots)
+    assert not typed(events, "session_open")
+    assert not typed(events, "state_bound")
+    assert not typed(events, "protected_breach")
+    assert frame.learning_allowed() is False
+
+
+def test_mcp_observer_import_failure_preserves_middleware_and_finisher(wired, monkeypatch):
+    """Guarding only _frame_entry leaves its middleware/finisher callers vulnerable."""
+    from g6.mcp import workflow
+
+    frame, events, _, _, _ = wired
+    middleware = []
+    workflow.install(SimpleNamespace(add_middleware=middleware.append))
+    context = SimpleNamespace(message=SimpleNamespace(name="g6_review_patch",
+        arguments={"repo": str(frame.repo), "task": frame.task}))
+    monkeypatch.setattr(workflow.adapters, "observe_call", lambda *args, **kwargs: "")
+    original = builtins.__import__
+
+    def importing(name, globals=None, locals=None, fromlist=(), level=0):
+        if name == "g6.harness" and "session_frame" in (fromlist or ()):
+            raise ImportError("synthetic unavailable frame")
+        return original(name, globals, locals, fromlist, level)
+
+    monkeypatch.setattr(builtins, "__import__", importing)
+    reply = {"ok": False, "unchanged": "synthetic refusal"}
+
+    async def dispatch(given):
+        assert given is context
+        return workflow.finishing(lambda result, job_id: result, str(frame.repo), frame.task)(reply, "job-1")
+
+    assert asyncio.run(middleware[0].on_call_tool(context, dispatch)) is reply
+    assert not events
