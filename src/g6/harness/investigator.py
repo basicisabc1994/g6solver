@@ -444,31 +444,37 @@ def _windows_component(part: str, *, final: bool) -> str:
     return part[:-1] if part.endswith(".") and not part.endswith("..") else part
 
 
-def _path_components(value: str, *, final: bool = True, deadline: float = math.inf, posix_alias: bool = False):
+def _path_components(value: str, *, final: bool = True, deadline: float = math.inf, posix_alias: bool = False,
+                     rooted_drive: str | None = None):
     """Yield lexical component prefixes and their original view offsets, without I/O."""
     start = 0
     unc = value.startswith("//")
-    namespace = value.startswith(("//?/", "//./"))
+    namespace = re.match(r"//[?.]/+", value)
     if namespace:
-        start = 4
-        unc = value[4:8].lower() == "unc/"
+        start = namespace.end()
+        unc = re.compile(r"(?i:UNC)/+").match(value, start)
         if unc:
-            start = 8
+            start = unc.end()
     drive = re.match(r"[A-Za-z][:|]", value[start:])
     if drive:
         parts = [drive.group()[0] + ":", "/"]
         start += 2
         floor = 2
+    elif not unc and rooted_drive is not None and os.name == "nt":
+        parts = [rooted_drive, "/"]
+        floor = 2
     else:
-        parts = ["//" if unc else "/"]
+        # Windows retains an empty UNC server for 3+ leading separators;
+        # extra separators after that collapse, rather than becoming //host.
+        parts = ["//", ""] if unc and not namespace and value.startswith("///") else ["//" if unc else "/"]
         # A UNC server/share is an anchor, so `..` cannot climb above its share.
         floor = 3 if unc else 1
     if os.name == "nt":
         parts[:] = [part.lower() for part in parts]
     stacks = [(parts, floor)]
-    if unc and not drive and posix_alias and not namespace:
-        # Repeated leading separators also spell a rooted POSIX path. Track its
-        # parent floor alongside the UNC floor, without scanning the path again.
+    if (unc or rooted_drive is not None) and not drive and posix_alias and not namespace:
+        # Explicit POSIX known roots retain repeated-separator aliases. This
+        # separate view never binds a UNC spelling to a Windows drive.
         stacks.append((["/"], 1))
     separators = re.compile(r"/+").match(value, start)
     if separators:
@@ -499,12 +505,12 @@ def _path_components(value: str, *, final: bool = True, deadline: float = math.i
 
 
 _PATH_START = re.compile(
-    r"(?<![\w./\\-])"
+    r"(?<![\w./\\\uff1a-])"
     # Windows url2pathname discards everything before a URL's drive letter,
     # including an authority. A second colon/pipe would make that form invalid.
-    r"(?P<uri>(?i:file:)[^:|\r\n]*?(?=[A-Za-z][:|]/)|"
-    r"(?i:file:)//localhost(?=/)|(?i:file://)(?=/)|(?i:file:)(?=//))?"
-    r"(?P<anchor>//[?.]/(?:(?i:UNC)/+|[A-Za-z]:/+)|[A-Za-z](?(uri)[:|]|:)/+|/+)")
+    r"(?P<uri>(?i:file:)[^:|]*?(?=[A-Za-z][:|]/)|"
+    r"(?i:file:)//localhost(?=/)|(?i:file:///)(?=//)|(?i:file://)(?=/)|(?i:file:)(?=//))?"
+    r"(?P<anchor>//[?.]/+(?:(?i:UNC)/+|[A-Za-z]:/+)|[A-Za-z](?(uri)[:|]|:)/+|/+)")
 
 
 def _public_text(value: str, roots=(), *, scrub: bool = True, deadline: float = math.inf) -> str:
@@ -513,6 +519,7 @@ def _public_text(value: str, roots=(), *, scrub: bool = True, deadline: float = 
 
         value = _seen(value).masked()
     canonical, literal = [], []
+    workspace_drive = None
     for root in map(str, roots):
         _tick(deadline)
         root = root.replace("\\", "/")
@@ -527,6 +534,10 @@ def _public_text(value: str, roots=(), *, scrub: bool = True, deadline: float = 
             for parts, _, _ in _path_components(root_view[begin:], deadline=deadline):
                 pass
             canonical.append(tuple(parts))
+            # Callers supply workspaces before the repository. Bind a rooted
+            # spelling once, to the first known drive, never to every root.
+            if workspace_drive is None and len(parts) > 1 and parts[1] == "/":
+                workspace_drive = parts[0]
             if "%" in root:
                 literal.append(tuple(parts))
     for decode, known_roots in ((True, canonical), (False, literal)):
@@ -548,7 +559,7 @@ def _public_text(value: str, roots=(), *, scrub: bool = True, deadline: float = 
             end = None
             prefixes = {}
             for parts, component_start, component_end in _path_components(
-                    path, final=final, deadline=deadline, posix_alias=True):
+                    path, final=final, deadline=deadline, posix_alias=True, rooted_drive=workspace_drive):
                 states = prefixes.setdefault(parts[0], [[] for _ in known_roots])
                 for known, equal in zip(known_roots, states):
                     # Each yield pushes one component after zero or more pops.
@@ -617,7 +628,7 @@ def _prepare(change, issue: str, report: InvestigationReport) -> tuple[str, str]
 
 def _request(change, workspace, issue, diff, instruction, number, seconds, report, context, *, roots=None,
              deadline: float = math.inf) -> RoundRequest:
-    """Build one request from masked, bounded copies; operational paths never enter its data."""
+    """Build masked, bounded prompt data; host-only fields retain operational paths."""
     roots = (workspace, change.repo) if roots is None else roots
 
     def clean(value, *, scrub=True):
