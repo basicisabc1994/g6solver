@@ -27,7 +27,7 @@ from g6.core.ledger import digest
 from g6.harness.workflow import policy
 from g6.harness.workflow._store import Chain, RecordOff, RecordUnreadable, admit, plain, write_whole
 from g6.harness.workflow.record import (ANNOTATION_KINDS, TIME_FORMAT, Event, EventRefused, ProjectRecord, event_id,
-                                workflow_source)
+                                cleanup_ids, workflow_source)
 from g6.workforce.receipt_store import _locked
 
 INSPECTION_SCHEMA = "workflow.inspection.v1"
@@ -209,6 +209,33 @@ def _kept(scope: str) -> list[str]:
 
 
 def delete(project: str, *, scope: str, ident: str = "", by: str, now: datetime | None = None) -> dict:
+    """Apply the storage policy to both repository identities; a failed removal never reports deletion."""
+    results = []
+    try:
+        for one in cleanup_ids(project):
+            root = ProjectRecord(one).root
+            if one != project and not root.exists():
+                continue
+            result = _delete_one(one, scope=scope, ident=one if scope == 'project' and ident == project else ident,
+                                 by=by, now=now)
+            if one != project and scope == 'project' and result['status'] == 'deleted':
+                shutil.rmtree(root)  # only the current id keeps the policy's minimal receipt
+            results.append(result)
+    except OSError:
+        return {'status': 'incomplete', 'removed': 0,
+                'why': 'a record folder could not be removed; nothing is reported as deleted'}
+    failed = next((r for r in results if r['status'] == 'incomplete'), None)
+    if failed is not None:
+        return failed
+    done = [r for r in results if r['status'] == 'deleted']
+    if not done:
+        return results[0]
+    return {**done[0], 'removed': sum(r['removed'] for r in done),
+            **({'unreadable_removed': sorted({name for r in done for name in r.get('unreadable_removed', [])})}
+               if any(r.get('unreadable_removed') for r in done) else {})}
+
+
+def _delete_one(project: str, *, scope: str, ident: str = "", by: str, now: datetime | None = None) -> dict:
     """Remove one run, one task or the whole project record, with the export that depended on it, and leave one
     receipt. A run's or task's files go whole, and every entry bound to that run or task in the project's other files
     (``policy.DELETION``) is removed; what is kept by design is named in the reply (``kept``). ``by`` is who asked
@@ -253,6 +280,14 @@ def delete(project: str, *, scope: str, ident: str = "", by: str, now: datetime 
 
 
 def expire(project: str, *, now: datetime | None = None) -> dict:
+    """Expire both repository identities without exposing older records to new reads."""
+    results = [_expire_one(one, now=now) for one in cleanup_ids(project)]
+    removed = sum(r['removed'] for r in results)
+    result = next((r for r in results if r['removed']), results[0])
+    return {**result, 'removed': removed}
+
+
+def _expire_one(project: str, *, now: datetime | None = None) -> dict:
     """Remove what is past its period under the storage policy: a chained file goes whole once its newest entry is
     past the period for its kind; the export and old receipts likewise. One receipt when anything was removed."""
     record, moment, removed = ProjectRecord(project), _now(now), 0

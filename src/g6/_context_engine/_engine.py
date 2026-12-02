@@ -34,6 +34,7 @@ import os
 import secrets
 import shutil
 from collections.abc import Callable, Sequence
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -780,6 +781,28 @@ def refresh(acc: Access, registration_id: str | None = None, *, clock: Clock = _
 
 
 def delete(acc: Access, registration_id: str, *, complete: bool = False, attribution: str = "") -> dict[str, Any]:
+    """Remove a registration under both repository ids; only deletion may open the pre-upgrade store."""
+    from g6.harness.workflow.record import legacy_project_id
+
+    binding = bound(acc.binding)
+    bindings = [binding]
+    if (binding.start is not None
+            and cloud_consent.repository_source(binding.start).partition(':')[2] == binding.project):
+        legacy = legacy_project_id(binding.start)
+        if legacy != binding.project:
+            bindings.append(replace(binding, project=legacy))
+    targets = [one for one in bindings if ProjectStore(one).registration(registration_id) is not None]
+    if not targets:
+        targets = [binding]  # preserve the ordinary unknown-source refusal
+    replies = [_delete_one(replace(acc, binding=one), registration_id, complete=complete, attribution=attribution)
+               for one in targets]
+    held = [item for reply in replies for item in reply.get('held_elsewhere', [])]
+    return {**replies[0], **({'held_elsewhere': held} if held else {}),
+            'note': "The source is removed from G6's search on this machine. " + held_sentence(held)
+                    + "Text already delivered to a client or a model cannot be recalled."}
+
+
+def _delete_one(acc: Access, registration_id: str, *, complete: bool = False, attribution: str = "") -> dict[str, Any]:
     """Delete a source after the person accepted the deletion dialog. It is denied at once (a tombstone first), every
     sharing grant for it is revoked, and the index is rebuilt without it. With ``complete``, after that publication
     the audit copies, the snapshots, the membership records and every preview listing of its folder go too, every
