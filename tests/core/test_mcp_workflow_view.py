@@ -196,9 +196,11 @@ def test_the_stop_hook_shows_the_report_first_and_the_block_only_with_the_grant(
     runs = {}
     for e in events:
         runs.setdefault(e.run, []).append(e.kind)
+    # LEAD NOTE 2026-12-02 (ruling W4R1-6, W4.md:28): each Stop with no bound prompt also records an after
+    # protected_snapshot (no invented before, no session_open), once per Stop, after its entry pair.
     assert sorted(runs.values()) == sorted([
         ["run_started", "loop_ended", "report_returned"],                       # the same stop, replayed: once
-        ["run_started"] + ["hook_observed", "entry_started", "entry_finished"] * 2])
+        ["run_started"] + ["hook_observed", "entry_started", "entry_finished", "protected_snapshot"] * 2])
     # a turn handed back to the agent, and a stop with no report, carry no block
     assert _stop_hook(repo, tmp_path, monkeypatch, loop.Step(loop.CONTINUE, text="repair this")) == {
         "decision": "block", "reason": "repair this"}
