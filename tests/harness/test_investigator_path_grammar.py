@@ -21,7 +21,7 @@ import os
 from pathlib import Path, PureWindowsPath
 import re
 import time
-from urllib.parse import unquote
+from urllib.parse import quote, unquote
 from urllib.request import url2pathname
 
 import pytest
@@ -304,6 +304,25 @@ def prose_cases():
         yield ("C:/a /project",), "C:", ((True, "C:/" + "a /z/../../" * n + "a /project"),)
 
 
+def restart_cases():
+    # FR67-1: a route continuing the URL/namespace body cannot hide a later
+    # independent D3 start. Include two decoding levels and mixed separators.
+    root = "C:/Review/Person Name/project"
+    for first, route, separator, encoding, distinct in product(
+            ("", "file:///C:/scratch ", "//?/C:/scratch ", "//./C:/scratch ",
+             "https://example.test/x "), ("/other", "/api/users"),
+            (" ", "\t", "; "), (0, 1, 2, "mixed"), (False, True)):
+        later = "/Review/" + ("other" if distinct else "Person Name") + "/project"
+        if encoding == "mixed":
+            later = later.replace("/Review/", "/Review%252f").replace(" ", "%20")
+        else:
+            for _ in range(encoding):
+                later = quote(later, safe="")
+        yield ("C:/scratch", root), "C:", (
+            (first.startswith(("file:", "//")), first.rstrip()), (False, " " if first else ""),
+            (True, route), (False, separator), (True, later))
+
+
 def policy_expected(masked, roots=()):
     """Independent regex oracle for the B4R-D3 residual grammar.
 
@@ -344,7 +363,8 @@ def policy_expected(masked, roots=()):
                         or view[pair.start() - 1] in ",;:([{<\"'=|")
             if boundary and (scheme is None or scheme[1].lower() == "file"):
                 return "[withheld: this text named a local path G6 could not mask exactly]"
-        for rooted in re.finditer(r"(?:^|[\s,;:([{<\"'=|])[/\\]([^/\\ ][^\r\n\t,;:([{<\"'=|]*)", view):
+        # Look ahead so a component run cannot consume a later eligible start.
+        for rooted in re.finditer(r"(?=(?:^|[\s,;:([{<\"'=|])[/\\]([^/\\ ][^\r\n\t,;:([{<\"'=|]*))", view):
             parts = tuple(re.split(r"[/\\]+", rooted[1].casefold()))
             terminal = parts[:-1] + (parts[-1].partition(" ")[0],)
             if any(parts[:k] in prefixes or terminal[:k] in prefixes for k in (1, 2)):
@@ -449,6 +469,20 @@ def test_generated_spellings_agree_with_windows(record_property):
                                           for is_path, value in fields), roots)
         masked = inv._public_text(text, roots, scrub=False, workspace_drive=drive)
         if masked != expected:
+            failures.append((roots, drive, text, masked, expected))
+        count += 1
+    for roots, drive, fields in restart_cases():
+        text = "".join(value for _, value in fields)
+        exact = policy_expected("".join(oracle_mask(roots, drive, value) if is_path else value
+                                        for is_path, value in fields), roots)
+        # FR67-1 permits the residual check to withhold if the earlier exact
+        # URL/namespace candidate retains the later independent start. Derive
+        # that alternative from authored bytes, never from production output.
+        retained = policy_expected(oracle_mask(roots, drive, fields[0][1])
+                                   + "".join(value for _, value in fields[1:]), roots)
+        expected = (exact, retained)
+        masked = inv._public_text(text, roots, scrub=False, workspace_drive=drive)
+        if masked not in expected:
             failures.append((roots, drive, text, masked, expected))
         count += 1
     elapsed = time.monotonic() - started

@@ -179,6 +179,58 @@ def test_shared_check_serves_every_surface(monkeypatch):
     assert surfaces(monkeypatch, "plain prose") == ("checked",) * 4
 
 
+@pytest.mark.parametrize("first", ["", "file:///C:/scratch ", "//?/C:/scratch ",
+                                    "//./C:/scratch ", "https://example.test/x "])
+@pytest.mark.parametrize("encoding", [0, 1, 2, "mixed"])
+@pytest.mark.parametrize("separator", [" ", "\t", "; "])
+@pytest.mark.parametrize("route", ["/other", "/api/users"])
+def test_fr67_independent_root_after_route_on_every_surface(monkeypatch, first, encoding, separator, route):
+    later = "/Review/Person Name/project"
+    if encoding == "mixed":
+        later = "/Review%252fPerson%20Name/project"
+    else:
+        for _ in range(encoding):
+            later = quote(later, safe="")
+    # The URL/namespace exact pass may retain the later start inside its body.
+    # D3 must still inspect it independently of the earlier route continuation.
+    masked_first = {"": "", "file:///C:/scratch ": "file:///[LOCAL PATH] ",
+                    "//?/C:/scratch ": "[LOCAL PATH] ", "//./C:/scratch ": "[LOCAL PATH] ",
+                    "https://example.test/x ": "https://example.test/x "}[first]
+    exact = masked_first + route + separator + "[LOCAL PATH]"
+    assert all(value in (NOTICE, exact)
+               for value in surfaces(monkeypatch, first + route + separator + later))
+
+
+@pytest.mark.parametrize("encoding", [0, 1, 2, "mixed"])
+def test_fr67_distinct_later_root_keeps_every_surface(monkeypatch, encoding):
+    later = "/Review/other/project"
+    if encoding == "mixed":
+        later = "/Review%252fother/project"
+    else:
+        for _ in range(encoding):
+            later = quote(later, safe="")
+    text = "file:///C:/scratch /api/users " + later
+    assert surfaces(monkeypatch, text) == ("file:///[LOCAL PATH] /api/users " + later,) * 4
+
+
+def test_fr67_fresh_start_preserves_space_bearing_continuation():
+    # At the second slash both the original trailing-space component and a
+    # fresh rooted start are eligible. Retaining only the new start loses D3.
+    assert inv._withhold_rooted_paths("/Review /Person Name/x", {("review ", "person name")}) == NOTICE
+
+
+@pytest.mark.parametrize("author", [ROOT, "unknown"])
+def test_fr67_rejected_author_family_is_empty(author):
+    report = inv.investigate(SimpleNamespace(repo=Path(ROOT)),
+        {"issue": "plain prose", "author_family": author},
+        session_factory=inv.SessionFactory({}),
+        budget=inv.InvestigationBudget(max_rounds=1, wall_s=12))
+    assert report.stop_reason == "unknown author family"
+    assert report.families["author"] == ""
+    if author == ROOT:
+        assert author not in report.model_dump_json() + report.markdown()
+
+
 @pytest.mark.parametrize("unit", ["/", "%2f", "file:", "a:", "/unrelated/x ", "/unrelated "])
 def test_check_work_is_linear(monkeypatch, unit):
     original = inv._rooted_path_view
