@@ -110,7 +110,9 @@ def test_a_default_stop_runs_the_model_free_review_and_shows_its_report(repo, no
     assert "model-free" in message and "seconds" in message and "untested" in message
     assert f"{loop.CRITIC_LINE}=codex" in message and "Nothing was tested" not in message
     assert reviewed == [(repo.resolve(), {"task": "fix the parser", "base": git(repo, "rev-parse", "HEAD"),
-                                          "requirements": [{"id": "task", "text": "fix the parser", "checks": []}],
+                                          # LEAD NOTE 2026-12-02 (ruling W1B-R; w_specs/W1.md:15,31,68): the
+                                          # caller sends no requirement; review_patch adds the default preservation.
+                                          "requirements": [],
                                           # LEAD NOTE 2026-12-01 (R-F1 point 1 / D-1): default review asks no proposer
                                           "timeout_s": loop.REVIEW_S, "search": {"propose": False}})]
     assert no_model == []

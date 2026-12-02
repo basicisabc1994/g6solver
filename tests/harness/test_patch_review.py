@@ -212,7 +212,10 @@ def test_no_stated_requirement_is_insufficient_evidence(repo, monkeypatch):
     runs = Recorded(monkeypatch, {("test_calc.py",): result([ADD, NEGATIVE])})
     got = review(repo, [], claim="All tests pass.")
     assert got["assessment"]["outcome"] == "insufficient_evidence"
-    assert "no_requirement_stated" in _reasons(got)
+    # LEAD NOTE 2026-12-02 (ruling W1B-R; w_specs/W1.md:14,15,31,68): with no stated requirement, review_patch adds
+    # the default preservation requirement, which is present and not established here.
+    preserve = _requirement(got, "g6-default-preserve")
+    assert preserve["origin"] == "default_preserve" and preserve["status"] != "passed_on_stated_checks"
     assert runs.calls == [("in_place", ("test_calc.py",))]   # tier 1 had nothing to run; tier 2 still ran
 
 
