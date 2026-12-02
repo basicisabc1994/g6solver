@@ -44,6 +44,27 @@ def surfaces(monkeypatch, text, workspace=None, repo=ROOT):
             feedback.results[0]["probe"]["rationale"], refused.refused[0]["reason"])
 
 
+@pytest.mark.parametrize("name", ["file", "Profile"])
+@pytest.mark.parametrize("separator", ["/", "\\"])
+@pytest.mark.parametrize("levels", [0, 1, 2])
+def test_fu4_masked_file_suffix_finishes_protected_component(monkeypatch, name, separator, levels):
+    text = separator + "Accounts" + separator + name + ":[LOCAL PATH]"
+    for _ in range(levels):
+        text = quote(text, safe="")
+    assert surfaces(monkeypatch, text, workspace=Path("//other/safe/scratch"),
+                    repo=f"C:/Accounts/{name}/private") == (NOTICE,) * 4
+
+
+@pytest.mark.parametrize("levels", [0, 1])
+def test_fu4_exact_mask_leaves_protected_component_before_colon(monkeypatch, levels):
+    workspace = Path("//other/safe/scratch")
+    text = "/Accounts/CaseFile:" + workspace.as_posix()
+    for _ in range(levels):
+        text = quote(text, safe="")
+    assert surfaces(monkeypatch, text, workspace=workspace,
+                    repo="C:/Accounts/CaseFile/private") == (NOTICE,) * 4
+
+
 @pytest.mark.parametrize("name", PUNCTUATION_NAMES)
 @pytest.mark.parametrize("encoding", [0, 1, 2, "mixed", "namespace"])
 @pytest.mark.parametrize("binding", ["unbound", "repo-drive", "workspace"])
