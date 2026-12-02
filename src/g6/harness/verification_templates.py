@@ -526,9 +526,17 @@ class Tree:
 
     @classmethod
     def read(cls, root: Path, change: repo_tests.Change, deadline: float | None = None,
-             roots: tuple[str, ...] = ()) -> Tree:
-        known = repo_tests._paths(repo_tests._git(root, "ls-files", "-co", "--exclude-standard", "-z"))
-        at_base = repo_tests._paths(repo_tests._git(root, "ls-tree", "-r", "-z", "--name-only", change.base_commit))
+             roots: tuple[str, ...] = (), *, bounded: bool = False) -> Tree:
+        def git(*args):
+            if bounded and deadline is not None:
+                left = deadline - _clock()
+                if left <= 0:
+                    raise Inapplicable(OUT_OF_TIME)
+                return repo_tests._git(root, *args, timeout_s=left)
+            return repo_tests._git(root, *args)
+
+        known = repo_tests._paths(git("ls-files", "-co", "--exclude-standard", "-z"))
+        at_base = repo_tests._paths(git("ls-tree", "-r", "-z", "--name-only", change.base_commit))
         return cls(root, change, frozenset(known), frozenset(at_base), deadline=deadline, roots=tuple(roots))
 
     def folders(self) -> tuple[str, ...]:
@@ -1637,7 +1645,8 @@ def compiled_check(root: Path, one: TemplateInstance, data: dict, notes: list[st
 
 
 def prepare(root: Path, change: repo_tests.Change, instances: list[TemplateInstance], *,
-            enabled: bool = True, deadline: float | None = None, roots: tuple[str, ...] = ()) -> Prepared:
+            enabled: bool = True, deadline: float | None = None, roots: tuple[str, ...] = (),
+            bounded: bool = False) -> Prepared:
     """Each instance checked against the tree and, where it applies, compiled and placed (or, for the structural
     template, checked): reading files only (the review calls it after tier 1, so it never takes tier 1's time), and
     the structural check no further than ``deadline`` (the review's, on ``_clock``); names resolve in the review's
@@ -1650,7 +1659,8 @@ def prepare(root: Path, change: repo_tests.Change, instances: list[TemplateInsta
     if not enabled:
         found.activities = [{**_listing(one), "result": "skipped", "reason": TEMPLATES_OFF} for one in instances]
         return found
-    tree = found.tree = Tree.read(root, change, deadline, roots)
+    tree = found.tree = (Tree.read(root, change, deadline, roots, bounded=True) if bounded else
+                         Tree.read(root, change, deadline, roots))
     for one in instances:
         definition = REGISTRY[one.template]
         try:

@@ -1477,12 +1477,16 @@ def _assess(root, change, stated, ids, stated_ids, norm, before, artifact, task,
         reason("evidence", "patch_imports_missing_module", MISSING_IMPORT_REASON.format(names=", ".join(missing)))
     asks = [*(MISSING_IMPORT_ASK.format(name=name) for name in missing), *asks]
     follow_ups = [*asks, *_at_base(change, stated, norm, verdicts, deadline, reasons, runs, skipped, unknowns, roots)]
-    from g6.harness import model_free_probes
+    mf = None
+    if (os.environ.get("G6_W1_MODEL_FREE_PROBES", "").lower() == "on"
+            and os.environ.get("G6_W1_REVIEW", "").lower() != "off"
+            and (config or {}).get("templates", True)):
+        from g6.harness import model_free_probes
 
-    mf = model_free_probes.stage(root, change, config=config or {}, deadline=deadline, artifact=artifact,
-        before=before, roots=roots, executed=[*present, *(derived if second else ())],
-        room=20-len(instances)-len(proposed), skip="prior non-accept" if any(
-            r["stage"] in ("integrity", "tier_1", "tier_2") for r in reasons) else "")
+        mf = model_free_probes.stage(root, change, config=config or {}, deadline=deadline, artifact=artifact,
+            before=before, roots=roots, executed=[*present, *(derived if second else ())],
+            room=20-len(instances)-len(proposed), skip="prior non-accept" if any(
+                r["stage"] in ("integrity", "tier_1", "tier_2") for r in reasons) else "")
     search = None
     formal = None
     # Each search stage through _stage: what G6's own work raises is its activity's error, never the review's (I2).

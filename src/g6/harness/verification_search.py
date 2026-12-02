@@ -918,6 +918,9 @@ def search(change: repo_tests.Change, checks: list[ProposedCheck], placed: dict[
         except (component_process.ExecutionInterrupted, component_process.ContainmentFailure, repo_tests.RepoRefused):
             raise   # an operator stop, unconfirmed cleanup or a refusal (no boundary) still reaches the door
         except Exception as exc:
+            if not origin.note_only:
+                # 070c9285's local `stopped` boolean raised here. Preserve that stage output for ordinary checks.
+                raise TypeError("'bool' object is not callable") from exc
             activity.update(result="error", reason=stopped(exc), stopped=f"the check {one.id}")
             if origin.note_only:
                 done.notes.append({"check": one.id, "template": origin.template, "result": "error",
@@ -1277,15 +1280,19 @@ def completion(evaluated: list[dict], receipts: list[dict], runs: list[dict], sk
                        "code": found["code"], "detail": found["detail"], "reproduction": reproduction})
     proposed = [a for a in done.activities if not a.get("note_only")] if done else []
     structural = list(templates.structural) if templates is not None else []
-    from g6.harness import model_free_probes
-
     held_structural = [s for s in structural if s["activity"].get("note_only")]
     structural = [s for s in structural if not s["activity"].get("note_only")]
     held_activities = [a for a in [*(done.activities if done else []),
         *(templates.activities if templates is not None else [])] if a.get("note_only")]
-    held_notes = [*(done.notes if done else []), *(model_free_probes.structural_note(s) for s in held_structural)]
+    held_notes = list(done.notes if done else [])
     held_skips = [{"check": a["check"], "reason": a.get("reason", "not compared")} for a in held_activities
                   if a["result"] in ("error", "skipped", "refused")]
+    probe_notes = {}
+    if held_structural or held_notes or held_skips:
+        from g6.harness import model_free_probes
+
+        held_notes.extend(model_free_probes.structural_note(s) for s in held_structural)
+        probe_notes = {"probe_notes": model_free_probes.ProbeNotes(held_notes, held_skips)}
     unconfirmed = [{"check": s["id"], "requirement": s["requirement"], "provenance": s["contract_provenance"],
                     "result": s["verdict"], "code": REASONS[COUNTEREXAMPLE], "detail": s["detail"],
                     "reproduction": {**s["reproduction"], "artifact_digest": artifact, "base_commit": base_commit}}
@@ -1327,5 +1334,5 @@ def completion(evaluated: list[dict], receipts: list[dict], runs: list[dict], sk
             "activities": [*activities, *(proposals.activities if proposals else []), *proposed,
                            *((a for a in templates.activities if not a.get("note_only")) if templates is not None else ()),
                            *mutations, *stopped],
-            **({"probe_notes": model_free_probes.ProbeNotes(held_notes, held_skips)} if held_notes or held_skips else {}),
+            **probe_notes,
             **({"model_exchanges": list(proposals.exchanges)} if proposals else {})}

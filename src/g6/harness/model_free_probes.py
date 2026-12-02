@@ -519,7 +519,7 @@ def _person_report(folder, artifact, result):
 
 def run(root, change, derived: Derived, *, config, deadline: float, artifact: str, before, roots=(),
         attempts=None, session_folder: Path | None = None, retained=(), started=None) -> Result:
-    """Run on the existing runner under a hard local budget. No optional stage can refuse a review."""
+    """Run on the existing runner under a hard local budget. Local exhaustion is a note; enclosing controls propagate."""
     result = Result(not_reached=list(derived.not_reached), decisions=list(derived.decisions))
     started = _clock() if started is None else started
     left = deadline - started
@@ -539,7 +539,8 @@ def run(root, change, derived: Derived, *, config, deadline: float, artifact: st
         used += 1
         return True
 
-    try:
+    def work():
+        nonlocal retained
         # Retained checks have priority and share the same six slots and ten attempts.
         slots = min(MAX_INSTANCES, max(0, derived.room))
         retained = list(retained)
@@ -587,7 +588,16 @@ def run(root, change, derived: Derived, *, config, deadline: float, artifact: st
                 _save(result, note, check, one, earlier, activity, session_folder, artifact, change)
         instances = derived.instances[:max(0, slots-len(result.search.notes))]
         _skip(result, derived.instances[len(instances):], "budget")
-        prepared = result.prepared = vt.prepare(Path(root), change, instances, deadline=end, roots=roots)
+        prepare_end = min(end, _clock() + 2)
+        if _clock() >= prepare_end:
+            _skip(result, instances, "time")
+            return True
+        prepared = repo_tests.within(prepare_end-_clock(), lambda: vt.prepare(
+            Path(root), change, instances, deadline=prepare_end, roots=roots, bounded=True))
+        if prepared is None:
+            _skip(result, instances, "time")
+            return True
+        result.prepared = prepared
         for structural in prepared.structural:
             # This path never enters patch_review's structural evidence loop.
             result.search.notes.append({**structural_note(structural),
@@ -613,13 +623,21 @@ def run(root, change, derived: Derived, *, config, deadline: float, artifact: st
                 result.not_reached.append(dict(check=activity["check"], reason=why))
                 result.decisions.append(dict(check=activity["check"],
                     template=activity.get("template", "").replace(".", "_"), status="skipped", reason=why))
+        return True
+
+    try:
+        if _clock() >= end or repo_tests.within(end-_clock(), work) is None:
+            _skip(result, derived.instances, "time")
+            if not derived.instances:
+                result.not_reached.append(dict(check="model-free probes", reason="time"))
     except LETS_THROUGH:
         raise
     except repo_tests.RepoRefused as exc:
         _skip(result, derived.instances, "unavailable" if exc.code == ISOLATION_UNAVAILABLE else vs.stopped(exc))
     except Exception as exc:
         result.not_reached.append(dict(check="model-free probes", reason=vs.stopped(exc)))
-    _person_report(session_folder, artifact, result)
+    if _clock() < end:
+        _person_report(session_folder, artifact, result)
     return result
 
 
@@ -636,7 +654,7 @@ def stage(root, change, *, config, deadline, artifact, before, roots=(), execute
     end = min(deadline, started + min(CAP_S, SHARE * (deadline-started)))
     try:
         def read():
-            tree = vt.Tree.read(Path(root), change, min(deadline, started+2), tuple(roots))
+            tree = vt.Tree.read(Path(root), change, min(end, started+2), tuple(roots), bounded=True)
             return derive(tree, change, requirement_id=RESERVED_REQUIREMENT, executed=frozenset(executed),
                           deadline=min(deadline, started+2), room=room)
         derived = repo_tests.within(max(0.001, min(2, deadline-started)), read)
@@ -667,7 +685,7 @@ def notes(result):
 
 
 def leads(result, max_chars=1500):
-    """Observation-only W1b pack; no repository prose or compiled source crosses this seam."""
+    """Observation-only W1b pack of bounded repository-controlled literal data; no compiled source crosses."""
     found = []
     for note in result.search.notes:
         differences = list(note.get("differences", []))
