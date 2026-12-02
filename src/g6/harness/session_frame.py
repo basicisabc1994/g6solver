@@ -291,6 +291,7 @@ class Frame:
     _full_composition = None
     _last_observation_at = None
     _reusable_observation = None
+    _snapshot_moment = None
 
     def __init__(self, boundary, repo, task, *, client="unknown", protection_root=None, attachments=None):
         self._boundary = _Boundary(boundary.record, boundary.task, boundary.run,
@@ -304,6 +305,8 @@ class Frame:
         self._breached = False
         self._entries = Counter()
         self._entry_lock = threading.Lock()
+        self._tool_protection = None
+        self._tool_inventory_lock = threading.Lock()
         if attachments is not None:
             self._restore()
 
@@ -542,8 +545,9 @@ class Frame:
                     return manifest
             except Exception:
                 pass
-        inventory = protection.compose_protected_set(self.protection_root, attachments=self.attachments,
-                                                     workflow_root=self.boundary.record.root.parent)
+        inventory = (self.tool_inventory() if self._snapshot_moment == "before" else
+            protection.compose_protected_set(self.protection_root, attachments=self.attachments,
+                                             workflow_root=self.boundary.record.root.parent))
         manifest = protection.scan_manifest(inventory)
         self._full_composition = inventory, manifest
         if inventory.status == "complete" and manifest.status == "complete":
@@ -551,9 +555,63 @@ class Frame:
         return manifest
 
     def tool_inventory(self):
-        """Refresh the existing union; tool observations never freeze a smaller scope."""
-        return protection.compose_protected_set(self.protection_root, attachments=self.attachments or (),
-                                                workflow_root=self.boundary.record.root.parent)
+        """Freeze classification scope once per session; snapshot scans still refresh it.
+
+        Native hooks reconstruct Frames in separate processes. Keep this memo separate
+        from snapshot state: a tool-only composition establishes no before attestation.
+        """
+        from g6.harness.workflow._store import plain, write_whole
+
+        with self._tool_inventory_lock:
+            if self._tool_protection is not None:
+                return self._tool_protection
+            path = self._tool_inventory_path()
+            with typed_writer._locked(path.with_name(path.name + policy.SESSION_WRITER)):
+                binding = digest(["g6.session_frame.tool_inventory.v1", self.boundary.record.project,
+                    self.session_id, str(self.protection_root.absolute()),
+                    str(self.boundary.record.root.parent.absolute()), self.attachments or ()])
+                if plain(path):
+                    if plain_file(path).st_size > _MAX_MANIFEST_BYTES:
+                        raise ValueError("oversized tool inventory")
+                    with path.open("rb") as handle:
+                        body = json_value(handle.read(_MAX_MANIFEST_BYTES + 1))
+                    if (type(body) is not dict or set(body) != {
+                            "binding", "policy", "patterns", "bound", "complete", "attachments", "paths", "status", "unsafe"}
+                            or body["binding"] != binding or body["status"] not in ("complete", "incomplete", "unsafe")
+                            or type(body["complete"]) is not bool or type(body["policy"]) is not bool
+                            or any(type(body[key]) is not list or any(type(word) is not str for word in body[key])
+                                   for key in ("patterns", "bound", "attachments", "paths", "unsafe"))
+                            or body["paths"] != sorted(set(body["paths"]))
+                            or any(not typed_schema.accepts("H", value) for value in body["unsafe"])
+                            or body["status"] == "complete" and (not body["policy"] or not body["complete"])):
+                        raise ValueError("damaged tool inventory")
+                    inventory = protection.ProtectedInventory(self.protection_root.absolute(),
+                        ProtectedSet(tuple(body["patterns"]), tuple(body["bound"]), complete=body["complete"])
+                            if body["policy"] else None,
+                        tuple(body["attachments"]), str(self.boundary.record.root.parent.absolute()),
+                        tuple(body["paths"]), body["status"], tuple(body["unsafe"]))
+                else:
+                    saved = self._full_composition or self._composition or self._load_inventory()
+                    inventory = saved[0] if saved is not None else protection.compose_protected_set(
+                        self.protection_root, attachments=self.attachments or (),
+                        workflow_root=self.boundary.record.root.parent)
+                    # Preserve incomplete/unsafe observations too; retrying must not
+                    # repeatedly discover imports in the same bound session.
+                    body = canonical(dict(binding=binding, policy=inventory.policy is not None,
+                        patterns=list(inventory.policy.patterns) if inventory.policy else [],
+                        bound=list(inventory.policy.bound) if inventory.policy else [],
+                        complete=inventory.policy.complete if inventory.policy else False,
+                        attachments=list(inventory.attachments), paths=list(inventory.paths),
+                        status=inventory.status, unsafe=list(inventory.unsafe)))
+                    if len(body.encode("utf-8")) > _MAX_MANIFEST_BYTES:
+                        raise ValueError("oversized tool inventory")
+                    plain(path.with_name(path.name + ".part"))
+                    write_whole(path, body)
+                self._tool_protection = inventory
+                return inventory
+
+    def _tool_inventory_path(self):
+        return self._inventory_path().with_suffix(".tool.json")
 
     def _state_path(self):
         home = state_path()
@@ -760,13 +818,19 @@ class Frame:
             if moment == "before" and self._baseline and self._baseline[1].status in _STORED:
                 return SnapshotObservation(WriteResult("duplicate", self._baseline[1].event_id))
             if moment in ("after", "pre_learning") and (
-                    not self._state_valid or not self._baseline or self._baseline[1].status not in _STORED
-                    or self._baseline[0].status != "complete"):
+                    not self._state_valid or (self._baseline is None and moment != "after")
+                    or (self._baseline is not None and (self._baseline[1].status not in _STORED
+                        or self._baseline[0].status != "complete"))):
                 return SnapshotObservation(_missing())
-            manifest = self._scan()
-            previous = self._previous
+            self._snapshot_moment = moment
+            try:
+                manifest = self._scan()
+            finally:
+                self._snapshot_moment = None
+            previous = self._previous if self._baseline is not None else None
             newest = self._newest
-            if (restored and newest is not None and (not previous or previous[1].event_id != newest.event_id)
+            if (restored and self._baseline is not None and newest is not None
+                    and (not previous or previous[1].event_id != newest.event_id)
                     and manifest.status == "complete" and newest.data["status"] in ("complete", "changed")
                     and newest.data["set_sha256"] == manifest.set_sha256
                     and newest.data["manifest_sha256"] == manifest.sha256

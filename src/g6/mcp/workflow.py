@@ -115,7 +115,11 @@ def _viewed(reply: Any, repo: str, task: str, where: tuple[str, ...], **given: A
 def _frame_entry(repo, task, entry, args, *, frame=None, recover=True):
     """Use an exact coding-session binding; an unattributed call creates none."""
     from g6.core.ledger import digest
-    from g6.harness import session_frame as frames
+    try:
+        from g6.harness import session_frame as frames
+    except Exception:  # the optional observer cannot prevent an MCP dispatch
+        yield None
+        return
 
     try:
         if not policy.enabled()[0]:
@@ -144,11 +148,14 @@ def finishing(finish: Any, repo: str, task: str, intent: Any = None) -> Any:
     notes = {}
     contexts = {}
     shapes = {}
-    from g6.harness import session_frame as frames
-
     # Jobs copy this request's context. Keep its exact attribution for callbacks,
     # even if another prompt binds another task while the job is running.
-    frame = frames.current()
+    try:
+        from g6.harness import session_frame as frames
+
+        frame = frames.current()
+    except Exception:
+        frame = None
 
     def refresh(reply: Any, job_id: str, *, include_view: bool = True, detail: str | None = None) -> Any:
         note = notes.get(job_id, "")
@@ -307,7 +314,10 @@ def install(server: Any) -> None:
                     repo, task, frame = self._jobs.get(args.get("job_id"), (None, None, None))
                 entries = {"g6_review_patch": "tool_review_patch", "g6_review_until_clean": "tool_review_loop"}
                 if (name in entries or poll) and isinstance(repo, str) and isinstance(task, str):
-                    from g6.harness import session_frame as frames
+                    try:
+                        from g6.harness import session_frame as frames
+                    except Exception:
+                        return await call_next(context)
 
                     with _frame_entry(repo, task, "job_poll" if poll else entries[name], args, frame=frame) as entry:
                         active = frames.current()

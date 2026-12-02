@@ -38,6 +38,7 @@ import json
 import os
 import re
 import sys
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -241,10 +242,10 @@ def _context(found: str, task: str) -> dict:
 
 
 def _frame(event: dict, asked: dict, *, client="claude", phase="repair"):
-    from g6.harness import session_frame as frames
-    from g6.harness.workflow import policy
-
     try:
+        from g6.harness import session_frame as frames
+        from g6.harness.workflow import policy
+
         if not policy.enabled()[0]:
             return None
         here = _here(event["cwd"])
@@ -257,12 +258,10 @@ def _frame(event: dict, asked: dict, *, client="claude", phase="repair"):
         return None
 
 
-def _prompt_frame(event, asked, client):
+def _prompt_frame(frame, asked):
     from g6.core.ledger import digest
     from g6.harness import completion_loop as loop, session_frame as frames
 
-    frame = _frame(event, asked, client=client, phase="precoding")
-    frames.observe(frame, "hook", {"event": "prompt"})
     frames.observe(frame, "open")
     if frame is not None:
         try:
@@ -276,11 +275,46 @@ def _prompt_frame(event, asked, client):
     return frame
 
 
+@contextmanager
+def _hook_entry(event, asked, entry, *, client="claude", accepted=False):
+    """Optional hook observation surrounds dispatch without catching its failures."""
+    try:
+        from g6.core.ledger import digest
+        from g6.harness import session_frame as frames
+        from g6.harness.workflow import policy
+
+        frame = None
+        if policy.enabled()[0]:
+            if asked is None and entry in ("pre_tool", "post_tool"):
+                asked = _task(folder(event["session_id"]))
+            frame = _frame(event, asked, client=client, phase="precoding" if entry == "prompt" else "repair")
+        args_sha256 = digest([event, asked])
+    except Exception:
+        yield None
+        return
+    frames.observe(frame, "hook", {"event": entry})
+    with frames.observing_entry(frame, entry, digest(entry), args_sha256), frames.use(frame):
+        if accepted:
+            _prompt_frame(frame, asked)
+        yield frame
+
+
 def on_prompt(event: dict, *, client: str = "claude") -> dict:
     session = folder(event["session_id"])
     task, known = str(event.get("prompt") or "").strip(), session / "task.json"
     if not task:
-        return {}
+        asked = None
+        try:
+            if known.exists():
+                asked = _task(session)
+            else:
+                here = _here(event["cwd"])
+                if here is not None:
+                    asked = dict(repo=str(here[0]), task="", base=here[1])
+        except Exception:
+            pass
+        with _hook_entry(event, asked, "prompt", client=client):
+            return {}
     armed = False
     with _one_prompt(session):
         if known.exists():
@@ -295,26 +329,26 @@ def on_prompt(event: dict, *, client: str = "claude") -> dict:
                 asked = {**asked, "task": _joined(asked['task'], task)}
                 cloud.write_retained(known, json.dumps(asked).encode('utf-8'))
             if not armed:
-                _prompt_frame(event, asked, client)
-                return {}
+                with _hook_entry(event, asked, "prompt", client=client, accepted=True):
+                    return {}
         else:
             asked = _record(session, event["cwd"], task)
     if armed:
         from g6.harness.workflow import policy
 
+        observed = None
         if policy.enabled()[0]:
             try:
-                _prompt_frame(event, _task(session), client)
+                observed = _task(session)
             except Exception:
                 pass
-        return _context("", task)      # a new loop's task starts here; its scouts do not run (``_again``)
+        with _hook_entry(event, observed, "prompt", client=client, accepted=True):
+            return _context("", task)  # a new loop's scouts do not run (``_again``)
     if asked is None:
         return {}
-    frame = _prompt_frame(event, asked, client)
     from g6.harness import completion_loop as loop
-    from g6.harness import session_frame as frames
 
-    with frames.use(frame):
+    with _hook_entry(event, asked, "prompt", client=client, accepted=True):
         return _context(loop.prepare(asked["repo"], task, asked["base"], session), task)
 
 
@@ -360,6 +394,8 @@ def _on_stop(event: dict, *, provider: str, client: str = "claude") -> dict:
 
                 checkpoint = loop._patch_now(Path(asked["repo"]), asked["base"])
                 if checkpoint:
+                    if result and result.get("decision") == "block":
+                        frames.observe(frame, "bind_state", checkpoint, digest(asked["base"]), checkpoint, "resumed")
                     from g6.workforce import repo_tests
 
                     tool_event = (hook_observed.event_id if hook_observed is not None
@@ -469,7 +505,12 @@ def on_tool(event: dict) -> dict:
     """``PostToolUse``: when a G6 reply carries a repair the agent makes itself (``repair.by`` is ``agent``), one short
     line of ``additionalContext`` with its code and step, once per code in a session; nothing for any other reply,
     another server's tool, or with ``G6_HINTS=off``."""
-    _observe_tool(event, stage="post")
+    with _hook_entry(event, None, "post_tool") as frame:
+        _observe_tool(event, stage="post", frame=frame)
+        return _tool_bound(event)
+
+
+def _tool_bound(event: dict) -> dict:
     try:
         name = str(event.get("tool_name") or "")
         session = event.get("session_id")
@@ -519,28 +560,27 @@ def _typed_tool(event: dict) -> tuple[str, tuple[str, ...]]:
     return "other", ()
 
 
-def _observe_tool(event: dict, *, stage: str) -> dict:
+def _observe_tool(event: dict, *, stage: str, frame) -> dict:
     try:
         from g6.core.ledger import digest
-        from g6.harness import session_frame as frames, protected_inventory as protection
+        from g6.harness import protected_inventory as protection
         from g6.harness.protected_observation import classify_tool, record_tool
         from g6.harness.workflow import policy
 
         if not policy.enabled()[0] or os.environ.get("G6_PROTECTED_MONITOR", "").strip().lower() == "off":
             return {}
-        asked = _task(folder(event["session_id"]))
-        frame = _frame(event, asked)
         if frame is None:
             return {}
-        frames.observe(frame, "hook", {"event": "pre_tool" if stage == "pre" else "post_tool"})
         operation, paths = _typed_tool(event)
         # Relative native paths use the host's cwd, never a tool-supplied root.
         destinations = []
         for path in paths:
             target = Path(event["cwd"]) / path
-            root = frame.protection_root if target.is_relative_to(frame.protection_root) else Path(asked["repo"])
+            root = frame.protection_root if target.is_relative_to(frame.protection_root) else frame.repo
             destinations.append(protection.resolve_destination(root, target))
-        inventory = frame.tool_inventory()
+        # No destination can be proved for shell/general tools; classify without discovery.
+        inventory = (frame.tool_inventory() if destinations else protection.ProtectedInventory(
+            frame.protection_root, None, (), None, (), "incomplete"))
         tool_id = event.get("tool_use_id")
         # Without a host tool id each observation is distinct; no input prose is stored.
         if type(tool_id) is not str or not tool_id:
@@ -555,7 +595,8 @@ def _observe_tool(event: dict, *, stage: str) -> dict:
 
 
 def on_pretool(event: dict) -> dict:
-    return _observe_tool(event, stage="pre")
+    with _hook_entry(event, None, "pre_tool") as frame:
+        return _observe_tool(event, stage="pre", frame=frame)
 
 
 HOOKS = {"prompt": on_prompt, "stop": on_stop, "tool": on_tool, "pretool": on_pretool}
