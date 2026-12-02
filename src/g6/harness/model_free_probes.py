@@ -4,6 +4,7 @@
 Slice A uses the existing owned runner for module functions. It makes no model request,
 performs no admission, and infers no intent from a function's name.
 G6 bounds when work starts; a single filesystem operation, or the two replacements that publish one report, may finish after the window ends.
+Recovery belonging to a report commit that has already started may start its own operations after the deadline or a stop: the unlink, or the spare write and replace.
 Limit: after a failed report commit, its receipt may mismatch its content if restoring or removing the half-published content also fails.
 """
 from __future__ import annotations
@@ -462,8 +463,19 @@ def _save(result, note, check, instance, derived, activity, folder, artifact, ch
         bootstrap_sha256=patch.get("bootstrap_sha256", ""), receipts_sha256=None, authenticated=False)
     source = check.source.encode()
     manifest = dict(review_sha256=artifact, artifact_sha256=artifact, outputs=outputs, metadata=metadata)
+    interrupted = None
+
+    def guard():
+        nonlocal interrupted
+        try:
+            in_time()
+        except LETS_THROUGH as exc:
+            if interrupted is None:
+                interrupted = exc
+            raise
+
     in_time()
-    saved = probe_custody.save(folder, source, manifest, in_time)
+    saved = probe_custody.save(folder, source, manifest, guard)
     result.custody.append(saved)
     note.update(check_sha256=saved.check_sha256, custody=asdict(saved))
     note["persistence"] = "saved" if saved.status == "saved" else "not persisted"
@@ -471,6 +483,8 @@ def _save(result, note, check, instance, derived, activity, folder, artifact, ch
         result.retained.append(dict(check_sha256=saved.check_sha256, base_commit=change.base_commit,
             base=base, instance=instance.model_dump(), metadata=metadata,
             raw_base_runs=[r for r in raw if r["on"] == "base"]))
+    if interrupted is not None:
+        raise interrupted
     in_time()
 
 
@@ -560,7 +574,10 @@ def _person_report(folder, artifact, result, in_time):
 
 def run(root, change, derived: Derived, *, config, deadline: float, artifact: str, before, roots=(),
         attempts=None, session_folder: Path | None = None, retained=(), started=None) -> Result:
-    """Run on the existing runner with a hard local budget for work starts; local exhaustion is a note, controls propagate."""
+    """Run on the existing runner with a hard local budget for work starts,
+    except for recovery belonging to a report commit that has already started;
+    local exhaustion is a note, controls propagate.
+    """
     result = Result(not_reached=list(derived.not_reached), decisions=list(derived.decisions))
     started = _clock() if started is None else started
     left = deadline - started

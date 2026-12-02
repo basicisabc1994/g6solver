@@ -208,7 +208,7 @@ def save(folder, check_source: bytes, manifest: Mapping, guard: Callable[[], obj
         _checked(root, index.with_name(index.name + ".lock"))
         if guard is not None:
             guard()
-        with _locked(index):
+        with _locked(index) if guard is None else _locked(index, guard):
             if guard is not None:
                 guard()
 

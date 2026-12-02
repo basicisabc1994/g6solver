@@ -46,7 +46,7 @@ import os
 import platform
 import sys
 import uuid
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from time import monotonic, sleep
@@ -77,9 +77,11 @@ def receipt_id(body: dict) -> str:
 
 
 @contextmanager
-def _locked(path: Path) -> Iterator[None]:
+def _locked(path: Path, guard: Callable[[], object] | None = None) -> Iterator[None]:
     """One writer at a time across processes (``action_gating.operation_budget``'s sidecar lock)."""
     path.parent.mkdir(parents=True, exist_ok=True)
+    if guard is not None:
+        guard()
     with path.with_name(path.name + ".lock").open("a+b") as handle:
         deadline = monotonic() + 5
         while True:
@@ -97,6 +99,8 @@ def _locked(path: Path) -> Iterator[None]:
                     raise TimeoutError("record lock wait expired") from None
                 sleep(0.01)
         try:
+            if guard is not None:
+                guard()
             yield
         finally:
             if os.name == "nt":
