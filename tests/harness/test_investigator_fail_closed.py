@@ -301,6 +301,87 @@ def test_exact_work_budget_withholds(monkeypatch):
     assert inv._public_text(ROOT, (ROOT,), scrub=False) == NOTICE
 
 
+UNICODE_WHITESPACE = [*range(0x09, 0x0E), *range(0x1C, 0x21), 0x85, 0xA0, 0x1680,
+                      *range(0x2000, 0x200B), 0x2028, 0x2029, 0x202F, 0x205F, 0x3000]
+
+
+@pytest.mark.parametrize("codepoint", UNICODE_WHITESPACE, ids=lambda code: f"U+{code:04X}")
+@pytest.mark.parametrize("tail", ["", "word"])
+def test_namespace_unicode_whitespace_scan_work(codepoint, tail):
+    # Each Python Unicode whitespace character gets the same ASCII control.
+    for space in (chr(codepoint), " "):
+        counts = []
+        for size in (2_000, 4_000):
+            reads = []
+
+            class Counted(str):
+                def __iter__(self):
+                    for char in super().__iter__():
+                        reads.append(char)
+                        yield char
+
+            component = Counted("name" + space * size + tail)
+            work = inv._MaskWork(len(component))
+            initial = work.remaining
+            expected = space in "\r\n" or bool(tail)
+            assert inv._namespace_field_break(component, work) is expected
+            assert initial - work.remaining == len(reads)
+            assert 0 < len(reads) <= len(component)
+            counts.append(len(reads))
+        assert counts[1] <= 2 * counts[0], counts
+
+
+@pytest.mark.parametrize("codepoint", UNICODE_WHITESPACE, ids=lambda code: f"U+{code:04X}")
+def test_namespace_unicode_whitespace_exact_work(monkeypatch, codepoint):
+    original = inv._namespace_field_break
+    budgets = []
+
+    class MeasuredWork(inv._MaskWork):
+        def __init__(self, size):
+            super().__init__(size)
+            budgets.append(self)
+
+    monkeypatch.setattr(inv, "_MaskWork", MeasuredWork)
+    for space in (chr(codepoint), " "):
+        counts, scan_counts = [], []
+        for size in (2_000, 4_000):
+            scanned = []
+
+            def measured(component, work):
+                before = work.remaining
+                result = original(component, work)
+                scanned.append(before - work.remaining)
+                return result
+
+            with monkeypatch.context() as patch:
+                patch.setattr(inv, "_namespace_field_break", measured)
+                text = "//?/C:/unrelated" + space * size + "/next"
+                assert inv._public_text(text, (ROOT,), scrub=False) == NOTICE
+            assert scanned and 0 < sum(scanned) <= len(text)
+            assert budgets[-1].remaining > 0
+            counts.append(inv._EXACT_WORK_FACTOR * (len(text) + 1) - budgets[-1].remaining)
+            scan_counts.append(sum(scanned))
+        assert counts[1] <= 2 * counts[0], counts
+        assert scan_counts[1] <= 2 * scan_counts[0], scan_counts
+
+
+def test_namespace_scan_budget_exhaustion_withholds_whole(monkeypatch):
+    original = inv._namespace_field_break
+    exhausted = []
+
+    def limited(component, work):
+        work.remaining = len(component) // 2
+        try:
+            return original(component, work)
+        finally:
+            exhausted.append(work.remaining)
+
+    monkeypatch.setattr(inv, "_namespace_field_break", limited)
+    text = "prefix //?/C:/unrelated" + "\u2003" * 4_000 + "/next suffix"
+    assert inv._public_text(text, (ROOT,), scrub=False) == NOTICE
+    assert exhausted == [-1]
+
+
 @pytest.mark.parametrize("field", ["id", "path"])
 def test_existing_unknown_identifier_mask_precedes_check(field):
     report = inv.InvestigationReport()
