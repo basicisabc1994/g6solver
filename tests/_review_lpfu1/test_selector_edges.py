@@ -51,4 +51,7 @@ def test_empty_collection_cannot_admit_a_pass(monkeypatch):
             'result': {'verdict': 'passed', 'completed': True, 'degraded': False, 'failed_ids': []}}
     ident = rs._record(body, learning={'repository_id': REPOSITORY,
         'readings': {'test_x.py': {'result': 'passed', 'collection': False}}})
-    assert not rs.lookup_learning(ident, artifact_digest='a')['readings']
+    # LEAD NOTE 2026-12-02 (ruling LPF2-R): a receipt without in-body per-node facts gives no learning view at all
+    # (None), which also cannot admit a pass.
+    learned = rs.lookup_learning(ident, artifact_digest='a')
+    assert learned is None or not learned['readings']
