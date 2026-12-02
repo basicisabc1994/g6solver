@@ -561,15 +561,15 @@ def _rooted_path_view(value: str, components=frozenset()) -> bool:
     boundaries = ",;:([{<\"'=|"
     letters = 0
     scheme_pair = -1
-    component_start = None
-    prefix = ()
+    path_starts = []
 
     def shared_component(end, *, terminal=False):
-        if component_start is None:
-            return False
-        part = value[component_start:end].casefold()
-        return (prefix + (part,) in components
-                or terminal and prefix + (part.partition(" ")[0],) in components)
+        for component_start, prefix in path_starts:
+            part = value[component_start:end].casefold()
+            if (prefix + (part,) in components
+                    or terminal and prefix + (part.partition(" ")[0],) in components):
+                return True
+        return False
 
     i = 0
     while i < len(value):
@@ -581,8 +581,7 @@ def _rooted_path_view(value: str, components=frozenset()) -> bool:
             if protected:
                 i = protected.end()
                 letters = 0
-                component_start = None
-                prefix = ()
+                path_starts = []
                 continue
             return True
         ascii_letter = "a" <= char <= "z" or "A" <= char <= "Z"
@@ -601,19 +600,20 @@ def _rooted_path_view(value: str, components=frozenset()) -> bool:
             if end - i >= 2:
                 if end < len(value) and value[end] != " " and boundary and i != scheme_pair:
                     return True
-            if component_start is not None:
-                prefix += (value[component_start:i].casefold(),)
-                component_start = end if len(prefix) < 2 else None
-            elif end - i == 1 and end < len(value) and value[end] != " " and boundary:
-                component_start = end
-                prefix = ()
+            # D3 needs at most two components, so only the newest start can
+            # continue. Also admit every fresh boundary independently, even
+            # when this separator continues a space-bearing component.
+            path_starts = [(end, (value[start:i].casefold(),))
+                           for start, prefix in path_starts if not prefix]
+            if end - i == 1 and end < len(value) and value[end] != " " and boundary:
+                path_starts.append((end, ()))
             letters = 0
             i = end
             continue
         elif char in boundaries or char in "\r\n\t":
             if shared_component(i, terminal=True):
                 return True
-            component_start = None
+            path_starts = []
         if char == ":" and letters >= 2:
             scheme_pair = i + 1
         letters = letters + 1 if ascii_letter else 0
@@ -1139,7 +1139,7 @@ def investigate(change: repo_tests.Change, task: str | Mapping, *, session_facto
     try:
         issue = task if isinstance(task, str) else task["issue"]
         author = "" if isinstance(task, str) else _family(task.get("author_family", ""))
-        report.families["author"] = author[:64]
+        report.families["author"] = author if author in ("claude", "codex") else ""
         # Do not instantiate even an approved session if no work can start.
         if limit := _probe_limit(report, budget, deadline):
             report.stop_reason = limit
