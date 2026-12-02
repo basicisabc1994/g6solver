@@ -20,7 +20,10 @@ def test_lock_open_rechecks_after_lock_directory(monkeypatch, clock, custody_tra
     def mkdir(path, *args, **kwargs):
         lock_starts.append(('mkdir', path.name, clock[0], state['stopped']))
         # Only the mkdir inside the actual lock, after the custody directory mkdir.
-        if path.name == 'probe_custody' and kwargs.get('parents'):
+        # LEAD NOTE 2026-12-02 (ruling FR3-1): the guarded lock now creates its folder one level at a time (no
+        # `parents=True`), so the lock's own mkdir is recognised by being called from inside `_locked`.
+        import inspect
+        if path.name == 'probe_custody' and any(f.function == '_locked' for f in inspect.stack()):
             if interruption == 'time':
                 clock[0] = 1061
             elif interruption == 'stop':
