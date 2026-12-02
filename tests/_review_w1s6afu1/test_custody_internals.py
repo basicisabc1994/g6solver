@@ -41,8 +41,10 @@ def test_real_custody_writes_check_stage_end_after_lock(monkeypatch, clock, reta
     root = Path.cwd() / '.review' / 'home' / 'completion_loop' / ('1' * 32)
     stopped, starts, files = [False], [], {}
 
+    # LEAD NOTE 2026-12-02 (ruling FR2-2): custody now passes its guard to the lock; the stub accepts it, and
+    # custody still checks the guard itself after acquiring the lock.
     @contextmanager
-    def lock(index):
+    def lock(index, guard=None):
         # A real lock can take time; model that only at its transport boundary.
         if interruption == 'time':
             clock[0] = 1060.25
