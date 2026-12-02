@@ -159,3 +159,94 @@ def test_fu1_04_limit_describes_unicode_alphanumeric_in_both_clauses():
     assert "followed by anything but a Unicode alphanumeric character, `_`, `.` or `-`" in inv.__doc__
     assert "by a `.` not followed by a Unicode alphanumeric character or `_`" in inv.__doc__
     assert inv._public_text("/api\u00bd /api.\u00bd", ("/api",), scrub=False) == "/api\u00bd /api.\u00bd"
+
+
+@pytest.mark.parametrize("root,alias,prefix", [
+    ("C:/Review/Person Name", "C:/Review//Person Name", ""),
+    ("C:/Review/Person Name", "C:/Review/./Person Name", ""),
+    ("C:/Review/Person Name", "C:/Review/unused/../Person Name", ""),
+    ("C:/Review/Person Name", r"C:\\Review\\Person Name", ""),
+    ("//server/share/project", "//server/share/./project", ""),
+    ("//server/share/project", "//server/share//project", ""),
+    ("//server/share/project", r"\\?\UNC\server\share\unused\..\project", ""),
+    ("C:/Review/Person Name", "file:///C:/Review/%2e/Person%20Name", "file:///"),
+    ("C:/Review/Person Name", "file://localhost/C:/Review/unused/%2e%2e/Person%20Name", "file://localhost/"),
+    ("//server/share/project", "file://server/share/unused/../project", "file:"),
+    ("C:/Review/./unused/../Person Name", "C:/Review/Person Name", ""),
+    (r"\\?\C:\Review\\Person Name", "C:/Review/unused/../Person Name", ""),
+    ("/home/Person Name", "file:///home/unused/%2e%2e/Person%20Name", "file://"),
+])
+def test_fu2_01_canonical_components_keep_original_suffix(root, alias, prefix):
+    suffix = r"/authored%20name\..\module.py), keep %41."
+    assert inv._public_text("Open (" + alias + suffix, (root,), scrub=False) == (
+        "Open (" + prefix + "[LOCAL PATH]" + suffix)
+
+
+def test_fu2_01_masks_when_an_intermediate_prefix_reaches_root():
+    text = "Open C:/Review/Person Name/../other.py"
+    assert inv._public_text(text, ("C:/Review/Person Name",), scrub=False) == "Open [LOCAL PATH]/../other.py"
+
+
+@pytest.mark.parametrize("root,alias,expected", [
+    ("C:/", "C:\\", "[LOCAL PATH]"),
+    ("/", "/", "[LOCAL PATH]"),
+    ("//server/share", "//server/share/../../project", "[LOCAL PATH]/../../project"),
+    ("file://server/share/project", "file://server/share/./project", "file:[LOCAL PATH]"),
+])
+def test_fu2_01_canonical_anchor_and_file_uri_roots(root, alias, expected):
+    assert inv._public_text(alias, (root,), scrub=False) == expected
+
+
+@pytest.mark.parametrize("suffix", ["/authored%20file.py", "./authored%20file.py"])
+def test_fu2_01_case_normalization_keeps_original_component_offsets(suffix):
+    root = "C:/Review/\u0130"
+    assert inv._public_text(root + suffix, (root,), scrub=False) == "[LOCAL PATH]" + suffix
+
+
+@pytest.mark.parametrize("text", ["C:/Review/Person Namex", "C:/Review/./Person Namex/file.py",
+                                      "C:/Review/Person%20Name%78/file.py"])
+def test_fu2_01_distinct_component_sharing_a_prefix_is_kept(text):
+    assert inv._public_text(text, ("C:/Review/Person Name",), scrub=False) == text
+
+
+def test_fu2_01_canonical_scratch_root_masks_stored_rationale_and_feedback(monkeypatch):
+    workspace = Path("C:/Review/Person Name/project")
+    rationale = "Used C:/Review/unused/../Person Name//project/authored%20file.py"
+    record = inv.Probe(id="symptom", kind="symptom", path="tests/test_symptom.py", target="calc:add",
+                       rationale=rationale, quotes=["add returns the sum"])
+    monkeypatch.setattr(inv, "_workspace", lambda *a: nullcontext(workspace))
+    monkeypatch.setattr(inv, "_inventory", lambda *a: {})
+    monkeypatch.setattr(inv, "_prepare", lambda *a: ("add returns the sum", ""))
+    monkeypatch.setattr(inv, "_context", lambda *a: ({}, [], {}))
+    monkeypatch.setattr(inv, "_admit", lambda *a: ([(record, "def test_probe(): pass\n")], False))
+
+    def run(change, probe, source, **kwargs):
+        assert probe.rationale == rationale
+        return "passed", None
+
+    monkeypatch.setattr(inv, "_run", run)
+    report = inv.investigate(SimpleNamespace(repo=Path("C:/repo")), "add returns the sum",
+                             session_factory=inv.SessionFactory({"codex": lambda: inv.ScriptedSession([])}),
+                             budget=inv.InvestigationBudget(max_rounds=1, wall_s=12))
+    expected = "Used [LOCAL PATH]/authored%20file.py"
+    assert report.results[0]["probe"]["rationale"] == expected
+    assert "Person Name" not in report.model_dump_json()
+    request = inv._request(SimpleNamespace(repo=Path("C:/repo")), workspace, rationale, "", "plan", 2, 100,
+                           report, ({}, [], {}))
+    assert request.issue == expected
+    assert request.results[0]["probe"]["rationale"] == expected
+    assert "Person Name" not in request.prompt()
+
+
+def test_fu2_02_limit_explains_decoded_boundary_and_literal_percent_fallback():
+    assert "percent-decoded, lexically canonical view" in inv.__doc__
+    assert "an authored `%` escape decoding to an alphanumeric character continues the name" in inv.__doc__
+    assert "Roots containing literal `%` also use an undecoded fallback" in inv.__doc__
+    assert inv._public_text("/api%78", ("/api",), scrub=False) == "/api%78"
+    assert inv._public_text("/api%3f", ("/api",), scrub=False) == "[LOCAL PATH]%3f"
+    assert inv._public_text("/api%78/file", ("/api%78",), scrub=False) == "[LOCAL PATH]/file"
+
+
+def test_fu2_01_limit_names_unresolved_filesystem_aliases():
+    for limit in ("Device/volume aliases", "8.3 names", "mount aliases", "filesystem Unicode equivalence"):
+        assert limit in inv.__doc__
