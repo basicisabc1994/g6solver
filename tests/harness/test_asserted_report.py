@@ -348,7 +348,7 @@ def test_cr3_asserted_records_keep_every_detail_shown_by_observed_renderer(kind,
     import re
 
     from g6.harness.completion_loop import ProbeRun
-    from g6.harness.patch_report import CAUTION
+    from g6.harness.patch_report import CAUTION, _INERT
 
     def marker(field):
         return f"parity_{field} `value`"
@@ -563,10 +563,15 @@ def test_cr3_asserted_records_keep_every_detail_shown_by_observed_renderer(kind,
                          and raw.startswith("- **Tested:**") and kind in ("run", "base-run", "activity") else "report")
                 append(owner, raw, line)
                 continue
-            if line.startswith("- **No clean review:**") and len(re.findall(span_pattern, line)) > 1:
+            if line.startswith("- **No clean review:**") and (
+                    len(re.findall(span_pattern, line)) > 1
+                    or line.startswith("- **No clean review:** a review failed: ")):
                 spans = list(re.finditer(span_pattern, line))
                 assert re.fullmatch(r"- \*\*No clean review:\*\* <value>: <value>\.",
-                                    re.sub(span_pattern, "<value>", line)), (kind, "observed details missing: unrecognised", raw)
+                                    re.sub(span_pattern, "<value>", line)) or re.fullmatch(
+                                        r"- \*\*No clean review:\*\* a review failed: <value>\.",
+                                        re.sub(span_pattern, "<value>", line)), (
+                                            kind, "observed details missing: unrecognised", raw)
                 line, review_error = line[:spans[-1].start() - 2], line[spans[-1].start():]
                 key = ("review", str(reviews[-1]["n"]))
                 append(key, review_error, review_error)
@@ -576,6 +581,7 @@ def test_cr3_asserted_records_keep_every_detail_shown_by_observed_renderer(kind,
                 note_counts[identity] = note_counts.get(identity, 0) + 1
                 group = ("note", *identity, note_counts[identity])
                 groups.setdefault(group, note_attribution)
+                inventory.setdefault(group, [(note_attribution, "", section)])
             elif line.startswith(("- Ran ", "- Left out ", "- Reported set ")):
                 set_count += 1
                 group = ("set", set_count)
@@ -645,6 +651,40 @@ def test_cr3_asserted_records_keep_every_detail_shown_by_observed_renderer(kind,
 
     span_pattern = r"(?<!`)(`+)(?!`)(.*?)\1(?!`)"
 
+    def run_field(line):
+        """Locate the whole name by the verdict/isolation/duration suffix.
+
+        Equal-length span masks preserve offsets in the original line. Interior
+        colons, code spans and label-looking words belong entirely to the name.
+        """
+        if kind != "run":
+            return None
+        masked = re.sub(span_pattern, lambda match: "\0" * len(match[0]), line)
+        assertion = (r"(?:the agent reports )?(?:\0+|(?:\d+|an unspecified number) passed); "
+                     r"(?:G6 did not run it; )?(?:reported )?verdict: ")
+        ending = r"; isolation \0+; 0\.0 seconds\."
+        ends = list(re.finditer(ending + r"(?= |$)", masked))
+        if not ends:
+            return None
+        # Locate the actual trailing suffix before choosing its form. A complete
+        # asserted suffix inside the name cannot end this full match.
+        end = ends[-1].end()
+        for reported, prefix in ((True, assertion), (False, "")):
+            verdict = (r"\0+" if reported else
+                       r"(?:\0+|the test process crashed \((?P<crashed>\0+)\), so this run counts neither way|"
+                       r"passed by pytest's own count, but the process exited with an error afterwards "
+                       r"\((?P<run_inconsistent>\0+)\), so they are not counted as passed)")
+            match = re.fullmatch(r"- \*\*Tested:\*\* (?P<check>.+): " + prefix + verdict + ending, masked[:end])
+            if match:
+                if not reported:
+                    for fixed in ("crashed", "run_inconsistent"):
+                        if match[fixed] is not None:
+                            span = re.fullmatch(span_pattern, line[match.start(fixed):match.end(fixed)])
+                            if not span or span[2] != fixed:
+                                return None
+                return (line[match.start("check"):match.end("check")], match.end("check") + 2, reported, end)
+        return None
+
     # Fixed framing, with spans and scalars masked, is not a detail exemption.
     # Scalars, spans and prose-valued details are inventoried below. Any new
     # residual prose must be inventoried too, or fail with its original line.
@@ -674,13 +714,22 @@ def test_cr3_asserted_records_keep_every_detail_shown_by_observed_renderer(kind,
         "and the agent left the code as it was.",
         "- **Found:** <number> reproduced, each a reviewer's case that failed at the parent and on the patch.",
         "- **Found:** no reviewer's case failed at the parent and on the patch.",
+        "- **Found:** no reviewer's test failed on the patch.",
+        "- **Fixed:** review <number>: <value>; its test passes now.",
+        "- **Masked:** G6 put <redaction> in place of <number> value that look like secrets before the reviewer "
+        "read the patch, so none was sent, and none was reviewed.",
         "- **Masked:** G6 put <redaction> in place of <number> values that look like secrets before the reviewer "
         "read the patch, so none was sent, and none was reviewed.",
         "- **No clean review:** <value>", "- **No clean review:** <value>.", "<value>.",
+        "- **No clean review:** a review failed", "- **No clean review:** a review failed.",
         "- **Not the loop the worked examples measured:** <value> ran after the agent stopped, "
         "not before it started: <value>.",
         "- **Note:** <value> (<value>): <value>.",
         "- **Open:** review <number>: <value>; its test <value> fails. Not labelled by you.",
+        *["- **Open:** review <number>: <value>; its test <value> " + tail + " Not labelled by you."
+          for tail in ("ran, but the case that failed did not pass, so nothing shows it is fixed.",
+                       "ran, but a case could not be judged, so nothing shows it is fixed.",
+                       "did not run again, so nothing shows it is fixed.")],
         "- **Result:** <number> still fail, of <number> probes that ran.",
         "- **Result:** no counterexample found in <number> probes; that does not show the patch is right.",
         "- **Result:** no probe ran, so the loop says nothing for or against the patch.",
@@ -691,6 +740,10 @@ def test_cr3_asserted_records_keep_every_detail_shown_by_observed_renderer(kind,
         "<number> passes there too (it may not exercise the change), <number> could not run there; "
         "isolation <value>; 0.0 seconds.",
         "- **Tested:** <check>: <value>; isolation <value>; 0.0 seconds.",
+        "- **Tested:** <check>: the test process crashed (<value>), so this run counts neither way; "
+        "isolation <value>; 0.0 seconds.",
+        "- **Tested:** <check>: passed by pytest's own count, but the process exited with an error afterwards "
+        "(<value>), so they are not counted as passed; isolation <value>; 0.0 seconds.",
         "- **Tested:** the proposed checks and template instances, which never pass a requirement: "
         "<value> for <value>: <value>; isolation <value>; 0.0 seconds.",
         "- **The agent left the code as it was.** Its reason: <value>.",
@@ -711,6 +764,12 @@ def test_cr3_asserted_records_keep_every_detail_shown_by_observed_renderer(kind,
         "- Review <number> first named a defect, <value>, but its test would not run: <value>. "
         "The reviewer was told once, and answered again.",
         "- Review <number> named a defect but showed no failure: <value>; its test would not run: <value>.",
+        *["- Review <number> named a defect but " + shown + ": <value>; " + why + "."
+          for shown, why in (("established no finding", "its failing cases are notes under the parent rule"),
+                             ("showed no failure", "a case of its test could not be judged: <value>"),
+                             ("showed no failure", "its test passes on the patch"),
+                             ("showed no failure", "it wrote no test"),
+                             ("showed no failure", "its test showed nothing"))],
         "- The reviewer from another model family did not finish: <value>",
         "A model wrote these probes, so none of them passes a requirement.",
     )
@@ -758,7 +817,7 @@ def test_cr3_asserted_records_keep_every_detail_shown_by_observed_renderer(kind,
             valid = isinstance(record, tuple) and record[0] == "set" and section == ""
         elif frame.startswith("- **Note:**"):
             valid = isinstance(record, tuple) and record[0] == "note" and section == ""
-        elif frame.startswith(("- **Open:**", "- Review ", "  - The reviewer's reasons:",
+        elif frame.startswith(("- **Open:**", "- **Fixed:**", "- Review ", "  - The reviewer's reasons:",
                                "- A reviewer from another model family")) or frame == "<value>.":
             valid = (record == "critic" and not reviews and section == "" and frame.startswith(
                 "- A reviewer from another model family") or isinstance(record, tuple) and record[0] == "review"
@@ -850,11 +909,13 @@ def test_cr3_asserted_records_keep_every_detail_shown_by_observed_renderer(kind,
             residual = re.sub(r"(?<![\w.-])\d+(?![\w.])", "<number>", residual)
             residual = re.sub(r"(?<=G6 compiled it from )\S+(?= and)", "<origin>", residual)
             if kind == "run" and residual.startswith("- **Tested:** "):
-                check = re.match(r"- \*\*Tested:\*\* (.+?): (?=`)", line)
+                check = run_field(line)
                 assert check, (kind, "observed details missing: unrecognised", line)
-                check = check[1]
+                check = check[0]
                 details.add(check)
-                residual = residual.replace(re.sub(span_pattern, "<value>", check), "<check>", 1)
+                check_frame = re.sub(span_pattern, "<value>", check)
+                check_frame = re.sub(r"(?<![\w.-])\d+(?![\w.])", "<number>", check_frame)
+                residual = "- **Tested:** <check>" + residual[len("- **Tested:** ") + len(check_frame):]
             if kind == "base-run" and line.startswith("- **Tested:** "):
                 details.add(line[len("- **Tested:** "):line.index("; isolation ")])
             # Consume exact framing only. Appended prose on a mixed code/prose
@@ -894,11 +955,11 @@ def test_cr3_asserted_records_keep_every_detail_shown_by_observed_renderer(kind,
 
         result, occurrences = {}, {}
 
-        def put(field, value, fenced, raw):
-            result.setdefault(field, []).append((value, fenced, raw))
+        def put(field, value, fenced, raw, attribution=None):
+            result.setdefault(field, []).append((value, fenced, raw, line if attribution is None else attribution))
 
         family = record[0] if isinstance(record, tuple) else record
-        for raw, line, section in accounted:
+        for index, (raw, line, section) in enumerate(accounted):
             if not line:
                 # Asserted synthetic aggregates are intentionally detail-bearing.
                 if raw.startswith("- Reported masking total:"):
@@ -907,6 +968,9 @@ def test_cr3_asserted_records_keep_every_detail_shown_by_observed_renderer(kind,
                     continue
             # Extension labels are separate fields even inline after a known form.
             outside_spans = re.sub(span_pattern, lambda match: " " * len(match[0]), line)
+            run = run_field(line) if family == "record" else None
+            if run:
+                outside_spans = " " * run[1] + outside_spans[run[1]:]
             extension = re.search(r"(?:^|- | )(?:(?:Observed|Reported) )?"
                                   r"(source digest|note digest)(?:: | is )", outside_spans, re.I)
             if extension:
@@ -916,12 +980,18 @@ def test_cr3_asserted_records_keep_every_detail_shown_by_observed_renderer(kind,
                 if fenced:
                     value, end = fenced[2].strip(), extension.end() + fenced.end()
                 else:
-                    value = tail.split(".", 1)[0]
+                    value = tail.rstrip().removesuffix(".")
                     end = extension.end() + len(value)
                 key = ("extension", label)
                 count = occurrences.get(key, 0)
                 occurrences[key] = count + 1
-                put((*key, count), value, bool(fenced), raw)
+                # Preserve this field's own label before removing its value. A
+                # label inside another plain value is not a structural boundary.
+                before = line[:extension.start()].rstrip()
+                boundary = (not before or before.endswith((";", "."))
+                            or re.search(span_pattern + r"$", before))
+                attribution = "- " + line[extension.start():end].strip().removeprefix("- ") if boundary else ""
+                put((*key, count), value, bool(fenced), raw, attribution)
                 if line[end:end + 1] == ".":
                     end += 1
                 line = line[:extension.start()].rstrip() + line[end:]
@@ -945,6 +1015,8 @@ def test_cr3_asserted_records_keep_every_detail_shown_by_observed_renderer(kind,
                         names.append(labels.get(label[1], ("unknown", prefix)) if label else ("unknown", prefix))
                 elif line.startswith("- **Open:**"):
                     names = ["n", "rule", "file"]
+                elif line.startswith("- **Fixed:**"):
+                    names = ["n", "rule"]
                 elif line.startswith("  - The reviewer's reasons:"):
                     names = ["why"]
                 elif line.startswith("- Review "):
@@ -993,14 +1065,13 @@ def test_cr3_asserted_records_keep_every_detail_shown_by_observed_renderer(kind,
             elif family == "record":
                 if line.startswith("- **Tested:**"):
                     if kind == "run":
-                        check = re.match(r"- \*\*Tested:\*\* (.+?): ", line)
-                        if check:
-                            text = check[1]
+                        if run:
+                            text = run[0]
                             fenced = re.fullmatch(span_pattern, text)
                             put(("run-check", 0), fenced[2].strip() if fenced else text, bool(fenced), raw)
-                            tokens = [t for t in tokens if t[0] >= check.end()]
+                            tokens = [t for t in tokens if t[0] >= run[1]]
                         # The asserted form adds a passed count before its verdict.
-                        names = (["passed", "verdict", "isolation"] if "reported verdict:" in plain else
+                        names = (["passed", "verdict", "isolation"] if run and run[2] else
                                  ["verdict", "isolation"])
                     elif kind == "base-run":
                         outcome = re.search(r"reported base outcomes: (.+?); isolation", line)
@@ -1068,13 +1139,93 @@ def test_cr3_asserted_records_keep_every_detail_shown_by_observed_renderer(kind,
                 # an equal value from a recognised field elsewhere in the clause.
                 template = re.sub(span_pattern, "<value>", line)
                 names = [(section, template, i) for i in range(len(tokens))]
+            attribution = line
+            if family == "note" and re.fullmatch(
+                    r"- \*\*Note:\*\* <value> \(<value>\): <value>\.",
+                    re.sub(span_pattern, "<value>", line)):
+                # Only the renderer's Note form inherits its explicit review
+                # attribution seed; extensions on that line retain their own.
+                attribution = next((raw for raw, _, _ in accounted
+                                    if raw == "- The agent reports review results; G6 did not run it."), "")
+            elif family == "record" and line.startswith("- **") and not line.startswith("- **Tested:**"):
+                # This fixture has one finding: its head is first after any
+                # independent extensions, followed by its exact assertion form.
+                # An orphan assertion before it or a report-shaped neighbour
+                # cannot establish the head's enclosing record.
+                template = re.sub(span_pattern, "<value>", line)
+                continuation = {
+                    "static-finding": r" Reported import: <value> line <value> holds <value>; "
+                                      r"reported base files: <value>(?:; reported linter: <value>)?\.",
+                    "confirmed-reproduction": r" Reported file: <value>; reported compiler origin: <value> "
+                                              r"and the person's answer\. Execution caution: <value>",
+                    "proposed-reproduction": r" Reported file: <value>; reported result at the base commit: "
+                                             r"<value>\. The check is code someone other than G6 wrote\. "
+                                             r"Execution caution: <value>",
+                    "stated-reproduction": r" reported result at the base commit: <value>\.",
+                    "regression-reproduction": r" reported result at the base commit: <value>\.",
+                }.get(kind)
+                first = not any(text for _, text, previous_section in accounted[:index]
+                                if previous_section == section and not re.fullmatch(
+                                    r"- (?:(?:Observed|Reported) )?(?:source digest|note digest)(?:: | is )<value>\.?",
+                                    re.sub(span_pattern, "<value>", text), re.I))
+                if (first and continuation and template in framing
+                        and framing_position(record, section, line, template) and index + 1 < len(accounted)):
+                    following, _, following_section = accounted[index + 1]
+                    form = (r"  - the agent reports (?:<value>|(?:\d+|an unspecified number) passed); "
+                            r"G6 did not run it; reported reproduction: <value>\." + continuation)
+                    if following_section == section and re.fullmatch(form, re.sub(span_pattern, "<value>", following)):
+                        attribution = following
             for i, (start, end, value) in enumerate(tokens):
                 name = names[i] if i < len(names) else ("extra-position", i)
                 # Repeated displays of the SAME semantic field are redundant;
                 # distinct fields/positions, including equal values, stay distinct.
                 fenced = any(match.start() <= start and match.end() >= end for match in matches)
-                put((name, 0), value, fenced, raw)
+                put((name, 0), value, fenced, raw, attribution)
         return result
+
+    def attributed(raw):
+        # Attribution belongs to renderer labels, never a displayed value or span.
+        structural = re.sub(span_pattern, "<value>", raw)
+        if structural.startswith("- **Tested:**") and kind == "run":
+            run = run_field(raw)
+            if not run:
+                return False
+            # The run suffix ends before any separately inventoried extension;
+            # each extension still needs its own label, fencing and attribution.
+            structural = re.sub(span_pattern, "<value>", raw[run[1]:run[3]])
+            return bool(re.fullmatch(
+                r"the agent reports (?:<value>|(?:\d+|an unspecified number) passed); "
+                r"G6 did not run it; reported verdict: <value>; isolation <value>; 0\.0 seconds\.", structural))
+        enclosing = {
+            "base-run": "- **Tested:** the stated checks at the base commit: ",
+            "activity": "- **Tested:** the proposed checks and template instances, which never pass a requirement: "
+                        "<value> for <value>: ",
+            "demonstrated": "- <value> on <value>: ",
+            "confirmed-expectation": "- <value>: the person chose <value>, <value> (question SHA-256 <value>), "
+                                     "scope shown in full below, answered by <value> "
+                                     "(recorded as given, not authenticated); ",
+        }.get(kind)
+        if enclosing and structural.startswith(enclosing):
+            return bool(re.match(r"the agent reports (?:<value>|(?:\d+|an unspecified number) passed); "
+                                 r"G6 did not run it(?:;|$)", structural[len(enclosing):]))
+        # Mask plain values too, before examining any label. A preceding field's
+        # value or prose cannot attribute an extension, even on the same line.
+        structural = re.sub(r"((?:^|[;.]\s+)(?:- )?[^:;\n]+(?:: | is ))"
+                            r"[^;\n]*?(?=[;.](?:\s|$)|$)", r"\1<value>", structural)
+        extension = re.search(r"(?:^|[;.]\s+)(?:- )?((?:(?:Observed|Reported) )?"
+                              r"(?:source digest|note digest))(?:: | is )<value>", structural, re.I)
+        if extension:
+            return extension[1].lower().startswith("reported ")
+        return bool(re.match(r"(?:- |  - )(?:Reported [^:;]+:|"
+                             r"The agent's reported reason for leaving the code unchanged:|"
+                             r"[Tt]he agent reports (?:review results;|probe results;|<value>|\d+ passed))",
+                             structural))
+
+    def inert_counterpart(field, detail, entry):
+        # CFR4: only the run-name position uses _inert on the asserted path.
+        # Other fields retain their renderer's code() fencing contract.
+        return (field == ("run-check", 0) and entry[0] == detail and detail == detail.strip()
+                and bool(_INERT.fullmatch(detail)))
 
     observed_clauses, inventory = clauses(observed)
     observed_inventory = inventory
@@ -1088,31 +1239,33 @@ def test_cr3_asserted_records_keep_every_detail_shown_by_observed_renderer(kind,
             continue
         inventoried += len(details)
         reported = asserted_clauses.get(record, "")
+        located = positioned(record, inventory[record])
+        counterparts = positioned(record, asserted_inventory.get(record, []))
         missing = sorted(detail for detail in details if detail not in reported)
         assert not missing, (kind, record, "observed details missing from asserted rendering", missing)
         spans = [span.strip() for _, span in re.findall(span_pattern, reported)]
-        unfenced = sorted(detail for detail in details if not any(detail in span for span in spans))
+        unfenced = sorted(detail for detail in details if not any(detail in span for span in spans)
+                          and not any(detail in entry[0] and inert_counterpart(field, entry[0], entry)
+                                      for field in located for entry in counterparts.get(field, [])))
         assert not unfenced, (kind, record, "reported details must be fenced", unfenced)
-        assert re.search(r"reported|reports|G6 did not run it", reported, re.IGNORECASE), (kind, record, reported)
-        located = positioned(record, inventory[record])
-        counterparts = positioned(record, asserted_inventory.get(record, []))
+        assert any(attributed(line) for line in reported.splitlines()), (
+            kind, record, "reported detail lacks attribution", reported)
         for field, entries in located.items():
             if field[0] == "pointer" or isinstance(field[0], tuple) and field[0][0] == "navigation":
                 continue  # Already consumed only at their exact framing positions.
-            for detail, _, _ in entries:
+            for detail, _, _, _ in entries:
                 counterparts_at_field = counterparts.get(field, [])
                 matching = [entry for entry in counterparts_at_field if entry[0] == detail]
                 assert matching, (kind, record, "observed details missing from their field", field, detail)
-                assert any(entry[1] for entry in matching), (
+                assert any(entry[1] or inert_counterpart(field, detail, entry) for entry in matching), (
                     kind, record, "reported details must be fenced in their field", field, detail)
-                assert record != "loop" or any(re.search(r"reported|reports|G6 did not run it", entry[2], re.I)
-                                               for entry in matching if entry[1]), (
+                assert any(attributed(entry[3]) for entry in matching
+                           if entry[1] or inert_counterpart(field, detail, entry)), (
                     kind, record, "reported detail lacks attribution", field, detail)
         for detail in details:
-            lines = [line for line in reported.splitlines() if detail in line]
-            assert any(re.search(r"reported|reports|G6 did not run it", line, re.IGNORECASE)
-                       or record != "loop"
-                       for line in lines), (kind, record, "reported detail lacks attribution", detail, lines)
+            lines = [entry[3] for entries in counterparts.values() for entry in entries if detail in entry[0]]
+            assert any(attributed(line) for line in lines), (
+                kind, record, "reported detail lacks attribution", detail, lines)
     assert inventoried, (kind, "the observed control must exercise real details")
 
 

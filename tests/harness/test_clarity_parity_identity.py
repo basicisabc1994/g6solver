@@ -53,12 +53,12 @@ def test_cfr3_run_name_has_its_own_field(monkeypatch, fault):
 
     def changed(value):
         value = deepcopy(value)
-        value["scope"]["checks_run"][0].update(check="same-field-value", verdict="same-field-value")
+        value["scope"]["checks_run"][0].update(check="same=field=value", verdict="same=field=value")
         text = original(value)
         if value["evidence_status"] == "asserted":
-            name = {"dropped": "omitted-name", "unfenced": "same-field-value",
-                    "kept": "`same-field-value`"}[fault]
-            text = text.replace("**Tested:** same-field-value:", f"**Tested:** {name}:")
+            name = {"dropped": "omitted-name", "unfenced": "same=field=value",
+                    "kept": "`same=field=value`"}[fault]
+            text = text.replace("**Tested:** `same=field=value`:", f"**Tested:** {name}:")
         return text
 
     monkeypatch.setattr(lane, "render", changed)
@@ -141,8 +141,9 @@ def test_cfr3_masking_is_an_aggregate_of_owned_fields(monkeypatch, fault):
 # used as a file/node field; its original exemption cannot discard that identity.
 # N12 is equivalent after CFR3: framing_position() applies the same section and
 # record restrictions after the old candidates selection, even if it is broadened.
-# M17/N10's old set-inventory statements are now redundant with positioned();
-# their successor mutations below remove the actual run-name/scalar identity.
+# M17's old set-inventory statement is redundant with positioned(). N10 is not:
+# removing scalar inventory admits the wrong masking total (the control above).
+# Their successor mutations below remove the actual run-name/scalar identity.
 MUTATIONS = [
     ("M13", "total = sum(counts)", "total = counts[0]", "masking", {"fault": "kept"}),
     ("M17", 'put(("run-check", 0), fenced[2].strip() if fenced else text, bool(fenced), raw)',

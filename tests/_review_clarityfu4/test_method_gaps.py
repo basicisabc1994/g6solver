@@ -6,26 +6,9 @@ import pytest
 
 from tests.harness import test_asserted_report as lane
 
-# LEAD NOTE 2026-12-02 (ruling CFR4): review 4 was this loop's last. Its six failing nodes are gaps in the test-side
-# parity method, not in src/, and go to the follow-up branch claude/clarity-port-fu2, which removes these marks.
-# R4-4 is ruled a missing exception, not a renderer defect: patch_report._inert leaves a value unfenced only when it
-# holds inert characters alone (letters, digits, spaces, plain punctuation), by design.
-_FOLLOW_UP = {
-    'test_dotted_plain_detail_keeps_its_whole_field[borrowed-digest.alpha]': 'R4-1: a dotted value loses its field',
-    'test_dotted_plain_detail_keeps_its_whole_field[kept-digest.alpha]': 'R4-1: a dotted value loses its field',
-    'test_value_text_cannot_supply_its_own_attribution[unattributed-reported-digest-alpha]':
-        'R4-2: value text supplies attribution',
-    'test_real_single_masked_value_is_accepted[1]': 'R4-3: the singular masking form is unrecognised',
-    'test_real_fixed_review_is_accepted[passed]': 'R4-3: the Fixed review form is unrecognised',
-    'test_real_run_name_is_fenced[plain run]': 'R4-4: inert plain values need an explicit fencing exception',
-}
-
-
-@pytest.fixture(autouse=True)
-def _known_until_follow_up(request):
-    reason = _FOLLOW_UP.get(request.node.name)
-    if reason:
-        request.applymarker(pytest.mark.xfail(strict=True, reason=reason))
+# LEAD NOTE 2026-12-02 (ruling CFR4): the strict xfail marks PR #65 set on review 4's six failing nodes are removed
+# here, on the follow-up that fixes them in the test-side parity method. R4-4 is closed by a narrow exception for values
+# matching patch_report's own _INERT rule, not by a renderer change.
 
 
 @pytest.mark.parametrize('name', ['plain run', 'run `quoted`'])
