@@ -211,6 +211,27 @@ def _kept(scope: str) -> list[str]:
 def delete(project: str, *, scope: str, ident: str = "", by: str, now: datetime | None = None) -> dict:
     """Apply the storage policy to both repository identities; a failed removal never reports deletion."""
     results = []
+
+    def incomplete(why: str) -> dict:
+        removed = sum(r['removed'] for r in results)
+        if not removed:
+            return {'status': 'incomplete', 'removed': 0, 'why': why}
+        receipt = None
+        for one in cleanup_ids(project):
+            try:
+                kept = receipts(one)
+            except (OSError, RecordUnreadable):
+                continue
+            receipt = next((r['receipt'] for r in results if r.get('receipt') in kept), None)
+            if receipt is not None:
+                break
+        return {'status': 'incomplete', 'removed': removed,
+                'why': 'The pre-upgrade record was removed or partly removed; the deletion is not complete. '
+                       + ('The deletion receipt is still kept. ' if receipt is not None else
+                          'No receipt for this deletion is available. ')
+                       + 'The removed count covers only this run.',
+                **({'receipt': receipt} if receipt is not None else {})}
+
     try:
         for one in reversed(cleanup_ids(project)):
             root = ProjectRecord(one).root
@@ -218,18 +239,18 @@ def delete(project: str, *, scope: str, ident: str = "", by: str, now: datetime 
                 continue
             result = _delete_one(one, scope=scope, ident=one if scope == 'project' and ident == project else ident,
                                  by=by, now=now)
+            results.insert(0, result)  # keep the current id's reply and receipt first
             if result['status'] == 'incomplete':
-                return result  # a failed legacy step leaves the current record untouched
+                return incomplete(result['why'])  # a failed legacy step leaves the current record untouched
             if one != project and scope == 'project' and result['status'] == 'deleted':
                 shutil.rmtree(root)  # only the current id keeps the policy's minimal receipt
-            results.insert(0, result)  # keep the current id's reply and receipt first
     except OSError:
-        return {'status': 'incomplete', 'removed': 0,
-                'why': 'a record folder could not be removed; nothing is reported as deleted'}
+        return incomplete('a record folder could not be removed; nothing is reported as deleted')
     done = [r for r in results if r['status'] == 'deleted']
     if not done:
         return results[0]
     return {**done[0], 'removed': sum(r['removed'] for r in done),
+            'why': 'The removed count covers only files and entries removed in this run.',
             **({'unreadable_removed': sorted({name for r in done for name in r.get('unreadable_removed', [])})}
                if any(r.get('unreadable_removed') for r in done) else {})}
 

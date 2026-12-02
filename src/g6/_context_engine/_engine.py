@@ -780,29 +780,39 @@ def refresh(acc: Access, registration_id: str | None = None, *, clock: Clock = _
     return _refresh.refresh(acc, registration_id, clock=clock)
 
 
-def delete(acc: Access, registration_id: str, *, complete: bool = False, attribution: str = "") -> dict[str, Any]:
-    """Remove a registration under both repository ids; only deletion may open the pre-upgrade store."""
+def _legacy_deletion_registration(binding: Binding, registration_id: str) -> tuple[
+        Binding | None, Registration | None, str | None]:
+    """Deletion only: an earlier registration, or the class of the failure that prevented checking it."""
     from g6.harness.workflow.record import legacy_project_id
 
-    binding = bound(acc.binding)
-    targets = [binding] if ProjectStore(binding).registration(registration_id) is not None else []
-    legacy_unreadable = False
     try:
         if (binding.start is not None
                 and cloud_consent.repository_source(binding.start).partition(':')[2] == binding.project):
             legacy = legacy_project_id(binding.start)
             if legacy != binding.project:
                 earlier = replace(binding, project=legacy)
-                if ProjectStore(earlier).registration(registration_id) is not None:
-                    targets.append(earlier)
-    except (Refused, PathRefused, OSError):
-        legacy_unreadable = True
-    if not targets:
-        targets = [binding]  # preserve the ordinary unknown-source refusal
+                return earlier, ProjectStore(earlier).registration(registration_id), None
+    except Exception as exc:  # noqa: BLE001 - a failed legacy check must never block the current deletion
+        return None, None, type(exc).__name__
+    return None, None, None
+
+
+def delete(acc: Access, registration_id: str, *, complete: bool = False, attribution: str = "") -> dict[str, Any]:
+    """Remove a registration under both repository ids; only deletion may open the pre-upgrade store."""
+    binding = bound(acc.binding)
+    targets = [binding] if ProjectStore(binding).registration(registration_id) is not None else []
     replies = [_delete_one(replace(acc, binding=one), registration_id, complete=complete, attribution=attribution)
                for one in targets]
-    if legacy_unreadable:
-        raise Refused(STATE, "the earlier registry could not be read; run the deletion again")
+    earlier, registration, legacy_error = _legacy_deletion_registration(binding, registration_id)
+    targets = [earlier] if registration is not None else []
+    if not replies and not targets:
+        targets = [binding]  # preserve the ordinary unknown-source refusal
+    replies.extend(_delete_one(replace(acc, binding=one), registration_id, complete=complete, attribution=attribution)
+                   for one in targets)
+    if legacy_error:
+        raise Refused(STATE, "The source is deleted and removed from search. The earlier registry could not be read "
+                      f"({legacy_error}); G6 could not check this registry kept from before the upgrade, so the "
+                      "deletion is not reported complete.")
     held = [item for reply in replies for item in reply.get('held_elsewhere', [])]
     return {**replies[0], **({'held_elsewhere': held} if held else {}),
             'note': "The source is removed from G6's search on this machine. " + held_sentence(held)
