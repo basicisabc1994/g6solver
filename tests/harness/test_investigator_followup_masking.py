@@ -1,0 +1,161 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Lead rulings FU1-01 through FU1-04, using offline inputs only."""
+from contextlib import nullcontext
+import os
+from pathlib import Path, PureWindowsPath
+from types import SimpleNamespace
+
+import pytest
+
+from g6.harness import investigator as inv
+
+
+@pytest.mark.parametrize("root,spelling", [
+    ("C:/Review/Person Name/project", r"\\?\C:\Review\Person Name\project"),
+    pytest.param("C:/Review/Person Name/project", r"c:\review/Person Name\PROJECT",
+                 marks=pytest.mark.skipif(os.name != "nt", reason="Windows root case equivalence")),
+    ("C:/Review/Person Name/project", "file:///C:/Review/Person%20Name/project"),
+    ("C:/Review/Person Name/project", "file:///C%3a%2fReview%2fPerson%20Name%2fproject"),
+    ("//server/share/project", r"\\?\UNC\server\share\project"),
+    ("//server/share/project", r"\\server/share\project"),
+    ("/home/Person Name/project", "file:///home/Person%20Name/project"),
+    ("/home/Andr\u00e9/project", "file:///home/Andr%C3%A9/project"),
+])
+def test_fu1_01_masks_original_span_only(root, spelling):
+    text = "Open (" + spelling + "/module%20name.py), keep %41 as authored."
+    prefix = "file:///" if spelling.startswith("file:///") and ":" in root else "file://"
+    prefix = prefix if spelling.startswith("file:") else ""
+    assert inv._public_text(text, (root,), scrub=False) == (
+        "Open (" + prefix + "[LOCAL PATH]/module%20name.py), keep %41 as authored.")
+
+
+@pytest.mark.parametrize("text", ["a/app/views.py", "b/app/views.py", "/apple", "/app.py", "/app\u00bd",
+                                      "a%2fapp/views.py", "/app%2epy", "/app%5fname"])
+def test_fu1_01_keeps_authored_name_boundaries(text):
+    assert inv._public_text(text, ("/app",), scrub=False) == text
+
+
+@pytest.mark.parametrize("root,text,expected", [
+    ("/home/Person%20Name/project", "/home/Person%20Name/project/file", "[LOCAL PATH]/file"),
+    ("/home/Person%20Name/project", "file:///home/Person%2520Name/project/file", "file://[LOCAL PATH]/file"),
+    ("/home/person/project", "file://localhost/home/person/project/file", "file://localhost[LOCAL PATH]/file"),
+    ("C:/Review/project", "file://localhost/C:/Review/project/file", "file://localhost/[LOCAL PATH]/file"),
+])
+def test_fu1_01_file_uri_authority_and_literal_percent_roots(root, text, expected):
+    assert inv._public_text(text, (root,), scrub=False) == expected
+
+
+def test_fu1_01_feedback_and_refusal_reason_mask_scratch_uri():
+    workspace = Path("C:/Scratch Folder/g6_repo_copy_123")
+    uri = PureWindowsPath(str(workspace)).as_uri()
+    report = inv.InvestigationReport(results=[{"probe": {"rationale": "Used " + uri}}])
+    inv._refuse(report, 1, "Scratch " + uri, roots=(workspace,))
+    request = inv._request(SimpleNamespace(repo=Path("C:/repo")), workspace, "plain", "", "plan", 2, 100,
+                           report, ({}, [], {}))
+    assert "Scratch%20Folder" not in request.prompt()
+    assert report.refused[0]["reason"] == "Scratch file:///[LOCAL PATH]"
+    assert request.results[0]["probe"]["rationale"] == "Used file:///[LOCAL PATH]"
+
+
+def test_fu1_01_stored_probe_masks_roots_without_rewriting_run_input(monkeypatch):
+    workspace = Path("C:/Scratch Folder/g6_repo_copy_123")
+    uri = PureWindowsPath(str(workspace)).as_uri()
+    rationale = "Used " + uri + " api_key=PLANTED-STORED-TEXT"
+    record = inv.Probe(id="symptom", kind="symptom", path="tests/test_symptom.py", target="calc:add",
+                       rationale=rationale, quotes=["add returns the sum"])
+    monkeypatch.setattr(inv, "_workspace", lambda *a: nullcontext(workspace))
+    monkeypatch.setattr(inv, "_inventory", lambda *a: {})
+    monkeypatch.setattr(inv, "_prepare", lambda *a: ("add returns the sum", ""))
+    monkeypatch.setattr(inv, "_context", lambda *a: ({}, [], {}))
+    monkeypatch.setattr(inv, "_admit", lambda *a: ([(record, "def test_probe(): pass\n")], False))
+    ran = []
+
+    def run(change, probe, source, **kwargs):
+        ran.append(probe)
+        assert probe.rationale == rationale
+        return "passed", None
+
+    monkeypatch.setattr(inv, "_run", run)
+    report = inv.investigate(SimpleNamespace(repo=Path("C:/repo")), "add returns the sum",
+                             session_factory=inv.SessionFactory({"codex": lambda: inv.ScriptedSession([])}),
+                             budget=inv.InvestigationBudget(max_rounds=1, wall_s=12))
+    assert ran == [record, record]
+    assert "Scratch%20Folder" not in report.model_dump_json()
+    assert report.results[0]["probe"]["rationale"] == "Used file:///[LOCAL PATH] api_key=PLANTED-STORED-TEXT"
+
+
+@pytest.mark.parametrize("delimiter", ["[", "|", '"', "'", "(", ",", ": ", " ", "{"])
+@pytest.mark.parametrize("field", ["id", "path"])
+def test_fu1_02_unknown_paths_masked_before_storage_and_resend(delimiter, field):
+    value = "prefix" + delimiter + "/private/person/repository/test_x.py"
+    report = inv.InvestigationReport()
+    inv._refuse(report, 1, "invalid field", {field: value})
+    assert report.refused[0][field] == "[LOCAL PATH]"
+    request = inv._request(SimpleNamespace(repo=Path("C:/repo")), Path("C:/scratch"), "plain", "", "plan", 2,
+                           100, report, ({}, [], {}))
+    assert "/private/person" not in report.model_dump_json() + request.prompt()
+
+
+@pytest.mark.parametrize("field,limit", [("id", 64), ("path", 300)])
+def test_fu1_02_detects_paths_beyond_retained_limit(field, limit):
+    report = inv.InvestigationReport()
+    inv._refuse(report, 1, "invalid field", {field: "x" * limit + "|/private/person/file.py"})
+    assert report.refused[0][field] == "[LOCAL PATH]"
+
+
+def test_fu1_02_long_known_root_masked_before_reason_truncation():
+    root = "//server/share/" + "/".join(["segment"] * 50)
+    report = inv.InvestigationReport()
+    inv._refuse(report, 1, "Scratch " + root + "/tests", roots=(root,))
+    assert report.refused[0]["reason"] == "Scratch [LOCAL PATH]/tests"
+
+
+@pytest.mark.parametrize("text", ["t:probe", "a:b", "Z:", "T:relative", "tests/test_probe.py"])
+def test_fu1_02_drive_relative_identifiers_stay_whole(text):
+    report = inv.InvestigationReport()
+    inv._refuse(report, 1, "invalid id", {"id": text})
+    assert report.refused[0]["id"] == text
+
+
+def test_fu1_03_checks_deadline_between_rejected_hits(monkeypatch):
+    now = [0.0]
+
+    class Issue(str):
+        def find(self, *args):
+            now[0] += 1
+            return super().find(*args)
+
+    monkeypatch.setattr(inv.time, "monotonic", lambda: now[0])
+    assert inv._quoted("a a a", Issue("xa a a " * 10), deadline=2) is False
+    assert now[0] == 2
+
+
+def test_fu1_03_expiry_preserves_existing_wall_clock_result(monkeypatch):
+    now = [0.0]
+    record = inv.Probe(id="symptom", kind="symptom", path="tests/test_symptom.py", target="calc:add",
+                       rationale="Check the rule.", quotes=["a a a"])
+    monkeypatch.setattr(inv.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(inv, "_workspace", lambda *a: nullcontext(Path("unused-workspace")))
+    monkeypatch.setattr(inv, "_inventory", lambda *a: {})
+    monkeypatch.setattr(inv, "_prepare", lambda *a: ("xa a a " * 10, ""))
+    monkeypatch.setattr(inv, "_context", lambda *a: ({}, [], {}))
+    monkeypatch.setattr(inv, "_admit", lambda *a: ([(record, "def test_probe(): pass\n")], False))
+
+    def quoted(quote, issue, *, deadline):
+        assert deadline == 12
+        now[0] = deadline
+        return False
+
+    monkeypatch.setattr(inv, "_quoted", quoted)
+    report = inv.investigate(SimpleNamespace(repo=Path("unused-repo")), "plain",
+                             session_factory=inv.SessionFactory({"codex": lambda: inv.ScriptedSession([])}),
+                             budget=inv.InvestigationBudget(max_rounds=1, wall_s=12))
+    assert report.stop_reason == "wall-clock limit"
+    assert report.runs_used == 0
+    assert report.results[0]["quotes_verified"] is False
+
+
+def test_fu1_04_limit_describes_unicode_alphanumeric_in_both_clauses():
+    assert "followed by anything but a Unicode alphanumeric character, `_`, `.` or `-`" in inv.__doc__
+    assert "by a `.` not followed by a Unicode alphanumeric character or `_`" in inv.__doc__
+    assert inv._public_text("/api\u00bd /api.\u00bd", ("/api",), scrub=False) == "/api\u00bd /api.\u00bd"

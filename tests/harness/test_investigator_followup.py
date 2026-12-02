@@ -129,8 +129,8 @@ def test_manifest_failures_name_the_manifest(exception, rule):
 def test_limit_wording_names_secret_shapes_and_all_root_endings():
     assert ("Limit: masking finds only the secret shapes `g6.context.redact.scrub` knows; "
             "e-mail addresses, host names and IP addresses are not masked.") in inv.__doc__.splitlines()
-    assert "followed by anything but a letter, digit, `_`, `.` or `-`" in inv.__doc__
-    assert "by a `.` not followed by a letter, digit or `_`" in inv.__doc__
+    assert "followed by anything but a Unicode alphanumeric character, `_`, `.` or `-`" in inv.__doc__
+    assert "by a `.` not followed by a Unicode alphanumeric character or `_`" in inv.__doc__
     assert "or by the end of the text" in inv.__doc__
 
 
