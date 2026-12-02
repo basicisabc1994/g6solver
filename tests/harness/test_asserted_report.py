@@ -36,7 +36,12 @@ def test_all_sections_attribute_assertions(section):
     assert "G6 did not run it" in report
     assert "every requirement passed" not in report
     assert "passes on the patch" not in report
-    assert "checks fail at the base" not in report
+    # LEAD NOTE 2026-12-02 (ruling CF-2): base details survive as fenced caller reports.
+    if section in {"demonstrated", "base"}:
+        assert ("reported base outcomes: `the stated checks fail at the base commit, "
+                "so they exercise the change`") in report
+    else:
+        assert "checks fail at the base" not in report
 
 
 def test_missing_status_and_nested_data_do_not_establish_observation():
@@ -333,9 +338,10 @@ def test_review_report_keeps_agents_reason_inert_and_attributed(status, left):
 @pytest.mark.parametrize("kind", [
     "scout-ran", "scout-left-out", "critic-verdict", "critic-error", "review-loop",
     "reviewer-claim", "failing-probe", "static-finding", "proposed-reproduction",
-    "confirmed-reproduction", "run", "activity", "demonstrated", "confirmed-expectation",
+    "confirmed-reproduction", "stated-reproduction", "regression-reproduction", "base-run",
+    "run", "activity", "demonstrated", "confirmed-expectation",
 ])
-def test_cr3_asserted_records_keep_every_detail_shown_by_observed_renderer(kind):
+def test_cr3_asserted_records_keep_every_detail_shown_by_observed_renderer(kind, *, review_count=1):
     """Use the observed renderer as the detail inventory, independently of observation_records()."""
     from copy import deepcopy
     from dataclasses import asdict
@@ -385,22 +391,30 @@ def test_cr3_asserted_records_keep_every_detail_shown_by_observed_renderer(kind)
                           "error": marker("critic_error") if kind == "critic-error" else ""}
     elif kind in ("review-loop", "reviewer-claim"):
         loop["reviews"] = [review]
+        if review_count == 2:
+            loop["reviews"].append(dict(review, n=149, verdict="none", told="", masked=0))
         if kind == "reviewer-claim":
             review["observations"] = {}
             review["results"] = {file: "did not run"}
     elif kind == "failing-probe":
         loop["sets"] = []
         loop["failing"] = [marker("failing_probe")]
-    elif kind in ("static-finding", "proposed-reproduction", "confirmed-reproduction"):
+    elif kind in ("static-finding", "proposed-reproduction", "confirmed-reproduction",
+                  "stated-reproduction", "regression-reproduction"):
         if kind == "static-finding":
             found["code"] = "forbidden_dependency_added"
             reproduction.update(kind="static", imports=[
                 {"file": marker("import_file"), "line": 137, "text": marker("import_text")}])
+        elif kind in ("stated-reproduction", "regression-reproduction"):
+            found["code"] = "check_failed" if kind == "stated-reproduction" else "derived_test_regressed"
         bucket = "proposed_checks" if kind == "proposed-reproduction" else "stated_and_repository_checks"
         assessment["completion"]["defects_reproduced"] = {bucket: [found]}
     elif kind == "run":
         assessment["scope"] = {"checks_run": [{"check": marker("run_check"),
                                                 "verdict": marker("run_verdict"), "passed": 139}]}
+    elif kind == "base-run":
+        assessment["scope"] = {"checks_run": [{"check": "stated checks at the base commit", "verdict": "failed",
+            "outcomes": {"a": "failed", "b": "passed", "c": "not_run"}}]}
     elif kind == "activity":
         assessment["completion"]["activities"] = [{"activity": "proposed check", "check": marker("activity_check"),
                                                     "requirement": marker("activity_requirement"),
@@ -426,13 +440,11 @@ def test_cr3_asserted_records_keep_every_detail_shown_by_observed_renderer(kind)
         return completion_report(attributed, "FINAL REVIEW") if is_loop else render(attributed)
 
     observed, asserted = rendered("observed_by_g6"), rendered("asserted")
-    candidates = {leaf for leaf in leaves(value)
+    markers = {leaf for leaf in leaves(value)
                   if leaf.startswith("parity_") or leaf.isdigit() and int(leaf) >= 100}
-    # Fixed compiler/caution and ending values are details too. Enum/boolean controls
-    # select branches; all free-text fields and counts above carry distinct markers.
-    candidates.update((CAUTION, "example.v1", "contested"))
-    shown = {detail for detail in candidates if detail in observed}
-    assert shown, (kind, "the observed control must exercise real details")
+    # Retain CR3's marker checks, in addition to the output-derived inventory below.
+    markers.update((CAUTION, "example.v1", "contested"))
+    shown = {detail for detail in markers if detail in observed}
     # CR3-2 permits no intentional asserted-path omissions; each future exception
     # would need its explicit lead ruling here.
     missing = sorted(detail for detail in shown if detail not in asserted)
@@ -442,3 +454,692 @@ def test_cr3_asserted_records_keep_every_detail_shown_by_observed_renderer(kind)
     assert not unfenced, (kind, "reported details must be fenced", unfenced)
     assert "G6 did not run it" in asserted
     assert "G6 compiled it" not in asserted
+
+    def clauses(text):
+        """Account for the whole rendering, keeping raw lines and each line's owner.
+
+        Only exact framing at its structural position is consumed here. Everything
+        else reaches displayed(), including card suffixes and the limitations tail.
+        """
+        groups = {}
+        inventory = {}
+
+        def append(owner, raw, remainder):
+            groups[owner] = groups.get(owner, "") + "\n" + raw
+            inventory.setdefault(owner, []).append((raw, remainder, section))
+
+        cards = (
+            "- **Checked:** not recorded. unavailable: No recorded events are available to this card; "
+            "no event counts are claimed.",
+            "- **Caught:** not recorded.",
+            "- **Repaired:** not observed. Open: not recorded. Left by the agent: not recorded.",
+            "- **Not checked:** no event counts available; the standing list below.",
+            "- **Needs you:** merging. No recorded events for this call.",
+        )
+        # These fixtures supply no report-wide events, artifact, timing or gate
+        # evidence. Pin their exact default framing, never an arbitrary suffix.
+        defaults = {
+            "For you to decide": ("- Merging: it needs your separate approval; G6 never merges.",),
+            "How this was decided": (
+                "- **Proposed:** the patch `(empty)` on base `(empty)`, 0 requirement(s); "
+                "checks from the checks stated in the request.",
+                "- **Tested:** no test ran; isolation `none`; 0.0 seconds.",
+                "- **Gate:** Not enough evidence (insufficient_evidence): something needed to support the patch is missing.",
+                "- **Approve:** waiting for you: merging needs your separate approval.",
+            ),
+        }
+        headings = (["Reproduced findings", "Not established", "Demonstrated on the stated checks"]
+                    + (["What the person confirmed"] if kind == "confirmed-expectation" else [])
+                    + ["For you to decide", "How this was decided"])
+        target = ("Demonstrated on the stated checks" if kind == "demonstrated" else
+                  "What the person confirmed" if kind == "confirmed-expectation" else
+                  None if kind in ("run", "base-run", "activity") else "Reproduced findings")
+        section, heading_index, limit_index, card_index = "", 0, 0, 0
+        limits = (
+            "- This loop has been measured on seven training bugs only.",
+            "- A review that reproduces nothing is not evidence the work is right, only that this reviewer found "
+            "no failure it could show.",
+            "- An open finding is a reviewer's case that failed at the parent and on the patch. On the training bugs, "
+            "under the earlier rule (a failure on the patch alone), an open finding did not always mean a wrong patch.",
+            "- It differs from what was measured: the reviewer here reads a text pack and has no tools, and each step "
+            "replays the rounds before it.",
+            "- A model wrote these tests, so none of them passes a requirement.",
+        )
+        group = "loop"
+        reviews = loop.get("reviews") or []
+        note_counts = {}
+        set_count = 0
+        summary_seen = False
+        critic_seen = False
+        note_attribution = next((line for line in text.splitlines()
+                                 if line == "- The agent reports review results; G6 did not run it."), "")
+        lines = text.split("\n")
+        for index, raw in enumerate(lines):
+            line = raw
+            fixed = ()
+            if index > 0 and section == "" and card_index < len(cards) and raw == cards[card_index]:
+                fixed = (cards[card_index],)
+                card_index += 1
+            elif index == 0:
+                fixed = (("## What the reviews found", "## What the reviews reported") if reviews else
+                         ("## What the completion loop tested", "## What the completion loop reported")) if is_loop else (
+                    "**Not enough evidence** (insufficient_evidence). Qualified draft: "
+                    "merging needs your separate approval.",)
+            elif not is_loop and heading_index < len(headings) and raw == "## " + headings[heading_index]:
+                section = headings[heading_index]
+                heading_index += 1
+                fixed = (raw,)
+            elif is_loop and raw == "## How the loop ran" and reviews and section == "":
+                section = "How the loop ran"
+                fixed = (raw,)
+            elif is_loop and raw == "## Probes that still fail" and kind == "failing-probe" and section == "":
+                section = "Probes that still fail"
+                fixed = (raw,)
+            elif is_loop and raw == "## What this loop does not show" and reviews and section == "How the loop ran":
+                section = "What this loop does not show"
+                fixed = (raw,)
+            elif section == "What this loop does not show" and limit_index < len(limits):
+                fixed = (limits[limit_index],)
+                if raw == limits[limit_index]:
+                    limit_index += 1
+            elif not is_loop:
+                fixed = defaults.get(section, ())
+                if section in headings[:3] and section != target:
+                    fixed = ("- None.",)
+                if index == len(lines) - 1 and section == "How this was decided":
+                    fixed = ("The task's specification may be incomplete: G6 checked the requirements as they "
+                             "were stated and cannot rule out something they leave out.",)
+            if is_loop and not reviews and index == len(lines) - 3:
+                fixed = ("A model wrote these probes, so none of them passes a requirement.",)
+            if is_loop and index == len(lines) - 1:
+                fixed = ("FINAL REVIEW",)
+            for frame in fixed:
+                if raw == frame:
+                    line = ""
+                    break
+
+            if not is_loop:
+                owner = ("record" if section == target or section == "How this was decided"
+                         and raw.startswith("- **Tested:**") and kind in ("run", "base-run", "activity") else "report")
+                append(owner, raw, line)
+                continue
+            if line.startswith("- **No clean review:**") and len(re.findall(span_pattern, line)) > 1:
+                spans = list(re.finditer(span_pattern, line))
+                assert re.fullmatch(r"- \*\*No clean review:\*\* <value>: <value>\.",
+                                    re.sub(span_pattern, "<value>", line)), (kind, "observed details missing: unrecognised", raw)
+                line, review_error = line[:spans[-1].start() - 2], line[spans[-1].start():]
+                key = ("review", str(reviews[-1]["n"]))
+                append(key, review_error, review_error)
+            if line.startswith("- **Note:**"):
+                identity = re.findall(span_pattern, line)
+                identity = tuple(span.strip() for _, span in identity[:2])
+                note_counts[identity] = note_counts.get(identity, 0) + 1
+                group = ("note", *identity, note_counts[identity])
+                groups.setdefault(group, note_attribution)
+            elif line.startswith(("- Ran ", "- Left out ", "- Reported set ")):
+                set_count += 1
+                group = ("set", set_count)
+            elif match := re.match(r"- (?:\*\*(?:Open|Fixed):\*\* review|Review|Reported review) `?(\d+)`?(?=:| )", line):
+                group = ("review", match[1])
+            elif line.startswith("  "):
+                pass  # Indented continuations belong to their actual record head.
+            elif line.startswith(("- A reviewer from another model family read the patch ",
+                                  "- The reviewer from another model family did not finish: ",
+                                  "- No reviewer from another model family read the patch.", "- Reported reviewer")):
+                if reviews and line.startswith("- A reviewer from another model family read the patch "):
+                    assert section == "How the loop ran" and not summary_seen, (
+                        kind, "observed details missing: unrecognised review summary", raw)
+                    summary_seen = True
+                    verdicts = re.findall(span_pattern, line)
+                    assert len(verdicts) == len(reviews), (kind, "unrecognised review summary", line)
+                    summary = re.sub(span_pattern, "<value>", line)
+                    assert re.fullmatch(r"- A reviewer from another model family read the patch "
+                                        r"(?:once|twice|\d+ times): <value>(?:, <value>)*\.", summary), (
+                                            kind, "observed details missing: unrecognised review summary", line)
+                    for one, (fence, verdict) in zip(reviews, verdicts, strict=True):
+                        key = ("review", str(one["n"]))
+                        summary_line = f"- A reviewer from another model family read the patch once: {fence}{verdict}{fence}."
+                        append(key, summary_line, summary_line)
+                    continue
+                assert not reviews and not critic_seen and section == "" and re.fullmatch(
+                    r"(?:- A reviewer from another model family read the patch once: <value>\.|"
+                    r"- The reviewer from another model family did not finish: <value>|"
+                    r"- No reviewer from another model family read the patch\.|"
+                    r"- Reported reviewer: none\.|- Reported reviewer (?:verdict: <value>\.|error: <value>))",
+                    re.sub(span_pattern, "<value>", line)), (
+                        kind, "observed details missing: unrecognised critic", raw)
+                critic_seen = True
+                group = "critic"
+            elif line.startswith("- **Masked:**"):
+                assert section == "How the loop ran", (kind, "observed details missing: masking position", raw)
+                group = "masking"
+            elif line.startswith("- Reported failing probe:") or section == "Probes that still fail" and line.startswith("- `"):
+                group = "probe"
+            elif not line.startswith("  "):
+                group = "loop"
+            append(group, line, line)
+        if reviews and text.startswith("## What the reviews reported"):
+            # Found is a separate aggregate over finding-record identities, not
+            # the equal-valued total-review field in this fixture.
+            finding_owners = {owner for owner, entries in observed_inventory.items()
+                              if any(raw.startswith(("- **Open:** review ", "- **Fixed:** review "))
+                                     for raw, _, _ in entries)}
+            if finding_owners:
+                count = len(finding_owners.intersection(groups))
+                append("loop", f"- Reported reproduced findings: `{count}`.",
+                       f"- Reported reproduced findings: `{count}`.")
+            # The asserted counterpart of the aggregate comes only from the
+            # masking-count field on each structurally owned review head.
+            counts = []
+            for owner, entries in inventory.items():
+                if not isinstance(owner, tuple) or owner[0] != "review":
+                    continue
+                fields = positioned(owner, entries).get(("masked", 0), [])
+                assert len(fields) <= 1 and all(field[0].isdigit() and field[1] for field in fields), (
+                    kind, "observed details missing: unrecognised reported masking count", owner)
+                counts.append(int(fields[0][0]) if fields else 0)
+            if any(counts):
+                total = sum(counts)
+                append("masking", f"- Reported masking total: `{total}`.", "")
+        return groups, inventory
+
+    span_pattern = r"(?<!`)(`+)(?!`)(.*?)\1(?!`)"
+
+    # Fixed framing, with spans and scalars masked, is not a detail exemption.
+    # Scalars, spans and prose-valued details are inventoried below. Any new
+    # residual prose must be inventoried too, or fail with its original line.
+    framing = (
+        "  - Read from the files, no code runs: <value> line <number> holds <value>; "
+        "the base commit's files have no such import; the repository's own linter: <value>",
+        "  - Refused: <value>",
+        "  - Reproduce: <value>; not run at the base commit. G6 ran it with its own isolating options; "
+        "the exact command is in <navigation>.",
+        "  - Reproduce: <value>; passes at the base commit, fails on the patch. G6 ran it with its own "
+        "isolating options; the exact command is in <navigation>.",
+        "  - Reproduce: write its text (in <pointer>) to <value>, then <value>. G6 compiled it from <origin> "
+        "and the person's answer. G6 ran it with its own isolating options; the exact command is in "
+        "<navigation>. Read it before you run it, or run it in a container.",
+        "  - Reproduce: write its text (in <pointer>) to <value>, then <value>; at the base commit: <value>. "
+        "G6 ran it with its own isolating options; the exact command is in <navigation>. The check is "
+        "code someone other than G6 wrote: Read it before you run it, or run it in a container.",
+        "  - The reviewer's reasons: <value>",
+        "- **A case the person confirmed fails** (confirmed_expectation_failed) for <value>: <value> Not labelled by you.",
+        "- **A proposed check fails on the patch, not confirmed** (confirmed_expectation_failed) for <value>: "
+        "<value> Not labelled by you.",
+        "- **A stated check failed** (check_failed) for <value>: <value> Not labelled by you.",
+        "- **A test of the changed code fails** (derived_test_regressed) for <value>: <value> Not labelled by you.",
+        "- **Boundary:** the probes ran inside <value>, in scratch copies with no network.",
+        "- **Boundary:** the reviewers' tests ran inside <value>, in scratch copies with no network.",
+        "- **Ending:** <value>: a reviewer's case fails at the parent and on the patch, "
+        "and the agent left the code as it was.",
+        "- **Found:** <number> reproduced, each a reviewer's case that failed at the parent and on the patch.",
+        "- **Found:** no reviewer's case failed at the parent and on the patch.",
+        "- **Masked:** G6 put <redaction> in place of <number> values that look like secrets before the reviewer "
+        "read the patch, so none was sent, and none was reviewed.",
+        "- **No clean review:** <value>", "- **No clean review:** <value>.", "<value>.",
+        "- **Not the loop the worked examples measured:** <value> ran after the agent stopped, "
+        "not before it started: <value>.",
+        "- **Note:** <value> (<value>): <value>.",
+        "- **Open:** review <number>: <value>; its test <value> fails. Not labelled by you.",
+        "- **Result:** <number> still fail, of <number> probes that ran.",
+        "- **Result:** no counterexample found in <number> probes; that does not show the patch is right.",
+        "- **Result:** no probe ran, so the loop says nothing for or against the patch.",
+        "- **Stopped:** <value>, after <number> of at most <number> repairs.",
+        "- **Stopped:** <value>, after <number> review and <number> of at most <number> repairs.",
+        "- **Stopped:** <value>, after <number> reviews and <number> of at most <number> repairs.",
+        "- **Tested:** <number> of the <number> stated checks fails at the base commit (it exercises the change), "
+        "<number> passes there too (it may not exercise the change), <number> could not run there; "
+        "isolation <value>; 0.0 seconds.",
+        "- **Tested:** <check>: <value>; isolation <value>; 0.0 seconds.",
+        "- **Tested:** the proposed checks and template instances, which never pass a requirement: "
+        "<value> for <value>: <value>; isolation <value>; 0.0 seconds.",
+        "- **The agent left the code as it was.** Its reason: <value>.",
+        "- **The patch adds an import a stated contract forbids** (forbidden_dependency_added) for "
+        "<value>: <value> Not labelled by you.",
+        "- <value>", "- <value> on <value>",
+        "- <value>: the person chose <value>, <value> (question SHA-256 <value>), scope shown in full below, "
+        "answered by <value> (recorded as given, not authenticated); its check gave no result; the evidence issuer: "
+        "<value>; Scope (exact text): <value>. Code under test runs in the same process as the bootstrap and can "
+        "shape its own observed outcome, as with any test run.",
+        "- A reviewer from another model family read the patch once: <value>.",
+        "- Left out <value> (hidden from the agent): <value>",
+        "- No reviewer from another model family read the patch.",
+        "- Parent rule: a reviewer's case is a finding only when it fails at the parent and still fails on the "
+        "patch. A case that fails only on the patch, or whose parent run gave no usable result, is a note, never "
+        "sent back as a defect.",
+        "- Ran <value> (hidden from the agent): <number> probes.",
+        "- Review <number> first named a defect, <value>, but its test would not run: <value>. "
+        "The reviewer was told once, and answered again.",
+        "- Review <number> named a defect but showed no failure: <value>; its test would not run: <value>.",
+        "- The reviewer from another model family did not finish: <value>",
+        "A model wrote these probes, so none of them passes a requirement.",
+    )
+
+    reviews = loop.get("reviews") or []
+    framing_occurrences = set()
+
+    def framing_position(record, section, line, frame):
+        if not is_loop:
+            if record != "record":
+                return False
+            if frame.startswith("- **Tested:**"):
+                return section == "How this was decided" and (
+                    kind == "run" and frame.startswith("- **Tested:** <check>:")
+                    or kind == "base-run" and frame.startswith("- **Tested:** <number> of")
+                    or kind == "activity" and frame.startswith("- **Tested:** the proposed checks"))
+            if section == "Demonstrated on the stated checks":
+                return kind == "demonstrated" and frame == "- <value> on <value>"
+            if section == "What the person confirmed":
+                return kind == "confirmed-expectation" and frame.startswith("- <value>: the person chose")
+            if section != "Reproduced findings":
+                return False
+            if frame.startswith("  - Read from the files"):
+                return kind == "static-finding"
+            if frame.startswith("  - Reproduce:"):
+                return (kind in ("stated-reproduction", "regression-reproduction")
+                        and frame.startswith("  - Reproduce: <value>;")
+                        or kind in ("proposed-reproduction", "confirmed-reproduction")
+                        and frame.startswith("  - Reproduce: write its text"))
+            labels = {"static-finding": "- **The patch adds", "proposed-reproduction": "- **A proposed check",
+                      "confirmed-reproduction": "- **A case the person", "stated-reproduction": "- **A stated check",
+                      "regression-reproduction": "- **A test of"}
+            return kind in labels and frame.startswith(labels[kind])
+        if frame.startswith("- **Found:**"):
+            valid = bool(reviews) and section == "" and line.startswith("- **Found:**")
+            # Found follows Ending in this fixture, never the heading/card.
+            entries = inventory[record]
+            position = next(i for i, (_, remainder, _) in enumerate(entries) if remainder == line)
+            valid = valid and position > 0 and entries[position - 1][1].startswith("- **Ending:**")
+        elif frame == "A model wrote these probes, so none of them passes a requirement.":
+            valid = False  # Only clauses() consumes the actual closing occurrence.
+        elif frame.startswith("- **Masked:**"):
+            valid = record == "masking" and section == "How the loop ran"
+        elif frame.startswith(("- Ran ", "- Left out ", "  - Refused:")):
+            valid = isinstance(record, tuple) and record[0] == "set" and section == ""
+        elif frame.startswith("- **Note:**"):
+            valid = isinstance(record, tuple) and record[0] == "note" and section == ""
+        elif frame.startswith(("- **Open:**", "- Review ", "  - The reviewer's reasons:",
+                               "- A reviewer from another model family")) or frame == "<value>.":
+            valid = (record == "critic" and not reviews and section == "" and frame.startswith(
+                "- A reviewer from another model family") or isinstance(record, tuple) and record[0] == "review"
+                and section == ("How the loop ran" if frame.startswith(("- Review ", "- A reviewer")) else ""))
+        elif frame.startswith(("- The reviewer from another model family", "- No reviewer from another model family")):
+            valid = record == "critic" and section == ""
+        elif frame == "- <value>":
+            valid = record == "probe" and section == "Probes that still fail"
+        else:
+            loop_frames = ("- **Ending:**", "- **No clean review:**", "- **The agent left") if reviews else (
+                "- **Result:**", "- **Not the loop")
+            valid = record == "loop" and (
+                frame.startswith(loop_frames) and section == "" or
+                frame.startswith(("- **Stopped:**", "- **Boundary:**", "- Parent rule:"))
+                and section == ("How the loop ran" if reviews else ""))
+        if not valid:
+            return False
+        # One template occurrence per section and record; continuations may repeat.
+        key = (record, section, frame)
+        if key in framing_occurrences and not line.startswith("  "):
+            return False
+        return True
+
+    def displayed(record, accounted):
+        """Every remaining character is a detail or exact framing, otherwise fail.
+
+        A synthetic value token is emitted only after inventorying its original
+        span. Navigation/redaction framing has separate tokens and exact positions.
+        """
+        import shlex
+
+        details = set()
+        unrecognised = []
+        for raw, line, section in accounted:
+            if not line:
+                continue
+            plain = re.sub(span_pattern, "", line)
+            if any(token in plain for token in ("<value>", "<number>", "<origin>", "<check>",
+                                                "<navigation>", "<pointer>", "<redaction>")):
+                unrecognised.append(raw)
+                continue
+            span_matches = list(re.finditer(span_pattern, line))
+            framing_spans = {}
+            if record == "record" and line.startswith("  - Reproduce: "):
+                pointer = "`assessment.completion.defects_reproduced`"
+                navigation = pointer + " (`reproduction.command`)"
+                text_pointer = ("`assessment.completion.defects_reproduced.proposed_checks`"
+                                if kind == "proposed-reproduction" else pointer)
+                for match in span_matches:
+                    if match[0] == text_pointer and line[:match.start()] == "  - Reproduce: write its text (in ":
+                        framing_spans[match.start()] = "<pointer>"
+                    if (match[0] == pointer and line[:match.start()].endswith(
+                            "G6 ran it with its own isolating options; the exact command is in ")
+                            and line[match.start():].startswith(navigation)):
+                        end = match.start() + len(navigation) - 1  # closing parenthesis is fixed framing
+                        other = next((span for span in span_matches if span.end() == end
+                                      and span[0] == "`reproduction.command`"), None)
+                        if other is not None:
+                            framing_spans[match.start()] = "<navigation>"
+                            framing_spans[other.start()] = ""
+            if (record == "masking"
+                    and line.startswith("- **Masked:** G6 put `[REDACTED]` in place of ")):
+                framing_spans[span_matches[0].start()] = "<redaction>"
+
+            def inventory_span(match):
+                if match.start() in framing_spans:
+                    return framing_spans[match.start()]
+                span = match[2].strip()
+                if (record == "record" and line.startswith("  - Reproduce: ")
+                        and (line[:match.start()] == "  - Reproduce: " or line[:match.start()].endswith(", then "))
+                        and span.startswith("python -m pytest ")):
+                    words = shlex.split(span)
+                    assert len(words) == 4 and span == "python -m pytest " + shlex.quote(words[3]), (
+                        kind, "observed details missing: unrecognised command", raw)
+                    span = words[3]
+                details.add(span)
+                return "<value>"
+
+            residual = re.sub(span_pattern, inventory_span, line)
+            # Only the exact navigation pair above owns its intervening punctuation.
+            residual = residual.replace("<navigation> ()", "<navigation>")
+            details.update(re.findall(r"(?<![\w.-])\d+(?![\w.])", plain))
+            # Prose-valued details come from the observed text, not input leaves.
+            details.update(re.findall(r"(?:; |: )(passes at the base commit, fails on the patch|"
+                                      r"not run at the base commit)(?=\.)", plain))
+            details.update(re.findall(r"; (the base commit's files have no such import)", plain))
+            details.update(re.findall(r"G6 compiled it from (\S+) and", plain))
+            details.update(re.findall(r"(Read it[^\n]+?container\.)", plain))
+            residual = re.sub(r"(?<![\w.-])\d+(?![\w.])", "<number>", residual)
+            residual = re.sub(r"(?<=G6 compiled it from )\S+(?= and)", "<origin>", residual)
+            if kind == "run" and residual.startswith("- **Tested:** "):
+                check = re.match(r"- \*\*Tested:\*\* (.+?): (?=`)", line)
+                assert check, (kind, "observed details missing: unrecognised", line)
+                check = check[1]
+                details.add(check)
+                residual = residual.replace(re.sub(span_pattern, "<value>", check), "<check>", 1)
+            if kind == "base-run" and line.startswith("- **Tested:** "):
+                details.add(line[len("- **Tested:** "):line.index("; isolation ")])
+            # Consume exact framing only. Appended prose on a mixed code/prose
+            # line remains, even when all its original spans were inventoried.
+            candidates = (() if record == "report" or section == "What this loop does not show" else framing)
+            candidates = tuple(frame for frame in candidates if framing_position(record, section, line, frame))
+            for frame in sorted(candidates, key=len, reverse=True):
+                if residual == frame or residual.startswith(frame + " "):
+                    residual = residual[len(frame):].strip()
+                    framing_occurrences.add((record, section, frame))
+                    break
+            if not residual:
+                continue
+            # CFR1's mutation fixtures have these exact extension labels. An
+            # unfamiliar label or prose form is never a framing exemption.
+            labelled = re.fullmatch(r"(?:- )?(?:Observed source digest: |Source digest: |Source digest is |"
+                                    r"Observed note digest: )(.+?)\.?", residual)
+            if labelled:
+                detail = labelled[1]
+                if "<value>" not in detail and "<number>" not in detail:
+                    details.add(detail)
+                elif detail not in ("<value>", "<number>"):
+                    unrecognised.append(raw)
+            else:
+                unrecognised.append(raw)
+        assert not unrecognised, (kind, "observed details missing from inventory: unrecognised", unrecognised)
+        return details
+
+    def positioned(record, accounted):
+        """Map each displayed token to its field/position, independently of its value.
+
+        Different observed/reported sentence forms share explicit field names.
+        Extra labels retain their own identity and occurrence, including equal values.
+        The legacy presence/fence checks below remain additional assertions only.
+        """
+        import shlex
+
+        result, occurrences = {}, {}
+
+        def put(field, value, fenced, raw):
+            result.setdefault(field, []).append((value, fenced, raw))
+
+        family = record[0] if isinstance(record, tuple) else record
+        for raw, line, section in accounted:
+            if not line:
+                # Asserted synthetic aggregates are intentionally detail-bearing.
+                if raw.startswith("- Reported masking total:"):
+                    line = raw
+                else:
+                    continue
+            # Extension labels are separate fields even inline after a known form.
+            outside_spans = re.sub(span_pattern, lambda match: " " * len(match[0]), line)
+            extension = re.search(r"(?:^|- | )(?:(?:Observed|Reported) )?"
+                                  r"(source digest|note digest)(?:: | is )", outside_spans, re.I)
+            if extension:
+                label = extension[1].lower()
+                tail = line[extension.end():]
+                fenced = re.match(span_pattern, tail)
+                if fenced:
+                    value, end = fenced[2].strip(), extension.end() + fenced.end()
+                else:
+                    value = tail.split(".", 1)[0]
+                    end = extension.end() + len(value)
+                key = ("extension", label)
+                count = occurrences.get(key, 0)
+                occurrences[key] = count + 1
+                put((*key, count), value, bool(fenced), raw)
+                if line[end:end + 1] == ".":
+                    end += 1
+                line = line[:extension.start()].rstrip() + line[end:]
+            matches = list(re.finditer(span_pattern, line))
+            # Number tokens are recognised outside spans, with their original positions.
+            plain = re.sub(span_pattern, lambda m: " " * len(m[0]), line)
+            tokens = [(m.start(), m.end(), m[2].strip()) for m in matches]
+            tokens += [(m.start(), m.end(), m[0]) for m in re.finditer(r"(?<![\w.-])\d+(?![\w.])", plain)]
+            tokens.sort()
+            names = None
+            if family == "review":
+                if line.startswith("- Reported review "):
+                    names = ["n", "rule", "file"]
+                    labels = {"reviewer verdict": "verdict", "reviewer reason": "why", "reviewer error": "error",
+                              "unrun reason": "unrun", "first rejected claim": "claimed",
+                              "retry explanation (reviewer told once and answered again)": "told",
+                              "masking count": "masked"}
+                    for i, (start, _, _) in enumerate(tokens[3:], 3):
+                        prefix = line[tokens[i - 1][1]:start]
+                        label = re.search(r"Reported ([^:]+): $", prefix)
+                        names.append(labels.get(label[1], ("unknown", prefix)) if label else ("unknown", prefix))
+                elif line.startswith("- **Open:**"):
+                    names = ["n", "rule", "file"]
+                elif line.startswith("  - The reviewer's reasons:"):
+                    names = ["why"]
+                elif line.startswith("- Review "):
+                    names = ["n", "claimed", "told"] if " first named a defect, " in plain else ["n", "rule", "unrun"]
+                elif line.startswith("- A reviewer from another model family"):
+                    names = ["verdict"]
+                elif re.fullmatch(r"<value>\.", re.sub(span_pattern, "<value>", line)):
+                    names = ["error"]
+            elif family == "note":
+                names = ["case", "file", "reason"]
+            elif family == "set":
+                if line.startswith("- Reported set "):
+                    names = ["label", "ran", "left-out"] + [("refused", i) for i in range(len(tokens) - 3)]
+                elif line.startswith("- Ran "):
+                    names = ["label", "ran"]
+                elif line.startswith("- Left out "):
+                    names = ["label", "left-out"]
+                elif line.startswith("  - Refused:"):
+                    i = occurrences.get("refused", 0)
+                    occurrences["refused"] = i + 1
+                    names = [("refused", i)]
+            elif family == "critic":
+                names = ["error" if "did not finish:" in plain or "reviewer error:" in plain else "verdict"]
+            elif family == "probe":
+                names = ["case"]
+            elif family == "masking":
+                tokens = [token for token in tokens if token[2] != "[REDACTED]"]
+                names = ["total"]
+            elif family == "loop":
+                forms = (
+                    (("- **Ending:**", "- Reported ending:"), ["ending"]),
+                    (("- **The agent left", "- The agent's reported reason"), ["left"]),
+                    (("- **No clean review:**", "- Reported reason:"), ["reason"]),
+                    (("- **Boundary:**", "- Reported boundary:"), ["boundary"]),
+                    (("- **Found:**", "- Reported reproduced findings:"), ["findings"]),
+                    (("- Reported reviews:",), ["reviews", "repairs", "max-repairs"]),
+                    (("- Reported repairs:",), ["repairs", "max-repairs"]),
+                    (("- **Stopped:**",), ["reason"] + (["reviews"] if reviews else []) + ["repairs", "max-repairs"]),
+                    (("- Reported probes:",), ["probes", "failing"]),
+                    (("- **Result:** no counterexample",), ["probes"]),
+                    (("- **Result:**",), ["failing", "probes"]),
+                    (("- **Not the loop", "- Reported late sets:"),
+                     [("late-set", i) for i in range(max(0, len(tokens) - 1))] + ["late-because"]),
+                )
+                names = next((fields for prefixes, fields in forms if line.startswith(prefixes)), None)
+            elif family == "record":
+                if line.startswith("- **Tested:**"):
+                    if kind == "run":
+                        check = re.match(r"- \*\*Tested:\*\* (.+?): ", line)
+                        if check:
+                            text = check[1]
+                            fenced = re.fullmatch(span_pattern, text)
+                            put(("run-check", 0), fenced[2].strip() if fenced else text, bool(fenced), raw)
+                            tokens = [t for t in tokens if t[0] >= check.end()]
+                        # The asserted form adds a passed count before its verdict.
+                        names = (["passed", "verdict", "isolation"] if "reported verdict:" in plain else
+                                 ["verdict", "isolation"])
+                    elif kind == "base-run":
+                        outcome = re.search(r"reported base outcomes: (.+?); isolation", line)
+                        text = outcome[1] if outcome else line[len("- **Tested:** "):line.index("; isolation")]
+                        fenced = re.fullmatch(span_pattern, text)
+                        text = fenced[2].strip() if fenced else text
+                        put(("base-outcomes", 0), text, bool(fenced), raw)
+                        for i, number in enumerate(re.findall(r"\d+", text)):
+                            put(("base-count", i), number, bool(fenced), raw)
+                        tokens = [t for t in tokens if t[0] > line.index("; isolation")]
+                        names = ["isolation"]
+                    else:
+                        names = ["activity-check", "activity-requirement", "activity-result", "isolation"]
+                elif line.startswith("  - Read from the files"):
+                    names = ["import-file", "import-line", "import-text", "command"]
+                elif line.startswith("  - Reproduce:"):
+                    # Navigation spans stay distinct, so broadening an exemption
+                    # cannot give a real file/reproduction field the same identity.
+                    names = []
+                    for start, _, value in tokens:
+                        prefix = line[:start]
+                        if prefix.endswith("write its text (in "):
+                            names.append("pointer")
+                        elif prefix.endswith(" to "):
+                            names.append("file")
+                        elif prefix == "  - Reproduce: " or prefix.endswith(", then "):
+                            names.append("node")
+                        elif prefix.endswith("; at the base commit: "):
+                            names.append("base")
+                        else:
+                            names.append(("navigation", len(names)))
+                    tokens = [(a, b, shlex.split(v)[3] if name == "node" and v.startswith("python -m pytest ") else v)
+                              for (a, b, v), name in zip(tokens, names, strict=True)]
+                elif line.startswith("  - the agent reports"):
+                    labels = {"reported reproduction": "node", "Reported file": "file", "Reported import": "import-file",
+                              "holds": "import-text", "line": "import-line", "reported base files": "base-files",
+                              "reported linter": "command", "reported compiler origin": "origin",
+                              "reported result at the base commit": "base", "Execution caution": "caution"}
+                    names = []
+                    for start, _, _ in tokens:
+                        prefix = re.sub(span_pattern, "<value>", line[:start])
+                        names.append(next((name for label, name in labels.items()
+                                           if prefix.endswith(label + ": ") or prefix.endswith(label + " ")), "result"))
+                else:
+                    names = [("head", i) for i in range(len(tokens))]
+                    if kind == "confirmed-expectation":
+                        for i, (start, _, _) in enumerate(tokens):
+                            prefix = line[:start]
+                            if prefix.endswith("the evidence issuer: "):
+                                names[i] = "issuer"
+                            elif prefix.endswith("Scope (exact text): "):
+                                names[i] = "scope"
+                prose = (
+                    (r"(?:; |: )(passes at the base commit, fails on the patch|not run at the base commit)(?=\.)", "base"),
+                    (r"; (the base commit's files have no such import)", "base-files"),
+                    (r"G6 compiled it from (\S+) and", "origin"),
+                    (r"(Read it[^\n]+?container\.)", "caution"),
+                )
+                for pattern, name in prose:
+                    found = re.search(pattern, plain)
+                    if found:
+                        put((name, 0), found[1], False, raw)
+            if names is None:
+                # Same unfamiliar form must occupy the same position, never borrow
+                # an equal value from a recognised field elsewhere in the clause.
+                template = re.sub(span_pattern, "<value>", line)
+                names = [(section, template, i) for i in range(len(tokens))]
+            for i, (start, end, value) in enumerate(tokens):
+                name = names[i] if i < len(names) else ("extra-position", i)
+                # Repeated displays of the SAME semantic field are redundant;
+                # distinct fields/positions, including equal values, stay distinct.
+                fenced = any(match.start() <= start and match.end() >= end for match in matches)
+                put((name, 0), value, fenced, raw)
+        return result
+
+    observed_clauses, inventory = clauses(observed)
+    observed_inventory = inventory
+    asserted_clauses, asserted_inventory = clauses(asserted)
+    inventoried = 0
+    for record, clause in observed_clauses.items():
+        if isinstance(record, tuple):
+            assert record in asserted_clauses, (kind, record, "observed details missing: record clause")
+        details = displayed(record, inventory[record])
+        if not details:
+            continue
+        inventoried += len(details)
+        reported = asserted_clauses.get(record, "")
+        missing = sorted(detail for detail in details if detail not in reported)
+        assert not missing, (kind, record, "observed details missing from asserted rendering", missing)
+        spans = [span.strip() for _, span in re.findall(span_pattern, reported)]
+        unfenced = sorted(detail for detail in details if not any(detail in span for span in spans))
+        assert not unfenced, (kind, record, "reported details must be fenced", unfenced)
+        assert re.search(r"reported|reports|G6 did not run it", reported, re.IGNORECASE), (kind, record, reported)
+        located = positioned(record, inventory[record])
+        counterparts = positioned(record, asserted_inventory.get(record, []))
+        for field, entries in located.items():
+            if field[0] == "pointer" or isinstance(field[0], tuple) and field[0][0] == "navigation":
+                continue  # Already consumed only at their exact framing positions.
+            for detail, _, _ in entries:
+                counterparts_at_field = counterparts.get(field, [])
+                matching = [entry for entry in counterparts_at_field if entry[0] == detail]
+                assert matching, (kind, record, "observed details missing from their field", field, detail)
+                assert any(entry[1] for entry in matching), (
+                    kind, record, "reported details must be fenced in their field", field, detail)
+                assert record != "loop" or any(re.search(r"reported|reports|G6 did not run it", entry[2], re.I)
+                                               for entry in matching if entry[1]), (
+                    kind, record, "reported detail lacks attribution", field, detail)
+        for detail in details:
+            lines = [line for line in reported.splitlines() if detail in line]
+            assert any(re.search(r"reported|reports|G6 did not run it", line, re.IGNORECASE)
+                       or record != "loop"
+                       for line in lines), (kind, record, "reported detail lacks attribution", detail, lines)
+    assert inventoried, (kind, "the observed control must exercise real details")
+
+
+@pytest.mark.parametrize("mutation", ["moved", "unfenced", "unattributed", "new-plain-detail"])
+def test_cf3_parity_checks_detail_location_fencing_and_attribution(monkeypatch, mutation):
+    original = completion_report
+
+    def changed(loop, review):
+        text = original(loop, review)
+        if loop["evidence_status"] == "observed_by_g6":
+            if mutation == "new-plain-detail":
+                return text.replace("## What the reviews found", "## What the reviews found\n"
+                                    "- Observed source digest: fresh-source-digest-alpha")
+            return text
+        verdict = "Reported reviewer verdict: `defect`."
+        if mutation == "moved":
+            return text.replace(verdict, "").replace("- Reported reason:",
+                "- Reported unrelated verdict: `defect`.\n- Reported reason:")
+        if mutation == "unfenced":
+            return text.replace(verdict, "Reported reviewer verdict: defect.")
+        if mutation == "unattributed":
+            lines = text.splitlines()
+            return "\n".join(line.replace("Reported ", "").replace("G6 did not run it", "caller run")
+                             if line.startswith("- Reported review ") or line.startswith("  - ") else line
+                             for line in lines)
+        return text
+
+    monkeypatch.setitem(globals(), "completion_report", changed)
+    with pytest.raises(AssertionError):
+        test_cr3_asserted_records_keep_every_detail_shown_by_observed_renderer("review-loop")

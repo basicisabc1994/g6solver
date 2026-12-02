@@ -290,11 +290,16 @@ def _findings(assessment: dict) -> list[list[str]]:
                 first = (reproduction.get("imports") or [{}])[0]
                 how += (f" Reported import: {code(first.get('file', ''))} line {code(first.get('line', '?'))} "
                         f"holds {code(first.get('text', ''))}"
+                        f"; reported base files: {code('the base commit\'s files have no such import')}"
                         + (f"; reported linter: {code(reproduction['command'])}" if reproduction.get("command") else "")
                         + ".")
             elif found.get("code") == "confirmed_expectation_failed":
                 how += (f" Reported file: {code(reproduction.get('file', ''), 80)}; reported compiler origin: "
                         f"{code('example.v1')} and the person's answer. Execution caution: {code(CAUTION)}")
+            else:
+                base = ("passes at the base commit, fails on the patch" if found.get("code") == "derived_test_regressed"
+                        else "not run at the base commit")
+                how += f" reported result at the base commit: {code(base)}."
         elif reproduction.get("kind") == "static":
             imports = reproduction.get("imports") or [{}]
             first = imports[0]
@@ -437,6 +442,10 @@ def _steps(assessment: dict) -> list[str]:
         name = RUNS.get(run.get("check"), str(run.get("check", "")))
         if not _observed(assessment, run):
             shown.append(f"{_inert(name)}: {_assertion(run)}; reported verdict: {code(run.get('verdict', ''), 30)}")
+            if run.get("check") == "stated checks at the base commit" and run.get("outcomes"):
+                from g6.harness.patch_review import at_base_observations
+
+                shown[-1] += f"; reported base outcomes: {code(_base_words(at_base_observations([run])), None)}"
         elif run.get("check") == "stated checks at the base commit" and run.get("outcomes"):
             shown.append(_base_words(_at_base(assessment, [run])))
         elif run.get("verdict") == "run_inconsistent":   # the owner's ruling (2026-10-29): said plainly, no accusation
@@ -569,8 +578,15 @@ def _loop_lines(loop: dict) -> list[str]:
     """What the completion loop did. Its probes are a model's, so they speak only to what they tried: nothing here says
     the patch is right, and what they never touched stays in the review's list of what is not established."""
     sets, failing = loop.get("sets") or [], loop.get("failing") or []
+    critic = loop.get("critic")
+    critic_line = ("- Reported reviewer: none." if critic is None else
+                   f"- The reviewer from another model family did not finish: {code(critic['error'], 200)}"
+                   if _observed(loop, critic) and critic.get("error") else
+                   f"- A reviewer from another model family read the patch once: {code(critic.get('verdict'))}."
+                   if _observed(loop, critic) else
+                   f"- Reported reviewer error: {code(critic['error'], 200)}" if critic.get("error") else
+                   f"- Reported reviewer verdict: {code(critic.get('verdict'))}.")
     if not _observed(loop) or any(type(one.get("ran")) is not int for one in sets):
-        critic = loop.get("critic")
         return ["## What the completion loop reported",
                 ("- Each set below is attributed separately; reported probes were not run by G6."
                  if any(_observed(loop, one) for one in sets) else
@@ -588,9 +604,7 @@ def _loop_lines(loop: dict) -> list[str]:
                 f"- {PARENT_RULE}",
                 *_note_lines(loop.get("reviewer_notes") or {}),
                 *_cut([_set_lines(loop, one) for one in sets], BUDGET['findings'], 'loop.sets'),
-                "- Reported reviewer: none." if critic is None else
-                f"- Reported reviewer error: {code(critic['error'], 200)}" if critic.get('error') else
-                f"- Reported reviewer verdict: {code(critic.get('verdict'))}.",
+                critic_line,
                 *_cut([[f"- Reported failing probe: {code(case, 200)}."] for case in failing],
                       BUDGET['findings'], 'loop.failing'),
                 "", "A model wrote these probes, so none of them passes a requirement."]
@@ -612,11 +626,7 @@ def _loop_lines(loop: dict) -> list[str]:
         lines.append(f"- Left out {code(one['label'])} ({kind}): {code(one['left_out'], 200)}" if one.get("left_out") else
                      f"- Ran {code(one['label'])} ({kind}): {one['ran']} probes.")
         lines += [f"  - Refused: {code(why, 200)}" for why in (one.get("refused") or [])[:2]]
-    critic = loop.get("critic")
-    lines.append("- No reviewer from another model family read the patch." if critic is None else
-                 f"- The reviewer from another model family did not finish: {code(critic['error'], 200)}"
-                 if critic.get("error") else
-                 f"- A reviewer from another model family read the patch once: {code(critic.get('verdict'))}.")
+    lines.append("- No reviewer from another model family read the patch." if critic is None else critic_line)
     if critic is not None:
         lines.append(f"- {PARENT_RULE}")
     lines += _note_lines(loop.get("reviewer_notes") or {})
