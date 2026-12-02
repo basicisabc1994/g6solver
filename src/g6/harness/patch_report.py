@@ -286,6 +286,12 @@ def _findings(assessment: dict) -> list[list[str]]:
                 f"{show(found.get('check', ''))}")
         if not _observed(assessment, found):
             how = f"  - {_assertion(found)}; reported reproduction: {code(reproduction.get('node', found.get('check', '')))}."
+            if reproduction.get("kind") == "static":
+                first = (reproduction.get("imports") or [{}])[0]
+                how += (f" Reported import: {code(first.get('file', ''))} line {code(first.get('line', '?'))} "
+                        f"holds {code(first.get('text', ''))}"
+                        + (f"; reported linter: {code(reproduction['command'])}" if reproduction.get("command") else "")
+                        + ".")
         elif reproduction.get("kind") == "static":
             imports = reproduction.get("imports") or [{}]
             first = imports[0]
@@ -539,6 +545,20 @@ def render(assessment: dict) -> str:
     return "\n".join(lines)
 
 
+def _set_lines(loop: dict, one: dict) -> list[str]:
+    """Attribute a probe set independently of the other sets in its loop."""
+    if _observed(loop, one):
+        kind = "hidden from the agent" if one.get("hidden") else "the agent could read it"
+        return [f"- Left out {code(one['label'])} ({kind}): {code(one['left_out'], 200)}" if one.get("left_out") else
+                f"- Ran {code(one['label'])} ({kind}): {_inert(one.get('ran'))} probes.",
+                *[f"  - Refused: {code(why, 200)}" for why in (one.get("refused") or [])[:2]]]
+    return [f"- Reported set {code(one.get('label'))}: {code(one.get('ran', 0))} probes; "
+            f"left out: {code(one.get('left_out', ''))}. Reported visibility: "
+            + ("hidden from the agent." if one.get('hidden') else "the agent could read it.")
+            + " G6 did not run it."
+            + "".join(f" Reported refusal: {code(why, 200)}." for why in (one.get('refused') or [])[:2])]
+
+
 def _loop_lines(loop: dict) -> list[str]:
     """What the completion loop did. Its probes are a model's, so they speak only to what they tried: nothing here says
     the patch is right, and what they never touched stays in the review's list of what is not established."""
@@ -546,7 +566,9 @@ def _loop_lines(loop: dict) -> list[str]:
     if not _observed(loop) or any(type(one.get("ran")) is not int for one in sets):
         critic = loop.get("critic")
         return ["## What the completion loop reported",
-                "- The agent reports probe results; G6 did not run it.",
+                ("- Each set below is attributed separately; reported probes were not run by G6."
+                 if any(_observed(loop, one) for one in sets) else
+                 "- The agent reports probe results; G6 did not run it."),
                 f"- Reported reason: {code(loop.get('reason'))}.",
                 f"- Reported repairs: {code(loop.get('repairs'))} of at most {code(loop.get('max_repairs'))}.",
                 *([f"- Reported probes: {code(sum(one['ran'] for one in sets))}; "
@@ -559,15 +581,12 @@ def _loop_lines(loop: dict) -> list[str]:
                   if any(one.get('late') for one in sets) else []),
                 f"- {PARENT_RULE}",
                 *_note_lines(loop.get("reviewer_notes") or {}),
-                *_cut([[f"- Reported set {code(one.get('label'))}: {code(one.get('ran', 0))} probes; "
-                        f"left out: {code(one.get('left_out', ''))}. Reported visibility: "
-                        + ("hidden from the agent." if one.get('hidden') else "the agent could read it.")
-                        + "".join(f" Reported refusal: {code(why, 200)}." for why in (one.get('refused') or [])[:2])]
-                       for one in sets], BUDGET['findings'], 'loop.sets'),
+                *_cut([_set_lines(loop, one) for one in sets], BUDGET['findings'], 'loop.sets'),
                 "- Reported reviewer: none." if critic is None else
                 f"- Reported reviewer error: {code(critic['error'], 200)}" if critic.get('error') else
                 f"- Reported reviewer verdict: {code(critic.get('verdict'))}.",
-                *[f"- Reported failing probe: {code(case, 200)}." for case in failing[:BUDGET['findings']]],
+                *_cut([[f"- Reported failing probe: {code(case, 200)}."] for case in failing],
+                      BUDGET['findings'], 'loop.failing'),
                 "", "A model wrote these probes, so none of them passes a requirement."]
     ran = sum(one["ran"] for one in sets)
     result = (f"{len(failing)} still fail, of {ran} probes that ran" if failing else
@@ -655,6 +674,26 @@ def _latest(reviews: list[dict], file: str) -> str | None:
     return next((run["results"][file] for run in reversed(reviews) if file in run["results"]), None)
 
 
+def _review_record_lines(loop: dict, one: dict) -> list[str]:
+    """Keep each review's details and attribution without drawing a conclusion about the whole loop."""
+    observed = _observed(loop, one)
+    prefix = "" if observed else "Reported "
+    head = (f"- {prefix}review {code(one.get('n'))}: {code(one.get('rule'))}; "
+            f"{code(one.get('file'))}. {prefix}reviewer verdict: {code(one.get('verdict'))}."
+            + (" G6 observed this review." if observed else " G6 did not run it."))
+    head += "".join(f" {prefix}{label}: {code(one[field], limit)}."
+                    for field, label, limit in (("why", "reviewer reason", 300),
+                                                ("error", "reviewer error", 200),
+                                                ("unrun", "unrun reason", 200),
+                                                ("claimed", "first rejected claim", 200),
+                                                ("told", "retry explanation (reviewer told once and answered again)", 200),
+                                                ("masked", "masking count", 140)) if one.get(field))
+    return [head, *[f"  - {code(test)}: " + (
+        "G6 observed its test passes on the patch." if observed and result == "passed" else
+        f"G6 observed {code(result)}." if observed else f"{_assertion({'result': result})}.")
+        for test, result in (one.get('results') or {}).items()]]
+
+
 def _review_lines(loop: dict) -> list[str]:
     """What the review-until-clean loop did, reproduced findings first: what was found, what was fixed, what stayed open.
     A finding is a reviewer's case that failed at the parent and on the patch (``PARENT_RULE``); any other failing case is
@@ -664,7 +703,9 @@ def _review_lines(loop: dict) -> list[str]:
     notes = {**legacy_review_notes(reviews), **(reviews[-1].get("notes") or {} if reviews else {})}
     if not _observed(loop) or any(type(one.get("masked", 0)) is not int for one in reviews):
         return ["## What the reviews reported",
-                "- The agent reports review results; G6 did not run it.",
+                ("- Each review below is attributed separately; reported results were not run by G6."
+                 if any(_observed(loop, one) for one in reviews) else
+                 "- The agent reports review results; G6 did not run it."),
                 f"- {PARENT_RULE}",
                 *_note_lines(notes),
                 f"- Reported reason: {code(loop.get('reason'))}.",
@@ -673,14 +714,7 @@ def _review_lines(loop: dict) -> list[str]:
                 *([f"- The agent's reported reason for leaving the code unchanged: {code(loop['left'], 300)}."]
                   if loop.get('left') else []),
                 *([f"- Reported boundary: {code(loop['boundary'])}."] if loop.get('boundary') else []),
-                *_cut([[f"- Reported review {code(one.get('n'))}: {code(one.get('rule'))}; "
-                        f"{code(one.get('file'))}. Reported reviewer verdict: {code(one.get('verdict'))}."
-                        + "".join(f" Reported {label}: {code(one[field], limit)}."
-                                  for field, label, limit in (("why", "reviewer reason", 300),
-                                                              ("error", "reviewer error", 200),
-                                                              ("unrun", "unrun reason", 200)) if one.get(field)),
-                        *[f"  - {code(test)}: {_assertion({'result': result})}."
-                          for test, result in (one.get('results') or {}).items()]] for one in reviews],
+                *_cut([_review_record_lines(loop, one) for one in reviews],
                       BUDGET['findings'], 'loop.reviews'),
                 "", "## What this loop does not show", *LOOP_LIMITS]
     fixed, still = findings(reviews)
