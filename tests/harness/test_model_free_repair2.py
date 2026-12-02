@@ -106,7 +106,8 @@ def test_person_report_stops_before_save_when_rendering_exhausts_window(monkeypa
         return "held observations"
 
     monkeypatch.setattr(patch_report, "probe_report", render)
-    monkeypatch.setattr(cloud_consent, "write_retained", lambda *args: writes.append(args))
+    monkeypatch.setattr(Path, "write_bytes", lambda *args: writes.append(args))
+    monkeypatch.setattr(cloud_consent.os, "replace", lambda *args: None)
     got = mf.run(Path.cwd(), object(), mf.Derived(), config={}, deadline=1300, artifact="e" * 64,
                  before={}, started=1000, session_folder=folder)
     assert bool(writes) is (elapsed < 60)
