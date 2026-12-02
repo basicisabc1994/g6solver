@@ -157,18 +157,18 @@ def test_real_report_checks_each_publication_operation(monkeypatch, clock, repor
     monkeypatch.setattr(Path, "write_bytes", write)
     monkeypatch.setattr(mf.os, "replace", replace)
     result = run(mf.Derived(), folder=report_transport)
-    assert len(starts) == (expire_after or 4)
-    assert all(at < 1060 for _, at in starts)
+    # W1R4-1: the two replacements form one commit; expiry inside it takes effect afterwards.
+    assert len(starts) == (expire_after if expire_after in (1, 2) else 4)
+    assert all(at < 1060 for _, at in starts[:3])
+    assert starts[-1][1] < 1060 or expire_after == 3
     if expire_after in (1, 2):
         assert files["report.md"] == old
         assert files["report.sha256"] == hashlib.sha256(old).hexdigest().encode()
-    elif expire_after == 3:
-        assert files["report.sha256"] != hashlib.sha256(files["report.md"]).hexdigest().encode()
     else:
         assert files["report.sha256"] == hashlib.sha256(files["report.md"]).hexdigest().encode()
         assert b"G6 observed, not counted" in files["report.md"]
         assert not any(note["check"] == "person probe report" for note in result.not_reached)
-    if expire_after in (1, 2, 3):
+    if expire_after in (1, 2):
         unpublished = [note for note in result.not_reached if note["check"] == "person probe report"]
         assert unpublished and unpublished[0].get("count") == 1
         assert str(report_transport) not in str(unpublished)

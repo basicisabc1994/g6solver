@@ -81,19 +81,22 @@ def test_review_wires_person_report_and_custody(monkeypatch, through_review):
     expected_session = Path.cwd() / '.review' / 'mut' / 'session-control'
     original_save, original_report = mf.probe_custody.save, mf._person_report
 
-    def save(folder, source, manifest):
+    # LEAD NOTE 2026-12-02 (ruling FR1-1): custody.save also takes the stage's `guard`; the stub accepts it.
+    def save(folder, source, manifest, guard=None):
         from g6.harness.probe_custody import Saved
         saves.append(folder)
         if folder is None:
-            return original_save(folder, source, manifest)
+            return original_save(folder, source, manifest, guard)
         return Saved('d' * 64, 'f' * 64, len(source), 1,
                      'saved', 'none')
 
-    def report(folder, artifact, result):
+    # LEAD NOTE 2026-12-02 (ruling W1R4-3): `_person_report` now also takes the absolute-end check `in_time`,
+    # so the stub accepts the extra argument; what is asserted (a report saved in the host's folder) is unchanged.
+    def report(folder, artifact, result, *rest):
         if folder is not None:
             reports.append(folder)
         else:
-            original_report(folder, artifact, result)
+            original_report(folder, artifact, result, *rest)
 
     monkeypatch.setattr(mf.probe_custody, 'save', save)
     monkeypatch.setattr(mf, '_person_report', report)
