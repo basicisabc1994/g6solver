@@ -11,6 +11,8 @@ Namespace separator runs, raw/encoded URL CR/LF prefixes, workspace-drive
 rooted paths, and distinct three-or-more-separator anchors are productions.
 Known-root forms and both root orders are generated; exact masked spans and
 authored suffixes are compared, independently of production parser helpers.
+Prose and line-break boundaries after URLs/namespaces, later independent roots,
+and known roots with trailing-space ancestors/server/share are productions.
 """
 import ctypes
 from functools import lru_cache
@@ -246,6 +248,41 @@ def grammar_cases():
         for ordered in (roots, roots[::-1]):
             yield ordered, None, text
 
+    # B3R-3: spaces before interior separators belong to these exact known
+    # names. Neither operand may be silently merged with its space-free peer.
+    for root in ("C:/Review /Person Name/project", "//server /share/project",
+                 "//server/share /project"):
+        for candidate, prefix, sep, encoding, suffix in product(
+                (root, root.replace(" /", "/")), ("", "file:"),
+                ("/", "\\"), ("plain", "combined"), ("", "/leaf%20name.py")):
+            text = prefix + _encode(candidate.replace("/", sep), encoding) + suffix
+            yield (root,), "C:", text
+            yield (root.replace(" /", "/"),), "C:", text
+
+
+def prose_cases():
+    """Independent authored path fields separated by explicit prose tokens.
+
+    Apply the Windows oracle to each field separately: prose is not submitted
+    to url2pathname as if it belonged to the preceding URL's path.
+    """
+    root = "C:/Review/Person Name/project"
+    for anchor, separator, tail, encoding in product(
+            ("file:///C:/", "//?/C:/", "//./C:/"),
+            (" and ", "\nthen "), ("t:probe", "C:relative", "plain prose"),
+            ("plain", "combined")):
+        path = anchor + "Review/Person Name/project"
+        prefix = "file:" if path.startswith("file:") else ""
+        path = prefix + _encode(path[len(prefix):], encoding)
+        yield (root,), "C:", ((True, path), (False, separator + tail))
+    for first, separator, later, encoding in product(
+            ("file:///C:/unrelated", "//?/C:/unrelated", "//./C:/unrelated",
+             "//?/GLOBALROOT/Device/unrelated"),
+            (" and ", "\n"), ("/Review/Person Name/project", root),
+            ("plain", "combined")):
+        later = _encode(later, encoding)
+        yield (root,), "C:", ((True, first), (False, separator), (True, later))
+
 
 @lru_cache(maxsize=32768)
 def _windows_full_path(value):
@@ -326,10 +363,19 @@ def test_generated_spellings_agree_with_windows(record_property):
         if masked != expected:
             failures.append((roots, drive, text, masked, expected))
         count += 1
+    for roots, drive, fields in prose_cases():
+        text = "".join(value for _, value in fields)
+        expected = "".join(oracle_mask(roots, drive, value) if is_path else value
+                           for is_path, value in fields)
+        masked = inv._public_text(text, roots, scrub=False, workspace_drive=drive)
+        if masked != expected:
+            failures.append((roots, drive, text, masked, expected))
+        count += 1
     elapsed = time.monotonic() - started
     record_property("spellings", count)
     record_property("mismatches", len(failures))
     record_property("elapsed_s", elapsed)
+    print(f"grammar: {count} pairs, {len(failures)} mismatches, {elapsed:.3f}s")
     assert 80_000 <= count <= 160_000, count
     assert not failures, f"{len(failures)}/{count} mismatches; first 20: {failures[:20]!r}"
     assert elapsed < 30
