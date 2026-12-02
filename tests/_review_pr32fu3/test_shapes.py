@@ -33,7 +33,9 @@ def test_finding_windows_component_alias_reaches_prompt(text):
     (ROOT, 'C:/Review/Person Name/project /module.py'),
     ('/home/person/project', '///home/person/project/module.py'),
     ('//server/share/project', '//server//share/project/module.py'),
-    ('//server/share/project', '///server/share/project/module.py'),
+    # LEAD NOTE 2026-12-02 (ruling B1R-4): ('//server/share/project', '///server/share/project/module.py') moved
+    # to test_lead_triple_separator_is_a_distinct_unc_anchor below: GetFullPathNameW keeps three leading separators
+    # as an empty-server UNC anchor, distinct from //server/share, so it is not this root.
     ('/home/person/project', 'file://localhost/home/person/project/module.py'),
     ('//server/share/project', 'file://server/share/./project/module.py'),
 ])
@@ -42,6 +44,12 @@ def test_control_operational_root_shapes(root, text):
                            'Open ' + text, '', 'plan', 1, 100,
                            inv.InvestigationReport(), ({}, [], {}))
     assert '[LOCAL PATH]' in request.issue, request.issue
+
+
+def test_lead_triple_separator_is_a_distinct_unc_anchor():
+    # LEAD NOTE 2026-12-02 (ruling B1R-4): three leading separators are a different UNC anchor, left as authored.
+    text = '///server/share/project/module.py'
+    assert inv._public_text(text, ('//server/share/project',), scrub=False) == text
 
 
 @pytest.mark.parametrize('text', [
