@@ -853,6 +853,12 @@
     ],
     "_loop_lines/branches": [
       "if not _observed(loop) or any((type(one.get('ran')) is not int for one in sets))",
+      "if all((type(one.get('ran')) is int for one in sets))",
+      "if loop.get('boundary')",
+      "if any((one.get('late') for one in sets))",
+      "if one.get('hidden')",
+      "if critic is None",
+      "if critic.get('error')",
       "if failing",
       "if ran",
       "if ran and loop.get('boundary')",
@@ -865,7 +871,7 @@
       "if failing"
     ],
     "_loop_lines": [
-      "['## What the completion loop reported', '- The agent reports probe results; G6 did not run it.', f\"- Reported reason: {code(loop.get('reason'))}.\", f'- {PARENT_RULE}', *_note_lines(loop.get('reviewer_notes') or {}), *_cut([[f\"- Reported set {code(one.get('label'))}: {code(one.get('ran', 0))} probes; left out: {code(one.get('left_out', ''))}.\"] for one in sets], BUDGET['findings'], 'loop.sets'), *[f'- Reported failing probe: {code(case, 200)}.' for case in failing[:BUDGET['findings']]]]",
+      "['## What the completion loop reported', '- The agent reports probe results; G6 did not run it.', f\"- Reported reason: {code(loop.get('reason'))}.\", f\"- Reported repairs: {code(loop.get('repairs'))} of at most {code(loop.get('max_repairs'))}.\", *([f\"- Reported probes: {code(sum((one['ran'] for one in sets)))}; still failing: {code(len(failing))}. This does not show the patch is right.\"] if all((type(one.get('ran')) is int for one in sets)) else []), *([f\"- Reported boundary: {code(loop['boundary'])}; scratch copies with no network.\"] if loop.get('boundary') else []), *([f\"- Reported late sets: {', '.join((code(one['label']) for one in sets if one.get('late')))}; after the agent stopped: {code(loop.get('late_because'), 200)}.\"] if any((one.get('late') for one in sets)) else []), f'- {PARENT_RULE}', *_note_lines(loop.get('reviewer_notes') or {}), *_cut([[f\"- Reported set {code(one.get('label'))}: {code(one.get('ran', 0))} probes; left out: {code(one.get('left_out', ''))}. Reported visibility: \" + ('hidden from the agent.' if one.get('hidden') else 'the agent could read it.') + ''.join((f' Reported refusal: {code(why, 200)}.' for why in (one.get('refused') or [])[:2]))] for one in sets], BUDGET['findings'], 'loop.sets'), '- Reported reviewer: none.' if critic is None else f\"- Reported reviewer error: {code(critic['error'], 200)}\" if critic.get('error') else f\"- Reported reviewer verdict: {code(critic.get('verdict'))}.\", *[f'- Reported failing probe: {code(case, 200)}.' for case in failing[:BUDGET['findings']]], '', 'A model wrote these probes, so none of them passes a requirement.']",
       "[*lines, '', 'A model wrote these probes, so none of them passes a requirement.']"
     ],
     "_times": [
@@ -899,6 +905,8 @@
     "_review_lines/branches": [
       "if reviews",
       "if not _observed(loop) or any((type(one.get('masked', 0)) is not int for one in reviews))",
+      "if loop.get('left')",
+      "if loop.get('boundary')",
       "if reviews",
       "if loop.get('ending')",
       "if count",
@@ -923,7 +931,7 @@
       "if loop.get('boundary')"
     ],
     "_review_lines": [
-      "['## What the reviews reported', '- The agent reports review results; G6 did not run it.', f'- {PARENT_RULE}', *_note_lines(notes), f\"- Reported reason: {code(loop.get('reason'))}.\", *_cut([[f\"- Reported review {code(one.get('n'))}: {code(one.get('rule'))}; {code(one.get('file'))}.\", *[f\"  - {code(test)}: {_assertion({'result': result})}.\" for test, result in (one.get('results') or {}).items()]] for one in reviews], BUDGET['findings'], 'loop.reviews')]",
+      "['## What the reviews reported', '- The agent reports review results; G6 did not run it.', f'- {PARENT_RULE}', *_note_lines(notes), f\"- Reported reason: {code(loop.get('reason'))}.\", f\"- Reported reviews: {code(len(reviews))}; repairs: {code(loop.get('repairs'))} of at most {code(loop.get('max_repairs'))}.\", *([f\"- The agent's reported reason for leaving the code unchanged: {code(loop['left'], 300)}.\"] if loop.get('left') else []), *([f\"- Reported boundary: {code(loop['boundary'])}.\"] if loop.get('boundary') else []), *_cut([[f\"- Reported review {code(one.get('n'))}: {code(one.get('rule'))}; {code(one.get('file'))}. Reported reviewer verdict: {code(one.get('verdict'))}.\" + ''.join((f' Reported {label}: {code(one[field], limit)}.' for field, label, limit in (('why', 'reviewer reason', 300), ('error', 'reviewer error', 200), ('unrun', 'unrun reason', 200)) if one.get(field))), *[f\"  - {code(test)}: {_assertion({'result': result})}.\" for test, result in (one.get('results') or {}).items()]] for one in reviews], BUDGET['findings'], 'loop.reviews'), '', '## What this loop does not show', *LOOP_LIMITS]",
       "[*lines, '', '## What this loop does not show', *LOOP_LIMITS]"
     ],
     "completion_report/branches": [
