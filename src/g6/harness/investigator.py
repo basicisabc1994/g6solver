@@ -559,6 +559,11 @@ def _public_text(value: str, roots=(), *, scrub: bool = True, deadline: float = 
         if not root:
             continue
         root_views = (_path_text(root)[0], root) if "%" in root else (root,)
+        if not any(_PATH_START.match(root_view) for root_view in root_views):
+            # Operational relative roots also have a lexical absolute spelling;
+            # abspath neither resolves links nor looks up the workspace.
+            absolute = os.path.abspath(root).replace("\\", "/")
+            root_views += (_path_text(absolute)[0], absolute) if "%" in absolute else (absolute,)
         for root_view in root_views:
             origin = _PATH_START.match(root_view)
             if origin is None:
@@ -583,28 +588,62 @@ def _public_text(value: str, roots=(), *, scrub: bool = True, deadline: float = 
         spans = []
         starts = iter(_PATH_START.finditer(view))
         match = next(starts, None)
+        candidates = []
+        spaced_roots = [known for known in known_roots if any(part.endswith(" ") for part in known[:-1])]
+
+        def interior_space(begin, stop):
+            # Only a matching known-root prefix may carry a component's space
+            # across the next separator. In particular, prose cannot do so.
+            if not spaced_roots or not view[begin:stop].endswith(" "):
+                return False
+            for parts, _, _ in _path_components(view[begin:stop], final=False, deadline=deadline,
+                                               rooted_drive=workspace_drive):
+                pass
+            return any(len(parts) < len(known) and tuple(parts) == known[:len(parts)] for known in spaced_roots)
+
         while match is not None:
             _tick(deadline)
             following = next(starts, None)
             begin = match.start("anchor")
-            # Namespace/URL bodies and dot traversals continue across trailing
-            # component spaces; those separators do not start a fresh root.
+            # Keep the full namespace/URL body for normalization, but also
+            # compare each later start independently in disjoint short views.
             namespace = re.match(r"//[?.]/+", view[begin:match.end()]) or match.group("uri")
+            skipped = []
             while following is not None and following.group("uri") is None:
                 anchor = following.group("anchor")
                 _tick(deadline)
                 dot = re.compile(r"/+\.{1,2}(?:/|$)").match(view, following.start())
-                if not (namespace and anchor.startswith("/") or dot):
+                if not (namespace and re.fullmatch(r"/+", anchor) or dot
+                        or interior_space(begin, following.start())):
                     break
+                skipped.append(following)
                 following = next(starts, None)
             stop = following.start() if following is not None else len(view)
-            # Disjoint spans: no candidate scans the suffix of another candidate.
+            candidates.append((match, stop))
+            for index, later in enumerate(skipped):
+                if namespace:
+                    previous = skipped[index - 1].end() if index else match.end()
+                    component_start = max(previous, view.rfind("/", previous, later.start()) + 1)
+                    component = view[component_start:later.start()]
+                    # A lone terminal component space remains part of the full
+                    # namespace body. Prose words or a line break introduce an
+                    # independent field; neither is consumed by that body.
+                    if not re.search(r"[\r\n]|\s+\S", component.rstrip(" \t")):
+                        continue
+                end = skipped[index + 1].start() if index + 1 < len(skipped) else stop
+                # A later rooted name can itself contain a known space-bearing
+                # component; extend only while that known prefix still agrees.
+                next_index = index + 1
+                while next_index < len(skipped) and interior_space(later.start("anchor"), end):
+                    next_index += 1
+                    end = skipped[next_index].start() if next_index < len(skipped) else stop
+                candidates.append((later, end))
+            match = following
+        for match, stop in candidates:
+            _tick(deadline)
+            begin = match.start("anchor")
             path = view[begin:stop]
-            if match.group("uri") and re.search(r"[A-Za-z][:|](?!/)", path):
-                # url2pathname projects this as a drive-relative spelling,
-                # before namespace rewriting; it is not an absolute alias.
-                match = following
-                continue
+            invalid_drive = re.search(r"[A-Za-z][:|](?!/)", path) if match.group("uri") else None
             final = stop == len(view) or view[stop] != "/"
             end = None
             prefixes = {}
@@ -638,12 +677,22 @@ def _public_text(value: str, roots=(), *, scrub: bool = True, deadline: float = 
                     if component_end > component_start and width != len(known[-1]):
                         continue
                     if component_end == component_start or not re.compile(r"[\w-]|\.\w").match(view, begin + endpoint):
+                        # A later drive-relative prose token cannot veto an
+                        # already recognized URL root. A token within that
+                        # root's own URL prefix still prevents conversion.
+                        if invalid_drive is not None and invalid_drive.start() < endpoint:
+                            continue
                         end = max(end or begin, begin + endpoint)
             if end is not None:
                 spans.append((offsets[begin], offsets[end]))
-            match = following
         chunks, start = [], 0
         for begin, end in spans:
+            if begin < start:
+                # Full bodies and independent starts may name the same span.
+                # Retain their union without emitting overlapping replacements.
+                if end > start:
+                    start = end
+                continue
             chunks.extend((value[start:begin], "[LOCAL PATH]"))
             start = end
         chunks.append(value[start:])
