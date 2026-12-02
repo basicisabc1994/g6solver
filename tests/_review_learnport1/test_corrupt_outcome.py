@@ -23,7 +23,9 @@ def stored(monkeypatch, **overrides):
         'check_digests': {'test_edge.py': hashlib.sha256(SOURCE.encode()).hexdigest()},
         'tests': {'requested': [NODE], 'collected': [NODE]},
         'readings': {NODE: {'result': 'failed', 'collection': False}},
-        'result': {'verdict': 'failed', 'failed_ids': [NODE]},
+        # LEAD NOTE 2026-12-02 (ruling LPF2-R): the receipt owns its node's phase facts, as the producer writes them.
+        'test_outcomes': {NODE: {'setup': 'passed', 'call': 'failed', 'teardown': 'passed'}},
+        'result': {'verdict': 'failed', 'failed_ids': [NODE], 'completed': False},
     }
     receipt = receipt_store._record(body)
     check = {'file': 'test_edge.py', 'source': SOURCE, 'sha256': body['check_digests']['test_edge.py'],

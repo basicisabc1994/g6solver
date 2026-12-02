@@ -238,6 +238,8 @@ def test_receipt_report_fields_keep_their_released_meaning(process, monkeypatch)
     for key in ("execution_id", "g6_version", "source_before", "source_after"):
         before.pop(key)
         after.pop(key)
+    # LEAD NOTE 2026-12-02 (ruling LPF2-R): add receipt-owned phase facts; every released field still compares exactly.
+    before['test_outcomes'] = {NODE: {'setup': 'passed', 'call': 'passed', 'teardown': 'passed'}}
     assert before == after
     assert old_receipts.counts_as_pass(before) == receipt_store.counts_as_pass(after)
 

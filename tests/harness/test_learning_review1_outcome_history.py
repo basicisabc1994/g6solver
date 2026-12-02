@@ -29,12 +29,14 @@ OTHER_SHA = hashlib.sha256(OTHER.encode()).hexdigest()
 def history(monkeypatch, *, receipt_repository=REPOSITORY, receipt_digest=SOURCE_SHA, row_digest=SOURCE_SHA):
     """One stored defect row on one stored receipt, read back as the history admits it."""
     memory_stores(monkeypatch)
+    # LEAD NOTE 2026-12-02 (ruling LPF2-R): own-receipt and corrupt-row controls need their actual failed-call facts.
     body = {'schema': receipt_store.SCHEMA, 'repository_id': receipt_repository,
             'source_before': 'd' * 64, 'source_after': 'd' * 64,
             'check_digests': {'test_edge.py': receipt_digest},
             'tests': {'requested': [NODE], 'collected': [NODE]},
             'readings': {NODE: {'result': 'failed', 'collection': False}},
-            'result': {'verdict': 'failed', 'failed_ids': [NODE]}}
+            'test_outcomes': {NODE: {'setup': 'passed', 'call': 'failed', 'teardown': 'passed'}},
+            'result': {'verdict': 'failed', 'failed_ids': [NODE], 'completed': False}}
     receipt = receipt_store._record(body)
     row = {'schema': h.SCHEMA, 'repository_id': REPOSITORY, 'receipt': receipt,
            'artifact_digest': 'd' * 64, 'source_after': 'd' * 64,

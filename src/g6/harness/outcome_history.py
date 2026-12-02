@@ -95,6 +95,35 @@ def _admitted(row: dict, repository: str) -> bool:
     if body is None:
         return False
     passed, failed = _status(body, row['node'])
+    if ('judging' in check or any(key in check and (check[key] is None or _judged_its_own_way(check[key]))
+                                 for key in ('template_instance', 'template', 'template_id'))):
+        restored = _judging(check.get('judging'))
+        if not (restored and restored.get('judge') and restored['keep_observations']):
+            # Any formal/custom-judged metadata rules out pytest fallback, even without its descriptor.
+            return False
+        intent = check.get('intent')
+        base = None if restored['patch_only'] else _receipt(row, base=True)
+        if restored['patch_only']:
+            if classification != 'counterexample' or intent != 'change' or not failed:
+                return False
+        elif classification in {'counterexample', 'fails_on_base_too'}:
+            if intent != 'preserve' or not failed or base is None:
+                return False
+        patch_reading = {'result': 'passed' if passed else 'failed' if failed else 'error', 'detail': '',
+                         'observations': body.get('probe_observations',
+                                                 body.get('result', {}).get('probe_observations'))}
+        base_reading = None
+        if base is not None:
+            base_passed, base_failed = _status(base, row['node'])
+            base_reading = {'result': 'passed' if base_passed else 'failed' if base_failed else 'error', 'detail': '',
+                            'observations': base.get('probe_observations',
+                                                     base.get('result', {}).get('probe_observations'))}
+        try:
+            return restored['judge'](intent, patch_reading, base_reading).get('result') == classification
+        except LETS_THROUGH:
+            raise
+        except Exception:  # unreadable trace observations or judge arguments establish nothing
+            return False
     if classification == 'not_refuted':
         return passed
     if classification in {'defect_detected', 'unconfirmed_failure'}:
@@ -106,32 +135,9 @@ def _admitted(row: dict, repository: str) -> bool:
             return (classification == 'counterexample' and passed and _status(base, row['node'])[0]
                     and isinstance(patch_observed, list) and bool(patch_observed)
                     and isinstance(base_observed, list) and bool(base_observed) and patch_observed != base_observed)
-        judging = check.get('judging')
-        if (classification == 'counterexample' and isinstance(judging, dict) and judging.get('patch_only') is True
-                and _judging(judging) is not None):
-            # A patch-only check (a formal replay of intent change) is judged on the patch alone, by its own judge
-            # (``verification_formal._judge``): it has no base run, and its failure on the patch is the finding.
-            return failed
         if not failed or base is None:
             return False
         base_passed, base_failed = _status(base, row['node'])
-        if classification == 'counterexample' and base_failed and check.get('intent') == 'preserve':
-            restored = _judging(judging)
-            if (restored and restored.get('judge') and restored['keep_observations']
-                    and not restored['patch_only']):
-                # An already broken base is evidence only when the formal judge finds a newly broken trace.
-                patch_reading = {'result': 'failed', 'detail': '',
-                                 'observations': body.get('probe_observations',
-                                                         body.get('result', {}).get('probe_observations'))}
-                base_reading = {'result': 'failed', 'detail': '',
-                                'observations': base.get('probe_observations',
-                                                        base.get('result', {}).get('probe_observations'))}
-                try:
-                    return restored['judge']('preserve', patch_reading, base_reading).get('result') == 'counterexample'
-                except LETS_THROUGH:
-                    raise
-                except Exception:  # unreadable trace observations or judge arguments establish nothing
-                    return False
         return base_passed if classification == 'counterexample' else base_failed
     return not passed and not failed
 
@@ -513,12 +519,15 @@ UNJUDGED = ('its origin judged it its own way, and that judge cannot be restored
 
 def _judged_its_own_way(instance) -> bool:
     """Whether a row kept before judging descriptors names an instance whose check a template judges its own way (a
-    formal template, or a multi-step access rule, replayed by ``verification_formal``): such a row cannot be judged as
+    formal template id, or a multi-step access rule, replayed by ``verification_formal``): such a row cannot be judged as
     it was, so it is never run as evidence. An instance that cannot be read again is treated the same way."""
     from g6.harness import verification_templates as vt
 
+    if isinstance(instance, str):
+        definition = vt.REGISTRY.get(instance)
+        return definition is None or bool(definition.formal)
     if not isinstance(instance, dict):
-        return False
+        return instance is not None
     try:
         one = vt.TemplateInstance.model_validate({'id': 'retained', **instance})
         return bool(vt.REGISTRY[one.template].formal) or vt.multi_step(one)

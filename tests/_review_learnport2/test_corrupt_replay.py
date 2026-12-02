@@ -23,7 +23,9 @@ def stored(monkeypatch, *, omit_test=False, judging=None):
             'check_digests': {'test_edge.py': hashlib.sha256(SOURCE.encode()).hexdigest()},
             'tests': {'requested': [NODE], 'collected': [NODE]},
             'readings': {NODE: {'result': 'failed', 'collection': False}},
-            'result': {'verdict': 'failed', 'failed_ids': [NODE]}}
+            # LEAD NOTE 2026-12-02 (ruling LPF2-R): the receipt owns its node's phase facts, as the producer writes them.
+            'test_outcomes': {NODE: {'setup': 'passed', 'call': 'failed', 'teardown': 'passed'}},
+            'result': {'verdict': 'failed', 'failed_ids': [NODE], 'completed': False}}
     receipt = receipt_store._record(body)
     check = {'file': 'test_edge.py', 'source': SOURCE,
              'sha256': body['check_digests']['test_edge.py'], 'intent': 'preserve'}
@@ -91,4 +93,5 @@ def test_control_unlisted_string_judge_is_skipped(monkeypatch):
                                         'keep_observations': True, 'patch_only': False})
     checks, origins, skipped = h.retained_checks(change, 'R')
     assert checks == [] and origins == {}
-    assert skipped[0]['reason'] == h.UNJUDGED
+    # LEAD NOTE 2026-12-02 (ruling LPF2-R; LPF2-2): an unusable judge is refused at admission, which counts as skipped.
+    assert h.read(change.repo).rejected == 1 or (skipped and skipped[0]['reason'] == h.UNJUDGED)

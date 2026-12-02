@@ -27,7 +27,10 @@ def receipt(node, passed=False, artifact='d' * 64):
             'source_before': artifact, 'source_after': artifact,
             'check_digests': {FILE: SHA}, 'tests': {'requested': [node], 'collected': [node]},
             'readings': {node: {'result': 'passed' if passed else 'failed', 'collection': False}},
-            'result': {'verdict': 'passed' if passed else 'failed', 'failed_ids': [] if passed else [node]}}
+            # LEAD NOTE 2026-12-02 (ruling LPF2-R): the receipt owns its node's phase facts, as the producer writes them.
+            'test_outcomes': {node: {'setup': 'passed', 'call': 'passed' if passed else 'failed', 'teardown': 'passed'}},
+            'result': {'verdict': 'passed' if passed else 'failed', 'failed_ids': [] if passed else [node],
+                       'completed': passed}}
     return rs._record(body), body
 
 

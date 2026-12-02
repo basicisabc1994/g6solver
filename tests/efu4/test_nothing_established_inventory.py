@@ -318,6 +318,9 @@ def scan(root: Path) -> dict[tuple[str, str], set[str]]:
 #: Every function the scan finds, classified. A row of the matrix (``ROWS``) for each that states something of a run;
 #: for the others, why what they read states nothing.
 CLASSIFIED = {
+    ("workforce/receipt_store.py", "lookup_learning"): "not a run report: reads a stored receipt's state only to "
+                                                      "keep learning readings that agree with it; gives no "
+                                                      "stated authority",
     ("workforce/repo_tests.py", "_learning_binding"): "outcome learning's binding beside a receipt: the live "
                                                       "reader's own result for each requested id",
     ("harness/outcome_history.py", "_status"): "not a run report: a receipt's bound live reading, or a stored "

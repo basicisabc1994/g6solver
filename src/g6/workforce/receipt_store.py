@@ -69,8 +69,8 @@ SCHEMA = "g6.test_receipt/1"
 OBSERVATION_SCHEMA = 'g6.observation_receipt/1'
 #: What a learning binding may add beside a receipt (``repo_tests._learning_binding``): ``readings`` is the live
 #: reader's result for each requested id, with its ``collection`` qualifier (a bare result string only in a binding
-#: written before qualifiers); ``test_outcomes`` only a binding written before readings holds.
-LEARNING = ('repository_id', 'check_digests', 'test_outcomes', 'readings', 'probe_observations')
+#: written before qualifiers). Per-node ``test_outcomes`` belongs only to the receipt body, never a sidecar.
+LEARNING = ('repository_id', 'check_digests', 'readings', 'probe_observations')
 KIND = "test-receipt"
 #: Why an evidence item that cites a receipt is, or is not, G6-observed (``check``). Not "verified": that word is a
 #: reliability state, and the door rewrites it wherever it appears in a result.
@@ -201,42 +201,65 @@ def lookup(receipt_id: str, *, artifact_digest: str, _observations: bool = False
 
 
 def lookup_learning(receipt_id: str, *, artifact_digest: str, _observations: bool = False) -> dict | None:
-    """Learning-only view: extra execution bindings live beside the unchanged test receipt."""
+    """Learning-only view: readings must agree with receipt-owned per-node phase dispositions.
+
+    Older pytest receipts without per-node dispositions teach nothing. Observation receipts have their own schema.
+    """
     body = lookup(receipt_id, artifact_digest=artifact_digest, _observations=_observations)
     if body is None:
         return None
-    # Older execution-owned rows and the separate observation schema carry their bindings themselves.
-    if body.get('repository_id'):
+    if body.get('schema') == OBSERVATION_SCHEMA:
         return body
-    try:
-        entries = ChainLedger(state_path('evidence', 'test_learning_bindings.jsonl')).entries()
-    except LETS_THROUGH:
-        raise
-    except (OSError, ValueError, RecursionError, MemoryError):
-        return None
-    bindings = [e['body'] for e in entries if e['kind'] == 'test-learning-binding'
-                and e['id'] == digest(e['body']) and e['body'].get('receipt') == receipt_id]
-    if len(bindings) != 1:
-        return None
+    if body.get('repository_id'):
+        binding = body
+    else:
+        try:
+            entries = ChainLedger(state_path('evidence', 'test_learning_bindings.jsonl')).entries()
+        except LETS_THROUGH:
+            raise
+        except (OSError, ValueError, RecursionError, MemoryError):
+            return None
+        bindings = [e['body'] for e in entries if e['kind'] == 'test-learning-binding'
+                    and e['id'] == digest(e['body']) and e['body'].get('receipt') == receipt_id]
+        if len(bindings) != 1:
+            return None
+        binding = bindings[0]
+    from g6.workforce.repo_tests import report_covers
+
     # A sidecar can qualify the original run, never invent a collected node or change its outcome.
     tests, result = body.get('tests', {}), body.get('result', {})
-    readings = bindings[0].get('readings', {})
+    readings = binding.get('readings', {})
     if not isinstance(readings, dict):
+        return None
+    outcomes = body.get('test_outcomes')
+    if not isinstance(outcomes, dict):
         return None
     admitted = {}
     for node, reading in readings.items():
+        if not any(report_covers(requested, node) for requested in tests.get('requested', [])):
+            continue
         verdict = reading.get('result') if isinstance(reading, dict) else reading
         if verdict not in ('passed', 'failed'):
             admitted[node] = reading
             continue
-        if (node not in tests.get('collected', []) or node in tests.get('omitted', [])
+        covered = [leaf for leaf in tests.get('collected', []) if report_covers(node, leaf)]
+        phases = [outcomes.get(leaf) for leaf in covered]
+        if (not covered or any(report_covers(node, leaf) for leaf in tests.get('omitted', []))
                 or result.get('degraded') not in (None, False) or type(result.get('completed')) is not bool
                 or result.get('verdict') != verdict
-                or (verdict == 'failed') != (node in result.get('failed_ids', []))
-                or (verdict == 'passed' and result['completed'] is not True)):
+                or (verdict == 'failed') != any(leaf in result.get('failed_ids', []) for leaf in covered)
+                or not all(isinstance(record, dict) and all(record.get(phase) in
+                    ('passed', 'failed', 'skipped', 'error', 'not_run') for phase in ('setup', 'call', 'teardown'))
+                    for record in phases)
+                or (verdict == 'failed' and not any(record['setup'] == 'passed' and record['call'] == 'failed'
+                                                   for record in phases))
+                or (verdict == 'passed' and not all(all(record[phase] == 'passed'
+                    for phase in ('setup', 'call', 'teardown')) for record in phases))
+                or (verdict == 'passed' and (result['completed'] is not True
+                    or (any(leaf != node for leaf in covered) and result.get('not_passed') != 0)))):
             continue
         admitted[node] = reading
-    return {**body, **{key: bindings[0][key] for key in LEARNING if key in bindings[0]}, 'readings': admitted}
+    return {**body, **{key: binding[key] for key in LEARNING if key in binding}, 'readings': admitted}
 
 
 def _executable(python: str) -> dict:
@@ -272,7 +295,8 @@ def _body(*, started_at: str, finished_at: str, before: dict, after: dict, base_
     """A receipt's body (schema ``g6.test_receipt/1``) for one confined run: ``before`` and ``after`` are the run's
     ``repo_tests.snapshot`` before and after it, digested as the patch review digests its ``artifact_digest``;
     ``found`` is the run's result; ``ignored`` the git-ignored Python files G6 did not judge, path to SHA-256
-    (``repo_tests.Ignored.other``), bound here because the digest leaves them out. ``repo_env``: each variable
+    (``repo_tests.Ignored.other``), bound here because the digest leaves them out. ``test_outcomes`` records every
+    collected node's setup, call and teardown dispositions as G6 read them, including phases not run. ``repo_env``: each variable
     ``G6_REPO_ENV`` gave the tests, with the SHA-256 of its value, never the value; ``env_set_by_g6``: the variables G6
     set itself (the folder Hypothesis keeps its database in)."""
     from g6 import __version__
@@ -288,6 +312,7 @@ def _body(*, started_at: str, finished_at: str, before: dict, after: dict, base_
             "base_commit": base_commit, "executable": _executable(python),
             "tests": {"requested": list(requested), "collected": list(found.get("collected_ids") or []),
                       "deselected": int(found.get("deselected") or 0), "omitted": list(found.get("omitted_ids") or [])},
+            "test_outcomes": report.dispositions(),
             "command": found.get("command", ""), "isolation": dict(found.get("isolation") or {}),
             "ignored_inputs": dict(sorted((ignored or {}).items())),
             "repo_env": dict(found.get("repo_env") or {}), "env_set_by_g6": list(found.get("env_set_by_g6") or []),

@@ -27,18 +27,25 @@ MISSING = object()
 def stored(monkeypatch, *, node=NODE, requested=NODE, test=MISSING, judging=None):
     """One stored defect row on one stored receipt that ran ``requested``; the change it is retained for."""
     memory_stores(monkeypatch)
+    # LEAD NOTE 2026-12-02 (ruling LPF2-R): bind the scenario's failed call and completion in producer-shaped facts.
     body = {'schema': receipt_store.SCHEMA, 'repository_id': REPOSITORY,
             'source_before': 'd' * 64, 'source_after': 'd' * 64, 'check_digests': {FILE: SOURCE_SHA},
             'tests': {'requested': [requested], 'collected': [requested]},
             'readings': {node: {'result': 'failed', 'collection': False}},
-            'result': {'verdict': 'failed', 'failed_ids': [node]}}
+            'test_outcomes': {requested: {'setup': 'passed', 'call': 'failed', 'teardown': 'passed'}},
+            'result': {'verdict': 'failed', 'failed_ids': [node], 'completed': False}}
     check = {'file': FILE, 'source': SOURCE, 'sha256': SOURCE_SHA, 'intent': 'preserve'}
     if test is not MISSING:
         check['test'] = test
     if judging is not None:
+        # LEAD NOTE 2026-12-02 (ruling LPF2-R): a patch-only formal judge restores a change counterexample on its trace.
         check['judging'] = judging
+        check['intent'] = 'change'
+        body['probe_observations'] = [{'input': 0, 'output': {'outcome': 'broken'}}]
     row = {'schema': h.SCHEMA, 'repository_id': REPOSITORY, 'receipt': receipt_store._record(body),
-           'artifact_digest': 'd' * 64, 'source_after': 'd' * 64, 'classification': 'defect_detected',
+           'artifact_digest': 'd' * 64, 'source_after': 'd' * 64,
+           # LEAD NOTE 2026-12-02 (ruling LPF2-R): match the listed patch-only judge's classification for restoration.
+           'classification': 'counterexample' if judging is not None else 'defect_detected',
            'origin': 'proposed', 'node': node, 'modules': [], 'finding': 'R', 'method': 'review', 'check': check}
     h.ChainLedger(h.store_path(REPOSITORY)).append(h.KIND, digest(row), row)
     return SimpleNamespace(repo=Path.cwd(), files=[])
@@ -56,10 +63,12 @@ def judging(call):
 @pytest.mark.parametrize('call', BAD_CALLS, ids=BAD_IDS)
 def test_a_judge_that_is_not_a_listed_name_is_skipped_at_retention_never_a_crash(monkeypatch, call):
     change = stored(monkeypatch, test='test_edge', judging=judging(call))
-    assert h.read(change.repo).rejected == 0
+    # LEAD NOTE 2026-12-02 (ruling LPF2-R): an unusable judge is skipped by admission; both calls must remain crash-free.
+    loaded = h.read(change.repo)
+    assert loaded.rows == () and loaded.rejected == 1
     checks, origins, skipped = h.retained_checks(change, 'R')
     assert checks == [] and origins == {}
-    assert [one['reason'] for one in skipped] == [h.UNJUDGED]
+    assert skipped == []  # refused rows never reach retention
 
 
 @pytest.mark.parametrize('call', BAD_CALLS, ids=BAD_IDS)
