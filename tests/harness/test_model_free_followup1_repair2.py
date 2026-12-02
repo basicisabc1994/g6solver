@@ -114,10 +114,14 @@ def test_real_lock_checks_directory_and_acquisition(monkeypatch, clock, custody_
                                                   lock_transport, interruption, boundary):
     root, files, starts, reads, state = custody_transport
     events, transport = lock_transport
+    custody_mkdirs = []
+    monkeypatch.setattr(Path, "is_dir", lambda path: path == root.parents[2])
 
     def hook(event, *values):
+        if event == "mkdir" and values[0] == "probe_custody":
+            custody_mkdirs.append(values)
         if event == boundary and (event != "mkdir" or
-                                  (values[0] == "probe_custody" and values[1].get("parents"))):
+                                  (values[0] == "probe_custody" and len(custody_mkdirs) == 2)):
             if interruption == "time":
                 clock[0] = 1061
             elif interruption == "stop":
@@ -138,19 +142,21 @@ def test_real_lock_checks_directory_and_acquisition(monkeypatch, clock, custody_
     assert bool(starts) is (interruption == "none")
 
 
-def test_lock_helper_itself_checks_after_acquisition(lock_transport):
+def test_lock_helper_itself_checks_after_acquisition(monkeypatch, lock_transport):
     events, state = lock_transport
     observed = []
+    path = Path.cwd() / ".build" / "recorded-lock" / "index.json"
+    monkeypatch.setattr(Path, "is_dir", lambda directory: directory == path.parent.parent)
 
     def guard():
-        observed.append(events[-1][0])
+        observed.append(events[-1][0] if events else "before-mkdir")
         if observed[-1] == "lock":
             raise component_process.ExecutionInterrupted("recorded acquired lock interruption")
 
     with pytest.raises(component_process.ExecutionInterrupted, match="acquired lock"):
-        with receipt_store._locked(Path("index.json"), guard):
+        with receipt_store._locked(path, guard):
             pytest.fail("interrupted lock must not yield")
-    assert observed == ["mkdir", "lock"]
+    assert observed == ["before-mkdir", "mkdir", "lock"]
     assert [row[0] for row in events] == ["mkdir", "open", "lock", "lock", "close"]
 
 
