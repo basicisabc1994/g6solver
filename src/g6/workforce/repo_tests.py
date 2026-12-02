@@ -3722,6 +3722,7 @@ def _learning_binding(found: dict, ids: list[str], *, repository: str, check_dig
 
     readings = {node: reading(found, node) for node in ids}
     return {'repository_id': repository, 'check_digests': check_digests,
+            'probe_observations': read_report(found).wire().get('probe_observations'),
             'readings': {node: {'result': found['result'], 'collection': found.get('collection') is True}
                          for node, found in readings.items()}}
 

@@ -70,7 +70,7 @@ OBSERVATION_SCHEMA = 'g6.observation_receipt/1'
 #: What a learning binding may add beside a receipt (``repo_tests._learning_binding``): ``readings`` is the live
 #: reader's result for each requested id, with its ``collection`` qualifier (a bare result string only in a binding
 #: written before qualifiers); ``test_outcomes`` only a binding written before readings holds.
-LEARNING = ('repository_id', 'check_digests', 'test_outcomes', 'readings')
+LEARNING = ('repository_id', 'check_digests', 'test_outcomes', 'readings', 'probe_observations')
 KIND = "test-receipt"
 #: Why an evidence item that cites a receipt is, or is not, G6-observed (``check``). Not "verified": that word is a
 #: reliability state, and the door rewrites it wherever it appears in a result.
@@ -218,7 +218,25 @@ def lookup_learning(receipt_id: str, *, artifact_digest: str, _observations: boo
                 and e['id'] == digest(e['body']) and e['body'].get('receipt') == receipt_id]
     if len(bindings) != 1:
         return None
-    return {**body, **{key: bindings[0][key] for key in LEARNING if key in bindings[0]}}
+    # A sidecar can qualify the original run, never invent a collected node or change its outcome.
+    tests, result = body.get('tests', {}), body.get('result', {})
+    readings = bindings[0].get('readings', {})
+    if not isinstance(readings, dict):
+        return None
+    admitted = {}
+    for node, reading in readings.items():
+        verdict = reading.get('result') if isinstance(reading, dict) else reading
+        if verdict not in ('passed', 'failed'):
+            admitted[node] = reading
+            continue
+        if (node not in tests.get('collected', []) or node in tests.get('omitted', [])
+                or result.get('degraded') not in (None, False) or type(result.get('completed')) is not bool
+                or result.get('verdict') != verdict
+                or (verdict == 'failed') != (node in result.get('failed_ids', []))
+                or (verdict == 'passed' and result['completed'] is not True)):
+            continue
+        admitted[node] = reading
+    return {**body, **{key: bindings[0][key] for key in LEARNING if key in bindings[0]}, 'readings': admitted}
 
 
 def _executable(python: str) -> dict:

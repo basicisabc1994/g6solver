@@ -114,7 +114,25 @@ def _admitted(row: dict, repository: str) -> bool:
             return failed
         if not failed or base is None:
             return False
-        return _status(base, row['node'])[0] if classification == 'counterexample' else _status(base, row['node'])[1]
+        base_passed, base_failed = _status(base, row['node'])
+        if classification == 'counterexample' and base_failed and check.get('intent') == 'preserve':
+            restored = _judging(judging)
+            if (restored and restored.get('judge') and restored['keep_observations']
+                    and not restored['patch_only']):
+                # An already broken base is evidence only when the formal judge finds a newly broken trace.
+                patch_reading = {'result': 'failed', 'detail': '',
+                                 'observations': body.get('probe_observations',
+                                                         body.get('result', {}).get('probe_observations'))}
+                base_reading = {'result': 'failed', 'detail': '',
+                                'observations': base.get('probe_observations',
+                                                        base.get('result', {}).get('probe_observations'))}
+                try:
+                    return restored['judge']('preserve', patch_reading, base_reading).get('result') == 'counterexample'
+                except LETS_THROUGH:
+                    raise
+                except Exception:  # unreadable trace observations or judge arguments establish nothing
+                    return False
+        return base_passed if classification == 'counterexample' else base_failed
     return not passed and not failed
 
 
@@ -169,7 +187,7 @@ class History:
         for row in self.rows:
             if row['classification'] in REPRODUCED and row.get('check', {}).get('sha256'):
                 # Repeated executions refresh recency but never create duplicate regression checks.
-                key = (row['check']['sha256'], row['check']['file'], row['check'].get('test', ''))
+                key = (row['check']['sha256'], row['check']['file'], _selector(row))
                 unique.pop(key, None)
                 unique[key] = row
         return tuple(unique.values())
@@ -435,7 +453,7 @@ def retained_checks(change, requirement: str):
     checks, origins, skipped = [], {}, []
     for _, row in rows:
         check = row['check']
-        ident = 'retained-' + digest([check['sha256'], check['file'], check.get('test', '')])[:20]
+        ident = 'retained-' + digest([check['sha256'], check['file'], _selector(row)])[:20]
         activity = {'activity': 'retained check', 'check': ident, 'requirement': requirement,
                     'origin': 'retained', 'intent': 'preserve', 'provenance': 'proposed', 'model_calls': 0,
                     'seconds': 0.0, 'finding': row['finding']}
