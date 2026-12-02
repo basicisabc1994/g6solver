@@ -89,11 +89,13 @@ def test_review_wires_person_report_and_custody(monkeypatch, through_review):
         return Saved('d' * 64, 'f' * 64, len(source), 1,
                      'saved', 'none')
 
-    def report(folder, artifact, result):
+    # LEAD NOTE 2026-12-02 (ruling W1R4-3): `_person_report` now also takes the absolute-end check `in_time`,
+    # so the stub accepts the extra argument; what is asserted (a report saved in the host's folder) is unchanged.
+    def report(folder, artifact, result, *rest):
         if folder is not None:
             reports.append(folder)
         else:
-            original_report(folder, artifact, result)
+            original_report(folder, artifact, result, *rest)
 
     monkeypatch.setattr(mf.probe_custody, 'save', save)
     monkeypatch.setattr(mf, '_person_report', report)
