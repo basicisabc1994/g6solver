@@ -578,6 +578,9 @@ def _rooted_path_view(value: str, components=frozenset()) -> bool:
         if value[i:i + 5].lower() == "file:":
             protected = _MASKED_FILE_PREFIX.match(value, i + 5)
             if protected:
+                # The colon ends any active name, including one ending in file.
+                if shared_component(i + 4):
+                    return True
                 i = protected.end()
                 letters = 0
                 path_starts = []
