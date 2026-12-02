@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import os
 import re
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path, PureWindowsPath
 
@@ -110,13 +110,30 @@ def _read_bytes(path: Path, expected: str | None = None, cap: int = MAX_SOURCE_B
     return body
 
 
-def _publish(root: Path, path: Path, body: bytes) -> None:
+def _publish(root: Path, path: Path, body: bytes, guard: Callable[[], object] | None = None) -> None:
     contained(root, path, refuse_links=True)  # Before mkdir: even directory creation must not follow a link.
+    if guard is not None:
+        guard()
     path.parent.mkdir(parents=True, exist_ok=True)
     for target in (path, path.with_name(path.name + ".new"), path.with_suffix(".sha256"),
                    path.with_suffix(".sha256").with_name(path.with_suffix(".sha256").name + ".new")):
         _checked(root, target)
-    write_retained(path, body)
+    if guard is None:
+        write_retained(path, body)
+        return
+    # As write_retained: a missing/stale receipt withholds an interrupted publication.
+    content_spare = path.with_name(path.name + ".new")
+    receipt = path.with_suffix(".sha256")
+    receipt_spare = receipt.with_name(receipt.name + ".new")
+    receipt_body = sha256(body).encode("ascii")
+    guard()
+    content_spare.write_bytes(body)
+    guard()
+    receipt_spare.write_bytes(receipt_body)
+    guard()
+    os.replace(content_spare, path)
+    guard()
+    os.replace(receipt_spare, receipt)
 
 
 def _binding(name) -> None:
@@ -146,11 +163,12 @@ def _index(path: Path, review: str) -> dict:
     return value
 
 
-def save(folder, check_source: bytes, manifest: Mapping) -> Saved:
+def save(folder, check_source: bytes, manifest: Mapping, guard: Callable[[], object] | None = None) -> Saved:
     """Save handed bytes; closed errors are io (including limits/off), unsafe_path or digest_mismatch.
 
     manifest requires host review_sha256 and artifact_sha256; optional sources/outputs map relative labels to bytes,
     and metadata is JSON data retained only in the artifact. See w1_custody_contract.md for exact layout.
+    An optional guard checks work starts; an operation already started may finish after its window ends.
     """
     check_hash = sha256(check_source) if type(check_source) is bytes else _ZERO
     try:  # a host object may raise anything from its own methods: save never raises (K13)
@@ -180,11 +198,27 @@ def save(folder, check_source: bytes, manifest: Mapping) -> Saved:
             return error
         root = _session_folder(folder)
         custody = root / "probe_custody"
+        if guard is not None:
+            guard()
         root.mkdir(parents=True, exist_ok=True, mode=0o700)
+        if guard is not None:
+            guard()
         custody.mkdir(exist_ok=True)
         index = _checked(root, custody / (manifest["review_sha256"] + ".json"))
         _checked(root, index.with_name(index.name + ".lock"))
+        if guard is not None:
+            guard()
         with _locked(index):
+            if guard is not None:
+                guard()
+
+            def publish(path, body):
+                if guard is None:
+                    _publish(root, path, body)
+                else:
+                    guard()
+                    _publish(root, path, body, guard)
+
             state = _index(index, manifest["review_sha256"])
             blobs = {check_hash: check_source, **{sha256(body): body for body in sources.values()}}
             names = set(state["sources"]) | set(blobs)
@@ -210,13 +244,13 @@ def save(folder, check_source: bytes, manifest: Mapping) -> Saved:
             # Reserve first. Interruption may waste budget but cannot allow an extra file/output through.
             state.update(sources=sorted(names), output_bytes=state["output_bytes"] + used,
                          manifest_bytes=state["manifest_bytes"] + m)
-            _publish(root, index, canonical(state).encode("utf-8"))
+            publish(index, canonical(state).encode("utf-8"))
             for h, body in blobs.items():
-                _publish(root, custody / "blobs" / (h + ".bin"), body)
+                publish(custody / "blobs" / (h + ".bin"), body)
             for h, body in output_blobs.items():
-                _publish(root, custody / "outputs" / (h + ".bin"), body)
+                publish(custody / "outputs" / (h + ".bin"), body)
             manifest_hash = sha256(encoded)
-            _publish(root, custody / "manifests" / (manifest_hash + ".json"), encoded)
+            publish(custody / "manifests" / (manifest_hash + ".json"), encoded)
             return Saved(check_hash, manifest_hash, sum(len(b) for b in blobs.values()),
                          len(blobs) + len(output_blobs) + 1, "saved", "none",
                          any(row["incomplete"] for row in retained.values()), used, patch)

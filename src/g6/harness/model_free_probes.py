@@ -463,7 +463,7 @@ def _save(result, note, check, instance, derived, activity, folder, artifact, ch
     source = check.source.encode()
     manifest = dict(review_sha256=artifact, artifact_sha256=artifact, outputs=outputs, metadata=metadata)
     in_time()
-    saved = probe_custody.save(folder, source, manifest)
+    saved = probe_custody.save(folder, source, manifest, in_time)
     result.custody.append(saved)
     note.update(check_sha256=saved.check_sha256, custody=asdict(saved))
     note["persistence"] = "saved" if saved.status == "saved" else "not persisted"
@@ -471,6 +471,7 @@ def _save(result, note, check, instance, derived, activity, folder, artifact, ch
         result.retained.append(dict(check_sha256=saved.check_sha256, base_commit=change.base_commit,
             base=base, instance=instance.model_dump(), metadata=metadata,
             raw_base_runs=[r for r in raw if r["on"] == "base"]))
+    in_time()
 
 
 def structural_note(found):
