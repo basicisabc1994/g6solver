@@ -505,7 +505,7 @@ class TemplateInstance(BaseModel):
     requirement_id: str = Field(min_length=1, max_length=200)
     intent: Literal["preserve", "change"]
     bindings: dict[str, Any]
-    provenance: Literal["stated", "model_hypothesis", "person_confirmed"] = "stated"
+    provenance: Literal["stated", "model_hypothesis", "person_confirmed", "g6_derived"] = "stated"
 
 
 # --- the tree under review, read from files only ------------------------------------------------------------------------
@@ -1560,7 +1560,7 @@ TEMPLATES["example.v1"] = _ORDINARY_EXAMPLE
 
 def instance_definition(one: TemplateInstance) -> TemplateDefinition:
     """Select the binding policy; confirmed examples retain their resolved repository file."""
-    return (_CONFIRMED_EXAMPLE if one.template == "example.v1" and one.provenance == "person_confirmed"
+    return (_CONFIRMED_EXAMPLE if one.template == "example.v1" and one.provenance in {"person_confirmed", "g6_derived"}
             else REGISTRY[one.template])
 
 
@@ -1590,7 +1590,8 @@ def _listing(one: TemplateInstance) -> dict:
     definition = REGISTRY[one.template]
     return {"activity": "template instance", "check": one.id, "template": one.template, "family": definition.family,
             "requirement": one.requirement_id, "intent": one.intent, "instance_sha256": instance_digest(one),
-            "bindings_provenance": one.provenance, "seconds": 0.0, "model_calls": 0}
+            "bindings_provenance": one.provenance, "seconds": 0.0, "model_calls": 0,
+            **({"note_only": True} if one.provenance == "g6_derived" else {})}
 
 
 def compiled_check(root: Path, one: TemplateInstance, data: dict, notes: list[str], *, ident: str = "",
@@ -1611,7 +1612,7 @@ def compiled_check(root: Path, one: TemplateInstance, data: dict, notes: list[st
     if type(source) is ExecutableSource:
         check = check.model_copy(update={"source": source})
     elif (one.template == "differential.v1" or
-          one.template == "example.v1" and one.provenance == "person_confirmed"):
+          one.template == "example.v1" and one.provenance in {"person_confirmed", "g6_derived"}):
         check = check.model_copy(update={"source": ExecutableSource(source, data)})
     try:
         placed = vs.placements(root, [check])[check.id]
@@ -1629,6 +1630,9 @@ def compiled_check(root: Path, one: TemplateInstance, data: dict, notes: list[st
                           "or run it in a container."),
               "template": one.template,
               "refuted_by_difference": one.template == "differential.v1" and one.intent == "preserve", **origin}
+    if one.provenance == "g6_derived":
+        fields.update(note_only=True, proposed_by="G6, from the repository's own literals; no model")
+        fields["about"] = {**about, "note_only": True}
     return check, placed, vs.Origin(**fields)
 
 
@@ -1664,7 +1668,7 @@ def prepare(root: Path, change: repo_tests.Change, instances: list[TemplateInsta
                 found.checks.append(check)
                 found.placed[one.id] = placed
                 found.origins[one.id] = origin
-                if one.template in ("relation.v1", "differential.v1"):   # the formal path may search it too
+                if one.template in ("relation.v1", "differential.v1") and one.provenance != "g6_derived":
                     found.symbolic.append({"instance": one, "bindings": bindings, "data": applied.data,
                                            "notes": applied.notes, "root": root})
             else:
@@ -1786,7 +1790,7 @@ def _normative(one: TemplateInstance) -> bool:
     """Whether ``one``'s result decides its requirement: never for an instance a model proposed
     (``model_hypothesis``), whatever contract its bindings name, the repository's included (reviewer B's B1); its
     failure is an unconfirmed finding, so at most insufficient evidence."""
-    return one.provenance != "model_hypothesis" and _contract_provenance(one) != "model_hypothesis"
+    return one.provenance not in {"model_hypothesis", "g6_derived"} and _contract_provenance(one) != "model_hypothesis"
 
 
 def _lines(value) -> list[str]:
