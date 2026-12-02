@@ -323,6 +323,48 @@ def restart_cases():
             (True, route), (False, separator), (True, later))
 
 
+def punctuation_cases():
+    # FR67-3: legal punctuation belongs to the entire Windows component.
+    names = ["Person" + char + "Name" for char in "()[],'.;=&!+#@%{}~"] + [
+        "Person(Name)", "Person[Name]", "Person,", "Person'", "Person;", "Person=", "Person & Name",
+    ]
+    for name, position, drive, anchor, encoding, distinct in product(
+            names, (0, 1), (None, "C:"), ("/", "C:/", "//?/C:/", "//./C:/"),
+            (0, 1, 2, "mixed"), (False, True)):
+        body = ["Review", "Person", "project"]
+        body[position] = name
+        root = "C:/" + "/".join(body)
+        if distinct:
+            body[position] += "X"
+        text = anchor + "/".join(body)
+        if encoding == "mixed":
+            text = text.replace("/", "%252f", 1).replace(name, quote(name, safe=""))
+        else:
+            for _ in range(encoding):
+                text = quote(text, safe="")
+        yield (root,), drive, text
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows lexical API")
+def test_generated_punctuation_agrees_with_windows(record_property):
+    failures = []
+    count = 0
+    started = time.monotonic()
+    for roots, drive, text in punctuation_cases():
+        expected = policy_expected(oracle_mask(roots, drive, text), roots)
+        actual = inv._public_text(text, roots, scrub=False, workspace_drive=drive)
+        if actual != expected:
+            failures.append((roots, drive, text, actual, expected))
+        count += 1
+    elapsed = time.monotonic() - started
+    record_property("spellings", count)
+    record_property("mismatches", len(failures))
+    record_property("elapsed_s", elapsed)
+    print(f"punctuation grammar: {count} pairs, {len(failures)} mismatches, {elapsed:.3f}s")
+    assert count == 3_200
+    assert not failures, f"{len(failures)}/{count} mismatches; first 20: {failures[:20]!r}"
+
+
 def policy_expected(masked, roots=()):
     """Independent regex oracle for the B4R-D3 residual grammar.
 
@@ -364,10 +406,11 @@ def policy_expected(masked, roots=()):
             if boundary and (scheme is None or scheme[1].lower() == "file"):
                 return "[withheld: this text named a local path G6 could not mask exactly]"
         # Look ahead so a component run cannot consume a later eligible start.
-        for rooted in re.finditer(r"(?=(?:^|[\s,;:([{<\"'=|])[/\\]([^/\\ ][^\r\n\t,;:([{<\"'=|]*))", view):
+        # Legal punctuation/spaces remain whole; only reserved characters stop it.
+        for rooted in re.finditer(
+                r"(?=(?:^|[\s,;:([{<\"'=|])[/\\]([^/\\ <>:\"|?*\x00-\x1f][^<>:\"|?*\x00-\x1f]*))", view):
             parts = tuple(re.split(r"[/\\]+", rooted[1].casefold()))
-            terminal = parts[:-1] + (parts[-1].partition(" ")[0],)
-            if any(parts[:k] in prefixes or terminal[:k] in prefixes for k in (1, 2)):
+            if any(parts[:k] in prefixes for k in (1, 2)):
                 return "[withheld: this text named a local path G6 could not mask exactly]"
         masked = unquote(masked)
     return original

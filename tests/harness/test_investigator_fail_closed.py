@@ -13,6 +13,10 @@ from g6.harness import investigator as inv
 ROOT = "C:/Review/Person Name/project"
 NOTICE = "[withheld: this text named a local path G6 could not mask exactly]"
 
+PUNCTUATION_NAMES = ["Person" + char + "Name" for char in "()[],'.;=&!+#@%{}~"] + [
+    "Person(Name)", "Person[Name]", "Person,", "Person'", "Person;", "Person=", "Person & Name",
+]
+
 
 def surfaces(monkeypatch, text, workspace=None, repo=ROOT):
     workspace = Path("C:/scratch") if workspace is None else workspace
@@ -38,6 +42,48 @@ def surfaces(monkeypatch, text, workspace=None, repo=ROOT):
                            "plan", 2, 100, report, ({}, [], {}))
     return (session.requests[0].issue, report.results[0]["probe"]["rationale"],
             feedback.results[0]["probe"]["rationale"], refused.refused[0]["reason"])
+
+
+@pytest.mark.parametrize("name", PUNCTUATION_NAMES)
+@pytest.mark.parametrize("encoding", [0, 1, 2, "mixed", "namespace"])
+@pytest.mark.parametrize("binding", ["unbound", "repo-drive", "workspace"])
+def test_fr67_punctuation_on_every_surface(monkeypatch, name, encoding, binding):
+    root = f"C:/Review/{name}/project"
+    workspace = Path(root if binding == "workspace" else "C:/scratch")
+    if binding == "unbound":
+        workspace = Path("//other/safe/scratch")
+    text = root[2:]
+    if encoding == "namespace":
+        text = "//?/" + root
+    elif encoding == "mixed":
+        text = text.replace("/Review/", "/Review%252f")
+        text = text.replace(name, quote(name, safe=""))
+    else:
+        for _ in range(encoding):
+            text = quote(text, safe="")
+    # An unbound body cannot match the C: root; the residual check must catch it.
+    expected = NOTICE if encoding in (2, "mixed") or binding == "unbound" and encoding != "namespace" else "[LOCAL PATH]"
+    assert surfaces(monkeypatch, text, workspace=workspace,
+                    repo="C:/repo" if binding == "workspace" else root) == (expected,) * 4
+
+
+@pytest.mark.parametrize("name", PUNCTUATION_NAMES)
+def test_fr67_punctuation_compares_whole_components(name):
+    components = {("review", name.casefold())}
+    assert inv._withhold_rooted_paths(f"/Review/{name}/x", components) == NOTICE
+    for different in (name + "X", name + " Other", "X" + name):
+        text = f"/Review/{different}/x"
+        assert inv._withhold_rooted_paths(text, components) == text
+    text = f"/Review/{name} Other"
+    assert inv._withhold_rooted_paths(text, components) == text
+    # The same separator must continue the legal name and admit a fresh start.
+    assert inv._withhold_rooted_paths(f"/unrelated/{name}; /Review/{name}/x", components) == NOTICE
+
+
+def test_fr67_exact_budget_policy_is_documented():
+    assert "128 * (n + 1)" in inv._public_text.__doc__
+    limits = Path("docs/releases/KNOWN_LIMITS.md").read_text(encoding="utf-8")
+    assert "128 * (n + 1)" in limits and "WITHHELD_FIELD" in limits
 
 
 @pytest.mark.parametrize("path", [
