@@ -10,7 +10,7 @@ Limit: the host program tells its model the folder it runs in, so the scratch fo
 Limit: the patch is read and masked once before the first round, and that step has no clock of its own.
 Limit: masking finds only the secret shapes `g6.context.redact.scrub` knows; e-mail addresses, host names and IP addresses are not masked.
 Limit: _inventory still refuses any repository whose copy keeps a link (on POSIX, and on Windows where links can be made).
-Limit: text that begins with the repository's root path followed by anything but a letter, digit, `_`, `.` or `-`, by a `.` not followed by a letter, digit or `_`, or by the end of the text is masked even when it names something else, such as a URL path under a short root like `/api`.
+Limit: text that begins with the repository's root path followed by anything but a Unicode alphanumeric character, `_`, `.` or `-`, by a `.` not followed by a Unicode alphanumeric character or `_`, or by the end of the text is masked even when it names something else, such as a URL path under a short root like `/api`.
 Limit: names that differ only by case are treated as one file when the filesystem says they are the same file (as on Windows by default); only on a case-sensitive folder is a second such name reported as never run.
 G6 refuses a probe that spells a pytest plugin declaration or hook. The check is of spelled names; a probe is code a model wrote and runs only inside the operating-system boundary.
 """
@@ -31,6 +31,7 @@ from datetime import datetime, timezone
 from functools import partial
 from pathlib import Path, PurePosixPath
 from typing import Literal, Protocol
+from urllib.parse import unquote
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
@@ -411,21 +412,57 @@ def _mask_count(plain: str, masked: str) -> int:
     return max(masked.count("[REDACTED]") - plain.count("[REDACTED]"), 1) if masked != plain and "[REDACTED]" in masked else 0
 
 
+def _path_text(value: str):
+    """A decoded separator view and offsets back into the authored text."""
+    if "%" not in value:
+        return value.replace("\\", "/"), range(len(value) + 1)
+    parts, offsets = [], []
+    for match in re.finditer(r"(?:%[0-9a-fA-F]{2})+|[^%]+|%", value):
+        part = match.group()
+        if part.startswith("%") and len(part) > 1:
+            decoded = unquote(part, errors="surrogateescape")
+            offset = match.start()
+            for char in decoded:
+                offsets.append(offset)
+                offset += 3 * len(char.encode("utf-8", errors="surrogateescape"))
+            part = decoded
+        else:
+            offsets.extend(range(match.start(), match.end()))
+        parts.append(part.replace("\\", "/"))
+    offsets.append(len(value))
+    return "".join(parts), offsets
+
+
 def _public_text(value: str, roots=(), *, scrub: bool = True) -> str:
     if scrub:
         from g6.harness.completion_loop import _seen
 
         value = _seen(value).masked()
     for root in sorted(map(str, roots), key=len, reverse=True):
-        for spelling in {root, root.replace("\\", "/"), root.replace("/", "\\")}:
-            if spelling:
-                value = re.sub(r"(?<![\w.\\-])(?<![\w.-]/)" + re.escape(spelling) + r"(?![\w-]|\.\w)", "[LOCAL PATH]", value,
-                               flags=re.IGNORECASE if os.name == "nt" else 0)
+        root = root.replace("\\", "/")
+        if root.startswith("//?/"):
+            root = "//" + root[8:] if root[4:8].casefold() == "unc/" else root[4:]
+        if not root:
+            continue
+        spelling = re.escape(root)
+        drive = re.match(r"^[A-Za-z]:/", root)
+        if drive:
+            spelling = r"(?://\?/)?" + spelling
+        elif root.startswith("//"):
+            spelling = r"(?://\?/UNC/|//)" + re.escape(root[2:])
+        uri = r"(?P<uri>(?i:file://localhost)" + ("/" if drive else "") + r")?"
+        for decode in ((True, False) if "%" in root else (True,)):
+            view, offsets = (_path_text(value) if decode else (value.replace("\\", "/"), range(len(value) + 1)))
+            matches = list(re.finditer(r"(?<![\w.\\-])(?<![\w.-]/)" + uri + spelling + r"(?![\w-]|\.\w)", view,
+                                       flags=re.IGNORECASE if os.name == "nt" else 0))
+            for match in reversed(matches):
+                begin = match.end("uri") if match.group("uri") else match.start()
+                value = value[:offsets[begin]] + "[LOCAL PATH]" + value[offsets[match.end()]:]
     return value
 
 
 def _bounded_text(value, limit: int, roots=()) -> str:
-    return _public_text(str(value)[:limit], roots)[:limit]
+    return _public_text(str(value), roots)[:limit]
 
 
 def _copy_visible(change, one: repo_tests.FileRead) -> bool:
@@ -492,10 +529,10 @@ def _refuse(report: InvestigationReport, number: int, reason: str, raw=None, *, 
     row = {"round": number}
     for name, value, limit in (("id", raw.get("id", ""), 64), ("path", raw.get("path", ""), 300),
                                ("reason", reason, MAX_REASON_CHARS)):
-        plain = (value if isinstance(value, str) else "")[:limit]
-        if name in ("id", "path") and re.search(r"[A-Za-z]:[\\/]|(?:^|[\s'\"(=:])[/\\]", plain):
-            plain = "[LOCAL PATH]"
+        plain = value if isinstance(value, str) else ""
         masked = _public_text(plain, roots)
+        if name in ("id", "path") and re.search(r"[A-Za-z]:/|(?:^|[^\w./-])/", _path_text(masked)[0]):
+            masked = "[LOCAL PATH]"
         report.masked_values += _mask_count(plain, masked)
         row[name] = masked[:limit]
     report.refused.append(row)
@@ -631,14 +668,14 @@ def _probe_limit(report: InvestigationReport, budget: InvestigationBudget, deadl
     return ""
 
 
-def _quoted(quote: str, issue: str) -> bool:
+def _quoted(quote: str, issue: str, *, deadline: float = math.inf) -> bool:
     """Find a normalised quote at word boundaries in the normalised issue."""
     words = quote.split()
     if len(words) < 3:
         return False
     quote = " ".join(words)
     start = 0
-    while (hit := issue.find(quote, start)) != -1:
+    while time.monotonic() < deadline and (hit := issue.find(quote, start)) != -1:
         end = hit + len(quote)
         if ((hit == 0 or not (issue[hit - 1].isalnum() or issue[hit - 1] == "_"))
                 and (end == len(issue) or not (issue[end].isalnum() or issue[end] == "_"))):
@@ -735,9 +772,14 @@ def investigate(change: repo_tests.Change, task: str | Mapping, *, session_facto
                         seen_ids.add(probe.id)
                         seen_paths.add(probe.path.casefold())
                         result = ProbeResult(probe=probe, quotes_verified=all(
-                            _quoted(q, issue_norm) for q in probe.quotes),
+                            _quoted(q, issue_norm, deadline=deadline) for q in probe.quotes),
                             base="not_run", patch="not_run", receipts=Receipts(base=None, patch=None),
                             written_by="investigator", round=number).model_dump(mode="json")
+                        for name, value in result["probe"].items():
+                            roots = (*workspaces, change.repo)
+                            result["probe"][name] = ([_public_text(q, roots, scrub=False) for q in value]
+                                                     if isinstance(value, list) else
+                                                     _public_text(value, roots, scrub=False))
                         # Append before execution: a refused boundary preserves the partial record.
                         report.results.append(result)
                         for side in ("base", "patch"):
