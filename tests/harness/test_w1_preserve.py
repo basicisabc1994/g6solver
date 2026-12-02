@@ -6,7 +6,9 @@ OS confinement; the lead must also run a real confined synthetic repository.
 from __future__ import annotations
 
 import hashlib
+import json
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -103,6 +105,39 @@ def test_old_passing_nodes_do_not_support_arbitrary_change_requirement(recorded)
     assert patch_review.SELF_CHECKED in {r["code"] for r in assessment["reasons"]}
 
 
+@pytest.mark.parametrize("provenance", ["inferred", "model_hypothesis", "future_non_normative"])
+def test_non_normative_reserved_id_is_refused_before_review(recorded, provenance):
+    # An untrusted Python object must not occupy the built-in requirement's id,
+    # including a provenance outside today's validated vocabulary.
+    requirement = patch_review.Requirement.model_construct(
+        id=DEFAULT, text="Unconfirmed hypothesis", provenance=provenance)
+    root, state = recorded
+    got = patch_review.review_patch(root, task="Keep existing behavior", requirements=[requirement],
+                                    search={"propose": False})
+    assert got["completion_state"] == "blocked-escalated"
+    assert got["warning_card"]["code"] == "G6_E_INPUT_VALIDATION"
+    assert got["warning_card"]["message"] == "requirement ids must be unique"
+    assert state["calls"] == []
+
+
+@pytest.mark.parametrize("provenance", ["inferred", "model_hypothesis", "future_non_normative"])
+def test_non_normative_ordinary_id_cannot_suppress_default(recorded, provenance):
+    requirement = patch_review.Requirement.model_construct(
+        id="hypothesis", text="Unconfirmed hypothesis", provenance=provenance)
+    assessment = review(recorded, [requirement])
+    assert preservation(assessment)["status"] == "passed_on_stated_checks"
+    assert assessment["outcome"] == patch_review.SUPPORTED
+
+
+@pytest.mark.parametrize("provenance", ["stated", "repository_stated", "person_confirmed"])
+def test_normative_reserved_id_keeps_the_callers_requirement(recorded, provenance):
+    requirement = patch_review.Requirement(id=DEFAULT, text="Caller contract", provenance=provenance)
+    assessment = review(recorded, [requirement])
+    assert [req["id"] for req in assessment["requirements"]] == [DEFAULT]
+    assert preservation(assessment)["text"] == "Caller contract"
+    assert "origin" not in preservation(assessment)
+
+
 @pytest.mark.parametrize("empty", ["no_selection", "empty", "uncollected", "skipped", "mixed_skip", "setup_error"])
 def test_no_empty_or_unreadable_run_supports_the_default(recorded, empty):
     state = recorded[1]
@@ -173,7 +208,9 @@ def test_a_failed_selected_node_never_leaves_preservation_supported(recorded, ba
 
 
 def test_check_ceiling_does_not_silently_choose_a_passing_subset(recorded):
-    recorded[1]["patch"] = result([FILE + f"::test_baseline_{n}" for n in range(201)])
+    nodes = [FILE + f"::test_baseline_{n}" for n in range(201)]
+    recorded[1]["patch"] = result(nodes)
+    recorded[1]["base"] = result(nodes)
     assessment = review(recorded)
     assert preservation(assessment)["status"] == patch_review.NOT_ESTABLISHED
     assert assessment["outcome"] != patch_review.SUPPORTED
@@ -187,6 +224,28 @@ def test_one_off_control_keeps_the_legacy_empty_requirement_path(recorded, monke
     assert assessment["requirements"] == []
     assert assessment["outcome"] == patch_review.INSUFFICIENT
     assert recorded[1]["calls"] == [("patch", [FILE])]
+
+
+@pytest.mark.parametrize("setting", ["G6_W1_REVIEW", "G6_DEFAULT_REQUIREMENT"])
+def test_off_switch_preserves_every_legacy_reply_field(recorded, monkeypatch, setting):
+    # Literal fixture of df12aed7's legacy empty-scope reply.
+    # LEAD NOTE 2026-12-02 (ruling W1B1-2): the hand-transcribed fixture failed against df12aed7 itself, so the lead
+    # replaced it with the reply df12aed7's own source returns for these same inputs (run once, outside this tree;
+    # base source, not the implementation under test). No old implementation is imported here.
+    # Ignoring either off switch must change the whole reply (default binding).
+    # Snapshot/base, UUID, host platform and clock are fixed; the only omitted field is assessment.scope.seconds.
+    root, state = recorded
+    state["selected"] = []
+    monkeypatch.setenv(setting, "off")
+    monkeypatch.setattr(patch_review.time, "monotonic", lambda: 100.0)
+    monkeypatch.setattr(patch_review.uuid, "uuid4", lambda: SimpleNamespace(hex="0" * 32))
+    monkeypatch.setattr(patch_review.platform, "python_version", lambda: "fixture-python")
+    monkeypatch.setattr(patch_review.platform, "platform", lambda: "fixture-platform")
+    expected = json.loads((Path(__file__).parent / "fixtures/w1_legacy_df12aed7.json").read_text(encoding="utf-8"))
+    got = patch_review.review_patch(root, task="Keep existing behavior", requirements=[],
+                                    search={"propose": False})
+    del got["assessment"]["scope"]["seconds"]
+    assert got == expected
 
 
 def test_stop_final_review_requests_the_same_default_path(monkeypatch):

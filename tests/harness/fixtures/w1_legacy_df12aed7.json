@@ -1,0 +1,264 @@
+{
+ "artifact_digest": "9a3b1e9f35217c9579cc48c4a590b3bf945b353cef4e076ba31ab578ed583ada",
+ "assessment": {
+  "card": {
+   "agent_reason": "",
+   "caught": {
+    "integrity": null,
+    "reproduced": null,
+    "unconfirmed": null
+   },
+   "checked": {
+    "artifact": "",
+    "base": "",
+    "by": [],
+    "model_calls": null,
+    "model_relation": "a second model",
+    "reason": "unavailable: No recorded events are available to this card; no event counts are claimed.",
+    "record_status": "unavailable",
+    "runs": [],
+    "unchecked": false
+   },
+   "ending": "untested",
+   "identities_incomplete": false,
+   "justification": [],
+   "labels": [],
+   "left_by_agent": null,
+   "needs_you": {
+    "merge": true,
+    "open_findings": null,
+    "questions": null,
+    "unknowns": null
+   },
+   "not_checked": {
+    "not_established": null,
+    "skipped": null,
+    "standing": [
+     "behaviour no stated check exercises",
+     "requirements the task needs but does not state",
+     "whether the tests are independent of the patch's author",
+     "source freshness",
+     "benefit relative to a baseline",
+     "merge authorisation"
+    ]
+   },
+   "open": null,
+   "repaired": null,
+   "unlabelled_open": false
+  },
+  "completion": {
+   "activities": [
+    {
+     "activity": "check run",
+     "model_calls": 0,
+     "reason": "no check was stated",
+     "result": "skipped",
+     "seconds": 0.0,
+     "tier": 1,
+     "what": "stated checks and extra tests"
+    },
+    {
+     "activity": "check run",
+     "model_calls": 0,
+     "reason": "no other test file touches a changed module",
+     "result": "skipped",
+     "seconds": 0.0,
+     "tier": 2,
+     "what": "tests that touch the changed modules"
+    },
+    {
+     "activity": "check run",
+     "model_calls": 0,
+     "reason": "tier 3 not run: mutation and old-against-new probes are not part of this version",
+     "result": "skipped",
+     "seconds": 0.0,
+     "tier": 3,
+     "what": "mutation and old-against-new probes"
+    }
+   ],
+   "defects_reproduced": {
+    "proposed_checks": [],
+    "stated_and_repository_checks": []
+   },
+   "demonstrated": [],
+   "neighbourhood": {
+    "cases": [],
+    "gates": [],
+    "instances": [],
+    "skipped": [],
+    "targets": []
+   },
+   "not_established": [],
+   "open_questions": [],
+   "preservation": [
+    {
+     "obligation": "the repository's tests that touch the changed modules",
+     "provenance": "repository_stated",
+     "regressions": [],
+     "result": "not run: no other test file touches a changed module"
+    }
+   ],
+   "test_adequacy": []
+  },
+  "next_actions": [
+   "State each requirement with the tests that check it, make those tests run here, and review again.",
+   "Look into the unknowns yourself: G6 does not count them for or against the patch."
+  ],
+  "not_checked": [
+   "behaviour no stated check exercises",
+   "requirements the task needs but does not state",
+   "whether the tests are independent of the patch's author",
+   "source freshness",
+   "benefit relative to a baseline",
+   "merge authorisation"
+  ],
+  "outcome": "insufficient_evidence",
+  "proposals": [],
+  "reasons": [
+   {
+    "code": "no_requirement_stated",
+    "detail": "no requirement was stated, so none can be supported",
+    "stage": "evidence"
+   },
+   {
+    "code": "no_test_ran",
+    "detail": "no test ran to a result",
+    "stage": "evidence"
+   }
+  ],
+  "report": "**Not enough evidence** (insufficient_evidence). Qualified draft: merging needs your separate approval.\n- **Checked:** not recorded. unavailable: No recorded events are available to this card; no event counts are claimed.\n- **Caught:** not recorded.\n- **Repaired:** not observed. Open: not recorded. Left by the agent: not recorded.\n- **Not checked:** no event counts available; the standing list below.\n- **Needs you:** merging. No recorded events for this call.\n\n## Reproduced findings\n- None.\n\n## Not established\n- None.\n\n## Demonstrated on the stated checks\n- None.\n\n## For you to decide\n- What G6 counts neither for nor against the patch:\n  - `Selection uses static Python imports and stem matches; dynamic imports, plugins and importlib are not seen. Safety ceiling: 10000 files, to bound process overhead.`\n- Merging: it needs your separate approval; G6 never merges.\n\n## How this was decided\n- **Proposed:** the patch `9a3b1e9f3521` on base `bbbbbbbbbbbb`, 0 requirement(s); checks from the checks stated in the request.\n- **Tested:** no test ran; isolation `none`; 0.0 seconds; the stated checks (not run: `no check was stated`); tests that touch the changed code (not run: `no other test file touches a changed module`) and 1 more not run.\n- **Gate:** Not enough evidence (insufficient_evidence): something needed to support the patch is missing (no_requirement_stated, no_test_ran).\n- **Approve:** waiting for you: merging needs your separate approval.\n\nThe task's specification may be incomplete: G6 checked the requirements as they were stated and cannot rule out something they leave out.\nNot checked: behaviour no stated check exercises; requirements the task needs but does not state; whether the tests are independent of the patch's author; source freshness; benefit relative to a baseline; merge authorisation.",
+  "requirement_evidence": {
+   "authority": "g6.evidence.certificate",
+   "certificate": {
+    "artifact_seq": 1,
+    "artifact_sha": "9a3b1e9f35217c9579cc48c4a590b3bf945b353cef4e076ba31ab578ed583ada",
+    "catalogue_sha": "",
+    "checks": [],
+    "cost_cents": null,
+    "decisions": [],
+    "digest": "4ef6fd694d8f4a56a6079ea17e65075f327863f5b739a5ecf5824df890bd90da",
+    "formal": [],
+    "gaps": [],
+    "gates": [],
+    "mission_sha": "516c1bacf8b7059140d4a62af1a0abc8d037d84f0dfe00b5b3c48f9763079366",
+    "obligations": [],
+    "predicates": [],
+    "producer": "the patch's author",
+    "receipts": [],
+    "rerun": [],
+    "schema": "csir_certificate.v2",
+    "solvability": null,
+    "standard_sha": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+    "state": "qualified-draft",
+    "unresolved": [],
+    "violations": []
+   },
+   "refused": [],
+   "requirements": [],
+   "state": "qualified-draft"
+  },
+  "requirements": [],
+  "requirements_without_adequate_check": [],
+  "scope": {
+   "artifact_digest": "9a3b1e9f35217c9579cc48c4a590b3bf945b353cef4e076ba31ab578ed583ada",
+   "assumptions": [],
+   "base_commit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+   "changed_files": [
+    "calc.py"
+   ],
+   "checks_run": [],
+   "checks_skipped": [
+    {
+     "check": "stated checks and extra tests",
+     "reason": "no check was stated",
+     "tier": 1
+    },
+    {
+     "check": "tests that touch the changed modules",
+     "reason": "no other test file touches a changed module",
+     "tier": 2
+    },
+    {
+     "check": "mutation and old-against-new probes",
+     "reason": "tier 3 not run: mutation and old-against-new probes are not part of this version",
+     "tier": 3
+    }
+   ],
+   "environment": {
+    "env_set_by_g6": null,
+    "host_python_version": "fixture-python",
+    "interpreter_source": null,
+    "isolation": null,
+    "platform": "fixture-platform",
+    "python": null,
+    "repo_env": null
+   },
+   "import_roots": [],
+   "receipts": [],
+   "search": {
+    "model_calls": 0,
+    "proposed_checks": 0,
+    "template_instances": 0,
+    "templates": true,
+    "test_adequacy": false
+   }
+  },
+  "specification_note": "The task's specification may be incomplete: G6 checks the requirements stated here, and it cannot rule out in general that the task needs something no requirement states.",
+  "summary": "Insufficient evidence: G6 can neither support nor reject the patch on the checks it has (no requirement was stated, so none can be supported; no test ran to a result).",
+  "unknowns": [
+   "Selection uses static Python imports and stem matches; dynamic imports, plugins and importlib are not seen. Safety ceiling: 10000 files, to bound process overhead."
+  ]
+ },
+ "block_reason": "",
+ "completion_state": "qualified-draft",
+ "confidence": null,
+ "degradation_reason": "Insufficient evidence: G6 can neither support nor reject the patch on the checks it has (no requirement was stated, so none can be supported; no test ran to a result).",
+ "degraded": true,
+ "egress_notice": [],
+ "evidence": [],
+ "evidence_collected": [],
+ "gate": {
+  "findings": [],
+  "receipts": []
+ },
+ "grounding": {
+  "decides_outcome": false,
+  "reason": "no sources were given",
+  "status": "not run"
+ },
+ "known_limitations": [
+  "Insufficient evidence: G6 can neither support nor reject the patch on the checks it has (no requirement was stated, so none can be supported; no test ran to a result)."
+ ],
+ "merge": {
+  "reason": "G6 does not authorise merging. This assessment reports evidence from the stated checks; merging is a separate decision that needs its own approval.",
+  "reasons": [],
+  "status": "requires_separate_approval"
+ },
+ "missing_checks": [
+  "Independent verification was not completed for this output."
+ ],
+ "ok": true,
+ "recommended_next_steps": [
+  "State each requirement with the tests that check it, make those tests run here, and review again."
+ ],
+ "reliability_label": "qualified-draft",
+ "request_id": "000000000000",
+ "required_human_decision": "",
+ "risk_level": "medium",
+ "rollback_or_containment": "",
+ "run_id": "",
+ "safe_next_action": "",
+ "task_id": "",
+ "warning_card": {
+  "code": "G6_E_PATCH_REVIEW",
+  "message": "Insufficient evidence: G6 can neither support nor reject the patch on the checks it has (no requirement was stated, so none can be supported; no test ran to a result).",
+  "next_step": "State each requirement with the tests that check it, make those tests run here, and review again.",
+  "risks": [
+   "Insufficient evidence: G6 can neither support nor reject the patch on the checks it has (no requirement was stated, so none can be supported; no test ran to a result)."
+  ],
+  "severity": "amber",
+  "suggested_action": "State each requirement with the tests that check it, make those tests run here, and review again.",
+  "verified": false,
+  "why": "Insufficient evidence: G6 can neither support nor reject the patch on the checks it has (no requirement was stated, so none can be supported; no test ran to a result)."
+ }
+}
