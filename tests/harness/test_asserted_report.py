@@ -662,15 +662,27 @@ def test_cr3_asserted_records_keep_every_detail_shown_by_observed_renderer(kind,
         masked = re.sub(span_pattern, lambda match: "\0" * len(match[0]), line)
         assertion = (r"(?:the agent reports )?(?:\0+|(?:\d+|an unspecified number) passed); "
                      r"(?:G6 did not run it; )?(?:reported )?verdict: ")
+        ending = r"; isolation \0+; 0\.0 seconds\."
+        ends = list(re.finditer(ending + r"(?= |$)", masked))
+        if not ends:
+            return None
+        # Locate the actual trailing suffix before choosing its form. A complete
+        # asserted suffix inside the name cannot end this full match.
+        end = ends[-1].end()
         for reported, prefix in ((True, assertion), (False, "")):
             verdict = (r"\0+" if reported else
-                       r"(?:\0+|the test process crashed \(\0+\), so this run counts neither way|"
+                       r"(?:\0+|the test process crashed \((?P<crashed>\0+)\), so this run counts neither way|"
                        r"passed by pytest's own count, but the process exited with an error afterwards "
-                       r"\(\0+\), so they are not counted as passed)")
-            match = re.match(r"- \*\*Tested:\*\* (?P<check>.+): " + prefix
-                             + verdict + r"; isolation \0+; 0\.0 seconds\.(?= |$)", masked)
+                       r"\((?P<run_inconsistent>\0+)\), so they are not counted as passed)")
+            match = re.fullmatch(r"- \*\*Tested:\*\* (?P<check>.+): " + prefix + verdict + ending, masked[:end])
             if match:
-                return (line[match.start("check"):match.end("check")], match.end("check") + 2, reported)
+                if not reported:
+                    for fixed in ("crashed", "run_inconsistent"):
+                        if match[fixed] is not None:
+                            span = re.fullmatch(span_pattern, line[match.start(fixed):match.end(fixed)])
+                            if not span or span[2] != fixed:
+                                return None
+                return (line[match.start("check"):match.end("check")], match.end("check") + 2, reported, end)
         return None
 
     # Fixed framing, with spans and scalars masked, is not a detail exemption.
@@ -1136,12 +1148,32 @@ def test_cr3_asserted_records_keep_every_detail_shown_by_observed_renderer(kind,
                 attribution = next((raw for raw, _, _ in accounted
                                     if raw == "- The agent reports review results; G6 did not run it."), "")
             elif family == "record" and line.startswith("- **") and not line.startswith("- **Tested:**"):
-                # A finding head and its immediately following assertion are one
-                # recognised renderer record, never the entire assessment section.
+                # This fixture has one finding: its head is first after any
+                # independent extensions, followed by its exact assertion form.
+                # An orphan assertion before it or a report-shaped neighbour
+                # cannot establish the head's enclosing record.
                 template = re.sub(span_pattern, "<value>", line)
-                if template in framing and index + 1 < len(accounted):
+                continuation = {
+                    "static-finding": r" Reported import: <value> line <value> holds <value>; "
+                                      r"reported base files: <value>(?:; reported linter: <value>)?\.",
+                    "confirmed-reproduction": r" Reported file: <value>; reported compiler origin: <value> "
+                                              r"and the person's answer\. Execution caution: <value>",
+                    "proposed-reproduction": r" Reported file: <value>; reported result at the base commit: "
+                                             r"<value>\. The check is code someone other than G6 wrote\. "
+                                             r"Execution caution: <value>",
+                    "stated-reproduction": r" reported result at the base commit: <value>\.",
+                    "regression-reproduction": r" reported result at the base commit: <value>\.",
+                }.get(kind)
+                first = not any(text for _, text, previous_section in accounted[:index]
+                                if previous_section == section and not re.fullmatch(
+                                    r"- (?:(?:Observed|Reported) )?(?:source digest|note digest)(?:: | is )<value>\.?",
+                                    re.sub(span_pattern, "<value>", text), re.I))
+                if (first and continuation and template in framing
+                        and framing_position(record, section, line, template) and index + 1 < len(accounted)):
                     following, _, following_section = accounted[index + 1]
-                    if following_section == section and following.startswith("  - the agent reports "):
+                    form = (r"  - the agent reports (?:<value>|(?:\d+|an unspecified number) passed); "
+                            r"G6 did not run it; reported reproduction: <value>\." + continuation)
+                    if following_section == section and re.fullmatch(form, re.sub(span_pattern, "<value>", following)):
                         attribution = following
             for i, (start, end, value) in enumerate(tokens):
                 name = names[i] if i < len(names) else ("extra-position", i)
@@ -1158,7 +1190,9 @@ def test_cr3_asserted_records_keep_every_detail_shown_by_observed_renderer(kind,
             run = run_field(raw)
             if not run:
                 return False
-            structural = re.sub(span_pattern, "<value>", raw[run[1]:])
+            # The run suffix ends before any separately inventoried extension;
+            # each extension still needs its own label, fencing and attribution.
+            structural = re.sub(span_pattern, "<value>", raw[run[1]:run[3]])
             return bool(re.fullmatch(
                 r"the agent reports (?:<value>|(?:\d+|an unspecified number) passed); "
                 r"G6 did not run it; reported verdict: <value>; isolation <value>; 0\.0 seconds\.", structural))
