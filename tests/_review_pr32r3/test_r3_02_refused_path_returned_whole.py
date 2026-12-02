@@ -61,7 +61,9 @@ def test_mechanism_the_same_row_under_another_round_s_workspace_is_not_scrubbed_
     report = kit.mod.InvestigationReport(refused=[{"round": 1, "id": "absolute", "reason": "r",
                                                    "path": str(first / "tests" / "test_absolute.py")}])
     request = kit.mod._request(kit.change, second, kit.ISSUE, "", "plan", 2, 100.0, report, ({}, [], {}))
-    assert request.refused[0]["path"] == str(Path(first) / "tests" / "test_absolute.py")
+    # LEAD NOTE 2026-12-02 (owner ruling B4R-D): another round's absolute path is an unrelated rooted path that stays
+    # visible after exact masking, so the field is withheld whole.
+    assert request.refused[0]["path"] == kit.mod.WITHHELD_FIELD
 
 
 def test_control_a_relative_refused_path_is_returned_as_written(kit):

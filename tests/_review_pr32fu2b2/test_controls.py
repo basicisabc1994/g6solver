@@ -22,13 +22,16 @@ def full(text):
 def test_control_file_url_other_prefix_controls(char, encode):
     text = 'file:prefix' + (quote(char, safe='') if encode else char) + 'fooC|/Review/Person Name/project'
     assert full(url2pathname(unquote(text[5:]))) == ROOT
-    assert inv._public_text(text, (ROOT,), scrub=False).endswith('[LOCAL PATH]')
+    # LEAD NOTE 2026-12-02 (owner ruling B4R-D): unrelated `file:` text (`file:prefix`) stays visible after exact
+    # masking, so the field is withheld whole; the protected path never appears.
+    assert inv._public_text(text, (ROOT,), scrub=False) == inv.WITHHELD_FIELD
 
 @pytest.mark.parametrize('prefix', ['///', '/\\/', '\\/\\', '//////'])
 def test_control_mixed_three_plus_leading_separators_are_distinct(prefix):
     text = prefix + 'server/share/project'
     assert full(text) == '///server/share/project'
-    assert inv._public_text(text, ('//server/share/project',), scrub=False) == text
+    # LEAD NOTE 2026-12-02 (owner ruling B4R-D): an unrelated rooted path stays visible, so the field is withheld whole.
+    assert inv._public_text(text, ('//server/share/project',), scrub=False) == inv.WITHHELD_FIELD
 
 def test_control_namespace_long_runs_scale_linearly():
     # Fixed roots, varied valid and non-drive namespace endings. Measure many
@@ -70,4 +73,5 @@ def test_control_nested_url_encoding_is_a_distinct_name_after_one_conversion():
     text = 'file:///C:/Review/Person%2520Name/project'
     assert full(url2pathname(text[5:])) == 'C:/Review/Person%20Name/project'
     assert full(url2pathname(text[5:])) != ROOT
-    assert inv._public_text(text, (ROOT,), scrub=False) == text
+    # LEAD NOTE 2026-12-02 (owner ruling B4R-D): an unrelated rooted path stays visible, so the field is withheld whole.
+    assert inv._public_text(text, (ROOT,), scrub=False) == inv.WITHHELD_FIELD

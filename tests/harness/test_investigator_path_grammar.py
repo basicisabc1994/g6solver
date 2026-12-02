@@ -18,9 +18,10 @@ import ctypes
 from functools import lru_cache
 from itertools import chain, product
 import os
+from pathlib import Path, PureWindowsPath
 import re
 import time
-from urllib.parse import unquote
+from urllib.parse import quote, unquote
 from urllib.request import url2pathname
 
 import pytest
@@ -59,7 +60,8 @@ from g6.harness import investigator as inv
     ("///server/share/project", "file://////server/share/project/leaf.py", "file:///[LOCAL PATH]/leaf.py"),
 ])
 def test_fixed_anchor_examples(root, text, expected):
-    assert inv._public_text(text, (root,), scrub=False) == expected
+    # B4R-D3: exact masking first, then the boundary/prefix residual policy.
+    assert inv._public_text(text, (root,), scrub=False) == policy_expected(expected, (root,))
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows component rewriting")
@@ -70,7 +72,8 @@ def test_fixed_anchor_examples(root, text, expected):
     ("//server./share", "//server./share"),
 ])
 def test_terminal_unc_anchor_trimming(text, expected):
-    assert inv._public_text(text, ("//server/share",), scrub=False) == expected
+    # B4R-D clause (b): distinct UNC anchors are still rooted.
+    assert inv._public_text(text, ("//server/share",), scrub=False) == policy_expected(expected)
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows workspace drive binding")
@@ -82,7 +85,8 @@ def test_rooted_path_binds_only_to_workspace_drive(drive, text):
     root = drive + "/Review/Person Name/project"
     other = ("D:" if drive == "C:" else "C:") + "/Review/Person Name/project"
     assert inv._public_text(text, (workspace, root, other), scrub=False, workspace_drive=drive) == "[LOCAL PATH]/leaf%20name.py"
-    assert inv._public_text(text, (workspace, other), scrub=False, workspace_drive=drive) == text
+    # B4R-D3 clause (d): an unbound spelling still shares the protected prefix.
+    assert inv._public_text(text, (workspace, other), scrub=False, workspace_drive=drive) == policy_expected(text, (workspace, other))
     relative = "name" + text
     assert inv._public_text(relative, (workspace, root), scrub=False, workspace_drive=drive) == relative
 
@@ -283,6 +287,134 @@ def prose_cases():
         later = _encode(later, encoding)
         yield (root,), "C:", ((True, first), (False, separator), (True, later))
 
+    # B4-01/02: unrelated independent fields force whole-field withholding.
+    for later, separator in product(("C:/other", "file:///C:/other"), (" and ", "\n")):
+        yield ("//server/share/project",), "C:", (
+            (True, "file://server/share/project"), (False, separator), (True, later))
+    for first, separator in product(("//?/C:/unrelated", "//./C:/unrelated", "file:///C:/unrelated"),
+                                    (", ", "; ", ": ")):
+        yield (root,), "C:", ((True, first), (False, separator), (True, "/Review/Person Name/project"))
+    # B4-03: the colon is prose outside the URL root, never a drive token in it.
+    for known, url, tail in product((root, "//server/share/project"), (False, True),
+                                    (": failed", ":\nfailed")):
+        path = ("file:" if url else "") + known
+        yield (known,), "C:", ((True, path), (False, tail))
+    # B4-04: repeated parents return to a space-bearing canonical prefix.
+    for n in (1, 10, 100, 200):
+        yield ("C:/a /project",), "C:", ((True, "C:/" + "a /z/../../" * n + "a /project"),)
+
+
+def restart_cases():
+    # FR67-1: a route continuing the URL/namespace body cannot hide a later
+    # independent D3 start. Include two decoding levels and mixed separators.
+    root = "C:/Review/Person Name/project"
+    for first, route, separator, encoding, distinct in product(
+            ("", "file:///C:/scratch ", "//?/C:/scratch ", "//./C:/scratch ",
+             "https://example.test/x "), ("/other", "/api/users"),
+            (" ", "\t", "; "), (0, 1, 2, "mixed"), (False, True)):
+        later = "/Review/" + ("other" if distinct else "Person Name") + "/project"
+        if encoding == "mixed":
+            later = later.replace("/Review/", "/Review%252f").replace(" ", "%20")
+        else:
+            for _ in range(encoding):
+                later = quote(later, safe="")
+        yield ("C:/scratch", root), "C:", (
+            (first.startswith(("file:", "//")), first.rstrip()), (False, " " if first else ""),
+            (True, route), (False, separator), (True, later))
+
+
+def punctuation_cases():
+    # FR67-3: legal punctuation belongs to the entire Windows component.
+    names = ["Person" + char + "Name" for char in "()[],'.;=&!+#@%{}~"] + [
+        "Person(Name)", "Person[Name]", "Person,", "Person'", "Person;", "Person=", "Person & Name",
+    ]
+    for name, position, drive, anchor, encoding, distinct in product(
+            names, (0, 1), (None, "C:"), ("/", "C:/", "//?/C:/", "//./C:/"),
+            (0, 1, 2, "mixed"), (False, True)):
+        body = ["Review", "Person", "project"]
+        body[position] = name
+        root = "C:/" + "/".join(body)
+        if distinct:
+            body[position] += "X"
+        text = anchor + "/".join(body)
+        if encoding == "mixed":
+            text = text.replace("/", "%252f", 1).replace(name, quote(name, safe=""))
+        else:
+            for _ in range(encoding):
+                text = quote(text, safe="")
+        yield (root,), drive, text
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows lexical API")
+def test_generated_punctuation_agrees_with_windows(record_property):
+    failures = []
+    count = 0
+    started = time.monotonic()
+    for roots, drive, text in punctuation_cases():
+        expected = policy_expected(oracle_mask(roots, drive, text), roots)
+        actual = inv._public_text(text, roots, scrub=False, workspace_drive=drive)
+        if actual != expected:
+            failures.append((roots, drive, text, actual, expected))
+        count += 1
+    elapsed = time.monotonic() - started
+    record_property("spellings", count)
+    record_property("mismatches", len(failures))
+    record_property("elapsed_s", elapsed)
+    print(f"punctuation grammar: {count} pairs, {len(failures)} mismatches, {elapsed:.3f}s")
+    assert count == 3_200
+    assert not failures, f"{len(failures)}/{count} mismatches; first 20: {failures[:20]!r}"
+
+
+def policy_expected(masked, roots=()):
+    """Independent regex oracle for the B4R-D3 residual grammar.
+
+    A separator-only file URL prefix attached to an exact placeholder is the
+    explicit protected-URL control. Inspect three views without altering output.
+    """
+    prefixes = set()
+    for root in map(str, roots):
+        views = (root,) if os.path.isabs(root) else (root, os.path.abspath(root))
+        for root_view in views:
+            for _ in range(3):
+                path = root_view.replace("\\", "/")
+                if path[:5].lower() == "file:":
+                    path = path[5:]
+                    drive = re.search(r"([A-Za-z])[:|]/", path)
+                    if drive:
+                        path = drive[1] + ":/" + path[drive.end():]
+                    elif path[:12].lower() == "//localhost/":
+                        path = path[11:]
+                path = re.sub(r"^//[?.]/+", "", path)
+                path = re.sub(r"^(?i:UNC)/+", "//", path)
+                path = PureWindowsPath(path)
+                body = path.parts[1:] if path.anchor else path.parts
+                names = tuple(part.casefold() for part in body if part not in (".", ".."))
+                if names:
+                    prefixes.add(names[:2])
+                root_view = unquote(root_view)
+    original = masked
+    for _ in range(3):
+        view = re.sub(r"(?i:file:(?:(?:[/\\]|%2f|%5c)*(?:localhost(?:[/\\]|%2f|%5c)+)?|"
+                      r"(?:[/\\]|%2f|%5c){2}localhost))\[LOCAL PATH\]", "[LOCAL PATH]", masked)
+        if (re.search(r"(?<![A-Za-z0-9])[A-Za-z]:[/\\]", view)
+                or re.search(r"(?i:file:)(?!\[LOCAL PATH\])", view)):
+            return "[withheld: this text named a local path G6 could not mask exactly]"
+        for pair in re.finditer(r"[/\\]{2,}[^/\\ ]", view):
+            scheme = re.search(r"([A-Za-z]{2,}):$", view[:pair.start()])
+            boundary = (pair.start() == 0 or view[pair.start() - 1].isspace()
+                        or view[pair.start() - 1] in ",;:([{<\"'=|")
+            if boundary and (scheme is None or scheme[1].lower() == "file"):
+                return "[withheld: this text named a local path G6 could not mask exactly]"
+        # Look ahead so a component run cannot consume a later eligible start.
+        # Legal punctuation/spaces remain whole; only reserved characters stop it.
+        for rooted in re.finditer(
+                r"(?=(?:^|[\s,;:([{<\"'=|])[/\\]([^/\\ <>:\"|?*\x00-\x1f][^<>:\"|?*\x00-\x1f]*))", view):
+            parts = tuple(re.split(r"[/\\]+", rooted[1].casefold()))
+            if any(parts[:k] in prefixes for k in (1, 2)):
+                return "[withheld: this text named a local path G6 could not mask exactly]"
+        masked = unquote(masked)
+    return original
+
 
 @lru_cache(maxsize=32768)
 def _windows_full_path(value):
@@ -358,17 +490,42 @@ def test_generated_spellings_agree_with_windows(record_property):
     failures = []
     count = 0
     for roots, drive, text in grammar_cases():
-        expected = oracle_mask(roots, drive, text)
+        expected = policy_expected(oracle_mask(roots, drive, text), roots)
         masked = inv._public_text(text, roots, scrub=False, workspace_drive=drive)
         if masked != expected:
             failures.append((roots, drive, text, masked, expected))
         count += 1
+    # B4-05: give production only the raw relative workspace. The independent
+    # oracle uses its lexical absolute spelling, never an extra production root.
+    for spelling in ("%2fscratch", "./%2fscratch", "%43%3a%2fscratch"):
+        workspace = Path(spelling)
+        absolute = os.path.abspath(workspace).replace("\\", "/")
+        text = "Used " + absolute
+        expected = policy_expected("Used " + oracle_mask((absolute,), "C:", absolute), (workspace,))
+        masked = inv._public_text(text, (workspace,), scrub=False, workspace_drive="C:")
+        if masked != expected:
+            failures.append(((spelling,), "C:", text, masked, expected))
+        count += 1
     for roots, drive, fields in prose_cases():
         text = "".join(value for _, value in fields)
-        expected = "".join(oracle_mask(roots, drive, value) if is_path else value
-                           for is_path, value in fields)
+        expected = policy_expected("".join(oracle_mask(roots, drive, value) if is_path else value
+                                          for is_path, value in fields), roots)
         masked = inv._public_text(text, roots, scrub=False, workspace_drive=drive)
         if masked != expected:
+            failures.append((roots, drive, text, masked, expected))
+        count += 1
+    for roots, drive, fields in restart_cases():
+        text = "".join(value for _, value in fields)
+        exact = policy_expected("".join(oracle_mask(roots, drive, value) if is_path else value
+                                        for is_path, value in fields), roots)
+        # FR67-1 permits the residual check to withhold if the earlier exact
+        # URL/namespace candidate retains the later independent start. Derive
+        # that alternative from authored bytes, never from production output.
+        retained = policy_expected(oracle_mask(roots, drive, fields[0][1])
+                                   + "".join(value for _, value in fields[1:]), roots)
+        expected = (exact, retained)
+        masked = inv._public_text(text, roots, scrub=False, workspace_drive=drive)
+        if masked not in expected:
             failures.append((roots, drive, text, masked, expected))
         count += 1
     elapsed = time.monotonic() - started

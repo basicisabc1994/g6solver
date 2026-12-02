@@ -49,7 +49,8 @@ def test_control_operational_root_shapes(root, text):
 def test_lead_triple_separator_is_a_distinct_unc_anchor():
     # LEAD NOTE 2026-12-02 (ruling B1R-4): three leading separators are a different UNC anchor, left as authored.
     text = '///server/share/project/module.py'
-    assert inv._public_text(text, ('//server/share/project',), scrub=False) == text
+    # LEAD NOTE 2026-12-02 (owner ruling B4R-D): an unrelated rooted path stays visible, so the field is withheld whole.
+    assert inv._public_text(text, ('//server/share/project',), scrub=False) == inv.WITHHELD_FIELD
 
 
 @pytest.mark.parametrize('text', [
@@ -63,7 +64,10 @@ def test_lead_triple_separator_is_a_distinct_unc_anchor():
     'C:\uff0fReview/Person Name/project/module.py',
 ])
 def test_control_distinct_names(text):
-    assert inv._public_text(text, ('C:/Review/Person Name/project',), scrub=False) == text
+    # LEAD NOTE 2026-12-02 (owner ruling B4R-D): an unrelated rooted path stays visible, so the field is withheld
+    # whole; the full-width look-alikes are not ASCII drive roots and stay as authored.
+    expected = inv.WITHHELD_FIELD if text[1:3] == ':/' else text
+    assert inv._public_text(text, ('C:/Review/Person Name/project',), scrub=False) == expected
 
 
 @pytest.mark.skipif(os.name != 'nt', reason='Win32 component rewriting')

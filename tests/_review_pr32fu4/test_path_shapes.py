@@ -56,7 +56,8 @@ def test_distinct_unc_anchor_is_kept(text):
     root = '//server/share/project'
     path = unquote(text.removeprefix('file:'))
     assert normal(path) != normal(root + '/file.py')
-    assert inv._public_text(text, (root,), scrub=False) == text
+    # LEAD NOTE 2026-12-02 (owner ruling B4R-D): an unrelated rooted path stays visible, so the field is withheld whole.
+    assert inv._public_text(text, (root,), scrub=False) == inv.WITHHELD_FIELD
 
 
 def test_control_ordinary_unc_root_is_masked():

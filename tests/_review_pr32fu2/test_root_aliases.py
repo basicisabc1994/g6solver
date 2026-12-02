@@ -59,7 +59,10 @@ def test_control_repaired_aliases_are_masked(alias):
 @pytest.mark.parametrize('text', ['C:/Review/Person Names/project', 'C:/Review/Person Name/projectile',
                                 'C\uff1a/Review/Person Name/project', 'C:\uff0fReview/Person Name/project'])
 def test_control_distinct_names_and_unicode_lookalikes_are_kept(text):
-    assert inv._public_text(text, (ROOT,), scrub=False) == text
+    # LEAD NOTE 2026-12-02 (owner ruling B4R-D): an unrelated rooted path stays visible, so the field is withheld
+    # whole; the full-width look-alikes are not ASCII drive roots and stay as authored.
+    expected = inv.WITHHELD_FIELD if text[1:3] == ':/' else text
+    assert inv._public_text(text, (ROOT,), scrub=False) == expected
 
 
 def test_finding_equivalent_scratch_root_is_stored_unmasked(monkeypatch):

@@ -7,6 +7,7 @@ from types import SimpleNamespace
 import pytest
 
 from g6.harness import investigator as inv
+from tests.harness.test_investigator_path_grammar import policy_expected
 
 
 @pytest.mark.parametrize("root,text,want", [
@@ -22,7 +23,8 @@ from g6.harness import investigator as inv
 ])
 @pytest.mark.skipif(os.name != "nt", reason="Windows anchor rewriting")
 def test_anchor_positions_keep_exact_authored_suffix(root, text, want):
-    assert inv._public_text(text, (root,), scrub=False) == want
+    # B4R-D clause (b): retain exact suffixes, withhold residual UNC/namespace roots.
+    assert inv._public_text(text, (root,), scrub=False) == policy_expected(want)
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows current drive")
@@ -34,11 +36,13 @@ def test_workspace_drive_binds_both_operands_independently_of_order(drive, rever
     if reverse:
         roots = roots[::-1]
     for text in (root, "C:" + root, "D:" + root):
-        want = "[LOCAL PATH]" if text == root or drive and text == drive + root else text
+        # B4R-D clause (a): a path on an unbound/different drive remains rooted.
+        want = "[LOCAL PATH]" if text == root or drive and text == drive + root else inv.WITHHELD_FIELD
         assert inv._public_text(text, roots, scrub=False, workspace_drive=drive) == want
     qualified = ("C:/scratch", "D:" + root)
-    assert inv._public_text(root, qualified, scrub=False) == root
-    assert inv._public_text(root, qualified[::-1], scrub=False) == root
+    # B4R-D3 clause (d): the unbound spelling shares the protected root prefix.
+    assert inv._public_text(root, qualified, scrub=False) == inv.WITHHELD_FIELD
+    assert inv._public_text(root, qualified[::-1], scrub=False) == inv.WITHHELD_FIELD
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows lexical workspace drive")
@@ -69,7 +73,8 @@ def test_investigate_binds_workspace_drive_without_filesystem_lookup(monkeypatch
     root = "/Review/Person Name/project"
     drive = os.path.splitdrive(os.getcwd())[0] if not workspace.drive else "C:"
     text = drive + root + "/leaf%20name.py"
-    want = text if workspace.drive.startswith("\\\\") else "[LOCAL PATH]/leaf%20name.py"
+    # B4R-D clause (a): the UNC workspace supplies no drive for this C: path.
+    want = inv.WITHHELD_FIELD if workspace.drive.startswith("\\\\") else "[LOCAL PATH]/leaf%20name.py"
     probe = inv.Probe(id="symptom", kind="symptom", path="tests/test_symptom.py",
                       target="calc:add", rationale=text, quotes=["add returns the sum"])
     monkeypatch.setattr(inv, "_workspace", lambda *args: nullcontext(workspace))
