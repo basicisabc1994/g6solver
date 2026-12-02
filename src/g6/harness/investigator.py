@@ -450,58 +450,91 @@ def _path_components(value: str, *, final: bool = True, deadline: float = math.i
     start = 0
     unc = value.startswith("//")
     namespace = re.match(r"//[?.]/+", value)
+    projected = None
     if namespace:
+        # Normalize the namespace body before projecting UNC/drive aliases.
+        # Even the UNC or drive token can be removed by a body parent.
         start = namespace.end()
-        unc = re.compile(r"(?i:UNC)/+").match(value, start)
-        if unc:
-            start = unc.end()
-    drive = re.match(r"[A-Za-z][:|]", value[start:])
-    if drive:
-        parts = [drive.group()[0] + ":", "/"]
-        start += 2
-        floor = 2
-    elif not unc and rooted_drive is not None and os.name == "nt":
-        parts = [rooted_drive, "/"]
-        floor = 2
+        parts, floor = [value[:4].lower()], 1
+        projected = parts.copy()
     else:
-        # Windows retains an empty UNC server for 3+ leading separators;
-        # extra separators after that collapse, rather than becoming //host.
-        parts = ["//", ""] if unc and not namespace and value.startswith("///") else ["//" if unc else "/"]
-        # A UNC server/share is an anchor, so `..` cannot climb above its share.
-        floor = 3 if unc else 1
+        drive = re.match(r"[A-Za-z][:|]", value)
+        if drive:
+            parts, floor = [drive.group()[0] + ":", "/"], 2
+            start = 2
+        elif unc:
+            parts = ["//"]
+            start = 2
+            anchor_start = anchor_end = start
+            # Exactly two positional slots precede separator collapsing. An
+            # empty server survives; an empty share sets the floor at server.
+            for slot in range(2):
+                end = value.find("/", start)
+                end = len(value) if end == -1 else end
+                part = value[start:end]
+                if os.name == "nt" and final and end == len(value):
+                    part = _windows_component(part, final=True)
+                if part or slot == 0:
+                    parts.append(part)
+                    anchor_start, anchor_end = start, end
+                start = min(end + 1, len(value))
+            floor = len(parts)
+        elif rooted_drive is not None and os.name == "nt":
+            parts, floor = [rooted_drive, "/"], 2
+        else:
+            parts, floor = ["/"], 1
     if os.name == "nt":
         parts[:] = [part.lower() for part in parts]
     stacks = [(parts, floor)]
-    if (unc or rooted_drive is not None) and not drive and posix_alias and not namespace:
-        # Explicit POSIX known roots retain repeated-separator aliases. This
-        # separate view never binds a UNC spelling to a Windows drive.
+    if rooted_drive is not None and not unc and not namespace and not drive and posix_alias:
+        # Explicit POSIX roots retain their separate, unbound comparison view.
         stacks.append((["/"], 1))
     separators = re.compile(r"/+").match(value, start)
     if separators:
         start = separators.end()
     for parts, _ in stacks:
-        yield parts, start, start
+        if unc and not namespace:
+            yield parts, anchor_start, anchor_end
+        else:
+            yield projected if projected is not None else parts, start, start
     for match in re.compile(r"[^/]+").finditer(value, start):
         _tick(deadline)
         for parts, floor in stacks:
             part = match.group()
-            # Server/share spelling is preserved, except Windows trims the end
-            # of the whole path even when that end belongs to the UNC anchor.
-            anchor_part = floor == 3 and len(parts) < floor
             terminal = final and match.end() == len(value)
-            # GetFullPathNameW keeps the namespace itself as the UNC anchor;
-            # server/share after its UNC marker receive ordinary rewriting.
-            if os.name == "nt" and (not anchor_part or namespace or terminal):
+            if os.name == "nt":
                 part = _windows_component(part, final=terminal)
-            if not anchor_part and part in ("", "."):
+            if part in ("", "."):
                 continue
-            if not anchor_part and part == "..":
+            if part == "..":
                 if len(parts) > floor:
+                    if projected is not None:
+                        if len(parts) == 2:
+                            projected[:] = parts[:1]
+                        else:
+                            projected.pop()
                     parts.pop()
                 continue
             part = part.lower() if os.name == "nt" else part
             parts.append(part)
-            yield parts, match.start(), match.end()
+            if projected is not None:
+                if len(parts) == 2:
+                    if part.lower() == "unc":
+                        projected[:] = ["//"]
+                    elif re.fullmatch(r"[A-Za-z]:", part):
+                        projected[:] = [part, "/"]
+                    else:
+                        projected[:] = parts
+                else:
+                    projected.append(part)
+            yield projected if projected is not None else parts, match.start(), match.end()
+    if unc and not namespace and posix_alias:
+        # The POSIX policy ignores repeated leading separators, independently
+        # of Windows' positional UNC anchor, without binding it to a drive.
+        body = value.lstrip("/")
+        shift = len(value) - len(body) - 1
+        for parts, begin, end in _path_components(value[shift:], final=final, deadline=deadline):
+            yield parts, begin + shift, end + shift
 
 
 _PATH_START = re.compile(
@@ -510,16 +543,16 @@ _PATH_START = re.compile(
     # including an authority. A second colon/pipe would make that form invalid.
     r"(?P<uri>(?i:file:)[^:|]*?(?=[A-Za-z][:|]/)|"
     r"(?i:file:)//localhost(?=/)|(?i:file:///)(?=//)|(?i:file://)(?=/)|(?i:file:)(?=//))?"
-    r"(?P<anchor>//[?.]/+(?:(?i:UNC)/+|[A-Za-z]:/+)|[A-Za-z](?(uri)[:|]|:)/+|/+)")
+    r"(?P<anchor>//[?.]/+(?:(?i:UNC)/+|[A-Za-z]:/+)?|[A-Za-z](?(uri)[:|]|:)/+|/+)")
 
 
-def _public_text(value: str, roots=(), *, scrub: bool = True, deadline: float = math.inf) -> str:
+def _public_text(value: str, roots=(), *, scrub: bool = True, deadline: float = math.inf,
+                 workspace_drive: str | None = None) -> str:
     if scrub:
         from g6.harness.completion_loop import _seen
 
         value = _seen(value).masked()
     canonical, literal = [], []
-    workspace_drive = None
     for root in map(str, roots):
         _tick(deadline)
         root = root.replace("\\", "/")
@@ -531,15 +564,17 @@ def _public_text(value: str, roots=(), *, scrub: bool = True, deadline: float = 
             if origin is None:
                 continue
             begin = origin.start("anchor")
-            for parts, _, _ in _path_components(root_view[begin:], deadline=deadline):
-                pass
-            canonical.append(tuple(parts))
-            # Callers supply workspaces before the repository. Bind a rooted
-            # spelling once, to the first known drive, never to every root.
-            if workspace_drive is None and len(parts) > 1 and parts[1] == "/":
-                workspace_drive = parts[0]
-            if "%" in root:
-                literal.append(tuple(parts))
+            if origin.group("uri") and re.search(r"[A-Za-z][:|](?!/)", root_view[begin:]):
+                continue  # URL conversion makes this drive-relative too.
+            # A supplied POSIX root keeps its repeated-separator policy as a
+            # separate view, alongside its explicitly bound Windows spelling.
+            bindings = (workspace_drive, None) if workspace_drive and origin.group("anchor") == "/" else (workspace_drive,)
+            for binding in bindings:
+                for parts, _, _ in _path_components(root_view[begin:], deadline=deadline, rooted_drive=binding):
+                    pass
+                canonical.append(tuple(parts))
+                if "%" in root:
+                    literal.append(tuple(parts))
     for decode, known_roots in ((True, canonical), (False, literal)):
         if not known_roots:
             continue
@@ -552,9 +587,24 @@ def _public_text(value: str, roots=(), *, scrub: bool = True, deadline: float = 
             _tick(deadline)
             following = next(starts, None)
             begin = match.start("anchor")
+            # Namespace/URL bodies and dot traversals continue across trailing
+            # component spaces; those separators do not start a fresh root.
+            namespace = re.match(r"//[?.]/+", view[begin:match.end()]) or match.group("uri")
+            while following is not None and following.group("uri") is None:
+                anchor = following.group("anchor")
+                _tick(deadline)
+                dot = re.compile(r"/+\.{1,2}(?:/|$)").match(view, following.start())
+                if not (namespace and anchor.startswith("/") or dot):
+                    break
+                following = next(starts, None)
             stop = following.start() if following is not None else len(view)
             # Disjoint spans: no candidate scans the suffix of another candidate.
             path = view[begin:stop]
+            if match.group("uri") and re.search(r"[A-Za-z][:|](?!/)", path):
+                # url2pathname projects this as a drive-relative spelling,
+                # before namespace rewriting; it is not an absolute alias.
+                match = following
+                continue
             final = stop == len(view) or view[stop] != "/"
             end = None
             prefixes = {}
@@ -601,8 +651,8 @@ def _public_text(value: str, roots=(), *, scrub: bool = True, deadline: float = 
     return value
 
 
-def _bounded_text(value, limit: int, roots=(), *, deadline: float = math.inf) -> str:
-    return _public_text(str(value), roots, deadline=deadline)[:limit]
+def _bounded_text(value, limit: int, roots=(), *, deadline: float = math.inf, workspace_drive=None) -> str:
+    return _public_text(str(value), roots, deadline=deadline, workspace_drive=workspace_drive)[:limit]
 
 
 def _copy_visible(change, one: repo_tests.FileRead) -> bool:
@@ -628,12 +678,14 @@ def _prepare(change, issue: str, report: InvestigationReport) -> tuple[str, str]
 
 def _request(change, workspace, issue, diff, instruction, number, seconds, report, context, *, roots=None,
              deadline: float = math.inf) -> RoundRequest:
-    """Build masked, bounded prompt data; host-only fields retain operational paths."""
+    """Build masked prompt data; host-only fields retain operational paths."""
     roots = (workspace, change.repo) if roots is None else roots
+    workspace_drive = Path(os.path.abspath(workspace)).drive if os.name == "nt" else ""
+    workspace_drive = workspace_drive if re.fullmatch(r"[A-Za-z]:", workspace_drive) else None
 
     def clean(value, *, scrub=True):
         if isinstance(value, str):
-            masked = _public_text(value, roots, scrub=scrub, deadline=deadline)
+            masked = _public_text(value, roots, scrub=scrub, deadline=deadline, workspace_drive=workspace_drive)
             report.masked_values += _mask_count(value, masked) if scrub and "[REDACTED]" in masked else 0
             return masked
         if isinstance(value, dict):
@@ -643,9 +695,10 @@ def _request(change, workspace, issue, diff, instruction, number, seconds, repor
         return value
 
     neighbourhood, grep, cuts = context
-    refusals = [{"id": _bounded_text(one.get("id", ""), 64, roots, deadline=deadline),
-                 "path": _bounded_text(one.get("path", ""), 300, roots, deadline=deadline), "round": one["round"],
-                 "reason": _bounded_text(one["reason"], MAX_REASON_CHARS, roots, deadline=deadline)}
+    bounded = partial(_bounded_text, roots=roots, deadline=deadline, workspace_drive=workspace_drive)
+    refusals = [{"id": bounded(one.get("id", ""), 64),
+                 "path": bounded(one.get("path", ""), 300), "round": one["round"],
+                 "reason": bounded(one["reason"], MAX_REASON_CHARS)}
                 for one in report.refused[:MAX_REFUSALS]]
     data = clean({"issue": issue, "diff": diff, "round": number, "base": "base/", "patch": "patch/", "tests": "tests/",
                   "refusals_dropped": report.refusals_dropped + max(0, len(report.refused) - MAX_REFUSALS),
@@ -663,7 +716,8 @@ def _request(change, workspace, issue, diff, instruction, number, seconds, repor
                         grep=data["changed_name_grep"], context_cuts=data["context_cuts"], data=data)
 
 
-def _refuse(report: InvestigationReport, number: int, reason: str, raw=None, *, roots=(), deadline: float = math.inf):
+def _refuse(report: InvestigationReport, number: int, reason: str, raw=None, *, roots=(), deadline: float = math.inf,
+            workspace_drive: str | None = None):
     if len(report.refused) >= MAX_REFUSALS:
         report.refusals_dropped += 1
         return
@@ -672,7 +726,7 @@ def _refuse(report: InvestigationReport, number: int, reason: str, raw=None, *, 
     for name, value, limit in (("id", raw.get("id", ""), 64), ("path", raw.get("path", ""), 300),
                                ("reason", reason, MAX_REASON_CHARS)):
         plain = value if isinstance(value, str) else ""
-        masked = _public_text(plain, roots, deadline=deadline)
+        masked = _public_text(plain, roots, deadline=deadline, workspace_drive=workspace_drive)
         if name in ("id", "path") and _PATH_START.search(_path_text(masked)[0]):
             masked = "[LOCAL PATH]"
         report.masked_values += _mask_count(plain, masked)
@@ -714,8 +768,9 @@ def _record_refusal(exc: Exception) -> str:
     return f"record refused ({type(exc).__name__}): {rule}"
 
 
-def _admit(workspace, before, after, report, number, seen_ids, seen_paths, roots=(), deadline: float = math.inf):
-    refuse = partial(_refuse, report, number, roots=roots, deadline=deadline)
+def _admit(workspace, before, after, report, number, seen_ids, seen_paths, roots=(), deadline: float = math.inf,
+           workspace_drive: str | None = None):
+    refuse = partial(_refuse, report, number, roots=roots, deadline=deadline, workspace_drive=workspace_drive)
     violations = [rel for rel, value in before.items() if after.get(rel) != value]
     additions = set(after) - set(before)
     violations.extend(rel for rel in additions if rel != "probes.json" and not rel.startswith("tests/"))
@@ -869,6 +924,8 @@ def investigate(change: repo_tests.Change, task: str | Mapping, *, session_facto
                     report.stop_reason = limit
                     break
                 with _workspace(change, deadline) as workspace:
+                    workspace_drive = Path(os.path.abspath(workspace)).drive if os.name == "nt" else ""
+                    workspace_drive = workspace_drive if re.fullmatch(r"[A-Za-z]:", workspace_drive) else None
                     workspaces.append(workspace)
                     before = _inventory(workspace, deadline)
                     if context is None:
@@ -895,11 +952,11 @@ def investigate(change: repo_tests.Change, task: str | Mapping, *, session_facto
                         after = _inventory(workspace, deadline)
                     except ValueError as exc:
                         _refuse(report, number, _exception("investigation unavailable", exc),
-                                roots=(*workspaces, change.repo), deadline=deadline)
+                                roots=(*workspaces, change.repo), deadline=deadline, workspace_drive=workspace_drive)
                         report.stop_reason = "refused workspace edits"
                         break
                     probes, edited = _admit(workspace, before, after, report, number, seen_ids, seen_paths,
-                                            (*workspaces, change.repo), deadline)
+                                            (*workspaces, change.repo), deadline, workspace_drive)
                     if edited:
                         report.stop_reason = "refused workspace edits"
                         break
@@ -918,9 +975,9 @@ def investigate(change: repo_tests.Change, task: str | Mapping, *, session_facto
                             written_by="investigator", round=number).model_dump(mode="json")
                         for name, value in result["probe"].items():
                             roots = (*workspaces, change.repo)
-                            result["probe"][name] = ([_public_text(q, roots, scrub=False, deadline=deadline) for q in value]
-                                                     if isinstance(value, list) else
-                                                     _public_text(value, roots, scrub=False, deadline=deadline))
+                            public = partial(_public_text, roots=roots, scrub=False, deadline=deadline,
+                                             workspace_drive=workspace_drive)
+                            result["probe"][name] = [public(q) for q in value] if isinstance(value, list) else public(value)
                         result["quotes_verified"] = all(_quoted(q, issue_norm, deadline=deadline) for q in probe.quotes)
                         # Append before execution: a refused boundary preserves the partial record.
                         report.results.append(result)
