@@ -11,6 +11,8 @@ Limit: the patch is read and masked once before the first round, and that step h
 Limit: masking finds only the secret shapes `g6.context.redact.scrub` knows; e-mail addresses, host names and IP addresses are not masked.
 Limit: _inventory still refuses any repository whose copy keeps a link (on POSIX, and on Windows where links can be made).
 Limit: text that begins with the repository's root path followed by anything but a Unicode alphanumeric character, `_`, `.` or `-`, by a `.` not followed by a Unicode alphanumeric character or `_`, or by the end of the text is masked even when it names something else, such as a URL path under a short root like `/api`.
+The boundary is read in the percent-decoded, lexically canonical view: an authored `%` escape decoding to an alphanumeric character continues the name. Roots containing literal `%` also use an undecoded fallback.
+Limit: Device/volume aliases, 8.3 names, mount aliases and filesystem Unicode equivalence are not resolved by path masking.
 Limit: names that differ only by case are treated as one file when the filesystem says they are the same file (as on Windows by default); only on a case-sensitive folder is a second such name reported as never run.
 G6 refuses a probe that spells a pytest plugin declaration or hook. The check is of spelled names; a probe is code a model wrote and runs only inside the operating-system boundary.
 """
@@ -433,6 +435,49 @@ def _path_text(value: str):
     return "".join(parts), offsets
 
 
+def _path_components(value: str):
+    """Yield lexical component prefixes and their original view offsets, without I/O."""
+    start = 0
+    unc = value.startswith("//")
+    if value.startswith("//?/"):
+        start = 4
+        unc = value[4:8].lower() == "unc/"
+        if unc:
+            start = 8
+    drive = re.match(r"[A-Za-z]:", value[start:])
+    if drive:
+        parts = [drive.group(), "/"]
+        start += 2
+        floor = 2
+    else:
+        parts = ["//" if unc else "/"]
+        # A UNC server/share is an anchor, so `..` cannot climb above its share.
+        floor = 3 if unc else 1
+    if os.name == "nt":
+        parts[:] = [part.lower() for part in parts]
+    separators = re.match(r"/+", value[start:])
+    if separators:
+        start += separators.end()
+    yield parts, start, start
+    for match in re.finditer(r"[^/]+", value[start:]):
+        part = match.group()
+        if part == ".":
+            continue
+        if part == "..":
+            if len(parts) > floor:
+                parts.pop()
+            continue
+        parts.append(part.lower() if os.name == "nt" else part)
+        yield parts, start + match.start(), start + match.end()
+
+
+_PATH_START = re.compile(
+    r"(?<![\w.\\-])(?<![\w.-]/)"
+    r"(?P<uri>(?i:file://localhost)(?:/(?=[A-Za-z]:/))?|"
+    r"(?i:file:///)(?=[A-Za-z]:/)|(?i:file://)(?=/)|(?i:file:)(?=//))?"
+    r"(?=[A-Za-z]:/|/)")
+
+
 def _public_text(value: str, roots=(), *, scrub: bool = True) -> str:
     if scrub:
         from g6.harness.completion_loop import _seen
@@ -440,24 +485,54 @@ def _public_text(value: str, roots=(), *, scrub: bool = True) -> str:
         value = _seen(value).masked()
     for root in sorted(map(str, roots), key=len, reverse=True):
         root = root.replace("\\", "/")
-        if root.startswith("//?/"):
-            root = "//" + root[8:] if root[4:8].casefold() == "unc/" else root[4:]
         if not root:
             continue
-        spelling = re.escape(root)
-        drive = re.match(r"^[A-Za-z]:/", root)
-        if drive:
-            spelling = r"(?://\?/)?" + spelling
-        elif root.startswith("//"):
-            spelling = r"(?://\?/UNC/|//)" + re.escape(root[2:])
-        uri = r"(?P<uri>(?i:file://localhost)" + ("/" if drive else "") + r")?"
+        root_views = (_path_text(root)[0], root) if "%" in root else (root,)
+        canonical = []
+        for root_view in root_views:
+            origin = _PATH_START.match(root_view)
+            if origin is None:
+                continue
+            begin = origin.end("uri") if origin.group("uri") else origin.start()
+            for parts, _, _ in _path_components(root_view[begin:]):
+                pass
+            canonical.append(tuple(parts))
         for decode in ((True, False) if "%" in root else (True,)):
             view, offsets = (_path_text(value) if decode else (value.replace("\\", "/"), range(len(value) + 1)))
-            matches = list(re.finditer(r"(?<![\w.\\-])(?<![\w.-]/)" + uri + spelling + r"(?![\w-]|\.\w)", view,
-                                       flags=re.IGNORECASE if os.name == "nt" else 0))
-            for match in reversed(matches):
+            spans = []
+            for match in _PATH_START.finditer(view):
                 begin = match.end("uri") if match.group("uri") else match.start()
-                value = value[:offsets[begin]] + "[LOCAL PATH]" + value[offsets[match.end()]:]
+                for parts, component_start, component_end in _path_components(view[begin:]):
+                    ends = []
+                    for known in canonical:
+                        if len(parts) != len(known) or parts[:-1] != list(known[:-1]):
+                            continue
+                        if not parts[-1].startswith(known[-1]):
+                            continue
+                        end, width = component_start, 0
+                        # Case normalization can expand a character (for example U+0130).
+                        # Count normalized characters, but keep the endpoint in the view.
+                        for char in view[begin + component_start:begin + component_end]:
+                            end += 1
+                            width += len(char.lower()) if os.name == "nt" else 1
+                            if width >= len(known[-1]):
+                                break
+                        if component_end > component_start and width != len(known[-1]):
+                            continue
+                        if component_end == component_start or not re.match(r"[\w-]|\.\w", view[begin + end:]):
+                            ends.append(begin + end)
+                    if ends:
+                        spans.append((begin, max(ends)))
+                        break
+            # Nested path starts (URI separators, for example) may cover the same span.
+            merged = []
+            for begin, end in sorted(spans):
+                if merged and begin <= merged[-1][1]:
+                    merged[-1] = (merged[-1][0], max(end, merged[-1][1]))
+                else:
+                    merged.append((begin, end))
+            for begin, end in reversed(merged):
+                value = value[:offsets[begin]] + "[LOCAL PATH]" + value[offsets[end]:]
     return value
 
 
