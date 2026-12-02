@@ -2,12 +2,13 @@
 """Follow-up 2: grants, empty retrieval pools and surviving over-refusal mutants."""
 import os
 import hashlib
+import copy
+import pickle
 import subprocess
 from dataclasses import replace
 from datetime import timedelta
 from pathlib import Path
 from types import SimpleNamespace
-from uuid import uuid4
 
 import pytest
 
@@ -20,10 +21,8 @@ from g6.harness.workflow import lifecycle, policy, record
 
 
 @pytest.fixture
-def lane_files():
-    root = Path(__file__).resolve().parents[2] / '.build' / 'tmp' / uuid4().hex
-    root.mkdir(parents=True)
-    return root
+def lane_files(tmp_path):
+    return tmp_path
 
 
 @pytest.fixture
@@ -189,6 +188,117 @@ def test_workflow_legacy_removal_failure_is_incomplete(lane_files, monkeypatch):
     reply = lifecycle.delete(project, scope='project', by='Fixture')
     assert reply['status'] == 'incomplete'
     assert (task / policy.ANNOTATIONS).exists()
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='Windows repository id upgrade')
+def test_project_deletion_with_mcp_ident_removes_legacy_folder(lane_files, monkeypatch):
+    """W3: forwarding the current ident to the legacy deletion leaves its folder behind."""
+    from tests.workflow.kit import T0, TASK, started
+
+    monkeypatch.setenv('G6_HOME', str(lane_files / 'home'))
+    repo = lane_files / 'Repo'
+    repo.mkdir()
+    project = record.project_id(repo)
+    old = record.ProjectRecord(legacy_id(repo))
+    run = started(old)
+    reply = lifecycle.delete(project, scope='project', ident=project, by='Fixture', now=T0)
+    assert reply['status'] == 'deleted'
+    assert not os.path.lexists(old.run_chain(TASK, run).path)
+    assert not old.root.exists()
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='Windows held file without delete sharing')
+def test_legacy_folder_lock_failure_preserves_current_record(lane_files, monkeypatch):
+    """W4 / LC3-2: a held legacy lock must return incomplete and preserve the current record."""
+    from tests.workflow.kit import T0, TASK, started
+
+    monkeypatch.setenv('G6_HOME', str(lane_files / 'home'))
+    repo = lane_files / 'Repo'
+    repo.mkdir()
+    project = record.project_id(repo)
+    current = record.ProjectRecord(project)
+    current_run = started(current, 'new-session')
+    old = record.ProjectRecord(legacy_id(repo))
+    started(old)
+    lock = old.root / ('held' + policy.LOCK)
+    lock.write_text('', encoding='utf-8')
+    with open(lock, 'r+b'):
+        reply = lifecycle.delete(project, scope='project', by='Fixture', now=T0)
+    assert reply['status'] == 'incomplete' and reply['removed'] == 0
+    assert old.root.exists()
+    assert current.run_chain(TASK, current_run).path.exists()
+    assert not lifecycle.receipts(project)
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='Windows repository id upgrade')
+def test_expiry_counts_events_present_only_under_legacy_id(lane_files, monkeypatch):
+    """W8: counting only the current id falsely reports no expiry for legacy-only events."""
+    from tests.workflow.kit import T0, TASK, started
+
+    monkeypatch.setenv('G6_HOME', str(lane_files / 'home'))
+    repo = lane_files / 'Repo'
+    repo.mkdir()
+    project = record.project_id(repo)
+    old = record.ProjectRecord(legacy_id(repo))
+    run = started(old)
+    reply = lifecycle.expire(project, now=T0 + timedelta(days=3660))
+    assert reply['status'] == 'expired' and reply['removed'] >= 1
+    assert not os.path.lexists(old.run_chain(TASK, run).path)
+    assert not record.ProjectRecord(project).root.exists()
+
+
+@pytest.mark.parametrize('clone', [copy.copy, copy.deepcopy, lambda value: pickle.loads(pickle.dumps(value))],
+                         ids=['copy', 'deepcopy', 'pickle'])
+def test_project_id_copy_keeps_legacy_cleanup_identity(clone):
+    project = record._ProjectId('a' * 64, 'b' * 64)
+    copied = clone(project)
+    assert copied == project
+    assert record.cleanup_ids(copied) == ('a' * 64, 'b' * 64)
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='Windows repository id upgrade')
+def test_unreadable_legacy_registry_refuses_after_current_deletion(lane_files, monkeypatch):
+    """LC3-1: unreadable earlier state cannot keep a current source active or claim full deletion."""
+    from g6._context_engine import _engine as engine
+    from g6._context_engine._registry import ProjectStore, Refused, STATE
+    from tests.knowledge.corpus.rig import make
+
+    rig = make(lane_files, monkeypatch, name='Repo')
+    source = rig.add(backends=())['source']
+    old = ProjectStore(replace(rig.binding, project=legacy_id(rig.project)))
+    old.folder.mkdir(parents=True)
+    old.path.write_bytes(b'not a database ' * 64)
+    with pytest.raises(Refused) as refused:
+        engine.delete(rig.local('delete'), source, complete=True, attribution='Fixture')
+    assert refused.value.code == STATE
+    assert 'earlier registry could not be read' in refused.value.reason
+    current = ProjectStore(rig.binding)
+    assert current.registration(source).state == 'deleted'
+    assert not current.pending_removals()
+
+
+@pytest.mark.parametrize('operation', ['repository_source', 'legacy_project_id'])
+@pytest.mark.parametrize('failure', ['Refused', 'PathRefused', 'OSError'])
+def test_legacy_id_lookup_failure_does_not_block_current_deletion(lane_files, monkeypatch, operation, failure):
+    from g6._context_engine import _engine as engine
+    from g6._context_engine._registry import ProjectStore, Refused, STATE
+    from g6.core.storage import PathRefused
+    from tests.knowledge.corpus.rig import make
+
+    rig = make(lane_files, monkeypatch, name='Repo')
+    source = rig.add(backends=())['source']
+    error = {'Refused': Refused(STATE, 'fixture refused'), 'PathRefused': PathRefused('fixture link'),
+             'OSError': OSError('fixture unavailable')}[failure]
+
+    def unavailable(*args, **kwargs):
+        raise error
+
+    monkeypatch.setattr(cloud if operation == 'repository_source' else record, operation, unavailable)
+    with pytest.raises(Refused) as refused:
+        engine.delete(rig.local('delete'), source, complete=True, attribution='Fixture')
+    assert refused.value.code == STATE
+    assert 'earlier registry could not be read' in refused.value.reason
+    assert ProjectStore(rig.binding).registration(source).state == 'deleted'
 
 
 @pytest.mark.skipif(os.name != 'nt', reason='Windows repository id upgrade')
