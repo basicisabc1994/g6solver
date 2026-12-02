@@ -47,7 +47,7 @@ from g6._context_engine._envelope import (MAX_TOP_K, BackendReport, Checked, Con
                                     SearchRequest, SearchResponse)
 from g6.knowledge._index import IndexRefused
 from g6._context_engine._lexical import ScopedLexical
-from g6._context_engine._registry import (Dependent, Member, ProjectStore, Refused, Registration, is_kept, may_use,
+from g6._context_engine._registry import (STATE, Dependent, Member, ProjectStore, Refused, Registration, is_kept, may_use,
                                     source_uri)
 from g6._context_engine._scope import Access, Binding, ScopeDenied, bound, consent_scope, inside
 from g6.knowledge._types import Document, Passage, now, sha256_hex
@@ -785,17 +785,24 @@ def delete(acc: Access, registration_id: str, *, complete: bool = False, attribu
     from g6.harness.workflow.record import legacy_project_id
 
     binding = bound(acc.binding)
-    bindings = [binding]
-    if (binding.start is not None
-            and cloud_consent.repository_source(binding.start).partition(':')[2] == binding.project):
-        legacy = legacy_project_id(binding.start)
-        if legacy != binding.project:
-            bindings.append(replace(binding, project=legacy))
-    targets = [one for one in bindings if ProjectStore(one).registration(registration_id) is not None]
+    targets = [binding] if ProjectStore(binding).registration(registration_id) is not None else []
+    legacy_unreadable = False
+    try:
+        if (binding.start is not None
+                and cloud_consent.repository_source(binding.start).partition(':')[2] == binding.project):
+            legacy = legacy_project_id(binding.start)
+            if legacy != binding.project:
+                earlier = replace(binding, project=legacy)
+                if ProjectStore(earlier).registration(registration_id) is not None:
+                    targets.append(earlier)
+    except (Refused, PathRefused, OSError):
+        legacy_unreadable = True
     if not targets:
         targets = [binding]  # preserve the ordinary unknown-source refusal
     replies = [_delete_one(replace(acc, binding=one), registration_id, complete=complete, attribution=attribution)
                for one in targets]
+    if legacy_unreadable:
+        raise Refused(STATE, "the earlier registry could not be read; run the deletion again")
     held = [item for reply in replies for item in reply.get('held_elsewhere', [])]
     return {**replies[0], **({'held_elsewhere': held} if held else {}),
             'note': "The source is removed from G6's search on this machine. " + held_sentence(held)
