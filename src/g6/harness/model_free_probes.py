@@ -269,7 +269,7 @@ def derive(tree: vt.Tree, change, *, requirement_id: str, executed: frozenset[st
 
 
 def _derive(tree: vt.Tree, change, *, requirement_id: str, executed: frozenset[str], deadline: float, room: int) -> Derived:
-    """Read base statements only. Rank deterministically, then apply shared and family caps."""
+    """Read base statements and patch comparison literals. Rank deterministically, then apply shared and family caps."""
     result = Derived(room=max(0, room))
     end = min(deadline, _clock() + 2)
     prior_deadline = tree.deadline
@@ -477,6 +477,8 @@ def structural_note(found):
 
 
 def _details(note, one, derived, raw_runs):
+    if one.template == "differential.v1" and one.provenance == "g6_derived":
+        note["scope"] = "unknown"
     note.update(binding=one.bindings.get("function", ""), provenance=derived.inputs.get(one.id, []),
                 quotes=derived.quotes.get(one.id, []), inputs=[{key: call.get(key, [] if key == "args" else {})
                     for key in ("args", "kwargs")} for call in one.bindings.get("calls", one.bindings.get("cases", []))])
@@ -498,6 +500,7 @@ def _person_report(folder, artifact, result):
     from g6.harness import patch_report
 
     try:
+        component_process.checkpoint()
         home = state_path()
         session = contained(home, Path(folder).absolute(), refuse_links=True)
         parts = session.relative_to(home).parts
@@ -505,12 +508,15 @@ def _person_report(folder, artifact, result):
                 or not re.fullmatch(r"[0-9a-f]{64}", artifact)):
             raise ValueError("unsafe_path")
         path = contained(session, session / "model_free_probes" / artifact / "report.md", refuse_links=True)
+        component_process.checkpoint()
         path.parent.mkdir(parents=True, exist_ok=True)
         receipt = path.with_suffix(".sha256")
         for target in (path, path.with_name(path.name+".new"), receipt, receipt.with_name(receipt.name+".new")):
             contained(session, target, refuse_links=True)
         body = patch_report.probe_report({"completion": {"probe_notes": notes(result)}})
+        component_process.checkpoint()
         write_retained(path, body.encode("utf-8"))
+        component_process.checkpoint()
     except LETS_THROUGH:
         raise
     except Exception:
@@ -612,7 +618,7 @@ def run(root, change, derived: Derived, *, config, deadline: float, artifact: st
         for note in searched.notes:
             one = by_id[note["check"]]
             _details(note, one, derived, getattr(activities[one.id], "probe_runs", []))
-            if note["result"] in (vs.COUNTEREXAMPLE, vs.UNCONFIRMED_FAILURE) or (
+            if note["result"] in (vs.BEHAVIOUR_CHANGED, vs.COUNTEREXAMPLE, vs.UNCONFIRMED_FAILURE) or (
                     note["result"] == vs.CHECK_ERROR and (note.get("base") or {}).get("result") == "passed"):
                 _save(result, note, checks[one.id], one, derived, activities[one.id], session_folder, artifact, change)
         for activity in [*prepared.activities, *searched.activities]:
@@ -623,6 +629,15 @@ def run(root, change, derived: Derived, *, config, deadline: float, artifact: st
                 result.not_reached.append(dict(check=activity["check"], reason=why))
                 result.decisions.append(dict(check=activity["check"],
                     template=activity.get("template", "").replace(".", "_"), status="skipped", reason=why))
+        if _clock() >= end:
+            return None
+        if session_folder is None:
+            result.not_reached.append(dict(check="person probe report", reason="no session folder"))
+        else:
+            with component_process.window(end-_clock()):
+                component_process.checkpoint()
+                _person_report(session_folder, artifact, result)
+                component_process.checkpoint()
         return True
 
     try:
@@ -636,8 +651,6 @@ def run(root, change, derived: Derived, *, config, deadline: float, artifact: st
         _skip(result, derived.instances, "unavailable" if exc.code == ISOLATION_UNAVAILABLE else vs.stopped(exc))
     except Exception as exc:
         result.not_reached.append(dict(check="model-free probes", reason=vs.stopped(exc)))
-    if _clock() < end:
-        _person_report(session_folder, artifact, result)
     return result
 
 

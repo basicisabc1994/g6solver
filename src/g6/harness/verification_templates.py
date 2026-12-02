@@ -1637,7 +1637,8 @@ def compiled_check(root: Path, one: TemplateInstance, data: dict, notes: list[st
                           "it only inside its operating-system boundary, with no network. Read it before you run it, "
                           "or run it in a container."),
               "template": one.template,
-              "refuted_by_difference": one.template == "differential.v1" and one.intent == "preserve", **origin}
+              "refuted_by_difference": (one.template == "differential.v1" and one.intent == "preserve"
+                                        and one.provenance != "g6_derived"), **origin}
     if one.provenance == "g6_derived":
         fields.update(note_only=True, proposed_by="G6, from the repository's own literals; no model")
         fields["about"] = {**about, "note_only": True}

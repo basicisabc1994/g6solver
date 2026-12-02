@@ -967,7 +967,7 @@ def review_patch(repo: str | Path, *, task: str, requirements: list[dict], tests
                  expected_artifact_digest: str = "", timeout_s: int = 300, intent: dict | None = None,
                  proposed_checks: list[dict] | None = None, template_instances: list[dict] | None = None,
                  search: dict | None = None, import_roots: list[str] | tuple[str, ...] = (),
-                 llm=None, confirmed=None) -> dict:
+                 llm=None, confirmed=None, session_folder: Path | None = None) -> dict:
     """Assess the working tree's patch against ``base`` on the stated requirements (``[{id, text, checks}]``, checks
     being pytest node ids) and the extra ``tests``. Never accepts claimed test results; never authorises a merge.
 
@@ -989,6 +989,7 @@ def review_patch(repo: str | Path, *, task: str, requirements: list[dict], tests
     Optional ``confirmed`` (Python only; over MCP, G6 reads it from the task's question store): the standard of the
     expectations the person confirmed for this task (``g6.harness.confirmed_expectation.ExpectationStandard``), each
     enforced on the patch as its one example.v1 check (``g6.harness.confirmed_checks``); with none, nothing of it runs.
+    ``session_folder`` (Python only) is the host-owned completion-session folder for opt-in probe custody and reports.
     """
     started = time.monotonic()
     try:
@@ -1034,7 +1035,10 @@ def review_patch(repo: str | Path, *, task: str, requirements: list[dict], tests
                        deadline=deadline, limit=limit, started=started, listed=listed, assumed=assumed,
                        unmapped=unmapped, proposed=proposed, placed=placed, instances=instances, config=config,
                        roots=roots, llm=llm, confirmed=confirmed if confirmed is not None and confirmed.expectations
-                       else None)
+                       else None, **({'session_folder': session_folder} if
+                           os.environ.get("G6_W1_MODEL_FREE_PROBES", "").lower() == "on"
+                           and os.environ.get("G6_W1_REVIEW", "").lower() != "off"
+                           and (config or {}).get("templates", True) else {}))
     except LETS_THROUGH:
         raise   # an operator stop, a spent allowance or unconfirmed process cleanup must reach the enclosing door
     except repo_tests.RepoRefused as exc:
@@ -1261,7 +1265,7 @@ def _change_map_text(root: Path, path: Path, limit: int) -> bytes | None:
 
 def _assess(root, change, stated, ids, stated_ids, norm, before, artifact, task, claim, sources, *, deadline, limit,
             started, listed=(), assumed=(), unmapped=(), proposed=(), placed=None, instances=(),
-            config=None, roots=(), llm=None, confirmed=None) -> dict:
+            config=None, roots=(), llm=None, confirmed=None, session_folder=None) -> dict:
     """``deadline``: when the checks stop; ``limit``: when the review ends, the closing steps (``_closing``) and the
     reply coming between the two."""
     reasons: list[dict] = []
@@ -1484,6 +1488,7 @@ def _assess(root, change, stated, ids, stated_ids, norm, before, artifact, task,
         from g6.harness import model_free_probes
 
         mf = model_free_probes.stage(root, change, config=config or {}, deadline=deadline, artifact=artifact,
+            session_folder=session_folder,
             before=before, roots=roots, executed=[*present, *(derived if second else ())],
             room=20-len(instances)-len(proposed), skip="prior non-accept" if any(
                 r["stage"] in ("integrity", "tier_1", "tier_2") for r in reasons) else "")
