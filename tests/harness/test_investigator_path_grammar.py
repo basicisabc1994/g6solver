@@ -1,0 +1,416 @@
+"""Bounded lexical grammar; the Windows oracle never opens a path.
+
+Parents occur before the last root component. FU2-01 separately requires masking
+an authored root even if a later parent escapes it (pinned in the followup lane).
+The existing prose-boundary pin also masks ``project /module.py``; the grammar
+uses trailing spaces on intermediate ancestors and on the final component, but
+does not place a space after the last root component before a separator.
+Filesystem aliases, nested percent encoding, device names other than drive/UNC,
+and unbounded recursion are outside this grammar.
+Namespace separator runs, raw/encoded URL CR/LF prefixes, workspace-drive
+rooted paths, and distinct three-or-more-separator anchors are productions.
+Known-root forms and both root orders are generated; exact masked spans and
+authored suffixes are compared, independently of production parser helpers.
+Prose and line-break boundaries after URLs/namespaces, later independent roots,
+and known roots with trailing-space ancestors/server/share are productions.
+"""
+import ctypes
+from functools import lru_cache
+from itertools import chain, product
+import os
+import re
+import time
+from urllib.parse import unquote
+from urllib.request import url2pathname
+
+import pytest
+
+from g6.harness import investigator as inv
+
+
+@pytest.mark.parametrize("root,text,expected", [
+    ("C:/Review/Person Name/project", "file:/C:/Review/Person%20Name/project", "file:/[LOCAL PATH]"),
+    ("C:/Review/Person Name/project", "file:%2fC%3a%2fReview%2fPerson%20Name%2fproject",
+     "file:%2f[LOCAL PATH]"),
+    ("C:/Review/Person Name/project", "file:C|/Review/Person%20Name/project", "file:[LOCAL PATH]"),
+    ("C:/Review/Person Name/project", "file://host/C:/Review/Person%20Name/project", "file://host/[LOCAL PATH]"),
+    ("C:/Review/Person Name/project", "file:prefixC|/Review/Person%20Name/project", "file:prefix[LOCAL PATH]"),
+    ("C:/Review/Person Name/project", r"\\.\C:\Review\Person Name\project", "[LOCAL PATH]"),
+    ("//server/share/project", r"\\.\UNC\server\share\project", "[LOCAL PATH]"),
+    ("//server/share/project", "//server./share/project/file.py", "//server./share/project/file.py"),
+    ("//server/share/project", "//server/share./project/file.py", "//server/share./project/file.py"),
+    ("//server/share/project", "file://server/share%2e/project/file.py", "file://server/share%2e/project/file.py"),
+    ("/app", "a%2f%2f%2fapp/views.py", "a%2f%2f%2fapp/views.py"),
+    ("C:/Review", "t:probe", "t:probe"),
+    ("C:/Review/Person Name/project", "C\uff1a/Review/Person Name/project",
+     "C\uff1a/Review/Person Name/project"),
+    ("C:/Review/Person Name/project", "//?///C:/Review/Person Name/project/leaf%20name.py",
+     "[LOCAL PATH]/leaf%20name.py"),
+    ("//server/share/project", "//.//UNC///server/share/project/leaf%20name.py",
+     "[LOCAL PATH]/leaf%20name.py"),
+    ("C:/Review/Person Name/project", "file:prefix\nfooC|/Review/Person Name/project",
+     "file:prefix\nfoo[LOCAL PATH]"),
+    ("C:/Review/Person Name/project", "file:prefix%0dfooC%7c/Review/Person Name/project",
+     "file:prefix%0dfoo[LOCAL PATH]"),
+    ("//server/share/project", "///server/share/project/leaf.py", "///server/share/project/leaf.py"),
+    ("//server/share/project", "file://////server/share/project/leaf.py",
+     "file://////server/share/project/leaf.py"),
+    ("///server/share/project", "////server/share/project/leaf.py", "[LOCAL PATH]/leaf.py"),
+    ("///server/share/project", "file://////server/share/project/leaf.py", "file:///[LOCAL PATH]/leaf.py"),
+])
+def test_fixed_anchor_examples(root, text, expected):
+    assert inv._public_text(text, (root,), scrub=False) == expected
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows component rewriting")
+@pytest.mark.parametrize("text,expected", [
+    ("//server/share.", "[LOCAL PATH]."),
+    ("//server/share ", "[LOCAL PATH] "),
+    ("//server/share./", "//server/share./"),
+    ("//server./share", "//server./share"),
+])
+def test_terminal_unc_anchor_trimming(text, expected):
+    assert inv._public_text(text, ("//server/share",), scrub=False) == expected
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows workspace drive binding")
+@pytest.mark.parametrize("drive", ["C:", "D:"])
+@pytest.mark.parametrize("text", ["/Review/Person Name/project/leaf%20name.py",
+                                  r"\Review\Person Name\project/leaf%20name.py"])
+def test_rooted_path_binds_only_to_workspace_drive(drive, text):
+    workspace = drive + "/scratch"
+    root = drive + "/Review/Person Name/project"
+    other = ("D:" if drive == "C:" else "C:") + "/Review/Person Name/project"
+    assert inv._public_text(text, (workspace, root, other), scrub=False, workspace_drive=drive) == "[LOCAL PATH]/leaf%20name.py"
+    assert inv._public_text(text, (workspace, other), scrub=False, workspace_drive=drive) == text
+    relative = "name" + text
+    assert inv._public_text(relative, (workspace, root), scrub=False, workspace_drive=drive) == relative
+
+
+def _encode(value, mode):
+    if mode == "plain":
+        return value
+    selected = {"separators": "/\\", "dots": ".", "letters": "RrPpSs", "combined": "/\\.RrPpSs: \r\n|"}[mode]
+    return "".join(f"%{ord(char):02x}" if char in selected else char for char in value)
+
+
+def spellings():
+    """Cross anchors, separators, component rewrites, escapes and case; dedupe."""
+    drive = "C:/Review/Person Name/project"
+    unc = "//server/share/Review/Person Name/project"
+    posix = "/Review/Person Name/project"
+    anchors = [
+        (drive, "C:/"), (drive, "//?/C:/"), (drive, "//./C:/"),
+        (drive, "file:C:/"), (drive, "file:/C:/"), (drive, "file://C:/"),
+        (drive, "file:///C:/"), (drive, "file:////C:/"),
+        (drive, "file://localhost/C:/"), (drive, "file:/C|/"),
+        (drive, "file://host/C:/"), (drive, "file:prefixC|/"),
+        (drive, "file:///prefix/C|/"),
+        (unc, "//server/share/"), (unc, "//?/UNC/server/share/"),
+        (unc, "//./UNC/server/share/"), (unc, "file://server/share/"),
+        (posix, "/"), (posix, "file://localhost/"),
+    ]
+    # B1R-1: independent runs after the namespace marker and UNC marker.
+    for marker, run in product(("?", "."), ("//", "///")):
+        for prefix in ("", "file:"):
+            anchors.extend([(drive, prefix + "//" + marker + run + "C:/"),
+                            (unc, prefix + "//" + marker + run + "UNC/server/share/")])
+            anchors.append((unc, prefix + "//" + marker + "/UNC" + run + "server/share/"))
+    # B1R-2: url2pathname discards CR/LF before a colon or pipe drive. The
+    # combined encoding also produces %0d/%0a and %7c, before recognition.
+    for newline, drive_mark in product(("\r", "\n", "\r\n"), (":", "|")):
+        anchors.append((drive, "file:prefix" + newline + "fooC" + drive_mark + "/"))
+    # B1R-3: the synthetic workspace's drive supplies the rooted path's drive.
+    anchors.extend([(drive, "/"), ("D:/Review/Person Name/project", "/")])
+    # B1R-4: Windows keeps an empty UNC server in runs of 3+ separators.
+    # URL conversion changes the run first, including its 4/5/6-slash edges.
+    anchors.extend((unc, "/" * count + "server/share/") for count in (3, 4, 6))
+    anchors.extend((unc, "file:" + "/" * count + "server/share/") for count in (3, 4, 5, 6, 8))
+    components = [
+        "Review/Person Name/project", "Review/./Person Name/project",
+        "Review/unused/../Person Name/project", "Review/../Review/Person Name/project",
+        "Review/a/./../b/../Person Name/project", "Review/Person Name/unused/../project",
+        "Review./Person Name/project", "Review /Person Name/project",
+        "Review../Person Name/project", "Review. /Person Name/project",
+        "Review/Person Name/project.", "Review/Person Name/project ",
+        "Review/Person Name/project.. ", "Review/Person Name/project/leaf.py",
+        "Review/Person Name/project./leaf.py",
+        "ReviewX/Person Name/project", "Review/Person Namex/project",
+        "Review/Person Name/projectile", "Review/unused/.. /Person Name/project",
+    ]
+    seen = set()
+    for (root, anchor), sep, body, encoding, upper in product(
+            anchors, ("/", "\\", "//", "\\\\", "/\\"), components,
+            ("plain", "separators", "dots", "letters", "combined"), (False, True)):
+        # Keep anchor separator counts: a doubled POSIX anchor is a UNC anchor.
+        text = anchor.replace("/", "\\" if sep.startswith("\\") else "/") + body.replace("/", sep)
+        if upper:
+            text = text.upper()
+        # URI syntax is not percent encoded; its path and authority are.
+        prefix = text[:5] if text[:5].lower() == "file:" else ""
+        text = prefix + _encode(text[len(prefix):], encoding)
+        pair = (root, text)
+        if pair not in seen:
+            seen.add(pair)
+            yield pair
+    # UNC authority components need independent distinct-name controls.
+    for server, share, suffix in product(("server", "server.", "server "),
+                                         ("share", "share.", "share "), ("", "/leaf.py")):
+        for prefix in ("", "file:", "//?/UNC/", "//./UNC/"):
+            path = f"{server}/{share}/Review/Person Name/project{suffix}"
+            text = prefix + ("//" if prefix in ("", "file:") else "") + path
+            pair = (unc, text)
+            if pair not in seen:
+                seen.add(pair)
+                yield pair
+
+
+def anchor_spellings():
+    """Rewrite every server/share/body position, including empty anchor slots."""
+    roots = ("//server/share/project", "//server/share./project",
+             "///server/share/project", "///server./share/project")
+    for server, share, body, lead in product(
+            ("server", "", ".", "..", "server.", "server "),
+            ("share", "", ".", "..", "share.", "share "),
+            ("share/project", "share./project", "../share/project", "project"),
+            ("//", "///", "////")):
+        path = lead + server + "/" + share + "/" + body
+        for prefix, sep, encoding, suffix in product(
+                ("", "file:"), ("/", "\\", "/\\"), ("plain", "combined"), ("", "/leaf%20name.py")):
+            text = prefix + _encode(path.replace("/", sep), encoding) + suffix
+            for root in roots:
+                yield root, text
+    # Here every namespace-body position is ordinary, including the marker
+    # itself: a parent can remove UNC (or C:) before alias projection.
+    for marker, run, token, position, component, insert in product(
+            ("?", "."), ("/", "//", "///"), ("UNC", "C:"), range(4),
+            ("", ".", "..", "discard/..", "name.", "name "), (False, True)):
+        body = [token, "server", "share", "project"]
+        component = component.replace("name", body[position])
+        if insert:
+            body.insert(position, component)
+        else:
+            body[position] = component
+        if "project " in body[:-1]:
+            continue  # Standing project-space/separator privacy pin.
+        path = "//" + marker + run + run.join(body)
+        for prefix, encoding, suffix in product(("", "file:"), ("plain", "combined"),
+                                                ("", "/leaf%20name.py")):
+            # The standing prose-space pin is checked separately; it is not
+            # an oracle-equivalence case when that space follows the root.
+            if body[-1].endswith(" ") and suffix:
+                continue
+            for root in (*roots, "C:/server/share/project", "/server/share/project"):
+                yield root, prefix + _encode(path, encoding) + suffix
+
+
+def grammar_cases():
+    """(Known-root list, explicit workspace drive, authored candidate)."""
+    seen = set()
+    for root, text in chain(spellings(), anchor_spellings()):
+        if text[:5].lower() == "file:":
+            try:
+                url2pathname(unquote(text[5:]).replace("\\", "/"))
+            except OSError:
+                # Multiple colon/pipe tokens are outside accepted file URLs.
+                continue
+        drive = root[:2] if root[1:3] == ":/" else None
+        case = ((root,), drive, text)
+        if case not in seen:
+            seen.add(case)
+            yield case
+    # Known roots are productions too, rather than a fixed canonical operand.
+    root_forms = ("C:/Review/Person Name/project", "/Review/Person Name/project",
+                  "//?/C:/Review/Person Name/project", "file:///C:/Review/Person%20Name/project",
+                  "//server/share/project", "//server//share./project",
+                  "///server/share/project", "////server./share/project",
+                  "//?/UNC/server/./share/project", "//.//UNC///server/share/project",
+                  "//?/C:./server/share/project", "file://?/C:./server/share/project")
+    texts = ("C:/Review/Person Name/project", "/Review/Person Name/project",
+             "/../Review/Person Name/project", "D:/Review/Person Name/project",
+             "//server/share/project", "//server//share./project",
+             "///server/share/project", "////server./share/project",
+             "//?/UNC/server/./share/project", "//?/UNC/discard/../server/share/project",
+             "//?/UNC/../server/share/project", "C:/server/share/project")
+    for root, text, drive, reverse, suffix, url in product(
+            root_forms, texts, (None, "C:", "D:"), (False, True),
+            ("", "/leaf%20name.py", "\\leaf.py"), (False, True)):
+        roots = ((drive or "") + "/scratch", root, "D:/repository")
+        if reverse:
+            roots = roots[::-1]
+        yield roots, drive, ("file:" if url else "") + text + suffix
+    # A namespace must never gain the separate unbound POSIX alternate (M11),
+    # and neither a UNC nor an unrelated drive root may supply a binding (M18).
+    for roots, text in product(
+            (("/server/share/project", "//elsewhere/share"),
+             ("/server/share/project", "D:/repository")),
+            ("//?/UNC/server/share/project", "//?/server/share/project")):
+        for ordered in (roots, roots[::-1]):
+            yield ordered, None, text
+
+    # B3R-3: spaces before interior separators belong to these exact known
+    # names. Neither operand may be silently merged with its space-free peer.
+    for root in ("C:/Review /Person Name/project", "//server /share/project",
+                 "//server/share /project"):
+        for candidate, prefix, sep, encoding, suffix in product(
+                (root, root.replace(" /", "/")), ("", "file:"),
+                ("/", "\\"), ("plain", "combined"), ("", "/leaf%20name.py")):
+            text = prefix + _encode(candidate.replace("/", sep), encoding) + suffix
+            yield (root,), "C:", text
+            yield (root.replace(" /", "/"),), "C:", text
+
+
+def prose_cases():
+    """Independent authored path fields separated by explicit prose tokens.
+
+    Apply the Windows oracle to each field separately: prose is not submitted
+    to url2pathname as if it belonged to the preceding URL's path.
+    """
+    root = "C:/Review/Person Name/project"
+    for anchor, separator, tail, encoding in product(
+            ("file:///C:/", "//?/C:/", "//./C:/"),
+            (" and ", "\nthen "), ("t:probe", "C:relative", "plain prose"),
+            ("plain", "combined")):
+        path = anchor + "Review/Person Name/project"
+        prefix = "file:" if path.startswith("file:") else ""
+        path = prefix + _encode(path[len(prefix):], encoding)
+        yield (root,), "C:", ((True, path), (False, separator + tail))
+    for first, separator, later, encoding in product(
+            ("file:///C:/unrelated", "//?/C:/unrelated", "//./C:/unrelated",
+             "//?/GLOBALROOT/Device/unrelated"),
+            (" and ", "\n"), ("/Review/Person Name/project", root),
+            ("plain", "combined")):
+        later = _encode(later, encoding)
+        yield (root,), "C:", ((True, first), (False, separator), (True, later))
+
+
+@lru_cache(maxsize=32768)
+def _windows_full_path(value):
+    buffer = ctypes.create_unicode_buffer(32768)
+    size = ctypes.windll.kernel32.GetFullPathNameW(value, len(buffer), buffer, None)
+    assert 0 < size < len(buffer), (value, size)
+    path = buffer.value.replace("\\", "/")
+    # Projection follows normalization, including parents that remove UNC/C:.
+    if path[:4] in ("//?/", "//./"):
+        path = "//" + path[8:] if path[4:8].lower() == "unc/" else path[4:]
+    return path.rstrip("/").lower()
+
+
+def _oracle_path(text):
+    """Independent URL conversion and original offsets (ASCII grammar only)."""
+    chars, offsets = [], []
+    for match in re.finditer(r"%[0-9a-fA-F]{2}|.", text, re.S):
+        chars.append(unquote(match.group()).replace("\\", "/"))
+        offsets.append(match.start())
+    offsets.append(len(text))
+    decoded = "".join(chars)
+    if decoded[:5].lower() == "file:":
+        path = url2pathname(decoded[5:]).replace("\\", "/")
+        start = len(decoded) - len(path)
+        return path, offsets[start:]
+    return decoded, offsets
+
+
+def _oracle_resolve(path, drive):
+    if path.startswith("/") and not path.startswith("//"):
+        # An unbound root has its own comparison domain; the ambient drive
+        # must not qualify it. Z: is only an oracle scaffold and is removed.
+        resolved = _windows_full_path((drive or "Z:") + path)
+        return resolved if drive else "unbound:" + resolved[2:]
+    return _windows_full_path(path)
+
+
+def oracle_mask(roots, drive, text):
+    """Find the exact root span via Windows, retaining authored suffix bytes.
+
+    Prefixes with remaining components get a sentinel child so Windows sees
+    their true intermediate context (especially UNC shares ending in dots).
+    No production matcher/parser/offset helper is used for expectations.
+    """
+    known = {_oracle_resolve(_oracle_path(root)[0], drive) for root in roots}
+    path, offsets = _oracle_path(text)
+    end = None
+    for component in re.finditer(r"[^/]+", path):
+        stop = component.end()
+        prefix = path[:stop]
+        tail = "/oracle-sentinel" if stop < len(path) else ""
+        resolved = _oracle_resolve(prefix + tail, drive)
+        if tail:
+            resolved = resolved.removesuffix(tail)
+        if resolved not in known:
+            continue
+        # Mask the name itself; authored terminal trimming stays in the suffix.
+        short = stop
+        while short > component.start() and path[short - 1] in " .":
+            candidate = _oracle_resolve(path[:short - 1] + tail, drive)
+            if tail:
+                candidate = candidate.removesuffix(tail)
+            if candidate != resolved:
+                break
+            short -= 1
+        end = max(end or 0, short)
+    return text if end is None else text[:offsets[0]] + "[LOCAL PATH]" + text[offsets[end]:]
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows lexical API")
+def test_generated_spellings_agree_with_windows(record_property):
+    started = time.monotonic()
+    failures = []
+    count = 0
+    for roots, drive, text in grammar_cases():
+        expected = oracle_mask(roots, drive, text)
+        masked = inv._public_text(text, roots, scrub=False, workspace_drive=drive)
+        if masked != expected:
+            failures.append((roots, drive, text, masked, expected))
+        count += 1
+    for roots, drive, fields in prose_cases():
+        text = "".join(value for _, value in fields)
+        expected = "".join(oracle_mask(roots, drive, value) if is_path else value
+                           for is_path, value in fields)
+        masked = inv._public_text(text, roots, scrub=False, workspace_drive=drive)
+        if masked != expected:
+            failures.append((roots, drive, text, masked, expected))
+        count += 1
+    elapsed = time.monotonic() - started
+    record_property("spellings", count)
+    record_property("mismatches", len(failures))
+    record_property("elapsed_s", elapsed)
+    print(f"grammar: {count} pairs, {len(failures)} mismatches, {elapsed:.3f}s")
+    assert 80_000 <= count <= 160_000, count
+    assert not failures, f"{len(failures)}/{count} mismatches; first 20: {failures[:20]!r}"
+    assert elapsed < 30
+
+
+def test_parent_sibling_matching_reads_linear_components(monkeypatch):
+    original = inv._path_components
+    reads = [0]
+
+    class Parts:
+        def __init__(self, parts):
+            self.parts = parts
+
+        def __len__(self):
+            return len(self.parts)
+
+        def __iter__(self):
+            reads[0] += len(self.parts)
+            return iter(self.parts)
+
+        def __getitem__(self, key):
+            value = self.parts[key]
+            reads[0] += len(value) if isinstance(key, slice) else 1
+            return value
+
+    def components(*args, **kwargs):
+        for parts, start, end in original(*args, **kwargs):
+            yield Parts(parts), start, end
+
+    monkeypatch.setattr(inv, "_path_components", components)
+    counts = []
+    for depth in (500, 1000):
+        reads[0] = 0
+        root = "C:/" + "a/" * depth + "x"
+        text = root + "/../x" * depth
+        assert inv._public_text(text, (root,), scrub=False).startswith("[LOCAL PATH]")
+        counts.append(reads[0])
+    assert counts[1] <= 2.1 * counts[0], counts
