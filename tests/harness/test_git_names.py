@@ -858,6 +858,8 @@ def test_the_folder_held_is_named_in_the_form_the_system_gives_and_containment_c
 #: matches any more fails it too.
 _NEVER_SHOWN = "never shown to a person or a model"
 ALLOWED = {
+    "g6.harness.investigator: ''.join(chunks)":
+        "_public_text: replace only an operational root's original span; authored name boundaries stay whole",
     "g6.harness.investigator: side + '/'": "side is base or patch, names G6 chose; the scan ignores control flow",
     "g6.harness.investigator: RoundRequest(workspace=workspace, base=workspace / 'base', patch=workspace / 'patch', "
     "repo=change.repo, issue=data['issue'], diff=data['diff'], instruction=instruction, round=number, seconds=seconds, "
