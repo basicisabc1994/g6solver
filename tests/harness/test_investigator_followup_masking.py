@@ -2,6 +2,7 @@
 """Lead rulings FU1-01 through FU1-04, using offline inputs only."""
 from contextlib import nullcontext
 import os
+import time
 from pathlib import Path, PureWindowsPath
 from types import SimpleNamespace
 
@@ -250,3 +251,172 @@ def test_fu2_02_limit_explains_decoded_boundary_and_literal_percent_fallback():
 def test_fu2_01_limit_names_unresolved_filesystem_aliases():
     for limit in ("Device/volume aliases", "8.3 names", "mount aliases", "filesystem Unicode equivalence"):
         assert limit in inv.__doc__
+
+
+# GetFullPathNameW observations on Windows, using synthetic names only.
+_WIN_COMPONENTS = [
+    ("Review.", "Review", "Review"),
+    ("Review..", "Review..", "Review"),
+    ("Review...", "Review...", "Review"),
+    ("Review ", "Review ", "Review"),
+    ("Review  ", "Review  ", "Review"),
+    ("Review. ", "Review. ", "Review"),
+    ("Review .", "Review ", "Review"),
+    ("Review.. ", "Review.. ", "Review"),
+    ("Review . ", "Review . ", "Review"),
+    (". ", ". ", ""),
+    (".. ", ".. ", ""),
+    ("... ", "... ", ""),
+    (" .", " ", ""),
+    (" ..", " ..", ""),
+    (".", ".", "."),
+    ("..", "..", ".."),
+    ("ReviewX", "ReviewX", "ReviewX"),
+]
+
+
+@pytest.mark.parametrize("part,intermediate,final", _WIN_COMPONENTS)
+def test_fu3_01_windows_component_fixed_examples(part, intermediate, final):
+    assert inv._windows_component(part, final=False) == intermediate
+    assert inv._windows_component(part, final=True) == final
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows lexical API")
+@pytest.mark.parametrize("part,intermediate,final", _WIN_COMPONENTS)
+@pytest.mark.parametrize("is_final", [False, True])
+def test_fu3_01_component_agrees_with_windows_api(part, intermediate, final, is_final):
+    import ctypes
+    from ctypes import wintypes
+    import ntpath
+
+    api = ctypes.WinDLL("kernel32", use_last_error=True).GetFullPathNameW
+    api.argtypes = (wintypes.LPCWSTR, wintypes.DWORD, wintypes.LPWSTR, ctypes.c_void_p)
+    api.restype = wintypes.DWORD
+    suffix = "" if is_final else "/leaf"
+    buffer = ctypes.create_unicode_buffer(32768)
+    size = api("C:/synthetic/" + part + suffix, len(buffer), buffer, None)
+    assert 0 < size < len(buffer)
+    normalized = inv._windows_component(part, final=is_final)
+    assert ntpath.normpath("C:/synthetic/" + normalized + suffix) == ntpath.normpath(buffer.value)
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows component equivalence")
+@pytest.mark.parametrize("alias", [
+    "C:/Review./Person Name/project",
+    "file:///C:/Review%2e/Person%20Name/project",
+])
+def test_fu3_01_alias_masks_authored_span_in_prompt_and_stored_record(monkeypatch, alias):
+    workspace = Path("C:/Review/Person Name/project")
+    rationale = "Used " + alias + "/authored%20name.py"
+    record = inv.Probe(id="symptom", kind="symptom", path="tests/test_symptom.py", target="calc:add",
+                       rationale=rationale, quotes=["add returns the sum"])
+    monkeypatch.setattr(inv, "_workspace", lambda *a: nullcontext(workspace))
+    monkeypatch.setattr(inv, "_inventory", lambda *a: {})
+    monkeypatch.setattr(inv, "_prepare", lambda *a: (rationale, ""))
+    monkeypatch.setattr(inv, "_context", lambda *a: ({}, [], {}))
+    monkeypatch.setattr(inv, "_admit", lambda *a: ([(record, "def test_probe(): pass\n")], False))
+    monkeypatch.setattr(inv, "_run", lambda *a, **kw: ("passed", None))
+    session = inv.ScriptedSession([])
+    report = inv.investigate(SimpleNamespace(repo=Path("C:/repo")), rationale,
+                             session_factory=inv.SessionFactory({"codex": lambda: session}),
+                             budget=inv.InvestigationBudget(max_rounds=1, wall_s=12))
+    prefix = "file:///" if alias.startswith("file:") else ""
+    expected = "Used " + prefix + "[LOCAL PATH]/authored%20name.py"
+    assert session.requests[0].issue == expected
+    assert report.results[0]["probe"]["rationale"] == expected
+    assert "Person Name" not in report.model_dump_json() + session.requests[0].prompt()
+
+
+@pytest.mark.parametrize("text", [
+    "C:/Review../Person Name/project/file.py",
+    "C:/Review /Person Name/project/file.py",
+    "C:/Review. /Person Name/project/file.py",
+    "C:/Review/unused/.. /Person Name/project/file.py",
+    "C:/Review/Person Name/projectile/file.py",
+])
+def test_fu3_01_windows_distinct_names_are_kept(text):
+    assert inv._public_text(text, ("C:/Review/Person Name/project",), scrub=False) == text
+
+
+@pytest.mark.parametrize("text", ["a///app/views.py", "b////app/views.py", "a%2f%2f%2fapp/views.py"])
+def test_fu3_03_relative_separator_run_is_kept(text):
+    assert inv._public_text(text, ("/app",), scrub=False) == text
+
+
+def _fu3_issue(monkeypatch, issue):
+    monkeypatch.setattr(inv, "_workspace", lambda *a: nullcontext(Path("C:/scratch")))
+    monkeypatch.setattr(inv, "_inventory", lambda *a: {})
+    monkeypatch.setattr(inv, "_prepare", lambda *a: (issue, ""))
+    monkeypatch.setattr(inv, "_context", lambda *a: ({}, [], {}))
+    monkeypatch.setattr(inv, "_admit", lambda *a: ([], False))
+    session = inv.ScriptedSession([])
+    report = inv.investigate(SimpleNamespace(repo=Path("C:/repo")), issue,
+                             session_factory=inv.SessionFactory({"codex": lambda: session}),
+                             budget=inv.InvestigationBudget(max_rounds=1, wall_s=12))
+    return report, session
+
+
+@pytest.mark.parametrize("issue", ["/" * 300_000, "x" * 300_000, "(/other/path) " * 20_000],
+                         ids=["separator-run", "plain-control", "many-path-starts"])
+def test_fu3_02_long_issue_finishes_inside_deadline(monkeypatch, issue):
+    started = time.monotonic()
+    report, session = _fu3_issue(monkeypatch, issue)
+    assert time.monotonic() - started < 12
+    assert report.stop_reason == "no new probes"
+    assert len(session.requests) == 1
+
+
+def test_fu3_02_deadline_checked_inside_matcher(monkeypatch):
+    calls = []
+
+    def tick(deadline):
+        calls.append(deadline)
+        if len(calls) == 4:
+            raise ValueError("copy deadline exceeded")
+
+    monkeypatch.setattr(inv, "_tick", tick)
+    with pytest.raises(ValueError, match="copy deadline exceeded"):
+        inv._public_text("/other/" * 100, ("/app",), scrub=False, deadline=12)
+    assert calls == [12] * 4
+
+
+def test_fu3_02_matcher_expiry_keeps_existing_deadline_result(monkeypatch):
+    now = [0.0]
+    monkeypatch.setattr(inv.time, "monotonic", lambda: now[0])
+    real_public_text = inv._public_text
+
+    def public_text(value, roots=(), **kwargs):
+        assert kwargs["deadline"] == 12
+        now[0] = 12
+        return real_public_text(value, roots, **kwargs)
+
+    monkeypatch.setattr(inv, "_public_text", public_text)
+    report, session = _fu3_issue(monkeypatch, "/other/" * 100)
+    assert report.stop_reason == "wall-clock limit"
+    assert report.rounds == report.runs_used == 0
+    assert session.requests == []
+
+
+def test_fu3_02_refusal_masking_receives_deadline(monkeypatch):
+    deadlines = []
+
+    def public_text(value, roots=(), **kwargs):
+        deadlines.append(kwargs["deadline"])
+        return value
+
+    monkeypatch.setattr(inv, "_public_text", public_text)
+    inv._refuse(inv.InvestigationReport(), 1, "invalid row", roots=("/app",), deadline=12)
+    assert deadlines == [12, 12, 12]
+
+
+def test_fu3_02_admission_passes_deadline_to_refusal(monkeypatch):
+    deadlines = []
+
+    def refuse(*args, **kwargs):
+        deadlines.append(kwargs["deadline"])
+
+    monkeypatch.setattr(inv, "_refuse", refuse)
+    accepted, edited = inv._admit(SimpleNamespace(), {"old.py": "old"}, {},
+                                  inv.InvestigationReport(), 1, set(), set(), ("/app",), 12)
+    assert accepted == [] and edited
+    assert deadlines == [12]
