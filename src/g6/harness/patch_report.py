@@ -31,13 +31,17 @@ answered (recorded as given, not authenticated), its check's result on the patch
 result is among them. A case that fails is a reproduced finding too. Without that field the report is as it was.
 
 A list cut at its room ends with "and N more" and names the field that holds the rest. Text the repository or the
-caller wrote (node ids, paths, requirement text, messages, commands) is shown only inside code spans fenced against
-the backticks it holds, on one line, so it can neither break the Markdown nor read as G6's own words."""
+caller wrote (node ids, paths, requirement text, messages, commands) is generally shown inside fenced code spans.
+
+Known limit (wire-clarity review 3, finding #1): caller values can still format the report through legacy plain-text
+fields. This attribution-only 1.0 port does not establish a typed Markdown boundary or close that finding.
+Observation labels describe report provenance only; they grant no gate or evidence-issuer authority."""
 from __future__ import annotations
 
 import re
 
 from g6.core.git_name import shown
+from g6.harness.report_input import observation_records
 
 MAX_LINES = 41
 #: The third part the reports of V9's arm 3 must keep (the registered protocol's amendment A5).
@@ -180,13 +184,47 @@ def _words(text: str) -> str:
     return text
 
 
-def _at_base(assessment: dict) -> dict[str, str]:
+def _at_base(assessment: dict, runs: list[dict] | None = None) -> dict[str, str]:
     """Each stated check's own observation at the base commit, from the review's run there (empty when none ran), read
     by the review's one rule (``patch_review.at_base_observations``; review 4's finding 1): a set-up or teardown error
     there is no failure of the check, so it never shows the check exercises the change."""
     from g6.harness.patch_review import at_base_observations   # the one rule; patch_review imports this module lazily
 
-    return at_base_observations((assessment.get("scope") or {}).get("checks_run") or [])
+    if runs is None:
+        runs = (assessment.get("scope") or {}).get("checks_run") or []
+    return at_base_observations([run for run in runs if _observed(assessment, run)])
+
+
+def _observed(assessment: dict, item: dict | None = None) -> bool:
+    """Only the schema's observation positions attribute a report, never arbitrary nested flags."""
+    inherited = (assessment.get("scope") or {}).get("evidence_status", assessment.get("evidence_status"))
+    if item is not None:
+        return item.get("evidence_status", inherited) == "observed_by_g6"
+    return inherited == "observed_by_g6" and all(
+        one.get("evidence_status", inherited) == "observed_by_g6" for one in observation_records(assessment))
+
+
+_INERT = re.compile(r"(?:[A-Za-z0-9 ,.;:'()/?%-]|(?<=[A-Za-z0-9])_(?=[A-Za-z0-9]))+\Z")
+
+
+def _inert(value: object) -> str:
+    """Keep historical plain words and exact ints; fence other input values."""
+    if type(value) is int:
+        return str(value)
+    if isinstance(value, str) and value == value.strip() and _INERT.match(value):
+        return value
+    return code(value)
+
+
+def _assertion(item: dict) -> str:
+    verdict = item.get("verdict", item.get("result"))
+    if verdict in ("failed", "fail", "crashed", "timed_out", "run_inconsistent"):
+        return f"the agent reports {code(verdict)}; G6 did not run it"
+    passed = item.get("passed")
+    if passed is not None or verdict in ("pass", "passed"):
+        count = str(passed) if type(passed) is int else "an unspecified number"
+        return f"the agent reports {count} passed; G6 did not run it"
+    return f"the agent reports {code(item.get('verdict', item.get('result', 'a result')))}; G6 did not run it"
 
 
 def code(value: object, limit: int | None = 140, *, literal: bool = False, confirmed: bool = False) -> str:
@@ -226,6 +264,8 @@ def _headline(assessment: dict) -> str:
             "test_weakened", "runner_configuration_changed", "gate_shortcut") else "Test integrity is in doubt")
     else:
         plain = OUTCOMES.get(outcome, "The review gave no outcome")
+    if outcome == "supported_within_scope" and not _observed(assessment):
+        plain = "Agent-reported support; G6 did not run it"
     return f"**{plain}** ({outcome}). Qualified draft: merging needs your separate approval."
 
 
@@ -234,7 +274,7 @@ def _findings(assessment: dict) -> list[list[str]]:
 
     completion = assessment.get("completion") or {}
     defects = completion.get("defects_reproduced") or {}
-    items = [[f"- **Test integrity: {INTEGRITY.get(r['code'], 'the tests cannot be trusted')}** ({r['code']}): "
+    items = [[f"- **Test integrity: {INTEGRITY.get(r['code'], 'the tests cannot be trusted')}** ({_inert(r['code'])}): "
               f"{code(_words(str(r.get('detail', ''))))}", *([IGNORED_TO_DO] if r["code"] in TO_DO else [])]
              for r in assessment.get("reasons", []) if r.get("stage") == "integrity"]
     for found in defects.get("stated_and_repository_checks", []):
@@ -242,12 +282,23 @@ def _findings(assessment: dict) -> list[list[str]]:
         requirements = ", ".join(show(r) + _issuer(assessment, r, " ({})") for r in found.get("requirements", [])
                                  ) or "no stated requirement"
         reproduction = found.get("reproduction") or {}
-        head = (f"- **{FAILED.get(found.get('code'), 'A check failed')}** ({found.get('code')}) for {requirements}: "
+        head = (f"- **{FAILED.get(found.get('code'), 'A check failed')}** ({_inert(found.get('code'))}) for {requirements}: "
                 f"{show(found.get('check', ''))}")
-        if reproduction.get("kind") == "static":
+        if not _observed(assessment, found):
+            how = f"  - {_assertion(found)}; reported reproduction: {code(reproduction.get('node', found.get('check', '')))}."
+            if reproduction.get("kind") == "static":
+                first = (reproduction.get("imports") or [{}])[0]
+                how += (f" Reported import: {code(first.get('file', ''))} line {code(first.get('line', '?'))} "
+                        f"holds {code(first.get('text', ''))}"
+                        + (f"; reported linter: {code(reproduction['command'])}" if reproduction.get("command") else "")
+                        + ".")
+            elif found.get("code") == "confirmed_expectation_failed":
+                how += (f" Reported file: {code(reproduction.get('file', ''), 80)}; reported compiler origin: "
+                        f"{code('example.v1')} and the person's answer. Execution caution: {code(CAUTION)}")
+        elif reproduction.get("kind") == "static":
             imports = reproduction.get("imports") or [{}]
             first = imports[0]
-            how = (f"  - Read from the files, no code runs: {code(first.get('file', ''))} line {first.get('line', '?')} "
+            how = (f"  - Read from the files, no code runs: {code(first.get('file', ''))} line {_inert(first.get('line', '?'))} "
                    f"holds {code(first.get('text', ''))}; the base commit's files have no such import"
                    + (f"; the repository's own linter: {code(reproduction['command'])}" if reproduction.get("command")
                       else ""))
@@ -263,7 +314,13 @@ def _findings(assessment: dict) -> list[list[str]]:
     for found in defects.get("proposed_checks", []):
         reproduction = found.get("reproduction") or {}
         head = (f"- **{UNCONFIRMED.get(found.get('result'), 'A proposed check found a difference, not confirmed')}** "
-                f"({found.get('code')}) for {code(found.get('requirement', ''))}: {code(found.get('check', ''))}")
+                f"({_inert(found.get('code'))}) for {code(found.get('requirement', ''))}: {code(found.get('check', ''))}")
+        if not _observed(assessment, found):
+            items.append([head, f"  - {_assertion(found)}; reported reproduction: {code(reproduction.get('node', ''))}. "
+                          f"Reported file: {code(reproduction.get('file', ''), 80)}; reported result at the base commit: "
+                          f"{code(reproduction.get('at_base', 'not run'), 80)}. "
+                          f"The check is code someone other than G6 wrote. Execution caution: {code(CAUTION)}"])
+            continue
         if found.get("result") == "counterexample":
             base = "passes at the base commit, fails on the patch"
         elif str(reproduction.get("at_base", "not run")).startswith("not run"):
@@ -293,7 +350,9 @@ def _shown(assessment: dict) -> list[list[str]]:
     for item in (assessment.get("completion") or {}).get("demonstrated", []):
         checks = item.get("checks", [])
         line = f"- {code(item.get('requirement', ''), 40)} on " + ", ".join(code(c, 80) for c in checks)
-        if item.get("kind") != "preserve" and checks and all(base.get(c) in ("failed", "timed_out") for c in checks):
+        if not _observed(assessment, item):
+            line += ": " + _assertion(item)
+        elif item.get("kind") != "preserve" and checks and all(base.get(c) in ("failed", "timed_out") for c in checks):
             line += ": fails at the base commit, passes on the patch"
         items.append([line + _issuer(assessment, item.get("requirement"))])
     return items
@@ -322,6 +381,8 @@ def _base_words(outcomes: dict) -> str:
     """What the stated checks' run against the base commit's code shows: one that fails there exercises the change,
     one that passes there too may not, and one that could not run there shows neither."""
     total = len(outcomes)
+    if not total:
+        return "no stated check has an outcome at the base commit, so G6 cannot say whether they exercise the change"
     fail = sum(verdict in ("failed", "timed_out") for verdict in outcomes.values())
     passing = sum(verdict == "passed" for verdict in outcomes.values())
     unrun = total - fail - passing
@@ -355,7 +416,8 @@ def _proposed(assessment: dict) -> str:
     if not own:
         return ""
     shown = [f"{code(a['check'], 40)}" + (f" for {code(a['requirement'], 40)}" if a.get("requirement") else "")
-             + f": {PROPOSED.get(str(a.get('result')), code(a.get('result', ''), 30))}" for a in own[:3]]
+             + ": " + (PROPOSED.get(str(a.get('result')), code(a.get('result', ''), 30))
+                       if _observed(assessment, a) else _assertion(a)) for a in own[:3]]
     more = f", and {len(own) - 3} more ({code('assessment.completion.activities')})" if len(own) > 3 else ""
     return "the proposed checks and template instances, which never pass a requirement: " + ", ".join(shown) + more
 
@@ -373,8 +435,10 @@ def _steps(assessment: dict) -> list[str]:
     shown = []
     for run in runs[:3]:
         name = RUNS.get(run.get("check"), str(run.get("check", "")))
-        if run.get("check") == "stated checks at the base commit" and run.get("outcomes"):
-            shown.append(_base_words(_at_base({"scope": {"checks_run": [run]}})))
+        if not _observed(assessment, run):
+            shown.append(f"{_inert(name)}: {_assertion(run)}; reported verdict: {code(run.get('verdict', ''), 30)}")
+        elif run.get("check") == "stated checks at the base commit" and run.get("outcomes"):
+            shown.append(_base_words(_at_base(assessment, [run])))
         elif run.get("verdict") == "run_inconsistent":   # the owner's ruling (2026-10-29): said plainly, no accusation
             shown.append(f"{name}: passed by pytest's own count, but the process exited with an error afterwards "
                          f"({code('run_inconsistent')}), so they are not counted as passed")
@@ -397,13 +461,17 @@ def _steps(assessment: dict) -> list[str]:
                                if str(r.get("stage", "")).startswith(stage.get(outcome, "-"))))
     rule = RULES.get(outcome, "") + (f" ({', '.join(codes[:4])}" + (", ..." if len(codes) > 4 else "") + ")"
                                      if codes else "")
+    gate_words = OUTCOMES.get(outcome, outcome.replace('_', ' '))
+    if outcome == "supported_within_scope" and not _observed(assessment):
+        gate_words = "Agent-reported support"
+        rule = "the agent reports support within the stated scope; G6 did not run it"
     return [f"- **Proposed:** the patch {code(str(scope.get('artifact_digest', ''))[:12])} on base "
             f"{code(str(scope.get('base_commit', ''))[:12])}, {len(requirements)} requirement(s); checks from "
             f"{', '.join(who)}.",
             f"- **Tested:** {ran}; isolation {code(backend or 'none')}; {float(scope.get('seconds') or 0):.1f} "
             f"seconds" + (f"; {passed_over}" + (f" and {len(skipped) - 2} more not run" if len(skipped) > 2 else "")
                           if skipped else "") + ".",
-            f"- **Gate:** {OUTCOMES.get(outcome, outcome.replace('_', ' '))} ({outcome}): {rule}{_gate_note(assessment)}.",
+            f"- **Gate:** {gate_words} ({outcome}): {rule}{_gate_note(assessment)}.",
             "- **Approve:** waiting for you: merging needs your separate approval."]
 
 
@@ -452,7 +520,7 @@ def _confirmed(assessment: dict) -> list[list[str]]:
                       f"{show(bq.shown_outcome(outcomes.get(option)), 120)} (question SHA-256 "
                       f"{show(_question_sha256(question), 70)}), scope shown in full below, answered "
                       f"by {show(answer.get('answered_by', ''), 60)} (recorded as given, not authenticated); "
-                      f"{CONFIRMED_RESULT.get(check.get('result'), 'its check gave no result')}; "
+                      f"{CONFIRMED_RESULT.get(check.get('result'), 'its check gave no result') if _observed(assessment, check) else _assertion(check)}; "
                       f"the evidence issuer: {show(issuer, 120)}; Scope (exact text): "
                       f"{show(scope, None, literal=True)}. "
                       + _execution_limit()])
@@ -483,16 +551,55 @@ def render(assessment: dict) -> str:
     return "\n".join(lines)
 
 
+def _set_lines(loop: dict, one: dict) -> list[str]:
+    """Attribute a probe set independently of the other sets in its loop."""
+    if _observed(loop, one):
+        kind = "hidden from the agent" if one.get("hidden") else "the agent could read it"
+        return [f"- Left out {code(one['label'])} ({kind}): {code(one['left_out'], 200)}" if one.get("left_out") else
+                f"- Ran {code(one['label'])} ({kind}): {_inert(one.get('ran'))} probes.",
+                *[f"  - Refused: {code(why, 200)}" for why in (one.get("refused") or [])[:2]]]
+    return [f"- Reported set {code(one.get('label'))}: {code(one.get('ran', 0))} probes; "
+            f"left out: {code(one.get('left_out', ''))}. Reported visibility: "
+            + ("hidden from the agent." if one.get('hidden') else "the agent could read it.")
+            + " G6 did not run it."
+            + "".join(f" Reported refusal: {code(why, 200)}." for why in (one.get('refused') or [])[:2])]
+
+
 def _loop_lines(loop: dict) -> list[str]:
     """What the completion loop did. Its probes are a model's, so they speak only to what they tried: nothing here says
     the patch is right, and what they never touched stays in the review's list of what is not established."""
     sets, failing = loop.get("sets") or [], loop.get("failing") or []
+    if not _observed(loop) or any(type(one.get("ran")) is not int for one in sets):
+        critic = loop.get("critic")
+        return ["## What the completion loop reported",
+                ("- Each set below is attributed separately; reported probes were not run by G6."
+                 if any(_observed(loop, one) for one in sets) else
+                 "- The agent reports probe results; G6 did not run it."),
+                f"- Reported reason: {code(loop.get('reason'))}.",
+                f"- Reported repairs: {code(loop.get('repairs'))} of at most {code(loop.get('max_repairs'))}.",
+                *([f"- Reported probes: {code(sum(one['ran'] for one in sets))}; "
+                   f"still failing: {code(len(failing))}. This does not show the patch is right."]
+                  if all(type(one.get('ran')) is int for one in sets) else []),
+                *([f"- Reported boundary: {code(loop['boundary'])}; scratch copies with no network."]
+                  if loop.get('boundary') else []),
+                *([f"- Reported late sets: {', '.join(code(one['label']) for one in sets if one.get('late'))}; "
+                   f"after the agent stopped: {code(loop.get('late_because'), 200)}."]
+                  if any(one.get('late') for one in sets) else []),
+                f"- {PARENT_RULE}",
+                *_note_lines(loop.get("reviewer_notes") or {}),
+                *_cut([_set_lines(loop, one) for one in sets], BUDGET['findings'], 'loop.sets'),
+                "- Reported reviewer: none." if critic is None else
+                f"- Reported reviewer error: {code(critic['error'], 200)}" if critic.get('error') else
+                f"- Reported reviewer verdict: {code(critic.get('verdict'))}.",
+                *_cut([[f"- Reported failing probe: {code(case, 200)}."] for case in failing],
+                      BUDGET['findings'], 'loop.failing'),
+                "", "A model wrote these probes, so none of them passes a requirement."]
     ran = sum(one["ran"] for one in sets)
     result = (f"{len(failing)} still fail, of {ran} probes that ran" if failing else
               f"no counterexample found in {ran} probes; that does not show the patch is right" if ran else
               "no probe ran, so the loop says nothing for or against the patch")
     lines = ["## What the completion loop tested",
-             f"- **Stopped:** {code(loop.get('reason'))}, after {loop.get('repairs')} of at most {loop.get('max_repairs')} "
+             f"- **Stopped:** {code(loop.get('reason'))}, after {_inert(loop.get('repairs'))} of at most {_inert(loop.get('max_repairs'))} "
              "repairs.", f"- **Result:** {result}."]
     if ran and loop.get("boundary"):   # the review below ran no test of its own, so its isolation says nothing of these
         lines.append(f"- **Boundary:** the probes ran inside {code(loop['boundary'])}, in scratch copies with no network.")
@@ -573,15 +680,52 @@ def _latest(reviews: list[dict], file: str) -> str | None:
     return next((run["results"][file] for run in reversed(reviews) if file in run["results"]), None)
 
 
+def _review_record_lines(loop: dict, one: dict) -> list[str]:
+    """Keep each review's details and attribution without drawing a conclusion about the whole loop."""
+    observed = _observed(loop, one)
+    prefix = "" if observed else "Reported "
+    head = (f"- {prefix}review {code(one.get('n'))}: {code(one.get('rule'))}; "
+            f"{code(one.get('file'))}. {prefix}reviewer verdict: {code(one.get('verdict'))}."
+            + (" G6 observed this review." if observed else " G6 did not run it."))
+    head += "".join(f" {prefix}{label}: {code(one[field], limit)}."
+                    for field, label, limit in (("why", "reviewer reason", 300),
+                                                ("error", "reviewer error", 200),
+                                                ("unrun", "unrun reason", 200),
+                                                ("claimed", "first rejected claim", 200),
+                                                ("told", "retry explanation (reviewer told once and answered again)", 200),
+                                                ("masked", "masking count", 140)) if one.get(field))
+    return [head, *[f"  - {code(test)}: " + (
+        "G6 observed its test passes on the patch." if observed and result == "passed" else
+        f"G6 observed {code(result)}." if observed else f"{_assertion({'result': result})}.")
+        for test, result in (one.get('results') or {}).items()]]
+
+
 def _review_lines(loop: dict) -> list[str]:
     """What the review-until-clean loop did, reproduced findings first: what was found, what was fixed, what stayed open.
     A finding is a reviewer's case that failed at the parent and on the patch (``PARENT_RULE``); any other failing case is
     a note. A finding stays open at the cap, or when the agent rejects it, and an open finding is no ruling on the patch:
     nothing here says it is right or wrong."""
     reviews = loop.get("reviews") or []
+    notes = {**legacy_review_notes(reviews), **(reviews[-1].get("notes") or {} if reviews else {})}
+    if not _observed(loop) or any(type(one.get("masked", 0)) is not int for one in reviews):
+        return ["## What the reviews reported",
+                ("- Each review below is attributed separately; reported results were not run by G6."
+                 if any(_observed(loop, one) for one in reviews) else
+                 "- The agent reports review results; G6 did not run it."),
+                f"- {PARENT_RULE}",
+                *_note_lines(notes),
+                f"- Reported reason: {code(loop.get('reason'))}.",
+                *([f"- Reported ending: {code(loop['ending'])}."] if loop.get('ending') else []),
+                f"- Reported reviews: {code(len(reviews))}; repairs: {code(loop.get('repairs'))} "
+                f"of at most {code(loop.get('max_repairs'))}.",
+                *([f"- The agent's reported reason for leaving the code unchanged: {code(loop['left'], 300)}."]
+                  if loop.get('left') else []),
+                *([f"- Reported boundary: {code(loop['boundary'])}."] if loop.get('boundary') else []),
+                *_cut([_review_record_lines(loop, one) for one in reviews],
+                      BUDGET['findings'], 'loop.reviews'),
+                "", "## What this loop does not show", *LOOP_LIMITS]
     fixed, still = findings(reviews)
     last, count = reviews[-1]["results"] if reviews else {}, len(fixed) + len(still)
-    notes = {**legacy_review_notes(reviews), **(reviews[-1].get("notes") or {} if reviews else {})}
     lines = ["## What the reviews found"]
     if loop.get("ending"):
         lines.append(f"- **Ending:** {code(loop['ending'])}: {ENDINGS[loop['ending']]}.")
@@ -607,7 +751,7 @@ def _review_lines(loop: dict) -> list[str]:
         lines.append(f"- **No clean review:** {reason}" + (f": {code(error, 200)}." if error else "."))
     lines += ["", "## How the loop ran", f"- {PARENT_RULE}",
               f"- **Stopped:** {code(loop.get('reason'))}, after {len(reviews)} review{'s' if len(reviews) != 1 else ''} and "
-              f"{loop.get('repairs')} of at most {loop.get('max_repairs')} repairs."]
+              f"{_inert(loop.get('repairs'))} of at most {_inert(loop.get('max_repairs'))} repairs."]
     if reviews:
         lines.append(f"- A reviewer from another model family read the patch {_times(len(reviews))}: "
                      + ", ".join(code(one.get("verdict")) for one in reviews) + ".")
