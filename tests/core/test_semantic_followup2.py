@@ -224,7 +224,8 @@ def test_legacy_folder_lock_failure_preserves_current_record(lane_files, monkeyp
     lock.write_text('', encoding='utf-8')
     with open(lock, 'r+b'):
         reply = lifecycle.delete(project, scope='project', by='Fixture', now=T0)
-    assert reply['status'] == 'incomplete' and reply['removed'] == 0
+    # LEAD NOTE 2026-12-02 (ruling LC4-3)
+    assert reply['status'] == 'incomplete' and reply['removed'] == 1
     assert old.root.exists()
     assert current.run_chain(TASK, current_run).path.exists()
     assert not lifecycle.receipts(project)
@@ -491,3 +492,185 @@ def test_filesystem_root_binds_without_an_extra_separator(lane_files):
         text, refs = semantic.read_text(note, (root,))
     assert text == 'ledger origin'
     assert {r.source_id for r in refs} == {cloud.repository_source(root)}
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='Windows repository id upgrade')
+@pytest.mark.parametrize('failure', ['unopenable', 'TypeError', 'ValidationError', 'OSError'])
+def test_legacy_lookup_exception_deletes_current_before_refusing(lane_files, monkeypatch, failure):
+    """LC4-1/2: every ordinary legacy lookup failure leaves current deletion intact and tells the truth."""
+    from pydantic import BaseModel, ValidationError
+    from g6._context_engine import _engine as engine
+    from g6._context_engine._registry import ProjectStore, Refused, STATE
+    from tests.knowledge.corpus import SUBJECTS
+    from tests.knowledge.corpus.rig import make
+
+    rig = make(lane_files, monkeypatch, name='Repo')
+    source = rig.add(backends=())['source']
+    old = ProjectStore(replace(rig.binding, project=legacy_id(rig.project)))
+    if failure == 'unopenable':
+        old.path.mkdir(parents=True)
+        error_class = 'OperationalError'
+    else:
+        class Row(BaseModel):
+            count: int
+
+        try:
+            Row(count='malformed')
+        except ValidationError as exc:
+            malformed = exc
+        error = {'TypeError': TypeError(str(old.path)), 'ValidationError': malformed,
+                 'OSError': OSError(str(old.path))}[failure]
+        lookup = ProjectStore.registration
+
+        def broken(store, ident):
+            if store.binding.project == old.binding.project:
+                raise error
+            return lookup(store, ident)
+
+        monkeypatch.setattr(ProjectStore, 'registration', broken)
+        error_class = failure
+    for _ in range(2):
+        with pytest.raises(Refused) as refused:
+            engine.delete(rig.local('delete'), source, complete=True, attribution='Fixture')
+        assert refused.value.code == STATE
+        reason = refused.value.reason
+        assert 'deleted' in reason and 'removed from search' in reason
+        assert 'before the upgrade' in reason and error_class in reason
+        assert 'not reported complete' in reason
+        assert 'run the deletion again' not in reason and 'verified' not in reason.lower()
+        assert str(old.path) not in reason
+        assert ProjectStore(rig.binding).registration(source).state == 'deleted'
+        assert not rig.items(SUBJECTS[0])
+
+
+def _lane_both_records(lane_files, monkeypatch):
+    from tests.workflow.kit import started
+
+    monkeypatch.setenv('G6_HOME', str(lane_files / 'home'))
+    monkeypatch.setenv('G6_WORKFLOW_RECORD', 'on')
+    repo = lane_files / 'Repo'
+    repo.mkdir()
+    project = record.project_id(repo)
+    current, old = record.ProjectRecord(project), record.ProjectRecord(legacy_id(repo))
+    current_run = started(current, 'new-session')
+    old_run = started(old)
+    return project, current, current_run, old, old_run
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='Windows held files and repository id upgrade')
+def test_current_failure_counts_legacy_removal_and_retry_counts_only_retry(lane_files, monkeypatch):
+    """LC4-3 and L4: an early return is required for a CURRENT failure too."""
+    from tests.workflow.kit import T0, TASK
+
+    project, current, current_run, old, old_run = _lane_both_records(lane_files, monkeypatch)
+    with open(current.run_chain(TASK, current_run).path, 'r+b'):
+        reply = lifecycle.delete(project, scope='project', by='Fixture', now=T0)
+    assert reply['status'] == 'incomplete'
+    assert not old.root.exists() and reply['removed'] > 0
+    assert 'pre-upgrade record' in reply['why'] and 'removed' in reply['why']
+    assert 'no receipt' in reply['why'].lower() and 'receipt' not in reply
+    assert os.path.lexists(current.run_chain(TASK, current_run).path)
+    again = lifecycle.delete(project, scope='project', by='Fixture', now=T0)
+    assert again['status'] == 'deleted' and again['removed'] > 0
+    assert 'this run' in again['why']
+    assert again['receipt'] == lifecycle.receipts(project)[-1]
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='Windows held files and repository id upgrade')
+def test_legacy_folder_failure_counts_removed_content_and_names_kept_receipt(lane_files, monkeypatch):
+    """LC4-3: the final rmtree may fail after _delete_one already removed legacy content."""
+    from tests.workflow.kit import T0, TASK
+
+    project, current, current_run, old, old_run = _lane_both_records(lane_files, monkeypatch)
+    lock = old.root / ('held' + policy.LOCK)
+    lock.write_text('', encoding='utf-8')
+    with open(lock, 'r+b'):
+        reply = lifecycle.delete(project, scope='project', by='Fixture', now=T0)
+    assert reply['status'] == 'incomplete' and reply['removed'] > 0
+    assert not os.path.lexists(old.run_chain(TASK, old_run).path)
+    assert os.path.lexists(current.run_chain(TASK, current_run).path)
+    assert 'pre-upgrade record' in reply['why'] and 'partly removed' in reply['why']
+    kept = lifecycle.receipts(old.project)
+    if kept:
+        assert reply['receipt'] in kept and 'receipt is still kept' in reply['why']
+    else:
+        assert 'receipt' not in reply and 'no receipt' in reply['why'].lower()
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='Windows repository id upgrade')
+def test_success_reply_carries_the_receipt_that_survives(lane_files, monkeypatch):
+    """L3: appending legacy-first results returns the legacy receipt that rmtree removed."""
+    from tests.workflow.kit import T0
+
+    project, current, current_run, old, old_run = _lane_both_records(lane_files, monkeypatch)
+    reply = lifecycle.delete(project, scope='project', ident=project, by='Fixture', now=T0)
+    assert reply['status'] == 'deleted' and not old.root.exists()
+    assert reply['receipt'] == lifecycle.receipts(project)[-1]
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='Windows repository id upgrade')
+def test_mcp_partial_workflow_deletion_reports_progress(lane_files, monkeypatch, accepted_cloud_dialog):
+    pytest.importorskip('fastmcp')
+    import json
+    from g6.mcp import build_server
+    from tests.workflow.kit import TASK, call
+
+    project, current, current_run, old, old_run = _lane_both_records(lane_files, monkeypatch)
+    accepted_cloud_dialog(record.workflow_source(project), 'openai:codex', text='workflow record')
+
+    async def handler(message, response_type, params, context):
+        return {'confirm': 'delete', 'name': 'Fixture'}
+
+    with open(current.run_chain(TASK, current_run).path, 'r+b'):
+        reply = call(build_server(), 'g6_workflow_delete',
+                     {'repo': str(lane_files / 'Repo'), 'scope': 'project'}, handler=handler)
+    assert reply['result']['status'] == 'incomplete' and reply['result']['removed'] > 0
+    said = json.dumps(reply)
+    assert 'Part of the record was deleted' in said and 'deletion is not complete' in said
+    assert 'Nothing was deleted' not in said
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='Windows repository id upgrade')
+def test_mcp_deletes_legacy_only_registration_without_granting_new_reads(lane_files, monkeypatch):
+    pytest.importorskip('fastmcp')
+    from g6._context_engine._registry import ProjectStore
+    from g6._context_engine._scope import consent_scope
+    from g6.mcp import build_server
+    from tests.core.test_mcp_knowledge import Dialog, call
+    from tests.knowledge.corpus import SUBJECTS
+    from tests.knowledge.corpus.rig import make, serve
+
+    rig = make(lane_files, monkeypatch, name='Repo')
+    serve(rig, monkeypatch)
+    current = rig.binding
+    rig.binding = replace(current, project=legacy_id(rig.project))
+    source = rig.add(backends=())['source']
+    old = ProjectStore(rig.binding)
+    rig.binding = current
+    assert not rig.items(SUBJECTS[0])
+    dialog = Dialog()
+    reply = call(build_server(), 'g6_knowledge_delete', {'source': source, 'complete': True}, dialog).data
+    assert reply['ok'] is True and old.registration(source).state == 'deleted'
+    assert dialog.questions
+    assert not rig.items(SUBJECTS[0])
+    assert not cloud.is_granted(consent_scope(source), 'anthropic:claude_code')
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='Windows repository id upgrade')
+def test_mcp_unknown_source_with_unreadable_legacy_registry_refuses_source(lane_files, monkeypatch):
+    pytest.importorskip('fastmcp')
+    from g6._context_engine._registry import ProjectStore
+    from g6.mcp import build_server
+    from tests.core.test_mcp_knowledge import Dialog, call
+    from tests.knowledge.corpus.rig import make, serve
+
+    rig = make(lane_files, monkeypatch, name='Repo')
+    serve(rig, monkeypatch)
+    old = ProjectStore(replace(rig.binding, project=legacy_id(rig.project)))
+    old.path.mkdir(parents=True)
+    dialog = Dialog()
+    reply = call(build_server(), 'g6_knowledge_delete', {'source': 'src-unknown'}, dialog).data
+    assert reply['ok'] is False and 'G6_E_KNOWLEDGE_SOURCE' in reply['error']
+    assert 'earlier registry could not be checked' in reply['error']
+    assert 'OperationalError' in reply['error'] and str(old.path) not in reply['error']
+    assert not dialog.questions
