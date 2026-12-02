@@ -341,7 +341,7 @@ def test_review_report_keeps_agents_reason_inert_and_attributed(status, left):
     "confirmed-reproduction", "stated-reproduction", "regression-reproduction", "base-run",
     "run", "activity", "demonstrated", "confirmed-expectation",
 ])
-def test_cr3_asserted_records_keep_every_detail_shown_by_observed_renderer(kind):
+def test_cr3_asserted_records_keep_every_detail_shown_by_observed_renderer(kind, *, review_count=1):
     """Use the observed renderer as the detail inventory, independently of observation_records()."""
     from copy import deepcopy
     from dataclasses import asdict
@@ -391,6 +391,8 @@ def test_cr3_asserted_records_keep_every_detail_shown_by_observed_renderer(kind)
                           "error": marker("critic_error") if kind == "critic-error" else ""}
     elif kind in ("review-loop", "reviewer-claim"):
         loop["reviews"] = [review]
+        if review_count == 2:
+            loop["reviews"].append(dict(review, n=149, verdict="none", told="", masked=0))
         if kind == "reviewer-claim":
             review["observations"] = {}
             review["results"] = {file: "did not run"}
@@ -466,23 +468,48 @@ def test_cr3_asserted_records_keep_every_detail_shown_by_observed_renderer(kind)
                 groups["record"] = text.split("## " + title + "\n", 1)[1].split("\n## ", 1)[0]
             return groups
         group = "loop"
+        reviews = loop.get("reviews") or []
+        note_counts = {}
+        note_attribution = next((line for line in text.splitlines()
+                                 if line == "- The agent reports review results; G6 did not run it."), "")
         for line in text.splitlines():
             if line == "FINAL REVIEW" or line == "## What this loop does not show":
                 break
             if line.startswith(("- **Checked:**", "- **Asserted:**", "- **Inferred:**", "- **Not checked:**",
                                 "- **Next check:**")):
                 continue
-            if line.startswith("- **No clean review:**"):
+            if line.startswith("- **No clean review:**") and len(re.findall(span_pattern, line)) > 1:
                 line, _, review_error = line.rpartition(": ")
-                groups["review"] = groups.get("review", "") + "\n" + review_error
+                key = ("review", str(reviews[-1]["n"]))
+                groups[key] = groups.get(key, "") + "\n" + review_error
             if line.startswith("- **Note:**"):
-                group = "review"
+                identity = re.findall(span_pattern, line)
+                identity = tuple(span.strip() for _, span in identity[:2])
+                note_counts[identity] = note_counts.get(identity, 0) + 1
+                group = ("note", *identity, note_counts[identity])
+                groups.setdefault(group, note_attribution)
             elif line.startswith(("- Ran ", "- Left out ", "- Reported set ")):
                 group = "set"
             elif "reviewer from another model family" in line or line.startswith("- Reported reviewer"):
-                group = "review" if "reviews" in loop else "critic"
-            elif line.startswith(("- **Open:**", "- **Fixed:**", "- Review ", "- Reported review ", "- **Masked:**")):
-                group = "review"
+                if reviews and line.startswith("- A reviewer from another model family read the patch "):
+                    verdicts = re.findall(span_pattern, line)
+                    assert len(verdicts) == len(reviews), (kind, "unrecognised review summary", line)
+                    summary = re.sub(span_pattern, "<value>", line)
+                    assert re.fullmatch(r"- A reviewer from another model family read the patch "
+                                        r"(?:once|twice|\d+ times): <value>(?:, <value>)*\.", summary), (
+                                            kind, "observed details missing: unrecognised review summary", line)
+                    for one, (fence, verdict) in zip(reviews, verdicts, strict=True):
+                        key = ("review", str(one["n"]))
+                        groups[key] = groups.get(key, "") + (
+                            f"\n- A reviewer from another model family read the patch once: {fence}{verdict}{fence}.")
+                    continue
+                group = ("review", str(reviews[0]["n"])) if reviews else "critic"
+            elif match := re.match(r"- (?:\*\*(?:Open|Fixed):\*\* review|Review|Reported review) `?(\d+)`?(?=:| )", line):
+                group = ("review", match[1])
+            elif line.startswith("- **Masked:**"):
+                owners = [one for one in reviews if one.get("masked")]
+                assert len(owners) == 1, (kind, "unrecognised masking summary", line)
+                group = ("review", str(owners[0]["n"]))
             elif line.startswith("- Reported failing probe:") or marker("failing_probe") in line:
                 group = "probe"
             elif not line.startswith("  "):
@@ -491,6 +518,80 @@ def test_cr3_asserted_records_keep_every_detail_shown_by_observed_renderer(kind)
         return groups
 
     span_pattern = r"(?<!`)(`+)(?!`)(.*?)\1(?!`)"
+
+    # Fixed framing, with spans and scalars masked, is not a detail exemption.
+    # Scalars, spans and prose-valued details are inventoried below. Any new
+    # residual prose must be inventoried too, or fail with its original line.
+    framing = (
+        "  - Read from the files, no code runs: <value> line <number> holds <value>; "
+        "the base commit's files have no such import; the repository's own linter: <value>",
+        "  - Refused: <value>",
+        "  - Reproduce: <value>; not run at the base commit. G6 ran it with its own isolating options; "
+        "the exact command is in <value> (<value>).",
+        "  - Reproduce: <value>; passes at the base commit, fails on the patch. G6 ran it with its own "
+        "isolating options; the exact command is in <value> (<value>).",
+        "  - Reproduce: write its text (in <value>) to <value>, then <value>. G6 compiled it from <origin> "
+        "and the person's answer. G6 ran it with its own isolating options; the exact command is in "
+        "<value> (<value>). Read it before you run it, or run it in a container.",
+        "  - Reproduce: write its text (in <value>) to <value>, then <value>; at the base commit: <value>. "
+        "G6 ran it with its own isolating options; the exact command is in <value> (<value>). The check is "
+        "code someone other than G6 wrote: Read it before you run it, or run it in a container.",
+        "  - The reviewer's reasons: <value>",
+        "## How the loop ran", "## Probes that still fail", "## What the completion loop tested",
+        "## What the reviews found",
+        "- **A case the person confirmed fails** (confirmed_expectation_failed) for <value>: <value> Not labelled by you.",
+        "- **A proposed check fails on the patch, not confirmed** (confirmed_expectation_failed) for <value>: "
+        "<value> Not labelled by you.",
+        "- **A stated check failed** (check_failed) for <value>: <value> Not labelled by you.",
+        "- **A test of the changed code fails** (derived_test_regressed) for <value>: <value> Not labelled by you.",
+        "- **Boundary:** the probes ran inside <value>, in scratch copies with no network.",
+        "- **Boundary:** the reviewers' tests ran inside <value>, in scratch copies with no network.",
+        "- **Caught:** not recorded.",
+        "- **Ending:** <value>: a reviewer's case fails at the parent and on the patch, "
+        "and the agent left the code as it was.",
+        "- **Found:** <number> reproduced, each a reviewer's case that failed at the parent and on the patch.",
+        "- **Found:** no reviewer's case failed at the parent and on the patch.",
+        "- **Masked:** G6 put <value> in place of <number> values that look like secrets before the reviewer "
+        "read the patch, so none was sent, and none was reviewed.",
+        "- **Needs you:** merging. No recorded events for this call.",
+        "- **No clean review:** <value>", "- **No clean review:** <value>.", "<value>.",
+        "- **Not the loop the worked examples measured:** <value> ran after the agent stopped, "
+        "not before it started: <value>.",
+        "- **Note:** <value> (<value>): <value>.",
+        "- **Open:** review <number>: <value>; its test <value> fails. Not labelled by you.",
+        "- **Repaired:** not observed. Open: not recorded. Left by the agent: not recorded.",
+        "- **Result:** <number> still fail, of <number> probes that ran.",
+        "- **Result:** no counterexample found in <number> probes; that does not show the patch is right.",
+        "- **Result:** no probe ran, so the loop says nothing for or against the patch.",
+        "- **Stopped:** <value>, after <number> of at most <number> repairs.",
+        "- **Stopped:** <value>, after <number> review and <number> of at most <number> repairs.",
+        "- **Stopped:** <value>, after <number> reviews and <number> of at most <number> repairs.",
+        "- **Tested:** <number> of the <number> stated checks fails at the base commit (it exercises the change), "
+        "<number> passes there too (it may not exercise the change), <number> could not run there",
+        "- **Tested:** <check>: <value>",
+        "- **Tested:** the proposed checks and template instances, which never pass a requirement: "
+        "<value> for <value>: <value>",
+        "- **The agent left the code as it was.** Its reason: <value>.",
+        "- **The patch adds an import a stated contract forbids** (forbidden_dependency_added) for "
+        "<value>: <value> Not labelled by you.",
+        "- <value>", "- <value> on <value>",
+        "- <value>: the person chose <value>, <value> (question SHA-256 <value>), scope shown in full below, "
+        "answered by <value> (recorded as given, not authenticated); its check gave no result; the evidence issuer: "
+        "<value>; Scope (exact text): <value>. Code under test runs in the same process as the bootstrap and can "
+        "shape its own observed outcome, as with any test run.",
+        "- A reviewer from another model family read the patch once: <value>.",
+        "- Left out <value> (hidden from the agent): <value>",
+        "- No reviewer from another model family read the patch.",
+        "- Parent rule: a reviewer's case is a finding only when it fails at the parent and still fails on the "
+        "patch. A case that fails only on the patch, or whose parent run gave no usable result, is a note, never "
+        "sent back as a defect.",
+        "- Ran <value> (hidden from the agent): <number> probes.",
+        "- Review <number> first named a defect, <value>, but its test would not run: <value>. "
+        "The reviewer was told once, and answered again.",
+        "- Review <number> named a defect but showed no failure: <value>; its test would not run: <value>.",
+        "- The reviewer from another model family did not finish: <value>",
+        "A model wrote these probes, so none of them passes a requirement.",
+    )
 
     def displayed(clause):
         """Inventory rendered spans and plain scalar/detail clauses, including unknown new spans.
@@ -517,15 +618,40 @@ def test_cr3_asserted_records_keep_every_detail_shown_by_observed_renderer(kind)
         details.update(re.findall(r"; (the base commit's files have no such import)", plain))
         details.update(re.findall(r"G6 compiled it from (\S+) and", plain))
         details.update(re.findall(r"(Read it[^\n]+?container\.)", plain))
-        # A newly added labelled detail need not already use code(), or carry a
-        # fixture marker. Read its value from the line, so it cannot disappear
-        # merely because the test has never seen its label or value before.
+        unrecognised = []
         for line in clause.splitlines():
-            if re.search(span_pattern, line) or line.startswith("- Parent rule:"):
+            if not line.strip():
                 continue
-            labelled = re.fullmatch(r"- [A-Za-z][A-Za-z -]+: (.+)", line)
+            if any(token in line for token in ("<value>", "<number>", "<origin>", "<check>")):
+                unrecognised.append(line)
+                continue
+            residual = re.sub(span_pattern, "<value>", line)
+            residual = re.sub(r"(?<![\w.-])\d+(?![\w.])", "<number>", residual)
+            residual = re.sub(r"(?<=G6 compiled it from )\S+(?= and)", "<origin>", residual)
+            if kind == "run" and residual.startswith("- **Tested:** "):
+                check = re.match(r"- \*\*Tested:\*\* (.+?): (?=`)", line)
+                assert check, (kind, "observed details missing: unrecognised", line)
+                check = check[1]
+                details.add(check)
+                residual = residual.replace(re.sub(span_pattern, "<value>", check), "<check>", 1)
+            # Consume exact framing only. Appended prose on a mixed code/prose
+            # line remains, even when all its original spans were inventoried.
+            for frame in sorted(framing, key=len, reverse=True):
+                if residual == frame or residual.startswith(frame + " "):
+                    residual = residual[len(frame):].strip()
+                    break
+            if not residual:
+                continue
+            labelled = re.fullmatch(r"(?:- )?[A-Za-z][A-Za-z -]+(?:: | is )(.+?)\.?", residual)
             if labelled:
-                details.add(labelled[1].removesuffix("."))
+                detail = labelled[1]
+                if "<value>" not in detail and "<number>" not in detail:
+                    details.add(detail)
+                elif detail not in ("<value>", "<number>"):
+                    unrecognised.append(line)
+            else:
+                unrecognised.append(line)
+        assert not unrecognised, (kind, "observed details missing from inventory: unrecognised", unrecognised)
         if kind == "base-run":
             details.add(clause.split("- **Tested:** ", 1)[1].strip())
         return details
@@ -544,6 +670,11 @@ def test_cr3_asserted_records_keep_every_detail_shown_by_observed_renderer(kind)
         unfenced = sorted(detail for detail in details if not any(detail in span for span in spans))
         assert not unfenced, (kind, record, "reported details must be fenced", unfenced)
         assert re.search(r"reported|reports|G6 did not run it", reported, re.IGNORECASE), (kind, record, reported)
+        for detail in details:
+            lines = [line for line in reported.splitlines() if detail in line]
+            assert any(re.search(r"reported|reports|G6 did not run it", line, re.IGNORECASE)
+                       or record != "loop"
+                       for line in lines), (kind, record, "reported detail lacks attribution", detail, lines)
     assert inventoried, (kind, "the observed control must exercise real details")
 
 
