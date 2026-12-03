@@ -144,6 +144,9 @@ WRITERS = {
     ("session_store", "reserve_sequence"): "admitted",   # the session index: a position is kept before an event
     ("session_store", "bind_current_task"): "admitted",  # an accepted prompt changes its task under the writer gate
     ("session_store", "close_session"): "admitted",
+    # LEAD NOTE 2026-12-03 (rc-0.4.0 merge of #70): W4R3-1 (5e855798) added bind_current_task without a row here;
+    # it calls admit(path) before its locks and its write, as close_session does.
+    ("session_store", "bind_current_task"): "admitted",   # accepted prompt binding updates the session index
     ("typed_writer", "append_typed"): "admitted",   # the one typed writer: the switch, then its two locks
     ("typed_writer", "_append"): "read",            # reached only after append_typed's switch: the index lock, to read
     ("typed_writer", "_withdraw_reservation"): "removal",   # the writer takes back a reservation for a run that went

@@ -319,4 +319,10 @@ def test_full_reply_and_report_each_outcome_keep_every_text_leaf(tmp_path, monke
         # rc030-card: the frozen producer predates the card field and the card block in the report.
         actual["assessment"].pop("card")
         actual["assessment"]["report"] = _without_card(actual["assessment"]["report"])
+        # LEAD NOTE 2026-12-02 (ruling CL-1, clarity port P3): renew the frozen producer's expectation with the explicit observation leaves.
+        from g6.harness.report_input import observation_records
+        expected["assessment"]["evidence_status"] = "observed_by_g6"
+        for record in [*expected["evidence"], *observation_records(expected["assessment"])]:
+            record["evidence_status"] = "observed_by_g6"
+        # LEAD NOTE 2026-12-02 (ruling CL-1, clarity port P3): compare every leaf, including the new observation labels.
         same(actual, expected)
