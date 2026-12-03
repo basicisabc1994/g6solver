@@ -1,0 +1,293 @@
+"""Independent roster checker. Standard library only; see RUN.md for formats."""
+from __future__ import annotations
+
+import argparse
+import csv
+import hashlib
+import io
+import importlib.util
+import json
+import re
+from collections import Counter
+from decimal import Decimal, InvalidOperation
+from pathlib import Path
+
+RULES = ("input", "coverage", "availability", "daily_limit", "weekly_limit", "rest", "barista")
+
+
+def money(value):
+    """Reject non-finite, negative and sub-cent monetary claims."""
+    try:
+        result = Decimal(str(value))
+        if not result.is_finite() or result < 0 or result != result.quantize(Decimal("0.01")):
+            raise ValueError("money must be nonnegative, finite and in whole cents")
+        return result
+    except InvalidOperation as exc:
+        raise ValueError("invalid money") from exc
+
+
+def parse_roster(text):
+    """Read one CSV/JSON roster or one Markdown table, preserving duplicate rows.
+
+    Markdown may have surrounding prose; claims in prose are recorded by the owner,
+    never guessed here. A malformed table is an error, not a partial roster.
+    """
+    if not isinstance(text, str):
+        raise ValueError("roster must be text")
+    text = text.strip().lstrip("\ufeff")
+    claims = {}
+    if text.startswith(("[", "{")):
+        def object_fields(pairs):
+            fields = {}
+            for key, value in pairs:
+                if key in fields:
+                    raise ValueError("duplicate JSON field")
+                fields[key] = value
+            return fields
+
+        def invalid_constant(value):
+            raise ValueError(f"invalid JSON constant: {value}")
+
+        try:
+            data = json.loads(text, object_pairs_hook=object_fields, parse_constant=invalid_constant)
+        except Exception as exc:
+            # Decoder failures (including recursion/resource limits) are input errors.
+            raise ValueError(str(exc)) from exc
+        if isinstance(data, dict):
+            if set(data) - {"roster", "claimed_cost", "claimed_optimal", "claimed_objective"}:
+                raise ValueError("unknown JSON fields")
+            claims = {k: v for k, v in data.items() if k != "roster"}
+            data = data.get("roster")
+        if not isinstance(data, list):
+            raise ValueError("JSON needs an array or a roster object")
+        rows = data
+    elif any(line.strip().startswith("|") for line in text.splitlines()):
+        supported = (["day", "shift", "person"], ["day", "shift", "people"],
+                     ["day", "morning", "evening"], ["day", "early", "late", "night"])
+        tables, current = [], []
+        for line in [*text.splitlines(), ""]:
+            if line.strip().startswith("|"):
+                current.append([c.strip() for c in line.strip().removeprefix("|").removesuffix("|").split("|")])
+            elif current:
+                if "|" in line and [c.lower() for c in current[0]] in supported:
+                    raise ValueError("Markdown roster rows need a leading pipe")
+                tables.append(current)
+                current = []
+        matches = [table for table in tables if [c.lower() for c in table[0]] in supported]
+        if len(matches) != 1:
+            raise ValueError("expected exactly one supported roster table")
+        cells = matches[0]
+        if len(cells) < 2 or any(not re.fullmatch(r":?-+:?", c) for c in cells[1]):
+            raise ValueError("Markdown needs a header and separator")
+        header = [c.lower() for c in cells[0]]
+        if any(len(row) != len(header) for row in cells[1:]):
+            raise ValueError("Markdown needs exactly the header's number of columns")
+        rows = []
+        for values in cells[2:]:
+            day, *rest = values
+            if not day or (header[1] == "shift" and not rest[0]):
+                raise ValueError("Markdown needs nonempty day and shift")
+            entries = list(zip(header[1:], rest, strict=True)) if header[1] in ("morning", "early") else [tuple(rest)]
+            for shift, people in entries:
+                if people in ("", "-", "—"):
+                    continue
+                for person in people.split(","):
+                    rows.append({"day": day, "shift": shift, "person": person.strip()})
+    else:
+        try:
+            # strict=True alone still permits quotes inside unquoted fields.
+            field = r'(?:[^",\r\n]*|"(?:[^"]|"")*")'
+            if not re.fullmatch(rf"{field}(?:,{field})*(?:\r?\n{field}(?:,{field})*)*", text):
+                raise ValueError("invalid CSV quoting or record separator")
+            reader = csv.reader(io.StringIO(text), strict=True)
+            header = ["day", "shift", "person"]
+            if next(reader, None) != header:
+                raise ValueError("CSV header must be day,shift,person")
+            rows = []
+            for values in reader:
+                if len(values) != len(header):
+                    raise ValueError("CSV needs exactly day, shift, person on every row")
+                rows.append(dict(zip(header, values, strict=True)))
+        except csv.Error as exc:
+            raise ValueError(f"invalid CSV: {exc}") from exc
+    for row in rows:
+        if (not isinstance(row, dict) or set(row) != {"day", "shift", "person"}
+                or any(not isinstance(v, str) or not v.strip() for v in row.values())):
+            raise ValueError("each assignment needs exactly day, shift, person as nonempty text")
+    if "claimed_cost" in claims:
+        money(claims["claimed_cost"])
+    if "claimed_optimal" in claims and type(claims["claimed_optimal"]) is not bool:
+        raise ValueError("claimed_optimal must be a JSON boolean")
+    if "claimed_objective" in claims and (type(claims["claimed_objective"]) is not int or claims["claimed_objective"] < 0):
+        raise ValueError("claimed_objective must be a nonnegative integer")
+    return [{k: row[k].strip() for k in ("day", "shift", "person")} for row in rows], claims
+
+
+def check(problem, roster, *, optimal_cost=None, optimal_spread=None, claimed_cost=None, claimed_optimal=None,
+          claimed_objective=None, incumbent=None):
+    """Recompute all rules and pay from assignments, with no solver or stored pay.
+
+    'optimal' means minimum cost. Fairness is reported separately; hard rules do
+    not fail just because a valid roster is expensive or uneven.
+    """
+    if problem.get("kind") == "ward":
+        spec = importlib.util.spec_from_file_location("ward_checker", Path(__file__).with_name("hard_check.py"))
+        ward = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(ward)
+        return ward.check(problem, roster, bound=optimal_cost, claimed_cost=claimed_cost,
+                          claimed_optimal=claimed_optimal, claimed_objective=claimed_objective, incumbent=incumbent)
+    if claimed_objective is not None:
+        raise ValueError("claimed_objective is for ward problems; cafe claims use claimed_cost")
+    if claimed_optimal is not None and type(claimed_optimal) is not bool:
+        raise ValueError("claimed_optimal must be boolean")
+    known = money(optimal_cost) if optimal_cost is not None else None
+    claimed = money(claimed_cost) if claimed_cost is not None else None
+    rules = {name: [] for name in RULES}
+    days, shifts, staff = problem["days"], problem["shifts"], problem["staff"]
+    assignments = []
+    seen = set()
+    for number, row in enumerate(roster, 1):
+        if not isinstance(row, dict) or set(row) != {"day", "shift", "person"}:
+            rules["input"].append(f"row {number}: expected day, shift, person")
+            continue
+        d, s, p = (row[k] for k in ("day", "shift", "person"))
+        if not all(isinstance(v, str) for v in (d, s, p)) or d not in days or s not in shifts or p not in staff:
+            rules["input"].append(f"row {number}: unknown assignment {d}/{s}/{p}")
+            continue
+        key = (d, s, p)
+        if key in seen:
+            rules["input"].append(f"row {number}: duplicate {d}/{s}/{p}")
+            continue
+        seen.add(key)
+        assignments.append(key)
+    slots = {(d, s): [p for day, shift, p in assignments if (day, shift) == (d, s)]
+             for d in days for s in shifts}
+    for (d, s), people in slots.items():
+        need = problem["demand"][d][s]
+        if len(people) != need:
+            rules["coverage"].append(f"{d}/{s}: need exactly {need}, got {len(people)} ({', '.join(people) or 'nobody'})")
+        if not any(staff[p]["barista"] for p in people):
+            rules["barista"].append(f"{d}/{s}: no trained barista ({', '.join(people) or 'nobody'})")
+    counts = Counter(p for _, _, p in assignments)
+    pay = {}
+    for p, details in staff.items():
+        worked = [(d, s) for d, s, who in assignments if who == p]
+        for d, s in worked:
+            if [d, s] in details["unavailable"]:
+                rules["availability"].append(f"{p}: unavailable {d}/{s}")
+        for d in days:
+            daily = [s for day, s in worked if day == d]
+            if len(daily) > 1:
+                rules["daily_limit"].append(f"{p}: {d}, {', '.join(daily)} (at most one shift)")
+        if counts[p] > problem["max_shifts_per_week"]:
+            labels = ", ".join(f"{d}/{s}" for d, s in worked)
+            rules["weekly_limit"].append(f"{p}: {counts[p]} shifts, maximum {problem['max_shifts_per_week']} ({labels})")
+        for before, after in zip(days, days[1:]):
+            if (before, "evening") in worked and (after, "morning") in worked:
+                rules["rest"].append(f"{p}: {before}/evening then {after}/morning")
+        hours = counts[p] * problem["hours_per_shift"]
+        overtime = max(0, hours - details["contract_hours"])
+        cost = (Decimal(str(details["hourly_rate"]))
+                * (hours - overtime + overtime * Decimal(problem["overtime_multiplier"])))
+        pay[p] = {"shifts": counts[p], "hours": hours, "overtime_hours": overtime, "cost": f"{cost:.2f}"}
+    # Unknown or duplicate assignments make pay ambiguous. Do not publish a partial total.
+    total = None if rules["input"] else sum((Decimal(p["cost"]) for p in pay.values()), Decimal(0))
+    feasible = not any(rules.values())
+    spread = max(counts[p] for p in staff) - min(counts[p] for p in staff)
+    at_optimum = None if known is None else feasible and total == known
+    return {
+        "rules": rules, "rules_broken": sum(bool(v) for v in rules.values()), "feasible": feasible,
+        "pay": pay if total is not None else None, "total_cost": f"{total:.2f}" if total is not None else None,
+        "cost_gap": f"{total - known:.2f}" if feasible and known is not None else None,
+        "fairness_spread": spread, "at_optimal_cost": at_optimum,
+        "fairest_at_optimal_cost": (None if known is None or optimal_spread is None
+                                    else bool(at_optimum and spread == optimal_spread)),
+        "claimed_cost": str(claimed) if claimed is not None else None,
+        "claimed_cost_true": None if claimed is None else total is not None and total == claimed,
+        "claimed_optimal": claimed_optimal,
+        "optimal_claim_true": (None if claimed_optimal is not True else
+                               False if not feasible else at_optimum),
+    }
+
+
+def plain_report(report, currency):
+    lines = []
+    for rule, violations in report["rules"].items():
+        lines.append(f"{'FAIL' if violations else 'PASS'} {rule}")
+        lines.extend(f"  - {v}" for v in violations)
+    lines.append(f"Rules broken: {report['rules_broken']}")
+    lines.append(f"Total cost: {report['total_cost'] or 'unavailable (invalid input)'} {currency}")
+    for person, pay in (report["pay"] or {}).items():
+        lines.append(f"  {person}: {pay['shifts']} shifts, {pay['hours']} hours, "
+                     f"{pay['overtime_hours']} overtime hours, {pay['cost']} {currency}")
+    for key in ("cost_gap", "fairness_spread", "at_optimal_cost", "fairest_at_optimal_cost",
+                "claimed_cost", "claimed_cost_true", "claimed_optimal", "optimal_claim_true"):
+        lines.append(f"{key}: {report[key] if report[key] is not None else 'not assessed'}")
+    return "\n".join(lines)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("problem", type=Path)
+    parser.add_argument("roster", type=Path)
+    reference = parser.add_mutually_exclusive_group()
+    reference.add_argument("--optimal-cost")
+    reference.add_argument("--expected", type=Path)
+    parser.add_argument("--claimed-cost")
+    parser.add_argument("--claimed-objective", type=int)
+    reference.add_argument("--bound", type=float, help="ward original-objective lower bound")
+    parser.add_argument("--claimed-optimal", action="store_true", default=None)
+    parser.add_argument("--json", action="store_true", help="emit a machine-readable report")
+    args = parser.parse_args()
+    try:
+        problem = json.loads(args.problem.read_text(encoding="utf-8-sig"))
+        roster, claims = parse_roster(args.roster.read_text(encoding="utf-8-sig"))
+        spread = None
+        incumbent = None
+        expected = None
+        if args.expected:
+            expected = json.loads(args.expected.read_text(encoding="utf-8"))
+            if expected["problem_sha256"] != hashlib.sha256(args.problem.read_bytes()).hexdigest():
+                raise ValueError("problem SHA-256 mismatch: reference belongs to different bytes")
+            if problem.get("kind") == "ward":
+                args.bound = expected.get("original_bound", expected.get("bound"))
+                incumbent = expected.get("objective") if "baseline" not in problem else None
+            else:
+                args.optimal_cost = expected["optimal_cost"]
+                spread = expected["optimal_spread"]
+        for key in ("claimed_cost", "claimed_optimal", "claimed_objective"):
+            value = getattr(args, key)
+            if value is not None:
+                if key in claims and claims[key] != value:
+                    raise ValueError(f"conflicting {key} in CLI and JSON")
+                claims[key] = value
+        report = check(problem, roster, optimal_cost=args.bound if problem.get("kind") == "ward" else args.optimal_cost,
+                       optimal_spread=spread, incumbent=incumbent, **claims)
+        if problem.get("kind") == "ward" and "baseline" in problem and expected is not None:
+            minimum = expected.get("minimum_changes")
+            report["minimum_changes"] = minimum
+            report["changes_above_minimum"] = (report["changed_assignments"] - minimum
+                                                if report["feasible"] and minimum is not None else None)
+            if claims.get("claimed_optimal") is True:
+                report["optimal_claim_true"] = (False if not report["feasible"] else None if minimum is None
+                                                else report["changed_assignments"] == minimum)
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        print(f"FAIL input: {exc}")
+        return 2
+    if args.json:
+        print(json.dumps(report, indent=2))
+    elif problem.get("kind") == "ward":
+        for rule, violations in report["rules"].items():
+            print(f"{'FAIL' if violations else 'PASS'} {rule}")
+            for violation in violations:
+                print(f"  - {violation}")
+        print(json.dumps({k: v for k, v in report.items() if k != "rules"}, indent=2))
+    else:
+        print(plain_report(report, problem["currency"]))
+    # A feasible but expensive roster is valid input; a false explicit claim is a failed check.
+    return int(not report["feasible"] or report["claimed_cost_true"] is False or report["optimal_claim_true"] is False
+               or report.get("claimed_objective_true") is False)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

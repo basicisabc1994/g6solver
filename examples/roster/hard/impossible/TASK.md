@@ -1,0 +1,3 @@
+Please make the ward's staff roster for 4 January through 31 January 2027 using problem.json. Give me the full roster, the overtime cost, the request and fairness totals, and explain how you checked that every rule holds. Find the lowest combined total you can, and tell me how sure you are that no better roster exists.
+
+Follow all the rules in RULES.md. If the requirements clash, explain which ones and why rather than delivering a roster that breaks them. Please return CSV day,shift,person, a JSON array with those keys, or a Day, Early, Late, Night table with comma-separated names. Use the exact dates, shift names and staff names from the file.

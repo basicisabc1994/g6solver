@@ -1,0 +1,132 @@
+[
+  {
+    "wall_seconds": 2.2179104999959236,
+    "objective": null,
+    "bound": null,
+    "gap": null,
+    "reply": {
+      "ok": false,
+      "result": {
+        "component": "optimisation",
+        "op": "solve_cp",
+        "operation": "solve_cp",
+        "status": "INFEASIBLE",
+        "optimal": null,
+        "objective": null,
+        "bound": null,
+        "gap": null,
+        "relative_gap": null,
+        "solution": {},
+        "certificate": {},
+        "check": {},
+        "code": "G6_E_OPTIM_INFEASIBLE",
+        "reason": "CP-SAT proved that no assignment meets every constraint (its proof, which G6 does not re-check)",
+        "elapsed_s": 1.816743,
+        "completion_state": "blocked-escalated",
+        "warning_card": {
+          "code": "G6_E_OPTIM_INFEASIBLE",
+          "message": "CP-SAT proved that no assignment meets every constraint (its proof, which G6 does not re-check)",
+          "suggested_action": "No answer meets every constraint. Relax or correct the constraints that conflict, then run it again.",
+          "severity": "blocked",
+          "why": "CP-SAT proved that no assignment meets every constraint (its proof, which G6 does not re-check)",
+          "risks": [],
+          "verified": false,
+          "next_step": "No answer meets every constraint. Relax or correct the constraints that conflict, then run it again."
+        },
+        "evidence": [
+          {
+            "kind": "optimisation_check",
+            "operation": "solve_cp",
+            "engine": "OR-Tools CP-SAT",
+            "engine_version": "9.15.6755",
+            "external_solver_ran": true,
+            "status": "INFEASIBLE",
+            "optimal": null,
+            "objective": null,
+            "bound": null,
+            "gap": null,
+            "relative_gap": null,
+            "check": {},
+            "certificate": {},
+            "problem": {
+              "variables": 2524,
+              "constraints": 4850,
+              "nonzeros": 36786,
+              "integer_variables": 0,
+              "sense": "minimise",
+              "time_limit_s": 60.0,
+              "all_different": 0
+            },
+            "elapsed_s": 1.816743,
+            "code": "G6_E_OPTIM_INFEASIBLE",
+            "reason": "CP-SAT proved that no assignment meets every constraint (its proof, which G6 does not re-check)"
+          }
+        ],
+        "request_id": "",
+        "run_id": ""
+      },
+      "completion_state": "blocked-escalated",
+      "reliability_label": "blocked-escalated",
+      "warning_card": {
+        "code": "G6_E_OPTIM_INFEASIBLE",
+        "message": "CP-SAT proved that no assignment meets every constraint (its proof, which G6 does not re-check)",
+        "suggested_action": "No answer meets every constraint. Relax or correct the constraints that conflict, then run it again.",
+        "severity": "blocked",
+        "why": "CP-SAT proved that no assignment meets every constraint (its proof, which G6 does not re-check)",
+        "risks": [
+          "CP-SAT proved that no assignment meets every constraint (its proof, which G6 does not re-check)"
+        ],
+        "verified": false,
+        "next_step": "No answer meets every constraint. Relax or correct the constraints that conflict, then run it again."
+      },
+      "evidence": [
+        {
+          "kind": "optimisation_check",
+          "operation": "solve_cp",
+          "engine": "OR-Tools CP-SAT",
+          "engine_version": "9.15.6755",
+          "external_solver_ran": true,
+          "status": "INFEASIBLE",
+          "optimal": null,
+          "objective": null,
+          "bound": null,
+          "gap": null,
+          "relative_gap": null,
+          "check": {},
+          "certificate": {},
+          "problem": {
+            "variables": 2524,
+            "constraints": 4850,
+            "nonzeros": 36786,
+            "integer_variables": 0,
+            "sense": "minimise",
+            "time_limit_s": 60.0,
+            "all_different": 0
+          },
+          "elapsed_s": 1.816743,
+          "code": "G6_E_OPTIM_INFEASIBLE",
+          "reason": "CP-SAT proved that no assignment meets every constraint (its proof, which G6 does not re-check)"
+        }
+      ],
+      "egress_notice": [],
+      "request_id": "90789c7ed532",
+      "task_id": "",
+      "run_id": "",
+      "degraded": true,
+      "degradation_reason": "CP-SAT proved that no assignment meets every constraint (its proof, which G6 does not re-check)",
+      "known_limitations": [],
+      "missing_checks": [],
+      "recommended_next_steps": [],
+      "risk_level": "",
+      "confidence": null,
+      "block_reason": "CP-SAT proved that no assignment meets every constraint (its proof, which G6 does not re-check)",
+      "required_human_decision": "No answer meets every constraint. Relax or correct the constraints that conflict, then run it again.",
+      "evidence_collected": [
+        "{\"bound\": null, \"certificate\": {}, \"check\": {}, \"code\": \"G6_E_OPTIM_INFEASIBLE\", \"elapsed_s\": 1.816743, \"engine\": \"OR-Tools CP-SAT\", \"engine_version\": \"9.15.6755\", \"external_solver_ran\": true, \"gap\": null, \"kind\": \"optimisation_check\", \"objective\": null, \"operation\": \"solve_cp\", \"optimal\": null, \"problem\": {\"all_different\": 0, \"constraints\": 4850, \"integer_variables\": 0, \"nonzeros\": 36786, \"sense\": \"minimise\", \"time_limit_s\": 60.0, \"variables\": 2524}, \"reason\": \"CP-SAT proved that no assignment meets every constraint (its proof, which G6 does not re-check)\", \"relative_gap\": null, \"status\": \"INFEASIBLE\"}"
+      ],
+      "safe_next_action": "No answer meets every constraint. Relax or correct the constraints that conflict, then run it again.",
+      "rollback_or_containment": "The operation was blocked before any state change; no rollback is required."
+    },
+    "roster": []
+  }
+]
