@@ -109,7 +109,9 @@ def test_a_default_stop_runs_the_model_free_review_and_shows_its_report(repo, no
     message = said["systemMessage"]
     assert message.startswith(REPORT)
     assert "patch review" in message and "seconds" in message and "untested" in message
-    assert f"{loop.CRITIC_LINE}=codex" in message and "Nothing was tested" not in message
+    # LEAD NOTE 2026-12-04 (rc-0.4.0 merge of wiring wave 2; owner ruling 1 of 2026-12-03, brief_wire_w2.md:8-13): the
+    # independent review is turned on by the person's one-time yes, so the report names g6_cloud_grant, not a key line.
+    assert "g6_cloud_grant" in message and "Nothing was tested" not in message
     assert len(reviewed) == 1 and reviewed[0][0] == repo.resolve()
     arguments = dict(reviewed[0][1])
     assert isinstance(arguments.pop("llm"), llm.NoModel)
@@ -149,7 +151,9 @@ def test_an_agents_environment_or_another_provider_approves_no_model(repo, no_mo
     code, out, _ = hooked(monkeypatch, capsys, "stop", stop(repo))
     said = json.loads(out)
     assert code == 0 and set(said) == {"systemMessage"} and len(reviewed) == 1
-    assert ("G6_LLM_PROVIDER=claude_code" if "scouts" in line else f"{loop.CRITIC_LINE}=codex") in said["systemMessage"]
+    # LEAD NOTE 2026-12-04 (rc-0.4.0 merge of wiring wave 2; owner ruling 1 of 2026-12-03): g6_cloud_grant where the
+    # report named the critic's key-file line.
+    assert ("G6_LLM_PROVIDER=claude_code" if "scouts" in line else "g6_cloud_grant") in said["systemMessage"]
     assert no_model == []
 
 

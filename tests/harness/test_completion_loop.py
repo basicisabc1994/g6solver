@@ -374,8 +374,11 @@ def test_a_run_of_code_from_outside_its_copy_says_nothing_of_the_patch(world, mo
     Runs(monkeypatch, now=now)
     world.edit()
     step = world.advance()
-    assert step.action == loop.CONTINUE
-    assert "no longer run on your code" in step.text
+    # LEAD NOTE 2026-12-04 (rc-0.4.0 merge of wiring wave 2; owner ruling 2 of 2026-12-03, brief_wire_w2.md:14-17): only a
+    # reproduced defect blocks; a probe set that no longer runs is not sent back as a failure of the code, and the
+    # report claims no check of this turn.
+    assert step.action == loop.STOP
+    assert "**Checked:** nothing this turn" in step.text
 
 
 def test_a_file_that_is_no_test_file_or_declares_a_plugin_never_runs(world, monkeypatch):
@@ -873,8 +876,11 @@ def test_with_nothing_approved_the_report_says_plainly_how_to_turn_the_loop_on(w
     step = loop.advance(world.repo, TASK, world.base, world.session)
     # The owner's ruling R1 (2026-11-23; stop-exact-review 38628f4c): the model-free review runs, and its report ends
     # with what did not run and how to turn the loop on.
-    assert step.action == loop.STOP and "THE REVIEW" in step.note and "did not run" in step.note
-    assert f"{loop.CRITIC_LINE}=codex" in step.note and step.ending == "untested" and not step.code
+    # LEAD NOTE 2026-12-04 (rc-0.4.0 merge of wiring wave 2; owner ruling 1 of 2026-12-03, brief_wire_w2.md:8-13): the
+    # independent review is turned on by the person's one-time yes in the client's dialog, so the report names
+    # g6_cloud_grant where it named the key-file line.
+    assert step.action == loop.STOP and "THE REVIEW" in step.note and "No model reviewer ran" in step.note
+    assert "g6_cloud_grant" in step.note and step.ending == "untested" and not step.code
     assert not runs.calls
 
 
@@ -2472,7 +2478,9 @@ def test_a_refused_run_is_armed_again_by_the_next_prompt(world, monkeypatch):
     monkeypatch.setattr(keys, "read", lambda: {})
     prompted(world, "fix double")
     world.edit()
-    assert "did not run" in stopped(world)["systemMessage"]
+    # LEAD NOTE 2026-12-04 (rc-0.4.0 merge of wiring wave 2; owner ruling 1 of 2026-12-03): wave 2's report says
+    # "No model reviewer ran" where it said the loop "did not run".
+    assert "No model reviewer ran" in stopped(world)["systemMessage"]
     critic = reviewer("none")
     approved(monkeypatch, critic)      # the person added the line the report named
     prompted(world, "I added the line")

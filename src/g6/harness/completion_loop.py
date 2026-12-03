@@ -1785,8 +1785,8 @@ def _advance_inner(repo: str | Path, task: str, base: str, session: Path, scout:
     shipped = harness()
     # At a Stop on a recognised client, probes require explicit provider enrolment;
     # the independent review needs repository consent. Explicit Python callers retain their mode.
-    if reviewing and cloud.calling_capture() is not None:
-        scout = scout or scout_host()
+    if reviewing:
+        scout = (scout or scout_host()) if cloud.calling_capture() is not None else None
     state.setdefault("started", time.time())
     state.setdefault("sets", {})
     rounds, reviews = state.setdefault("rounds", []), state.setdefault("reviews", [])

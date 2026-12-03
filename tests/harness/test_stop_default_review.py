@@ -61,7 +61,9 @@ def test_default_stop_reviews_task_without_any_model_and_reports_seconds(default
                                "search": {"propose": False, "test_adequacy": True}}
     assert step.action == loop.STOP and step.ending == "untested" and not step.code and not step.text
     assert "changed-module tests ran" in step.note and "2.5 seconds" in step.note
-    assert "reviewer loop" in step.note and "G6_LOOP_CRITIC=codex" in step.note
+    # LEAD NOTE 2026-12-04 (rc-0.4.0 merge of wiring wave 2; owner ruling 1 of 2026-12-03): g6_cloud_grant where the
+    # report named the critic's key-file line.
+    assert "reviewer loop" in step.note and "g6_cloud_grant" in step.note
     assert "Nothing was tested" not in step.note
     state = loop._load(world.session)
     assert state["reviewed"] == digest(world.patch)

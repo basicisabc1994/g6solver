@@ -454,6 +454,11 @@ def _stop_bound(event: dict, asked: dict, run: Path, *, provider: str) -> dict:
     with adapters.hook_observation(), client_scope(provider, asked["repo"], asked["task"], _said(event)):
         step = loop.advance(asked["repo"], asked["task"], asked["base"], run, said=_said(event), agent=_model(event))
         notice = consent_notice() if step.action == loop.STOP and (run / "state.json").is_file() else ""
+        # A turn where no loop ran keeps its one line; only news that review is now off (a "no", a suspension, an
+        # override) is still told there. The standing invitation belongs with a review's report.
+        if step.note in (loop.NOTHING_CHANGED, loop.ALREADY_READ, loop.ALREADY_ENDED) and not notice.startswith(
+                "Independent review is off"):
+            notice = ""
     from g6.harness.workflow import policy as workflow_policy
 
     unchecked = step.action == loop.STOP and not step.text
