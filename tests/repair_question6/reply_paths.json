@@ -284,6 +284,8 @@
       "if confirmed is not None",
       "if type(confirmed) is not ExpectationStandard",
       "raise _Refused('G6_E_INPUT_VALIDATION', 'confirmed is the standard of the expectations the person confirmed (an ExpectationStandard)')",
+      "if review_evidence.default_preservation_enabled() and any((req.id == review_evidence.PRESERVE_ID and req.provenance not in NORMATIVE for req in stated))",
+      "raise _Refused('G6_E_INPUT_VALIDATION', 'requirement ids must be unique')",
       "if investigation is not None",
       "if expected_artifact_digest and artifact != expected_artifact_digest",
       "if confirmed is not None and confirmed.expectations or any((one.template == 'differential.v1' for one in instances))",
@@ -300,7 +302,7 @@
     ],
     "review_patch": [
       "blocked_reply('[G6_E_PATCH_STALE] working tree differs from the supplied artifact digest')",
-      "_assess(root, change, stated, ids, stated_ids, norm, before, artifact, task, claim, sources, deadline=deadline, limit=limit, started=started, listed=listed, assumed=assumed, unmapped=unmapped, proposed=proposed, placed=placed, instances=instances, config=config, roots=roots, llm=llm, default_propose=search is None, confirmed=confirmed if confirmed is not None and confirmed.expectations else None, investigation=investigator_readings)",
+      "_assess(root, change, stated, ids, stated_ids, norm, before, artifact, task, claim, sources, deadline=deadline, limit=limit, started=started, listed=listed, assumed=assumed, unmapped=unmapped, proposed=proposed, placed=placed, instances=instances, config=config, roots=roots, llm=llm, default_propose=search is None, confirmed=confirmed if confirmed is not None and confirmed.expectations else None, investigation=investigator_readings, default_preserve=default_preserve)",
       "refused",
       "blocked_reply(f'[{CODE}] {exc}')"
     ],
@@ -411,6 +413,7 @@
       "bool(found)"
     ],
     "_assess/branches": [
+      "if default_preserve",
       "if runner",
       "if loadable",
       "if len(loadable) > 10",
@@ -443,6 +446,7 @@
       "if not derived",
       "if not derived",
       "if getattr(selected, 'not_read', None)",
+      "if default_preserve",
       "if _left(deadline) >= 1",
       "if _left(deadline) < 1",
       "if second.get('verdict') == 'not_run'",
@@ -456,6 +460,9 @@
       "if second['verdict'] in (repo_tests.FAILED, 'collection_error')",
       "if second['verdict'] not in repo_tests.RAN",
       "if missing",
+      "if default_preserve",
+      "if default_preserve",
+      "if verdicts[node]['verdict'] == 'passed' and controls.get(node) != 'passed'",
       "if default_propose",
       "if os.environ.get('G6_DISABLE_LLM')",
       "if not why",
@@ -510,6 +517,8 @@
       "if found.get('tree_changed')",
       "if found['result'] == confirmed_checks.FAILED",
       "if found['result'] != confirmed_checks.PASSED or found.get('scenario_unavailable')",
+      "if default_preserve",
+      "if evaluated[-1]['status'] == FAILED",
       "if search is not None",
       "if formal is not None",
       "if final is None",

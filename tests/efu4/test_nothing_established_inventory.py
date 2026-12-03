@@ -348,6 +348,10 @@ CLASSIFIED = {
     ("workforce/coding.py", "advance"): "not a run report: a reconfiguration decision's record",
     ("workforce/coding.py", "repair_turn"): "not a run report: a reconfiguration decision's record",
     # the patch review
+    ("harness/review_evidence.py", "preservation_nodes"): "preservation binding: selects executed check identities "
+                                                       "from unchanged sources with captured machinery and "
+                                                       "phase-readable runs of the changed code; the issuer "
+                                                       "and base controls decide support",
     ("harness/patch_review.py", "_verdicts"): "the stated checks' run",
     ("harness/patch_review.py", "_assess"): "the stated checks' run",
     ("harness/patch_review.py", "_at_base"): "the run at the base commit as a control",

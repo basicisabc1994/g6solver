@@ -1041,6 +1041,13 @@ def review_patch(repo: str | Path, *, task: str, requirements: list[dict], tests
                                                         "confirmed (an ExpectationStandard)")
         stated, assumed, unmapped, proposed, instances, config = _inputs(
             task, claim, tests, sources, timeout_s, requirements, intent, proposed_checks, template_instances, search)
+        from g6.harness import review_evidence
+
+        if (review_evidence.default_preservation_enabled()
+                and any(req.id == review_evidence.PRESERVE_ID and req.provenance not in NORMATIVE for req in stated)):
+            raise _Refused("G6_E_INPUT_VALIDATION", "requirement ids must be unique")
+        default_preserve = (review_evidence.default_preservation_enabled()
+                            and not any(req.provenance in NORMATIVE for req in stated))
         investigator_readings = None
         if investigation is not None:
             from g6.harness import authority
@@ -1081,7 +1088,7 @@ def review_patch(repo: str | Path, *, task: str, requirements: list[dict], tests
                        unmapped=unmapped, proposed=proposed, placed=placed, instances=instances, config=config,
                        roots=roots, llm=llm, default_propose=search is None,
                        confirmed=confirmed if confirmed is not None and confirmed.expectations
-                       else None, investigation=investigator_readings)
+                       else None, investigation=investigator_readings, default_preserve=default_preserve)
     except LETS_THROUGH:
         raise   # an operator stop, a spent allowance or unconfirmed process cleanup must reach the enclosing door
     except repo_tests.RepoRefused as exc:
@@ -1308,7 +1315,8 @@ def _change_map_text(root: Path, path: Path, limit: int) -> bytes | None:
 
 def _assess(root, change, stated, ids, stated_ids, norm, before, artifact, task, claim, sources, *, deadline, limit,
             started, listed=(), assumed=(), unmapped=(), proposed=(), placed=None, instances=(),
-            config=None, roots=(), llm=None, confirmed=None, investigation=None, default_propose=False) -> dict:
+            config=None, roots=(), llm=None, confirmed=None, investigation=None, default_propose=False,
+            default_preserve=False) -> dict:
     """``deadline``: when the checks stop; ``limit``: when the review ends, the closing steps (``_closing``) and the
     reply coming between the two."""
     reasons: list[dict] = []
@@ -1317,6 +1325,12 @@ def _assess(root, change, stated, ids, stated_ids, norm, before, artifact, task,
     skipped: list[dict] = []
     defects: list[dict] = []   # each stated or derived check that failed, for the completion report's reproductions
     loading_unknowns: set[tuple] = set()
+    preserve_sources: dict[str, str] = {}
+    if default_preserve:
+        from g6.harness import review_evidence
+
+        stated = [*stated, Requirement(id=review_evidence.PRESERVE_ID, text=review_evidence.PRESERVE_TEXT,
+                                      kind="preserve")]
 
     def reason(stage: str, code: str, detail: str, node: str = "", ran: dict | None = None) -> None:
         reasons.append({"stage": stage, "code": code, "detail": detail})
@@ -1501,6 +1515,9 @@ def _assess(root, change, stated, ids, stated_ids, norm, before, artifact, task,
 
         for rel in pending:
             derived = [rel]
+            if default_preserve:
+                preserve_sources[rel] = review_evidence.preservation_source(
+                    change, rel, deadline=deadline, authored=_authored)
             check_sources = capture_sources(root, derived) if _left(deadline) >= 1 else {}
             # Source capture consumes the same deadline, on the review's clock.
             second = (repo_tests._not_run_report("time budget") if _left(deadline) < 1 else
@@ -1550,7 +1567,22 @@ def _assess(root, change, stated, ids, stated_ids, norm, before, artifact, task,
     if missing:
         reason("evidence", "patch_imports_missing_module", MISSING_IMPORT_REASON.format(names=", ".join(missing)))
     asks = [*(MISSING_IMPORT_ASK.format(name=name) for name in missing), *asks]
+    if default_preserve:
+        bound = review_evidence.preservation_nodes(change, selected_runs, runs, preserve_sources, unknowns=unknowns)
+        stated[-1].checks = list(bound)
+        norm.update({node: node for node in bound})
+        stated_ids = list(dict.fromkeys([*stated_ids, *bound]))
+        ids = list(dict.fromkeys([*ids, *bound]))
+        for rel, ran in selected_runs.items():
+            mine = [node for node in bound if node.partition("::")[0] == rel]
+            verdicts.update(_verdicts(mine, ran))
+        check_sha.update({node: id_of(node, sha, digest=True) for node, sha in bound.items()})
     follow_ups = [*asks, *_at_base(change, stated, norm, verdicts, deadline, reasons, runs, skipped, unknowns, roots)]
+    if default_preserve:
+        controls = at_base_observations(runs)
+        for node in stated[-1].checks:
+            if verdicts[node]["verdict"] == "passed" and controls.get(node) != "passed":
+                verdicts[node] = {"verdict": "not_run", "detail": "unchanged baseline check has no passing base control"}
     proposer = proposals = None
     default_activity = None
     if default_propose:
@@ -1704,6 +1736,13 @@ def _assess(root, change, stated, ids, stated_ids, norm, before, artifact, task,
                                                     if found["requirement"] == req.id and found["verdict"] == FAILED],
                               missing=missing)
                  for req in stated]
+    if default_preserve:
+        evaluated[-1]["origin"] = "default_preserve"
+        if evaluated[-1]["status"] == FAILED:
+            # A pre-existing failure is not a new defect; it still cannot support
+            # the contract that the selected baseline checks pass.
+            reason("evidence", "baseline_preservation_not_established",
+                   "an unchanged selected check failed; baseline preservation was not established")
     if search is not None:
         verification_search.annotate(evaluated, search)
     if formal is not None:
