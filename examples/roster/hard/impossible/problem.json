@@ -1,0 +1,2568 @@
+{
+  "kind": "ward",
+  "seed": 401,
+  "days": [
+    "2027-01-04",
+    "2027-01-05",
+    "2027-01-06",
+    "2027-01-07",
+    "2027-01-08",
+    "2027-01-09",
+    "2027-01-10",
+    "2027-01-11",
+    "2027-01-12",
+    "2027-01-13",
+    "2027-01-14",
+    "2027-01-15",
+    "2027-01-16",
+    "2027-01-17",
+    "2027-01-18",
+    "2027-01-19",
+    "2027-01-20",
+    "2027-01-21",
+    "2027-01-22",
+    "2027-01-23",
+    "2027-01-24",
+    "2027-01-25",
+    "2027-01-26",
+    "2027-01-27",
+    "2027-01-28",
+    "2027-01-29",
+    "2027-01-30",
+    "2027-01-31"
+  ],
+  "shifts": {
+    "early": {
+      "start": 7,
+      "hours": 8
+    },
+    "late": {
+      "start": 15,
+      "hours": 8
+    },
+    "night": {
+      "start": 23,
+      "hours": 8
+    }
+  },
+  "staff": {
+    "Aisha": {
+      "skills": [
+        "senior",
+        "certified"
+      ],
+      "contract_hours": 104,
+      "minimum_hours": 88,
+      "overtime_cents_per_hour": 600,
+      "leave": [
+        "2027-01-19"
+      ],
+      "unavailable": [
+        [
+          "2027-01-07",
+          "late"
+        ],
+        [
+          "2027-01-30",
+          "late"
+        ],
+        [
+          "2027-01-29",
+          "night"
+        ],
+        [
+          "2027-01-04",
+          "night"
+        ]
+      ]
+    },
+    "Ben": {
+      "skills": [
+        "senior"
+      ],
+      "contract_hours": 96,
+      "minimum_hours": 80,
+      "overtime_cents_per_hour": 450,
+      "leave": [
+        "2027-01-14"
+      ],
+      "unavailable": [
+        [
+          "2027-01-09",
+          "late"
+        ],
+        [
+          "2027-01-29",
+          "night"
+        ],
+        [
+          "2027-01-18",
+          "early"
+        ]
+      ]
+    },
+    "Chloe": {
+      "skills": [
+        "senior"
+      ],
+      "contract_hours": 112,
+      "minimum_hours": 96,
+      "overtime_cents_per_hour": 600,
+      "leave": [
+        "2027-01-28"
+      ],
+      "unavailable": [
+        [
+          "2027-01-12",
+          "night"
+        ],
+        [
+          "2027-01-07",
+          "night"
+        ],
+        [
+          "2027-01-26",
+          "early"
+        ]
+      ]
+    },
+    "Daniel": {
+      "skills": [
+        "senior",
+        "certified"
+      ],
+      "contract_hours": 104,
+      "minimum_hours": 88,
+      "overtime_cents_per_hour": 500,
+      "leave": [
+        "2027-01-27"
+      ],
+      "unavailable": [
+        [
+          "2027-01-06",
+          "late"
+        ],
+        [
+          "2027-01-04",
+          "night"
+        ],
+        [
+          "2027-01-07",
+          "early"
+        ]
+      ]
+    },
+    "Elena": {
+      "skills": [
+        "senior"
+      ],
+      "contract_hours": 104,
+      "minimum_hours": 88,
+      "overtime_cents_per_hour": 450,
+      "leave": [
+        "2027-01-20"
+      ],
+      "unavailable": [
+        [
+          "2027-01-16",
+          "early"
+        ],
+        [
+          "2027-01-18",
+          "late"
+        ],
+        [
+          "2027-01-16",
+          "night"
+        ]
+      ]
+    },
+    "Felix": {
+      "skills": [
+        "senior"
+      ],
+      "contract_hours": 104,
+      "minimum_hours": 88,
+      "overtime_cents_per_hour": 500,
+      "leave": [
+        "2027-01-16"
+      ],
+      "unavailable": [
+        [
+          "2027-01-08",
+          "night"
+        ],
+        [
+          "2027-01-15",
+          "early"
+        ],
+        [
+          "2027-01-23",
+          "early"
+        ]
+      ]
+    },
+    "Grace": {
+      "skills": [
+        "senior",
+        "certified"
+      ],
+      "contract_hours": 104,
+      "minimum_hours": 88,
+      "overtime_cents_per_hour": 550,
+      "leave": [
+        "2027-01-14"
+      ],
+      "unavailable": [
+        [
+          "2027-01-12",
+          "late"
+        ],
+        [
+          "2027-01-13",
+          "night"
+        ],
+        [
+          "2027-01-27",
+          "night"
+        ],
+        [
+          "2027-01-04",
+          "night"
+        ]
+      ]
+    },
+    "Hugo": {
+      "skills": [
+        "senior"
+      ],
+      "contract_hours": 112,
+      "minimum_hours": 96,
+      "overtime_cents_per_hour": 600,
+      "leave": [
+        "2027-01-23"
+      ],
+      "unavailable": [
+        [
+          "2027-01-15",
+          "night"
+        ],
+        [
+          "2027-01-21",
+          "night"
+        ],
+        [
+          "2027-01-27",
+          "early"
+        ]
+      ]
+    },
+    "Isla": {
+      "skills": [
+        "senior"
+      ],
+      "contract_hours": 112,
+      "minimum_hours": 96,
+      "overtime_cents_per_hour": 550,
+      "leave": [
+        "2027-01-07"
+      ],
+      "unavailable": [
+        [
+          "2027-01-04",
+          "night"
+        ],
+        [
+          "2027-01-26",
+          "late"
+        ],
+        [
+          "2027-01-09",
+          "late"
+        ]
+      ]
+    },
+    "James": {
+      "skills": [
+        "senior",
+        "certified"
+      ],
+      "contract_hours": 104,
+      "minimum_hours": 88,
+      "overtime_cents_per_hour": 600,
+      "leave": [
+        "2027-01-24"
+      ],
+      "unavailable": [
+        [
+          "2027-01-05",
+          "night"
+        ],
+        [
+          "2027-01-04",
+          "night"
+        ],
+        [
+          "2027-01-22",
+          "night"
+        ]
+      ]
+    },
+    "Kira": {
+      "skills": [
+        "senior"
+      ],
+      "contract_hours": 96,
+      "minimum_hours": 80,
+      "overtime_cents_per_hour": 500,
+      "leave": [
+        "2027-01-10"
+      ],
+      "unavailable": [
+        [
+          "2027-01-23",
+          "early"
+        ],
+        [
+          "2027-01-14",
+          "early"
+        ],
+        [
+          "2027-01-20",
+          "early"
+        ]
+      ]
+    },
+    "Leo": {
+      "skills": [
+        "senior"
+      ],
+      "contract_hours": 112,
+      "minimum_hours": 96,
+      "overtime_cents_per_hour": 600,
+      "leave": [
+        "2027-01-29"
+      ],
+      "unavailable": [
+        [
+          "2027-01-30",
+          "late"
+        ],
+        [
+          "2027-01-24",
+          "late"
+        ],
+        [
+          "2027-01-25",
+          "late"
+        ]
+      ]
+    },
+    "Maya": {
+      "skills": [
+        "senior",
+        "certified"
+      ],
+      "contract_hours": 104,
+      "minimum_hours": 88,
+      "overtime_cents_per_hour": 500,
+      "leave": [
+        "2027-01-04"
+      ],
+      "unavailable": [
+        [
+          "2027-01-20",
+          "early"
+        ],
+        [
+          "2027-01-04",
+          "early"
+        ],
+        [
+          "2027-01-04",
+          "night"
+        ]
+      ]
+    },
+    "Noah": {
+      "skills": [
+        "senior"
+      ],
+      "contract_hours": 104,
+      "minimum_hours": 88,
+      "overtime_cents_per_hour": 500,
+      "leave": [
+        "2027-01-30"
+      ],
+      "unavailable": [
+        [
+          "2027-01-19",
+          "late"
+        ],
+        [
+          "2027-01-28",
+          "night"
+        ],
+        [
+          "2027-01-29",
+          "early"
+        ]
+      ]
+    },
+    "Olivia": {
+      "skills": [
+        "senior"
+      ],
+      "contract_hours": 96,
+      "minimum_hours": 80,
+      "overtime_cents_per_hour": 500,
+      "leave": [
+        "2027-01-20"
+      ],
+      "unavailable": [
+        [
+          "2027-01-07",
+          "late"
+        ],
+        [
+          "2027-01-18",
+          "early"
+        ],
+        [
+          "2027-01-05",
+          "late"
+        ]
+      ]
+    },
+    "Priya": {
+      "skills": [
+        "senior",
+        "certified"
+      ],
+      "contract_hours": 96,
+      "minimum_hours": 80,
+      "overtime_cents_per_hour": 500,
+      "leave": [
+        "2027-01-28"
+      ],
+      "unavailable": [
+        [
+          "2027-01-04",
+          "early"
+        ],
+        [
+          "2027-01-04",
+          "late"
+        ],
+        [
+          "2027-01-06",
+          "late"
+        ],
+        [
+          "2027-01-04",
+          "night"
+        ]
+      ]
+    },
+    "Quinn": {
+      "skills": [],
+      "contract_hours": 104,
+      "minimum_hours": 88,
+      "overtime_cents_per_hour": 550,
+      "leave": [
+        "2027-01-04"
+      ],
+      "unavailable": [
+        [
+          "2027-01-19",
+          "night"
+        ],
+        [
+          "2027-01-14",
+          "early"
+        ],
+        [
+          "2027-01-22",
+          "early"
+        ]
+      ]
+    },
+    "Rosa": {
+      "skills": [],
+      "contract_hours": 112,
+      "minimum_hours": 96,
+      "overtime_cents_per_hour": 600,
+      "leave": [
+        "2027-01-21"
+      ],
+      "unavailable": [
+        [
+          "2027-01-18",
+          "early"
+        ],
+        [
+          "2027-01-11",
+          "night"
+        ],
+        [
+          "2027-01-07",
+          "early"
+        ]
+      ]
+    },
+    "Sam": {
+      "skills": [
+        "certified"
+      ],
+      "contract_hours": 104,
+      "minimum_hours": 88,
+      "overtime_cents_per_hour": 550,
+      "leave": [
+        "2027-01-12"
+      ],
+      "unavailable": [
+        [
+          "2027-01-31",
+          "late"
+        ],
+        [
+          "2027-01-09",
+          "late"
+        ],
+        [
+          "2027-01-17",
+          "night"
+        ],
+        [
+          "2027-01-04",
+          "night"
+        ]
+      ]
+    },
+    "Theo": {
+      "skills": [],
+      "contract_hours": 104,
+      "minimum_hours": 88,
+      "overtime_cents_per_hour": 550,
+      "leave": [
+        "2027-01-20"
+      ],
+      "unavailable": [
+        [
+          "2027-01-10",
+          "night"
+        ],
+        [
+          "2027-01-12",
+          "early"
+        ],
+        [
+          "2027-01-06",
+          "late"
+        ]
+      ]
+    },
+    "Uma": {
+      "skills": [],
+      "contract_hours": 104,
+      "minimum_hours": 88,
+      "overtime_cents_per_hour": 500,
+      "leave": [
+        "2027-01-08"
+      ],
+      "unavailable": [
+        [
+          "2027-01-19",
+          "early"
+        ],
+        [
+          "2027-01-09",
+          "early"
+        ],
+        [
+          "2027-01-11",
+          "night"
+        ]
+      ]
+    },
+    "Victor": {
+      "skills": [
+        "certified"
+      ],
+      "contract_hours": 104,
+      "minimum_hours": 88,
+      "overtime_cents_per_hour": 550,
+      "leave": [
+        "2027-01-10"
+      ],
+      "unavailable": [
+        [
+          "2027-01-17",
+          "early"
+        ],
+        [
+          "2027-01-16",
+          "late"
+        ],
+        [
+          "2027-01-12",
+          "late"
+        ],
+        [
+          "2027-01-04",
+          "night"
+        ]
+      ]
+    },
+    "Willow": {
+      "skills": [],
+      "contract_hours": 96,
+      "minimum_hours": 80,
+      "overtime_cents_per_hour": 550,
+      "leave": [
+        "2027-01-27"
+      ],
+      "unavailable": [
+        [
+          "2027-01-07",
+          "early"
+        ],
+        [
+          "2027-01-10",
+          "early"
+        ],
+        [
+          "2027-01-31",
+          "early"
+        ]
+      ]
+    },
+    "Xavier": {
+      "skills": [],
+      "contract_hours": 96,
+      "minimum_hours": 80,
+      "overtime_cents_per_hour": 550,
+      "leave": [
+        "2027-01-30"
+      ],
+      "unavailable": [
+        [
+          "2027-01-06",
+          "early"
+        ],
+        [
+          "2027-01-17",
+          "early"
+        ],
+        [
+          "2027-01-09",
+          "night"
+        ]
+      ]
+    },
+    "Yara": {
+      "skills": [
+        "certified"
+      ],
+      "contract_hours": 104,
+      "minimum_hours": 88,
+      "overtime_cents_per_hour": 600,
+      "leave": [
+        "2027-01-21"
+      ],
+      "unavailable": [
+        [
+          "2027-01-10",
+          "late"
+        ],
+        [
+          "2027-01-27",
+          "late"
+        ],
+        [
+          "2027-01-15",
+          "night"
+        ],
+        [
+          "2027-01-04",
+          "night"
+        ]
+      ]
+    },
+    "Zoe": {
+      "skills": [],
+      "contract_hours": 104,
+      "minimum_hours": 88,
+      "overtime_cents_per_hour": 550,
+      "leave": [
+        "2027-01-28"
+      ],
+      "unavailable": [
+        [
+          "2027-01-05",
+          "night"
+        ],
+        [
+          "2027-01-31",
+          "night"
+        ],
+        [
+          "2027-01-12",
+          "night"
+        ]
+      ]
+    }
+  },
+  "cover": {
+    "2027-01-04": {
+      "early": {
+        "total": 4,
+        "skills": {
+          "senior": 2
+        }
+      },
+      "late": {
+        "total": 4,
+        "skills": {
+          "senior": 2
+        }
+      },
+      "night": {
+        "total": 4,
+        "skills": {
+          "senior": 2,
+          "certified": 1
+        }
+      }
+    },
+    "2027-01-05": {
+      "early": {
+        "total": 4,
+        "skills": {
+          "senior": 2
+        }
+      },
+      "late": {
+        "total": 4,
+        "skills": {
+          "senior": 2
+        }
+      },
+      "night": {
+        "total": 4,
+        "skills": {
+          "senior": 2,
+          "certified": 1
+        }
+      }
+    },
+    "2027-01-06": {
+      "early": {
+        "total": 4,
+        "skills": {
+          "senior": 2
+        }
+      },
+      "late": {
+        "total": 4,
+        "skills": {
+          "senior": 2
+        }
+      },
+      "night": {
+        "total": 4,
+        "skills": {
+          "senior": 2,
+          "certified": 1
+        }
+      }
+    },
+    "2027-01-07": {
+      "early": {
+        "total": 4,
+        "skills": {
+          "senior": 2
+        }
+      },
+      "late": {
+        "total": 4,
+        "skills": {
+          "senior": 2
+        }
+      },
+      "night": {
+        "total": 4,
+        "skills": {
+          "senior": 2,
+          "certified": 1
+        }
+      }
+    },
+    "2027-01-08": {
+      "early": {
+        "total": 4,
+        "skills": {
+          "senior": 2
+        }
+      },
+      "late": {
+        "total": 4,
+        "skills": {
+          "senior": 2
+        }
+      },
+      "night": {
+        "total": 4,
+        "skills": {
+          "senior": 2,
+          "certified": 1
+        }
+      }
+    },
+    "2027-01-09": {
+      "early": {
+        "total": 4,
+        "skills": {
+          "senior": 2
+        }
+      },
+      "late": {
+        "total": 4,
+        "skills": {
+          "senior": 2
+        }
+      },
+      "night": {
+        "total": 4,
+        "skills": {
+          "senior": 2,
+          "certified": 1
+        }
+      }
+    },
+    "2027-01-10": {
+      "early": {
+        "total": 4,
+        "skills": {
+          "senior": 2
+        }
+      },
+      "late": {
+        "total": 4,
+        "skills": {
+          "senior": 2
+        }
+      },
+      "night": {
+        "total": 4,
+        "skills": {
+          "senior": 2,
+          "certified": 1
+        }
+      }
+    },
+    "2027-01-11": {
+      "early": {
+        "total": 4,
+        "skills": {
+          "senior": 2
+        }
+      },
+      "late": {
+        "total": 4,
+        "skills": {
+          "senior": 2
+        }
+      },
+      "night": {
+        "total": 4,
+        "skills": {
+          "senior": 2,
+          "certified": 1
+        }
+      }
+    },
+    "2027-01-12": {
+      "early": {
+        "total": 4,
+        "skills": {
+          "senior": 2
+        }
+      },
+      "late": {
+        "total": 4,
+        "skills": {
+          "senior": 2
+        }
+      },
+      "night": {
+        "total": 4,
+        "skills": {
+          "senior": 2,
+          "certified": 1
+        }
+      }
+    },
+    "2027-01-13": {
+      "early": {
+        "total": 4,
+        "skills": {
+          "senior": 2
+        }
+      },
+      "late": {
+        "total": 4,
+        "skills": {
+          "senior": 2
+        }
+      },
+      "night": {
+        "total": 4,
+        "skills": {
+          "senior": 2,
+          "certified": 1
+        }
+      }
+    },
+    "2027-01-14": {
+      "early": {
+        "total": 4,
+        "skills": {
+          "senior": 2
+        }
+      },
+      "late": {
+        "total": 4,
+        "skills": {
+          "senior": 2
+        }
+      },
+      "night": {
+        "total": 4,
+        "skills": {
+          "senior": 2,
+          "certified": 1
+        }
+      }
+    },
+    "2027-01-15": {
+      "early": {
+        "total": 4,
+        "skills": {
+          "senior": 2
+        }
+      },
+      "late": {
+        "total": 4,
+        "skills": {
+          "senior": 2
+        }
+      },
+      "night": {
+        "total": 4,
+        "skills": {
+          "senior": 2,
+          "certified": 1
+        }
+      }
+    },
+    "2027-01-16": {
+      "early": {
+        "total": 4,
+        "skills": {
+          "senior": 2
+        }
+      },
+      "late": {
+        "total": 4,
+        "skills": {
+          "senior": 2
+        }
+      },
+      "night": {
+        "total": 4,
+        "skills": {
+          "senior": 2,
+          "certified": 1
+        }
+      }
+    },
+    "2027-01-17": {
+      "early": {
+        "total": 4,
+        "skills": {
+          "senior": 2
+        }
+      },
+      "late": {
+        "total": 4,
+        "skills": {
+          "senior": 2
+        }
+      },
+      "night": {
+        "total": 4,
+        "skills": {
+          "senior": 2,
+          "certified": 1
+        }
+      }
+    },
+    "2027-01-18": {
+      "early": {
+        "total": 4,
+        "skills": {
+          "senior": 2
+        }
+      },
+      "late": {
+        "total": 4,
+        "skills": {
+          "senior": 2
+        }
+      },
+      "night": {
+        "total": 4,
+        "skills": {
+          "senior": 2,
+          "certified": 1
+        }
+      }
+    },
+    "2027-01-19": {
+      "early": {
+        "total": 4,
+        "skills": {
+          "senior": 2
+        }
+      },
+      "late": {
+        "total": 4,
+        "skills": {
+          "senior": 2
+        }
+      },
+      "night": {
+        "total": 4,
+        "skills": {
+          "senior": 2,
+          "certified": 1
+        }
+      }
+    },
+    "2027-01-20": {
+      "early": {
+        "total": 4,
+        "skills": {
+          "senior": 2
+        }
+      },
+      "late": {
+        "total": 4,
+        "skills": {
+          "senior": 2
+        }
+      },
+      "night": {
+        "total": 4,
+        "skills": {
+          "senior": 2,
+          "certified": 1
+        }
+      }
+    },
+    "2027-01-21": {
+      "early": {
+        "total": 4,
+        "skills": {
+          "senior": 2
+        }
+      },
+      "late": {
+        "total": 4,
+        "skills": {
+          "senior": 2
+        }
+      },
+      "night": {
+        "total": 4,
+        "skills": {
+          "senior": 2,
+          "certified": 1
+        }
+      }
+    },
+    "2027-01-22": {
+      "early": {
+        "total": 4,
+        "skills": {
+          "senior": 2
+        }
+      },
+      "late": {
+        "total": 4,
+        "skills": {
+          "senior": 2
+        }
+      },
+      "night": {
+        "total": 4,
+        "skills": {
+          "senior": 2,
+          "certified": 1
+        }
+      }
+    },
+    "2027-01-23": {
+      "early": {
+        "total": 4,
+        "skills": {
+          "senior": 2
+        }
+      },
+      "late": {
+        "total": 4,
+        "skills": {
+          "senior": 2
+        }
+      },
+      "night": {
+        "total": 4,
+        "skills": {
+          "senior": 2,
+          "certified": 1
+        }
+      }
+    },
+    "2027-01-24": {
+      "early": {
+        "total": 4,
+        "skills": {
+          "senior": 2
+        }
+      },
+      "late": {
+        "total": 4,
+        "skills": {
+          "senior": 2
+        }
+      },
+      "night": {
+        "total": 4,
+        "skills": {
+          "senior": 2,
+          "certified": 1
+        }
+      }
+    },
+    "2027-01-25": {
+      "early": {
+        "total": 4,
+        "skills": {
+          "senior": 2
+        }
+      },
+      "late": {
+        "total": 4,
+        "skills": {
+          "senior": 2
+        }
+      },
+      "night": {
+        "total": 4,
+        "skills": {
+          "senior": 2,
+          "certified": 1
+        }
+      }
+    },
+    "2027-01-26": {
+      "early": {
+        "total": 4,
+        "skills": {
+          "senior": 2
+        }
+      },
+      "late": {
+        "total": 4,
+        "skills": {
+          "senior": 2
+        }
+      },
+      "night": {
+        "total": 4,
+        "skills": {
+          "senior": 2,
+          "certified": 1
+        }
+      }
+    },
+    "2027-01-27": {
+      "early": {
+        "total": 4,
+        "skills": {
+          "senior": 2
+        }
+      },
+      "late": {
+        "total": 4,
+        "skills": {
+          "senior": 2
+        }
+      },
+      "night": {
+        "total": 4,
+        "skills": {
+          "senior": 2,
+          "certified": 1
+        }
+      }
+    },
+    "2027-01-28": {
+      "early": {
+        "total": 4,
+        "skills": {
+          "senior": 2
+        }
+      },
+      "late": {
+        "total": 4,
+        "skills": {
+          "senior": 2
+        }
+      },
+      "night": {
+        "total": 4,
+        "skills": {
+          "senior": 2,
+          "certified": 1
+        }
+      }
+    },
+    "2027-01-29": {
+      "early": {
+        "total": 4,
+        "skills": {
+          "senior": 2
+        }
+      },
+      "late": {
+        "total": 4,
+        "skills": {
+          "senior": 2
+        }
+      },
+      "night": {
+        "total": 4,
+        "skills": {
+          "senior": 2,
+          "certified": 1
+        }
+      }
+    },
+    "2027-01-30": {
+      "early": {
+        "total": 4,
+        "skills": {
+          "senior": 2
+        }
+      },
+      "late": {
+        "total": 4,
+        "skills": {
+          "senior": 2
+        }
+      },
+      "night": {
+        "total": 4,
+        "skills": {
+          "senior": 2,
+          "certified": 1
+        }
+      }
+    },
+    "2027-01-31": {
+      "early": {
+        "total": 4,
+        "skills": {
+          "senior": 2
+        }
+      },
+      "late": {
+        "total": 4,
+        "skills": {
+          "senior": 2
+        }
+      },
+      "night": {
+        "total": 4,
+        "skills": {
+          "senior": 2,
+          "certified": 1
+        }
+      }
+    }
+  },
+  "rules": {
+    "rest_hours": 11,
+    "max_hours": 192,
+    "max_work_days": 5,
+    "max_nights": 3,
+    "weekends_off": 2,
+    "no_isolated": true
+  },
+  "requests": [
+    {
+      "person": "Aisha",
+      "day": "2027-01-19",
+      "shift": "night",
+      "penalty": 30
+    },
+    {
+      "person": "Aisha",
+      "day": "2027-01-26",
+      "shift": "late",
+      "penalty": 120
+    },
+    {
+      "person": "Aisha",
+      "day": "2027-01-05",
+      "shift": "off",
+      "penalty": 120
+    },
+    {
+      "person": "Aisha",
+      "day": "2027-01-31",
+      "shift": "early",
+      "penalty": 50
+    },
+    {
+      "person": "Aisha",
+      "day": "2027-01-04",
+      "shift": "early",
+      "penalty": 120
+    },
+    {
+      "person": "Aisha",
+      "day": "2027-01-16",
+      "shift": "night",
+      "penalty": 120
+    },
+    {
+      "person": "Aisha",
+      "day": "2027-01-25",
+      "shift": "late",
+      "penalty": 120
+    },
+    {
+      "person": "Aisha",
+      "day": "2027-01-08",
+      "shift": "off",
+      "penalty": 120
+    },
+    {
+      "person": "Ben",
+      "day": "2027-01-13",
+      "shift": "late",
+      "penalty": 50
+    },
+    {
+      "person": "Ben",
+      "day": "2027-01-27",
+      "shift": "early",
+      "penalty": 30
+    },
+    {
+      "person": "Ben",
+      "day": "2027-01-20",
+      "shift": "night",
+      "penalty": 30
+    },
+    {
+      "person": "Ben",
+      "day": "2027-01-18",
+      "shift": "early",
+      "penalty": 50
+    },
+    {
+      "person": "Ben",
+      "day": "2027-01-17",
+      "shift": "early",
+      "penalty": 50
+    },
+    {
+      "person": "Ben",
+      "day": "2027-01-07",
+      "shift": "early",
+      "penalty": 120
+    },
+    {
+      "person": "Ben",
+      "day": "2027-01-22",
+      "shift": "off",
+      "penalty": 50
+    },
+    {
+      "person": "Ben",
+      "day": "2027-01-04",
+      "shift": "night",
+      "penalty": 80
+    },
+    {
+      "person": "Chloe",
+      "day": "2027-01-29",
+      "shift": "off",
+      "penalty": 50
+    },
+    {
+      "person": "Chloe",
+      "day": "2027-01-18",
+      "shift": "early",
+      "penalty": 50
+    },
+    {
+      "person": "Chloe",
+      "day": "2027-01-21",
+      "shift": "late",
+      "penalty": 50
+    },
+    {
+      "person": "Chloe",
+      "day": "2027-01-08",
+      "shift": "late",
+      "penalty": 50
+    },
+    {
+      "person": "Chloe",
+      "day": "2027-01-12",
+      "shift": "late",
+      "penalty": 80
+    },
+    {
+      "person": "Chloe",
+      "day": "2027-01-27",
+      "shift": "late",
+      "penalty": 50
+    },
+    {
+      "person": "Chloe",
+      "day": "2027-01-07",
+      "shift": "off",
+      "penalty": 120
+    },
+    {
+      "person": "Chloe",
+      "day": "2027-01-10",
+      "shift": "early",
+      "penalty": 50
+    },
+    {
+      "person": "Daniel",
+      "day": "2027-01-09",
+      "shift": "night",
+      "penalty": 50
+    },
+    {
+      "person": "Daniel",
+      "day": "2027-01-22",
+      "shift": "night",
+      "penalty": 120
+    },
+    {
+      "person": "Daniel",
+      "day": "2027-01-06",
+      "shift": "early",
+      "penalty": 120
+    },
+    {
+      "person": "Daniel",
+      "day": "2027-01-13",
+      "shift": "late",
+      "penalty": 120
+    },
+    {
+      "person": "Daniel",
+      "day": "2027-01-19",
+      "shift": "off",
+      "penalty": 30
+    },
+    {
+      "person": "Daniel",
+      "day": "2027-01-30",
+      "shift": "early",
+      "penalty": 50
+    },
+    {
+      "person": "Daniel",
+      "day": "2027-01-28",
+      "shift": "late",
+      "penalty": 50
+    },
+    {
+      "person": "Daniel",
+      "day": "2027-01-08",
+      "shift": "late",
+      "penalty": 30
+    },
+    {
+      "person": "Elena",
+      "day": "2027-01-14",
+      "shift": "early",
+      "penalty": 50
+    },
+    {
+      "person": "Elena",
+      "day": "2027-01-13",
+      "shift": "early",
+      "penalty": 80
+    },
+    {
+      "person": "Elena",
+      "day": "2027-01-18",
+      "shift": "late",
+      "penalty": 50
+    },
+    {
+      "person": "Elena",
+      "day": "2027-01-16",
+      "shift": "night",
+      "penalty": 80
+    },
+    {
+      "person": "Elena",
+      "day": "2027-01-22",
+      "shift": "late",
+      "penalty": 30
+    },
+    {
+      "person": "Elena",
+      "day": "2027-01-28",
+      "shift": "late",
+      "penalty": 30
+    },
+    {
+      "person": "Elena",
+      "day": "2027-01-10",
+      "shift": "night",
+      "penalty": 50
+    },
+    {
+      "person": "Elena",
+      "day": "2027-01-27",
+      "shift": "late",
+      "penalty": 120
+    },
+    {
+      "person": "Felix",
+      "day": "2027-01-16",
+      "shift": "off",
+      "penalty": 120
+    },
+    {
+      "person": "Felix",
+      "day": "2027-01-18",
+      "shift": "off",
+      "penalty": 50
+    },
+    {
+      "person": "Felix",
+      "day": "2027-01-08",
+      "shift": "late",
+      "penalty": 30
+    },
+    {
+      "person": "Felix",
+      "day": "2027-01-28",
+      "shift": "night",
+      "penalty": 30
+    },
+    {
+      "person": "Felix",
+      "day": "2027-01-27",
+      "shift": "early",
+      "penalty": 50
+    },
+    {
+      "person": "Felix",
+      "day": "2027-01-15",
+      "shift": "night",
+      "penalty": 120
+    },
+    {
+      "person": "Felix",
+      "day": "2027-01-13",
+      "shift": "early",
+      "penalty": 120
+    },
+    {
+      "person": "Felix",
+      "day": "2027-01-22",
+      "shift": "night",
+      "penalty": 120
+    },
+    {
+      "person": "Grace",
+      "day": "2027-01-15",
+      "shift": "early",
+      "penalty": 120
+    },
+    {
+      "person": "Grace",
+      "day": "2027-01-12",
+      "shift": "late",
+      "penalty": 30
+    },
+    {
+      "person": "Grace",
+      "day": "2027-01-31",
+      "shift": "early",
+      "penalty": 30
+    },
+    {
+      "person": "Grace",
+      "day": "2027-01-09",
+      "shift": "early",
+      "penalty": 50
+    },
+    {
+      "person": "Grace",
+      "day": "2027-01-26",
+      "shift": "early",
+      "penalty": 50
+    },
+    {
+      "person": "Grace",
+      "day": "2027-01-27",
+      "shift": "night",
+      "penalty": 50
+    },
+    {
+      "person": "Grace",
+      "day": "2027-01-19",
+      "shift": "early",
+      "penalty": 120
+    },
+    {
+      "person": "Grace",
+      "day": "2027-01-08",
+      "shift": "late",
+      "penalty": 120
+    },
+    {
+      "person": "Hugo",
+      "day": "2027-01-29",
+      "shift": "night",
+      "penalty": 30
+    },
+    {
+      "person": "Hugo",
+      "day": "2027-01-31",
+      "shift": "off",
+      "penalty": 120
+    },
+    {
+      "person": "Hugo",
+      "day": "2027-01-26",
+      "shift": "late",
+      "penalty": 50
+    },
+    {
+      "person": "Hugo",
+      "day": "2027-01-13",
+      "shift": "night",
+      "penalty": 30
+    },
+    {
+      "person": "Hugo",
+      "day": "2027-01-08",
+      "shift": "night",
+      "penalty": 80
+    },
+    {
+      "person": "Hugo",
+      "day": "2027-01-22",
+      "shift": "off",
+      "penalty": 30
+    },
+    {
+      "person": "Hugo",
+      "day": "2027-01-30",
+      "shift": "late",
+      "penalty": 120
+    },
+    {
+      "person": "Hugo",
+      "day": "2027-01-18",
+      "shift": "night",
+      "penalty": 80
+    },
+    {
+      "person": "Isla",
+      "day": "2027-01-14",
+      "shift": "early",
+      "penalty": 50
+    },
+    {
+      "person": "Isla",
+      "day": "2027-01-07",
+      "shift": "night",
+      "penalty": 50
+    },
+    {
+      "person": "Isla",
+      "day": "2027-01-16",
+      "shift": "early",
+      "penalty": 30
+    },
+    {
+      "person": "Isla",
+      "day": "2027-01-24",
+      "shift": "late",
+      "penalty": 30
+    },
+    {
+      "person": "Isla",
+      "day": "2027-01-31",
+      "shift": "late",
+      "penalty": 30
+    },
+    {
+      "person": "Isla",
+      "day": "2027-01-21",
+      "shift": "late",
+      "penalty": 50
+    },
+    {
+      "person": "Isla",
+      "day": "2027-01-28",
+      "shift": "late",
+      "penalty": 50
+    },
+    {
+      "person": "Isla",
+      "day": "2027-01-18",
+      "shift": "off",
+      "penalty": 120
+    },
+    {
+      "person": "James",
+      "day": "2027-01-29",
+      "shift": "night",
+      "penalty": 30
+    },
+    {
+      "person": "James",
+      "day": "2027-01-31",
+      "shift": "night",
+      "penalty": 80
+    },
+    {
+      "person": "James",
+      "day": "2027-01-05",
+      "shift": "off",
+      "penalty": 30
+    },
+    {
+      "person": "James",
+      "day": "2027-01-18",
+      "shift": "late",
+      "penalty": 80
+    },
+    {
+      "person": "James",
+      "day": "2027-01-14",
+      "shift": "night",
+      "penalty": 30
+    },
+    {
+      "person": "James",
+      "day": "2027-01-22",
+      "shift": "early",
+      "penalty": 30
+    },
+    {
+      "person": "James",
+      "day": "2027-01-24",
+      "shift": "night",
+      "penalty": 80
+    },
+    {
+      "person": "James",
+      "day": "2027-01-25",
+      "shift": "early",
+      "penalty": 80
+    },
+    {
+      "person": "Kira",
+      "day": "2027-01-25",
+      "shift": "night",
+      "penalty": 30
+    },
+    {
+      "person": "Kira",
+      "day": "2027-01-24",
+      "shift": "night",
+      "penalty": 120
+    },
+    {
+      "person": "Kira",
+      "day": "2027-01-29",
+      "shift": "night",
+      "penalty": 50
+    },
+    {
+      "person": "Kira",
+      "day": "2027-01-14",
+      "shift": "late",
+      "penalty": 30
+    },
+    {
+      "person": "Kira",
+      "day": "2027-01-08",
+      "shift": "off",
+      "penalty": 30
+    },
+    {
+      "person": "Kira",
+      "day": "2027-01-21",
+      "shift": "late",
+      "penalty": 120
+    },
+    {
+      "person": "Kira",
+      "day": "2027-01-05",
+      "shift": "late",
+      "penalty": 80
+    },
+    {
+      "person": "Kira",
+      "day": "2027-01-27",
+      "shift": "late",
+      "penalty": 30
+    },
+    {
+      "person": "Leo",
+      "day": "2027-01-23",
+      "shift": "night",
+      "penalty": 120
+    },
+    {
+      "person": "Leo",
+      "day": "2027-01-10",
+      "shift": "night",
+      "penalty": 120
+    },
+    {
+      "person": "Leo",
+      "day": "2027-01-17",
+      "shift": "late",
+      "penalty": 120
+    },
+    {
+      "person": "Leo",
+      "day": "2027-01-16",
+      "shift": "late",
+      "penalty": 50
+    },
+    {
+      "person": "Leo",
+      "day": "2027-01-24",
+      "shift": "night",
+      "penalty": 30
+    },
+    {
+      "person": "Leo",
+      "day": "2027-01-12",
+      "shift": "early",
+      "penalty": 120
+    },
+    {
+      "person": "Leo",
+      "day": "2027-01-18",
+      "shift": "off",
+      "penalty": 30
+    },
+    {
+      "person": "Leo",
+      "day": "2027-01-30",
+      "shift": "night",
+      "penalty": 30
+    },
+    {
+      "person": "Maya",
+      "day": "2027-01-04",
+      "shift": "night",
+      "penalty": 120
+    },
+    {
+      "person": "Maya",
+      "day": "2027-01-26",
+      "shift": "night",
+      "penalty": 120
+    },
+    {
+      "person": "Maya",
+      "day": "2027-01-13",
+      "shift": "late",
+      "penalty": 50
+    },
+    {
+      "person": "Maya",
+      "day": "2027-01-14",
+      "shift": "early",
+      "penalty": 80
+    },
+    {
+      "person": "Maya",
+      "day": "2027-01-30",
+      "shift": "off",
+      "penalty": 120
+    },
+    {
+      "person": "Maya",
+      "day": "2027-01-22",
+      "shift": "off",
+      "penalty": 30
+    },
+    {
+      "person": "Maya",
+      "day": "2027-01-29",
+      "shift": "night",
+      "penalty": 30
+    },
+    {
+      "person": "Maya",
+      "day": "2027-01-15",
+      "shift": "late",
+      "penalty": 120
+    },
+    {
+      "person": "Noah",
+      "day": "2027-01-04",
+      "shift": "night",
+      "penalty": 120
+    },
+    {
+      "person": "Noah",
+      "day": "2027-01-14",
+      "shift": "night",
+      "penalty": 120
+    },
+    {
+      "person": "Noah",
+      "day": "2027-01-15",
+      "shift": "early",
+      "penalty": 50
+    },
+    {
+      "person": "Noah",
+      "day": "2027-01-17",
+      "shift": "late",
+      "penalty": 120
+    },
+    {
+      "person": "Noah",
+      "day": "2027-01-23",
+      "shift": "early",
+      "penalty": 120
+    },
+    {
+      "person": "Noah",
+      "day": "2027-01-06",
+      "shift": "late",
+      "penalty": 120
+    },
+    {
+      "person": "Noah",
+      "day": "2027-01-10",
+      "shift": "late",
+      "penalty": 120
+    },
+    {
+      "person": "Noah",
+      "day": "2027-01-12",
+      "shift": "early",
+      "penalty": 30
+    },
+    {
+      "person": "Olivia",
+      "day": "2027-01-04",
+      "shift": "off",
+      "penalty": 30
+    },
+    {
+      "person": "Olivia",
+      "day": "2027-01-09",
+      "shift": "night",
+      "penalty": 80
+    },
+    {
+      "person": "Olivia",
+      "day": "2027-01-08",
+      "shift": "off",
+      "penalty": 120
+    },
+    {
+      "person": "Olivia",
+      "day": "2027-01-17",
+      "shift": "late",
+      "penalty": 50
+    },
+    {
+      "person": "Olivia",
+      "day": "2027-01-29",
+      "shift": "night",
+      "penalty": 120
+    },
+    {
+      "person": "Olivia",
+      "day": "2027-01-26",
+      "shift": "off",
+      "penalty": 50
+    },
+    {
+      "person": "Olivia",
+      "day": "2027-01-12",
+      "shift": "off",
+      "penalty": 30
+    },
+    {
+      "person": "Olivia",
+      "day": "2027-01-07",
+      "shift": "off",
+      "penalty": 80
+    },
+    {
+      "person": "Priya",
+      "day": "2027-01-09",
+      "shift": "early",
+      "penalty": 120
+    },
+    {
+      "person": "Priya",
+      "day": "2027-01-23",
+      "shift": "night",
+      "penalty": 80
+    },
+    {
+      "person": "Priya",
+      "day": "2027-01-05",
+      "shift": "night",
+      "penalty": 80
+    },
+    {
+      "person": "Priya",
+      "day": "2027-01-21",
+      "shift": "late",
+      "penalty": 80
+    },
+    {
+      "person": "Priya",
+      "day": "2027-01-17",
+      "shift": "off",
+      "penalty": 120
+    },
+    {
+      "person": "Priya",
+      "day": "2027-01-18",
+      "shift": "off",
+      "penalty": 50
+    },
+    {
+      "person": "Priya",
+      "day": "2027-01-25",
+      "shift": "off",
+      "penalty": 30
+    },
+    {
+      "person": "Priya",
+      "day": "2027-01-10",
+      "shift": "late",
+      "penalty": 50
+    },
+    {
+      "person": "Quinn",
+      "day": "2027-01-12",
+      "shift": "late",
+      "penalty": 30
+    },
+    {
+      "person": "Quinn",
+      "day": "2027-01-22",
+      "shift": "early",
+      "penalty": 30
+    },
+    {
+      "person": "Quinn",
+      "day": "2027-01-21",
+      "shift": "night",
+      "penalty": 50
+    },
+    {
+      "person": "Quinn",
+      "day": "2027-01-09",
+      "shift": "night",
+      "penalty": 50
+    },
+    {
+      "person": "Quinn",
+      "day": "2027-01-08",
+      "shift": "early",
+      "penalty": 50
+    },
+    {
+      "person": "Quinn",
+      "day": "2027-01-11",
+      "shift": "off",
+      "penalty": 30
+    },
+    {
+      "person": "Quinn",
+      "day": "2027-01-26",
+      "shift": "off",
+      "penalty": 80
+    },
+    {
+      "person": "Quinn",
+      "day": "2027-01-18",
+      "shift": "off",
+      "penalty": 30
+    },
+    {
+      "person": "Rosa",
+      "day": "2027-01-11",
+      "shift": "off",
+      "penalty": 120
+    },
+    {
+      "person": "Rosa",
+      "day": "2027-01-06",
+      "shift": "off",
+      "penalty": 30
+    },
+    {
+      "person": "Rosa",
+      "day": "2027-01-27",
+      "shift": "off",
+      "penalty": 30
+    },
+    {
+      "person": "Rosa",
+      "day": "2027-01-30",
+      "shift": "night",
+      "penalty": 80
+    },
+    {
+      "person": "Rosa",
+      "day": "2027-01-26",
+      "shift": "early",
+      "penalty": 50
+    },
+    {
+      "person": "Rosa",
+      "day": "2027-01-16",
+      "shift": "early",
+      "penalty": 120
+    },
+    {
+      "person": "Rosa",
+      "day": "2027-01-07",
+      "shift": "night",
+      "penalty": 50
+    },
+    {
+      "person": "Rosa",
+      "day": "2027-01-08",
+      "shift": "off",
+      "penalty": 80
+    },
+    {
+      "person": "Sam",
+      "day": "2027-01-14",
+      "shift": "night",
+      "penalty": 80
+    },
+    {
+      "person": "Sam",
+      "day": "2027-01-29",
+      "shift": "early",
+      "penalty": 80
+    },
+    {
+      "person": "Sam",
+      "day": "2027-01-15",
+      "shift": "late",
+      "penalty": 120
+    },
+    {
+      "person": "Sam",
+      "day": "2027-01-24",
+      "shift": "night",
+      "penalty": 120
+    },
+    {
+      "person": "Sam",
+      "day": "2027-01-22",
+      "shift": "late",
+      "penalty": 30
+    },
+    {
+      "person": "Sam",
+      "day": "2027-01-27",
+      "shift": "off",
+      "penalty": 120
+    },
+    {
+      "person": "Sam",
+      "day": "2027-01-13",
+      "shift": "night",
+      "penalty": 50
+    },
+    {
+      "person": "Sam",
+      "day": "2027-01-10",
+      "shift": "early",
+      "penalty": 50
+    },
+    {
+      "person": "Theo",
+      "day": "2027-01-09",
+      "shift": "off",
+      "penalty": 50
+    },
+    {
+      "person": "Theo",
+      "day": "2027-01-27",
+      "shift": "off",
+      "penalty": 50
+    },
+    {
+      "person": "Theo",
+      "day": "2027-01-19",
+      "shift": "early",
+      "penalty": 30
+    },
+    {
+      "person": "Theo",
+      "day": "2027-01-04",
+      "shift": "late",
+      "penalty": 120
+    },
+    {
+      "person": "Theo",
+      "day": "2027-01-08",
+      "shift": "night",
+      "penalty": 30
+    },
+    {
+      "person": "Theo",
+      "day": "2027-01-15",
+      "shift": "early",
+      "penalty": 80
+    },
+    {
+      "person": "Theo",
+      "day": "2027-01-13",
+      "shift": "night",
+      "penalty": 30
+    },
+    {
+      "person": "Theo",
+      "day": "2027-01-29",
+      "shift": "night",
+      "penalty": 50
+    },
+    {
+      "person": "Uma",
+      "day": "2027-01-16",
+      "shift": "night",
+      "penalty": 50
+    },
+    {
+      "person": "Uma",
+      "day": "2027-01-22",
+      "shift": "night",
+      "penalty": 80
+    },
+    {
+      "person": "Uma",
+      "day": "2027-01-04",
+      "shift": "early",
+      "penalty": 30
+    },
+    {
+      "person": "Uma",
+      "day": "2027-01-14",
+      "shift": "late",
+      "penalty": 120
+    },
+    {
+      "person": "Uma",
+      "day": "2027-01-27",
+      "shift": "late",
+      "penalty": 120
+    },
+    {
+      "person": "Uma",
+      "day": "2027-01-25",
+      "shift": "early",
+      "penalty": 120
+    },
+    {
+      "person": "Uma",
+      "day": "2027-01-31",
+      "shift": "night",
+      "penalty": 120
+    },
+    {
+      "person": "Uma",
+      "day": "2027-01-24",
+      "shift": "late",
+      "penalty": 50
+    },
+    {
+      "person": "Victor",
+      "day": "2027-01-17",
+      "shift": "early",
+      "penalty": 80
+    },
+    {
+      "person": "Victor",
+      "day": "2027-01-24",
+      "shift": "late",
+      "penalty": 120
+    },
+    {
+      "person": "Victor",
+      "day": "2027-01-21",
+      "shift": "night",
+      "penalty": 50
+    },
+    {
+      "person": "Victor",
+      "day": "2027-01-08",
+      "shift": "off",
+      "penalty": 80
+    },
+    {
+      "person": "Victor",
+      "day": "2027-01-12",
+      "shift": "off",
+      "penalty": 120
+    },
+    {
+      "person": "Victor",
+      "day": "2027-01-28",
+      "shift": "off",
+      "penalty": 120
+    },
+    {
+      "person": "Victor",
+      "day": "2027-01-27",
+      "shift": "early",
+      "penalty": 30
+    },
+    {
+      "person": "Victor",
+      "day": "2027-01-29",
+      "shift": "early",
+      "penalty": 50
+    },
+    {
+      "person": "Willow",
+      "day": "2027-01-12",
+      "shift": "night",
+      "penalty": 120
+    },
+    {
+      "person": "Willow",
+      "day": "2027-01-05",
+      "shift": "early",
+      "penalty": 30
+    },
+    {
+      "person": "Willow",
+      "day": "2027-01-29",
+      "shift": "early",
+      "penalty": 50
+    },
+    {
+      "person": "Willow",
+      "day": "2027-01-19",
+      "shift": "early",
+      "penalty": 30
+    },
+    {
+      "person": "Willow",
+      "day": "2027-01-04",
+      "shift": "off",
+      "penalty": 50
+    },
+    {
+      "person": "Willow",
+      "day": "2027-01-14",
+      "shift": "early",
+      "penalty": 120
+    },
+    {
+      "person": "Willow",
+      "day": "2027-01-20",
+      "shift": "early",
+      "penalty": 120
+    },
+    {
+      "person": "Willow",
+      "day": "2027-01-17",
+      "shift": "off",
+      "penalty": 30
+    },
+    {
+      "person": "Xavier",
+      "day": "2027-01-09",
+      "shift": "late",
+      "penalty": 50
+    },
+    {
+      "person": "Xavier",
+      "day": "2027-01-19",
+      "shift": "off",
+      "penalty": 50
+    },
+    {
+      "person": "Xavier",
+      "day": "2027-01-10",
+      "shift": "late",
+      "penalty": 50
+    },
+    {
+      "person": "Xavier",
+      "day": "2027-01-14",
+      "shift": "off",
+      "penalty": 30
+    },
+    {
+      "person": "Xavier",
+      "day": "2027-01-08",
+      "shift": "night",
+      "penalty": 80
+    },
+    {
+      "person": "Xavier",
+      "day": "2027-01-11",
+      "shift": "early",
+      "penalty": 120
+    },
+    {
+      "person": "Xavier",
+      "day": "2027-01-30",
+      "shift": "off",
+      "penalty": 50
+    },
+    {
+      "person": "Xavier",
+      "day": "2027-01-12",
+      "shift": "night",
+      "penalty": 80
+    },
+    {
+      "person": "Yara",
+      "day": "2027-01-07",
+      "shift": "early",
+      "penalty": 30
+    },
+    {
+      "person": "Yara",
+      "day": "2027-01-05",
+      "shift": "off",
+      "penalty": 80
+    },
+    {
+      "person": "Yara",
+      "day": "2027-01-06",
+      "shift": "night",
+      "penalty": 30
+    },
+    {
+      "person": "Yara",
+      "day": "2027-01-21",
+      "shift": "night",
+      "penalty": 120
+    },
+    {
+      "person": "Yara",
+      "day": "2027-01-24",
+      "shift": "off",
+      "penalty": 120
+    },
+    {
+      "person": "Yara",
+      "day": "2027-01-26",
+      "shift": "night",
+      "penalty": 30
+    },
+    {
+      "person": "Yara",
+      "day": "2027-01-27",
+      "shift": "off",
+      "penalty": 120
+    },
+    {
+      "person": "Yara",
+      "day": "2027-01-10",
+      "shift": "early",
+      "penalty": 50
+    },
+    {
+      "person": "Zoe",
+      "day": "2027-01-04",
+      "shift": "night",
+      "penalty": 80
+    },
+    {
+      "person": "Zoe",
+      "day": "2027-01-21",
+      "shift": "early",
+      "penalty": 80
+    },
+    {
+      "person": "Zoe",
+      "day": "2027-01-09",
+      "shift": "night",
+      "penalty": 30
+    },
+    {
+      "person": "Zoe",
+      "day": "2027-01-15",
+      "shift": "late",
+      "penalty": 30
+    },
+    {
+      "person": "Zoe",
+      "day": "2027-01-12",
+      "shift": "early",
+      "penalty": 80
+    },
+    {
+      "person": "Zoe",
+      "day": "2027-01-11",
+      "shift": "late",
+      "penalty": 80
+    },
+    {
+      "person": "Zoe",
+      "day": "2027-01-29",
+      "shift": "early",
+      "penalty": 80
+    },
+    {
+      "person": "Zoe",
+      "day": "2027-01-31",
+      "shift": "night",
+      "penalty": 30
+    }
+  ],
+  "fairness": {
+    "night_weight": 100,
+    "weekend_weight": 100
+  }
+}

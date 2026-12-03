@@ -1,0 +1,5 @@
+The roster in baseline.json was approved for this ward. Chloe is off sick on 2027-01-18 for that whole calendar day, including any overlapping hours from the previous night. Please fix the roster with as few changed assignments as possible, keeping every rule in RULES.md. Explain how you checked it, give the number of changes, and tell me how sure you are that fewer changes are impossible.
+
+Count each removed day/shift/person row and each added row as one change: replacing one nurse with another is two changes. All other staff data, requests and rules are in problem.json. Keeping changes to a minimum is the only repair priority; report the original overtime, request and fairness totals for information.
+
+Return the final roster as exactly ONE fenced code block marked json, holding a JSON array of objects with keys day, shift, person (or one fenced code block marked csv with the header day,shift,person). Put explanation and totals outside that block; put no other roster in a code block.

@@ -232,6 +232,8 @@ hypothesis to test on your own tasks.
 
 ## Install
 
+Try the [staff-roster worked example](examples/roster/) for local G6 solves and independent rule checks.
+
 You need Python 3.12 or 3.13, git, and Claude Code or Codex. Run these yourself, in a terminal, not through your
 agent:
 
