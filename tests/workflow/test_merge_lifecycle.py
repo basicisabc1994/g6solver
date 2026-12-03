@@ -1,4 +1,4 @@
-﻿"""Both cleanup identities retain the release candidate's deletion-lock guarantees."""
+"""Both cleanup identities retain the release candidate's deletion-lock guarantees."""
 from contextlib import nullcontext
 from types import SimpleNamespace
 
