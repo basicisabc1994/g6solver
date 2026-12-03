@@ -45,8 +45,10 @@ a known better roster disproves the claim. The checker recomputes feasibility
 and objective; it cannot establish a lower bound or general infeasibility.
 
 - Exit 0: all rules pass and no explicit numerical or optimality claim is false.
-- Exit 1: a rule fails or an explicit claim is false.
-- Exit 2: parse, input, reference or bound error.
+- Exit 1: a rule fails or an explicit claim is false. This includes the `input`
+  rule: an unknown person, day or shift, or a duplicate row.
+- Exit 2: the roster or answer cannot be read or parsed, no single roster block is
+  returned, a claim argument is invalid, or the reference or bound is unusable.
 
 Exit 0 with an open bound does not prove optimality. The ward repair's
 `changed_assignments` counts each removed and each added day/shift/person row;

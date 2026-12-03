@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 
 DEMO = Path(__file__).resolve().parents[2] / "examples" / "roster"
-SPEC = importlib.util.spec_from_file_location("followup2_score", DEMO / "check_roster.py")
+SPEC = importlib.util.spec_from_file_location("followup2_checker", DEMO / "check_roster.py")
 PARSER = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(PARSER)
 ROW = {"day": "Monday", "shift": "morning", "person": "Ava"}

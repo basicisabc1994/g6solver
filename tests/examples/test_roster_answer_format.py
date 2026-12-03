@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 
 DEMO = Path(__file__).resolve().parents[2] / "examples" / "roster"
-SPEC = importlib.util.spec_from_file_location("answer_format_score", DEMO / "check_roster.py")
+SPEC = importlib.util.spec_from_file_location("answer_format_checker", DEMO / "check_roster.py")
 CHECKER = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(CHECKER)
 REFERENCE = json.loads((DEMO / "hard/expected.json").read_text(encoding="utf-8"))

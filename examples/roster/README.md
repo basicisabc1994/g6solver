@@ -17,8 +17,10 @@ python -m venv --copies .venv
 pip install ".[optim]"
 ```
 
-Run the following commands from the repository root. Generated files go under
-`.build/roster/`, preserving the stored problems and calibration. Output below
+Run the following commands from the repository root. The scripts write their
+rosters, models and references under `.build/roster/`, leaving the stored problems
+and calibration unchanged (Python may still write its usual `__pycache__` folders;
+add `-B` to prevent that). Output below
 is from actual local executions, trimmed to the relevant lines; timings and
 assignments can vary by machine.
 

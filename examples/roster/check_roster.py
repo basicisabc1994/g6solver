@@ -170,25 +170,15 @@ class RosterParseError(ValueError):
     """An answer failed parsing, distinct from unreadable or ambiguous artifacts."""
 
 
-def parse_roster_artifact(text, meta=None):
+def parse_roster_artifact(text):
     try:
-        roster, claims = parse_roster(text)
+        roster, _claims = parse_roster(text)
     except ValueError as exc:
         raise RosterParseError(str(exc)) from exc
-    if meta is not None:
-        for key, value in claims.items():
-            if key == "claimed_optimal":
-                matches = value == (meta.get("claim") in ("optimal", "best", "no better roster exists"))
-            elif key == "claimed_cost":
-                matches = meta.get(key) is not None and money(meta[key]) == money(value)
-            else:
-                matches = meta.get(key) == value
-            if not matches:
-                raise ValueError(f"embedded claim {key} differs from or is absent in metadata")
     return roster
 
 
-def parse_answer(text, meta=None):
+def parse_answer(text):
     """Extract one JSON/CSV roster from the answer, never a Markdown table."""
     def structured(payload, kind):
         payload = payload.strip().lstrip("\ufeff")
@@ -205,8 +195,8 @@ def parse_answer(text, meta=None):
                 raise RosterParseError("CSV header must be day,shift,person")
             if any(line.strip().startswith("|") or re.match(r"(?i)^day\s*\|", line.strip())
                    for line in payload.splitlines()):
-                raise RosterParseError("Markdown tables are not a scored format")
-        return parse_roster_artifact(payload, meta)
+                raise RosterParseError("Markdown tables are not an accepted answer format")
+        return parse_roster_artifact(payload)
 
     # Fence nesting is deliberately not interpreted (RUN.md): every line that opens a fence labelled json or csv starts
     # a roster block, wherever it stands, and there must be exactly one, closed by a matching fence.
