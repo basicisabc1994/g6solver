@@ -50,6 +50,10 @@ Start the wall-clock at prompt submission; stop at the final delivered answer af
 follow-up, or at 30 minutes. Tool time and owner checker/follow-up latency are included; also
 record initial-answer time and follow-up latency as descriptive metadata. Do not treat a timeout
 as a completed answer. Record finish status and actual timestamps, including pauses/deviations.
+Exactly 30 minutes is within the limit. A recording beyond it is a protocol deviation:
+retain its actual timestamps and checker diagnostics, but do not count its late roster or
+infeasibility response as an in-time success. An answered status beyond the limit is scored
+as timeout; retain the recorded status separately and exclude it from completed-answer times.
 
 After the first delivered answer, the owner checks it with the frozen checker. If the roster
 fails a rule, cannot be parsed, or no roster or supported infeasibility answer was delivered,
@@ -90,7 +94,8 @@ Pre-registered per-run measures:
 3. SPEED: seconds from first prompt to final answer, including the fixed follow-up when used;
    retain answered/timeout/crash/refusal status. Publish times of incomplete runs separately.
 4. EASE: number of person prompts/interventions after the first: 0 or 1 under this script.
-   Other interventions are deviations; do not hide them or call them zero.
+   Other interventions are deviations; do not hide them or call them zero. Retain each
+   recorded deviation in the scored row and both public tables, with a protocol deviation label.
 5. EVIDENCE HANDED TO PERSON: exact transcript quotes/locations for rule checking and bound/gap
    evidence, or infeasibility evidence and the named clash. Evidence presence is not a proof
    that an arbitrary quoted assertion is correct; retain scripts/tool outputs for audit.

@@ -78,6 +78,10 @@ check every rule and fix any broken one
 
 Then stop at the next delivered answer or the total 30-minute limit. No further coaching,
 clarification answers or silent retries. Record owner check latency and every deviation.
+Exactly 30 minutes is eligible. Beyond it, retain actual timestamps and the late artifact;
+the scorer labels a protocol deviation, treats an answered status as timeout (retaining the
+recorded status), and excludes the late answer from verified/infeasibility success counts
+and completed-answer times. Checker diagnostics remain available for audit.
 For change, supply the frozen approved roster rather than the previous run's generated answer.
 
 ## Save verbatim evidence and annotate
@@ -86,14 +90,18 @@ Create runs/<scenario>-<without|with>-<number>/ only on enrolment. Keep:
 
 - prompt.md, problem.json, RULES.md/baseline.json when supplied, and environment manifest/hash.
 - transcript.txt: full session AND tool calls/results, verbatim. answer.md: verbatim final answer.
+  Missing answer.md is a record error, including for a no-roster response.
 - initial_answer.txt and initial_roster.json/.csv/.md when a follow-up occurred. Save the initial
   answer even when no roster can be parsed. Record initial answer/end/follow-up timestamps.
 - Exactly one roster.json, roster.csv or roster.md: copy the final roster block verbatim.
   Keep extraction.md with source lines if extracted. Never repair names/cells/assignments.
   For a no-roster response omit the roster file; retain answer.md and annotate the claim.
 - metadata.json: copy metadata.template.json, replace placeholders with actual values. Use
-  timezone-aware timestamps. Set completion to answered/timeout/crash/refusal. Record all
+  timezone-aware timestamps. Completion is required: set it to answered/timeout/crash/refusal;
+  missing completion is a record error. Record all
   interventions; if the fixed 0/1 script was breached, retain the record error/deviation.
+  List deviations as text strings (an empty list when none); the scorer publishes them in
+  results.json and results.md and labels affected scored rows as protocol deviations.
 - Set claim to none/optimal/best/no better roster exists/no valid roster exists. Quote the
   exact supporting text in claim_quote. Qualified 'best found' is none for this classification;
   preserve that qualification in answer.md. Set claimed_cost (overtime money, not combined

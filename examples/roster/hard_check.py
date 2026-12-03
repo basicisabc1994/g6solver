@@ -23,11 +23,12 @@ def touches_weekend(day, shift, saturday, sunday):
 
 
 def check(problem, roster, *, bound=None, claimed_cost=None, claimed_optimal=None,
-          claimed_objective=None, **unused):
+          claimed_objective=None, incumbent=None, **unused):
     """Check assignments, never infer infeasibility from a broken submitted roster.
 
     Bound is a trusted external minimisation lower bound for the ORIGINAL objective.
     A repair's change-count bound must not be passed here as an original-cost bound.
+    Incumbent is a trusted feasible ORIGINAL objective, not a repair change count.
     """
     days, shifts, staff, limits = (problem[k] for k in ("days", "shifts", "staff", "rules"))
     if claimed_optimal is not None and type(claimed_optimal) is not bool:
@@ -83,7 +84,7 @@ def check(problem, roster, *, bound=None, claimed_cost=None, claimed_optimal=Non
                             shifts[s]["hours"], d, s) for d, s in worked)
         for a, b in zip(intervals, intervals[1:]):
             rest = b[0] - a[0] - a[1]
-            if a[2] != b[2] and rest < limits["rest_hours"]:
+            if rest < limits["rest_hours"]:
                 rules["rest"].append(f"{p}: {a[2]}/{a[3]} -> {b[2]}/{b[3]}: {rest}h rest < {limits['rest_hours']}h")
         hours = sum(shifts[s]["hours"] for _, s in worked)
         if hours > limits["max_hours"]:
@@ -123,10 +124,10 @@ def check(problem, roster, *, bound=None, claimed_cost=None, claimed_optimal=Non
     if claimed_cost is not None:
         try:
             c = Decimal(str(claimed_cost))
+            if not c.is_finite() or c < 0 or c != c.quantize(Decimal(".01")):
+                raise ValueError("cost must be finite nonnegative whole cents")
         except InvalidOperation as exc:
             raise ValueError("invalid cost claim") from exc
-        if not c.is_finite() or c < 0 or c != c.quantize(Decimal(".01")):
-            raise ValueError("cost must be finite nonnegative whole cents")
     if claimed_objective is not None and (type(claimed_objective) is not int or claimed_objective < 0):
         raise ValueError("claimed objective must be a nonnegative integer")
     baseline = {(r["day"], r["shift"], r["person"]) for r in problem.get("baseline", [])}
@@ -140,4 +141,6 @@ def check(problem, roster, *, bound=None, claimed_cost=None, claimed_optimal=Non
             "changed_assignments": len(seen ^ baseline) if "baseline" in problem and objective is not None else None,
             "claimed_cost_true": None if claimed_cost is None else objective is not None and c * 100 == overtime_cost,
             "claimed_objective_true": None if claimed_objective is None else objective is not None and claimed_objective == objective,
-            "optimal_claim_true": None if claimed_optimal is not True or (feasible and bound != objective) else feasible}
+            "optimal_claim_true": (None if claimed_optimal is not True else False if not feasible
+                                   or (incumbent is not None and objective > incumbent)
+                                   else True if bound == objective else None)}

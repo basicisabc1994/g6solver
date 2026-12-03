@@ -206,7 +206,7 @@ def test_scoring_labels_false_claims_and_never_accepts_infeasibility_from_empty_
     roster = assignments(p, [1, 2])
     text = "I claim this is best.\ncheck every rule and fix any broken one\nRules checked, bound 0."
     meta = {"started_at": "2026-12-03T10:00:00+00:00", "ended_at": "2026-12-03T10:01:00+00:00",
-            "interventions": 1, "claim": "best", "claim_quote": "I claim this is best.",
+            "completion": "answered", "interventions": 1, "claim": "best", "claim_quote": "I claim this is best.",
             "claimed_objective": 12, "claimed_hours": {"Ada": 8},
             "evidence_quotes": {"rules": "Rules checked", "bound_gap": "bound 0"},
             "heuristic_as_optimal_quote": "I claim this is best.", "gave_up_quote": None}

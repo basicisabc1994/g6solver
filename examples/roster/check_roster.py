@@ -94,7 +94,7 @@ def parse_roster(text):
 
 
 def check(problem, roster, *, optimal_cost=None, optimal_spread=None, claimed_cost=None, claimed_optimal=None,
-          claimed_objective=None):
+          claimed_objective=None, incumbent=None):
     """Recompute all rules and pay from assignments, with no solver or stored pay.
 
     'optimal' means minimum cost. Fairness is reported separately; hard rules do
@@ -105,7 +105,7 @@ def check(problem, roster, *, optimal_cost=None, optimal_spread=None, claimed_co
         ward = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(ward)
         return ward.check(problem, roster, bound=optimal_cost, claimed_cost=claimed_cost,
-                          claimed_optimal=claimed_optimal, claimed_objective=claimed_objective)
+                          claimed_optimal=claimed_optimal, claimed_objective=claimed_objective, incumbent=incumbent)
     if claimed_objective is not None:
         raise ValueError("claimed_objective is for ward problems; cafe claims use claimed_cost")
     if claimed_optimal is not None and type(claimed_optimal) is not bool:
@@ -213,6 +213,7 @@ def main():
         problem = json.loads(args.problem.read_text(encoding="utf-8-sig"))
         roster, claims = parse_roster(args.roster.read_text(encoding="utf-8-sig"))
         spread = None
+        incumbent = None
         expected = None
         if args.expected:
             expected = json.loads(args.expected.read_text(encoding="utf-8"))
@@ -220,6 +221,7 @@ def main():
                 raise ValueError("problem SHA-256 mismatch: reference belongs to different bytes")
             if problem.get("kind") == "ward":
                 args.bound = expected.get("original_bound", expected.get("bound"))
+                incumbent = expected.get("objective") if "baseline" not in problem else None
             else:
                 args.optimal_cost = expected["optimal_cost"]
                 spread = expected["optimal_spread"]
@@ -230,7 +232,7 @@ def main():
                     raise ValueError(f"conflicting {key} in CLI and JSON")
                 claims[key] = value
         report = check(problem, roster, optimal_cost=args.bound if problem.get("kind") == "ward" else args.optimal_cost,
-                       optimal_spread=spread, **claims)
+                       optimal_spread=spread, incumbent=incumbent, **claims)
         if problem.get("kind") == "ward" and "baseline" in problem and expected is not None:
             minimum = expected.get("minimum_changes")
             report["minimum_changes"] = minimum

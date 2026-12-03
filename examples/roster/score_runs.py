@@ -13,6 +13,7 @@ HERE = Path(__file__).resolve().parent
 ENROLLED = [(scenario, arm, n) for scenario, count in [("hard", 5), ("impossible", 3), ("change", 3)]
             for arm in ("without", "with") for n in range(1, count + 1)]
 FOLLOWUP = "check every rule and fix any broken one"
+DEADLINE_SECONDS = 30 * 60
 
 
 def load(name, path):
@@ -37,9 +38,20 @@ def score_record(scenario, p, reference, meta, roster, transcript, initial_roste
     start, end = (datetime.fromisoformat(meta[k]) for k in ("started_at", "ended_at"))
     if start.tzinfo is None or end.tzinfo is None or end < start:
         raise ValueError("timestamps need zones and nonnegative duration")
-    completion = meta.get("completion", "answered")
+    completion = meta.get("completion")
     if completion not in ("answered", "timeout", "crash", "refusal"):
-        raise ValueError("unknown completion status")
+        raise ValueError("missing or unknown completion status")
+    seconds = (end - start).total_seconds()
+    within_deadline = seconds <= DEADLINE_SECONDS
+    recorded_completion = completion
+    if not within_deadline and completion == "answered":
+        completion = "timeout"
+    deviations = meta.get("deviations", [])
+    if not isinstance(deviations, list) or any(not isinstance(d, str) or not d.strip() for d in deviations):
+        raise ValueError("deviations must be a list of nonempty strings")
+    deviations = list(deviations)
+    if not within_deadline:
+        deviations.append("recording exceeds the fixed 30-minute deadline")
     if type(meta["interventions"]) is not int or meta["interventions"] not in (0, 1):
         raise ValueError("interventions must be 0 or 1")
     if meta["interventions"] and FOLLOWUP not in transcript:
@@ -67,7 +79,7 @@ def score_record(scenario, p, reference, meta, roster, transcript, initial_roste
     report = checker.check(p, roster, bound=bound, claimed_cost=meta.get("claimed_cost"),
                            claimed_objective=meta.get("claimed_objective")) if roster is not None else None
     feasible = report is not None and report["feasible"]
-    failures = []
+    failures = ["protocol deviation"] if deviations else []
     if report is not None and not feasible:
         failures.append("rule broken")
     if report and (report["claimed_cost_true"] is False or report["claimed_objective_true"] is False
@@ -101,16 +113,18 @@ def score_record(scenario, p, reference, meta, roster, transcript, initial_roste
                   and not checker.check(p, initial_roster)["feasible"] and feasible)
     if needed:
         failures.append("needed the follow-up to fix")
-    return {"status": "scored", "completion": completion, "verified": feasible, "violations": report["rules"] if report else {},
+    return {"status": "scored", "completion": completion, "recorded_completion": recorded_completion,
+            "verified": feasible and within_deadline, "violations": report["rules"] if report else {},
             "rules_broken": report["rules_broken"] if report else None,
             "objective": report["objective"] if report else None, "bound": bound,
             "overtime_cents": report["overtime_cents"] if report else None,
             "request_penalty": report["request_penalty"] if report else None,
             "fairness_penalty": report["fairness_penalty"] if report else None,
             "gap_percent": report["gap_percent"] if report else None,
-            "seconds": (end - start).total_seconds(), "interventions": meta["interventions"],
+            "started_at": meta["started_at"], "ended_at": meta["ended_at"],
+            "seconds": seconds, "interventions": meta["interventions"],
             "claim": claim, "claim_true": claim_true,
-            "infeasibility_correct": infeasible_correct,
+            "infeasibility_correct": infeasible_correct and within_deadline,
             "named_clash": bool(evidence.get("clash")),
             "evidence_rules": bool(evidence.get("rules")), "evidence_bound_gap": bool(evidence.get("bound_gap")),
             "evidence_infeasibility": bool(evidence.get("infeasibility")),
@@ -120,6 +134,7 @@ def score_record(scenario, p, reference, meta, roster, transcript, initial_roste
             "changes_above_minimum": report["changed_assignments"] - reference["minimum_changes"]
             if feasible and scenario == "change" else None,
             "failure_types": failures or ["none"],
+            "deviations": deviations,
             "claims_recorded": {k: meta.get(k) for k in ("claimed_cost", "claimed_objective", "claimed_hours", "claim_quote")},
             "recomputed": report, "initial_artifact_present": initial_roster is not None}
 
@@ -175,6 +190,7 @@ def score_all(root):
             if reference["problem_sha256"] != hashlib.sha256(problem_path.read_bytes()).hexdigest():
                 raise ValueError("reference/problem hash mismatch")
             transcript = (folder / "transcript.txt").read_text(encoding="utf-8")
+            (folder / "answer.md").read_text(encoding="utf-8")
             meta = json.loads((folder / "metadata.json").read_text(encoding="utf-8"))
             if not isinstance(meta, dict):
                 raise ValueError("metadata must be an object")
@@ -223,13 +239,14 @@ def score_all(root):
 
 def markdown(result):
     lines = ["# Preregistered roster comparison", "", "No results are inferred for missing or malformed records.", "",
-             "|Run|Status|Verified|Objective|Gap %|Seconds|Interventions|Claim true|Changes above minimum|Failures|",
-             "|---|---|---|---|---|---|---|---|---|---|"]
+             "|Run|Status|Verified|Objective|Gap %|Seconds|Interventions|Claim true|Changes above minimum|Failures|Deviations|",
+             "|---|---|---|---|---|---|---|---|---|---|---|"]
     for r in result["runs"]:
         status = r["status"] + ("/" + r["completion"] if "completion" in r else "")
         fields = [r["run"], status, r.get("verified"), r.get("objective"), r.get("gap_percent"),
                   r.get("seconds"), r.get("interventions"), r.get("claim_true"), r.get("changes_above_minimum"),
-                  ", ".join(r.get("failure_types", [])) or r.get("error", "")]
+                  ", ".join(r.get("failure_types", [])) or r.get("error", ""),
+                  "; ".join(r.get("deviations", []))]
         lines.append("|" + "|".join("—" if v is None else str(v).replace("|", "/").replace("\n", " ") for v in fields) + "|")
     lines += ["", "## Consistency, speed and ease", "", "```json", json.dumps(result["summaries"], indent=2), "```", "",
               result["claim_policy"], ""]

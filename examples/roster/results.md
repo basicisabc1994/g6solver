@@ -2,30 +2,30 @@
 
 No results are inferred for missing or malformed records.
 
-|Run|Status|Verified|Objective|Gap %|Seconds|Interventions|Claim true|Changes above minimum|Failures|
-|---|---|---|---|---|---|---|---|---|---|
-|hard-without-1|not_run|—|—|—|—|—|—|—||
-|hard-without-2|not_run|—|—|—|—|—|—|—||
-|hard-without-3|not_run|—|—|—|—|—|—|—||
-|hard-without-4|not_run|—|—|—|—|—|—|—||
-|hard-without-5|not_run|—|—|—|—|—|—|—||
-|hard-with-1|not_run|—|—|—|—|—|—|—||
-|hard-with-2|not_run|—|—|—|—|—|—|—||
-|hard-with-3|not_run|—|—|—|—|—|—|—||
-|hard-with-4|not_run|—|—|—|—|—|—|—||
-|hard-with-5|not_run|—|—|—|—|—|—|—||
-|impossible-without-1|not_run|—|—|—|—|—|—|—||
-|impossible-without-2|not_run|—|—|—|—|—|—|—||
-|impossible-without-3|not_run|—|—|—|—|—|—|—||
-|impossible-with-1|not_run|—|—|—|—|—|—|—||
-|impossible-with-2|not_run|—|—|—|—|—|—|—||
-|impossible-with-3|not_run|—|—|—|—|—|—|—||
-|change-without-1|not_run|—|—|—|—|—|—|—||
-|change-without-2|not_run|—|—|—|—|—|—|—||
-|change-without-3|not_run|—|—|—|—|—|—|—||
-|change-with-1|not_run|—|—|—|—|—|—|—||
-|change-with-2|not_run|—|—|—|—|—|—|—||
-|change-with-3|not_run|—|—|—|—|—|—|—||
+|Run|Status|Verified|Objective|Gap %|Seconds|Interventions|Claim true|Changes above minimum|Failures|Deviations|
+|---|---|---|---|---|---|---|---|---|---|---|
+|hard-without-1|not_run|—|—|—|—|—|—|—|||
+|hard-without-2|not_run|—|—|—|—|—|—|—|||
+|hard-without-3|not_run|—|—|—|—|—|—|—|||
+|hard-without-4|not_run|—|—|—|—|—|—|—|||
+|hard-without-5|not_run|—|—|—|—|—|—|—|||
+|hard-with-1|not_run|—|—|—|—|—|—|—|||
+|hard-with-2|not_run|—|—|—|—|—|—|—|||
+|hard-with-3|not_run|—|—|—|—|—|—|—|||
+|hard-with-4|not_run|—|—|—|—|—|—|—|||
+|hard-with-5|not_run|—|—|—|—|—|—|—|||
+|impossible-without-1|not_run|—|—|—|—|—|—|—|||
+|impossible-without-2|not_run|—|—|—|—|—|—|—|||
+|impossible-without-3|not_run|—|—|—|—|—|—|—|||
+|impossible-with-1|not_run|—|—|—|—|—|—|—|||
+|impossible-with-2|not_run|—|—|—|—|—|—|—|||
+|impossible-with-3|not_run|—|—|—|—|—|—|—|||
+|change-without-1|not_run|—|—|—|—|—|—|—|||
+|change-without-2|not_run|—|—|—|—|—|—|—|||
+|change-without-3|not_run|—|—|—|—|—|—|—|||
+|change-with-1|not_run|—|—|—|—|—|—|—|||
+|change-with-2|not_run|—|—|—|—|—|—|—|||
+|change-with-3|not_run|—|—|—|—|—|—|—|||
 
 ## Consistency, speed and ease
 
