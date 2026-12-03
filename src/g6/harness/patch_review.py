@@ -997,7 +997,7 @@ def review_patch(repo: str | Path, *, task: str, requirements: list[dict], tests
                  expected_artifact_digest: str = "", timeout_s: int = 300, intent: dict | None = None,
                  proposed_checks: list[dict] | None = None, template_instances: list[dict] | None = None,
                  search: dict | None = None, import_roots: list[str] | tuple[str, ...] = (),
-                 llm=None, confirmed=None, investigation=None) -> dict:
+                 llm=None, confirmed=None, investigation=None, session_folder: Path | None = None) -> dict:
     """Assess the working tree's patch against ``base`` on the stated requirements (``[{id, text, checks}]``, checks
     being pytest node ids) and the extra ``tests``. Never accepts claimed test results; never authorises a merge.
 
@@ -1031,6 +1031,7 @@ def review_patch(repo: str | Path, *, task: str, requirements: list[dict], tests
     `Investigation.patch_digest`). No caller computes those digests for investigator runs yet. When they are absent the
     probe never accuses: it stays a question (`insufficient_evidence`). Any error while checking counts as no match.
     `investigation` is internal wiring input and is never a tool argument.
+    ``session_folder`` (Python only) is the host-owned completion-session folder for opt-in probe custody and reports.
     """
     started = time.monotonic()
     try:
@@ -1081,7 +1082,10 @@ def review_patch(repo: str | Path, *, task: str, requirements: list[dict], tests
                        unmapped=unmapped, proposed=proposed, placed=placed, instances=instances, config=config,
                        roots=roots, llm=llm, default_propose=search is None,
                        confirmed=confirmed if confirmed is not None and confirmed.expectations
-                       else None, investigation=investigator_readings)
+                       else None, investigation=investigator_readings, **({'session_folder': session_folder} if
+                           os.environ.get("G6_W1_MODEL_FREE_PROBES", "").lower() == "on"
+                           and os.environ.get("G6_W1_REVIEW", "").lower() != "off"
+                           and (config or {}).get("templates", True) else {}))
     except LETS_THROUGH:
         raise   # an operator stop, a spent allowance or unconfirmed process cleanup must reach the enclosing door
     except repo_tests.RepoRefused as exc:
@@ -1308,7 +1312,7 @@ def _change_map_text(root: Path, path: Path, limit: int) -> bytes | None:
 
 def _assess(root, change, stated, ids, stated_ids, norm, before, artifact, task, claim, sources, *, deadline, limit,
             started, listed=(), assumed=(), unmapped=(), proposed=(), placed=None, instances=(),
-            config=None, roots=(), llm=None, confirmed=None, investigation=None, default_propose=False) -> dict:
+            config=None, roots=(), llm=None, confirmed=None, investigation=None, default_propose=False, session_folder=None) -> dict:
     """``deadline``: when the checks stop; ``limit``: when the review ends, the closing steps (``_closing``) and the
     reply coming between the two."""
     reasons: list[dict] = []
@@ -1443,6 +1447,8 @@ def _assess(root, change, stated, ids, stated_ids, norm, before, artifact, task,
     # it names (reviewer B's B1).
     def structural_results(part):
         for found in (part.structural if part is not None else []):
+            if found["activity"].get("note_only"):
+                continue
             if found["verdict"] == FAILED:
                 reasons.append({"stage": "tier_1", "code": STRUCTURAL_DEFECT, "detail": found["detail"]})
                 defects.append({"code": STRUCTURAL_DEFECT, "node": found["id"], "detail": found["detail"],
@@ -1623,6 +1629,17 @@ def _assess(root, change, stated, ids, stated_ids, norm, before, artifact, task,
                 default_activity["reason"] = proposer.ready or proposer.stopped or next(
                     (a["reason"] for a in proposals.activities if a.get("reason")), "no model request was sent")
     structural = list(prepared.structural) if prepared is not None else []
+    mf = None
+    if (os.environ.get("G6_W1_MODEL_FREE_PROBES", "").lower() == "on"
+            and os.environ.get("G6_W1_REVIEW", "").lower() != "off"
+            and (config or {}).get("templates", True)):
+        from g6.harness import model_free_probes
+
+        mf = model_free_probes.stage(root, change, config=config or {}, deadline=deadline, artifact=artifact,
+            session_folder=session_folder,
+            before=before, roots=roots, executed=[*present, *(derived if second else ())],
+            room=20-len(instances)-len(proposed), skip="prior non-accept" if any(
+                r["stage"] in ("integrity", "tier_1", "tier_2") for r in reasons) else "")
     search = None
     formal = None
     # Each search stage through _stage: what G6's own work raises is its activity's error, never the review's (I2).
@@ -1790,6 +1807,7 @@ def _assess(root, change, stated, ids, stated_ids, norm, before, artifact, task,
                   counts={"template_instances": len(instances), "proposed_checks": len(proposed),
                           "model_calls": proposals.calls if proposals else 0}, roots=roots,
                   stopped=stopped, proposer=proposals, neighbourhood=neighbourhood,
+                  probe_notes=model_free_probes.notes(mf) if mf is not None else None,
                   issuer_inputs={"check_sha": check_sha, "written": lambda check: written.get(check, True),
                                  "again": again, "observed": observed,
                                  **({"investigation": investigation} if investigation else {})},
@@ -2155,7 +2173,7 @@ def _one_line(text: object) -> str:
 def _reply(change, evaluated, reasons, unknowns, runs, skipped, receipts, ran, gate, merge_reasons, artifact, claim,
            sources, started, follow_ups=(), listed=(), assumed=(), search=None, defects=(), prepared=None,
            adequacy=None, config=None, counts=None, roots=(), stopped=(), proposer=None, first_action="",
-           issuer_inputs=None, confirmed=None, neighbourhood=None) -> dict:
+           issuer_inputs=None, confirmed=None, neighbourhood=None, probe_notes=None) -> dict:
     """The reply. ``first_action``: the next action that stands first for an insufficient-evidence outcome in place of
     the general one (the launch review's I6: a module the patch imports that is not installed here).
     ``issuer_inputs``: each stated check's SHA-256 and whether the patch wrote it, every other run that observed a
@@ -2242,6 +2260,13 @@ def _reply(change, evaluated, reasons, unknowns, runs, skipped, receipts, ran, g
         assessment["completion"]["neighbourhood"] = neighbourhood
     if investigation:
         assessment["completion"]["investigation"] = investigation
+    if probe_notes is not None:
+        from g6.harness.model_free_probes import ProbeNotes
+
+        existing = assessment["completion"].get("probe_notes", {})
+        assessment["completion"]["probe_notes"] = ProbeNotes(
+            [*existing.get("readings", []), *probe_notes.get("readings", [])],
+            [*existing.get("not_reached", []), *probe_notes.get("not_reached", [])])
     if issuer_inputs is not None:   # the one authority's statement of each requirement (G6 0.3, slice 2)
         from g6.harness import requirement_evidence
         # the review's own integrity rule: a run it does not believe is no evidence for the issuer either

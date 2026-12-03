@@ -304,6 +304,9 @@ def test_full_reply_and_report_each_outcome_keep_every_text_leaf(tmp_path, monke
             old.setattr(patch_report, 'render', renderer_68ca0eb.render)
             historical = dict(bound.arguments)
             historical.pop("neighbourhood", None)
+            # LEAD NOTE 2026-12-02 (ruling W1S6-D): `_reply` gained `probe_notes=None` after the frozen producer;
+            # with the probe stage off by default it stays None, so it is not forwarded to the frozen `_reply`.
+            assert historical.pop("probe_notes", None) is None
             expected = frozen(review_entry_68ca0eb._reply, patch_review)(**historical)
         actual = copy.deepcopy(actual)
         actual["assessment"]["completion"].pop("neighbourhood", None)

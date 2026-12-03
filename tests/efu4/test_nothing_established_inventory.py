@@ -373,6 +373,7 @@ CLASSIFIED = {
     ("harness/patch_review.py", "infer"): "the coding gate's item for a run, which the gate counts as G6's own only "
                                           "through a stored receipt (a test receipt)",
     # the other harness readers
+    ("harness/model_free_probes.py", "work"): "a proposed check's run",
     ("harness/verification_search.py", "reading"): "a proposed check's run",
     ("harness/investigator.py", "_run"): "a proposed check's run",
     ("harness/verification_search.py", "read"): "a proposed check's run",
