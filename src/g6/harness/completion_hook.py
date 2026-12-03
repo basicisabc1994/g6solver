@@ -12,8 +12,9 @@ ended loop does not leave the rest of a session unreviewed. Its base is HEAD at 
 arms a new loop) the agent is also told, after anything the scouts found, which G6 calls may fit the task and when to call
 G6 (``_hint``): at most 60 words, never the prompt's own, off where the person's key file says ``G6_HINTS=off``.
 
-``stop`` checks each Python change by default with a model-free patch review, after the boundary check. The reviewer
-loop is an opt-in extra. With no reviewer approved the report goes only to the person: no repair feedback or blocked turn.
+``stop`` checks each Python change after the boundary check. The calling client's installed host generates tool-less
+scout probes by default. The other model family reviews only shared sources; missing consent is reported. Reproduced
+defects go back to the agent within the repair limit. ``G6_LOOP_BLOCK=off`` in the key file disables blocking.
 ``completion_loop.advance``, for a session with a task; with none, because no prompt hook saw it, the task is read
 from the transcript and HEAD is the base. ``{"decision": "block", "reason": ...}`` hands the repair text back to the agent;
 when the stop rule fires the turn ends and ``systemMessage`` shows the report. What the agent said as it stopped goes with
@@ -151,9 +152,10 @@ def _again(event: dict, asked: dict, ended: dict, task: str) -> bool:
     run.mkdir(parents=True, exist_ok=True, mode=0o700)
     read = {"reviewed": read_last} if same and read_last and not ended.get("code") else {}
     from g6.harness import completion_loop as loop
+    from g6.harness.completion_defaults import task_source
     refs = cloud.boundary_sources(carried=(*loop.source_refs(ended),
-        cloud.Source.text(cloud.input_source(asked['task']), 'prior-task', asked['task']),
-        cloud.Source.text(cloud.input_source(task), 'task', task)))
+        task_source(repo, asked['task'], 'prior-task', review=True),
+        task_source(repo, task, review=True)))
     loop._save(run, read, sources=refs)
     cloud.write_retained(session / 'task.json', json.dumps(fresh).encode('utf-8'))
     return True
@@ -382,7 +384,11 @@ def _prompt_dispatch(event, session, task, known, observed, entry, *, client):
     from g6.harness import completion_loop as loop
 
     with _accepted_prompt(event, asked, frame, client=client):
-        return _context(loop.prepare(asked["repo"], task, asked["base"], session), task)
+        from g6.harness.completion_defaults import prompt_notice
+
+        found = loop.prepare(asked["repo"], task, asked["base"], session)
+        notice = prompt_notice(session, asked["repo"], task, client)
+        return _context("\n\n".join(part for part in (found, notice) if part), task)
 
 
 def on_stop(event: dict, *, client: str = "claude", provider: str = "anthropic:claude_code") -> dict:
@@ -442,10 +448,12 @@ def _on_stop(event: dict, *, provider: str, client: str = "claude") -> dict:
 
 def _stop_bound(event: dict, asked: dict, run: Path, *, provider: str) -> dict:
     from g6.harness import completion_loop as loop
+    from g6.harness.completion_defaults import client_scope, consent_notice
     from g6.harness.workflow import adapters
 
-    with adapters.hook_observation():
+    with adapters.hook_observation(), client_scope(provider, asked["repo"], asked["task"], _said(event)):
         step = loop.advance(asked["repo"], asked["task"], asked["base"], run, said=_said(event), agent=_model(event))
+        notice = consent_notice() if step.action == loop.STOP and (run / "state.json").is_file() else ""
     from g6.harness.workflow import policy as workflow_policy
 
     unchecked = step.action == loop.STOP and not step.text
@@ -461,6 +469,8 @@ def _stop_bound(event: dict, asked: dict, run: Path, *, provider: str) -> dict:
     if step.note:      # no loop ran, so nothing but this tells the next prompt that a turn ended
         (run / TURN_ENDED).touch()
     said = step.text or step.note
+    if said and notice:
+        said += "\n\n" + notice
     if step.text and workflow_policy.enabled()[0]:    # after the whole report: the optional view of the task
         from g6.harness.workflow import view
 

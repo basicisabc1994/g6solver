@@ -5,6 +5,7 @@ from __future__ import annotations
 from g6.core.decoder_limits import json_value as _decode_json
 
 import json
+import re
 from copy import deepcopy
 import contextvars
 import inspect
@@ -238,6 +239,10 @@ async def request_grant(ctx: Any, source: str, provider: str, *, description: st
         return invalid
     capture = policy.current_capture()
     scope = policy.source_id(source)
+    review = re.fullmatch(r'review:[0-9a-f]{64}', scope) is not None
+    if scope.startswith('review:') and (not review or provider not in ('openai:codex', 'anthropic:claude_code')):
+        return {'status': 'invalid', 'code': 'G6_E_CLOUD_CONSENT_INPUT',
+                'message': 'A repository review grant needs review:<repository hash> and a sign-in host provider.'}
     if scope == policy.SUSPENSION_SOURCE:
         return {'status': 'invalid', 'code': 'G6_E_CLOUD_CONSENT_INPUT',
                 'message': 'This source identifier is reserved for automatic-sharing suspension and cannot be granted.'}
@@ -266,11 +271,25 @@ async def request_grant(ctx: Any, source: str, provider: str, *, description: st
         caption = shown_scope = 'source:' + policy.sha256(scope)
         description = ''
     from g6.mcp.consent_transport import consent_form
-    with consent_form():
-        consent = await request_consent(ctx, f'Share data from source {caption} ({shown_scope}) with {provider}? {description} '
+    if review:
+        name = {'openai:codex': 'Codex', 'anthropic:claude_code': 'Claude Code'}[provider]
+        question = (f"Allow {name} ({provider}) for G6's reviews of this repository's changes? "
+            f"Repository: repository:{scope.split(':', 1)[1]}. Purpose grant: {scope}. "
+            "Every source this authorizes: this repository's files; each task's text in this repository, including "
+            "future task texts; and the model inputs G6 builds for these reviews, including the agent's completion "
+            "text and retained review results from these sources. "
+            "One yes covers later reviews in this repository for this purpose without another dialog. "
+            "Other repositories, purposes and unrelated carried sources are not covered. "
+            "What is sent cannot be recalled. Revoke future sharing with g6_cloud_revoke; any no for this provider "
+            "withdraws every earlier grant for it. Accept only if you want this sharing; your supplied name is an "
+            "attribution, not authenticated identity.")
+    else:
+        question = (f'Share data from source {caption} ({shown_scope}) with {provider}? {description} '
             'This covers files, passages and anything derived from that source. '
             'What is sent cannot be recalled. You can revoke future sharing at any time with g6_cloud_revoke. '
             'Accept only if you want this sharing; your supplied name is an attribution, not authenticated identity.')
+    with consent_form():
+        consent = await request_consent(ctx, question)
     if consent.status != 'accepted':
         if consent.status == 'declined':
             try:
@@ -511,7 +530,9 @@ def register(server, context_type):
         return after_no(value, revoking) if revoking else value
 
     async def g6_cloud_grant(source: str, provider: str, ctx) -> dict:
-        """Ask in the client dialog before sharing a source/repository with a cloud provider. Sent data cannot be recalled."""
+        """Ask in the client dialog before sharing a source/repository. review:<repository hash> covers that repository's
+        files, current/future task texts and G6-built model inputs for reviews of its changes, in one sign-in-host dialog.
+        Sent data cannot be recalled."""
         try:
             result = await request_grant(ctx, source, provider)
         except (LLMError, ValueError, RecursionError, MemoryError):

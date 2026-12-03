@@ -29,5 +29,16 @@ For a Python task, work in this order (each step in full: `lifecycle.md`).
 
 Loop: in Claude Code with G6's plugin, its Stop hook runs the review-until-clean loop when you finish; elsewhere,
 call `g6_review_until_clean` (`lifecycle.md`).
-By default that hook runs a model-free patch review; the loop runs only after the person approves a reviewer in
-their key file. Never add that line yourself.
+The hook runs scouts only when the person names the calling client's provider in their key file:
+`G6_LLM_PROVIDER=claude_code` for Claude Code or `G6_LLM_PROVIDER=codex` for Codex; own-provider scouts ask no dialog.
+Its default critic runs after one client dialog per repository through `g6_cloud_grant`, even with scouts off, with the
+`review:<repository hash>` source named by the prompt hint. The question lists the provider, purpose (G6's reviews
+of this repository's changes), repository files, each task's text including future tasks, and G6-built model inputs.
+Only the person answers; the existing consent store remembers that repository/purpose grant. Later reviews ask
+nothing; another repository asks once. A no withdraws every earlier grant for that provider and the report explains
+how to turn independent review back on. Unknown or unrelated unshared carried sources still refuse the send.
+The report names missing consent and anything not checked. A reproduced defect returns to the agent, up to the
+repair limit: a scout or reviewer case failing at parent and patch, a failed stated or confirmed check, or an
+existing tier-2 test passing at base and failing on the patch. Notes, questions, proposed checks without authority,
+and not-established requirements never block. The person can set `G6_LOOP_BLOCK=off` in the key file to stop blocking;
+the report says it is off. `G6_LLM_PROVIDER=none` and `G6_DISABLE_LLM` still disable model calls.

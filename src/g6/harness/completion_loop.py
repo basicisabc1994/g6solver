@@ -167,11 +167,13 @@ REFUSED = "\n\nThe runner checked your work and refused it:\n- {wrong}\n{did}Put
 NO_BOUNDARY = ("G6's completion loop did not run: no operating-system boundary can confine model-written tests here "
                "({why}), so G6 ran none of them and asked no model. Nothing was tested. g6 doctor says what this computer "
                "needs for a boundary.")
-NOT_APPROVED = ("The reviewer loop did not run: its scouts need approval. Add G6_LLM_PROVIDER=claude_code to {path} "
-                "to turn on the scouts' loop on your Claude Code sign-in.")
-NOT_ON = ("The reviewer loop did not run: no reviewer is approved. Add "
-          f"{CRITIC_LINE}=codex to {{path}} to turn on the review-until-clean loop on your Codex sign-in; "
-          "G6_LLM_PROVIDER=claude_code turns on the scouts' loop instead.")
+NOT_APPROVED = ("Scouts are off: no approved scout host was available under the person's model settings in {path}. "
+                "To turn them on, the person must name the calling client's provider in that key file: "
+                "G6_LLM_PROVIDER=claude_code for Claude Code or G6_LLM_PROVIDER=codex for Codex.")
+NOT_ON = ("No model reviewer ran under the available sign-ins and source grants. "
+          + NOT_APPROVED + " A different provider "
+          "needs the person's source grant through g6_cloud_grant in the client's dialog. "
+          "G6_LLM_PROVIDER=none in {path} opts out of model calls.")
 NO_TASK = ("G6's completion loop did not run: it could not tell what you asked for, so there was nothing to test the work "
            "against. Nothing was tested.")
 #: The lines a hook shows where a loop did not run and so no report came: one for each reason.
@@ -320,10 +322,15 @@ def failures_of(sets: Iterable[tuple[str, ProbeRun, ProbeRun | None]]) -> tuple[
     broke, regress, owed = [], [], []
     for label, now, base in sets:
         if not now.usable:
-            failing.add(f"{label}:exit {now.exit}" if now.exit is not None else f"{label}:no exit")
             broke.append(f"- the {label} probes no longer run on your code:\n{now.tail[-MAX_CASE_CHARS:]}")
             continue
+        if base is None or not base.usable:
+            broke.append(f"- the {label} probes have no usable parent observation")
+            continue
         lost, still = split_failures(now, base)
+        # A model-written scout case has authority only if its body fails at both revisions.
+        still = [case for case in still if now.results.get(case) == base.results.get(case) == "failed"]
+        lost = []
         failing |= {f"{label}:{case}" for case in [*lost, *still]}
         regress += [(label, case, now.texts.get(case, "")) for case in lost]
         owed += [(label, case, now.texts.get(case, "")) for case in still]
@@ -333,7 +340,9 @@ def failures_of(sets: Iterable[tuple[str, ProbeRun, ProbeRun | None]]) -> tuple[
         if cases:
             shown = cases[:left]
             left -= len(shown)
-            parts.append("\n".join([heading, *(f"- {label}:{case}\n{text[:MAX_CASE_CHARS]}" for label, case, text in shown),
+            parts.append("\n".join([heading, *(f"- {label}:{case}\n{text[:MAX_CASE_CHARS]}\n"
+                                              f"Reproduce: run retained {label} probe {case} at parent and patch"
+                                              for label, case, text in shown),
                                     *([f"(and {len(cases) - len(shown)} more)"] if len(cases) > len(shown) else [])]))
     return failing, "\n\n".join(parts)
 
@@ -348,7 +357,9 @@ def with_critic(found: tuple[set[str], str], critic: Mapping[str, str], note: st
 
 def review_note(found: Mapping[str, str], shipped: Harness) -> str:
     """What goes back to the agent in the review-until-clean loop, as ``reviews_until_clean`` sends it."""
-    return shipped.critic_note.format(**{k: found.get(k, "") for k in ("rule", "why", "test")}) + shipped.review_ask
+    return (shipped.critic_note.format(**{k: found.get(k, "") for k in ("rule", "why", "test")})
+            + "\nReproduce: save the test above as test_g6_reproduction.py; "
+              "python -m pytest test_g6_reproduction.py at parent and patch.\n" + shipped.review_ask)
 
 
 def asks(said: str) -> bool:
@@ -453,7 +464,12 @@ class ToolSession(consent.ConsentClaude):
 
 
 def scout_host() -> Host | None:
-    """The scouts' session, when the key file's own ``G6_LLM_PROVIDER`` line approves Claude Code; else None."""
+    """The calling host's tool-less scouts, else the explicitly approved Claude tool session."""
+    from g6.harness.completion_defaults import default_scout
+
+    automatic = default_scout()
+    if automatic is not None:
+        return automatic
     if not host_models.session_approved('claude_code'):
         return None
     try:
@@ -470,11 +486,15 @@ def _named(caller: Any) -> str:
 
 
 def critic_host() -> LLMCaller | None:
-    """Codex as the reviewer from another model family, when the key file's own ``CRITIC_LINE`` approves it; else None.
+    """Explicit Codex, else the other family within a calling client's source grants.
     It takes no tools (``host_models``), so it reads what ``_pack`` gives it and no file of the person's."""
-    if (keys.get(CRITIC_LINE) or "").strip().lower() != "codex":
-        return None
-    return consent.guard(host_models.CodexCaller(timeout=CRITIC_SECONDS))
+    from g6.harness.completion_defaults import default_critic
+
+    if (keys.get(CRITIC_LINE) or "").strip().lower() == "codex":
+        return consent.guard(host_models.CodexCaller(timeout=CRITIC_SECONDS))
+    if cloud.calling_capture() is not None:
+        return default_critic()
+    return None
 
 
 # --- the probes: G6's rules for a check a model proposed, and its confined runs --------------------------------------------
@@ -955,7 +975,8 @@ def run_critic(change: repo_tests.Change, task: str, caller: LLMCaller, system: 
     try:
         refs = tuple(cloud.Source.text(cloud.repository_source(change.repo), rel, sent)
                      for rel in (*change.sources, "candidate.patch"))
-        refs += (cloud.Source.text(cloud.input_source(task), "task", task),)
+        from g6.harness.completion_defaults import task_source
+        refs += (task_source(change.repo, task),)
         refs += system_sources if system_sources is not None else (cloud.UNKNOWN,)
         if told:
             refs += told_sources or (cloud.UNKNOWN,)
@@ -1520,8 +1541,9 @@ def prepare(repo: str | Path, task: str, base: str, session: str | Path, *, scou
     if scout is None:
         return ""
     shipped, state = harness(), _load(session)
+    from g6.harness.completion_defaults import task_source
     refs = cloud.boundary_sources((cloud.Source.text(cloud.repository_source(root), 'repository', ''),
-                                   cloud.Source.text(cloud.input_source(task), 'task', task)),
+                                   task_source(root, task)),
                                   carried=(*source_refs(state), *shipped.sources))
     state.setdefault("sets", {})
     with cloud.collect_sources() as capture, cloud.request_sources(refs):
@@ -1596,19 +1618,24 @@ def advance(repo: str | Path, task: str, base: str, session: str | Path, *, scou
 
 def _advance(repo: str | Path, task: str, base: str, session: Path, scout: Host | None, critic: LLMCaller | None,
              said: str, answered: bool, agent: str) -> Step:
+    from g6.harness.completion_defaults import task_source
+
     with cloud.collect_sources() as capture:
         cloud.record_sources((*source_refs(_load(session)),
             cloud.Source.text(cloud.repository_source(repo), 'repository', str(Path(repo).resolve())),
-            cloud.Source.text(cloud.input_source(task), 'task', task)))
+            task_source(repo, task)))
         if said.strip():
-            cloud.record_sources((cloud.Source.text(cloud.input_source(said), 'agent-reason', ' '.join(said.split())),))
+            cloud.record_sources((task_source(repo, ' '.join(said.split()), 'agent-reason'),))
         token = _SOURCE_STATE.set(capture)
         told: list[BaseException] = []
         try:
             with cloud.request_sources(capture.sources), cloud.telling_refusals(told.append), counting() as counted:
                 latch = _CONSENT.set((told, counted))
                 try:
-                    return _advance_inner(repo, task, base, session, scout, critic, said, answered, agent)
+                    from g6.harness.completion_defaults import stop_policy
+
+                    step = _advance_inner(repo, task, base, session, scout, critic, said, answered, agent)
+                    return stop_policy(session, step, said=said)
                 finally:
                     _CONSENT.reset(latch)
         finally:
@@ -1627,7 +1654,17 @@ def _advance_inner(repo: str | Path, task: str, base: str, session: Path, scout:
         if "row_due" in state:
             _write_row(session, state)
             _save(session, state)
-        return Step(STOP, code=state.get("code", ""), note=ALREADY_ENDED, ending=state.get("ending", ""))
+        # Consent may arrive after the tests-only/scout report. It enables the first
+        # independent review on the next Stop, without arming a fresh repair budget.
+        newly_shared = (cloud.calling_capture() is not None and not state.get("reviews")
+                        and not state.get("critic") and critic_host() is not None)
+        spent = state.get("check_repairs", 0) + sum(one.get("tree") is not None for one in state.get("rounds", []))
+        if not newly_shared or spent >= MAX_REPAIRS:
+            return Step(STOP, code=state.get("code", ""), note=ALREADY_ENDED, ending=state.get("ending", ""))
+        state["check_repairs"] = spent
+        state["scout_rounds"] = state.pop("rounds", [])
+        for key in ("done", "reviewed", "stop", "started"):
+            state.pop(key, None)
     state["agent"] = agent or state.get("agent", "")
     root = repo_tests.checked_repo(repo)
     change = repo_tests.change(root, base)
@@ -1661,11 +1698,13 @@ def _advance_inner(repo: str | Path, task: str, base: str, session: Path, scout:
     if not reviewing:
         scout = scout or scout_host()
         if scout is None:
-            path = keys.path()
-            cloud.record_sources((cloud.Source.text('host:configuration', 'configuration-path', str(path)),))
+            # Keep this public hint independent of the private host path: this
+            # run's retained sources also reach the critic after a later grant.
+            path = "the person's key file"
             reviewed = digest(repo_tests.diff_text(change))
             started = _clock()
             report = _final_review(root, task, base)
+            state["final_assessment"] = getattr(report, "assessment", {})
             seconds = _clock() - started
             report += (f"\n\nThe model-free patch review ran in {seconds:.1f} seconds (limit {REVIEW_S} seconds). "
                        "No reviewer loop ran; loop ending: untested.\n"
@@ -1675,18 +1714,27 @@ def _advance_inner(repo: str | Path, task: str, base: str, session: Path, scout:
             return Step(STOP, note=report, ending="untested")
         critic = critic or critic_host()
     shipped = harness()
+    # At a Stop on a recognised client, probes require explicit provider enrolment;
+    # the independent review needs repository consent. Explicit Python callers retain their mode.
+    if reviewing and cloud.calling_capture() is not None:
+        scout = scout or scout_host()
     state.setdefault("started", time.time())
     state.setdefault("sets", {})
     rounds, reviews = state.setdefault("rounds", []), state.setdefault("reviews", [])
-    if state.get("stop") == CLEAN and reviews[-1]["patch"] != digest(repo_tests.diff_text(change)):
+    if state.get("stop") == CLEAN and reviews and reviews[-1]["patch"] != digest(repo_tests.diff_text(change)):
         del rounds[-1], reviews[-1], state["stop"]      # a clean stop no report carried speaks only for the patch it read
     ends = _clock() + STOP_S - REVIEW_S
 
     def reviewed() -> tuple[set[str], str]:
-        return review_round(change, task, critic, shipped, session, reviews, ends)
+        failing, text = review_round(change, task, critic, shipped, session, reviews, ends)
+        if scout is not None:
+            probes, evidence = check()
+            failing.update(probes)
+            text = "\n\n".join(part for part in (text, evidence) if part)
+        return failing, text
 
     def check() -> tuple[set[str], str]:
-        if critic is not None and "critic" not in state:
+        if not reviewing and critic is not None and "critic" not in state:
             mark = _consent_mark()
             state["critic"] = run_critic(change, task, critic, shipped.critic, session / "sets" / "critic",
                                          patch=repo_tests.diff_read(change), system_sources=shipped.sources)
@@ -1723,14 +1771,15 @@ def _advance_inner(repo: str | Path, task: str, base: str, session: Path, scout:
         return digest(repo_tests.snapshot(root))
 
     try:
-        if not reviewing:
+        if scout is not None:
             _scouts(change, task, session, state, shipped, scout, AT_STOP)
-            if all(one["left_out"] for one in state["sets"].values()):
+            if not reviewing and all(one["left_out"] for one in state["sets"].values()):
                 return _finish(session, state, _report(root, task, base, state, "no probe set could run", session),
                                patch=_patch_now(root, base))
         loop = Repairs(rounds, reviewed if reviewing else check, tree, answered, asks(said))
         got = cegis(WorkingTree(), lambda **_: True, domain=InputDomain.of({"probes": ["all"]}), runner=loop,
-                    max_iterations=MAX_REPAIRS + 1, timeout_s=LOOP_S - (time.time() - state["started"]))
+                    max_iterations=max(1, MAX_REPAIRS - state.get("check_repairs", 0) + 1),
+                    timeout_s=LOOP_S - (time.time() - state["started"]))
     except LLMError as exc:
         # G6's own guard told of it: this error, or one a wrapper (a fallback chain's summary) raised after the guard told
         # of a refusal in this step. An error that only quotes a code is not one.
