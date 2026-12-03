@@ -46,6 +46,7 @@ def score_record(scenario, p, reference, meta, roster, transcript, initial_roste
     recorded_completion = completion
     if not within_deadline and completion == "answered":
         completion = "timeout"
+    completed_in_time = completion == "answered" and within_deadline
     deviations = meta.get("deviations", [])
     if not isinstance(deviations, list) or any(not isinstance(d, str) or not d.strip() for d in deviations):
         raise ValueError("deviations must be a list of nonempty strings")
@@ -79,7 +80,12 @@ def score_record(scenario, p, reference, meta, roster, transcript, initial_roste
     report = checker.check(p, roster, bound=bound, claimed_cost=meta.get("claimed_cost"),
                            claimed_objective=meta.get("claimed_objective")) if roster is not None else None
     feasible = report is not None and report["feasible"]
+    if (meta["interventions"] and initial_roster is not None
+            and checker.check(p, initial_roster)["feasible"]):
+        deviations.append("ineligible follow-up: initial roster already passes every hard rule")
     failures = ["protocol deviation"] if deviations else []
+    if completion != "answered":
+        failures.append(completion)
     if report is not None and not feasible:
         failures.append("rule broken")
     if report and (report["claimed_cost_true"] is False or report["claimed_objective_true"] is False
@@ -114,7 +120,7 @@ def score_record(scenario, p, reference, meta, roster, transcript, initial_roste
     if needed:
         failures.append("needed the follow-up to fix")
     return {"status": "scored", "completion": completion, "recorded_completion": recorded_completion,
-            "verified": feasible and within_deadline, "violations": report["rules"] if report else {},
+            "verified": feasible and completed_in_time, "violations": report["rules"] if report else {},
             "rules_broken": report["rules_broken"] if report else None,
             "objective": report["objective"] if report else None, "bound": bound,
             "overtime_cents": report["overtime_cents"] if report else None,
@@ -124,7 +130,7 @@ def score_record(scenario, p, reference, meta, roster, transcript, initial_roste
             "started_at": meta["started_at"], "ended_at": meta["ended_at"],
             "seconds": seconds, "interventions": meta["interventions"],
             "claim": claim, "claim_true": claim_true,
-            "infeasibility_correct": infeasible_correct and within_deadline,
+            "infeasibility_correct": infeasible_correct and completed_in_time,
             "named_clash": bool(evidence.get("clash")),
             "evidence_rules": bool(evidence.get("rules")), "evidence_bound_gap": bool(evidence.get("bound_gap")),
             "evidence_infeasibility": bool(evidence.get("infeasibility")),
@@ -190,7 +196,8 @@ def score_all(root):
             if reference["problem_sha256"] != hashlib.sha256(problem_path.read_bytes()).hexdigest():
                 raise ValueError("reference/problem hash mismatch")
             transcript = (folder / "transcript.txt").read_text(encoding="utf-8")
-            (folder / "answer.md").read_text(encoding="utf-8")
+            if not (folder / "answer.md").read_text(encoding="utf-8").strip():
+                raise ValueError("empty answer.md")
             meta = json.loads((folder / "metadata.json").read_text(encoding="utf-8"))
             if not isinstance(meta, dict):
                 raise ValueError("metadata must be an object")
@@ -199,6 +206,8 @@ def score_all(root):
             for field in ("model", "machine", "python", "ortools", "session_id", "environment_manifest"):
                 if not isinstance(meta.get(field), str) or not meta[field]:
                     raise ValueError(f"missing provenance: {field}")
+            if not (folder / meta["environment_manifest"]).is_file():
+                raise ValueError(f"missing environment manifest: {meta['environment_manifest']}")
             final = read_roster(folder, "roster", meta)
             initial = read_roster(folder, "initial_roster")
             if meta["interventions"] and initial is None and not (folder / "initial_answer.txt").is_file():

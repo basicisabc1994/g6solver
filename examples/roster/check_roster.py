@@ -76,10 +76,13 @@ def parse_roster(text):
                 for person in people.split(","):
                     rows.append({"day": day, "shift": shift, "person": person.strip()})
     else:
-        reader = csv.DictReader(io.StringIO(text))
-        if reader.fieldnames != ["day", "shift", "person"]:
-            raise ValueError("CSV header must be day,shift,person")
-        rows = list(reader)
+        try:
+            reader = csv.DictReader(io.StringIO(text))
+            if reader.fieldnames != ["day", "shift", "person"]:
+                raise ValueError("CSV header must be day,shift,person")
+            rows = list(reader)
+        except csv.Error as exc:
+            raise ValueError(f"invalid CSV: {exc}") from exc
     for row in rows:
         if (not isinstance(row, dict) or set(row) != {"day", "shift", "person"}
                 or any(not isinstance(v, str) or not v.strip() for v in row.values())):

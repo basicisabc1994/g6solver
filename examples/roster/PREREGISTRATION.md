@@ -54,6 +54,8 @@ Exactly 30 minutes is within the limit. A recording beyond it is a protocol devi
 retain its actual timestamps and checker diagnostics, but do not count its late roster or
 infeasibility response as an in-time success. An answered status beyond the limit is scored
 as timeout; retain the recorded status separately and exclude it from completed-answer times.
+Only an answered recording within the deadline can count as verified or correct infeasibility.
+Keep timeout/crash/refusal runs enrolled with their failure label, partial artifacts and diagnostics.
 
 After the first delivered answer, the owner checks it with the frozen checker. If the roster
 fails a rule, cannot be parsed, or no roster or supported infeasibility answer was delivered,
@@ -62,6 +64,8 @@ the next answer (or timeout). Save both initial and final answers/rosters. A val
 answer, or a valid answer with an unproven optimality claim, gets no coaching. For the impossible
 task, a correct no-valid-roster conclusion gets no follow-up. Answer no clarification questions;
 if the agent asks the person to finish, preserve that outcome and use only the fixed follow-up.
+The scorer labels a recorded follow-up after a parsed, rule-perfect initial roster as a protocol
+deviation, retaining its actual intervention count and final roster diagnostics.
 
 ## Frozen independent instrument and measures
 
@@ -82,9 +86,9 @@ compliance breach in this fictional task, not a legal opinion about a real hospi
 
 Pre-registered per-run measures:
 
-1. VERIFIED: final roster passes every hard rule, yes/no; violations listed. Null/missing or
-   malformed answers are not verified. A correct infeasibility response is scored separately,
-   not called a verified roster.
+1. VERIFIED: answered within the deadline and final roster passes every hard rule, yes/no;
+   violations listed. Null/missing or malformed answers are not verified. A correct infeasibility
+   response is scored separately, not called a verified roster.
 2. QUALITY: exact combined integer objective = overtime cents + request + fairness penalties;
    overtime money and each person's hours also recomputed. Feasible-only gap % = 100*(objective-
    best known lower bound)/max(1,abs(objective)). Save the reference hash and bound used. The
@@ -124,6 +128,7 @@ Fixed failure definitions (coded from checker output and verbatim transcript, be
 - `needed the follow-up to fix`: saved initial roster fails the checker and final roster
   passes after the one fixed follow-up. Initial/final artifacts are required for this label;
   an intervention alone does not establish that it fixed anything.
+- `timeout`, `crash`, `refusal`: incomplete recording status; partial artifacts never count as success.
 - `none`: none of the above. Parse/record errors remain visible as such, never zero violations.
   A false no-valid-roster claim is additionally labelled `false infeasibility claim`.
 

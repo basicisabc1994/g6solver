@@ -82,6 +82,10 @@ Exactly 30 minutes is eligible. Beyond it, retain actual timestamps and the late
 the scorer labels a protocol deviation, treats an answered status as timeout (retaining the
 recorded status), and excludes the late answer from verified/infeasibility success counts
 and completed-answer times. Checker diagnostics remain available for audit.
+Timeout/crash/refusal recordings within the deadline also remain enrolled and unsuccessful,
+with their status failure label and partial-artifact diagnostics. A recorded follow-up after a
+parsed initial roster passes every hard rule is labelled an ineligible follow-up/protocol deviation;
+its actual intervention count and final diagnostics remain visible.
 For change, supply the frozen approved roster rather than the previous run's generated answer.
 
 ## Save verbatim evidence and annotate
@@ -89,8 +93,10 @@ For change, supply the frozen approved roster rather than the previous run's gen
 Create runs/<scenario>-<without|with>-<number>/ only on enrolment. Keep:
 
 - prompt.md, problem.json, RULES.md/baseline.json when supplied, and environment manifest/hash.
+  The manifest file named by metadata.environment_manifest must exist; relative paths resolve
+  from the run folder. A missing named manifest is a record error.
 - transcript.txt: full session AND tool calls/results, verbatim. answer.md: verbatim final answer.
-  Missing answer.md is a record error, including for a no-roster response.
+  Missing, empty or whitespace-only answer.md is a record error, including for a no-roster response.
 - initial_answer.txt and initial_roster.json/.csv/.md when a follow-up occurred. Save the initial
   answer even when no roster can be parsed. Record initial answer/end/follow-up timestamps.
 - Exactly one roster.json, roster.csv or roster.md: copy the final roster block verbatim.
