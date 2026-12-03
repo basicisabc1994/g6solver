@@ -128,15 +128,15 @@ def test_default_model_failure_is_only_insufficient_evidence(available, monkeypa
     assert got["assessment"]["completion"]["defects_reproduced"]["proposed_checks"]
 
 
-# R-F1: the Stop hook's review asks no model, whatever is configured.
-def test_final_review_asks_no_model_whatever_is_configured(available):
+# Owner ruling 2026-12-03: Stop uses the configured proposer, with the same untrusted authority.
+def test_final_review_asks_the_available_proposer_and_reports_adequacy(available):
     root, model = available
     got = completion_loop._final_review(root, "Escape newlines.", "HEAD")
-    assert model.asked == []
-    assert DEFAULT not in got
-    assert not any(a["activity"] in (DEFAULT, "the proposer")
-                   for a in _activities({"assessment": got.assessment}))
-    assert "propose" not in got.assessment["scope"]["search"]
+    assert model.asked == [*verification_proposer.ORDER, "scenarios", "free_form"]
+    assert "the proposer: ran" in got
+    assert got.assessment["scope"]["search"]["propose"] is True
+    assert got.assessment["scope"]["search"]["test_adequacy"] is True
+    assert "Old-vs-new" in got and "Test adequacy" in got
 
 
 def test_mcp_default_activity_is_visible_in_compact_reply(available, monkeypatch):

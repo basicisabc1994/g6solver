@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""The default Stop review reports locally without constructing a model provider."""
+"""The default Stop review still completes locally when the configured model is unavailable."""
 from dataclasses import replace
 from types import SimpleNamespace
 
@@ -34,6 +34,7 @@ def default_stop(tmp_path, monkeypatch):
         raise AssertionError("the default Stop path constructed or called a model provider")
 
     monkeypatch.setattr(loop, "review_patch", review)
+    monkeypatch.setattr(proposer, "default_caller", lambda: llm.NoModel())
     for module, names in ((loop, ("provider_from_env", "ToolSession", "_start_model_call")),
                           (llm, ("provider_from_env", "_post_json")),
                           (host_models, ("CodexCaller", "ClaudeCodeCaller", "_run")),
@@ -45,14 +46,16 @@ def default_stop(tmp_path, monkeypatch):
 
 def test_default_stop_reviews_task_without_any_model_and_reports_seconds(default_stop, monkeypatch):
     world = default_stop
-    times = iter((10.0, 12.5))
+    times = iter((10.0, 10.0, 10.0, 12.5))  # outer timer and final review's deadline/allocation
     monkeypatch.setattr(loop, "_clock", lambda: next(times))
     step = loop.advance(world.repo, "Keep value equal to one", world.base, world.session)
     assert len(world.calls) == 1
-    assert world.calls[0][1] == {"task": "Keep value equal to one", "base": world.base,
+    arguments = dict(world.calls[0][1])
+    assert isinstance(arguments.pop("llm"), llm.NoModel)
+    assert 1 <= arguments.pop("timeout_s") < loop.REVIEW_S
+    assert arguments == {"task": "Keep value equal to one", "base": world.base,
                                "requirements": [{"id": "task", "text": "Keep value equal to one", "checks": []}],
-                               # LEAD NOTE 2026-12-01 (R-F1 point 1 / D-1): default review asks no proposer
-                               "timeout_s": loop.REVIEW_S, "search": {"propose": False}}
+                               "search": {"propose": False, "test_adequacy": True}}
     assert step.action == loop.STOP and step.ending == "untested" and not step.code and not step.text
     assert "changed-module tests ran" in step.note and "2.5 seconds" in step.note
     assert "reviewer loop" in step.note and "G6_LOOP_CRITIC=codex" in step.note
@@ -76,7 +79,16 @@ def test_default_stop_preserves_guards_before_review(default_stop, monkeypatch, 
     else:
         monkeypatch.setattr(proposer, "boundary", lambda _: "no boundary")
     step = loop.advance(world.repo, task, world.base, world.session)
-    assert not world.calls and step.action == loop.STOP
+    assert step.action == loop.STOP
+    if guard == "no_boundary":
+        assert len(world.calls) == 1
+        assert isinstance(world.calls[0][1]["llm"], llm.NoModel)
+        assert world.calls[0][1]["search"] == {"propose": False, "test_adequacy": True}
+        assert "changed-module tests ran" in step.text and "seconds" in step.text
+        assert loop.NO_BOUNDARY.format(why="no boundary") in step.text
+        assert "Nothing was tested" not in step.text
+    else:
+        assert not world.calls
     assert step.code == {"no_python": loop.NO_PYTHON, "already_read": "", "empty_task": "G6_E_INPUT_VALIDATION",
                          "no_boundary": "G6_E_ISOLATION_UNAVAILABLE"}[guard]
 
@@ -110,7 +122,7 @@ def test_hook_shows_default_report_without_blocking_or_repair_feedback(default_s
 @pytest.mark.parametrize("approval", [
     {"G6_LOOP_MODE": "scouts", "G6_LOOP_CRITIC": "codex"},
     {"G6_LLM_PROVIDER": "openai"}, {}])
-def test_no_approved_scout_constructs_no_provider_even_with_other_configuration(default_stop, monkeypatch, approval):
+def test_no_approved_scout_and_unavailable_proposer_still_finish_with_other_configuration(default_stop, monkeypatch, approval):
     world = default_stop
     world.approval = approval
     monkeypatch.setenv("G6_LLM_PROVIDER", "openai")

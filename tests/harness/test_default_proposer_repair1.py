@@ -23,9 +23,8 @@ from tests.harness.test_verification_proposer import (
 DEFAULT = "the proposer (default: a model was available)"
 LIMIT = ("Limit: a model request that is already sent cannot be interrupted; a request slower than the share it "
          "was admitted under makes the review end late by that request's overrun.")
-LATCH = ("Limit: one step has one consent latch. An LLMError that reaches the step's handler after G6's guard told "
-         "of a sharing refusal in the same step is reported as that refusal, whatever raised it. This review asks "
-         "no model, so it adds no refusal to the latch.")
+LATCH = ("A refusal caught by its search stages is read from this step's consent latch and disclosed, "
+         "while local checks still finish.")
 
 
 class Clock:
@@ -249,11 +248,12 @@ def test_limit():
     assert LATCH in " ".join(completion_loop._final_review.__doc__.split())
 
 
-def test_final_review_optout_without_repository(monkeypatch):
+def test_final_review_without_model_keeps_local_adequacy_enabled(monkeypatch):
     asked = []
+    monkeypatch.setattr(vp, "default_caller", lambda: NoModel())
     monkeypatch.setattr(completion_loop, "review_patch", lambda *args, **kwargs: asked.append(kwargs) or {})
     completion_loop._final_review(Path.cwd(), "A fixture task", "HEAD")
-    assert asked[0].get("search") == {"propose": False}
+    assert asked[0].get("search") == {"propose": False, "test_adequacy": True}
 
 
 def unit_proposer(monkeypatch, caller, *, seconds=300):

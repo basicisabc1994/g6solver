@@ -1503,8 +1503,14 @@ def _assess(root, change, stated, ids, stated_ids, norm, before, artifact, task,
             derived = [rel]
             check_sources = capture_sources(root, derived) if _left(deadline) >= 1 else {}
             # Source capture consumes the same deadline, on the review's clock.
-            second = (repo_tests._not_run_report("time budget") if _left(deadline) < 1 else
-                      _confined(_execute(root, derived, timeout_s=max(1, _left(deadline)), **_rooted(roots))))
+            try:
+                second = (repo_tests._not_run_report("time budget") if _left(deadline) < 1 else
+                          _confined(_execute(root, derived, timeout_s=max(1, _left(deadline)), **_rooted(roots))))
+            except repo_tests.RepoRefused as exc:
+                if exc.code != ISOLATION_UNAVAILABLE or isinstance(exc, _Refused):
+                    raise
+                # An optional derived test remains refused; retain the static review and its explicit skip.
+                second = repo_tests._not_run_report(f"[{exc.code}] {exc} {BOUNDARY_HELP}")
             selected_runs[rel] = second
             if second.get("verdict") == "not_run":
                 skipped.append({"tier": 2, "check": shown(rel), "reason": second.get("said") or "not run"})

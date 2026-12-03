@@ -30,6 +30,10 @@ answered (recorded as given, not authenticated), its check's result on the patch
 ``CONFIRMED_SHOWN`` of them and a header (so at most ``CONFIRMED_SHOWN`` + 2 lines beyond ``MAX_LINES``). No model
 result is among them. A case that fails is a reproduced finding too. Without that field the report is as it was.
 
+The Stop review appends bounded advisory sections after the existing report: the change map's callers and siblings
+(at most eight lines including the heading), test adequacy, the Stop proposer's skips, and old-vs-new observations.
+They add no authority to a result; a limit or a part that did not run is disclosed with its reason.
+
 A list cut at its room ends with "and N more" and names the field that holds the rest. Text the repository or the
 caller wrote (node ids, paths, requirement text, messages, commands) is shown only inside code spans fenced against
 the backticks it holds, on one line, so it can neither break the Markdown nor read as G6's own words."""
@@ -501,6 +505,52 @@ def _execution_limit() -> str:
     from g6.harness.behaviour_runner import LIMIT
 
     return LIMIT
+
+
+def _review_context(assessment: dict) -> list[str]:
+    """Bounded advisory disclosures, only for fields the review actually supplies; none decides an outcome."""
+    completion = assessment.get("completion") or {}
+    lines = []
+    neighbours = [t for t in (completion.get("neighbourhood") or {}).get("targets", [])
+                  if t.get("kind") == "sibling"]
+    if neighbours:
+        lines += ["", "## Callers and siblings (static leads, not execution coverage)"]
+        lines += _cut([[f"- {code(t.get('binding') or t.get('symbol'))}: {code(t.get('reason', ''))}; "
+                        f"changed functions {code(', '.join(t.get('changed_symbols') or []))}."]
+                       for t in neighbours], 6, "assessment.completion.neighbourhood.targets")
+    adequacy = completion.get("test_adequacy") or []
+    if adequacy:
+        lines += ["", "## Test adequacy (report only; changes no outcome)"]
+        lines += _cut([[f"- {code(a.get('requirement'))}: " +
+                       (f"not run: {code(a['reason'], 240)}" if a.get("reason") else
+                        f"{a.get('killed', 0)} mutants killed, {a.get('survived', 0)} survived; "
+                        f"{len(a.get('undecided') or [])} undecided, {len(a.get('skipped') or [])} skipped "
+                        "(details: `assessment.completion.test_adequacy`)") + "."]
+                       for a in adequacy], 4, "assessment.completion.test_adequacy")
+    elif ((assessment.get("scope") or {}).get("search") or {}).get("test_adequacy"):
+        why = next((a.get("reason") for a in completion.get("activities", []) if a.get("stage") == "test adequacy"),
+                   "no adequacy measurement was returned")
+        lines += ["", "## Test adequacy (report only; changes no outcome)", f"- Not run: {code(why, 240)}."]
+    proposer = completion.get("proposer_note")
+    if proposer is not None:
+        status = {"ran": "ran", "skipped": "skipped", "stopped": "stopped"}.get(proposer.get("result"), "unknown")
+        lines += ["", "- the proposer: " + status +
+                  (f" ({code(proposer['reason'], 300)})" if proposer.get("reason") else "") +
+                  f"; {code(proposer.get('model_calls', 0))} model call(s) recorded."]
+        lines += _cut([[f"- Proposal stage {code(s.get('stage'))} did not complete: {code(s.get('reason'), 240)}."]
+                       for s in proposer.get("not_run", [])], 4, "assessment.completion.proposer_note.not_run")
+    comparison = completion.get("old_vs_new")
+    if comparison is not None:
+        lines += ["", "## Old-vs-new (additional inputs; disclosure only)",
+                  f"- {code(comparison.get('status', 'not_run'))}" +
+                  (f": {code(comparison['reason'], 300)}" if comparison.get("reason") else "") +
+                  "; inputs come from changed numeric comparisons; agreement does not establish preservation."]
+        lines += _cut([[f"- {code(f.get('module'))}:{code(f.get('function'))}: {code(f.get('status'))}; "
+                        + (code(f["reason"], 200) if f.get("reason") else
+                           f"inputs {code(f.get('inputs'))}, base {code(f.get('baseline_outputs'))}, "
+                           f"patch {code(f.get('candidate_outputs'))}") + "."]
+                       for f in comparison.get("functions", [])], 4, "assessment.completion.old_vs_new.functions")
+    return lines
 
 
 def render(assessment: dict) -> str:
