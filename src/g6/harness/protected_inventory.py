@@ -16,10 +16,10 @@ from pathlib import Path
 from g6.core.ledger import canonical, digest
 from g6.core.reading import Listed, exact, walk
 from g6.core.storage import PathRefused, contained, g6_home, plain_file
-from g6.integrity import in_cache
 from g6.self_training.merge_gate import FileChange, ProtectedSet
 
-MAX_SECONDS = 2.0
+COMPOSE_SECONDS = 30.0
+HASH_SECONDS = 10.0
 MAX_FILES = 50_000
 MAX_BYTES = 64 * 1024 * 1024
 
@@ -102,7 +102,14 @@ class ProtectedInventory:
     def protects(self, relative: str) -> bool:
         if any(relative == p or relative.startswith(p + "/") for p in self.attachments):
             return True
-        return bool(self.policy and self.policy.hits((FileChange(path=relative, before="a", after="b"),)))
+        import g6
+        try:
+            parent = Path(g6.__file__).absolute().parent.parent
+            coordinate = (relative if parent == self.root else
+                          Path(relative).relative_to(parent.relative_to(self.root)).as_posix())
+        except ValueError:
+            coordinate = relative  # outside the package parent: retain the union's root-relative coverage
+        return bool(self.policy and self.policy.hits((FileChange(path=coordinate, before="a", after="b"),)))
 
 
 class _Partial(Exception):
@@ -110,25 +117,46 @@ class _Partial(Exception):
 
 
 class _Scan:
-    def __init__(self):
+    def __init__(self, *, composition: bool = False):
         self.started, self.files, self.bytes = time.monotonic(), 0, 0
+        self.composition = composition
+        self.listed_files = None
+
+    def count_file(self, path: Path):
+        if self.listed_files is None:
+            self.files += 1
+        elif path not in self.listed_files:
+            self.listed_files.add(path)
+            self.files += 1
+        self.check()
 
     def check(self):
-        if time.monotonic() - self.started >= MAX_SECONDS or self.files > MAX_FILES or self.bytes > MAX_BYTES:
+        allowance = COMPOSE_SECONDS if self.composition else HASH_SECONDS
+        if time.monotonic() - self.started >= allowance or self.files > MAX_FILES or self.bytes > MAX_BYTES:
             raise _Partial
 
 
-def _plain_metadata(found) -> bool:
+def _plain_metadata(found, *, multiple_names: bool = False) -> bool:
     return (not stat.S_ISLNK(found.st_mode)
             and not (getattr(found, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT)
-            and (stat.S_ISDIR(found.st_mode) or stat.S_ISREG(found.st_mode) and found.st_nlink == 1))
+            and (stat.S_ISDIR(found.st_mode) or stat.S_ISREG(found.st_mode)
+                 and (multiple_names or found.st_nlink == 1)))
+
+
+def _readable(relative) -> bool:
+    found = getattr(relative, "info", None)
+    return not _secret(relative) and (found is None or found.st_nlink == 1)
+
+
+def _bytecode(relative: str) -> bool:
+    return relative.endswith(".pyc") and Path(relative).parent.name == "__pycache__"
 
 
 def _walk(root: Path, scan: _Scan):
     """Layer bounds/no-indirection pruning over the repository's metadata/race-aware walk.
 
-    Caches are inspected for unsafe source discovery inputs, but are not immutable entries.
-    The existing union's package_sources does inspect .py files placed inside a cache.
+    Refused names and second names are checked only for members, attachments and discovery inputs.
+    The existing union's package_sources also inspects .py files placed inside a cache.
     """
     contained(root, root, refuse_links=True)
     for here, folders, files in walk(root):
@@ -144,16 +172,15 @@ def _walk(root: Path, scan: _Scan):
             rel = Listed(path.relative_to(root).as_posix(), name.info)
             # reading.walk supplies exact names and lstat metadata from this one listing.
             # Never re-list parents or re-check all ancestors for each entry.
-            plain = (counts[name.casefold()] == 1 and not _secret(rel)
-                     and exact(path) == str(path) and _plain_metadata(name.info))
+            plain = (counts[name.casefold()] == 1
+                     and exact(path) == str(path) and _plain_metadata(name.info, multiple_names=True))
             if name in folder_names:
                 if not plain:
                     refused_folders.add(name)
                 if not plain:
                     yield rel, False
             else:
-                scan.files += 1
-                scan.check()
+                scan.count_file(path)
                 yield rel, plain
         folders[:] = [name for name in folders if name not in refused_folders]
 
@@ -165,22 +192,69 @@ def _bound_paths(root: Path, policy: ProtectedSet) -> tuple[str, ...]:
     return tuple((prefix / name).as_posix() for name in policy.bound)
 
 
+def _enumerate(root: Path, attachments: tuple[str, ...], scan: _Scan):
+    """List only the package and trusted attachments, preserving listing metadata."""
+    import g6
+    package = Path(g6.__file__).absolute().parent
+    package.relative_to(root)
+    seen = set()
+    scan.listed_files = set()
+
+    def listing(top):
+        prefix = top.relative_to(root)
+        for relative, plain in _walk(top, scan):
+            name = (prefix / relative).as_posix()
+            if name in seen:
+                continue
+            seen.add(name)
+            yield Listed(name, getattr(relative, "info", None)), plain
+
+    yield from listing(package)
+    covered = [package]
+    for name in sorted(set(attachments)):
+        scan.check()
+        path = root / name
+        if any(path.is_relative_to(top) for top in covered):
+            continue
+        if resolve_destination(root, name).status != "plain":
+            yield Listed(name, None), False
+            continue
+        try:
+            info = os.lstat(path)
+        except FileNotFoundError:
+            continue
+        if stat.S_ISDIR(info.st_mode):
+            yield from listing(path)
+            covered.append(path)
+        elif stat.S_ISREG(info.st_mode):
+            if name not in seen:
+                scan.count_file(path)
+                seen.add(name)
+                yield Listed(name, info), True
+        else:
+            yield Listed(name, info), False
+    scan.check()
+
+
 def compose_protected_set(root: Path, *, attachments: tuple[str | Path, ...] = (),
                           workflow_root: Path | None = None) -> ProtectedInventory:
     """Load the running installation's complete union and add trusted immutable path identities.
 
     root must contain the running g6 package. Missing required bound files/attachments hold
     learning. The workflow record must be outside, without enclosing the installation.
-    Composition's walks and each later scan have the same fixed per-walk bound.
+    Only the package and attachments are listed. One 30-second clock covers both
+    listings and the factory; each listing has its own file bound and discovery reads
+    share the 64 MiB byte allowance. Every later hash pass has 10 seconds.
     """
+    scan = _Scan(composition=True)
     from g6.distill.merge_evidence_gate import protected_set
     import g6
 
     base, paths, trusted, unsafe = Path(root).absolute(), [], [], []
     policy, status, record_identity = None, "complete", None
     record_overlaps = False
-    scan = _Scan()
     try:
+        scan.check()
         contained(base, base, refuse_links=True)
         if workflow_root is None:
             workflow_root = g6_home() / "workflow"
@@ -203,15 +277,16 @@ def compose_protected_set(root: Path, *, attachments: tuple[str | Path, ...] = (
         package = Path(g6.__file__).absolute().parent
         package.relative_to(base)
         for rel, plain in _walk(package, scan):
-            if not plain:
+            if not plain or rel.casefold().endswith((".py", "certificate.json")) and not _readable(rel):
                 unsafe.append(digest(rel))
-            elif rel.endswith((".py", "certificate.json")):
+            elif rel.casefold().endswith((".py", "certificate.json")):
                 scan.bytes += rel.info.st_size
                 scan.check()
         if unsafe:
             return ProtectedInventory(base, None, tuple(sorted(set(trusted))), record_identity, (),
                                       "incomplete" if record_overlaps else "unsafe", tuple(unsafe))
         candidate = protected_set()  # The sole union source: certificates, merge policy and import closure.
+        scan.check()
         if not isinstance(candidate, ProtectedSet):
             raise ValueError("existing protected union is unknown")
         policy = candidate
@@ -220,16 +295,19 @@ def compose_protected_set(root: Path, *, attachments: tuple[str | Path, ...] = (
         inv = ProtectedInventory(base, policy, tuple(sorted(set(trusted))), record_identity, (), status)
         # No second hand-maintained list: discover the current members through the union's own hits().
         present = set()
-        for rel, plain in _walk(base, _Scan()):
-            if not plain:
+        scan.files = 0
+        for rel, plain in _enumerate(base, inv.attachments, scan):
+            protected = inv.protects(rel)
+            if not plain or protected and not _readable(rel):
                 unsafe.append(digest(rel))
             else:
                 present.add(rel)
-                if not in_cache(Path(rel)) and inv.protects(rel):
+                if not _bytecode(rel) and protected:
                     paths.append(rel)
         if not set(_bound_paths(base, policy)) <= present:
             status = "incomplete"
-    except (OSError, ValueError, TypeError, AttributeError, RecursionError, MemoryError, _Partial):
+        scan.check()
+    except (OSError, ValueError, TypeError, AttributeError, RuntimeError, MemoryError, _Partial):
         status = "incomplete"
     if unsafe and not record_overlaps:
         status = "unsafe"
@@ -265,11 +343,19 @@ class ProtectedManifest:
         return sum(e.length for e in self.entries)
 
 
+@dataclass(frozen=True)
+class Rescan:
+    outcome: str  # hashed | recompose
+    manifest: ProtectedManifest | None = None
+    reason: str = ""  # inventory | configuration | unsafe | set | bounds | unreadable
+
+
 def _identity(found, *, cross_call: bool = False):
-    # dev/ino identify the file; mode/size/mtime_ns/nlink mean the same thing for
-    # path stat and fstat on supported platforms. Windows Python 3.12 ctime is
+    # Windows path modes infer executable bits from the extension; fstat cannot.
+    # Cross-kind observations compare only file type from mode. Python 3.12 ctime is
     # creation time by path but change time by handle: compare it only like-to-like.
-    shared = found.st_dev, found.st_ino, found.st_mode, found.st_size, found.st_mtime_ns, found.st_nlink
+    mode = stat.S_IFMT(found.st_mode) if cross_call else found.st_mode
+    shared = found.st_dev, found.st_ino, mode, found.st_size, found.st_mtime_ns, found.st_nlink
     return shared if cross_call else (*shared, found.st_ctime_ns)
 
 
@@ -317,26 +403,32 @@ def _entry(root: Path, relative: str, scan: _Scan, *, checked: bool = False) -> 
 def scan_manifest(inventory: ProtectedInventory) -> ProtectedManifest:
     """Rescan membership and import consumers; never hash only the initial paths.
 
-    Discovery reads consume this side's byte/time allowance too. The fresh union is
-    composed with the frozen one: a changed import cannot shrink the protected scope.
+    List only the package and attachments under one 10-second hash-pass clock.
+    Discovery and hashing consume the byte allowance. The fresh union is composed
+    with the frozen one: a changed import cannot shrink the protected scope.
+    Every returned entry is read and hashed in this call; no digest is carried forward.
     """
+    scan = _Scan()
     from g6.distill.merge_evidence_gate import protected_set
     import g6
 
     entries, unsafe, status = [], list(inventory.unsafe), "complete"
-    scan = _Scan()
     if inventory.status != "complete":
         return ProtectedManifest(inventory.sha256, (), "partial", tuple(unsafe))
     effective = inventory
     try:
-        listed = list(_walk(inventory.root, scan))
+        scan.check()
+        listed = list(_enumerate(inventory.root, inventory.attachments, scan))
         unsafe.extend(digest(rel) for rel, plain in listed if not plain)
         if unsafe:
             return ProtectedManifest(inventory.sha256, (), "unreadable", tuple(sorted(set(unsafe))))
         package = Path(g6.__file__).absolute().parent.relative_to(inventory.root)
         for relative, _ in listed:
             path = Path(relative)
-            if path.is_relative_to(package) and relative.endswith((".py", "certificate.json")):
+            if path.is_relative_to(package) and relative.casefold().endswith((".py", "certificate.json")):
+                if not _readable(relative):
+                    unsafe.append(digest(relative))
+                    raise PathRefused("discovery input has a refused name or more than one name")
                 scan.bytes += relative.info.st_size
                 scan.check()
         fresh = protected_set()
@@ -352,8 +444,15 @@ def scan_manifest(inventory: ProtectedInventory) -> ProtectedManifest:
             if not plain:
                 unsafe.append(digest(relative))
                 status = "unreadable"
-            elif not in_cache(Path(relative)) and effective.protects(relative):
+            elif not _bytecode(relative) and effective.protects(relative):
+                if not _readable(relative):
+                    unsafe.append(digest(relative))
+                    raise PathRefused("protected member has a refused name or more than one name")
                 entries.append(_entry(inventory.root, relative, scan, checked=True))
+        required = set(_bound_paths(inventory.root, policy))
+        required.update(p for p in inventory.attachments if not (inventory.root / p).is_dir())
+        if not required <= {entry.path for entry in entries}:
+            status = "partial"
         scan.check()
     except _Partial:
         status = "partial"
@@ -361,6 +460,65 @@ def scan_manifest(inventory: ProtectedInventory) -> ProtectedManifest:
         status = "unreadable"
     return ProtectedManifest(effective.sha256, tuple(sorted(entries, key=lambda e: e.path)), status,
                              tuple(sorted(set(unsafe))))
+
+
+def rescan(inventory: ProtectedInventory, *, attachments: tuple[str | Path, ...] = (),
+           workflow_root: Path | None = None) -> Rescan:
+    """Reuse only a complete composition with identical configuration and regular-file set.
+
+    No policy discovery runs. Every member is freshly read by _entry under one hash
+    allowance. Any failed precondition or read returns recompose with no manifest.
+    """
+    scan = _Scan()
+    reason = "inventory"
+    try:
+        if (not isinstance(inventory, ProtectedInventory) or inventory.status != "complete"
+                or not isinstance(inventory.policy, ProtectedSet) or inventory.unsafe):
+            return Rescan("recompose", None, reason)
+        reason = "configuration"
+        root = inventory.root
+        if workflow_root is None:
+            workflow_root = g6_home() / "workflow"
+        record = Path(workflow_root).absolute()
+        resolved_root, resolved_record = root.resolve(), record.resolve()
+        if (str(record) != inventory.workflow_root or resolved_record.is_relative_to(resolved_root)
+                or resolved_root.is_relative_to(resolved_record)):
+            return Rescan("recompose", None, reason)
+        trusted = []
+        for attachment in attachments:
+            destination = resolve_destination(root, attachment)
+            if destination.status != "plain":
+                return Rescan("recompose", None, reason)
+            trusted.append(destination.relative)
+        if tuple(sorted(set(trusted))) != inventory.attachments:
+            return Rescan("recompose", None, reason)
+        import g6
+        Path(g6.__file__).absolute().parent.relative_to(root)
+
+        reason = "unreadable"
+        scan.check()
+        found = []
+        try:
+            for relative, plain in _enumerate(root, inventory.attachments, scan):
+                scan.check()
+                if not plain or not _readable(relative):
+                    return Rescan("recompose", None, "unsafe")
+                if stat.S_ISREG(relative.info.st_mode) and not _bytecode(relative):
+                    found.append(relative)
+        except PathRefused:
+            return Rescan("recompose", None, "unsafe")
+        if (set(found) != set(inventory.paths)
+                or any(name not in found and not (root / name).is_dir() for name in inventory.attachments)):
+            return Rescan("recompose", None, "set")
+        entries = tuple(sorted((_entry(root, name, scan, checked=True) for name in found),
+                               key=lambda entry: entry.path))
+        manifest = ProtectedManifest(inventory.sha256, entries, "complete")
+        scan.check()
+        return Rescan("hashed", manifest)
+    except _Partial:
+        return Rescan("recompose", None, "bounds")
+    except Exception:  # noqa: BLE001 - malformed inputs and filesystem failures never escape this API
+        return Rescan("recompose", None, reason)
 
 
 @dataclass(frozen=True)

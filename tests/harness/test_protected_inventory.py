@@ -132,7 +132,8 @@ def test_indirections_are_refused_and_not_followed(installation, kind):
     """Following a link or hashing a multiply named file fails this."""
     from g6.harness.protected_inventory import scan_manifest
     target = installation / "g6/pinned.py"
-    alias = installation / ("linked_gate.py" if kind != "junction" else "linked_gate")
+    # R-SD2: indirections remain refused inside the package.
+    alias = installation / "g6" / ("linked_gate.py" if kind != "junction" else "linked_gate")
     try:
         try:
             if kind == "symlink":
@@ -169,7 +170,8 @@ def test_case_alias_escape_and_in_root_record_withhold_completeness(installation
     assert scan_manifest(inv).status != "complete"
 
 
-@pytest.mark.parametrize("bound,value", [("MAX_FILES", 1), ("MAX_BYTES", 1), ("MAX_SECONDS", 0.0)])
+# R-SD4: scanning uses the hash-pass allowance.
+@pytest.mark.parametrize("bound,value", [("MAX_FILES", 1), ("MAX_BYTES", 1), ("HASH_SECONDS", 0.0)])
 def test_scan_overflow_is_partial_and_holds_learning(installation, monkeypatch, bound, value):
     """Overflow claiming complete, or permitting learning from partial data, fails this."""
     from g6.harness import protected_inventory as module

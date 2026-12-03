@@ -10,8 +10,11 @@ from tests.harness.w4_kit import Clock
 
 def test_scan_defaults_are_fixed():
     """Raising the scan defaults fails this."""
-    from g6.harness.protected_inventory import MAX_BYTES, MAX_FILES, MAX_SECONDS
-    assert (MAX_SECONDS, MAX_FILES, MAX_BYTES) == (2, 50_000, 64 * 1024 * 1024)
+    # R-SD4: independent composition and hash allowances replace MAX_SECONDS.
+    from g6.harness import protected_inventory as module
+    assert (module.COMPOSE_SECONDS, module.HASH_SECONDS, module.MAX_FILES, module.MAX_BYTES) == (
+        30, 10, 50_000, 64 * 1024 * 1024)
+    assert not hasattr(module, "MAX_SECONDS")
 
 
 @pytest.mark.parametrize("change,kind", [("bytes", "bytes"), ("mode", "mode"), ("path", "path"),

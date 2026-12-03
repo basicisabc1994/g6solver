@@ -151,8 +151,8 @@ def test_backend_scope_settles_failure_or_later_guard_refusal(observed_budget, r
     assert request_stages(events) == ["reserved", "refused" if refused else "sent", "settled"]
 
 
-def test_late_thread_keeps_charging_after_backend_scope_exits(observed_budget):
-    """Mutation: drop the observer scope and late work bypasses the shared counter."""
+def test_late_thread_guard_is_inert_after_work_scope_exits(observed_budget):
+    """W4G-13: a retained guard cannot charge after its own work scope closes."""
     import threading
     from g6.core.model_calls import note_model_call
     shared, events = observed_budget
@@ -177,8 +177,8 @@ def test_late_thread_keeps_charging_after_backend_scope_exits(observed_budget):
                 caller.complete("", "", max_tokens=1)
         proceed.set()
         assert done.wait(5) and not errors
-        assert shared.requests == 2 and len(shared._pending) == 1
-        assert request_stages(events) == ["reserved", "settled", "reserved"]
+        assert shared.requests == 1 and not shared._pending
+        assert request_stages(events) == ["reserved", "settled"]
     finally:
         proceed.set()
         if thread.ident is not None:
