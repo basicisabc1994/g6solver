@@ -335,8 +335,12 @@ def test_foreign_counter_overlap_refuses_before_losing_guards(observed_budget, f
                 if foreign_first:
                     external.__exit__(None, None, None)
                     external = None
-                with pytest.raises(BudgetRefused, match="G6_E_COUNTER_SCOPE_ORDER"):
+                    # The foreign reset removed live B's guard. Ended A's remaining
+                    # guard is inert; B must still refuse its lost-scope completion.
                     note_model_call()
+                else:
+                    with pytest.raises(BudgetRefused, match="G6_E_COUNTER_SCOPE_ORDER"):
+                        note_model_call()
                 assert (first.requests, second.requests) == (0, 0)
                 second.snapshot(complete=True)
                 ends = [data for kind, data in events if kind == "budget_snapshot"]
@@ -632,5 +636,131 @@ def test_old_work_collection_preserves_later_guards(observed_budget, history):
                 entry.drained = True
         for variable, value in zip(variables, before):
             variable.set(value)
+
+    contextvars.Context().run(exercise)
+
+
+@pytest.mark.parametrize("deferred", [False, True], ids=["control_drained", "closed_deferred"])
+@pytest.mark.parametrize("drain_first", [False, True], ids=["before_drain", "after_drain"])
+def test_ended_parent_is_immune_to_child_refusal(observed_budget, deferred, drain_first):
+    """Normal exit ends the guard even when another meter delays its counter drain."""
+    from g6.harness import shared_budget as sb
+
+    def exercise():
+        parent, events = observed_budget
+        blocker = SharedBudget(FAST_REVIEW, parent.boundary, clock=parent._clock)
+        child = SharedBudget(FAST_REVIEW, parent.boundary, clock=parent._clock)
+        parent_work = parent.work(minimum_seconds=0, cleanup_confirmed=True)
+        blocker_work = blocker.work(minimum_seconds=0, cleanup_confirmed=True)
+        parent_work.__enter__()
+        entry = sb._COUNTS.get()[-1]
+        sibling, copied_child = contextvars.copy_context(), contextvars.copy_context()
+        if deferred:
+            blocker_work.__enter__()
+        blocker_open = deferred
+        parent_work.__exit__(None, None, None)
+        assert entry.closing and entry.drained is not deferred
+        assert not parent._works and not parent._tainted
+
+        def refuse_child():
+            retained = set(sb._REFUSED_COUNTS)
+            try:
+                work = child.work(minimum_seconds=0, cleanup_confirmed=True)
+                work.__enter__()
+                with counting():
+                    with pytest.raises(BudgetRefused, match="G6_E_COUNTER_SCOPE_ORDER"):
+                        work.__exit__(None, None, None)
+            finally:
+                # Dispose only this child's counters, in their owning context after exit.
+                for key in set(sb._REFUSED_COUNTS) - retained:
+                    owned = sb._REFUSED_COUNTS[key]
+                    if owned.meter is child:
+                        owned.counter.__exit__(None, None, None)
+                        owned.drained = True
+                        sb._REFUSED_COUNTS.pop(key)
+
+        try:
+            copied_child.run(refuse_child)
+            if blocker_open and drain_first:
+                blocker_work.__exit__(None, None, None)
+                blocker_open = False
+            sibling.run(note_model_call)
+            assert not entry.refused and not parent._tainted
+            assert parent.requests == 0 and not parent._pending
+            assert child._tainted and not child._works
+            end = [data for kind, data in events
+                   if kind == "budget_snapshot" and data["meter_id"] == parent.meter_id][-1]
+            assert end["complete"]
+            if blocker_open:
+                note_model_call()
+                note_model_call()
+                with pytest.raises(BudgetRefused, match="G6_E_BUDGET_EXHAUSTED: requests"):
+                    note_model_call()
+                assert blocker.requests == 2 and not blocker._tainted
+        finally:
+            if blocker_open:
+                blocker_work.__exit__(None, None, None)
+
+    contextvars.Context().run(exercise)
+
+
+@pytest.mark.parametrize("first_refuses", [False, True], ids=["control_clean", "live_refusal"])
+@pytest.mark.parametrize("drain_first", [False, True], ids=["before_drain", "after_drain"])
+def test_parent_ends_between_two_child_refusals(observed_budget, first_refuses, drain_first):
+    """Three meters: a parent's ended guard ignores even an earlier live refusal."""
+    from g6.harness import shared_budget as sb
+
+    def exercise():
+        parent, events = observed_budget
+        children = [SharedBudget(FAST_REVIEW, parent.boundary, clock=parent._clock) for _ in range(2)]
+        parent_work = parent.work(minimum_seconds=0, cleanup_confirmed=True)
+        blocker = children[1].work(minimum_seconds=0, cleanup_confirmed=True)
+        parent_work.__enter__()
+        entry = sb._COUNTS.get()[-1]
+        sibling = contextvars.copy_context()
+        contexts = [contextvars.copy_context(), contextvars.copy_context()]
+
+        def child_exit(meter, refused):
+            retained = set(sb._REFUSED_COUNTS)
+            work = meter.work(minimum_seconds=0, cleanup_confirmed=True)
+            work.__enter__()
+            try:
+                if refused:
+                    with counting():
+                        with pytest.raises(BudgetRefused, match="G6_E_COUNTER_SCOPE_ORDER"):
+                            work.__exit__(None, None, None)
+                else:
+                    work.__exit__(None, None, None)
+            finally:
+                for key in set(sb._REFUSED_COUNTS) - retained:
+                    owned = sb._REFUSED_COUNTS[key]
+                    if owned.meter is meter:
+                        owned.counter.__exit__(None, None, None)
+                        owned.drained = True
+                        sb._REFUSED_COUNTS.pop(key)
+
+        contexts[0].run(child_exit, children[0], first_refuses)
+        assert entry.refused is first_refuses and parent._tainted is first_refuses
+        blocker.__enter__()
+        blocker_open = True
+        parent_work.__exit__(None, None, None)
+        assert entry.closing and not entry.drained and not parent._works
+        try:
+            contexts[1].run(child_exit, children[1], True)
+            if drain_first:
+                blocker.__exit__(None, None, None)
+                blocker_open = False
+            sibling.run(note_model_call)
+            assert entry.refused is first_refuses and parent._tainted is first_refuses
+            assert parent.requests == 0 and not parent._pending
+            end = [data for kind, data in events
+                   if kind == "budget_snapshot" and data["meter_id"] == parent.meter_id][-1]
+            assert end["complete"] is not first_refuses
+            # Each requested child refusal still fails; the ended parent's guard is inert.
+            assert children[0]._tainted is first_refuses and children[1]._tainted
+        finally:
+            if blocker_open:
+                blocker.__exit__(None, None, None)
+            sb._REFUSED_COUNTS.pop(id(entry), None)
 
     contextvars.Context().run(exercise)

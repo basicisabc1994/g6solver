@@ -108,6 +108,7 @@ class _Count:
     token: Token
     scopes: tuple
     meter: SharedBudget
+    opening: _Work | _Request
     closing: bool = False
     drained: bool = False
     refused: bool = False
@@ -120,24 +121,26 @@ _REFUSED_COUNTS: dict[int, _Count] = {}
 
 
 @contextmanager
-def _counting(before_call, meter):
+def _counting(before_call, meter, opening):
     """Defer an outer counter's reset until this module's counters above it have exited.
 
     Normally closed work guards are already inert. A separate token checks context ownership so a
     copied child context never unwinds its parent's deferred counters.
-    Crossing a foreign core scope refuses before reset and leaves affected guards refusing
-    further notes, even after their work closes. Their meters cannot report a complete end.
+    Crossing a foreign core scope refuses before reset and leaves affected live guards refusing
+    further notes until their openings end. Their meters cannot report a complete end.
     Detached or refused core generators remain retained until a safe drain; abandoning the context does
     not certify cleanup or permit their unchecked garbage-collection reset.
     """
     def guarded():
+        if entry.opening.closed:
+            return
         if entry.refused:
             raise BudgetRefused("G6_E_COUNTER_SCOPE_ORDER: cannot reset across a live foreign core scope")
         before_call()
 
     def refuse(stack):
         for affected in stack:
-            if not affected.drained:
+            if not affected.drained and (affected is entry or not affected.opening.closed):
                 affected.refused = True
                 affected.meter._tainted = True
                 _REFUSED_COUNTS[id(affected)] = affected
@@ -146,7 +149,7 @@ def _counting(before_call, meter):
     counter = counting(before_call=guarded)
     noted = counter.__enter__()
     owner = ContextVar("g6_shared_counter_owner")
-    entry = _Count(counter, owner, owner.set(None), model_calls._scopes.get(), meter)
+    entry = _Count(counter, owner, owner.set(None), model_calls._scopes.get(), meter, opening)
     _COUNTS.set((*_COUNTS.get(), entry))
     try:
         yield noted
@@ -322,7 +325,7 @@ class SharedBudget:
         Guards retained from a supported opening become inert when its work scope closes.
         Work counters unwind in opening order's reverse even when work exits out of order.
         A foreign core counter crossing that order refuses with G6_E_COUNTER_SCOPE_ORDER;
-        affected guards keep refusing notes and affected work ends remain incomplete.
+        affected live guards refuse notes until their openings end; affected work ends remain incomplete.
         Pre-existing backend families own only counts overlapping this work's counter;
         that overlap is frozen at backend closure, excluding sibling-only and later imports.
         """
@@ -350,7 +353,7 @@ class SharedBudget:
             return 0
         try:
             self.require_time(minimum_seconds)
-            with _counting(self._guard(), self) as noted:
+            with _counting(self._guard(), self, work) as noted:
                 work.noted = noted
                 yield self
             normal = True
@@ -649,7 +652,7 @@ class SharedBudget:
                 self.refuse(tickets[0])
                 self.require_time(0)
             # A context inside another of this meter opens no second count: one send would be two units.
-            with (_counting(self._guard(member), self) if root is member else nullcontext(root.noted)) as root.noted:
+            with (_counting(self._guard(member), self, member) if root is member else nullcontext(root.noted)) as root.noted:
                 try:
                     yield metered
                 except BaseException:
