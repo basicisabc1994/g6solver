@@ -81,7 +81,17 @@ class _Request:
                 if ticket.observed and not ticket.settled]
 
 
+class _Work:
+    """One independent opening; copied guards retain this opening's lifetime and ledger."""
+
+    def __init__(self, meter):
+        self.meter, self.closed = meter, False
+        self.orphans = 0
+        self.roots: list[_Request] = []
+
+
 _ACTIVE: ContextVar[tuple[object, ...]] = ContextVar("g6_shared_budget_active", default=())
+_WORK: ContextVar[tuple[_Work, ...]] = ContextVar("g6_shared_budget_work", default=())
 _REQUEST: ContextVar[_Request | None] = ContextVar("g6_shared_budget_request", default=None)
 _PURPOSES = {"intent", "investigator", "semantic", "proposer", "critic", "other"}
 _FAMILIES = {"codex", "claude", "unknown"}
@@ -110,13 +120,12 @@ class SharedBudget:
         self._deadline = self._start + ceilings.seconds
         self._meter_id = digest(["g6.shared_budget.v1", uuid.uuid4().hex])
         self._lock = threading.RLock()
-        self._work_marker: object | None = None
+        self._works: set[_Work] = set()
         self._work_seen = False
         self._requests, self._runs = 0, 0
         self._pending: dict[str, RequestReservation] = {}
         self._running: set[str] = set()
         self._notes: set[object] = set()
-        self._orphans, self._work_roots = 0, []
         self._tainted = False
         self._cleanup_confirmed = False
         self._budget_event = ""
@@ -162,15 +171,13 @@ class SharedBudget:
             self._last_time = max(self._last_time, self._clock())
             return self._last_time
 
+    def _active_work(self):
+        return next((work for work in reversed(_WORK.get()) if work.meter is self and not work.closed), None)
+
     def _guard(self):
-        # Bind the guard to this work opening, so stale copied counters stay inert
-        # even if the meter is opened again. Standalone backend contexts remain supported.
-        marker = self._work_marker
-        def guard():
-            if ((marker is not None and self._work_marker is marker)
-                    or (marker is None and not self._work_seen)):
-                self._before_send()
-        return guard
+        # Capture the scope itself: another independent opening cannot replace or close it.
+        work = self._active_work()
+        return lambda: self._before_send(work)
 
     @property
     def token_capability(self) -> str:
@@ -186,7 +193,7 @@ class SharedBudget:
             data = dict(scope=self.scope, meter_id=self.meter_id, max_requests=self.ceilings.requests,
                 max_seconds=self.ceilings.seconds, max_runs=self.ceilings.runs, requests=self.requests,
                 runs=self.runs, seconds=self.elapsed_seconds, complete=bool(complete and self._cleanup_confirmed and not self._tainted
-                    and not self._pending and not self._running and self._now() <= self.deadline
+                    and not self._pending and not self._running and not self._works and self._now() <= self.deadline
                     and all(r.status in ("written", "duplicate") for r in self.writes)))
             for name in ("input_tokens", "output_tokens"):
                 if name in self._tokens and name not in self._unknown and not self._pending:
@@ -219,17 +226,18 @@ class SharedBudget:
         cleanup_confirmed is a trusted supervisor's fact, never inferred from returning normally.
         Guards retained from this opening become inert when its work scope closes.
         """
-        outer = self not in _ACTIVE.get() or self._work_marker is None
-        if not outer:
+        if self._active_work() is not None:
             with self.stage(minimum_seconds=minimum_seconds):
                 yield self
             return
-        self._cleanup_confirmed = False
-        self.snapshot()
+        work = _Work(self)
+        with self._lock:
+            self._cleanup_confirmed = False
+            self.snapshot()
+            self._works.add(work)
+            self._work_seen = True
         _ACTIVE.set((*_ACTIVE.get(), self))
-        self._work_marker = object()
-        self._work_seen = True
-        self._orphans, self._work_roots = 0, []
+        _WORK.set((*_WORK.get(), work))
         normal = False
         def noted():
             return 0
@@ -242,21 +250,23 @@ class SharedBudget:
             self._tainted = True
             raise
         finally:
-            self._work_marker = None
-            _ACTIVE.set(tuple(meter for meter in _ACTIVE.get() if meter is not self))
-            self._cleanup_confirmed = normal and cleanup_confirmed
-            if not cleanup_confirmed or self._pending or self._running:
-                self._tainted = True
             with self._lock:
+                work.closed = True
+                self._works.remove(work)
+                _WORK.set(tuple(scope for scope in _WORK.get() if scope is not work))
+                _ACTIVE.set(tuple(meter for meter in _ACTIVE.get() if meter is not self))
+                self._cleanup_confirmed = normal and cleanup_confirmed and not self._works
+                if not cleanup_confirmed or self._pending or self._running:
+                    self._tainted = True
                 # What this opening's count holds beyond the sends admitted outside a backend context, and beyond
-                # the counts its backend contexts explain themselves, is a child's send imported beside them.
-                self._requests += max(0, noted() - self._orphans - sum(root.noted() for root in self._work_roots))
-            self.observe_overruns()
-            self.snapshot(complete=normal and cleanup_confirmed)
+                # the reconciled backend counts, is a child's send, including imports after a backend closed.
+                self._requests += max(0, noted() - work.orphans - sum(root.explained for root in work.roots))
+                self.observe_overruns()
+                self.snapshot(complete=normal and cleanup_confirmed)
 
     @contextmanager
     def stage(self, *, minimum_seconds: float):
-        if self not in _ACTIVE.get() or self._work_marker is None:
+        if self._active_work() is None:
             raise ValueError("a child stage requires its original active work scope")
         self.require_time(minimum_seconds)
         try:
@@ -373,13 +383,13 @@ class SharedBudget:
                     self._tainted = True
                     self._limit(category, position, cap, "breach")
 
-    def _before_send(self):
+    def _before_send(self, work):
         """Existing counter invokes this before increment/send; repeated scopes share one Note.
 
         Admission is this meter's own fact: each admitted note gets its own ticket, charged here. Whether a later
         guard then refuses the note is read afterwards, from the count of the backend context's family."""
         with self._lock:
-            if self._work_seen and self._work_marker is None:
+            if (work is not None and work.closed) or (work is None and self._work_seen):
                 return
             note = noting()
             if note is not None and note in self._notes:
@@ -392,7 +402,8 @@ class SharedBudget:
                 # request, or a note beside any context): nothing would read its fate, so it is settled here.
                 ticket = self.reserve_request()
                 self._admit(ticket, note)
-                self._orphans += 1
+                if work is not None:
+                    work.orphans += 1
                 self._mark_sent(ticket)
                 self.settle_request(ticket)
                 return
@@ -443,8 +454,9 @@ class SharedBudget:
             charged_before = root.charged
             root.charged += 1
             root.members.append(member)
-            if root is member and self._work_marker is not None and self in _ACTIVE.get():
-                self._work_roots.append(root)
+            work = self._active_work()
+            if root is member and work is not None:
+                work.roots.append(root)
         old_usage, usage_read, metered = None, False, None
         body_failed = False
         def finish(ticket, *, read_usage=True, final=True):
