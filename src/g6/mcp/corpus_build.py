@@ -570,6 +570,7 @@ def _components_and_ops() -> tuple[dict[str, Any], list[dict[str, Any]]]:
     from g6.core.consent_declarations import TOOLS
     from g6.core.failure_modes import FailureModeRegistry
     from g6.core.registry import get_registry
+    from g6.core.skills import skill_examples, skill_text
     from g6.mcp.registrations import component_ops
     from g6.skills import routing
 
@@ -607,6 +608,7 @@ def _components_and_ops() -> tuple[dict[str, Any], list[dict[str, Any]]]:
                       "outside": outside, "extras": extras},
         }
         lines = _help_lines(registry, name)
+        examples = dict(skill_examples(skill_text(name) or "")) if name == "optimisation" else {}
         for op in listed:
             if f"op:{name}/{op}" in manifest.entries and not manifest.entries[f"op:{name}/{op}"].agent_facing:
                 continue                                    # exempt from agent use
@@ -615,6 +617,8 @@ def _components_and_ops() -> tuple[dict[str, Any], list[dict[str, Any]]]:
             required |= {k for k, f in fields.items() if f.is_required() and k not in ("op", "operation")}
             params = {k: _placeholder(k, _annotation_kind(fields[k].annotation) if k in fields else "string")
                       for k in sorted(required)}
+            if op in examples:
+                params = examples[op]
             params, issues = _door_check(instance, name, op, params, fields)
             why = _not_run(module, op, name, confined)
             if issues or why:

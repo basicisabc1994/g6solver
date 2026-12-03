@@ -303,6 +303,18 @@ def observed(tool: str, arguments: Any, reply: Any, session: Any = None) -> tupl
     found = block(tool, reply)
     if found is None:
         return reply, Record(ended)
+    if (tool == "g6_invoke" and found["fix_by"] == "input" and isinstance(arguments, dict)
+            and arguments.get("component") == "optimisation"):
+        # Both door validation and model validation can refuse before help is read.
+        from g6.optimisation.optimisation_block import _OPS
+
+        op = arguments.get("op")
+        if isinstance(op, str) and op in _OPS:
+            found = {**found, "step": found["step"] + f" Read examples.{op} in optimisation's help, "
+                     "copy that valid example, then adapt it to your model.",
+                     "call": {"tool": "g6_invoke", "arguments": {
+                         "component": "optimisation", "op": "help", "params_json": "{}"}},
+                     "fill": [], "validated": True}
     if tool == "g6_cloud_grant" and isinstance(arguments, dict):
         from g6.core import cloud_consent as policy
 
