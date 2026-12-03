@@ -110,7 +110,7 @@ def _record_ruling(event: dict, code: str) -> None:
 def handle(name: str, event: object) -> dict:
     normalized = normalize(event, name)
     result = (shared.on_stop(normalized, client=CLIENT, provider=PROVIDER) if name == "stop"
-              else shared.on_prompt(normalized))
+              else shared.on_prompt(normalized, client=CLIENT))
     output = translate(name, result)
     if "systemMessage" in output:
         session = shared.folder(normalized["session_id"])

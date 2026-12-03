@@ -3,6 +3,8 @@
 
 Record and snapshot failures are observations with missing data, never hook failures.
 Exceptions from dispatched work (including interruption and containment) still escape.
+A process running as the same user that rewrites both the memo and its digest is outside what G6 can detect here;
+the after-side fresh scan still records a protected breach.
 """
 from __future__ import annotations
 
@@ -35,6 +37,18 @@ _REVIEW = ContextVar("g6_session_frame_review", default=None)
 _STORED = ("written", "duplicate")
 _MAX_MANIFEST_BYTES = 16 * 1024 * 1024
 PRE_LEARNING_REUSE_SECONDS = 5.0
+
+# Frozen bootstrap identities, relative to the running package's parent (normally src).
+# Never add a client home, a task argument, or a live secret/settings file here.
+INSTALL_ATTACHMENTS = (
+    "g6/skills", "g6/harness/data", "g6/harness/completion_hook.py", "g6/harness/codex_hooks.py",
+    "g6/harness/shared_budget.py", "g6/core/stop.py",
+    "g6/embodied/adapt_physical_ai/certificate/certificate.json",
+    "g6/jobs/duty_of_care/certificate/certificate.json",
+    "g6/ml/adapt_automl/certificate/certificate.json",
+    "g6/ml/adapt_bayesian/certificate/certificate.json",
+    "g6/ml/adapt_sklearn/certificate/certificate.json",
+)
 
 
 def _missing() -> WriteResult:
@@ -81,6 +95,77 @@ class _Boundary(EventBoundary):
 
 def current() -> Frame | None:
     return _CURRENT.get()
+
+
+def observe(frame, method, *args, **kwargs):
+    """An observer's failure never changes the dispatched work or its reply."""
+    try:
+        return getattr(frame, method)(*args, **kwargs) if frame is not None else None
+    except Exception:
+        return None
+
+
+@contextmanager
+def observing_entry(frame, entry, operation_sha256, args_sha256):
+    """Fail open only for observation errors; preserve all work exceptions."""
+    scope = state = None
+    if frame is not None:
+        try:
+            scope = frame.entry(entry, operation_sha256, args_sha256)
+            state = scope.__enter__()
+        except Exception:
+            scope = None
+    try:
+        yield state
+    except BaseException:
+        import sys
+
+        if scope is not None:
+            try:
+                scope.__exit__(*sys.exc_info())
+            except Exception:
+                pass
+        raise
+    else:
+        if scope is not None:
+            try:
+                scope.__exit__(None, None, None)
+            except Exception:
+                pass
+
+
+def bound(repo, task) -> Frame | None:
+    """Recover only one explicitly bound, still-open session for this exact task.
+
+    Multiple host sessions are ambiguous. No latest-repository or prose-only guess
+    is made. The session index must still name this task; polls use their job context.
+    """
+    try:
+        if not policy.enabled()[0]:
+            return None
+        project, task_id = adapters.identities(repo, task)
+        held = record.ProjectRecord(project)
+        candidates = {}
+        for event in held.events(task=task_id):
+            if (event.kind != "state_bound" or type(event.data.get("w_version")) is not int
+                    or event.data["w_version"] != 1):
+                continue
+            sid = event.data["session_id"]
+            path = typed_writer.session_path(held, sid)
+            with typed_writer._locked(path.with_name(sid + policy.SESSION_WRITER)):
+                index = typed_writer.load_session(held, sid, task_id)
+            if (not index["closed"] and index["current_task"] == task_id
+                    and index["next_seq"] > event.data["seq"]):
+                prior = candidates.get(sid)
+                if prior is None or prior.data["seq"] < event.data["seq"]:
+                    candidates[sid] = event
+        if len(candidates) != 1:
+            return None
+        sid, anchor = next(iter(candidates.items()))
+        return Frame(EventBoundary(held, task_id, anchor.run, sid, anchor.data["phase"]),
+                     Path(repo), task, attachments=INSTALL_ATTACHMENTS)
+    except Exception:
+        return None
 
 
 @contextmanager
@@ -208,6 +293,7 @@ class Frame:
     _full_composition = None
     _last_observation_at = None
     _reusable_observation = None
+    _snapshot_moment = None
 
     def __init__(self, boundary, repo, task, *, client="unknown", protection_root=None, attachments=None):
         self._boundary = _Boundary(boundary.record, boundary.task, boundary.run,
@@ -221,6 +307,8 @@ class Frame:
         self._breached = False
         self._entries = Counter()
         self._entry_lock = threading.Lock()
+        self._tool_protection = None
+        self._tool_inventory_lock = threading.Lock()
         if attachments is not None:
             self._restore()
 
@@ -293,6 +381,48 @@ class Frame:
             if "stop_hook_active" in source:
                 data["stop_hook_active"] = source["stop_hook_active"]
             return write(self.boundary, "hook_observed", data, occurrence_id=source.get("occurrence_id"))
+        except Exception:
+            return _missing()
+
+    def turn_open(self, checkpoint_sha256):
+        """A host prompt is a new turn even when its words are identical."""
+        try:
+            turns = [e for e in self._events() if e.kind == "turn_open"]
+            parent = max(turns, key=lambda e: e.data["seq"], default=None)
+            data = dict(turn_id=digest(uuid.uuid4().hex), checkpoint_sha256=checkpoint_sha256,
+                        inventory_source="host_hook")
+            if parent is not None:
+                data["parent_turn_event"] = parent.event_id
+            return write(self.boundary, "turn_open", data)
+        except Exception:
+            return _missing()
+
+    def turn_close(self, checkpoint_sha256, *, tool_event=None, changed_files=None, finish=True):
+        """Snapshot-only changes do not establish an edit-tool inventory or a check receipt."""
+        try:
+            events = self._events()
+            turns = [e for e in events if e.kind == "turn_open" and e.task == self.boundary.task]
+            turn = max(turns, key=lambda e: e.data["seq"], default=None)
+            if turn is None or any(e.kind == "turn_close" and e.data["turn_id"] == turn.data["turn_id"]
+                                   for e in events):
+                return _missing()
+            edits = [e for e in events if e.kind == "edit_observed" and e.data["turn_id"] == turn.data["turn_id"]]
+            previous = max(edits, key=lambda e: e.data["seq"], default=None)
+            before = previous.data["after_sha256"] if previous is not None else turn.data["checkpoint_sha256"]
+            data = dict(turn_id=turn.data["turn_id"], checkpoint_sha256=checkpoint_sha256, status="unknown")
+            edit = None
+            if before != checkpoint_sha256 and tool_event is not None and changed_files is not None:
+                count = changed_files() if callable(changed_files) else changed_files
+                edit = write(self.boundary, "edit_observed", dict(turn_id=turn.data["turn_id"],
+                    tool_event=tool_event, before_sha256=before, after_sha256=checkpoint_sha256,
+                    changed_files=count, observation="snapshot_only"))
+                if edit.status in _STORED:
+                    data.update(first_edit_event=edit.event_id, last_edit_event=edit.event_id)
+            if edits:
+                data["first_edit_event"] = min(edits, key=lambda e: e.data["seq"]).event_id
+                if edit is None or edit.status not in _STORED:
+                    data["last_edit_event"] = previous.event_id
+            return write(self.boundary, "turn_close", data) if finish else edit
         except Exception:
             return _missing()
 
@@ -417,13 +547,86 @@ class Frame:
                     return manifest
             except Exception:
                 pass
-        inventory = protection.compose_protected_set(self.protection_root, attachments=self.attachments,
-                                                     workflow_root=self.boundary.record.root.parent)
+        inventory = (self.tool_inventory() if self._snapshot_moment == "before" else
+            protection.compose_protected_set(self.protection_root, attachments=self.attachments,
+                                             workflow_root=self.boundary.record.root.parent))
         manifest = protection.scan_manifest(inventory)
         self._full_composition = inventory, manifest
         if inventory.status == "complete" and manifest.status == "complete":
             self._composition = inventory, manifest
         return manifest
+
+    def tool_inventory(self):
+        """Freeze classification scope once per session; snapshot scans still refresh it.
+
+        Native hooks reconstruct Frames in separate processes. Keep this memo separate
+        from snapshot state: a tool-only composition establishes no before attestation.
+        payload_sha256 hashes the canonical policy payload including its session/project
+        binding; rejecting a memo forces a fresh composition, even with a saved snapshot.
+        """
+        from g6.harness.workflow._store import plain, write_whole
+
+        with self._tool_inventory_lock:
+            if self._tool_protection is not None:
+                return self._tool_protection
+            path = self._tool_inventory_path()
+            with typed_writer._locked(path.with_name(path.name + policy.SESSION_WRITER)):
+                binding = digest(["g6.session_frame.tool_inventory.v1", self.boundary.record.project,
+                    self.session_id, str(self.protection_root.absolute()),
+                    str(self.boundary.record.root.parent.absolute()), self.attachments or ()])
+                present = plain(path)
+                inventory = None
+                if present:
+                    if plain_file(path).st_size > _MAX_MANIFEST_BYTES:
+                        raise ValueError("oversized tool inventory")
+                    with path.open("rb") as handle:
+                        raw = handle.read(_MAX_MANIFEST_BYTES + 1)
+                    try:
+                        body = json_value(raw)
+                        if (type(body) is not dict or set(body) != {
+                                "binding", "policy", "patterns", "bound", "complete", "attachments", "paths",
+                                "status", "unsafe", "payload_sha256"}):
+                            raise ValueError("damaged tool inventory")
+                        payload_sha256 = body.pop("payload_sha256")
+                        if (body["binding"] != binding or payload_sha256 != digest(body)
+                                or body["status"] not in ("complete", "incomplete", "unsafe")
+                                or type(body["complete"]) is not bool or type(body["policy"]) is not bool
+                                or any(type(body[key]) is not list or any(type(word) is not str for word in body[key])
+                                       for key in ("patterns", "bound", "attachments", "paths", "unsafe"))
+                                or body["paths"] != sorted(set(body["paths"]))
+                                or any(not typed_schema.accepts("H", value) for value in body["unsafe"])
+                                or body["status"] == "complete" and (not body["policy"] or not body["complete"])):
+                            raise ValueError("damaged tool inventory")
+                        inventory = protection.ProtectedInventory(self.protection_root.absolute(),
+                            ProtectedSet(tuple(body["patterns"]), tuple(body["bound"]), complete=body["complete"])
+                                if body["policy"] else None,
+                            tuple(body["attachments"]), str(self.boundary.record.root.parent.absolute()),
+                            tuple(body["paths"]), body["status"], tuple(body["unsafe"]))
+                    except (ValueError, TypeError, KeyError):
+                        pass  # Discard damage or a foreign binding and compose afresh below.
+                if inventory is None:
+                    saved = None if present else self._full_composition or self._composition or self._load_inventory()
+                    inventory = saved[0] if saved is not None else protection.compose_protected_set(
+                        self.protection_root, attachments=self.attachments or (),
+                        workflow_root=self.boundary.record.root.parent)
+                    # Preserve incomplete/unsafe observations too; retrying must not
+                    # repeatedly discover imports in the same bound session.
+                    payload = dict(binding=binding, policy=inventory.policy is not None,
+                        patterns=list(inventory.policy.patterns) if inventory.policy else [],
+                        bound=list(inventory.policy.bound) if inventory.policy else [],
+                        complete=inventory.policy.complete if inventory.policy else False,
+                        attachments=list(inventory.attachments), paths=list(inventory.paths),
+                        status=inventory.status, unsafe=list(inventory.unsafe))
+                    body = canonical(dict(payload, payload_sha256=digest(payload)))
+                    if len(body.encode("utf-8")) > _MAX_MANIFEST_BYTES:
+                        raise ValueError("oversized tool inventory")
+                    plain(path.with_name(path.name + ".part"))
+                    write_whole(path, body)
+                self._tool_protection = inventory
+                return inventory
+
+    def _tool_inventory_path(self):
+        return self._inventory_path().with_suffix(".tool.json")
 
     def _state_path(self):
         home = state_path()
@@ -630,13 +833,19 @@ class Frame:
             if moment == "before" and self._baseline and self._baseline[1].status in _STORED:
                 return SnapshotObservation(WriteResult("duplicate", self._baseline[1].event_id))
             if moment in ("after", "pre_learning") and (
-                    not self._state_valid or not self._baseline or self._baseline[1].status not in _STORED
-                    or self._baseline[0].status != "complete"):
+                    not self._state_valid or (self._baseline is None and moment != "after")
+                    or (self._baseline is not None and (self._baseline[1].status not in _STORED
+                        or self._baseline[0].status != "complete"))):
                 return SnapshotObservation(_missing())
-            manifest = self._scan()
-            previous = self._previous
+            self._snapshot_moment = moment
+            try:
+                manifest = self._scan()
+            finally:
+                self._snapshot_moment = None
+            previous = self._previous if self._baseline is not None else None
             newest = self._newest
-            if (restored and newest is not None and (not previous or previous[1].event_id != newest.event_id)
+            if (restored and self._baseline is not None and newest is not None
+                    and (not previous or previous[1].event_id != newest.event_id)
                     and manifest.status == "complete" and newest.data["status"] in ("complete", "changed")
                     and newest.data["set_sha256"] == manifest.set_sha256
                     and newest.data["manifest_sha256"] == manifest.sha256
@@ -698,4 +907,5 @@ class Frame:
             return False
 
 
-__all__ = ["Frame", "Entry", "Review", "bind", "current", "use", "write"]
+__all__ = ["Frame", "Entry", "Review", "bind", "bound", "current", "use", "write",
+           "observe", "observing_entry", "INSTALL_ATTACHMENTS"]

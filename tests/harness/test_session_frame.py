@@ -19,6 +19,7 @@ from g6.harness.workflow import typed_schema
 from g6.harness.workflow.typed_writer import WriteResult
 from g6.harness.workflow_boundary import EventBoundary
 from tests.workflow.test_typed_writer_units import memory_writer  # noqa: F401
+from tests.harness.test_pretool_observer import tool_inventory_store  # noqa: F401
 
 H = "a" * 64
 J = "b" * 64
@@ -1151,7 +1152,7 @@ def test_m43_unstored_baseline_holds(capture, monkeypatch):
 
 
 @pytest.fixture
-def scan_frame(capture, monkeypatch):
+def scan_frame(capture, monkeypatch, tool_inventory_store):
     """Counting foundation stand-ins; no real composition or package hashing."""
     from g6.self_training.merge_gate import ProtectedSet
     sf = module()

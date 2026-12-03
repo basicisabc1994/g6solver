@@ -96,6 +96,7 @@ def reserve_sequence(record: ProjectRecord, session_id: str, task: str, *,
     Artifact/loop locks precede the writer gate, then this sequence lock. A failure after this write leaves a gap.
     Without accounting, acquire the gate and charge one no-append position, preserving bytes and touched runs.
     Release this lock before a run-chain lock. No retries fill a gap; no model work occurs under these locks.
+    Reserving an event for an earlier task never changes the accepted current task.
     """
     reservation_only = accounting is _RESERVATION_ONLY
     if not reservation_only:
@@ -122,8 +123,20 @@ def reserve_sequence(record: ProjectRecord, session_id: str, task: str, *,
             raise SessionRefused("session_invalid")
         # Both are durable before append. A crash between these writes can only overstate usage.
         write_whole(path.with_name(session_id + policy.SESSION_ACCOUNTING), canonical(accounting) + "\n")
-        write_whole(path, canonical({**body, "next_seq": seq + 1, "current_task": task}) + "\n")
+        write_whole(path, canonical({**body, "next_seq": seq + 1}) + "\n")
         return seq
+
+
+def bind_current_task(record: ProjectRecord, session_id: str, task: str) -> None:
+    """Bind an accepted prompt without consuming a sequence position or changing accounting."""
+    path = session_path(record, session_id)
+    admit(path)
+    with _locked(path.with_name(session_id + policy.SESSION_WRITER)), _locked(path):
+        body = load_session(record, session_id, task)
+        if body["closed"]:
+            raise SessionRefused("session_closed")
+        if body["current_task"] != task:
+            write_whole(path, canonical({**body, "current_task": task}) + "\n")
 
 
 def close_session(record: ProjectRecord, session_id: str, task: str) -> None:
