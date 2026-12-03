@@ -43,10 +43,11 @@ A provider that takes a time limit (its `timeout`) is given at most the share le
 resend is refused if its captured timeout exceeds the share left after the wait; otherwise the same admission rule
 holds, counting the time already spent on this request too. The Anthropic SDK caller and a caller of your own take
 no timeout.
-A wait for a rate-limited request is never taken past the review's share; a sleep that ran longer than asked is
-refused after it.
+A wait G6's own HTTP callers take for a rate-limited request is never taken past the review's share; after a sleep
+that ran longer than asked, the resend is refused when the share no longer holds it.
 With a provider timeout at or above the share (the default 600 s), a rate-limited request is not sent again; that
 stage proposes nothing and later stages are still asked.
+Limit: a caller that catches LLMError itself, as FallbackCaller does, may send after a refusal.
 """
 from __future__ import annotations
 
@@ -287,8 +288,9 @@ class _Limits:
             if takes_timeout:
                 self.raw.timeout = attempt_timeout
             with llm.waits():
-                # The HTTP loop captures timeout once; refuse a resend it can no longer fit.
-                token = llm._WAITS.set((*llm._WAITS.get(), Resends()))
+                # The HTTP loop captures timeout once; refuse a resend it can no longer fit. First, so a wait refused
+                # before it is taken reaches no outer record.
+                token = llm._WAITS.set((Resends(), *llm._WAITS.get()))
                 try:
                     text = self.metered.complete(system, user, max_tokens=self.settings["max_output_tokens"])
                 finally:
