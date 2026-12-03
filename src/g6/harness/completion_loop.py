@@ -1258,7 +1258,10 @@ def _final_review(root: Path, task: str, base: str) -> str:
     sharing refusal in the same step is reported as that refusal, whatever raised it. This review asks no model, so
     it adds no refusal to the latch.
     """
-    reply = review_patch(root, task=task, requirements=[{"id": REQUIREMENT, "text": task[:20_000], "checks": []}], base=base,
+    from g6.harness.review_evidence import default_preservation_enabled
+
+    requirements = [] if default_preservation_enabled() else [{"id": REQUIREMENT, "text": task[:20_000], "checks": []}]
+    reply = review_patch(root, task=task, requirements=requirements, base=base,
                          timeout_s=REVIEW_S, search={"propose": False})
     assessment = reply.get("assessment") or {}
     return _ReviewText(assessment.get("report") or ("The patch review gave no report: " + patch_report.code(

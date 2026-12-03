@@ -285,7 +285,9 @@ def test_the_probes_never_reach_the_review_as_checks(world, monkeypatch):
     world.edit()
     world.advance()
     [asked] = world.reviewed
-    assert asked["requirements"] == [{"id": "task", "text": TASK, "checks": []}]
+    # LEAD NOTE 2026-12-02 (ruling W1B-R; w_specs/W1.md:15,31,68): the loop states no requirement of its own; the
+    # default preservation requirement is added inside review_patch, so the caller sends none.
+    assert asked["requirements"] == []
     assert not asked.get("proposed_checks") and not asked.get("template_instances")
 
 
@@ -1089,7 +1091,9 @@ def test_the_reviewers_tests_never_reach_the_review_as_checks(world, monkeypatch
     world.advance(critic=critic)
     world.advance(critic=critic)
     [asked] = world.reviewed
-    assert asked["requirements"] == [{"id": "task", "text": TASK, "checks": []}]
+    # LEAD NOTE 2026-12-02 (ruling W1B-R; w_specs/W1.md:15,31,68): the caller sends no requirement; review_patch adds
+    # the default preservation requirement itself.
+    assert asked["requirements"] == []
     assert not asked.get("proposed_checks") and not asked.get("template_instances")
 
 
