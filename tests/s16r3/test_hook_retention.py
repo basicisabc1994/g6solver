@@ -65,4 +65,8 @@ def test_every_literal_completion_file_producer_is_in_the_inventory():
                      'harness/workflow/adapters.py': {'report.md'},
                      # 61e71811: self-rectification intake reads the reports of G6's own review loops
                      # (review-*/.review/report.md) for their findings; it writes no completion file.
-                     'distill/findings.py': {'report.md'}}
+                     'distill/findings.py': {'report.md'},
+                     # LEAD NOTE 2026-12-04 (rc-0.4.0 merge of #66): the model-free probes write their own report.md
+                     # under <session>/model_free_probes/<artifact>/, contained in the session and pinned by a sha256
+                     # receipt; it is not the loop's shared report.md, which completion_loop.py still owns.
+                     'harness/model_free_probes.py': {'report.md'}}

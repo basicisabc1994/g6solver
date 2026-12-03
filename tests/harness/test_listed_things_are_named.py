@@ -440,6 +440,7 @@ JOINED = {
     "g6.code.swe_diagnostics.block: repo / rel": _SOURCES,
     "g6.harness.verification_proposer: change.repo / rel": _SOURCES,
     "g6.harness.verification_search: change.repo / rel": _SOURCES,
+    "g6.harness.verification_search: copy / rel": "_copy_differs: a name from the review's bound artefact, read inside G6's own copy only to compare digests; a difference refuses the run",
     "g6.harness.patch_review: root / rel": ("_execute: a stated check's or an extra test's file, a path the caller gave "
                                            "(shape and containment by repo_tests.inside), or one derive_tests gave, which "
                                            "keeps only names the disk rule gave a path for"),

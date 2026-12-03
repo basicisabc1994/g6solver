@@ -664,6 +664,7 @@ ROOTS = ('g6.workforce.repo_tests', 'g6.workforce._collection_effects', 'g6.harn
          'g6.harness.patch_report',   # imports the selection ceiling for the report's complete ledger
          'g6.harness.completion_loop', 'g6.harness.completion_hook', 'g6.harness.investigator',
          'g6.harness.verification_templates', 'g6.harness.verification_search', 'g6.harness.verification_proposer',
+         'g6.harness.model_free_probes',
          'g6.harness.verification_controller', 'g6.workforce.verify', 'g6.bundles.agent_change', 'g6.mcp.review_loop',
          'g6.mcp.mission', 'g6.metaharness.coding', 'g6.code.swe_diagnostics.block', 'g6.workforce.receipt_store',
          'g6.workforce.coding', 'g6.workforce.bench', 'g6.workforce.objective', 'g6.workforce.truth',
