@@ -518,11 +518,12 @@ def test_generated_spellings_agree_with_windows(record_property):
     for spelling in ("%2fscratch", "./%2fscratch", "%43%3a%2fscratch"):
         workspace = Path(spelling)
         absolute = os.path.abspath(workspace).replace("\\", "/")
+        drive = Path(absolute).drive
         text = "Used " + absolute
-        expected = policy_expected("Used " + oracle_mask((absolute,), "C:", absolute), (workspace,))
-        masked = inv._public_text(text, (workspace,), scrub=False, workspace_drive="C:")
+        expected = policy_expected("Used " + oracle_mask((absolute,), drive, absolute), (workspace,))
+        masked = inv._public_text(text, (workspace,), scrub=False, workspace_drive=drive)
         if masked != expected:
-            failures.append(((spelling,), "C:", text, masked, expected))
+            failures.append(((spelling,), drive, text, masked, expected))
         count += 1
     for roots, drive, fields in prose_cases():
         text = "".join(value for _, value in fields)
