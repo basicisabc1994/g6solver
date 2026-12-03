@@ -365,6 +365,23 @@ def test_generated_punctuation_agrees_with_windows(record_property):
     assert not failures, f"{len(failures)}/{count} mismatches; first 20: {failures[:20]!r}"
 
 
+@pytest.mark.parametrize("text,withheld", [
+    ("/Accounts/CaseFile:[LOCAL PATH]", True),
+    (r"\Accounts\CaseFile:[LOCAL PATH]", True),
+    ("/Accounts/CaseFile://localhost/[LOCAL PATH]", True),
+    ("file:[LOCAL PATH]", False),
+    ("/Other/CaseFile:[LOCAL PATH]", False),
+])
+@pytest.mark.parametrize("levels", [0, 1, 2])
+def test_fu4_oracle_keeps_component_before_exempt_file_suffix(text, withheld, levels):
+    # Derive the answer from the two whole names before the reserved colon,
+    # independently of both the oracle's substitution and the production scan.
+    for _ in range(levels):
+        text = quote(text, safe="")
+    expected = "[withheld: this text named a local path G6 could not mask exactly]" if withheld else text
+    assert policy_expected(text, ("C:/Accounts/CaseFile/private",)) == expected
+
+
 def policy_expected(masked, roots=()):
     """Independent regex oracle for the B4R-D3 residual grammar.
 
@@ -394,8 +411,9 @@ def policy_expected(masked, roots=()):
                 root_view = unquote(root_view)
     original = masked
     for _ in range(3):
+        # Retain file: so clause (d) can finish an earlier name at its colon.
         view = re.sub(r"(?i:file:(?:(?:[/\\]|%2f|%5c)*(?:localhost(?:[/\\]|%2f|%5c)+)?|"
-                      r"(?:[/\\]|%2f|%5c){2}localhost))\[LOCAL PATH\]", "[LOCAL PATH]", masked)
+                      r"(?:[/\\]|%2f|%5c){2}localhost))\[LOCAL PATH\]", "file:[LOCAL PATH]", masked)
         if (re.search(r"(?<![A-Za-z0-9])[A-Za-z]:[/\\]", view)
                 or re.search(r"(?i:file:)(?!\[LOCAL PATH\])", view)):
             return "[withheld: this text named a local path G6 could not mask exactly]"
@@ -500,11 +518,12 @@ def test_generated_spellings_agree_with_windows(record_property):
     for spelling in ("%2fscratch", "./%2fscratch", "%43%3a%2fscratch"):
         workspace = Path(spelling)
         absolute = os.path.abspath(workspace).replace("\\", "/")
+        drive = Path(absolute).drive
         text = "Used " + absolute
-        expected = policy_expected("Used " + oracle_mask((absolute,), "C:", absolute), (workspace,))
-        masked = inv._public_text(text, (workspace,), scrub=False, workspace_drive="C:")
+        expected = policy_expected("Used " + oracle_mask((absolute,), drive, absolute), (workspace,))
+        masked = inv._public_text(text, (workspace,), scrub=False, workspace_drive=drive)
         if masked != expected:
-            failures.append(((spelling,), "C:", text, masked, expected))
+            failures.append(((spelling,), drive, text, masked, expected))
         count += 1
     for roots, drive, fields in prose_cases():
         text = "".join(value for _, value in fields)

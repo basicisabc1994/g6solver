@@ -2,6 +2,7 @@
 from contextlib import nullcontext
 import os
 from pathlib import Path
+import sys
 from types import SimpleNamespace
 
 import pytest
@@ -43,6 +44,17 @@ def test_workspace_drive_binds_both_operands_independently_of_order(drive, rever
     # B4R-D3 clause (d): the unbound spelling shares the protected root prefix.
     assert inv._public_text(root, qualified, scrub=False) == inv.WITHHELD_FIELD
     assert inv._public_text(root, qualified[::-1], scrub=False) == inv.WITHHELD_FIELD
+
+
+# LEAD NOTE 2026-12-03: Windows-only (CI runs this file on Linux); assertions unchanged.
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows ambient drive and Python 3.13 isabs semantics")
+def test_unbound_root_does_not_acquire_ambient_drive(monkeypatch):
+    root = "/Review/Person Name/project"
+    drive = Path.cwd().drive
+    original = os.path.isabs
+    # Python 3.13 no longer calls a single-separator Windows root absolute.
+    monkeypatch.setattr(os.path, "isabs", lambda value: False if str(value) == root else original(value))
+    assert inv._public_text(drive + root, (root,), scrub=False) == inv.WITHHELD_FIELD
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows lexical workspace drive")

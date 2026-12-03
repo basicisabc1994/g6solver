@@ -578,6 +578,9 @@ def _rooted_path_view(value: str, components=frozenset()) -> bool:
         if value[i:i + 5].lower() == "file:":
             protected = _MASKED_FILE_PREFIX.match(value, i + 5)
             if protected:
+                # The colon ends any active name, including one ending in file.
+                if shared_component(i + 4):
+                    return True
                 i = protected.end()
                 letters = 0
                 path_starts = []
@@ -722,9 +725,10 @@ def _exact_public_text(value: str, roots, *, deadline, workspace_drive, work) ->
         if not root:
             continue
         root_views = (_path_text(root)[0], root) if "%" in root else (root,)
-        if not os.path.isabs(root):
+        if not root.startswith("/") and not os.path.isabs(root):
             # Operational relative roots also have a lexical absolute spelling;
             # abspath neither resolves links nor looks up the workspace.
+            # A single-separator root stays unbound even with Python 3.13 isabs.
             absolute = os.path.abspath(root).replace("\\", "/")
             root_views += (_path_text(absolute)[0], absolute) if "%" in absolute else (absolute,)
         for root_view in root_views:

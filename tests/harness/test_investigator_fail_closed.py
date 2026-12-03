@@ -2,6 +2,7 @@
 from contextlib import nullcontext
 import os
 from pathlib import Path
+import sys
 from types import SimpleNamespace
 from urllib.parse import quote
 
@@ -44,9 +45,36 @@ def surfaces(monkeypatch, text, workspace=None, repo=ROOT):
             feedback.results[0]["probe"]["rationale"], refused.refused[0]["reason"])
 
 
+@pytest.mark.parametrize("name", ["file", "Profile"])
+@pytest.mark.parametrize("separator", ["/", "\\"])
+@pytest.mark.parametrize("levels", [0, 1, 2])
+def test_fu4_masked_file_suffix_finishes_protected_component(monkeypatch, name, separator, levels):
+    text = separator + "Accounts" + separator + name + ":[LOCAL PATH]"
+    for _ in range(levels):
+        text = quote(text, safe="")
+    assert surfaces(monkeypatch, text, workspace=Path("//other/safe/scratch"),
+                    repo=f"C:/Accounts/{name}/private") == (NOTICE,) * 4
+
+
+@pytest.mark.parametrize("levels", [0, 1])
+def test_fu4_exact_mask_leaves_protected_component_before_colon(monkeypatch, levels):
+    workspace = Path("//other/safe/scratch")
+    text = "/Accounts/CaseFile:" + workspace.as_posix()
+    for _ in range(levels):
+        text = quote(text, safe="")
+    assert surfaces(monkeypatch, text, workspace=workspace,
+                    repo="C:/Accounts/CaseFile/private") == (NOTICE,) * 4
+
+
 @pytest.mark.parametrize("name", PUNCTUATION_NAMES)
-@pytest.mark.parametrize("encoding", [0, 1, 2, "mixed", "namespace"])
-@pytest.mark.parametrize("binding", ["unbound", "repo-drive", "workspace"])
+# LEAD NOTE 2026-12-03: Windows-only (CI runs this file on Linux); assertions unchanged.
+@pytest.mark.parametrize("binding,encoding", [
+    pytest.param(binding, encoding, marks=pytest.mark.skipif(
+        sys.platform != "win32" and binding != "unbound" and encoding in (0, 1),
+        reason="Single-separator paths bind to a workspace drive only on Windows"))
+    for binding in ("unbound", "repo-drive", "workspace")
+    for encoding in (0, 1, 2, "mixed", "namespace")
+])
 def test_fr67_punctuation_on_every_surface(monkeypatch, name, encoding, binding):
     root = f"C:/Review/{name}/project"
     workspace = Path(root if binding == "workspace" else "C:/scratch")
