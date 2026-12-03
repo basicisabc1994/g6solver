@@ -1,0 +1,119 @@
+{
+  "pytest": "9.2.0",
+  "source": "import pytest\n@pytest.mark.xfail(reason=\"expected assertion\")\ndef test_xfail_and_pass(subtests):\n    with subtests.test(i=0):\n        assert True\n    with subtests.test(i=1):\n        assert False\ndef test_skip_and_pass(subtests):\n    with subtests.test(i=0):\n        assert True\n    with subtests.test(i=1):\n        pytest.skip(\"platform\")\n",
+  "reports": [
+    {
+      "class": "TestReport",
+      "nodeid": "test_shapes.py::test_xfail_and_pass",
+      "when": "setup",
+      "outcome": "passed"
+    },
+    {
+      "class": "SubtestReport",
+      "nodeid": "test_shapes.py::test_xfail_and_pass",
+      "when": "call",
+      "outcome": "passed",
+      "context": {
+        "msg": null,
+        "kwargs": {
+          "i": "0"
+        }
+      },
+      "wasxfail": "expected assertion"
+    },
+    {
+      "class": "SubtestReport",
+      "nodeid": "test_shapes.py::test_xfail_and_pass",
+      "when": "call",
+      "outcome": "skipped",
+      "context": {
+        "msg": null,
+        "kwargs": {
+          "i": "1"
+        }
+      },
+      "wasxfail": "expected assertion"
+    },
+    {
+      "class": "TestReport",
+      "nodeid": "test_shapes.py::test_xfail_and_pass",
+      "when": "call",
+      "outcome": "passed",
+      "wasxfail": "expected assertion"
+    },
+    {
+      "class": "TestReport",
+      "nodeid": "test_shapes.py::test_xfail_and_pass",
+      "when": "teardown",
+      "outcome": "passed"
+    },
+    {
+      "class": "TestReport",
+      "nodeid": "test_shapes.py::test_skip_and_pass",
+      "when": "setup",
+      "outcome": "passed"
+    },
+    {
+      "class": "SubtestReport",
+      "nodeid": "test_shapes.py::test_skip_and_pass",
+      "when": "call",
+      "outcome": "passed",
+      "context": {
+        "msg": null,
+        "kwargs": {
+          "i": "0"
+        }
+      }
+    },
+    {
+      "class": "SubtestReport",
+      "nodeid": "test_shapes.py::test_skip_and_pass",
+      "when": "call",
+      "outcome": "skipped",
+      "context": {
+        "msg": null,
+        "kwargs": {
+          "i": "1"
+        }
+      }
+    },
+    {
+      "class": "TestReport",
+      "nodeid": "test_shapes.py::test_skip_and_pass",
+      "when": "call",
+      "outcome": "passed"
+    },
+    {
+      "class": "TestReport",
+      "nodeid": "test_shapes.py::test_skip_and_pass",
+      "when": "teardown",
+      "outcome": "passed"
+    }
+  ],
+  "junit": {
+    "passed": 0,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 2
+  },
+  "progress": {
+    "passed": 1,
+    "skipped": 1
+  },
+  "subtests": {
+    "test_shapes.py::test_xfail_and_pass": {
+      "passed": 1,
+      "failed": 0,
+      "skipped": 1,
+      "messages": "",
+      "xfailed": 1
+    },
+    "test_shapes.py::test_skip_and_pass": {
+      "passed": 1,
+      "failed": 0,
+      "skipped": 1,
+      "messages": "",
+      "xfailed": 0
+    }
+  }
+}

@@ -24,9 +24,9 @@ EXPECTED = {
     "fixture_fail": ("failed", (1, 1, 0)),
     "unittest_pass": ("passed", (2, 0, 0)),
     "unittest_fail": ("failed", (1, 1, 0)),
-    "fixture_skip": ("passed", (0, 0, 1)),
-    "unittest_skip": ("passed", (0, 0, 1)),
-    "xfail_fail": ("passed", (0, 0, 1)),
+    "fixture_skip": ("unknown", (0, 0, 1), "inconsistent_report"),  # R-S1
+    "unittest_skip": ("unknown", (0, 0, 1), "inconsistent_report"),  # R-S1
+    "xfail_fail": ("unknown", (0, 0, 1), "inconsistent_report"),  # R-S2
     "xfail_pass": ("passed", (1, 0, 0)),
 }
 
@@ -70,8 +70,8 @@ def final_report(raw, verdict):
 @pytest.mark.parametrize("detection", ["both", "class", "msg", "kwargs"])
 def test_recorded_subtests_preserve_parent_phases_and_are_readable(tmp_path, case, detection):
     raw, node = replay(tmp_path / "counted.json", case, detection=detection)
-    want, counts = EXPECTED[case]
-    report = rt.read_report(final_report(raw, want))
+    want, counts, *run_verdict = EXPECTED[case]  # R-S1/R-S2: body and run verdict differ
+    report = rt.read_report(final_report(raw, run_verdict[0] if run_verdict else want))  # R-S1/R-S2
     assert report.valid, report.withheld
     assert report.body_result(node) == want
     assert report.body_result(node.partition("::")[0]) == want
@@ -175,7 +175,7 @@ def test_malformed_or_contradictory_subtests_stay_unknown(tmp_path, damage):
 def test_progress_and_result_keep_subtests_and_parent_tallies(tmp_path, case):
     path = tmp_path / "counted.json"
     raw, node = replay(path, case)
-    want, (passed, failed, skipped) = EXPECTED[case]
+    want, (passed, failed, skipped), *run_verdict = EXPECTED[case]  # R-S1/R-S2
     # pytest's JUnit reports a skipped subtest as a skipped testcase even when
     # the parent call passed (the same capture as data/subtest_reports.json).
     counts = {"passed": int(not failed and not skipped), "failures": int(bool(failed)),
@@ -183,11 +183,11 @@ def test_progress_and_result_keep_subtests_and_parent_tallies(tmp_path, case):
     progress = rt._progress(counts, path)
     assert progress["subtests"] == raw["subtests"]
     assert progress["passed"] == int(want == "passed")
-    assert progress["skipped"] == 0
+    assert progress["skipped"] == int(want == "unknown")  # R-S1/R-S2
     verdict = rt._judge(CASES[case]["exitstatus"], progress, "", [])
-    assert verdict == want
+    assert verdict == (run_verdict[0] if run_verdict else want)  # R-S1/R-S2
     final = final_report({**raw, "passed": progress["passed"], "failed": int(bool(failed)),
-                          "not_passed": progress["skipped"], "total": 1}, verdict)
+                          "not_passed": progress["skipped"], "total": int(want in ("passed", "failed"))}, verdict)  # R-S1/R-S2
     assert rt.read_report(final).body_result(node) == want
 
 
@@ -206,9 +206,9 @@ def test_real_pytest_reports_flow_through_g6_progress(tmp_path, case):
     assert int(status) == shape["exitstatus"]
     counts = rt._counts(junit, tmp_path, (tmp_path,))
     progress = rt._progress(counts, path)
-    want, expected_counts = EXPECTED[case]
+    want, expected_counts, *run_verdict = EXPECTED[case]  # R-S1/R-S2
     verdict = rt._judge(int(status), progress, "", [])
-    assert verdict == want
+    assert verdict == (run_verdict[0] if run_verdict else want)  # R-S1/R-S2
     assert tuple(progress["subtests"][node][key] for key in ("passed", "failed", "skipped")) == expected_counts
     report = rt.read_report(final_report(json.loads(path.read_text()), verdict))
     assert report.valid and report.body_result(report.full(node)) == want

@@ -20,13 +20,15 @@ def test_repository_runner_understands_subtests(tmp_path, case):
     git(repo, "add", ".")
     git(repo, "commit", "-q", "-m", "synthetic subtests")
     raw = rt.run(repo, [filename])
-    want, counts = EXPECTED[case]
-    assert raw["verdict"] == want, raw
+    want, counts, *run_verdict = EXPECTED[case]  # R-S1/R-S2
+    assert raw["verdict"] == (run_verdict[0] if run_verdict else want), raw  # R-S1/R-S2
     report = rt.read_report(raw)
     assert report.valid and report.body_result(node) == want, raw
     assert raw["test_outcomes"][node]["call"] == next(
         row["outcome"] for row in shape["reports"] if row["class"] == "TestReport" and row["when"] == "call")
     assert tuple(raw["subtests"][node][key] for key in ("passed", "failed", "skipped")) == counts
-    assert (raw["passed"], raw["failed"], raw["total"]) == (int(want == "passed"), int(want == "failed"), 1)
+    assert (raw["passed"], raw["failed"], raw["total"]) == (int(want == "passed"), int(want == "failed"),
+                                                           int(want in ("passed", "failed")))  # R-S1/R-S2
     assert report.failed == ({node} if want == "failed" else set())
-    assert patch_review._record(2, "derived", [filename], raw)["executed_outcomes"] == {node: want}
+    assert patch_review._record(2, "derived", [filename], raw)["executed_outcomes"] == (
+        {node: want} if want in ("passed", "failed") else {})  # R-S1/R-S2

@@ -386,10 +386,13 @@ REPORT_FIELDS = {
                                       for name in names)),
 }
 REPORT_FIELDS["subtests"] = ReportField(
-    {str: {"passed": int, "failed": int, "skipped": int, "messages": str}}, {},
+    {str: {"passed": int, "failed": int, "skipped": int, "messages": str, "xfailed": int}}, {},
     "subtest counts and bounded failure text by parent identity", "complete nonnegative counts; parent phases stay separate",
-    predicate=lambda value: all(set(item) == {"passed", "failed", "skipped", "messages"}
-        and all(0 <= item[key] <= sys.maxsize for key in ("passed", "failed", "skipped"))
+    predicate=lambda value: all({"passed", "failed", "skipped", "messages"} <= set(item)
+        <= {"passed", "failed", "skipped", "messages", "xfailed"}
+        and all(type(item[key]) is int and 0 <= item[key] <= sys.maxsize for key in ("passed", "failed", "skipped"))
+        and type(item["messages"]) is str
+        and ("xfailed" not in item or type(item["xfailed"]) is int and 0 <= item["xfailed"] <= item["skipped"])
         and sum(item[key] for key in ("passed", "failed", "skipped")) > 0
         and len(item["messages"]) <= 2000 and (not item["messages"] or item["failed"] > 0)
         for item in value.values()))
@@ -500,6 +503,9 @@ class PhaseRecord(Mapping):
     entries: tuple[tuple[str, str], ...]
     valid: bool
     failed_subtests: bool = False
+    passed_subtests: int = 0
+    skipped_subtests: int = 0
+    xfailed_subtests: int = 0
 
     def __getitem__(self, key):
         return dict(self.entries)[key]
@@ -511,6 +517,10 @@ class PhaseRecord(Mapping):
         return len(self.entries)
 
     def body(self) -> str:
+        """Failed subtests win; otherwise keep the parent's non-pass. A passing parent
+        becomes skipped for any xfailed subtest, or skipped subtests with none passed.
+        Readers and progress tallies use this same disposition.
+        """
         if not self.valid:
             return "error" if "failed" in self.values() else "not_run"
         if self.failed_subtests:
@@ -521,7 +531,8 @@ class PhaseRecord(Mapping):
             return "failed"
         if "failed" in self.values():
             return "error"
-        return "skipped" if "skipped" in self.values() else "passed"
+        return "skipped" if ("skipped" in self.values() or self.xfailed_subtests
+                             or (self.skipped_subtests and not self.passed_subtests)) else "passed"
 
 
 def read_phases(raw: object) -> PhaseRecord:
@@ -645,7 +656,10 @@ def read_report(raw: object) -> RunReport:
     phases = {node: read_phases(item) for node, item in phase_items.items()}
     subtests = value.get("subtests", {}) if typed else {}
     subtest_failures = {node for node, item in subtests.items() if item["failed"]}
-    phases = {node: PhaseRecord(record.entries, record.valid, node in subtest_failures)
+    phases = {node: PhaseRecord(record.entries, record.valid, node in subtest_failures,
+                               passed_subtests=subtests.get(node, {}).get("passed", 0),
+                               skipped_subtests=subtests.get(node, {}).get("skipped", 0),
+                               xfailed_subtests=subtests.get(node, {}).get("xfailed", 0))
               for node, record in phases.items()}
     failed, setup = set(listings["failed_ids"]), set(listings["setup_errors"])
     omitted, collected = set(listings["omitted_ids"]), set(listings["collected_ids"])
@@ -705,7 +719,7 @@ def read_report(raw: object) -> RunReport:
     if value.get("collection_stopped") is True:
         consistent &= bool(collection_failures or listings["not_found_ids"]) and verdict != PASSED
     passes = sum(record.body() == PASSED for record in phases.values())
-    skips = sum("skipped" in record.values() for record in phases.values())
+    skips = sum(record.body() == "skipped" for record in phases.values())
     # Process summaries may withhold a result, but cannot contradict a positive
     # disposition. Progress uses the explicit non-final diagnostic below.
     if verdict == FAILED:
@@ -2273,8 +2287,10 @@ class _Counted:
         subtest = (type(report).__name__ == "SubtestReport" or
                    hasattr(context, "msg") or hasattr(context, "kwargs"))
         if subtest:
-            counts = self.subtests.setdefault(report.nodeid, {"passed": 0, "failed": 0, "skipped": 0, "messages": ""})
+            counts = self.subtests.setdefault(report.nodeid, {"passed": 0, "failed": 0, "skipped": 0, "messages": "", "xfailed": 0})
             counts[report.outcome] = counts.get(report.outcome, 0) + 1
+            if report.outcome == "skipped" and hasattr(report, "wasxfail"):
+                counts["xfailed"] += 1
             if report.failed:
                 crash = getattr(report.longrepr, "reprcrash", None)
                 message = str(getattr(crash, "message", "") or report.longrepr)[-2000:]
