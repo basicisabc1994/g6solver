@@ -74,8 +74,21 @@ which the person grants; never change permissions yourself.
 
 ## The review-until-clean loop, over MCP
 
-Claude Code's plugin runs this loop from its Stop hook once the person has approved a reviewer; until then the hook runs a
-model-free patch review. With no such hook, and with `G6_LOOP_CRITIC=codex` in the person's key
+The Stop hook runs scouts only when the person names the calling client's provider in their key file:
+`G6_LLM_PROVIDER=claude_code` for Claude Code or `G6_LLM_PROVIDER=codex` for Codex; own-provider scouts ask no dialog.
+With no provider filed, scouts are off. The default critic still uses the other family and needs one repository dialog;
+that dialog never enrols scouts. The prompt hint names `g6_cloud_grant(source="review:<repository hash>", provider=...)`, which asks once
+through the client's own dialog for that repository and purpose. The dialog names the provider, G6's reviews of this
+repository's changes, repository files, each task's text (including future tasks), and G6-built model inputs. Only the
+person answers; a terminal prompt, key-file line or agent answer never grants source sharing. The existing consent
+store persists the grant; no key-file line is needed. Later reviews in that repository ask nothing; a new repository
+asks once. Unknown or unrelated unshared carried sources still refuse the send. Missing consent, an earlier no and
+unavailable checks are reported, with instructions to turn independent review on. A no withdraws every earlier
+grant to that provider. `G6_LOOP_CRITIC=off` in the person's key file is an optional review off switch. Reproduced defects return
+to the agent within the existing repair limit. Notes, questions, proposed checks without authority and not-established
+requirements never block. `G6_LOOP_BLOCK=off` in the person's key file disables blocking; the report says it is off.
+
+With no such hook, and with `G6_LOOP_CRITIC=codex` in the person's key
 file, call `g6_review_until_clean` when you finish, with the folder, the task and one session name for the task, then poll
 `metaharness_job`. Repeat the same task on each call: another is refused. It needs the host permission
 `patch_review.review`. Codex reads your patch without your reasoning (another model family only if you are not Codex), and

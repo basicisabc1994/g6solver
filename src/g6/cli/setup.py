@@ -140,6 +140,16 @@ def main(args: argparse.Namespace, *, ask: Ask = input, say: Say = print) -> int
         "the key file. Put G6_LLM_PROVIDER=none in your key file to opt out; environment values cannot undo it; "
         "a different provider asks first. G6_DISABLE_LLM in the key file or environment stops model calls. "
         "Setup did not check a sign-in or make a model call.")
+    say("At Stop, scouts run only when you name your calling client's provider in the key file: "
+        "G6_LLM_PROVIDER=claude_code for Claude Code or G6_LLM_PROVIDER=codex for Codex. "
+        "Own-provider scouts ask no dialog; with no provider filed they are off. "
+        "The default critic from the other model family still needs one yes per repository through "
+        "g6_cloud_grant in the client's dialog, naming "
+        "the provider, review purpose, repository files, current/future task texts and G6-built model inputs. "
+        "The consent store remembers it; later reviews ask nothing. A no withdraws all earlier grants to that provider; "
+        "the report names missing consent and how to turn independent review on. "
+        "A reproduced defect goes back to the agent within the repair limit; notes and unestablished checks do not. "
+        "Put G6_LOOP_BLOCK=off in the key file to turn blocking off; the report says when it is off.")
     clients = list(dict.fromkeys(getattr(args, "client", [])))
     if clients:
         code = register_clients(args, clients, say, ask)

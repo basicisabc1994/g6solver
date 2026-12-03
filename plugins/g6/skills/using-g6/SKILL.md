@@ -67,5 +67,12 @@ Bundled `langextract-usage` is Google's guide to the `langextract` library; G6's
 
 Loop: in Claude Code with G6's plugin, its Stop hook runs the review-until-clean loop when you finish; elsewhere,
 call `g6_review_until_clean` (`references/lifecycle.md`).
-By default that hook runs a model-free patch review; the loop runs only after the person approves a reviewer in
-their key file. Never add that line yourself.
+Scouts run only when the person names the calling client's provider in their key file:
+`G6_LLM_PROVIDER=claude_code` for Claude Code or `G6_LLM_PROVIDER=codex` for Codex; own-provider scouts ask no dialog.
+The default critic from the other family needs one yes per repository: the prompt hint names a `review:<repository hash>` source for
+`g6_cloud_grant`. Its client dialog lists the provider, review purpose, repository files, current/future task texts
+and G6-built model inputs. Only the person answers. The consent store remembers this repository/purpose grant;
+later reviews ask nothing, and a new repository asks once. Unknown or unrelated unshared carried sources still
+refuse the send. A no withdraws every earlier grant to that provider. The report explains how to turn review on.
+Reproduced defects return to the agent within the repair limit. Notes and unestablished checks never block.
+The person's key-file `G6_LOOP_BLOCK=off` disables blocking and is named in the report.
