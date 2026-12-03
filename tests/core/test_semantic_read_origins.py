@@ -80,6 +80,168 @@ def test_junction_swap_cannot_join_separate_containment_and_identity_walks(origi
             os.rmdir(slot)
 
 
+def junction_or_skip(link, target):
+    import _winapi
+
+    try:
+        _winapi.CreateJunction(str(target), str(link))
+    except OSError as error:
+        pytest.skip(f'sandbox-limited: {error}')
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='real Windows junction race')
+@pytest.mark.parametrize('mode', ['swap', 'junction-root'])
+def test_root_swap_never_binds_outside_bytes_to_the_repository(origin_files, monkeypatch, mode):
+    from g6.core import storage
+
+    repo, outside, parked = origin_files / 'repo', origin_files / 'outside', origin_files / 'parked'
+    repo.mkdir()
+    outside.mkdir()
+    planted = 'ledger external root origin'
+    (repo / 'note.md').write_text('ledger inside', encoding='utf-8')
+    (outside / 'note.md').write_text(planted, encoding='utf-8')
+    granted = cloud.repository_source(repo)
+
+    def to_junction():
+        if not repo.is_junction():
+            repo.rename(parked)
+            junction_or_skip(repo, outside)
+
+    def to_real():
+        if repo.is_junction():
+            os.rmdir(repo)
+            parked.rename(repo)
+
+    stage = 0
+    if mode == 'swap':
+        # Real junctions; the hooks only time the swaps: a real folder for the two link walks, the junction for the
+        # read, the root's final path and the closing lstat.
+        boundary, root_final, contained = cloud.boundary_sources, semantic._root_final_path, storage.contained
+
+        def boundary_hook(*a, **k):
+            nonlocal stage
+            if stage == 0 and k.get('directories'):
+                to_real()
+                stage = 1
+            return boundary(*a, **k)
+
+        def root_final_hook(root):
+            nonlocal stage
+            if stage == 1:
+                to_junction()
+                stage = 2
+            return root_final(root)
+
+        def contained_hook(root, raw, **k):
+            nonlocal stage
+            if stage == 2:
+                to_real()
+                try:
+                    return contained(root, raw, **k)
+                finally:
+                    to_junction()
+                    stage = 3
+            return contained(root, raw, **k)
+
+        monkeypatch.setattr(cloud, 'boundary_sources', boundary_hook)
+        monkeypatch.setattr(semantic, '_root_final_path', root_final_hook)
+        monkeypatch.setattr(storage, 'contained', contained_hook)
+    to_junction()
+    try:
+        with semantic.request(llm=FakeLLM()):
+            text, refs = semantic.read_text(repo / 'note.md', (repo,))
+        assert text == planted
+        assert granted not in {getattr(ref, 'source_id', None) for ref in refs}
+        assert refs == (cloud.UNKNOWN,)
+        assert mode != 'swap' or stage >= 2
+    finally:
+        to_real()
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='Windows directory handles')
+def test_root_final_path_follows_a_junction_root(origin_files):
+    target, link = origin_files / 'target', origin_files / 'link'
+    target.mkdir()
+    junction_or_skip(link, target)
+    try:
+        assert (os.path.normcase(semantic._root_final_path(link))
+                == os.path.normcase(semantic._root_final_path(target)))
+    finally:
+        os.rmdir(link)
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='Windows directory handles')
+def test_unavailable_root_handle_is_never_queried(origin_files, monkeypatch):
+    monkeypatch.setattr(semantic, '_windows_final_path', lambda handle: pytest.fail('queried an invalid root handle'))
+    with pytest.raises(OSError):
+        semantic._root_final_path(origin_files / 'missing')
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='Windows handle count')
+def test_root_directory_handle_is_closed(origin_files):
+    import ctypes
+    from ctypes import wintypes
+
+    kernel = ctypes.WinDLL('kernel32', use_last_error=True)
+    kernel.GetCurrentProcess.restype = wintypes.HANDLE
+    kernel.GetProcessHandleCount.argtypes = (wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD))
+
+    def handles():
+        count = wintypes.DWORD()
+        assert kernel.GetProcessHandleCount(kernel.GetCurrentProcess(), ctypes.byref(count))
+        return count.value
+
+    semantic._root_final_path(origin_files)
+    before = handles()
+    for _ in range(200):
+        semantic._root_final_path(origin_files)
+    assert handles() - before < 100
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='Windows alternate data stream')
+def test_stream_inside_the_root_is_refused_by_the_containment_walk(origin_files):
+    # The handle path and identity of a file's stream agree with its spelling; only the containment walk's name gate
+    # refuses a ':' below the root.
+    stream = Path(str(origin_files / 'note.md') + ':s')
+    (origin_files / 'note.md').write_text('ledger', encoding='utf-8')
+    stream.write_text('ledger stream', encoding='utf-8')
+    with semantic.request(llm=FakeLLM()):
+        text, refs = semantic.read_text(stream, (origin_files,))
+    assert text == 'ledger stream' and refs == (cloud.UNKNOWN,)
+
+
+def test_identity_mismatch_alone_gives_unknown(origin_files, monkeypatch):
+    # A supplied observation: the handle's identity differs from the name's while every path check agrees.
+    path = origin_files / 'note.md'
+    path.write_text('ledger', encoding='utf-8')
+    original = os.fstat
+
+    def fstat(fd):
+        found = tuple(original(fd))
+        return os.stat_result((found[0], found[1] + 1, *found[2:]))
+
+    monkeypatch.setattr(os, 'fstat', fstat)
+    with semantic.request(llm=FakeLLM()):
+        text, refs = semantic.read_text(path, (origin_files,))
+    assert text == 'ledger' and refs == (cloud.UNKNOWN,)
+
+
+LIMIT = ("Limit: the root's final path is taken once, after the read, from a handle on the root directory, and must "
+         "name the root's own spelling exactly (normalized, with the extended-length prefix removed, folding only "
+         "the drive letter on Windows); for any caller passing an unresolved root, a root spelled in a case other than its "
+         "on-disk case reads UNKNOWN. Aliased root spellings (8.3 name, subst drive, junction), \\\\?\\UNC\\, \\\\?\\ and "
+         "volume-GUID root spellings read UNKNOWN. The read handle's raw normalized final path must start with the "
+         "root's final path with a trailing os.sep (using an existing separator as it is), and its case-folded form must equal that path joined with the relative name, "
+         "in addition to the "
+         "link-refusing walk and identity check; unavailable handle paths or any mismatch give UNKNOWN; this is not "
+         "an atomic filesystem snapshot, and hard links inside the root are treated as inside; content_sha256 records "
+         "the raw bytes read from that handle.")
+
+
+def test_file_sources_limit_sentence_is_pinned():
+    assert LIMIT in ' '.join(semantic.file_sources.__doc__.split())
+
+
 def test_file_origin_digest_records_raw_handle_bytes(origin_files):
     import hashlib
 

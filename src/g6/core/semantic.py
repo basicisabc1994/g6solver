@@ -304,10 +304,16 @@ def _root_final_path(root):
 def file_sources(path, directories, *, opened=None, content=None):
     """Bind an open file to a repository source, or retain UNKNOWN.
 
-    Limit: the read handle's normalized final path must equal the root directory handle's normalized final path
-    joined with the relative name (case-insensitively on Windows), in addition to the link-refusing walk and identity
-    check; unavailable handle paths or any mismatch give UNKNOWN; this is not an atomic filesystem snapshot, and
-    hard links inside the root are treated as inside; content_sha256 records the raw bytes read from that handle.
+    Limit: the root's final path is taken once, after the read, from a handle on the root directory, and must name the
+    root's own spelling exactly (normalized, with the extended-length prefix removed, folding only the drive letter
+    on Windows); for any caller passing an unresolved root, a root spelled in a case other than its on-disk case
+    reads UNKNOWN.
+    Aliased root spellings (8.3 name, subst drive, junction), \\\\?\\UNC\\, \\\\?\\ and volume-GUID root spellings read UNKNOWN.
+    The read handle's raw normalized final path must start with the root's final path with a trailing os.sep (using an
+    existing separator as it is), and its case-folded form must equal that path joined with the relative name, in
+    addition to the link-refusing walk and identity check;
+    unavailable handle paths or any mismatch give UNKNOWN; this is not an atomic filesystem snapshot, and hard links
+    inside the root are treated as inside; content_sha256 records the raw bytes read from that handle.
     """
     scope = _REQUEST.get()
     if scope is None or scope.llm is None:
@@ -321,7 +327,8 @@ def file_sources(path, directories, *, opened=None, content=None):
         if opened is None or content is None:
             return (cloud.UNKNOWN,)
         held = os.fstat(opened.fileno())
-        final = os.path.normcase(os.path.normpath(_final_path(opened.fileno())))
+        raw_final = os.path.normpath(_final_path(opened.fileno()))
+        final = os.path.normcase(raw_final)
         spelled = Path(path).absolute()
         roots = tuple(Path(root).absolute() for root in directories)
         # Normalization must not erase a link followed by '..' from the refusal walk.
@@ -338,7 +345,17 @@ def file_sources(path, directories, *, opened=None, content=None):
             if not lexical.is_relative_to(anchor):
                 continue
             refs = cloud.boundary_sources(directories=(anchor,), inherit=False)
-            expected = os.path.join(_root_final_path(anchor), str(lexical.relative_to(anchor)))
+            root_final = os.path.normpath(_root_final_path(anchor))
+            words = root_final.removeprefix('\\\\?\\')
+            own = str(anchor)
+            if os.name == 'nt':
+                words, own = words[:1].upper() + words[1:], own[:1].upper() + own[1:]
+            if words != own:
+                continue
+            prefix = root_final if root_final.endswith(os.sep) else root_final + os.sep
+            if not raw_final.startswith(prefix):
+                continue
+            expected = os.path.join(root_final, str(lexical.relative_to(anchor)))
             if final != os.path.normcase(os.path.normpath(expected)):
                 continue
             contained(anchor, lexical, refuse_links=True)
@@ -502,6 +519,8 @@ def read(question: Question) -> Reading:
 
     if scope.llm is None:
         return finish(reason="no model caller supplied")
+    if q.kind == "retrieval" and not q.candidates:
+        return finish(reason="no retrieval candidates offered")
     from g6.core.llm import LLMError, NoModel
 
     # Offline examples explicitly supply FakeLLM even when real models are disabled.

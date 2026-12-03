@@ -122,7 +122,7 @@ class TextRetriever:
             if scope.llm is None:
                 return scored[:top_k]
         from g6.core import cloud_consent as cloud
-        if not self._roots:
+        if not self._roots or not self._docs:
             return scored[:top_k]
         # Offer only passages already supplied to this retriever; preserve their source identities.
         offered = [Passage(txt, src, 0.0, "semantic", "caller_supplied") for src, txt, _ in self._docs]

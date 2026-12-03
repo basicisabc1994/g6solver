@@ -17,6 +17,7 @@ from g6.core.decoder_limits import json_value as _decode_json
 import json
 import os
 import re
+import shutil
 import stat
 from collections.abc import Callable
 from contextlib import nullcontext
@@ -28,7 +29,7 @@ from g6.core.ledger import canonical, digest
 from g6.harness.workflow import policy
 from g6.harness.workflow._store import Chain, RecordLockFailed, RecordOff, RecordUnreadable, admit, plain, write_whole
 from g6.harness.workflow.record import (ANNOTATION_KINDS, TIME_FORMAT, Event, EventRefused, ProjectRecord, event_id,
-                                format_time, workflow_source)
+                                cleanup_ids, format_time, workflow_source)
 from g6.workforce.receipt_store import _locked
 
 INSPECTION_SCHEMA = "workflow.inspection.v1"
@@ -580,7 +581,66 @@ def _expire_sessions(record: ProjectRecord, moment: datetime, before: dict[str, 
     return removed
 
 
-def delete(project: str, *, scope: str, ident: str = "", by: str, now: datetime | None = None) -> dict:
+def delete(project: str, *, scope: str, ident: str = "", by: str, now: datetime | None = None,
+           _locked_record: ProjectRecord | None = None) -> dict:
+    """Apply the storage policy to both repository identities; a failed removal never reports deletion."""
+    if not isinstance(by, str) or not by.strip():
+        return {"status": "refused", "removed": 0, "why": "a deletion names who asked for it"}
+    if not (scope == "project" and ident in ("", project)
+            or scope == "task" and isinstance(ident, str) and _HEX64.fullmatch(ident)
+            or scope == "run" and isinstance(ident, str) and _HEX32.fullmatch(ident)):
+        return {"status": "refused", "removed": 0,
+                "why": "a deletion names a run, a task of this project, or the project"}
+    results = []
+
+    def incomplete(why: str) -> dict:
+        removed = sum(r['removed'] for r in results)
+        if not removed:
+            return {'status': 'incomplete', 'removed': 0, 'why': why}
+        receipt = None
+        for one in cleanup_ids(project):
+            try:
+                kept = receipts(one)
+            except (OSError, RecordUnreadable):
+                continue
+            receipt = next((r['receipt'] for r in results if r.get('receipt') in kept), None)
+            if receipt is not None:
+                break
+        return {'status': 'incomplete', 'removed': removed,
+                'why': 'The pre-upgrade record was removed or partly removed; the deletion is not complete. '
+                       + ('The deletion receipt is still kept. ' if receipt is not None else
+                          'No receipt for this deletion is available. ')
+                       + 'The removed count covers only this run.',
+                **({'receipt': receipt} if receipt is not None else {})}
+
+    try:
+        for one in reversed(cleanup_ids(project)):
+            root = ProjectRecord(one).root
+            if one != project and not root.exists():
+                continue
+            one_ident = one if scope == 'project' and ident in ('', project) else ident
+            result = (_delete_locked(_locked_record, scope=scope, ident=one_ident, moment=_now(now))
+                      if one == project and _locked_record is not None else
+                      _delete_one(one, scope=scope, ident=one_ident, by=by, now=now))
+            results.insert(0, result)  # keep the current id's reply and receipt first
+            if result['status'] == 'incomplete':
+                if one == project and len(results) == 1:
+                    return result  # keep the per-record progress and remaining-work explanation intact
+                return incomplete(result['why'])  # a failed legacy step leaves the current record untouched
+            if one != project and scope == 'project' and result['status'] == 'deleted':
+                shutil.rmtree(root)  # only the current id keeps the policy's minimal receipt
+    except OSError:
+        return incomplete('a record folder could not be removed; nothing is reported as deleted')
+    done = [r for r in results if r['status'] == 'deleted']
+    if not done:
+        return results[0]
+    return {**done[0], 'removed': sum(r['removed'] for r in done),
+            'why': 'The removed count covers only files and entries removed in this run.',
+            **({'unreadable_removed': sorted({name for r in done for name in r.get('unreadable_removed', [])})}
+               if any(r.get('unreadable_removed') for r in done) else {})}
+
+
+def _delete_one(project: str, *, scope: str, ident: str = "", by: str, now: datetime | None = None) -> dict:
     """Remove a scope and its session references. Unfinished requests retain one updatable receipt for retry."""
     def refused(why: str) -> dict:
         return {"status": "refused", "removed": 0, "why": why}
@@ -593,7 +653,7 @@ def delete(project: str, *, scope: str, ident: str = "", by: str, now: datetime 
               or scope == "run" and isinstance(ident, str) and _HEX32.fullmatch(ident)):
         return refused("a deletion names a run, a task of this project, or the project")
     record, moment = ProjectRecord(project), _now(now)
-    if not record.root.is_dir():
+    if not record.root.is_dir() and scope != "project":
         return refused("no such " + scope + " in this project's record")
     try:
         if _receipt_lock_unopenable(record):
@@ -702,6 +762,14 @@ def _delete_locked(record: ProjectRecord, *, scope: str, ident: str, moment: dat
 
 
 def expire(project: str, *, now: datetime | None = None) -> dict:
+    """Expire both repository identities without exposing older records to new reads."""
+    results = [_expire_one(one, now=now) for one in cleanup_ids(project)]
+    removed = sum(r['removed'] for r in results)
+    result = next((r for r in results if r['removed']), results[0])
+    return {**result, 'removed': removed}
+
+
+def _expire_one(project: str, *, now: datetime | None = None) -> dict:
     """Remove what is past its period under the storage policy: a chained file goes whole once its newest entry is
     past the period for its kind; the export and old receipts likewise. One receipt when anything was removed."""
     removed = 0
@@ -925,8 +993,8 @@ def _deletion(record: ProjectRecord, row: dict, events: dict[str, Event], moment
         raise ValueError("its scope is run, task or project, and its id is that run's or task's id, as the inspection "
                          "file gives it")
     def write() -> bool:
-        result = _delete_locked(record, scope=scope, ident=record.project if scope == "project" else ident,
-                                moment=moment)
+        result = delete(record.project, scope=scope, ident=record.project if scope == "project" else ident,
+                        by=by, now=moment, _locked_record=record)
         if result["status"] == "incomplete":
             raise ValueError(result["why"])
         return result["status"] == "deleted"

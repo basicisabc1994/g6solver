@@ -268,7 +268,7 @@ All but the last are (repair landed, not re-checked).
 - `review-rfu4#1`: A saved context pack nested deeper than the JSON decoder allows is not used, but the reply gives
   a plain decoding error instead of G6's usual refusal code.
 
-## Workflow record, on by default (17)
+## Workflow record, on by default (18)
 
 The record is on by default; `G6_WORKFLOW_RECORD=off`, set where the server is registered, turns it off. Its view in
 review replies stays off unless the person names a level in `G6_WORKFLOW_VIEW` or sets `G6_WORKFLOW_RECORD=on`.
@@ -305,6 +305,8 @@ review replies stays off unless the person names a level in `G6_WORKFLOW_VIEW` o
 - `review-w4b4#3`: A `metaharness_job` call whose `job_id` is not a string makes the workflow observer raise before
   the tool's own argument check, so the client gets an internal error instead of `G6_E_INPUT_VALIDATION`. Nothing
   runs.
+- `review-lcfu2r4#R4-2`: Deleting a project whose pre-upgrade record holds only receipts removes that folder, yet the
+  reply says `removed: 0` and "Nothing was deleted." It says less was deleted, never more.
 
 ## Tool routing, the skill and the routing instrument (27)
 

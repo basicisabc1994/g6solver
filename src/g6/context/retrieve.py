@@ -134,8 +134,14 @@ class Retriever:
 
     @scoped
     def retrieve(self, query: str, *, budget: int = 2000) -> Retrieval:
-        """The keyword candidates for ``query`` in file order, at most ``max(64, budget)`` of them."""
+        """The keyword candidates for ``query`` in file order, at most ``max(64, budget)`` of them.
+
+        Limit: a listed file that cannot be read has its name offered but no verified origin, so it makes the
+        semantic reading refuse every cloud recipient (the keyword ranking is kept), even when the file is inside
+        the root.
+        """
         from g6.core import semantic
+        from g6.core import cloud_consent as cloud
 
         refs = []
         terms = query_terms(query)
@@ -157,6 +163,8 @@ class Retriever:
             except OSError:
                 unreadable += 1
                 text = ""
+                # Its name was offered, but its origin was never verified: no cloud reading.
+                refs.append(cloud.UNKNOWN)
             # The semantic candidate pool is masked and bounded, within the same roots/suffixes.
             for number, line in enumerate(text.splitlines()[:_LINES_PER_FILE], start=1):
                 if len(offered) < cap:
@@ -180,7 +188,6 @@ class Retriever:
         floor = [ids[h.identity] for h in handles if h.identity in ids]
         sources = nullcontext()
         if refs:
-            from g6.core import cloud_consent as cloud
             sources = cloud.request_sources(refs)
         with sources, semantic.directory_sources(self.roots):
             reading = semantic.decide("retrieval", query, floor,

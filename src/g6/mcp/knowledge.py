@@ -407,6 +407,13 @@ def register(server: Any, context_type: Any) -> None:
             acc = access(binding, "delete", _destination())
             store = ProjectStore(binding)
             registration = store.registration(source)
+            if registration is None:
+                earlier, registration, legacy_error = engine._legacy_deletion_registration(binding, source)
+                if legacy_error:
+                    return _refused("G6_E_KNOWLEDGE_SOURCE", "the earlier registry could not be checked "
+                                    f"({legacy_error}); G6 could not look up this source's pre-upgrade registration")
+                if registration is not None:
+                    store = ProjectStore(earlier)
             held = _jobs.held(store, source) if registration is not None else []
         except (ScopeDenied, Refused) as exc:
             return _refused(exc.code, exc.reason)

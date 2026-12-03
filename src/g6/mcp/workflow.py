@@ -520,10 +520,14 @@ async def delete(repo: str, ctx: Any, scope: str = "task", task: str = "", run: 
                       "Nothing was deleted: the person did not confirm it in the client's dialog.",
                       "Do not ask again. The person can use corrections.json if their client has no dialog.")
     result = lifecycle.delete(project, scope=scope, ident=ident, by=name.strip())
-    return _reply(project, "delete", result, "The person confirmed the deletion in the client's dialog."
-                  if result["status"] == "deleted" else result["why"]
-                  if result["status"] == "incomplete" else "Nothing was deleted.",
-                  "Tell the person what was removed and ask again to finish the deletion."
+    summary = (result["why"] if result["status"] == "incomplete" else
+               "Nothing was deleted." if not result["removed"] else
+               "The person confirmed the deletion in the client's dialog." if result["status"] == "deleted" else
+               "Part of the record was deleted; the deletion is not complete.")
+    guidance = ("Part of the record was deleted; the deletion is not complete. "
+                if result["status"] == "incomplete" and result["removed"] else "")
+    return _reply(project, "delete", result, summary,
+                  guidance + "Tell the person what was removed and ask again to finish the deletion."
                   if result["status"] == "incomplete" else
                   "Tell the person what was removed. Saved reviews and answers are kept by their own rules.")
 

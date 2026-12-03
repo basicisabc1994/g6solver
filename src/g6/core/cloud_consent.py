@@ -151,10 +151,17 @@ def sha256(data: str | bytes) -> str:
 
 
 def repository_source(repo: str | Path) -> str:
+    """Repository ids keep the resolved folder's exact case, folding only the Windows drive letter.
+
+    Limit: existing stored Windows repository grants stop matching once after this change, and G6 asks again.
+    """
     given = Path(repo)
     root = given.anchor if given.is_absolute() else Path.cwd()
     resolved = contained(root, repo, refuse_links=True)
-    return 'repository:' + sha256(os.path.normcase(str(resolved)))
+    words = str(resolved)
+    if os.name == 'nt':
+        words = words[:1].upper() + words[1:]
+    return 'repository:' + sha256(words)
 
 
 def input_source(text: str) -> str:
