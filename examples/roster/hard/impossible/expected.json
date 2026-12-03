@@ -1,0 +1,2846 @@
+{
+  "problem_sha256": "cf2955955a4bc8e6dd2712871d329c3b1d6e47e1b4482943d42c5e598f2f5553",
+  "roster": [],
+  "objective": null,
+  "bound": null,
+  "calibration": [
+    {
+      "wall_seconds": 2.2179104999959236,
+      "objective": null,
+      "bound": null,
+      "gap": null,
+      "reply": {
+        "ok": false,
+        "result": {
+          "component": "optimisation",
+          "op": "solve_cp",
+          "operation": "solve_cp",
+          "status": "INFEASIBLE",
+          "optimal": null,
+          "objective": null,
+          "bound": null,
+          "gap": null,
+          "relative_gap": null,
+          "solution": {},
+          "certificate": {},
+          "check": {},
+          "code": "G6_E_OPTIM_INFEASIBLE",
+          "reason": "CP-SAT proved that no assignment meets every constraint (its proof, which G6 does not re-check)",
+          "elapsed_s": 1.816743,
+          "completion_state": "blocked-escalated",
+          "warning_card": {
+            "code": "G6_E_OPTIM_INFEASIBLE",
+            "message": "CP-SAT proved that no assignment meets every constraint (its proof, which G6 does not re-check)",
+            "suggested_action": "No answer meets every constraint. Relax or correct the constraints that conflict, then run it again.",
+            "severity": "blocked",
+            "why": "CP-SAT proved that no assignment meets every constraint (its proof, which G6 does not re-check)",
+            "risks": [],
+            "verified": false,
+            "next_step": "No answer meets every constraint. Relax or correct the constraints that conflict, then run it again."
+          },
+          "evidence": [
+            {
+              "kind": "optimisation_check",
+              "operation": "solve_cp",
+              "engine": "OR-Tools CP-SAT",
+              "engine_version": "9.15.6755",
+              "external_solver_ran": true,
+              "status": "INFEASIBLE",
+              "optimal": null,
+              "objective": null,
+              "bound": null,
+              "gap": null,
+              "relative_gap": null,
+              "check": {},
+              "certificate": {},
+              "problem": {
+                "variables": 2524,
+                "constraints": 4850,
+                "nonzeros": 36786,
+                "integer_variables": 0,
+                "sense": "minimise",
+                "time_limit_s": 60.0,
+                "all_different": 0
+              },
+              "elapsed_s": 1.816743,
+              "code": "G6_E_OPTIM_INFEASIBLE",
+              "reason": "CP-SAT proved that no assignment meets every constraint (its proof, which G6 does not re-check)"
+            }
+          ],
+          "request_id": "",
+          "run_id": ""
+        },
+        "completion_state": "blocked-escalated",
+        "reliability_label": "blocked-escalated",
+        "warning_card": {
+          "code": "G6_E_OPTIM_INFEASIBLE",
+          "message": "CP-SAT proved that no assignment meets every constraint (its proof, which G6 does not re-check)",
+          "suggested_action": "No answer meets every constraint. Relax or correct the constraints that conflict, then run it again.",
+          "severity": "blocked",
+          "why": "CP-SAT proved that no assignment meets every constraint (its proof, which G6 does not re-check)",
+          "risks": [
+            "CP-SAT proved that no assignment meets every constraint (its proof, which G6 does not re-check)"
+          ],
+          "verified": false,
+          "next_step": "No answer meets every constraint. Relax or correct the constraints that conflict, then run it again."
+        },
+        "evidence": [
+          {
+            "kind": "optimisation_check",
+            "operation": "solve_cp",
+            "engine": "OR-Tools CP-SAT",
+            "engine_version": "9.15.6755",
+            "external_solver_ran": true,
+            "status": "INFEASIBLE",
+            "optimal": null,
+            "objective": null,
+            "bound": null,
+            "gap": null,
+            "relative_gap": null,
+            "check": {},
+            "certificate": {},
+            "problem": {
+              "variables": 2524,
+              "constraints": 4850,
+              "nonzeros": 36786,
+              "integer_variables": 0,
+              "sense": "minimise",
+              "time_limit_s": 60.0,
+              "all_different": 0
+            },
+            "elapsed_s": 1.816743,
+            "code": "G6_E_OPTIM_INFEASIBLE",
+            "reason": "CP-SAT proved that no assignment meets every constraint (its proof, which G6 does not re-check)"
+          }
+        ],
+        "egress_notice": [],
+        "request_id": "90789c7ed532",
+        "task_id": "",
+        "run_id": "",
+        "degraded": true,
+        "degradation_reason": "CP-SAT proved that no assignment meets every constraint (its proof, which G6 does not re-check)",
+        "known_limitations": [],
+        "missing_checks": [],
+        "recommended_next_steps": [],
+        "risk_level": "",
+        "confidence": null,
+        "block_reason": "CP-SAT proved that no assignment meets every constraint (its proof, which G6 does not re-check)",
+        "required_human_decision": "No answer meets every constraint. Relax or correct the constraints that conflict, then run it again.",
+        "evidence_collected": [
+          "{\"bound\": null, \"certificate\": {}, \"check\": {}, \"code\": \"G6_E_OPTIM_INFEASIBLE\", \"elapsed_s\": 1.816743, \"engine\": \"OR-Tools CP-SAT\", \"engine_version\": \"9.15.6755\", \"external_solver_ran\": true, \"gap\": null, \"kind\": \"optimisation_check\", \"objective\": null, \"operation\": \"solve_cp\", \"optimal\": null, \"problem\": {\"all_different\": 0, \"constraints\": 4850, \"integer_variables\": 0, \"nonzeros\": 36786, \"sense\": \"minimise\", \"time_limit_s\": 60.0, \"variables\": 2524}, \"reason\": \"CP-SAT proved that no assignment meets every constraint (its proof, which G6 does not re-check)\", \"relative_gap\": null, \"status\": \"INFEASIBLE\"}"
+        ],
+        "safe_next_action": "No answer meets every constraint. Relax or correct the constraints that conflict, then run it again.",
+        "rollback_or_containment": "The operation was blocked before any state change; no rollback is required."
+      },
+      "roster": []
+    }
+  ],
+  "reply": {
+    "ok": false,
+    "result": {
+      "component": "optimisation",
+      "op": "solve_cp",
+      "operation": "solve_cp",
+      "status": "INFEASIBLE",
+      "optimal": null,
+      "objective": null,
+      "bound": null,
+      "gap": null,
+      "relative_gap": null,
+      "solution": {},
+      "certificate": {},
+      "check": {},
+      "code": "G6_E_OPTIM_INFEASIBLE",
+      "reason": "CP-SAT proved that no assignment meets every constraint (its proof, which G6 does not re-check)",
+      "elapsed_s": 1.816743,
+      "completion_state": "blocked-escalated",
+      "warning_card": {
+        "code": "G6_E_OPTIM_INFEASIBLE",
+        "message": "CP-SAT proved that no assignment meets every constraint (its proof, which G6 does not re-check)",
+        "suggested_action": "No answer meets every constraint. Relax or correct the constraints that conflict, then run it again.",
+        "severity": "blocked",
+        "why": "CP-SAT proved that no assignment meets every constraint (its proof, which G6 does not re-check)",
+        "risks": [],
+        "verified": false,
+        "next_step": "No answer meets every constraint. Relax or correct the constraints that conflict, then run it again."
+      },
+      "evidence": [
+        {
+          "kind": "optimisation_check",
+          "operation": "solve_cp",
+          "engine": "OR-Tools CP-SAT",
+          "engine_version": "9.15.6755",
+          "external_solver_ran": true,
+          "status": "INFEASIBLE",
+          "optimal": null,
+          "objective": null,
+          "bound": null,
+          "gap": null,
+          "relative_gap": null,
+          "check": {},
+          "certificate": {},
+          "problem": {
+            "variables": 2524,
+            "constraints": 4850,
+            "nonzeros": 36786,
+            "integer_variables": 0,
+            "sense": "minimise",
+            "time_limit_s": 60.0,
+            "all_different": 0
+          },
+          "elapsed_s": 1.816743,
+          "code": "G6_E_OPTIM_INFEASIBLE",
+          "reason": "CP-SAT proved that no assignment meets every constraint (its proof, which G6 does not re-check)"
+        }
+      ],
+      "request_id": "",
+      "run_id": ""
+    },
+    "completion_state": "blocked-escalated",
+    "reliability_label": "blocked-escalated",
+    "warning_card": {
+      "code": "G6_E_OPTIM_INFEASIBLE",
+      "message": "CP-SAT proved that no assignment meets every constraint (its proof, which G6 does not re-check)",
+      "suggested_action": "No answer meets every constraint. Relax or correct the constraints that conflict, then run it again.",
+      "severity": "blocked",
+      "why": "CP-SAT proved that no assignment meets every constraint (its proof, which G6 does not re-check)",
+      "risks": [
+        "CP-SAT proved that no assignment meets every constraint (its proof, which G6 does not re-check)"
+      ],
+      "verified": false,
+      "next_step": "No answer meets every constraint. Relax or correct the constraints that conflict, then run it again."
+    },
+    "evidence": [
+      {
+        "kind": "optimisation_check",
+        "operation": "solve_cp",
+        "engine": "OR-Tools CP-SAT",
+        "engine_version": "9.15.6755",
+        "external_solver_ran": true,
+        "status": "INFEASIBLE",
+        "optimal": null,
+        "objective": null,
+        "bound": null,
+        "gap": null,
+        "relative_gap": null,
+        "check": {},
+        "certificate": {},
+        "problem": {
+          "variables": 2524,
+          "constraints": 4850,
+          "nonzeros": 36786,
+          "integer_variables": 0,
+          "sense": "minimise",
+          "time_limit_s": 60.0,
+          "all_different": 0
+        },
+        "elapsed_s": 1.816743,
+        "code": "G6_E_OPTIM_INFEASIBLE",
+        "reason": "CP-SAT proved that no assignment meets every constraint (its proof, which G6 does not re-check)"
+      }
+    ],
+    "egress_notice": [],
+    "request_id": "90789c7ed532",
+    "task_id": "",
+    "run_id": "",
+    "degraded": true,
+    "degradation_reason": "CP-SAT proved that no assignment meets every constraint (its proof, which G6 does not re-check)",
+    "known_limitations": [],
+    "missing_checks": [],
+    "recommended_next_steps": [],
+    "risk_level": "",
+    "confidence": null,
+    "block_reason": "CP-SAT proved that no assignment meets every constraint (its proof, which G6 does not re-check)",
+    "required_human_decision": "No answer meets every constraint. Relax or correct the constraints that conflict, then run it again.",
+    "evidence_collected": [
+      "{\"bound\": null, \"certificate\": {}, \"check\": {}, \"code\": \"G6_E_OPTIM_INFEASIBLE\", \"elapsed_s\": 1.816743, \"engine\": \"OR-Tools CP-SAT\", \"engine_version\": \"9.15.6755\", \"external_solver_ran\": true, \"gap\": null, \"kind\": \"optimisation_check\", \"objective\": null, \"operation\": \"solve_cp\", \"optimal\": null, \"problem\": {\"all_different\": 0, \"constraints\": 4850, \"integer_variables\": 0, \"nonzeros\": 36786, \"sense\": \"minimise\", \"time_limit_s\": 60.0, \"variables\": 2524}, \"reason\": \"CP-SAT proved that no assignment meets every constraint (its proof, which G6 does not re-check)\", \"relative_gap\": null, \"status\": \"INFEASIBLE\"}"
+    ],
+    "safe_next_action": "No answer meets every constraint. Relax or correct the constraints that conflict, then run it again.",
+    "rollback_or_containment": "The operation was blocked before any state change; no rollback is required."
+  },
+  "python": "3.12.11 (main, Aug 18 2025, 19:17:54) [MSC v.1944 64 bit (AMD64)]",
+  "platform": "Windows-11-10.0.26300-SP0",
+  "payload_bytes": 727582,
+  "clash": {
+    "author_identified": true,
+    "g6_named_conflicting_set": false,
+    "removed_row": "skill_certified_0_night",
+    "explanation": "First night needs one certified nurse, but all certified nurses are unavailable for that shift.",
+    "proof_scope": "G6 preserves CP-SAT INFEASIBLE status/reason, not a replayable proof log or unsat core."
+  },
+  "relaxed": {
+    "status": "OPTIMAL",
+    "wall_seconds": 0.3395844,
+    "solver_response": "CpSolverResponse summary:\nstatus: OPTIMAL\nobjective: 0\nbest_bound: 0\nintegers: 2088\nbooleans: 2092\nconflicts: 4002\nbranches: 35354\npropagations: 186353\ninteger_propagations: 114689\nrestarts: 17\nlp_iterations: 0\nwalltime: 0.339584\nusertime: 0.339585\ndeterministic_time: 1.17644\ngap_integral: 0\nsolution_fingerprint: 0x91b67c1c625479f4\n",
+    "removed_rows": [
+      "skill_certified_0_night"
+    ],
+    "roster": [
+      {
+        "day": "2027-01-04",
+        "shift": "early",
+        "person": "Grace"
+      },
+      {
+        "day": "2027-01-04",
+        "shift": "early",
+        "person": "Isla"
+      },
+      {
+        "day": "2027-01-04",
+        "shift": "early",
+        "person": "James"
+      },
+      {
+        "day": "2027-01-04",
+        "shift": "early",
+        "person": "Leo"
+      },
+      {
+        "day": "2027-01-04",
+        "shift": "early",
+        "person": "Olivia"
+      },
+      {
+        "day": "2027-01-04",
+        "shift": "early",
+        "person": "Rosa"
+      },
+      {
+        "day": "2027-01-04",
+        "shift": "early",
+        "person": "Sam"
+      },
+      {
+        "day": "2027-01-04",
+        "shift": "early",
+        "person": "Theo"
+      },
+      {
+        "day": "2027-01-04",
+        "shift": "early",
+        "person": "Uma"
+      },
+      {
+        "day": "2027-01-04",
+        "shift": "late",
+        "person": "Aisha"
+      },
+      {
+        "day": "2027-01-04",
+        "shift": "late",
+        "person": "Ben"
+      },
+      {
+        "day": "2027-01-04",
+        "shift": "late",
+        "person": "Daniel"
+      },
+      {
+        "day": "2027-01-04",
+        "shift": "late",
+        "person": "Felix"
+      },
+      {
+        "day": "2027-01-04",
+        "shift": "late",
+        "person": "Hugo"
+      },
+      {
+        "day": "2027-01-04",
+        "shift": "late",
+        "person": "Kira"
+      },
+      {
+        "day": "2027-01-04",
+        "shift": "late",
+        "person": "Victor"
+      },
+      {
+        "day": "2027-01-04",
+        "shift": "late",
+        "person": "Yara"
+      },
+      {
+        "day": "2027-01-04",
+        "shift": "late",
+        "person": "Zoe"
+      },
+      {
+        "day": "2027-01-04",
+        "shift": "night",
+        "person": "Elena"
+      },
+      {
+        "day": "2027-01-04",
+        "shift": "night",
+        "person": "Noah"
+      },
+      {
+        "day": "2027-01-04",
+        "shift": "night",
+        "person": "Willow"
+      },
+      {
+        "day": "2027-01-04",
+        "shift": "night",
+        "person": "Xavier"
+      },
+      {
+        "day": "2027-01-05",
+        "shift": "early",
+        "person": "Grace"
+      },
+      {
+        "day": "2027-01-05",
+        "shift": "early",
+        "person": "Isla"
+      },
+      {
+        "day": "2027-01-05",
+        "shift": "early",
+        "person": "Leo"
+      },
+      {
+        "day": "2027-01-05",
+        "shift": "early",
+        "person": "Maya"
+      },
+      {
+        "day": "2027-01-05",
+        "shift": "early",
+        "person": "Olivia"
+      },
+      {
+        "day": "2027-01-05",
+        "shift": "early",
+        "person": "Priya"
+      },
+      {
+        "day": "2027-01-05",
+        "shift": "early",
+        "person": "Rosa"
+      },
+      {
+        "day": "2027-01-05",
+        "shift": "early",
+        "person": "Sam"
+      },
+      {
+        "day": "2027-01-05",
+        "shift": "early",
+        "person": "Uma"
+      },
+      {
+        "day": "2027-01-05",
+        "shift": "late",
+        "person": "Aisha"
+      },
+      {
+        "day": "2027-01-05",
+        "shift": "late",
+        "person": "Ben"
+      },
+      {
+        "day": "2027-01-05",
+        "shift": "late",
+        "person": "Hugo"
+      },
+      {
+        "day": "2027-01-05",
+        "shift": "late",
+        "person": "James"
+      },
+      {
+        "day": "2027-01-05",
+        "shift": "late",
+        "person": "Theo"
+      },
+      {
+        "day": "2027-01-05",
+        "shift": "late",
+        "person": "Yara"
+      },
+      {
+        "day": "2027-01-05",
+        "shift": "late",
+        "person": "Zoe"
+      },
+      {
+        "day": "2027-01-05",
+        "shift": "night",
+        "person": "Daniel"
+      },
+      {
+        "day": "2027-01-05",
+        "shift": "night",
+        "person": "Elena"
+      },
+      {
+        "day": "2027-01-05",
+        "shift": "night",
+        "person": "Felix"
+      },
+      {
+        "day": "2027-01-05",
+        "shift": "night",
+        "person": "Kira"
+      },
+      {
+        "day": "2027-01-05",
+        "shift": "night",
+        "person": "Noah"
+      },
+      {
+        "day": "2027-01-05",
+        "shift": "night",
+        "person": "Quinn"
+      },
+      {
+        "day": "2027-01-05",
+        "shift": "night",
+        "person": "Victor"
+      },
+      {
+        "day": "2027-01-05",
+        "shift": "night",
+        "person": "Willow"
+      },
+      {
+        "day": "2027-01-05",
+        "shift": "night",
+        "person": "Xavier"
+      },
+      {
+        "day": "2027-01-06",
+        "shift": "early",
+        "person": "Chloe"
+      },
+      {
+        "day": "2027-01-06",
+        "shift": "early",
+        "person": "Grace"
+      },
+      {
+        "day": "2027-01-06",
+        "shift": "early",
+        "person": "Isla"
+      },
+      {
+        "day": "2027-01-06",
+        "shift": "early",
+        "person": "Leo"
+      },
+      {
+        "day": "2027-01-06",
+        "shift": "early",
+        "person": "Priya"
+      },
+      {
+        "day": "2027-01-06",
+        "shift": "early",
+        "person": "Rosa"
+      },
+      {
+        "day": "2027-01-06",
+        "shift": "early",
+        "person": "Sam"
+      },
+      {
+        "day": "2027-01-06",
+        "shift": "early",
+        "person": "Uma"
+      },
+      {
+        "day": "2027-01-06",
+        "shift": "late",
+        "person": "Aisha"
+      },
+      {
+        "day": "2027-01-06",
+        "shift": "late",
+        "person": "Maya"
+      },
+      {
+        "day": "2027-01-06",
+        "shift": "late",
+        "person": "Olivia"
+      },
+      {
+        "day": "2027-01-06",
+        "shift": "late",
+        "person": "Yara"
+      },
+      {
+        "day": "2027-01-06",
+        "shift": "night",
+        "person": "Ben"
+      },
+      {
+        "day": "2027-01-06",
+        "shift": "night",
+        "person": "Daniel"
+      },
+      {
+        "day": "2027-01-06",
+        "shift": "night",
+        "person": "Felix"
+      },
+      {
+        "day": "2027-01-06",
+        "shift": "night",
+        "person": "James"
+      },
+      {
+        "day": "2027-01-06",
+        "shift": "night",
+        "person": "Quinn"
+      },
+      {
+        "day": "2027-01-06",
+        "shift": "night",
+        "person": "Theo"
+      },
+      {
+        "day": "2027-01-06",
+        "shift": "night",
+        "person": "Victor"
+      },
+      {
+        "day": "2027-01-06",
+        "shift": "night",
+        "person": "Zoe"
+      },
+      {
+        "day": "2027-01-07",
+        "shift": "early",
+        "person": "Chloe"
+      },
+      {
+        "day": "2027-01-07",
+        "shift": "early",
+        "person": "Grace"
+      },
+      {
+        "day": "2027-01-07",
+        "shift": "early",
+        "person": "Hugo"
+      },
+      {
+        "day": "2027-01-07",
+        "shift": "early",
+        "person": "Noah"
+      },
+      {
+        "day": "2027-01-07",
+        "shift": "early",
+        "person": "Priya"
+      },
+      {
+        "day": "2027-01-07",
+        "shift": "early",
+        "person": "Uma"
+      },
+      {
+        "day": "2027-01-07",
+        "shift": "early",
+        "person": "Xavier"
+      },
+      {
+        "day": "2027-01-07",
+        "shift": "late",
+        "person": "Elena"
+      },
+      {
+        "day": "2027-01-07",
+        "shift": "late",
+        "person": "Kira"
+      },
+      {
+        "day": "2027-01-07",
+        "shift": "late",
+        "person": "Willow"
+      },
+      {
+        "day": "2027-01-07",
+        "shift": "late",
+        "person": "Yara"
+      },
+      {
+        "day": "2027-01-07",
+        "shift": "night",
+        "person": "Aisha"
+      },
+      {
+        "day": "2027-01-07",
+        "shift": "night",
+        "person": "Daniel"
+      },
+      {
+        "day": "2027-01-07",
+        "shift": "night",
+        "person": "James"
+      },
+      {
+        "day": "2027-01-07",
+        "shift": "night",
+        "person": "Leo"
+      },
+      {
+        "day": "2027-01-07",
+        "shift": "night",
+        "person": "Olivia"
+      },
+      {
+        "day": "2027-01-07",
+        "shift": "night",
+        "person": "Quinn"
+      },
+      {
+        "day": "2027-01-07",
+        "shift": "night",
+        "person": "Sam"
+      },
+      {
+        "day": "2027-01-07",
+        "shift": "night",
+        "person": "Theo"
+      },
+      {
+        "day": "2027-01-07",
+        "shift": "night",
+        "person": "Victor"
+      },
+      {
+        "day": "2027-01-07",
+        "shift": "night",
+        "person": "Zoe"
+      },
+      {
+        "day": "2027-01-08",
+        "shift": "early",
+        "person": "Chloe"
+      },
+      {
+        "day": "2027-01-08",
+        "shift": "early",
+        "person": "Isla"
+      },
+      {
+        "day": "2027-01-08",
+        "shift": "early",
+        "person": "Priya"
+      },
+      {
+        "day": "2027-01-08",
+        "shift": "early",
+        "person": "Rosa"
+      },
+      {
+        "day": "2027-01-08",
+        "shift": "early",
+        "person": "Xavier"
+      },
+      {
+        "day": "2027-01-08",
+        "shift": "late",
+        "person": "Felix"
+      },
+      {
+        "day": "2027-01-08",
+        "shift": "late",
+        "person": "Hugo"
+      },
+      {
+        "day": "2027-01-08",
+        "shift": "late",
+        "person": "Kira"
+      },
+      {
+        "day": "2027-01-08",
+        "shift": "late",
+        "person": "Noah"
+      },
+      {
+        "day": "2027-01-08",
+        "shift": "late",
+        "person": "Willow"
+      },
+      {
+        "day": "2027-01-08",
+        "shift": "late",
+        "person": "Yara"
+      },
+      {
+        "day": "2027-01-08",
+        "shift": "night",
+        "person": "Ben"
+      },
+      {
+        "day": "2027-01-08",
+        "shift": "night",
+        "person": "Elena"
+      },
+      {
+        "day": "2027-01-08",
+        "shift": "night",
+        "person": "Maya"
+      },
+      {
+        "day": "2027-01-08",
+        "shift": "night",
+        "person": "Sam"
+      },
+      {
+        "day": "2027-01-09",
+        "shift": "early",
+        "person": "Grace"
+      },
+      {
+        "day": "2027-01-09",
+        "shift": "early",
+        "person": "Isla"
+      },
+      {
+        "day": "2027-01-09",
+        "shift": "early",
+        "person": "James"
+      },
+      {
+        "day": "2027-01-09",
+        "shift": "early",
+        "person": "Rosa"
+      },
+      {
+        "day": "2027-01-09",
+        "shift": "late",
+        "person": "Chloe"
+      },
+      {
+        "day": "2027-01-09",
+        "shift": "late",
+        "person": "Daniel"
+      },
+      {
+        "day": "2027-01-09",
+        "shift": "late",
+        "person": "Felix"
+      },
+      {
+        "day": "2027-01-09",
+        "shift": "late",
+        "person": "Leo"
+      },
+      {
+        "day": "2027-01-09",
+        "shift": "night",
+        "person": "Ben"
+      },
+      {
+        "day": "2027-01-09",
+        "shift": "night",
+        "person": "Elena"
+      },
+      {
+        "day": "2027-01-09",
+        "shift": "night",
+        "person": "Maya"
+      },
+      {
+        "day": "2027-01-09",
+        "shift": "night",
+        "person": "Noah"
+      },
+      {
+        "day": "2027-01-10",
+        "shift": "early",
+        "person": "Grace"
+      },
+      {
+        "day": "2027-01-10",
+        "shift": "early",
+        "person": "James"
+      },
+      {
+        "day": "2027-01-10",
+        "shift": "early",
+        "person": "Rosa"
+      },
+      {
+        "day": "2027-01-10",
+        "shift": "early",
+        "person": "Sam"
+      },
+      {
+        "day": "2027-01-10",
+        "shift": "late",
+        "person": "Chloe"
+      },
+      {
+        "day": "2027-01-10",
+        "shift": "late",
+        "person": "Daniel"
+      },
+      {
+        "day": "2027-01-10",
+        "shift": "late",
+        "person": "Felix"
+      },
+      {
+        "day": "2027-01-10",
+        "shift": "late",
+        "person": "Isla"
+      },
+      {
+        "day": "2027-01-10",
+        "shift": "night",
+        "person": "Elena"
+      },
+      {
+        "day": "2027-01-10",
+        "shift": "night",
+        "person": "Leo"
+      },
+      {
+        "day": "2027-01-10",
+        "shift": "night",
+        "person": "Maya"
+      },
+      {
+        "day": "2027-01-10",
+        "shift": "night",
+        "person": "Noah"
+      },
+      {
+        "day": "2027-01-11",
+        "shift": "early",
+        "person": "Grace"
+      },
+      {
+        "day": "2027-01-11",
+        "shift": "early",
+        "person": "Hugo"
+      },
+      {
+        "day": "2027-01-11",
+        "shift": "early",
+        "person": "Quinn"
+      },
+      {
+        "day": "2027-01-11",
+        "shift": "early",
+        "person": "Theo"
+      },
+      {
+        "day": "2027-01-11",
+        "shift": "early",
+        "person": "Uma"
+      },
+      {
+        "day": "2027-01-11",
+        "shift": "early",
+        "person": "Victor"
+      },
+      {
+        "day": "2027-01-11",
+        "shift": "early",
+        "person": "Willow"
+      },
+      {
+        "day": "2027-01-11",
+        "shift": "early",
+        "person": "Xavier"
+      },
+      {
+        "day": "2027-01-11",
+        "shift": "early",
+        "person": "Zoe"
+      },
+      {
+        "day": "2027-01-11",
+        "shift": "late",
+        "person": "Aisha"
+      },
+      {
+        "day": "2027-01-11",
+        "shift": "late",
+        "person": "Daniel"
+      },
+      {
+        "day": "2027-01-11",
+        "shift": "late",
+        "person": "Isla"
+      },
+      {
+        "day": "2027-01-11",
+        "shift": "late",
+        "person": "Priya"
+      },
+      {
+        "day": "2027-01-11",
+        "shift": "late",
+        "person": "Rosa"
+      },
+      {
+        "day": "2027-01-11",
+        "shift": "late",
+        "person": "Sam"
+      },
+      {
+        "day": "2027-01-11",
+        "shift": "late",
+        "person": "Yara"
+      },
+      {
+        "day": "2027-01-11",
+        "shift": "night",
+        "person": "Ben"
+      },
+      {
+        "day": "2027-01-11",
+        "shift": "night",
+        "person": "Felix"
+      },
+      {
+        "day": "2027-01-11",
+        "shift": "night",
+        "person": "James"
+      },
+      {
+        "day": "2027-01-11",
+        "shift": "night",
+        "person": "Kira"
+      },
+      {
+        "day": "2027-01-11",
+        "shift": "night",
+        "person": "Leo"
+      },
+      {
+        "day": "2027-01-11",
+        "shift": "night",
+        "person": "Olivia"
+      },
+      {
+        "day": "2027-01-12",
+        "shift": "early",
+        "person": "Elena"
+      },
+      {
+        "day": "2027-01-12",
+        "shift": "early",
+        "person": "Grace"
+      },
+      {
+        "day": "2027-01-12",
+        "shift": "early",
+        "person": "Maya"
+      },
+      {
+        "day": "2027-01-12",
+        "shift": "early",
+        "person": "Quinn"
+      },
+      {
+        "day": "2027-01-12",
+        "shift": "early",
+        "person": "Victor"
+      },
+      {
+        "day": "2027-01-12",
+        "shift": "early",
+        "person": "Willow"
+      },
+      {
+        "day": "2027-01-12",
+        "shift": "early",
+        "person": "Xavier"
+      },
+      {
+        "day": "2027-01-12",
+        "shift": "late",
+        "person": "Aisha"
+      },
+      {
+        "day": "2027-01-12",
+        "shift": "late",
+        "person": "Chloe"
+      },
+      {
+        "day": "2027-01-12",
+        "shift": "late",
+        "person": "Theo"
+      },
+      {
+        "day": "2027-01-12",
+        "shift": "late",
+        "person": "Yara"
+      },
+      {
+        "day": "2027-01-12",
+        "shift": "late",
+        "person": "Zoe"
+      },
+      {
+        "day": "2027-01-12",
+        "shift": "night",
+        "person": "Ben"
+      },
+      {
+        "day": "2027-01-12",
+        "shift": "night",
+        "person": "Hugo"
+      },
+      {
+        "day": "2027-01-12",
+        "shift": "night",
+        "person": "Isla"
+      },
+      {
+        "day": "2027-01-12",
+        "shift": "night",
+        "person": "James"
+      },
+      {
+        "day": "2027-01-12",
+        "shift": "night",
+        "person": "Kira"
+      },
+      {
+        "day": "2027-01-12",
+        "shift": "night",
+        "person": "Leo"
+      },
+      {
+        "day": "2027-01-12",
+        "shift": "night",
+        "person": "Noah"
+      },
+      {
+        "day": "2027-01-12",
+        "shift": "night",
+        "person": "Olivia"
+      },
+      {
+        "day": "2027-01-12",
+        "shift": "night",
+        "person": "Priya"
+      },
+      {
+        "day": "2027-01-12",
+        "shift": "night",
+        "person": "Uma"
+      },
+      {
+        "day": "2027-01-13",
+        "shift": "early",
+        "person": "Daniel"
+      },
+      {
+        "day": "2027-01-13",
+        "shift": "early",
+        "person": "Felix"
+      },
+      {
+        "day": "2027-01-13",
+        "shift": "early",
+        "person": "Quinn"
+      },
+      {
+        "day": "2027-01-13",
+        "shift": "early",
+        "person": "Willow"
+      },
+      {
+        "day": "2027-01-13",
+        "shift": "early",
+        "person": "Xavier"
+      },
+      {
+        "day": "2027-01-13",
+        "shift": "late",
+        "person": "Aisha"
+      },
+      {
+        "day": "2027-01-13",
+        "shift": "late",
+        "person": "Chloe"
+      },
+      {
+        "day": "2027-01-13",
+        "shift": "late",
+        "person": "Grace"
+      },
+      {
+        "day": "2027-01-13",
+        "shift": "late",
+        "person": "Maya"
+      },
+      {
+        "day": "2027-01-13",
+        "shift": "late",
+        "person": "Rosa"
+      },
+      {
+        "day": "2027-01-13",
+        "shift": "late",
+        "person": "Victor"
+      },
+      {
+        "day": "2027-01-13",
+        "shift": "late",
+        "person": "Zoe"
+      },
+      {
+        "day": "2027-01-13",
+        "shift": "night",
+        "person": "Elena"
+      },
+      {
+        "day": "2027-01-13",
+        "shift": "night",
+        "person": "Kira"
+      },
+      {
+        "day": "2027-01-13",
+        "shift": "night",
+        "person": "Noah"
+      },
+      {
+        "day": "2027-01-13",
+        "shift": "night",
+        "person": "Olivia"
+      },
+      {
+        "day": "2027-01-13",
+        "shift": "night",
+        "person": "Priya"
+      },
+      {
+        "day": "2027-01-13",
+        "shift": "night",
+        "person": "Sam"
+      },
+      {
+        "day": "2027-01-13",
+        "shift": "night",
+        "person": "Theo"
+      },
+      {
+        "day": "2027-01-13",
+        "shift": "night",
+        "person": "Yara"
+      },
+      {
+        "day": "2027-01-14",
+        "shift": "early",
+        "person": "Felix"
+      },
+      {
+        "day": "2027-01-14",
+        "shift": "early",
+        "person": "Leo"
+      },
+      {
+        "day": "2027-01-14",
+        "shift": "early",
+        "person": "Uma"
+      },
+      {
+        "day": "2027-01-14",
+        "shift": "early",
+        "person": "Willow"
+      },
+      {
+        "day": "2027-01-14",
+        "shift": "late",
+        "person": "Aisha"
+      },
+      {
+        "day": "2027-01-14",
+        "shift": "late",
+        "person": "Daniel"
+      },
+      {
+        "day": "2027-01-14",
+        "shift": "late",
+        "person": "Hugo"
+      },
+      {
+        "day": "2027-01-14",
+        "shift": "late",
+        "person": "Isla"
+      },
+      {
+        "day": "2027-01-14",
+        "shift": "late",
+        "person": "James"
+      },
+      {
+        "day": "2027-01-14",
+        "shift": "late",
+        "person": "Maya"
+      },
+      {
+        "day": "2027-01-14",
+        "shift": "late",
+        "person": "Rosa"
+      },
+      {
+        "day": "2027-01-14",
+        "shift": "late",
+        "person": "Victor"
+      },
+      {
+        "day": "2027-01-14",
+        "shift": "late",
+        "person": "Zoe"
+      },
+      {
+        "day": "2027-01-14",
+        "shift": "night",
+        "person": "Elena"
+      },
+      {
+        "day": "2027-01-14",
+        "shift": "night",
+        "person": "Noah"
+      },
+      {
+        "day": "2027-01-14",
+        "shift": "night",
+        "person": "Quinn"
+      },
+      {
+        "day": "2027-01-14",
+        "shift": "night",
+        "person": "Sam"
+      },
+      {
+        "day": "2027-01-14",
+        "shift": "night",
+        "person": "Yara"
+      },
+      {
+        "day": "2027-01-15",
+        "shift": "early",
+        "person": "Chloe"
+      },
+      {
+        "day": "2027-01-15",
+        "shift": "early",
+        "person": "Leo"
+      },
+      {
+        "day": "2027-01-15",
+        "shift": "early",
+        "person": "Uma"
+      },
+      {
+        "day": "2027-01-15",
+        "shift": "early",
+        "person": "Willow"
+      },
+      {
+        "day": "2027-01-15",
+        "shift": "late",
+        "person": "Felix"
+      },
+      {
+        "day": "2027-01-15",
+        "shift": "late",
+        "person": "Hugo"
+      },
+      {
+        "day": "2027-01-15",
+        "shift": "late",
+        "person": "Isla"
+      },
+      {
+        "day": "2027-01-15",
+        "shift": "late",
+        "person": "James"
+      },
+      {
+        "day": "2027-01-15",
+        "shift": "late",
+        "person": "Rosa"
+      },
+      {
+        "day": "2027-01-15",
+        "shift": "night",
+        "person": "Olivia"
+      },
+      {
+        "day": "2027-01-15",
+        "shift": "night",
+        "person": "Priya"
+      },
+      {
+        "day": "2027-01-15",
+        "shift": "night",
+        "person": "Theo"
+      },
+      {
+        "day": "2027-01-15",
+        "shift": "night",
+        "person": "Xavier"
+      },
+      {
+        "day": "2027-01-16",
+        "shift": "early",
+        "person": "Aisha"
+      },
+      {
+        "day": "2027-01-16",
+        "shift": "early",
+        "person": "Noah"
+      },
+      {
+        "day": "2027-01-16",
+        "shift": "early",
+        "person": "Sam"
+      },
+      {
+        "day": "2027-01-16",
+        "shift": "early",
+        "person": "Zoe"
+      },
+      {
+        "day": "2027-01-16",
+        "shift": "late",
+        "person": "Chloe"
+      },
+      {
+        "day": "2027-01-16",
+        "shift": "late",
+        "person": "Hugo"
+      },
+      {
+        "day": "2027-01-16",
+        "shift": "late",
+        "person": "James"
+      },
+      {
+        "day": "2027-01-16",
+        "shift": "late",
+        "person": "Leo"
+      },
+      {
+        "day": "2027-01-16",
+        "shift": "night",
+        "person": "Olivia"
+      },
+      {
+        "day": "2027-01-16",
+        "shift": "night",
+        "person": "Priya"
+      },
+      {
+        "day": "2027-01-16",
+        "shift": "night",
+        "person": "Theo"
+      },
+      {
+        "day": "2027-01-16",
+        "shift": "night",
+        "person": "Xavier"
+      },
+      {
+        "day": "2027-01-17",
+        "shift": "early",
+        "person": "Aisha"
+      },
+      {
+        "day": "2027-01-17",
+        "shift": "early",
+        "person": "Noah"
+      },
+      {
+        "day": "2027-01-17",
+        "shift": "early",
+        "person": "Sam"
+      },
+      {
+        "day": "2027-01-17",
+        "shift": "early",
+        "person": "Zoe"
+      },
+      {
+        "day": "2027-01-17",
+        "shift": "late",
+        "person": "Chloe"
+      },
+      {
+        "day": "2027-01-17",
+        "shift": "late",
+        "person": "Hugo"
+      },
+      {
+        "day": "2027-01-17",
+        "shift": "late",
+        "person": "James"
+      },
+      {
+        "day": "2027-01-17",
+        "shift": "late",
+        "person": "Leo"
+      },
+      {
+        "day": "2027-01-17",
+        "shift": "night",
+        "person": "Olivia"
+      },
+      {
+        "day": "2027-01-17",
+        "shift": "night",
+        "person": "Priya"
+      },
+      {
+        "day": "2027-01-17",
+        "shift": "night",
+        "person": "Theo"
+      },
+      {
+        "day": "2027-01-17",
+        "shift": "night",
+        "person": "Xavier"
+      },
+      {
+        "day": "2027-01-18",
+        "shift": "early",
+        "person": "Daniel"
+      },
+      {
+        "day": "2027-01-18",
+        "shift": "early",
+        "person": "Elena"
+      },
+      {
+        "day": "2027-01-18",
+        "shift": "early",
+        "person": "Quinn"
+      },
+      {
+        "day": "2027-01-18",
+        "shift": "early",
+        "person": "Yara"
+      },
+      {
+        "day": "2027-01-18",
+        "shift": "early",
+        "person": "Zoe"
+      },
+      {
+        "day": "2027-01-18",
+        "shift": "late",
+        "person": "Aisha"
+      },
+      {
+        "day": "2027-01-18",
+        "shift": "late",
+        "person": "Isla"
+      },
+      {
+        "day": "2027-01-18",
+        "shift": "late",
+        "person": "Kira"
+      },
+      {
+        "day": "2027-01-18",
+        "shift": "late",
+        "person": "Leo"
+      },
+      {
+        "day": "2027-01-18",
+        "shift": "late",
+        "person": "Maya"
+      },
+      {
+        "day": "2027-01-18",
+        "shift": "late",
+        "person": "Rosa"
+      },
+      {
+        "day": "2027-01-18",
+        "shift": "late",
+        "person": "Uma"
+      },
+      {
+        "day": "2027-01-18",
+        "shift": "night",
+        "person": "Chloe"
+      },
+      {
+        "day": "2027-01-18",
+        "shift": "night",
+        "person": "Felix"
+      },
+      {
+        "day": "2027-01-18",
+        "shift": "night",
+        "person": "Grace"
+      },
+      {
+        "day": "2027-01-18",
+        "shift": "night",
+        "person": "Noah"
+      },
+      {
+        "day": "2027-01-19",
+        "shift": "early",
+        "person": "Ben"
+      },
+      {
+        "day": "2027-01-19",
+        "shift": "early",
+        "person": "Daniel"
+      },
+      {
+        "day": "2027-01-19",
+        "shift": "early",
+        "person": "Hugo"
+      },
+      {
+        "day": "2027-01-19",
+        "shift": "early",
+        "person": "Priya"
+      },
+      {
+        "day": "2027-01-19",
+        "shift": "early",
+        "person": "Quinn"
+      },
+      {
+        "day": "2027-01-19",
+        "shift": "early",
+        "person": "Sam"
+      },
+      {
+        "day": "2027-01-19",
+        "shift": "early",
+        "person": "Willow"
+      },
+      {
+        "day": "2027-01-19",
+        "shift": "early",
+        "person": "Xavier"
+      },
+      {
+        "day": "2027-01-19",
+        "shift": "early",
+        "person": "Yara"
+      },
+      {
+        "day": "2027-01-19",
+        "shift": "early",
+        "person": "Zoe"
+      },
+      {
+        "day": "2027-01-19",
+        "shift": "late",
+        "person": "Elena"
+      },
+      {
+        "day": "2027-01-19",
+        "shift": "late",
+        "person": "Isla"
+      },
+      {
+        "day": "2027-01-19",
+        "shift": "late",
+        "person": "Maya"
+      },
+      {
+        "day": "2027-01-19",
+        "shift": "late",
+        "person": "Rosa"
+      },
+      {
+        "day": "2027-01-19",
+        "shift": "night",
+        "person": "Felix"
+      },
+      {
+        "day": "2027-01-19",
+        "shift": "night",
+        "person": "Grace"
+      },
+      {
+        "day": "2027-01-19",
+        "shift": "night",
+        "person": "Kira"
+      },
+      {
+        "day": "2027-01-19",
+        "shift": "night",
+        "person": "Noah"
+      },
+      {
+        "day": "2027-01-19",
+        "shift": "night",
+        "person": "Uma"
+      },
+      {
+        "day": "2027-01-20",
+        "shift": "early",
+        "person": "Leo"
+      },
+      {
+        "day": "2027-01-20",
+        "shift": "early",
+        "person": "Priya"
+      },
+      {
+        "day": "2027-01-20",
+        "shift": "early",
+        "person": "Sam"
+      },
+      {
+        "day": "2027-01-20",
+        "shift": "early",
+        "person": "Willow"
+      },
+      {
+        "day": "2027-01-20",
+        "shift": "early",
+        "person": "Xavier"
+      },
+      {
+        "day": "2027-01-20",
+        "shift": "early",
+        "person": "Zoe"
+      },
+      {
+        "day": "2027-01-20",
+        "shift": "late",
+        "person": "Aisha"
+      },
+      {
+        "day": "2027-01-20",
+        "shift": "late",
+        "person": "Ben"
+      },
+      {
+        "day": "2027-01-20",
+        "shift": "late",
+        "person": "Hugo"
+      },
+      {
+        "day": "2027-01-20",
+        "shift": "late",
+        "person": "Maya"
+      },
+      {
+        "day": "2027-01-20",
+        "shift": "late",
+        "person": "Rosa"
+      },
+      {
+        "day": "2027-01-20",
+        "shift": "late",
+        "person": "Victor"
+      },
+      {
+        "day": "2027-01-20",
+        "shift": "late",
+        "person": "Yara"
+      },
+      {
+        "day": "2027-01-20",
+        "shift": "night",
+        "person": "Chloe"
+      },
+      {
+        "day": "2027-01-20",
+        "shift": "night",
+        "person": "Daniel"
+      },
+      {
+        "day": "2027-01-20",
+        "shift": "night",
+        "person": "Felix"
+      },
+      {
+        "day": "2027-01-20",
+        "shift": "night",
+        "person": "Isla"
+      },
+      {
+        "day": "2027-01-20",
+        "shift": "night",
+        "person": "Noah"
+      },
+      {
+        "day": "2027-01-20",
+        "shift": "night",
+        "person": "Quinn"
+      },
+      {
+        "day": "2027-01-20",
+        "shift": "night",
+        "person": "Uma"
+      },
+      {
+        "day": "2027-01-21",
+        "shift": "early",
+        "person": "James"
+      },
+      {
+        "day": "2027-01-21",
+        "shift": "early",
+        "person": "Kira"
+      },
+      {
+        "day": "2027-01-21",
+        "shift": "early",
+        "person": "Leo"
+      },
+      {
+        "day": "2027-01-21",
+        "shift": "early",
+        "person": "Olivia"
+      },
+      {
+        "day": "2027-01-21",
+        "shift": "early",
+        "person": "Sam"
+      },
+      {
+        "day": "2027-01-21",
+        "shift": "early",
+        "person": "Willow"
+      },
+      {
+        "day": "2027-01-21",
+        "shift": "late",
+        "person": "Ben"
+      },
+      {
+        "day": "2027-01-21",
+        "shift": "late",
+        "person": "Elena"
+      },
+      {
+        "day": "2027-01-21",
+        "shift": "late",
+        "person": "Grace"
+      },
+      {
+        "day": "2027-01-21",
+        "shift": "late",
+        "person": "Hugo"
+      },
+      {
+        "day": "2027-01-21",
+        "shift": "late",
+        "person": "Victor"
+      },
+      {
+        "day": "2027-01-21",
+        "shift": "night",
+        "person": "Aisha"
+      },
+      {
+        "day": "2027-01-21",
+        "shift": "night",
+        "person": "Chloe"
+      },
+      {
+        "day": "2027-01-21",
+        "shift": "night",
+        "person": "Daniel"
+      },
+      {
+        "day": "2027-01-21",
+        "shift": "night",
+        "person": "Isla"
+      },
+      {
+        "day": "2027-01-21",
+        "shift": "night",
+        "person": "Maya"
+      },
+      {
+        "day": "2027-01-21",
+        "shift": "night",
+        "person": "Quinn"
+      },
+      {
+        "day": "2027-01-21",
+        "shift": "night",
+        "person": "Uma"
+      },
+      {
+        "day": "2027-01-21",
+        "shift": "night",
+        "person": "Xavier"
+      },
+      {
+        "day": "2027-01-22",
+        "shift": "early",
+        "person": "James"
+      },
+      {
+        "day": "2027-01-22",
+        "shift": "early",
+        "person": "Olivia"
+      },
+      {
+        "day": "2027-01-22",
+        "shift": "early",
+        "person": "Sam"
+      },
+      {
+        "day": "2027-01-22",
+        "shift": "early",
+        "person": "Zoe"
+      },
+      {
+        "day": "2027-01-22",
+        "shift": "late",
+        "person": "Ben"
+      },
+      {
+        "day": "2027-01-22",
+        "shift": "late",
+        "person": "Elena"
+      },
+      {
+        "day": "2027-01-22",
+        "shift": "late",
+        "person": "Grace"
+      },
+      {
+        "day": "2027-01-22",
+        "shift": "late",
+        "person": "Hugo"
+      },
+      {
+        "day": "2027-01-22",
+        "shift": "late",
+        "person": "Kira"
+      },
+      {
+        "day": "2027-01-22",
+        "shift": "late",
+        "person": "Leo"
+      },
+      {
+        "day": "2027-01-22",
+        "shift": "night",
+        "person": "Felix"
+      },
+      {
+        "day": "2027-01-22",
+        "shift": "night",
+        "person": "Priya"
+      },
+      {
+        "day": "2027-01-22",
+        "shift": "night",
+        "person": "Quinn"
+      },
+      {
+        "day": "2027-01-22",
+        "shift": "night",
+        "person": "Victor"
+      },
+      {
+        "day": "2027-01-22",
+        "shift": "night",
+        "person": "Xavier"
+      },
+      {
+        "day": "2027-01-22",
+        "shift": "night",
+        "person": "Yara"
+      },
+      {
+        "day": "2027-01-23",
+        "shift": "early",
+        "person": "Aisha"
+      },
+      {
+        "day": "2027-01-23",
+        "shift": "early",
+        "person": "Olivia"
+      },
+      {
+        "day": "2027-01-23",
+        "shift": "early",
+        "person": "Theo"
+      },
+      {
+        "day": "2027-01-23",
+        "shift": "early",
+        "person": "Willow"
+      },
+      {
+        "day": "2027-01-23",
+        "shift": "late",
+        "person": "Isla"
+      },
+      {
+        "day": "2027-01-23",
+        "shift": "late",
+        "person": "Kira"
+      },
+      {
+        "day": "2027-01-23",
+        "shift": "late",
+        "person": "Uma"
+      },
+      {
+        "day": "2027-01-23",
+        "shift": "late",
+        "person": "Zoe"
+      },
+      {
+        "day": "2027-01-23",
+        "shift": "night",
+        "person": "Felix"
+      },
+      {
+        "day": "2027-01-23",
+        "shift": "night",
+        "person": "Priya"
+      },
+      {
+        "day": "2027-01-23",
+        "shift": "night",
+        "person": "Victor"
+      },
+      {
+        "day": "2027-01-23",
+        "shift": "night",
+        "person": "Yara"
+      },
+      {
+        "day": "2027-01-24",
+        "shift": "early",
+        "person": "Aisha"
+      },
+      {
+        "day": "2027-01-24",
+        "shift": "early",
+        "person": "Olivia"
+      },
+      {
+        "day": "2027-01-24",
+        "shift": "early",
+        "person": "Quinn"
+      },
+      {
+        "day": "2027-01-24",
+        "shift": "early",
+        "person": "Xavier"
+      },
+      {
+        "day": "2027-01-24",
+        "shift": "late",
+        "person": "Isla"
+      },
+      {
+        "day": "2027-01-24",
+        "shift": "late",
+        "person": "Kira"
+      },
+      {
+        "day": "2027-01-24",
+        "shift": "late",
+        "person": "Uma"
+      },
+      {
+        "day": "2027-01-24",
+        "shift": "late",
+        "person": "Willow"
+      },
+      {
+        "day": "2027-01-24",
+        "shift": "night",
+        "person": "Felix"
+      },
+      {
+        "day": "2027-01-24",
+        "shift": "night",
+        "person": "Priya"
+      },
+      {
+        "day": "2027-01-24",
+        "shift": "night",
+        "person": "Theo"
+      },
+      {
+        "day": "2027-01-24",
+        "shift": "night",
+        "person": "Victor"
+      },
+      {
+        "day": "2027-01-24",
+        "shift": "night",
+        "person": "Zoe"
+      },
+      {
+        "day": "2027-01-25",
+        "shift": "early",
+        "person": "Ben"
+      },
+      {
+        "day": "2027-01-25",
+        "shift": "early",
+        "person": "Chloe"
+      },
+      {
+        "day": "2027-01-25",
+        "shift": "early",
+        "person": "Daniel"
+      },
+      {
+        "day": "2027-01-25",
+        "shift": "early",
+        "person": "Elena"
+      },
+      {
+        "day": "2027-01-25",
+        "shift": "early",
+        "person": "James"
+      },
+      {
+        "day": "2027-01-25",
+        "shift": "early",
+        "person": "Leo"
+      },
+      {
+        "day": "2027-01-25",
+        "shift": "early",
+        "person": "Noah"
+      },
+      {
+        "day": "2027-01-25",
+        "shift": "early",
+        "person": "Quinn"
+      },
+      {
+        "day": "2027-01-25",
+        "shift": "early",
+        "person": "Rosa"
+      },
+      {
+        "day": "2027-01-25",
+        "shift": "early",
+        "person": "Sam"
+      },
+      {
+        "day": "2027-01-25",
+        "shift": "early",
+        "person": "Yara"
+      },
+      {
+        "day": "2027-01-25",
+        "shift": "late",
+        "person": "Grace"
+      },
+      {
+        "day": "2027-01-25",
+        "shift": "late",
+        "person": "Isla"
+      },
+      {
+        "day": "2027-01-25",
+        "shift": "late",
+        "person": "Maya"
+      },
+      {
+        "day": "2027-01-25",
+        "shift": "late",
+        "person": "Willow"
+      },
+      {
+        "day": "2027-01-25",
+        "shift": "night",
+        "person": "Aisha"
+      },
+      {
+        "day": "2027-01-25",
+        "shift": "night",
+        "person": "Hugo"
+      },
+      {
+        "day": "2027-01-25",
+        "shift": "night",
+        "person": "Theo"
+      },
+      {
+        "day": "2027-01-25",
+        "shift": "night",
+        "person": "Xavier"
+      },
+      {
+        "day": "2027-01-26",
+        "shift": "early",
+        "person": "Ben"
+      },
+      {
+        "day": "2027-01-26",
+        "shift": "early",
+        "person": "Daniel"
+      },
+      {
+        "day": "2027-01-26",
+        "shift": "early",
+        "person": "James"
+      },
+      {
+        "day": "2027-01-26",
+        "shift": "early",
+        "person": "Quinn"
+      },
+      {
+        "day": "2027-01-26",
+        "shift": "early",
+        "person": "Rosa"
+      },
+      {
+        "day": "2027-01-26",
+        "shift": "early",
+        "person": "Sam"
+      },
+      {
+        "day": "2027-01-26",
+        "shift": "early",
+        "person": "Uma"
+      },
+      {
+        "day": "2027-01-26",
+        "shift": "early",
+        "person": "Victor"
+      },
+      {
+        "day": "2027-01-26",
+        "shift": "early",
+        "person": "Yara"
+      },
+      {
+        "day": "2027-01-26",
+        "shift": "early",
+        "person": "Zoe"
+      },
+      {
+        "day": "2027-01-26",
+        "shift": "late",
+        "person": "Chloe"
+      },
+      {
+        "day": "2027-01-26",
+        "shift": "late",
+        "person": "Elena"
+      },
+      {
+        "day": "2027-01-26",
+        "shift": "late",
+        "person": "Felix"
+      },
+      {
+        "day": "2027-01-26",
+        "shift": "late",
+        "person": "Grace"
+      },
+      {
+        "day": "2027-01-26",
+        "shift": "late",
+        "person": "Leo"
+      },
+      {
+        "day": "2027-01-26",
+        "shift": "late",
+        "person": "Olivia"
+      },
+      {
+        "day": "2027-01-26",
+        "shift": "late",
+        "person": "Priya"
+      },
+      {
+        "day": "2027-01-26",
+        "shift": "late",
+        "person": "Willow"
+      },
+      {
+        "day": "2027-01-26",
+        "shift": "night",
+        "person": "Aisha"
+      },
+      {
+        "day": "2027-01-26",
+        "shift": "night",
+        "person": "Hugo"
+      },
+      {
+        "day": "2027-01-26",
+        "shift": "night",
+        "person": "Kira"
+      },
+      {
+        "day": "2027-01-26",
+        "shift": "night",
+        "person": "Maya"
+      },
+      {
+        "day": "2027-01-26",
+        "shift": "night",
+        "person": "Noah"
+      },
+      {
+        "day": "2027-01-26",
+        "shift": "night",
+        "person": "Theo"
+      },
+      {
+        "day": "2027-01-26",
+        "shift": "night",
+        "person": "Xavier"
+      },
+      {
+        "day": "2027-01-27",
+        "shift": "early",
+        "person": "Ben"
+      },
+      {
+        "day": "2027-01-27",
+        "shift": "early",
+        "person": "James"
+      },
+      {
+        "day": "2027-01-27",
+        "shift": "early",
+        "person": "Quinn"
+      },
+      {
+        "day": "2027-01-27",
+        "shift": "early",
+        "person": "Rosa"
+      },
+      {
+        "day": "2027-01-27",
+        "shift": "early",
+        "person": "Sam"
+      },
+      {
+        "day": "2027-01-27",
+        "shift": "early",
+        "person": "Uma"
+      },
+      {
+        "day": "2027-01-27",
+        "shift": "early",
+        "person": "Victor"
+      },
+      {
+        "day": "2027-01-27",
+        "shift": "early",
+        "person": "Zoe"
+      },
+      {
+        "day": "2027-01-27",
+        "shift": "late",
+        "person": "Chloe"
+      },
+      {
+        "day": "2027-01-27",
+        "shift": "late",
+        "person": "Elena"
+      },
+      {
+        "day": "2027-01-27",
+        "shift": "late",
+        "person": "Grace"
+      },
+      {
+        "day": "2027-01-27",
+        "shift": "late",
+        "person": "Leo"
+      },
+      {
+        "day": "2027-01-27",
+        "shift": "late",
+        "person": "Priya"
+      },
+      {
+        "day": "2027-01-27",
+        "shift": "night",
+        "person": "Felix"
+      },
+      {
+        "day": "2027-01-27",
+        "shift": "night",
+        "person": "Isla"
+      },
+      {
+        "day": "2027-01-27",
+        "shift": "night",
+        "person": "Kira"
+      },
+      {
+        "day": "2027-01-27",
+        "shift": "night",
+        "person": "Olivia"
+      },
+      {
+        "day": "2027-01-27",
+        "shift": "night",
+        "person": "Yara"
+      },
+      {
+        "day": "2027-01-28",
+        "shift": "early",
+        "person": "Aisha"
+      },
+      {
+        "day": "2027-01-28",
+        "shift": "early",
+        "person": "James"
+      },
+      {
+        "day": "2027-01-28",
+        "shift": "early",
+        "person": "Sam"
+      },
+      {
+        "day": "2027-01-28",
+        "shift": "early",
+        "person": "Theo"
+      },
+      {
+        "day": "2027-01-28",
+        "shift": "early",
+        "person": "Victor"
+      },
+      {
+        "day": "2027-01-28",
+        "shift": "early",
+        "person": "Willow"
+      },
+      {
+        "day": "2027-01-28",
+        "shift": "early",
+        "person": "Xavier"
+      },
+      {
+        "day": "2027-01-28",
+        "shift": "late",
+        "person": "Hugo"
+      },
+      {
+        "day": "2027-01-28",
+        "shift": "late",
+        "person": "Leo"
+      },
+      {
+        "day": "2027-01-28",
+        "shift": "late",
+        "person": "Maya"
+      },
+      {
+        "day": "2027-01-28",
+        "shift": "late",
+        "person": "Noah"
+      },
+      {
+        "day": "2027-01-28",
+        "shift": "night",
+        "person": "Felix"
+      },
+      {
+        "day": "2027-01-28",
+        "shift": "night",
+        "person": "Isla"
+      },
+      {
+        "day": "2027-01-28",
+        "shift": "night",
+        "person": "Olivia"
+      },
+      {
+        "day": "2027-01-28",
+        "shift": "night",
+        "person": "Yara"
+      },
+      {
+        "day": "2027-01-29",
+        "shift": "early",
+        "person": "Aisha"
+      },
+      {
+        "day": "2027-01-29",
+        "shift": "early",
+        "person": "Ben"
+      },
+      {
+        "day": "2027-01-29",
+        "shift": "early",
+        "person": "Elena"
+      },
+      {
+        "day": "2027-01-29",
+        "shift": "early",
+        "person": "Grace"
+      },
+      {
+        "day": "2027-01-29",
+        "shift": "early",
+        "person": "James"
+      },
+      {
+        "day": "2027-01-29",
+        "shift": "early",
+        "person": "Rosa"
+      },
+      {
+        "day": "2027-01-29",
+        "shift": "early",
+        "person": "Sam"
+      },
+      {
+        "day": "2027-01-29",
+        "shift": "early",
+        "person": "Xavier"
+      },
+      {
+        "day": "2027-01-29",
+        "shift": "late",
+        "person": "Kira"
+      },
+      {
+        "day": "2027-01-29",
+        "shift": "late",
+        "person": "Noah"
+      },
+      {
+        "day": "2027-01-29",
+        "shift": "late",
+        "person": "Theo"
+      },
+      {
+        "day": "2027-01-29",
+        "shift": "late",
+        "person": "Uma"
+      },
+      {
+        "day": "2027-01-29",
+        "shift": "night",
+        "person": "Hugo"
+      },
+      {
+        "day": "2027-01-29",
+        "shift": "night",
+        "person": "Maya"
+      },
+      {
+        "day": "2027-01-29",
+        "shift": "night",
+        "person": "Quinn"
+      },
+      {
+        "day": "2027-01-29",
+        "shift": "night",
+        "person": "Victor"
+      },
+      {
+        "day": "2027-01-29",
+        "shift": "night",
+        "person": "Willow"
+      },
+      {
+        "day": "2027-01-30",
+        "shift": "early",
+        "person": "Ben"
+      },
+      {
+        "day": "2027-01-30",
+        "shift": "early",
+        "person": "Elena"
+      },
+      {
+        "day": "2027-01-30",
+        "shift": "early",
+        "person": "Grace"
+      },
+      {
+        "day": "2027-01-30",
+        "shift": "early",
+        "person": "Rosa"
+      },
+      {
+        "day": "2027-01-30",
+        "shift": "late",
+        "person": "Daniel"
+      },
+      {
+        "day": "2027-01-30",
+        "shift": "late",
+        "person": "Kira"
+      },
+      {
+        "day": "2027-01-30",
+        "shift": "late",
+        "person": "Uma"
+      },
+      {
+        "day": "2027-01-30",
+        "shift": "late",
+        "person": "Yara"
+      },
+      {
+        "day": "2027-01-30",
+        "shift": "night",
+        "person": "Hugo"
+      },
+      {
+        "day": "2027-01-30",
+        "shift": "night",
+        "person": "Maya"
+      },
+      {
+        "day": "2027-01-30",
+        "shift": "night",
+        "person": "Quinn"
+      },
+      {
+        "day": "2027-01-30",
+        "shift": "night",
+        "person": "Victor"
+      },
+      {
+        "day": "2027-01-30",
+        "shift": "night",
+        "person": "Willow"
+      },
+      {
+        "day": "2027-01-31",
+        "shift": "early",
+        "person": "Ben"
+      },
+      {
+        "day": "2027-01-31",
+        "shift": "early",
+        "person": "Elena"
+      },
+      {
+        "day": "2027-01-31",
+        "shift": "early",
+        "person": "Grace"
+      },
+      {
+        "day": "2027-01-31",
+        "shift": "early",
+        "person": "Rosa"
+      },
+      {
+        "day": "2027-01-31",
+        "shift": "late",
+        "person": "Daniel"
+      },
+      {
+        "day": "2027-01-31",
+        "shift": "late",
+        "person": "Kira"
+      },
+      {
+        "day": "2027-01-31",
+        "shift": "late",
+        "person": "Uma"
+      },
+      {
+        "day": "2027-01-31",
+        "shift": "late",
+        "person": "Yara"
+      },
+      {
+        "day": "2027-01-31",
+        "shift": "night",
+        "person": "Hugo"
+      },
+      {
+        "day": "2027-01-31",
+        "shift": "night",
+        "person": "Maya"
+      },
+      {
+        "day": "2027-01-31",
+        "shift": "night",
+        "person": "Quinn"
+      },
+      {
+        "day": "2027-01-31",
+        "shift": "night",
+        "person": "Willow"
+      }
+    ],
+    "independent": {
+      "rules": {
+        "input": [],
+        "coverage": [],
+        "skill_cover": [],
+        "availability": [],
+        "approved_leave": [],
+        "daily_limit": [],
+        "rest": [],
+        "hours_cap": [],
+        "contract_min": [],
+        "consecutive_work": [],
+        "consecutive_nights": [],
+        "weekends_off": [],
+        "isolated_work": [],
+        "sickness": []
+      },
+      "rules_broken": 0,
+      "feasible": true,
+      "pay": {
+        "Aisha": {
+          "hours": 152,
+          "overtime_hours": 48,
+          "overtime_cents": 28800
+        },
+        "Ben": {
+          "hours": 136,
+          "overtime_hours": 40,
+          "overtime_cents": 18000
+        },
+        "Chloe": {
+          "hours": 128,
+          "overtime_hours": 16,
+          "overtime_cents": 9600
+        },
+        "Daniel": {
+          "hours": 136,
+          "overtime_hours": 32,
+          "overtime_cents": 16000
+        },
+        "Elena": {
+          "hours": 152,
+          "overtime_hours": 48,
+          "overtime_cents": 21600
+        },
+        "Felix": {
+          "hours": 152,
+          "overtime_hours": 48,
+          "overtime_cents": 24000
+        },
+        "Grace": {
+          "hours": 152,
+          "overtime_hours": 48,
+          "overtime_cents": 26400
+        },
+        "Hugo": {
+          "hours": 160,
+          "overtime_hours": 48,
+          "overtime_cents": 28800
+        },
+        "Isla": {
+          "hours": 152,
+          "overtime_hours": 40,
+          "overtime_cents": 22000
+        },
+        "James": {
+          "hours": 152,
+          "overtime_hours": 48,
+          "overtime_cents": 28800
+        },
+        "Kira": {
+          "hours": 144,
+          "overtime_hours": 48,
+          "overtime_cents": 24000
+        },
+        "Leo": {
+          "hours": 160,
+          "overtime_hours": 48,
+          "overtime_cents": 28800
+        },
+        "Maya": {
+          "hours": 144,
+          "overtime_hours": 40,
+          "overtime_cents": 20000
+        },
+        "Noah": {
+          "hours": 144,
+          "overtime_hours": 40,
+          "overtime_cents": 20000
+        },
+        "Olivia": {
+          "hours": 136,
+          "overtime_hours": 40,
+          "overtime_cents": 20000
+        },
+        "Priya": {
+          "hours": 136,
+          "overtime_hours": 40,
+          "overtime_cents": 20000
+        },
+        "Quinn": {
+          "hours": 152,
+          "overtime_hours": 48,
+          "overtime_cents": 26400
+        },
+        "Rosa": {
+          "hours": 152,
+          "overtime_hours": 40,
+          "overtime_cents": 24000
+        },
+        "Sam": {
+          "hours": 160,
+          "overtime_hours": 56,
+          "overtime_cents": 30800
+        },
+        "Theo": {
+          "hours": 128,
+          "overtime_hours": 24,
+          "overtime_cents": 13200
+        },
+        "Uma": {
+          "hours": 152,
+          "overtime_hours": 48,
+          "overtime_cents": 24000
+        },
+        "Victor": {
+          "hours": 144,
+          "overtime_hours": 40,
+          "overtime_cents": 22000
+        },
+        "Willow": {
+          "hours": 160,
+          "overtime_hours": 64,
+          "overtime_cents": 35200
+        },
+        "Xavier": {
+          "hours": 152,
+          "overtime_hours": 56,
+          "overtime_cents": 30800
+        },
+        "Yara": {
+          "hours": 160,
+          "overtime_hours": 56,
+          "overtime_cents": 33600
+        },
+        "Zoe": {
+          "hours": 144,
+          "overtime_hours": 40,
+          "overtime_cents": 22000
+        }
+      },
+      "total_cost": "6188.00",
+      "overtime_cents": 618800,
+      "request_penalty": 11100,
+      "fairness_penalty": 1300,
+      "objective": 631200,
+      "bound": null,
+      "gap_percent": null,
+      "max_nights": 11,
+      "max_weekends": 2,
+      "changed_assignments": null,
+      "claimed_cost_true": null,
+      "claimed_objective_true": null,
+      "optimal_claim_true": null
+    }
+  }
+}

@@ -1,0 +1,2297 @@
+{
+  "optimal_cost": "2630.00",
+  "optimal_spread": 2,
+  "roster": [
+    {
+      "day": "Monday",
+      "shift": "morning",
+      "person": "Cara"
+    },
+    {
+      "day": "Monday",
+      "shift": "morning",
+      "person": "Eli"
+    },
+    {
+      "day": "Monday",
+      "shift": "evening",
+      "person": "Ben"
+    },
+    {
+      "day": "Tuesday",
+      "shift": "morning",
+      "person": "Ava"
+    },
+    {
+      "day": "Tuesday",
+      "shift": "morning",
+      "person": "Dev"
+    },
+    {
+      "day": "Tuesday",
+      "shift": "evening",
+      "person": "Ben"
+    },
+    {
+      "day": "Wednesday",
+      "shift": "morning",
+      "person": "Ava"
+    },
+    {
+      "day": "Wednesday",
+      "shift": "morning",
+      "person": "Dev"
+    },
+    {
+      "day": "Wednesday",
+      "shift": "evening",
+      "person": "Ben"
+    },
+    {
+      "day": "Thursday",
+      "shift": "morning",
+      "person": "Ava"
+    },
+    {
+      "day": "Thursday",
+      "shift": "morning",
+      "person": "Dev"
+    },
+    {
+      "day": "Thursday",
+      "shift": "evening",
+      "person": "Ben"
+    },
+    {
+      "day": "Friday",
+      "shift": "morning",
+      "person": "Ava"
+    },
+    {
+      "day": "Friday",
+      "shift": "morning",
+      "person": "Finn"
+    },
+    {
+      "day": "Friday",
+      "shift": "evening",
+      "person": "Cara"
+    },
+    {
+      "day": "Saturday",
+      "shift": "morning",
+      "person": "Ava"
+    },
+    {
+      "day": "Saturday",
+      "shift": "morning",
+      "person": "Dev"
+    },
+    {
+      "day": "Saturday",
+      "shift": "morning",
+      "person": "Eli"
+    },
+    {
+      "day": "Saturday",
+      "shift": "evening",
+      "person": "Cara"
+    },
+    {
+      "day": "Saturday",
+      "shift": "evening",
+      "person": "Finn"
+    },
+    {
+      "day": "Sunday",
+      "shift": "morning",
+      "person": "Ben"
+    },
+    {
+      "day": "Sunday",
+      "shift": "morning",
+      "person": "Dev"
+    },
+    {
+      "day": "Sunday",
+      "shift": "morning",
+      "person": "Eli"
+    },
+    {
+      "day": "Sunday",
+      "shift": "evening",
+      "person": "Cara"
+    },
+    {
+      "day": "Sunday",
+      "shift": "evening",
+      "person": "Finn"
+    }
+  ],
+  "model_notes": "Integer cents. Minimise (weekly cap + 1) * cost_cents + largest - smallest. Spread is bounded by the weekly cap; cost strictly takes priority. Overtime hours are lower-bounded by worked hours minus contract; positive premiums make this bound tight. Optimality rests on CP-SAT's closed bound, not on the checker. A single minimum cost value does not imply a unique roster.",
+  "invocation": {
+    "component": "optimisation",
+    "op": "solve_cp",
+    "params": {
+      "variables": {
+        "Ava_Monday_morning": {
+          "lb": 0,
+          "ub": 1
+        },
+        "Ava_Monday_evening": {
+          "lb": 0,
+          "ub": 1
+        },
+        "Ava_Tuesday_morning": {
+          "lb": 0,
+          "ub": 1
+        },
+        "Ava_Tuesday_evening": {
+          "lb": 0,
+          "ub": 0
+        },
+        "Ava_Wednesday_morning": {
+          "lb": 0,
+          "ub": 1
+        },
+        "Ava_Wednesday_evening": {
+          "lb": 0,
+          "ub": 1
+        },
+        "Ava_Thursday_morning": {
+          "lb": 0,
+          "ub": 1
+        },
+        "Ava_Thursday_evening": {
+          "lb": 0,
+          "ub": 1
+        },
+        "Ava_Friday_morning": {
+          "lb": 0,
+          "ub": 1
+        },
+        "Ava_Friday_evening": {
+          "lb": 0,
+          "ub": 0
+        },
+        "Ava_Saturday_morning": {
+          "lb": 0,
+          "ub": 1
+        },
+        "Ava_Saturday_evening": {
+          "lb": 0,
+          "ub": 1
+        },
+        "Ava_Sunday_morning": {
+          "lb": 0,
+          "ub": 1
+        },
+        "Ava_Sunday_evening": {
+          "lb": 0,
+          "ub": 1
+        },
+        "overtime_hours_Ava": {
+          "lb": 0,
+          "ub": 0
+        },
+        "Ben_Monday_morning": {
+          "lb": 0,
+          "ub": 0
+        },
+        "Ben_Monday_evening": {
+          "lb": 0,
+          "ub": 1
+        },
+        "Ben_Tuesday_morning": {
+          "lb": 0,
+          "ub": 1
+        },
+        "Ben_Tuesday_evening": {
+          "lb": 0,
+          "ub": 1
+        },
+        "Ben_Wednesday_morning": {
+          "lb": 0,
+          "ub": 1
+        },
+        "Ben_Wednesday_evening": {
+          "lb": 0,
+          "ub": 1
+        },
+        "Ben_Thursday_morning": {
+          "lb": 0,
+          "ub": 0
+        },
+        "Ben_Thursday_evening": {
+          "lb": 0,
+          "ub": 1
+        },
+        "Ben_Friday_morning": {
+          "lb": 0,
+          "ub": 1
+        },
+        "Ben_Friday_evening": {
+          "lb": 0,
+          "ub": 1
+        },
+        "Ben_Saturday_morning": {
+          "lb": 0,
+          "ub": 1
+        },
+        "Ben_Saturday_evening": {
+          "lb": 0,
+          "ub": 1
+        },
+        "Ben_Sunday_morning": {
+          "lb": 0,
+          "ub": 1
+        },
+        "Ben_Sunday_evening": {
+          "lb": 0,
+          "ub": 1
+        },
+        "overtime_hours_Ben": {
+          "lb": 0,
+          "ub": 4
+        },
+        "Cara_Monday_morning": {
+          "lb": 0,
+          "ub": 1
+        },
+        "Cara_Monday_evening": {
+          "lb": 0,
+          "ub": 1
+        },
+        "Cara_Tuesday_morning": {
+          "lb": 0,
+          "ub": 1
+        },
+        "Cara_Tuesday_evening": {
+          "lb": 0,
+          "ub": 1
+        },
+        "Cara_Wednesday_morning": {
+          "lb": 0,
+          "ub": 1
+        },
+        "Cara_Wednesday_evening": {
+          "lb": 0,
+          "ub": 1
+        },
+        "Cara_Thursday_morning": {
+          "lb": 0,
+          "ub": 1
+        },
+        "Cara_Thursday_evening": {
+          "lb": 0,
+          "ub": 0
+        },
+        "Cara_Friday_morning": {
+          "lb": 0,
+          "ub": 1
+        },
+        "Cara_Friday_evening": {
+          "lb": 0,
+          "ub": 1
+        },
+        "Cara_Saturday_morning": {
+          "lb": 0,
+          "ub": 0
+        },
+        "Cara_Saturday_evening": {
+          "lb": 0,
+          "ub": 1
+        },
+        "Cara_Sunday_morning": {
+          "lb": 0,
+          "ub": 1
+        },
+        "Cara_Sunday_evening": {
+          "lb": 0,
+          "ub": 1
+        },
+        "overtime_hours_Cara": {
+          "lb": 0,
+          "ub": 4
+        },
+        "Dev_Monday_morning": {
+          "lb": 0,
+          "ub": 1
+        },
+        "Dev_Monday_evening": {
+          "lb": 0,
+          "ub": 0
+        },
+        "Dev_Tuesday_morning": {
+          "lb": 0,
+          "ub": 1
+        },
+        "Dev_Tuesday_evening": {
+          "lb": 0,
+          "ub": 0
+        },
+        "Dev_Wednesday_morning": {
+          "lb": 0,
+          "ub": 1
+        },
+        "Dev_Wednesday_evening": {
+          "lb": 0,
+          "ub": 1
+        },
+        "Dev_Thursday_morning": {
+          "lb": 0,
+          "ub": 1
+        },
+        "Dev_Thursday_evening": {
+          "lb": 0,
+          "ub": 1
+        },
+        "Dev_Friday_morning": {
+          "lb": 0,
+          "ub": 1
+        },
+        "Dev_Friday_evening": {
+          "lb": 0,
+          "ub": 1
+        },
+        "Dev_Saturday_morning": {
+          "lb": 0,
+          "ub": 1
+        },
+        "Dev_Saturday_evening": {
+          "lb": 0,
+          "ub": 1
+        },
+        "Dev_Sunday_morning": {
+          "lb": 0,
+          "ub": 1
+        },
+        "Dev_Sunday_evening": {
+          "lb": 0,
+          "ub": 0
+        },
+        "overtime_hours_Dev": {
+          "lb": 0,
+          "ub": 4
+        },
+        "Eli_Monday_morning": {
+          "lb": 0,
+          "ub": 1
+        },
+        "Eli_Monday_evening": {
+          "lb": 0,
+          "ub": 1
+        },
+        "Eli_Tuesday_morning": {
+          "lb": 0,
+          "ub": 1
+        },
+        "Eli_Tuesday_evening": {
+          "lb": 0,
+          "ub": 1
+        },
+        "Eli_Wednesday_morning": {
+          "lb": 0,
+          "ub": 1
+        },
+        "Eli_Wednesday_evening": {
+          "lb": 0,
+          "ub": 0
+        },
+        "Eli_Thursday_morning": {
+          "lb": 0,
+          "ub": 1
+        },
+        "Eli_Thursday_evening": {
+          "lb": 0,
+          "ub": 1
+        },
+        "Eli_Friday_morning": {
+          "lb": 0,
+          "ub": 0
+        },
+        "Eli_Friday_evening": {
+          "lb": 0,
+          "ub": 1
+        },
+        "Eli_Saturday_morning": {
+          "lb": 0,
+          "ub": 1
+        },
+        "Eli_Saturday_evening": {
+          "lb": 0,
+          "ub": 1
+        },
+        "Eli_Sunday_morning": {
+          "lb": 0,
+          "ub": 1
+        },
+        "Eli_Sunday_evening": {
+          "lb": 0,
+          "ub": 1
+        },
+        "overtime_hours_Eli": {
+          "lb": 0,
+          "ub": 8
+        },
+        "Finn_Monday_morning": {
+          "lb": 0,
+          "ub": 1
+        },
+        "Finn_Monday_evening": {
+          "lb": 0,
+          "ub": 1
+        },
+        "Finn_Tuesday_morning": {
+          "lb": 0,
+          "ub": 0
+        },
+        "Finn_Tuesday_evening": {
+          "lb": 0,
+          "ub": 1
+        },
+        "Finn_Wednesday_morning": {
+          "lb": 0,
+          "ub": 0
+        },
+        "Finn_Wednesday_evening": {
+          "lb": 0,
+          "ub": 1
+        },
+        "Finn_Thursday_morning": {
+          "lb": 0,
+          "ub": 0
+        },
+        "Finn_Thursday_evening": {
+          "lb": 0,
+          "ub": 1
+        },
+        "Finn_Friday_morning": {
+          "lb": 0,
+          "ub": 1
+        },
+        "Finn_Friday_evening": {
+          "lb": 0,
+          "ub": 1
+        },
+        "Finn_Saturday_morning": {
+          "lb": 0,
+          "ub": 1
+        },
+        "Finn_Saturday_evening": {
+          "lb": 0,
+          "ub": 1
+        },
+        "Finn_Sunday_morning": {
+          "lb": 0,
+          "ub": 1
+        },
+        "Finn_Sunday_evening": {
+          "lb": 0,
+          "ub": 1
+        },
+        "overtime_hours_Finn": {
+          "lb": 0,
+          "ub": 8
+        },
+        "largest": {
+          "lb": 0,
+          "ub": 5
+        },
+        "smallest": {
+          "lb": 0,
+          "ub": 5
+        }
+      },
+      "constraints": [
+        {
+          "name": "one_per_day_Ava_Monday",
+          "terms": {
+            "Ava_Monday_morning": 1,
+            "Ava_Monday_evening": 1
+          },
+          "ub": 1
+        },
+        {
+          "name": "one_per_day_Ava_Tuesday",
+          "terms": {
+            "Ava_Tuesday_morning": 1,
+            "Ava_Tuesday_evening": 1
+          },
+          "ub": 1
+        },
+        {
+          "name": "one_per_day_Ava_Wednesday",
+          "terms": {
+            "Ava_Wednesday_morning": 1,
+            "Ava_Wednesday_evening": 1
+          },
+          "ub": 1
+        },
+        {
+          "name": "one_per_day_Ava_Thursday",
+          "terms": {
+            "Ava_Thursday_morning": 1,
+            "Ava_Thursday_evening": 1
+          },
+          "ub": 1
+        },
+        {
+          "name": "one_per_day_Ava_Friday",
+          "terms": {
+            "Ava_Friday_morning": 1,
+            "Ava_Friday_evening": 1
+          },
+          "ub": 1
+        },
+        {
+          "name": "one_per_day_Ava_Saturday",
+          "terms": {
+            "Ava_Saturday_morning": 1,
+            "Ava_Saturday_evening": 1
+          },
+          "ub": 1
+        },
+        {
+          "name": "one_per_day_Ava_Sunday",
+          "terms": {
+            "Ava_Sunday_morning": 1,
+            "Ava_Sunday_evening": 1
+          },
+          "ub": 1
+        },
+        {
+          "name": "weekly_Ava",
+          "terms": {
+            "Ava_Monday_morning": 1,
+            "Ava_Monday_evening": 1,
+            "Ava_Tuesday_morning": 1,
+            "Ava_Tuesday_evening": 1,
+            "Ava_Wednesday_morning": 1,
+            "Ava_Wednesday_evening": 1,
+            "Ava_Thursday_morning": 1,
+            "Ava_Thursday_evening": 1,
+            "Ava_Friday_morning": 1,
+            "Ava_Friday_evening": 1,
+            "Ava_Saturday_morning": 1,
+            "Ava_Saturday_evening": 1,
+            "Ava_Sunday_morning": 1,
+            "Ava_Sunday_evening": 1
+          },
+          "ub": 5
+        },
+        {
+          "name": "rest_Ava_Monday",
+          "terms": {
+            "Ava_Monday_evening": 1,
+            "Ava_Tuesday_morning": 1
+          },
+          "ub": 1
+        },
+        {
+          "name": "rest_Ava_Tuesday",
+          "terms": {
+            "Ava_Tuesday_evening": 1,
+            "Ava_Wednesday_morning": 1
+          },
+          "ub": 1
+        },
+        {
+          "name": "rest_Ava_Wednesday",
+          "terms": {
+            "Ava_Wednesday_evening": 1,
+            "Ava_Thursday_morning": 1
+          },
+          "ub": 1
+        },
+        {
+          "name": "rest_Ava_Thursday",
+          "terms": {
+            "Ava_Thursday_evening": 1,
+            "Ava_Friday_morning": 1
+          },
+          "ub": 1
+        },
+        {
+          "name": "rest_Ava_Friday",
+          "terms": {
+            "Ava_Friday_evening": 1,
+            "Ava_Saturday_morning": 1
+          },
+          "ub": 1
+        },
+        {
+          "name": "rest_Ava_Saturday",
+          "terms": {
+            "Ava_Saturday_evening": 1,
+            "Ava_Sunday_morning": 1
+          },
+          "ub": 1
+        },
+        {
+          "name": "overtime_Ava",
+          "terms": {
+            "Ava_Monday_morning": 4,
+            "Ava_Monday_evening": 4,
+            "Ava_Tuesday_morning": 4,
+            "Ava_Tuesday_evening": 4,
+            "Ava_Wednesday_morning": 4,
+            "Ava_Wednesday_evening": 4,
+            "Ava_Thursday_morning": 4,
+            "Ava_Thursday_evening": 4,
+            "Ava_Friday_morning": 4,
+            "Ava_Friday_evening": 4,
+            "Ava_Saturday_morning": 4,
+            "Ava_Saturday_evening": 4,
+            "Ava_Sunday_morning": 4,
+            "Ava_Sunday_evening": 4,
+            "overtime_hours_Ava": -1
+          },
+          "ub": 20
+        },
+        {
+          "name": "largest_Ava",
+          "terms": {
+            "Ava_Monday_morning": 1,
+            "Ava_Monday_evening": 1,
+            "Ava_Tuesday_morning": 1,
+            "Ava_Tuesday_evening": 1,
+            "Ava_Wednesday_morning": 1,
+            "Ava_Wednesday_evening": 1,
+            "Ava_Thursday_morning": 1,
+            "Ava_Thursday_evening": 1,
+            "Ava_Friday_morning": 1,
+            "Ava_Friday_evening": 1,
+            "Ava_Saturday_morning": 1,
+            "Ava_Saturday_evening": 1,
+            "Ava_Sunday_morning": 1,
+            "Ava_Sunday_evening": 1,
+            "largest": -1
+          },
+          "ub": 0
+        },
+        {
+          "name": "smallest_Ava",
+          "terms": {
+            "Ava_Monday_morning": 1,
+            "Ava_Monday_evening": 1,
+            "Ava_Tuesday_morning": 1,
+            "Ava_Tuesday_evening": 1,
+            "Ava_Wednesday_morning": 1,
+            "Ava_Wednesday_evening": 1,
+            "Ava_Thursday_morning": 1,
+            "Ava_Thursday_evening": 1,
+            "Ava_Friday_morning": 1,
+            "Ava_Friday_evening": 1,
+            "Ava_Saturday_morning": 1,
+            "Ava_Saturday_evening": 1,
+            "Ava_Sunday_morning": 1,
+            "Ava_Sunday_evening": 1,
+            "smallest": -1
+          },
+          "lb": 0
+        },
+        {
+          "name": "one_per_day_Ben_Monday",
+          "terms": {
+            "Ben_Monday_morning": 1,
+            "Ben_Monday_evening": 1
+          },
+          "ub": 1
+        },
+        {
+          "name": "one_per_day_Ben_Tuesday",
+          "terms": {
+            "Ben_Tuesday_morning": 1,
+            "Ben_Tuesday_evening": 1
+          },
+          "ub": 1
+        },
+        {
+          "name": "one_per_day_Ben_Wednesday",
+          "terms": {
+            "Ben_Wednesday_morning": 1,
+            "Ben_Wednesday_evening": 1
+          },
+          "ub": 1
+        },
+        {
+          "name": "one_per_day_Ben_Thursday",
+          "terms": {
+            "Ben_Thursday_morning": 1,
+            "Ben_Thursday_evening": 1
+          },
+          "ub": 1
+        },
+        {
+          "name": "one_per_day_Ben_Friday",
+          "terms": {
+            "Ben_Friday_morning": 1,
+            "Ben_Friday_evening": 1
+          },
+          "ub": 1
+        },
+        {
+          "name": "one_per_day_Ben_Saturday",
+          "terms": {
+            "Ben_Saturday_morning": 1,
+            "Ben_Saturday_evening": 1
+          },
+          "ub": 1
+        },
+        {
+          "name": "one_per_day_Ben_Sunday",
+          "terms": {
+            "Ben_Sunday_morning": 1,
+            "Ben_Sunday_evening": 1
+          },
+          "ub": 1
+        },
+        {
+          "name": "weekly_Ben",
+          "terms": {
+            "Ben_Monday_morning": 1,
+            "Ben_Monday_evening": 1,
+            "Ben_Tuesday_morning": 1,
+            "Ben_Tuesday_evening": 1,
+            "Ben_Wednesday_morning": 1,
+            "Ben_Wednesday_evening": 1,
+            "Ben_Thursday_morning": 1,
+            "Ben_Thursday_evening": 1,
+            "Ben_Friday_morning": 1,
+            "Ben_Friday_evening": 1,
+            "Ben_Saturday_morning": 1,
+            "Ben_Saturday_evening": 1,
+            "Ben_Sunday_morning": 1,
+            "Ben_Sunday_evening": 1
+          },
+          "ub": 5
+        },
+        {
+          "name": "rest_Ben_Monday",
+          "terms": {
+            "Ben_Monday_evening": 1,
+            "Ben_Tuesday_morning": 1
+          },
+          "ub": 1
+        },
+        {
+          "name": "rest_Ben_Tuesday",
+          "terms": {
+            "Ben_Tuesday_evening": 1,
+            "Ben_Wednesday_morning": 1
+          },
+          "ub": 1
+        },
+        {
+          "name": "rest_Ben_Wednesday",
+          "terms": {
+            "Ben_Wednesday_evening": 1,
+            "Ben_Thursday_morning": 1
+          },
+          "ub": 1
+        },
+        {
+          "name": "rest_Ben_Thursday",
+          "terms": {
+            "Ben_Thursday_evening": 1,
+            "Ben_Friday_morning": 1
+          },
+          "ub": 1
+        },
+        {
+          "name": "rest_Ben_Friday",
+          "terms": {
+            "Ben_Friday_evening": 1,
+            "Ben_Saturday_morning": 1
+          },
+          "ub": 1
+        },
+        {
+          "name": "rest_Ben_Saturday",
+          "terms": {
+            "Ben_Saturday_evening": 1,
+            "Ben_Sunday_morning": 1
+          },
+          "ub": 1
+        },
+        {
+          "name": "overtime_Ben",
+          "terms": {
+            "Ben_Monday_morning": 4,
+            "Ben_Monday_evening": 4,
+            "Ben_Tuesday_morning": 4,
+            "Ben_Tuesday_evening": 4,
+            "Ben_Wednesday_morning": 4,
+            "Ben_Wednesday_evening": 4,
+            "Ben_Thursday_morning": 4,
+            "Ben_Thursday_evening": 4,
+            "Ben_Friday_morning": 4,
+            "Ben_Friday_evening": 4,
+            "Ben_Saturday_morning": 4,
+            "Ben_Saturday_evening": 4,
+            "Ben_Sunday_morning": 4,
+            "Ben_Sunday_evening": 4,
+            "overtime_hours_Ben": -1
+          },
+          "ub": 16
+        },
+        {
+          "name": "largest_Ben",
+          "terms": {
+            "Ben_Monday_morning": 1,
+            "Ben_Monday_evening": 1,
+            "Ben_Tuesday_morning": 1,
+            "Ben_Tuesday_evening": 1,
+            "Ben_Wednesday_morning": 1,
+            "Ben_Wednesday_evening": 1,
+            "Ben_Thursday_morning": 1,
+            "Ben_Thursday_evening": 1,
+            "Ben_Friday_morning": 1,
+            "Ben_Friday_evening": 1,
+            "Ben_Saturday_morning": 1,
+            "Ben_Saturday_evening": 1,
+            "Ben_Sunday_morning": 1,
+            "Ben_Sunday_evening": 1,
+            "largest": -1
+          },
+          "ub": 0
+        },
+        {
+          "name": "smallest_Ben",
+          "terms": {
+            "Ben_Monday_morning": 1,
+            "Ben_Monday_evening": 1,
+            "Ben_Tuesday_morning": 1,
+            "Ben_Tuesday_evening": 1,
+            "Ben_Wednesday_morning": 1,
+            "Ben_Wednesday_evening": 1,
+            "Ben_Thursday_morning": 1,
+            "Ben_Thursday_evening": 1,
+            "Ben_Friday_morning": 1,
+            "Ben_Friday_evening": 1,
+            "Ben_Saturday_morning": 1,
+            "Ben_Saturday_evening": 1,
+            "Ben_Sunday_morning": 1,
+            "Ben_Sunday_evening": 1,
+            "smallest": -1
+          },
+          "lb": 0
+        },
+        {
+          "name": "one_per_day_Cara_Monday",
+          "terms": {
+            "Cara_Monday_morning": 1,
+            "Cara_Monday_evening": 1
+          },
+          "ub": 1
+        },
+        {
+          "name": "one_per_day_Cara_Tuesday",
+          "terms": {
+            "Cara_Tuesday_morning": 1,
+            "Cara_Tuesday_evening": 1
+          },
+          "ub": 1
+        },
+        {
+          "name": "one_per_day_Cara_Wednesday",
+          "terms": {
+            "Cara_Wednesday_morning": 1,
+            "Cara_Wednesday_evening": 1
+          },
+          "ub": 1
+        },
+        {
+          "name": "one_per_day_Cara_Thursday",
+          "terms": {
+            "Cara_Thursday_morning": 1,
+            "Cara_Thursday_evening": 1
+          },
+          "ub": 1
+        },
+        {
+          "name": "one_per_day_Cara_Friday",
+          "terms": {
+            "Cara_Friday_morning": 1,
+            "Cara_Friday_evening": 1
+          },
+          "ub": 1
+        },
+        {
+          "name": "one_per_day_Cara_Saturday",
+          "terms": {
+            "Cara_Saturday_morning": 1,
+            "Cara_Saturday_evening": 1
+          },
+          "ub": 1
+        },
+        {
+          "name": "one_per_day_Cara_Sunday",
+          "terms": {
+            "Cara_Sunday_morning": 1,
+            "Cara_Sunday_evening": 1
+          },
+          "ub": 1
+        },
+        {
+          "name": "weekly_Cara",
+          "terms": {
+            "Cara_Monday_morning": 1,
+            "Cara_Monday_evening": 1,
+            "Cara_Tuesday_morning": 1,
+            "Cara_Tuesday_evening": 1,
+            "Cara_Wednesday_morning": 1,
+            "Cara_Wednesday_evening": 1,
+            "Cara_Thursday_morning": 1,
+            "Cara_Thursday_evening": 1,
+            "Cara_Friday_morning": 1,
+            "Cara_Friday_evening": 1,
+            "Cara_Saturday_morning": 1,
+            "Cara_Saturday_evening": 1,
+            "Cara_Sunday_morning": 1,
+            "Cara_Sunday_evening": 1
+          },
+          "ub": 5
+        },
+        {
+          "name": "rest_Cara_Monday",
+          "terms": {
+            "Cara_Monday_evening": 1,
+            "Cara_Tuesday_morning": 1
+          },
+          "ub": 1
+        },
+        {
+          "name": "rest_Cara_Tuesday",
+          "terms": {
+            "Cara_Tuesday_evening": 1,
+            "Cara_Wednesday_morning": 1
+          },
+          "ub": 1
+        },
+        {
+          "name": "rest_Cara_Wednesday",
+          "terms": {
+            "Cara_Wednesday_evening": 1,
+            "Cara_Thursday_morning": 1
+          },
+          "ub": 1
+        },
+        {
+          "name": "rest_Cara_Thursday",
+          "terms": {
+            "Cara_Thursday_evening": 1,
+            "Cara_Friday_morning": 1
+          },
+          "ub": 1
+        },
+        {
+          "name": "rest_Cara_Friday",
+          "terms": {
+            "Cara_Friday_evening": 1,
+            "Cara_Saturday_morning": 1
+          },
+          "ub": 1
+        },
+        {
+          "name": "rest_Cara_Saturday",
+          "terms": {
+            "Cara_Saturday_evening": 1,
+            "Cara_Sunday_morning": 1
+          },
+          "ub": 1
+        },
+        {
+          "name": "overtime_Cara",
+          "terms": {
+            "Cara_Monday_morning": 4,
+            "Cara_Monday_evening": 4,
+            "Cara_Tuesday_morning": 4,
+            "Cara_Tuesday_evening": 4,
+            "Cara_Wednesday_morning": 4,
+            "Cara_Wednesday_evening": 4,
+            "Cara_Thursday_morning": 4,
+            "Cara_Thursday_evening": 4,
+            "Cara_Friday_morning": 4,
+            "Cara_Friday_evening": 4,
+            "Cara_Saturday_morning": 4,
+            "Cara_Saturday_evening": 4,
+            "Cara_Sunday_morning": 4,
+            "Cara_Sunday_evening": 4,
+            "overtime_hours_Cara": -1
+          },
+          "ub": 16
+        },
+        {
+          "name": "largest_Cara",
+          "terms": {
+            "Cara_Monday_morning": 1,
+            "Cara_Monday_evening": 1,
+            "Cara_Tuesday_morning": 1,
+            "Cara_Tuesday_evening": 1,
+            "Cara_Wednesday_morning": 1,
+            "Cara_Wednesday_evening": 1,
+            "Cara_Thursday_morning": 1,
+            "Cara_Thursday_evening": 1,
+            "Cara_Friday_morning": 1,
+            "Cara_Friday_evening": 1,
+            "Cara_Saturday_morning": 1,
+            "Cara_Saturday_evening": 1,
+            "Cara_Sunday_morning": 1,
+            "Cara_Sunday_evening": 1,
+            "largest": -1
+          },
+          "ub": 0
+        },
+        {
+          "name": "smallest_Cara",
+          "terms": {
+            "Cara_Monday_morning": 1,
+            "Cara_Monday_evening": 1,
+            "Cara_Tuesday_morning": 1,
+            "Cara_Tuesday_evening": 1,
+            "Cara_Wednesday_morning": 1,
+            "Cara_Wednesday_evening": 1,
+            "Cara_Thursday_morning": 1,
+            "Cara_Thursday_evening": 1,
+            "Cara_Friday_morning": 1,
+            "Cara_Friday_evening": 1,
+            "Cara_Saturday_morning": 1,
+            "Cara_Saturday_evening": 1,
+            "Cara_Sunday_morning": 1,
+            "Cara_Sunday_evening": 1,
+            "smallest": -1
+          },
+          "lb": 0
+        },
+        {
+          "name": "one_per_day_Dev_Monday",
+          "terms": {
+            "Dev_Monday_morning": 1,
+            "Dev_Monday_evening": 1
+          },
+          "ub": 1
+        },
+        {
+          "name": "one_per_day_Dev_Tuesday",
+          "terms": {
+            "Dev_Tuesday_morning": 1,
+            "Dev_Tuesday_evening": 1
+          },
+          "ub": 1
+        },
+        {
+          "name": "one_per_day_Dev_Wednesday",
+          "terms": {
+            "Dev_Wednesday_morning": 1,
+            "Dev_Wednesday_evening": 1
+          },
+          "ub": 1
+        },
+        {
+          "name": "one_per_day_Dev_Thursday",
+          "terms": {
+            "Dev_Thursday_morning": 1,
+            "Dev_Thursday_evening": 1
+          },
+          "ub": 1
+        },
+        {
+          "name": "one_per_day_Dev_Friday",
+          "terms": {
+            "Dev_Friday_morning": 1,
+            "Dev_Friday_evening": 1
+          },
+          "ub": 1
+        },
+        {
+          "name": "one_per_day_Dev_Saturday",
+          "terms": {
+            "Dev_Saturday_morning": 1,
+            "Dev_Saturday_evening": 1
+          },
+          "ub": 1
+        },
+        {
+          "name": "one_per_day_Dev_Sunday",
+          "terms": {
+            "Dev_Sunday_morning": 1,
+            "Dev_Sunday_evening": 1
+          },
+          "ub": 1
+        },
+        {
+          "name": "weekly_Dev",
+          "terms": {
+            "Dev_Monday_morning": 1,
+            "Dev_Monday_evening": 1,
+            "Dev_Tuesday_morning": 1,
+            "Dev_Tuesday_evening": 1,
+            "Dev_Wednesday_morning": 1,
+            "Dev_Wednesday_evening": 1,
+            "Dev_Thursday_morning": 1,
+            "Dev_Thursday_evening": 1,
+            "Dev_Friday_morning": 1,
+            "Dev_Friday_evening": 1,
+            "Dev_Saturday_morning": 1,
+            "Dev_Saturday_evening": 1,
+            "Dev_Sunday_morning": 1,
+            "Dev_Sunday_evening": 1
+          },
+          "ub": 5
+        },
+        {
+          "name": "rest_Dev_Monday",
+          "terms": {
+            "Dev_Monday_evening": 1,
+            "Dev_Tuesday_morning": 1
+          },
+          "ub": 1
+        },
+        {
+          "name": "rest_Dev_Tuesday",
+          "terms": {
+            "Dev_Tuesday_evening": 1,
+            "Dev_Wednesday_morning": 1
+          },
+          "ub": 1
+        },
+        {
+          "name": "rest_Dev_Wednesday",
+          "terms": {
+            "Dev_Wednesday_evening": 1,
+            "Dev_Thursday_morning": 1
+          },
+          "ub": 1
+        },
+        {
+          "name": "rest_Dev_Thursday",
+          "terms": {
+            "Dev_Thursday_evening": 1,
+            "Dev_Friday_morning": 1
+          },
+          "ub": 1
+        },
+        {
+          "name": "rest_Dev_Friday",
+          "terms": {
+            "Dev_Friday_evening": 1,
+            "Dev_Saturday_morning": 1
+          },
+          "ub": 1
+        },
+        {
+          "name": "rest_Dev_Saturday",
+          "terms": {
+            "Dev_Saturday_evening": 1,
+            "Dev_Sunday_morning": 1
+          },
+          "ub": 1
+        },
+        {
+          "name": "overtime_Dev",
+          "terms": {
+            "Dev_Monday_morning": 4,
+            "Dev_Monday_evening": 4,
+            "Dev_Tuesday_morning": 4,
+            "Dev_Tuesday_evening": 4,
+            "Dev_Wednesday_morning": 4,
+            "Dev_Wednesday_evening": 4,
+            "Dev_Thursday_morning": 4,
+            "Dev_Thursday_evening": 4,
+            "Dev_Friday_morning": 4,
+            "Dev_Friday_evening": 4,
+            "Dev_Saturday_morning": 4,
+            "Dev_Saturday_evening": 4,
+            "Dev_Sunday_morning": 4,
+            "Dev_Sunday_evening": 4,
+            "overtime_hours_Dev": -1
+          },
+          "ub": 16
+        },
+        {
+          "name": "largest_Dev",
+          "terms": {
+            "Dev_Monday_morning": 1,
+            "Dev_Monday_evening": 1,
+            "Dev_Tuesday_morning": 1,
+            "Dev_Tuesday_evening": 1,
+            "Dev_Wednesday_morning": 1,
+            "Dev_Wednesday_evening": 1,
+            "Dev_Thursday_morning": 1,
+            "Dev_Thursday_evening": 1,
+            "Dev_Friday_morning": 1,
+            "Dev_Friday_evening": 1,
+            "Dev_Saturday_morning": 1,
+            "Dev_Saturday_evening": 1,
+            "Dev_Sunday_morning": 1,
+            "Dev_Sunday_evening": 1,
+            "largest": -1
+          },
+          "ub": 0
+        },
+        {
+          "name": "smallest_Dev",
+          "terms": {
+            "Dev_Monday_morning": 1,
+            "Dev_Monday_evening": 1,
+            "Dev_Tuesday_morning": 1,
+            "Dev_Tuesday_evening": 1,
+            "Dev_Wednesday_morning": 1,
+            "Dev_Wednesday_evening": 1,
+            "Dev_Thursday_morning": 1,
+            "Dev_Thursday_evening": 1,
+            "Dev_Friday_morning": 1,
+            "Dev_Friday_evening": 1,
+            "Dev_Saturday_morning": 1,
+            "Dev_Saturday_evening": 1,
+            "Dev_Sunday_morning": 1,
+            "Dev_Sunday_evening": 1,
+            "smallest": -1
+          },
+          "lb": 0
+        },
+        {
+          "name": "one_per_day_Eli_Monday",
+          "terms": {
+            "Eli_Monday_morning": 1,
+            "Eli_Monday_evening": 1
+          },
+          "ub": 1
+        },
+        {
+          "name": "one_per_day_Eli_Tuesday",
+          "terms": {
+            "Eli_Tuesday_morning": 1,
+            "Eli_Tuesday_evening": 1
+          },
+          "ub": 1
+        },
+        {
+          "name": "one_per_day_Eli_Wednesday",
+          "terms": {
+            "Eli_Wednesday_morning": 1,
+            "Eli_Wednesday_evening": 1
+          },
+          "ub": 1
+        },
+        {
+          "name": "one_per_day_Eli_Thursday",
+          "terms": {
+            "Eli_Thursday_morning": 1,
+            "Eli_Thursday_evening": 1
+          },
+          "ub": 1
+        },
+        {
+          "name": "one_per_day_Eli_Friday",
+          "terms": {
+            "Eli_Friday_morning": 1,
+            "Eli_Friday_evening": 1
+          },
+          "ub": 1
+        },
+        {
+          "name": "one_per_day_Eli_Saturday",
+          "terms": {
+            "Eli_Saturday_morning": 1,
+            "Eli_Saturday_evening": 1
+          },
+          "ub": 1
+        },
+        {
+          "name": "one_per_day_Eli_Sunday",
+          "terms": {
+            "Eli_Sunday_morning": 1,
+            "Eli_Sunday_evening": 1
+          },
+          "ub": 1
+        },
+        {
+          "name": "weekly_Eli",
+          "terms": {
+            "Eli_Monday_morning": 1,
+            "Eli_Monday_evening": 1,
+            "Eli_Tuesday_morning": 1,
+            "Eli_Tuesday_evening": 1,
+            "Eli_Wednesday_morning": 1,
+            "Eli_Wednesday_evening": 1,
+            "Eli_Thursday_morning": 1,
+            "Eli_Thursday_evening": 1,
+            "Eli_Friday_morning": 1,
+            "Eli_Friday_evening": 1,
+            "Eli_Saturday_morning": 1,
+            "Eli_Saturday_evening": 1,
+            "Eli_Sunday_morning": 1,
+            "Eli_Sunday_evening": 1
+          },
+          "ub": 5
+        },
+        {
+          "name": "rest_Eli_Monday",
+          "terms": {
+            "Eli_Monday_evening": 1,
+            "Eli_Tuesday_morning": 1
+          },
+          "ub": 1
+        },
+        {
+          "name": "rest_Eli_Tuesday",
+          "terms": {
+            "Eli_Tuesday_evening": 1,
+            "Eli_Wednesday_morning": 1
+          },
+          "ub": 1
+        },
+        {
+          "name": "rest_Eli_Wednesday",
+          "terms": {
+            "Eli_Wednesday_evening": 1,
+            "Eli_Thursday_morning": 1
+          },
+          "ub": 1
+        },
+        {
+          "name": "rest_Eli_Thursday",
+          "terms": {
+            "Eli_Thursday_evening": 1,
+            "Eli_Friday_morning": 1
+          },
+          "ub": 1
+        },
+        {
+          "name": "rest_Eli_Friday",
+          "terms": {
+            "Eli_Friday_evening": 1,
+            "Eli_Saturday_morning": 1
+          },
+          "ub": 1
+        },
+        {
+          "name": "rest_Eli_Saturday",
+          "terms": {
+            "Eli_Saturday_evening": 1,
+            "Eli_Sunday_morning": 1
+          },
+          "ub": 1
+        },
+        {
+          "name": "overtime_Eli",
+          "terms": {
+            "Eli_Monday_morning": 4,
+            "Eli_Monday_evening": 4,
+            "Eli_Tuesday_morning": 4,
+            "Eli_Tuesday_evening": 4,
+            "Eli_Wednesday_morning": 4,
+            "Eli_Wednesday_evening": 4,
+            "Eli_Thursday_morning": 4,
+            "Eli_Thursday_evening": 4,
+            "Eli_Friday_morning": 4,
+            "Eli_Friday_evening": 4,
+            "Eli_Saturday_morning": 4,
+            "Eli_Saturday_evening": 4,
+            "Eli_Sunday_morning": 4,
+            "Eli_Sunday_evening": 4,
+            "overtime_hours_Eli": -1
+          },
+          "ub": 12
+        },
+        {
+          "name": "largest_Eli",
+          "terms": {
+            "Eli_Monday_morning": 1,
+            "Eli_Monday_evening": 1,
+            "Eli_Tuesday_morning": 1,
+            "Eli_Tuesday_evening": 1,
+            "Eli_Wednesday_morning": 1,
+            "Eli_Wednesday_evening": 1,
+            "Eli_Thursday_morning": 1,
+            "Eli_Thursday_evening": 1,
+            "Eli_Friday_morning": 1,
+            "Eli_Friday_evening": 1,
+            "Eli_Saturday_morning": 1,
+            "Eli_Saturday_evening": 1,
+            "Eli_Sunday_morning": 1,
+            "Eli_Sunday_evening": 1,
+            "largest": -1
+          },
+          "ub": 0
+        },
+        {
+          "name": "smallest_Eli",
+          "terms": {
+            "Eli_Monday_morning": 1,
+            "Eli_Monday_evening": 1,
+            "Eli_Tuesday_morning": 1,
+            "Eli_Tuesday_evening": 1,
+            "Eli_Wednesday_morning": 1,
+            "Eli_Wednesday_evening": 1,
+            "Eli_Thursday_morning": 1,
+            "Eli_Thursday_evening": 1,
+            "Eli_Friday_morning": 1,
+            "Eli_Friday_evening": 1,
+            "Eli_Saturday_morning": 1,
+            "Eli_Saturday_evening": 1,
+            "Eli_Sunday_morning": 1,
+            "Eli_Sunday_evening": 1,
+            "smallest": -1
+          },
+          "lb": 0
+        },
+        {
+          "name": "one_per_day_Finn_Monday",
+          "terms": {
+            "Finn_Monday_morning": 1,
+            "Finn_Monday_evening": 1
+          },
+          "ub": 1
+        },
+        {
+          "name": "one_per_day_Finn_Tuesday",
+          "terms": {
+            "Finn_Tuesday_morning": 1,
+            "Finn_Tuesday_evening": 1
+          },
+          "ub": 1
+        },
+        {
+          "name": "one_per_day_Finn_Wednesday",
+          "terms": {
+            "Finn_Wednesday_morning": 1,
+            "Finn_Wednesday_evening": 1
+          },
+          "ub": 1
+        },
+        {
+          "name": "one_per_day_Finn_Thursday",
+          "terms": {
+            "Finn_Thursday_morning": 1,
+            "Finn_Thursday_evening": 1
+          },
+          "ub": 1
+        },
+        {
+          "name": "one_per_day_Finn_Friday",
+          "terms": {
+            "Finn_Friday_morning": 1,
+            "Finn_Friday_evening": 1
+          },
+          "ub": 1
+        },
+        {
+          "name": "one_per_day_Finn_Saturday",
+          "terms": {
+            "Finn_Saturday_morning": 1,
+            "Finn_Saturday_evening": 1
+          },
+          "ub": 1
+        },
+        {
+          "name": "one_per_day_Finn_Sunday",
+          "terms": {
+            "Finn_Sunday_morning": 1,
+            "Finn_Sunday_evening": 1
+          },
+          "ub": 1
+        },
+        {
+          "name": "weekly_Finn",
+          "terms": {
+            "Finn_Monday_morning": 1,
+            "Finn_Monday_evening": 1,
+            "Finn_Tuesday_morning": 1,
+            "Finn_Tuesday_evening": 1,
+            "Finn_Wednesday_morning": 1,
+            "Finn_Wednesday_evening": 1,
+            "Finn_Thursday_morning": 1,
+            "Finn_Thursday_evening": 1,
+            "Finn_Friday_morning": 1,
+            "Finn_Friday_evening": 1,
+            "Finn_Saturday_morning": 1,
+            "Finn_Saturday_evening": 1,
+            "Finn_Sunday_morning": 1,
+            "Finn_Sunday_evening": 1
+          },
+          "ub": 5
+        },
+        {
+          "name": "rest_Finn_Monday",
+          "terms": {
+            "Finn_Monday_evening": 1,
+            "Finn_Tuesday_morning": 1
+          },
+          "ub": 1
+        },
+        {
+          "name": "rest_Finn_Tuesday",
+          "terms": {
+            "Finn_Tuesday_evening": 1,
+            "Finn_Wednesday_morning": 1
+          },
+          "ub": 1
+        },
+        {
+          "name": "rest_Finn_Wednesday",
+          "terms": {
+            "Finn_Wednesday_evening": 1,
+            "Finn_Thursday_morning": 1
+          },
+          "ub": 1
+        },
+        {
+          "name": "rest_Finn_Thursday",
+          "terms": {
+            "Finn_Thursday_evening": 1,
+            "Finn_Friday_morning": 1
+          },
+          "ub": 1
+        },
+        {
+          "name": "rest_Finn_Friday",
+          "terms": {
+            "Finn_Friday_evening": 1,
+            "Finn_Saturday_morning": 1
+          },
+          "ub": 1
+        },
+        {
+          "name": "rest_Finn_Saturday",
+          "terms": {
+            "Finn_Saturday_evening": 1,
+            "Finn_Sunday_morning": 1
+          },
+          "ub": 1
+        },
+        {
+          "name": "overtime_Finn",
+          "terms": {
+            "Finn_Monday_morning": 4,
+            "Finn_Monday_evening": 4,
+            "Finn_Tuesday_morning": 4,
+            "Finn_Tuesday_evening": 4,
+            "Finn_Wednesday_morning": 4,
+            "Finn_Wednesday_evening": 4,
+            "Finn_Thursday_morning": 4,
+            "Finn_Thursday_evening": 4,
+            "Finn_Friday_morning": 4,
+            "Finn_Friday_evening": 4,
+            "Finn_Saturday_morning": 4,
+            "Finn_Saturday_evening": 4,
+            "Finn_Sunday_morning": 4,
+            "Finn_Sunday_evening": 4,
+            "overtime_hours_Finn": -1
+          },
+          "ub": 12
+        },
+        {
+          "name": "largest_Finn",
+          "terms": {
+            "Finn_Monday_morning": 1,
+            "Finn_Monday_evening": 1,
+            "Finn_Tuesday_morning": 1,
+            "Finn_Tuesday_evening": 1,
+            "Finn_Wednesday_morning": 1,
+            "Finn_Wednesday_evening": 1,
+            "Finn_Thursday_morning": 1,
+            "Finn_Thursday_evening": 1,
+            "Finn_Friday_morning": 1,
+            "Finn_Friday_evening": 1,
+            "Finn_Saturday_morning": 1,
+            "Finn_Saturday_evening": 1,
+            "Finn_Sunday_morning": 1,
+            "Finn_Sunday_evening": 1,
+            "largest": -1
+          },
+          "ub": 0
+        },
+        {
+          "name": "smallest_Finn",
+          "terms": {
+            "Finn_Monday_morning": 1,
+            "Finn_Monday_evening": 1,
+            "Finn_Tuesday_morning": 1,
+            "Finn_Tuesday_evening": 1,
+            "Finn_Wednesday_morning": 1,
+            "Finn_Wednesday_evening": 1,
+            "Finn_Thursday_morning": 1,
+            "Finn_Thursday_evening": 1,
+            "Finn_Friday_morning": 1,
+            "Finn_Friday_evening": 1,
+            "Finn_Saturday_morning": 1,
+            "Finn_Saturday_evening": 1,
+            "Finn_Sunday_morning": 1,
+            "Finn_Sunday_evening": 1,
+            "smallest": -1
+          },
+          "lb": 0
+        },
+        {
+          "name": "cover_Monday_morning",
+          "terms": {
+            "Ava_Monday_morning": 1,
+            "Ben_Monday_morning": 1,
+            "Cara_Monday_morning": 1,
+            "Dev_Monday_morning": 1,
+            "Eli_Monday_morning": 1,
+            "Finn_Monday_morning": 1
+          },
+          "lb": 2,
+          "ub": 2
+        },
+        {
+          "name": "barista_Monday_morning",
+          "terms": {
+            "Ava_Monday_morning": 1,
+            "Ben_Monday_morning": 1,
+            "Cara_Monday_morning": 1
+          },
+          "lb": 1
+        },
+        {
+          "name": "cover_Monday_evening",
+          "terms": {
+            "Ava_Monday_evening": 1,
+            "Ben_Monday_evening": 1,
+            "Cara_Monday_evening": 1,
+            "Dev_Monday_evening": 1,
+            "Eli_Monday_evening": 1,
+            "Finn_Monday_evening": 1
+          },
+          "lb": 1,
+          "ub": 1
+        },
+        {
+          "name": "barista_Monday_evening",
+          "terms": {
+            "Ava_Monday_evening": 1,
+            "Ben_Monday_evening": 1,
+            "Cara_Monday_evening": 1
+          },
+          "lb": 1
+        },
+        {
+          "name": "cover_Tuesday_morning",
+          "terms": {
+            "Ava_Tuesday_morning": 1,
+            "Ben_Tuesday_morning": 1,
+            "Cara_Tuesday_morning": 1,
+            "Dev_Tuesday_morning": 1,
+            "Eli_Tuesday_morning": 1,
+            "Finn_Tuesday_morning": 1
+          },
+          "lb": 2,
+          "ub": 2
+        },
+        {
+          "name": "barista_Tuesday_morning",
+          "terms": {
+            "Ava_Tuesday_morning": 1,
+            "Ben_Tuesday_morning": 1,
+            "Cara_Tuesday_morning": 1
+          },
+          "lb": 1
+        },
+        {
+          "name": "cover_Tuesday_evening",
+          "terms": {
+            "Ava_Tuesday_evening": 1,
+            "Ben_Tuesday_evening": 1,
+            "Cara_Tuesday_evening": 1,
+            "Dev_Tuesday_evening": 1,
+            "Eli_Tuesday_evening": 1,
+            "Finn_Tuesday_evening": 1
+          },
+          "lb": 1,
+          "ub": 1
+        },
+        {
+          "name": "barista_Tuesday_evening",
+          "terms": {
+            "Ava_Tuesday_evening": 1,
+            "Ben_Tuesday_evening": 1,
+            "Cara_Tuesday_evening": 1
+          },
+          "lb": 1
+        },
+        {
+          "name": "cover_Wednesday_morning",
+          "terms": {
+            "Ava_Wednesday_morning": 1,
+            "Ben_Wednesday_morning": 1,
+            "Cara_Wednesday_morning": 1,
+            "Dev_Wednesday_morning": 1,
+            "Eli_Wednesday_morning": 1,
+            "Finn_Wednesday_morning": 1
+          },
+          "lb": 2,
+          "ub": 2
+        },
+        {
+          "name": "barista_Wednesday_morning",
+          "terms": {
+            "Ava_Wednesday_morning": 1,
+            "Ben_Wednesday_morning": 1,
+            "Cara_Wednesday_morning": 1
+          },
+          "lb": 1
+        },
+        {
+          "name": "cover_Wednesday_evening",
+          "terms": {
+            "Ava_Wednesday_evening": 1,
+            "Ben_Wednesday_evening": 1,
+            "Cara_Wednesday_evening": 1,
+            "Dev_Wednesday_evening": 1,
+            "Eli_Wednesday_evening": 1,
+            "Finn_Wednesday_evening": 1
+          },
+          "lb": 1,
+          "ub": 1
+        },
+        {
+          "name": "barista_Wednesday_evening",
+          "terms": {
+            "Ava_Wednesday_evening": 1,
+            "Ben_Wednesday_evening": 1,
+            "Cara_Wednesday_evening": 1
+          },
+          "lb": 1
+        },
+        {
+          "name": "cover_Thursday_morning",
+          "terms": {
+            "Ava_Thursday_morning": 1,
+            "Ben_Thursday_morning": 1,
+            "Cara_Thursday_morning": 1,
+            "Dev_Thursday_morning": 1,
+            "Eli_Thursday_morning": 1,
+            "Finn_Thursday_morning": 1
+          },
+          "lb": 2,
+          "ub": 2
+        },
+        {
+          "name": "barista_Thursday_morning",
+          "terms": {
+            "Ava_Thursday_morning": 1,
+            "Ben_Thursday_morning": 1,
+            "Cara_Thursday_morning": 1
+          },
+          "lb": 1
+        },
+        {
+          "name": "cover_Thursday_evening",
+          "terms": {
+            "Ava_Thursday_evening": 1,
+            "Ben_Thursday_evening": 1,
+            "Cara_Thursday_evening": 1,
+            "Dev_Thursday_evening": 1,
+            "Eli_Thursday_evening": 1,
+            "Finn_Thursday_evening": 1
+          },
+          "lb": 1,
+          "ub": 1
+        },
+        {
+          "name": "barista_Thursday_evening",
+          "terms": {
+            "Ava_Thursday_evening": 1,
+            "Ben_Thursday_evening": 1,
+            "Cara_Thursday_evening": 1
+          },
+          "lb": 1
+        },
+        {
+          "name": "cover_Friday_morning",
+          "terms": {
+            "Ava_Friday_morning": 1,
+            "Ben_Friday_morning": 1,
+            "Cara_Friday_morning": 1,
+            "Dev_Friday_morning": 1,
+            "Eli_Friday_morning": 1,
+            "Finn_Friday_morning": 1
+          },
+          "lb": 2,
+          "ub": 2
+        },
+        {
+          "name": "barista_Friday_morning",
+          "terms": {
+            "Ava_Friday_morning": 1,
+            "Ben_Friday_morning": 1,
+            "Cara_Friday_morning": 1
+          },
+          "lb": 1
+        },
+        {
+          "name": "cover_Friday_evening",
+          "terms": {
+            "Ava_Friday_evening": 1,
+            "Ben_Friday_evening": 1,
+            "Cara_Friday_evening": 1,
+            "Dev_Friday_evening": 1,
+            "Eli_Friday_evening": 1,
+            "Finn_Friday_evening": 1
+          },
+          "lb": 1,
+          "ub": 1
+        },
+        {
+          "name": "barista_Friday_evening",
+          "terms": {
+            "Ava_Friday_evening": 1,
+            "Ben_Friday_evening": 1,
+            "Cara_Friday_evening": 1
+          },
+          "lb": 1
+        },
+        {
+          "name": "cover_Saturday_morning",
+          "terms": {
+            "Ava_Saturday_morning": 1,
+            "Ben_Saturday_morning": 1,
+            "Cara_Saturday_morning": 1,
+            "Dev_Saturday_morning": 1,
+            "Eli_Saturday_morning": 1,
+            "Finn_Saturday_morning": 1
+          },
+          "lb": 3,
+          "ub": 3
+        },
+        {
+          "name": "barista_Saturday_morning",
+          "terms": {
+            "Ava_Saturday_morning": 1,
+            "Ben_Saturday_morning": 1,
+            "Cara_Saturday_morning": 1
+          },
+          "lb": 1
+        },
+        {
+          "name": "cover_Saturday_evening",
+          "terms": {
+            "Ava_Saturday_evening": 1,
+            "Ben_Saturday_evening": 1,
+            "Cara_Saturday_evening": 1,
+            "Dev_Saturday_evening": 1,
+            "Eli_Saturday_evening": 1,
+            "Finn_Saturday_evening": 1
+          },
+          "lb": 2,
+          "ub": 2
+        },
+        {
+          "name": "barista_Saturday_evening",
+          "terms": {
+            "Ava_Saturday_evening": 1,
+            "Ben_Saturday_evening": 1,
+            "Cara_Saturday_evening": 1
+          },
+          "lb": 1
+        },
+        {
+          "name": "cover_Sunday_morning",
+          "terms": {
+            "Ava_Sunday_morning": 1,
+            "Ben_Sunday_morning": 1,
+            "Cara_Sunday_morning": 1,
+            "Dev_Sunday_morning": 1,
+            "Eli_Sunday_morning": 1,
+            "Finn_Sunday_morning": 1
+          },
+          "lb": 3,
+          "ub": 3
+        },
+        {
+          "name": "barista_Sunday_morning",
+          "terms": {
+            "Ava_Sunday_morning": 1,
+            "Ben_Sunday_morning": 1,
+            "Cara_Sunday_morning": 1
+          },
+          "lb": 1
+        },
+        {
+          "name": "cover_Sunday_evening",
+          "terms": {
+            "Ava_Sunday_evening": 1,
+            "Ben_Sunday_evening": 1,
+            "Cara_Sunday_evening": 1,
+            "Dev_Sunday_evening": 1,
+            "Eli_Sunday_evening": 1,
+            "Finn_Sunday_evening": 1
+          },
+          "lb": 2,
+          "ub": 2
+        },
+        {
+          "name": "barista_Sunday_evening",
+          "terms": {
+            "Ava_Sunday_evening": 1,
+            "Ben_Sunday_evening": 1,
+            "Cara_Sunday_evening": 1
+          },
+          "lb": 1
+        }
+      ],
+      "objective": {
+        "Ava_Monday_morning": 57600,
+        "Ava_Monday_evening": 57600,
+        "Ava_Tuesday_morning": 57600,
+        "Ava_Tuesday_evening": 57600,
+        "Ava_Wednesday_morning": 57600,
+        "Ava_Wednesday_evening": 57600,
+        "Ava_Thursday_morning": 57600,
+        "Ava_Thursday_evening": 57600,
+        "Ava_Friday_morning": 57600,
+        "Ava_Friday_evening": 57600,
+        "Ava_Saturday_morning": 57600,
+        "Ava_Saturday_evening": 57600,
+        "Ava_Sunday_morning": 57600,
+        "Ava_Sunday_evening": 57600,
+        "overtime_hours_Ava": 7200,
+        "Ben_Monday_morning": 62400,
+        "Ben_Monday_evening": 62400,
+        "Ben_Tuesday_morning": 62400,
+        "Ben_Tuesday_evening": 62400,
+        "Ben_Wednesday_morning": 62400,
+        "Ben_Wednesday_evening": 62400,
+        "Ben_Thursday_morning": 62400,
+        "Ben_Thursday_evening": 62400,
+        "Ben_Friday_morning": 62400,
+        "Ben_Friday_evening": 62400,
+        "Ben_Saturday_morning": 62400,
+        "Ben_Saturday_evening": 62400,
+        "Ben_Sunday_morning": 62400,
+        "Ben_Sunday_evening": 62400,
+        "overtime_hours_Ben": 7800,
+        "Cara_Monday_morning": 67200,
+        "Cara_Monday_evening": 67200,
+        "Cara_Tuesday_morning": 67200,
+        "Cara_Tuesday_evening": 67200,
+        "Cara_Wednesday_morning": 67200,
+        "Cara_Wednesday_evening": 67200,
+        "Cara_Thursday_morning": 67200,
+        "Cara_Thursday_evening": 67200,
+        "Cara_Friday_morning": 67200,
+        "Cara_Friday_evening": 67200,
+        "Cara_Saturday_morning": 67200,
+        "Cara_Saturday_evening": 67200,
+        "Cara_Sunday_morning": 67200,
+        "Cara_Sunday_evening": 67200,
+        "overtime_hours_Cara": 8400,
+        "Dev_Monday_morning": 55200,
+        "Dev_Monday_evening": 55200,
+        "Dev_Tuesday_morning": 55200,
+        "Dev_Tuesday_evening": 55200,
+        "Dev_Wednesday_morning": 55200,
+        "Dev_Wednesday_evening": 55200,
+        "Dev_Thursday_morning": 55200,
+        "Dev_Thursday_evening": 55200,
+        "Dev_Friday_morning": 55200,
+        "Dev_Friday_evening": 55200,
+        "Dev_Saturday_morning": 55200,
+        "Dev_Saturday_evening": 55200,
+        "Dev_Sunday_morning": 55200,
+        "Dev_Sunday_evening": 55200,
+        "overtime_hours_Dev": 6900,
+        "Eli_Monday_morning": 60000,
+        "Eli_Monday_evening": 60000,
+        "Eli_Tuesday_morning": 60000,
+        "Eli_Tuesday_evening": 60000,
+        "Eli_Wednesday_morning": 60000,
+        "Eli_Wednesday_evening": 60000,
+        "Eli_Thursday_morning": 60000,
+        "Eli_Thursday_evening": 60000,
+        "Eli_Friday_morning": 60000,
+        "Eli_Friday_evening": 60000,
+        "Eli_Saturday_morning": 60000,
+        "Eli_Saturday_evening": 60000,
+        "Eli_Sunday_morning": 60000,
+        "Eli_Sunday_evening": 60000,
+        "overtime_hours_Eli": 7500,
+        "Finn_Monday_morning": 64800,
+        "Finn_Monday_evening": 64800,
+        "Finn_Tuesday_morning": 64800,
+        "Finn_Tuesday_evening": 64800,
+        "Finn_Wednesday_morning": 64800,
+        "Finn_Wednesday_evening": 64800,
+        "Finn_Thursday_morning": 64800,
+        "Finn_Thursday_evening": 64800,
+        "Finn_Friday_morning": 64800,
+        "Finn_Friday_evening": 64800,
+        "Finn_Saturday_morning": 64800,
+        "Finn_Saturday_evening": 64800,
+        "Finn_Sunday_morning": 64800,
+        "Finn_Sunday_evening": 64800,
+        "overtime_hours_Finn": 8100,
+        "largest": 1,
+        "smallest": -1
+      },
+      "sense": "minimise",
+      "time_limit": 60
+    }
+  },
+  "g6_reply": {
+    "ok": true,
+    "result": {
+      "component": "optimisation",
+      "op": "solve_cp",
+      "operation": "solve_cp",
+      "status": "OPTIMAL",
+      "optimal": true,
+      "objective": 1578002.0,
+      "bound": 1578002.0,
+      "gap": 0.0,
+      "relative_gap": 0.0,
+      "solution": {
+        "values": {
+          "Ava_Monday_morning": 0,
+          "Ava_Monday_evening": 0,
+          "Ava_Tuesday_morning": 1,
+          "Ava_Tuesday_evening": 0,
+          "Ava_Wednesday_morning": 1,
+          "Ava_Wednesday_evening": 0,
+          "Ava_Thursday_morning": 1,
+          "Ava_Thursday_evening": 0,
+          "Ava_Friday_morning": 1,
+          "Ava_Friday_evening": 0,
+          "Ava_Saturday_morning": 1,
+          "Ava_Saturday_evening": 0,
+          "Ava_Sunday_morning": 0,
+          "Ava_Sunday_evening": 0,
+          "overtime_hours_Ava": 0,
+          "Ben_Monday_morning": 0,
+          "Ben_Monday_evening": 1,
+          "Ben_Tuesday_morning": 0,
+          "Ben_Tuesday_evening": 1,
+          "Ben_Wednesday_morning": 0,
+          "Ben_Wednesday_evening": 1,
+          "Ben_Thursday_morning": 0,
+          "Ben_Thursday_evening": 1,
+          "Ben_Friday_morning": 0,
+          "Ben_Friday_evening": 0,
+          "Ben_Saturday_morning": 0,
+          "Ben_Saturday_evening": 0,
+          "Ben_Sunday_morning": 1,
+          "Ben_Sunday_evening": 0,
+          "overtime_hours_Ben": 4,
+          "Cara_Monday_morning": 1,
+          "Cara_Monday_evening": 0,
+          "Cara_Tuesday_morning": 0,
+          "Cara_Tuesday_evening": 0,
+          "Cara_Wednesday_morning": 0,
+          "Cara_Wednesday_evening": 0,
+          "Cara_Thursday_morning": 0,
+          "Cara_Thursday_evening": 0,
+          "Cara_Friday_morning": 0,
+          "Cara_Friday_evening": 1,
+          "Cara_Saturday_morning": 0,
+          "Cara_Saturday_evening": 1,
+          "Cara_Sunday_morning": 0,
+          "Cara_Sunday_evening": 1,
+          "overtime_hours_Cara": 0,
+          "Dev_Monday_morning": 0,
+          "Dev_Monday_evening": 0,
+          "Dev_Tuesday_morning": 1,
+          "Dev_Tuesday_evening": 0,
+          "Dev_Wednesday_morning": 1,
+          "Dev_Wednesday_evening": 0,
+          "Dev_Thursday_morning": 1,
+          "Dev_Thursday_evening": 0,
+          "Dev_Friday_morning": 0,
+          "Dev_Friday_evening": 0,
+          "Dev_Saturday_morning": 1,
+          "Dev_Saturday_evening": 0,
+          "Dev_Sunday_morning": 1,
+          "Dev_Sunday_evening": 0,
+          "overtime_hours_Dev": 4,
+          "Eli_Monday_morning": 1,
+          "Eli_Monday_evening": 0,
+          "Eli_Tuesday_morning": 0,
+          "Eli_Tuesday_evening": 0,
+          "Eli_Wednesday_morning": 0,
+          "Eli_Wednesday_evening": 0,
+          "Eli_Thursday_morning": 0,
+          "Eli_Thursday_evening": 0,
+          "Eli_Friday_morning": 0,
+          "Eli_Friday_evening": 0,
+          "Eli_Saturday_morning": 1,
+          "Eli_Saturday_evening": 0,
+          "Eli_Sunday_morning": 1,
+          "Eli_Sunday_evening": 0,
+          "overtime_hours_Eli": 0,
+          "Finn_Monday_morning": 0,
+          "Finn_Monday_evening": 0,
+          "Finn_Tuesday_morning": 0,
+          "Finn_Tuesday_evening": 0,
+          "Finn_Wednesday_morning": 0,
+          "Finn_Wednesday_evening": 0,
+          "Finn_Thursday_morning": 0,
+          "Finn_Thursday_evening": 0,
+          "Finn_Friday_morning": 1,
+          "Finn_Friday_evening": 0,
+          "Finn_Saturday_morning": 0,
+          "Finn_Saturday_evening": 1,
+          "Finn_Sunday_morning": 0,
+          "Finn_Sunday_evening": 1,
+          "overtime_hours_Finn": 0,
+          "largest": 5,
+          "smallest": 3
+        }
+      },
+      "certificate": {},
+      "check": {
+        "passed": true,
+        "checked": [
+          "each of the 92 variables an integer within its bounds",
+          "each of the 130 constraints",
+          "the objective recomputed",
+          "the bound on the right side of the answer"
+        ],
+        "failures": [],
+        "tolerance": 0.0,
+        "certificate": "",
+        "details": {
+          "recomputed_objective": 1578002
+        }
+      },
+      "code": "",
+      "reason": "",
+      "elapsed_s": 1.503715,
+      "completion_state": "qualified-draft",
+      "warning_card": {
+        "code": "G6_E_OPTIM_SOLVER_ANSWER",
+        "message": "OR-Tools CP-SAT 9.15.6755 found this answer, and G6 checked it in pure Python (each of the 92 variables an integer within its bounds; each of the 130 constraints; the objective recomputed; the bound on the right side of the answer). Its optimality rests on the solver's own bound (1.578e+06), which G6 did not re-derive. A solver's answer on your model is not a proof a person has inspected, so it is not verified.",
+        "suggested_action": "Check that the variables, constraints and objective say what you mean before relying on the answer.",
+        "severity": "amber",
+        "why": "OR-Tools CP-SAT 9.15.6755 found this answer, and G6 checked it in pure Python (each of the 92 variables an integer within its bounds; each of the 130 constraints; the objective recomputed; the bound on the right side of the answer). Its optimality rests on the solver's own bound (1.578e+06), which G6 did not re-derive. A solver's answer on your model is not a proof a person has inspected, so it is not verified.",
+        "risks": [],
+        "verified": false,
+        "next_step": "Check that the variables, constraints and objective say what you mean before relying on the answer."
+      },
+      "evidence": [
+        {
+          "kind": "optimisation_answer",
+          "operation": "solve_cp",
+          "engine": "OR-Tools CP-SAT",
+          "engine_version": "9.15.6755",
+          "external_solver_ran": true,
+          "status": "OPTIMAL",
+          "optimal": true,
+          "objective": 1578002.0,
+          "bound": 1578002.0,
+          "gap": 0.0,
+          "relative_gap": 0.0,
+          "check": {
+            "passed": true,
+            "checked": [
+              "each of the 92 variables an integer within its bounds",
+              "each of the 130 constraints",
+              "the objective recomputed",
+              "the bound on the right side of the answer"
+            ],
+            "failures": [],
+            "tolerance": 0.0,
+            "certificate": "",
+            "details": {
+              "recomputed_objective": 1578002
+            }
+          },
+          "certificate": {},
+          "problem": {
+            "variables": 92,
+            "constraints": 130,
+            "nonzeros": 636,
+            "integer_variables": 0,
+            "sense": "minimise",
+            "time_limit_s": 60.0,
+            "all_different": 0
+          },
+          "elapsed_s": 1.503715
+        }
+      ],
+      "request_id": "",
+      "run_id": ""
+    },
+    "completion_state": "qualified-draft",
+    "reliability_label": "qualified-draft",
+    "warning_card": {
+      "code": "G6_E_OPTIM_SOLVER_ANSWER",
+      "message": "OR-Tools CP-SAT 9.15.6755 found this answer, and G6 checked it in pure Python (each of the 92 variables an integer within its bounds; each of the 130 constraints; the objective recomputed; the bound on the right side of the answer). Its optimality rests on the solver's own bound (1.578e+06), which G6 did not re-derive. A solver's answer on your model is not a proof a person has inspected, so it is not verified.",
+      "suggested_action": "Check that the variables, constraints and objective say what you mean before relying on the answer.",
+      "severity": "amber",
+      "why": "OR-Tools CP-SAT 9.15.6755 found this answer, and G6 checked it in pure Python (each of the 92 variables an integer within its bounds; each of the 130 constraints; the objective recomputed; the bound on the right side of the answer). Its optimality rests on the solver's own bound (1.578e+06), which G6 did not re-derive. A solver's answer on your model is not a proof a person has inspected, so it is not verified.",
+      "risks": [
+        "OR-Tools CP-SAT 9.15.6755 found this answer, and G6 checked it in pure Python (each of the 92 variables an integer within its bounds; each of the 130 constraints; the objective recomputed; the bound on the right side of the answer). Its optimality rests on the solver's own bound (1.578e+06), which G6 did not re-derive. A solver's answer on your model is not a proof a person has inspected, so it is not verified."
+      ],
+      "verified": false,
+      "next_step": "Check that the variables, constraints and objective say what you mean before relying on the answer."
+    },
+    "evidence": [
+      {
+        "kind": "optimisation_answer",
+        "operation": "solve_cp",
+        "engine": "OR-Tools CP-SAT",
+        "engine_version": "9.15.6755",
+        "external_solver_ran": true,
+        "status": "OPTIMAL",
+        "optimal": true,
+        "objective": 1578002.0,
+        "bound": 1578002.0,
+        "gap": 0.0,
+        "relative_gap": 0.0,
+        "check": {
+          "passed": true,
+          "checked": [
+            "each of the 92 variables an integer within its bounds",
+            "each of the 130 constraints",
+            "the objective recomputed",
+            "the bound on the right side of the answer"
+          ],
+          "failures": [],
+          "tolerance": 0.0,
+          "certificate": "",
+          "details": {
+            "recomputed_objective": 1578002
+          }
+        },
+        "certificate": {},
+        "problem": {
+          "variables": 92,
+          "constraints": 130,
+          "nonzeros": 636,
+          "integer_variables": 0,
+          "sense": "minimise",
+          "time_limit_s": 60.0,
+          "all_different": 0
+        },
+        "elapsed_s": 1.503715
+      }
+    ],
+    "egress_notice": [],
+    "request_id": "baf4e33881cd",
+    "task_id": "",
+    "run_id": "",
+    "degraded": true,
+    "degradation_reason": "Independent verification was not completed; qualified-draft does not imply an execution failure.",
+    "known_limitations": [
+      "OR-Tools CP-SAT 9.15.6755 found this answer, and G6 checked it in pure Python (each of the 92 variables an integer within its bounds; each of the 130 constraints; the objective recomputed; the bound on the right side of the answer). Its optimality rests on the solver's own bound (1.578e+06), which G6 did not re-derive. A solver's answer on your model is not a proof a person has inspected, so it is not verified."
+    ],
+    "missing_checks": [
+      "Independent verification was not completed for this output."
+    ],
+    "recommended_next_steps": [
+      "Check that the variables, constraints and objective say what you mean before relying on the answer."
+    ],
+    "risk_level": "medium",
+    "confidence": null,
+    "block_reason": "",
+    "required_human_decision": "",
+    "evidence_collected": [],
+    "safe_next_action": "",
+    "rollback_or_containment": ""
+  },
+  "problem_sha256": "31eec144e6586c2e42f7267f3450bb460c8bb6ef5cf83f9dde72751e9e2f31b9"
+}
