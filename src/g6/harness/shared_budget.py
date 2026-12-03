@@ -66,10 +66,10 @@ class _Request:
     one's count of sends (``root.noted``) and its ledger, so each unit of that count is explained once, as the send
     of one admitted ticket or as a child's imported send, whichever context exits first."""
 
-    __slots__ = ("meter", "parent", "tickets", "finish", "closed", "root", "members", "noted", "explained", "charged")
+    __slots__ = ("meter", "tickets", "finish", "closed", "root", "members", "noted", "explained", "charged")
 
-    def __init__(self, meter, parent, tickets):
-        self.meter, self.parent, self.tickets, self.closed = meter, parent, tickets, False
+    def __init__(self, meter, tickets):
+        self.meter, self.tickets, self.closed = meter, tickets, False
         self.finish: Callable = lambda ticket, **_: None
         self.root, self.members = self, []      # what follows is read on the root only
         self.noted: Callable[[], int] = lambda: 0
@@ -95,7 +95,7 @@ class _Work:
 
 _ACTIVE: ContextVar[tuple[object, ...]] = ContextVar("g6_shared_budget_active", default=())
 _WORK: ContextVar[tuple[_Work, ...]] = ContextVar("g6_shared_budget_work", default=())
-_REQUEST: ContextVar[_Request | None] = ContextVar("g6_shared_budget_request", default=None)
+_REQUEST: ContextVar[tuple[_Request, ...] | None] = ContextVar("g6_shared_budget_request", default=None)
 _PURPOSES = {"intent", "investigator", "semantic", "proposer", "critic", "other"}
 _FAMILIES = {"codex", "claude", "unknown"}
 _TOKENS = ("input_tokens", "output_tokens", "cached_input_tokens", "cache_write_tokens")
@@ -335,14 +335,12 @@ class SharedBudget:
             return
         work = _Work(self)
         with self._lock:
-            member = _REQUEST.get()
             seen = set()
-            while member is not None:
+            for member in reversed(_REQUEST.get() or ()):
                 root = member.root
                 if member.meter is self and not root.closed and root not in seen:
                     work.preexisting[root] = None
                     seen.add(root)
-                member = member.parent
             self._cleanup_confirmed = False
             self.snapshot()
             self._works.add(work)
@@ -510,9 +508,8 @@ class SharedBudget:
             note = noting()
             if note is not None and note in self._notes:
                 return
-            member = _REQUEST.get()
-            while member is not None and (member.meter is not self or member.closed):
-                member = member.parent
+            member = next((member for member in reversed(_REQUEST.get() or ())
+                           if member.meter is self and not member.closed), None)
             thread = threading.current_thread()
             finishing = []
             for other in member.root.members if member is not None else ():
@@ -530,9 +527,8 @@ class SharedBudget:
             if note is not None and note in self._notes:
                 return
             # The backend may have closed while its receipt was being read outside the lock.
-            member = _REQUEST.get()
-            while member is not None and (member.meter is not self or member.closed):
-                member = member.parent
+            member = next((member for member in reversed(_REQUEST.get() or ())
+                           if member.meter is self and not member.closed), None)
             if member is None:
                 # No open backend owns this note's fate; settle it here.
                 ticket = self.reserve_request()
@@ -575,11 +571,10 @@ class SharedBudget:
         """
         if purpose not in _PURPOSES or family not in _FAMILIES or not accepts("U", max_output_chars) or max_output_chars < 1:
             raise ValueError("valid request attribution and character bound required")
-        outer = _REQUEST.get()
-        while outer is not None and (outer.meter is not self or outer.closed or outer.root.closed):
-            outer = outer.parent
+        outer = next((member for member in reversed(_REQUEST.get() or ())
+                      if member.meter is self and not member.closed and not member.root.closed), None)
         tickets = [self.reserve_request(purpose=purpose, family=family)]
-        member = _Request(self, _REQUEST.get(), tickets)
+        member = _Request(self, tickets)
         root = member.root = member if outer is None else outer.root
         with self._lock:
             charged_before = root.charged
@@ -635,7 +630,7 @@ class SharedBudget:
             finally:
                 finish_lock.release()
         member.finish = finish
-        context = _REQUEST.set(member)
+        _REQUEST.set((*(_REQUEST.get() or ()), member))
         try:
             old_usage = getattr(inner, "last_usage", None)
             usage_read = True
@@ -659,7 +654,9 @@ class SharedBudget:
                     body_failed = True
                     raise
         finally:
-            _REQUEST.reset(context)
+            # Remove only this opening; token reset would discard later live backends.
+            # The tuple belongs to this context, while each member retains its family ledger.
+            _REQUEST.set(tuple(other for other in (_REQUEST.get() or ()) if other is not member) or None)
             try:
                 if metered is not None and metered.calls:
                     tickets[0].invoked = True

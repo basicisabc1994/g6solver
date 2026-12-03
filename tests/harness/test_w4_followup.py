@@ -3,6 +3,7 @@
 # ruff: noqa: F811
 import contextvars
 import threading
+from contextlib import nullcontext
 
 import pytest
 
@@ -11,6 +12,74 @@ from g6.core.model_calls import counting, note_child_model_calls, note_model_cal
 from g6.harness.shared_budget import FAST_REVIEW, BudgetRefused, SharedBudget
 from tests.harness.test_w4_repair import observed_budget  # noqa: F401
 from tests.workflow.test_typed_writer_units import memory_writer  # noqa: F401
+
+
+@pytest.mark.parametrize("outer_first", [True, False], ids=["outer_first", "lifo_control"])
+@pytest.mark.parametrize("with_work", [False, True], ids=["standalone", "inside_work"])
+def test_backend_exit_preserves_other_meter_ticket_family(observed_budget, outer_first, with_work):
+    """Resetting to an entry token loses the survivor's tickets and double-charges its next send."""
+    def exercise():
+        from g6.harness import shared_budget as sb
+
+        first, events = observed_budget
+        second = SharedBudget(FAST_REVIEW, first.boundary, clock=first._clock)
+        meters = [first, second]
+        early, last = (0, 1) if outer_first else (1, 0)
+        survivor = meters[last]
+        work = survivor.work(minimum_seconds=0, cleanup_confirmed=True) if with_work else nullcontext()
+        before = model_calls.model_calls()
+        with work:
+            contexts = [meter.backend_request(object(), max_output_chars=100) for meter in meters]
+            for context in contexts:
+                context.__enter__()
+            note_model_call()
+            contexts[early].__exit__(None, None, None)
+            note_model_call()
+            with pytest.raises(BudgetRefused, match="^G6_E_BUDGET_EXHAUSTED: requests$"):
+                note_model_call()
+            contexts[last].__exit__(None, None, None)
+        breaches = [data for kind, data in events if kind == "limit_reached" and data["action"] == "breach"]
+        assert (survivor.requests, survivor._tainted, len(survivor._pending), len(breaches)) == (2, False, 0, 0)
+        assert meters[early].requests == 1 and not meters[early]._pending
+        assert model_calls.model_calls() == before + 2
+        if with_work:
+            end = [data for kind, data in events if kind == "budget_snapshot"
+                   and data["meter_id"] == survivor.meter_id][-1]
+            assert end["complete"]
+        assert not model_calls._scopes.get() and not sb._COUNTS.get() and sb._REQUEST.get() is None
+
+    contextvars.Context().run(exercise)
+
+
+@pytest.mark.parametrize("later_order", [(1, 2), (2, 1)], ids=["middle_then_last", "last_then_middle"])
+def test_three_backend_meters_keep_both_surviving_families(observed_budget, later_order):
+    """Dropping either survivor after the first exit duplicates a later send during reconciliation."""
+    def exercise():
+        from g6.harness import shared_budget as sb
+
+        first, events = observed_budget
+        meters = [SharedBudget(type(FAST_REVIEW)(60, 3, 6), first.boundary, clock=first._clock)
+                  for _ in range(3)]
+        contexts = [meter.backend_request(object(), max_output_chars=100) for meter in meters]
+        before = model_calls.model_calls()
+        for context in contexts:
+            context.__enter__()
+        note_model_call()
+        contexts[0].__exit__(None, None, None)
+        note_model_call()  # Both remaining live families own this send.
+        early, last = later_order
+        contexts[early].__exit__(None, None, None)
+        note_model_call()
+        with pytest.raises(BudgetRefused, match="^G6_E_BUDGET_EXHAUSTED: requests$"):
+            note_model_call()
+        contexts[last].__exit__(None, None, None)
+        assert [(meter.requests, meter._tainted, len(meter._pending)) for meter in meters] == [
+            (1 if index == 0 else 2 if index == early else 3, False, 0) for index in range(3)]
+        assert not [data for kind, data in events if kind == "limit_reached" and data["action"] == "breach"]
+        assert model_calls.model_calls() == before + 3
+        assert not model_calls._scopes.get() and not sb._COUNTS.get() and sb._REQUEST.get() is None
+
+    contextvars.Context().run(exercise)
 
 
 @pytest.mark.parametrize("outer_first", [False, True])
@@ -228,7 +297,7 @@ def test_observer_rechecks_backend_lifetime_after_reading_receipt(observed_budge
             first.join(3)
             assert not first.is_alive()
             from g6.harness.shared_budget import _REQUEST
-            member = _REQUEST.get()
+            member = _REQUEST.get()[-1]
             original = member.finish
 
             def finish(ticket, **kwargs):
