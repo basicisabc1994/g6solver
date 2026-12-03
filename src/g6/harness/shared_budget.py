@@ -12,7 +12,7 @@ import time
 import uuid
 from collections.abc import Callable, Mapping
 from contextlib import contextmanager, nullcontext
-from contextvars import ContextVar
+from contextvars import ContextVar, Token
 from dataclasses import dataclass
 
 from g6.core.ledger import digest
@@ -88,6 +88,7 @@ class _Work:
         self.meter, self.closed = meter, False
         self.orphans = 0
         self.roots: list[_Request] = []
+        self.preexisting: list[tuple[_Request, int]] = []
 
 
 _ACTIVE: ContextVar[tuple[object, ...]] = ContextVar("g6_shared_budget_active", default=())
@@ -96,6 +97,49 @@ _REQUEST: ContextVar[_Request | None] = ContextVar("g6_shared_budget_request", d
 _PURPOSES = {"intent", "investigator", "semantic", "proposer", "critic", "other"}
 _FAMILIES = {"codex", "claude", "unknown"}
 _TOKENS = ("input_tokens", "output_tokens", "cached_input_tokens", "cache_write_tokens")
+
+
+@dataclass
+class _Count:
+    counter: object
+    owner: ContextVar
+    token: Token
+    closing: bool = False
+    drained: bool = False
+
+
+_COUNTS: ContextVar[tuple[_Count, ...]] = ContextVar("g6_shared_budget_counts", default=())
+
+
+@contextmanager
+def _counting(before_call):
+    """Defer an outer counter's reset until this module's counters above it have exited.
+
+    Closed work guards are already inert. A separate token checks context ownership so a
+    copied child context never unwinds its parent's deferred counters.
+    """
+    counter = counting(before_call=before_call)
+    noted = counter.__enter__()
+    owner = ContextVar("g6_shared_counter_owner")
+    entry = _Count(counter, owner, owner.set(None))
+    _COUNTS.set((*_COUNTS.get(), entry))
+    try:
+        yield noted
+    finally:
+        entry.closing = True
+        stack = _COUNTS.get()
+        while stack and stack[-1].closing:
+            current = stack[-1]
+            if not current.drained:
+                try:
+                    current.owner.reset(current.token)
+                except ValueError:  # inherited from a different execution context
+                    break
+            stack = stack[:-1]
+            _COUNTS.set(stack)
+            if not current.drained:
+                current.drained = True
+                current.counter.__exit__(None, None, None)
 
 
 class SharedBudget:
@@ -121,7 +165,6 @@ class SharedBudget:
         self._meter_id = digest(["g6.shared_budget.v1", uuid.uuid4().hex])
         self._lock = threading.RLock()
         self._works: set[_Work] = set()
-        self._work_seen = False
         self._requests, self._runs = 0, 0
         self._pending: dict[str, RequestReservation] = {}
         self._running: set[str] = set()
@@ -174,10 +217,10 @@ class SharedBudget:
     def _active_work(self):
         return next((work for work in reversed(_WORK.get()) if work.meter is self and not work.closed), None)
 
-    def _guard(self):
+    def _guard(self, standalone=None):
         # Capture the scope itself: another independent opening cannot replace or close it.
         work = self._active_work()
-        return lambda: self._before_send(work)
+        return lambda: self._before_send(work, standalone)
 
     @property
     def token_capability(self) -> str:
@@ -225,6 +268,8 @@ class SharedBudget:
 
         cleanup_confirmed is a trusted supervisor's fact, never inferred from returning normally.
         Guards retained from this opening become inert when its work scope closes.
+        Work counters unwind in opening order's reverse even when work exits out of order.
+        Pre-existing backend families own only their count increase since this work started.
         """
         if self._active_work() is not None:
             with self.stage(minimum_seconds=minimum_seconds):
@@ -232,10 +277,17 @@ class SharedBudget:
             return
         work = _Work(self)
         with self._lock:
+            member = _REQUEST.get()
+            seen = set()
+            while member is not None:
+                root = member.root
+                if member.meter is self and not root.closed and root not in seen:
+                    work.preexisting.append((root, root.noted()))
+                    seen.add(root)
+                member = member.parent
             self._cleanup_confirmed = False
             self.snapshot()
             self._works.add(work)
-            self._work_seen = True
         _ACTIVE.set((*_ACTIVE.get(), self))
         _WORK.set((*_WORK.get(), work))
         normal = False
@@ -243,7 +295,7 @@ class SharedBudget:
             return 0
         try:
             self.require_time(minimum_seconds)
-            with counting(before_call=self._guard()) as noted:
+            with _counting(self._guard()) as noted:
                 yield self
             normal = True
         except BaseException:
@@ -260,7 +312,12 @@ class SharedBudget:
                     self._tainted = True
                 # What this opening's count holds beyond the sends admitted outside a backend context, and beyond
                 # the reconciled backend counts, is a child's send, including imports after a backend closed.
-                self._requests += max(0, noted() - work.orphans - sum(root.explained for root in work.roots))
+                # A family already open at entry owns its new counts, including tickets not settled yet.
+                # Its earlier counts never belonged to this work counter.
+                preexisting = sum(max(0, (root.explained if root.closed else root.noted()) - offset)
+                                  for root, offset in work.preexisting)
+                self._requests += max(0, noted() - work.orphans - sum(root.explained for root in work.roots)
+                                      - preexisting)
                 self.observe_overruns()
                 self.snapshot(complete=normal and cleanup_confirmed)
 
@@ -383,13 +440,13 @@ class SharedBudget:
                     self._tainted = True
                     self._limit(category, position, cap, "breach")
 
-    def _before_send(self, work):
+    def _before_send(self, work, standalone=None):
         """Existing counter invokes this before increment/send; repeated scopes share one Note.
 
         Admission is this meter's own fact: each admitted note gets its own ticket, charged here. Whether a later
         guard then refuses the note is read afterwards, from the count of the backend context's family."""
         with self._lock:
-            if (work is not None and work.closed) or (work is None and self._work_seen):
+            if (work is not None and work.closed) or (work is None and (standalone is None or standalone.closed)):
                 return
             note = noting()
             if note is not None and note in self._notes:
@@ -397,9 +454,28 @@ class SharedBudget:
             member = _REQUEST.get()
             while member is not None and (member.meter is not self or member.closed):
                 member = member.parent
+            thread = threading.current_thread()
+            finishing = []
+            for other in member.root.members if member is not None else ():
+                for earlier in list(other.tickets):
+                    # A thread notes again, or ends, only after its last note met its fate: read that fate now.
+                    if earlier.observed and not earlier.settled and (
+                            earlier.thread is thread or not earlier.thread.is_alive()):
+                        finishing.append((other, earlier))
+        # Receipt getters are backend code: they may wait for another thread to enter this guard.
+        for other, earlier in finishing:
+            other.finish(earlier, final=False)
+        with self._lock:
+            if (work is not None and work.closed) or (work is None and (standalone is None or standalone.closed)):
+                return
+            if note is not None and note in self._notes:
+                return
+            # The backend may have closed while its receipt was being read outside the lock.
+            member = _REQUEST.get()
+            while member is not None and (member.meter is not self or member.closed):
+                member = member.parent
             if member is None:
-                # No open backend context of this meter holds the note (an outer meter around another meter's
-                # request, or a note beside any context): nothing would read its fate, so it is settled here.
+                # No open backend owns this note's fate; settle it here.
                 ticket = self.reserve_request()
                 self._admit(ticket, note)
                 if work is not None:
@@ -407,13 +483,7 @@ class SharedBudget:
                 self._mark_sent(ticket)
                 self.settle_request(ticket)
                 return
-            root, thread = member.root, threading.current_thread()
-            for other in root.members:
-                for earlier in list(other.tickets):
-                    # A thread notes again, or ends, only after its last note met its fate: read that fate now.
-                    if earlier.observed and not earlier.settled and (
-                            earlier.thread is thread or not earlier.thread.is_alive()):
-                        other.finish(earlier, final=False)
+            root = member.root
             ticket = member.tickets[0]
             if ticket.observed or ticket.settled:
                 ticket = self.reserve_request(purpose=ticket.purpose, family=ticket.family)
@@ -441,6 +511,8 @@ class SharedBudget:
         Enter once per actual backend attempt, inside any retry loop. The yielded
         MeteredCaller must stay inside this context; no new model-caller class is added.
         Backends note each send through core.model_calls; unnoted work has no sent fact.
+        A standalone guard lives until its own backend opening closes, independently of work openings.
+        Receipt properties and mapping copies run outside the meter lock, serialized per opening.
         """
         if purpose not in _PURPOSES or family not in _FAMILIES or not accepts("U", max_output_chars) or max_output_chars < 1:
             raise ValueError("valid request attribution and character bound required")
@@ -459,41 +531,50 @@ class SharedBudget:
                 work.roots.append(root)
         old_usage, usage_read, metered = None, False, None
         body_failed = False
+        finish_lock = threading.Lock()
         def finish(ticket, *, read_usage=True, final=True):
             nonlocal old_usage
-            if ticket.settled:
+            # An observer must not wait on a receipt getter which might itself be joining this thread.
+            # Exit waits outside the meter lock; observers leave an in-flight read to its current owner.
+            if not finish_lock.acquire(blocking=final):
                 return
-            provider = None
-            if ticket.observed and not ticket.sent:
-                # The count rises once for each note that passed every guard and for each child's imported send.
-                # A unit that arrived after this ticket was admitted and that nothing else explains is read as its
-                # send. Before the context exits, a unit another waiting ticket could claim is left undecided.
-                count = root.noted()
-                fresh = count - root.explained if count > ticket.noted_before else 0
-                rivals = 0 if final else sum(
-                    other is not ticket and other.noted_before < count for other in root.waiting())
-                if fresh > rivals:
-                    root.explained += 1
-                    self._mark_sent(ticket)
-                elif fresh > 0:
-                    return
             try:
-                if read_usage and usage_read:
-                    try:
-                        usage = getattr(inner, "last_usage", None)
-                        provider = ({k: v for k, v in usage.items() if k in _TOKENS and accepts("U", v)}
-                                    if isinstance(usage, Mapping) and usage is not old_usage else None)
-                        old_usage = usage
-                    except BaseException:
-                        if not body_failed:
-                            raise
-                        with self._lock:
-                            self._unknown.update(_TOKENS)
+                with self._lock:
+                    if ticket.settled:
+                        return
+                    provider = None
+                    if ticket.observed and not ticket.sent:
+                        # Each note that passed every guard or child's imported send adds one unit.
+                        # Leave a unit undecided before exit when another waiting ticket could claim it.
+                        count = root.noted()
+                        fresh = count - root.explained if count > ticket.noted_before else 0
+                        rivals = 0 if final else sum(
+                            other is not ticket and other.noted_before < count for other in root.waiting())
+                        if fresh > rivals:
+                            root.explained += 1
+                            self._mark_sent(ticket)
+                        elif fresh > 0:
+                            return
+                try:
+                    if read_usage and usage_read:
+                        try:
+                            usage = getattr(inner, "last_usage", None)
+                            provider = ({k: v for k, v in usage.items() if k in _TOKENS and accepts("U", v)}
+                                        if isinstance(usage, Mapping) and usage is not old_usage else None)
+                            old_usage = usage
+                        except BaseException:
+                            if not body_failed:
+                                raise
+                            with self._lock:
+                                self._unknown.update(_TOKENS)
+                finally:
+                    with self._lock:
+                        if ticket.observed and not ticket.sent:
+                            self.refuse(ticket)
+                        else:
+                            self.settle_request(ticket, usage=provider if ticket.sent else None)
             finally:
-                if ticket.observed and not ticket.sent:
-                    self.refuse(ticket)
-                else:
-                    self.settle_request(ticket, usage=provider if ticket.sent else None)
+                finish_lock.release()
         member.finish = finish
         context = _REQUEST.set(member)
         try:
@@ -512,7 +593,7 @@ class SharedBudget:
                 self.refuse(tickets[0])
                 self.require_time(0)
             # A context inside another of this meter opens no second count: one send would be two units.
-            with (counting(before_call=self._guard()) if root is member else nullcontext(root.noted)) as root.noted:
+            with (_counting(self._guard(member)) if root is member else nullcontext(root.noted)) as root.noted:
                 try:
                     yield metered
                 except BaseException:
@@ -523,21 +604,25 @@ class SharedBudget:
             try:
                 if metered is not None and metered.calls:
                     tickets[0].invoked = True
-                with self._lock:
-                    for ticket in list(tickets):
-                        finish(ticket)
+                for ticket in list(tickets):
+                    finish(ticket)
             finally:
-                with self._lock:
-                    # Even an unreadable usage property cannot leave a pending reservation.
-                    for ticket in list(tickets):
+                # Even an unreadable usage property cannot leave a pending reservation.
+                while True:
+                    with self._lock:
+                        unfinished = [ticket for ticket in tickets if not ticket.settled]
+                        if not unfinished:
+                            # Close atomically with the final drain: a guard cannot append an unowned ticket.
+                            member.closed = True
+                            # Unexplained counts beyond waiting tickets are imports; quiet caller attempts
+                            # beyond what the family already charged are retained too.
+                            imports = max(0, root.noted() - root.explained - len(root.waiting()))
+                            root.explained += imports
+                            extra = max(imports, (metered.calls if metered is not None else 0)
+                                        - (root.charged - charged_before))
+                            root.charged += extra
+                            self._requests += extra
+                            self.observe_overruns()
+                            break
+                    for ticket in unfinished:
                         finish(ticket, read_usage=False)
-                    member.closed = True
-                    # Imported scoped counts have no per-send observer: what the family's count holds beyond its
-                    # sent tickets, and beyond the tickets still waiting in a context that is open, is charged
-                    # once, here. Quiet callers' attempts are counted by MeteredCaller; neither may disappear.
-                    imports = max(0, root.noted() - root.explained - len(root.waiting()))
-                    root.explained += imports
-                    extra = max(imports, (metered.calls if metered is not None else 0) - (root.charged - charged_before))
-                    root.charged += extra
-                    self._requests += extra
-                    self.observe_overruns()
