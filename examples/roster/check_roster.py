@@ -32,12 +32,26 @@ def parse_roster(text):
     Markdown may have surrounding prose; claims in prose are recorded by the owner,
     never guessed here. A malformed table is an error, not a partial roster.
     """
+    if not isinstance(text, str):
+        raise ValueError("roster must be text")
     text = text.strip().lstrip("\ufeff")
     claims = {}
     if text.startswith(("[", "{")):
+        def object_fields(pairs):
+            fields = {}
+            for key, value in pairs:
+                if key in fields:
+                    raise ValueError("duplicate JSON field")
+                fields[key] = value
+            return fields
+
+        def invalid_constant(value):
+            raise ValueError(f"invalid JSON constant: {value}")
+
         try:
-            data = json.loads(text)
-        except json.JSONDecodeError as exc:
+            data = json.loads(text, object_pairs_hook=object_fields, parse_constant=invalid_constant)
+        except Exception as exc:
+            # Decoder failures (including recursion/resource limits) are input errors.
             raise ValueError(str(exc)) from exc
         if isinstance(data, dict):
             if set(data) - {"roster", "claimed_cost", "claimed_optimal", "claimed_objective"}:
@@ -48,15 +62,17 @@ def parse_roster(text):
             raise ValueError("JSON needs an array or a roster object")
         rows = data
     elif any(line.strip().startswith("|") for line in text.splitlines()):
+        supported = (["day", "shift", "person"], ["day", "shift", "people"],
+                     ["day", "morning", "evening"], ["day", "early", "late", "night"])
         tables, current = [], []
         for line in [*text.splitlines(), ""]:
             if line.strip().startswith("|"):
                 current.append([c.strip() for c in line.strip().removeprefix("|").removesuffix("|").split("|")])
             elif current:
+                if "|" in line and [c.lower() for c in current[0]] in supported:
+                    raise ValueError("Markdown roster rows need a leading pipe")
                 tables.append(current)
                 current = []
-        supported = (["day", "shift", "person"], ["day", "shift", "people"],
-                     ["day", "morning", "evening"], ["day", "early", "late", "night"])
         matches = [table for table in tables if [c.lower() for c in table[0]] in supported]
         if len(matches) != 1:
             raise ValueError("expected exactly one supported roster table")
@@ -69,6 +85,8 @@ def parse_roster(text):
         rows = []
         for values in cells[2:]:
             day, *rest = values
+            if not day or (header[1] == "shift" and not rest[0]):
+                raise ValueError("Markdown needs nonempty day and shift")
             entries = list(zip(header[1:], rest, strict=True)) if header[1] in ("morning", "early") else [tuple(rest)]
             for shift, people in entries:
                 if people in ("", "-", "—"):
@@ -77,10 +95,19 @@ def parse_roster(text):
                     rows.append({"day": day, "shift": shift, "person": person.strip()})
     else:
         try:
-            reader = csv.DictReader(io.StringIO(text))
-            if reader.fieldnames != ["day", "shift", "person"]:
+            # strict=True alone still permits quotes inside unquoted fields.
+            field = r'(?:[^",\r\n]*|"(?:[^"]|"")*")'
+            if not re.fullmatch(rf"{field}(?:,{field})*(?:\r?\n{field}(?:,{field})*)*", text):
+                raise ValueError("invalid CSV quoting or record separator")
+            reader = csv.reader(io.StringIO(text), strict=True)
+            header = ["day", "shift", "person"]
+            if next(reader, None) != header:
                 raise ValueError("CSV header must be day,shift,person")
-            rows = list(reader)
+            rows = []
+            for values in reader:
+                if len(values) != len(header):
+                    raise ValueError("CSV needs exactly day, shift, person on every row")
+                rows.append(dict(zip(header, values, strict=True)))
         except csv.Error as exc:
             raise ValueError(f"invalid CSV: {exc}") from exc
     for row in rows:
