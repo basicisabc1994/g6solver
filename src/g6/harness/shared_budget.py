@@ -137,9 +137,9 @@ def _counting(before_call, meter):
 
     def refuse(stack):
         for affected in stack:
-            affected.refused = True
-            affected.meter._tainted = True
             if not affected.drained:
+                affected.refused = True
+                affected.meter._tainted = True
                 _REFUSED_COUNTS[id(affected)] = affected
         raise BudgetRefused("G6_E_COUNTER_SCOPE_ORDER: cannot reset across a live foreign core scope")
 
@@ -156,6 +156,8 @@ def _counting(before_call, meter):
         # An earlier host reset can detach an abandoned opening. Its retained generator
         # must never reset this context later, or poison unrelated live work on collection.
         live = model_calls._scopes.get()
+        if entry.scopes[-1] not in live:
+            refuse((entry,))  # Lost accounting cannot certify completion or reset later scopes.
         for abandoned in stack:
             if (abandoned.closing and abandoned.scopes[-1] not in live
                     and (abandoned is not entry or not abandoned.refused)):

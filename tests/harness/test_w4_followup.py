@@ -384,6 +384,110 @@ def test_foreign_counter_overlap_refuses_before_losing_guards(observed_budget, f
     contextvars.Context().run(exercise)
 
 
+@pytest.mark.parametrize("lost", [False, True], ids=["control_lifo", "foreign_reset"])
+def test_lost_work_refuses_completion_without_resetting_later_guard(observed_budget, lost):
+    """A missing own guard forbids completion without poisoning unrelated later work."""
+    from g6.harness import shared_budget as sb
+
+    def exercise():
+        shared, events = observed_budget
+        retained = set(sb._REFUSED_COUNTS)
+        enclosing = counting()
+        enclosing.__enter__()
+        work = shared.work(minimum_seconds=0, cleanup_confirmed=True)
+        work.__enter__()
+        if lost:
+            enclosing.__exit__(None, None, None)
+        admitted = 0
+        for _ in range(3):
+            try:
+                note_model_call()
+                admitted += 1
+            except BudgetRefused:
+                pass
+        later = SharedBudget(FAST_REVIEW, shared.boundary, clock=shared._clock)
+        try:
+            with later.work(minimum_seconds=0, cleanup_confirmed=True):
+                scopes = model_calls._scopes.get()
+                error = None
+                try:
+                    work.__exit__(None, None, None)
+                except BudgetRefused as exc:
+                    error = str(exc)
+                assert model_calls._scopes.get() == scopes
+                assert not later._tainted
+                note_model_call()
+                note_model_call()
+                with pytest.raises(BudgetRefused, match="G6_E_BUDGET_EXHAUSTED: requests"):
+                    note_model_call()
+            end = [data for kind, data in events
+                   if kind == "budget_snapshot" and data["meter_id"] == shared.meter_id][-1]
+            if lost:
+                assert error and error.startswith("G6_E_COUNTER_SCOPE_ORDER"), error
+                assert shared._tainted and not end["complete"]
+                assert (admitted, shared.requests) == (3, 0)
+            else:
+                assert error is None and end["complete"]
+                assert (admitted, shared.requests) == (2, 2)
+            assert later.requests == 2 and not later._pending
+        finally:
+            if not lost:
+                enclosing.__exit__(None, None, None)
+            # All test work has ended; only now dispose our retained core generators.
+            for key in set(sb._REFUSED_COUNTS) - retained:
+                entry = sb._REFUSED_COUNTS.pop(key)
+                if not entry.drained:
+                    entry.counter.__exit__(None, None, None)
+                    entry.drained = True
+
+    contextvars.Context().run(exercise)
+
+
+@pytest.mark.parametrize("refused", [False, True], ids=["control_clean", "child_refusal"])
+def test_child_refusal_leaves_drained_parent_inert_and_untainted(observed_budget, refused):
+    """A copied sibling may still note after the parent drains and another child refuses."""
+    from g6.harness import shared_budget as sb
+
+    def exercise():
+        parent, events = observed_budget
+        child = SharedBudget(FAST_REVIEW, parent.boundary, clock=parent._clock)
+        with parent.work(minimum_seconds=0, cleanup_confirmed=True):
+            sibling_context = contextvars.copy_context()
+            child_context = contextvars.copy_context()
+            parent_entry = sb._COUNTS.get()[-1]
+        assert parent_entry.drained and not parent._tainted
+
+        def child_work():
+            retained = set(sb._REFUSED_COUNTS)
+            try:
+                if refused:
+                    work = child.work(minimum_seconds=0, cleanup_confirmed=True)
+                    work.__enter__()
+                    with counting():
+                        with pytest.raises(BudgetRefused, match="G6_E_COUNTER_SCOPE_ORDER"):
+                            work.__exit__(None, None, None)
+                else:
+                    with child.work(minimum_seconds=0, cleanup_confirmed=True):
+                        note_model_call()
+            finally:
+                for key in set(sb._REFUSED_COUNTS) - retained:
+                    entry = sb._REFUSED_COUNTS.pop(key)
+                    if not entry.drained:
+                        entry.counter.__exit__(None, None, None)
+                        entry.drained = True
+
+        child_context.run(child_work)
+        sibling_context.run(note_model_call)
+        assert not parent_entry.refused and not parent._tainted
+        assert parent.requests == 0 and not parent._pending
+        assert child._tainted is refused
+        end = [data for kind, data in events
+               if kind == "budget_snapshot" and data["meter_id"] == parent.meter_id][-1]
+        assert end["complete"]
+
+    contextvars.Context().run(exercise)
+
+
 @pytest.mark.parametrize("backend_closed", [False, True], ids=["control_live", "closed"])
 @pytest.mark.parametrize("sibling", [False, True], ids=["child_work", "sibling"])
 def test_preexisting_family_subtracts_only_this_works_overlap(observed_budget, backend_closed, sibling):
