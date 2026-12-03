@@ -465,8 +465,12 @@ def test_stage_off_is_identical_to_070c9285(repo, monkeypatch, mf):
     # is the rc base d5dbee80, not 070c9285: the rc changed review_patch/_assess/_reply itself (touched-test selection
     # fields and notes, 43192948; the proposer activity, #30). Outside the sandbox the merged stage-off reply differed
     # from 070c9285 only by those rc fields; the probe guards above never fired. Assertions unchanged.
+    # LEAD NOTE 2026-12-04 (rc-0.4.0 merge of #70): the clarity port added evidence_status to each activity and
+    # rewrote the report text inside review_patch/_reply, so the code before this stage is now f8b96f23 (d5dbee80 plus
+    # #70, a parent in the rc history). Outside the sandbox the stage-off reply differed from d5dbee80 only by those
+    # #70 fields; the probe guards above never fired. Assertions unchanged.
     source = subprocess.check_output(
-        ["git", "-C", str(root), "show", "d5dbee80:src/g6/harness/patch_review.py"], encoding="utf-8")
+        ["git", "-C", str(root), "show", "f8b96f23:src/g6/harness/patch_review.py"], encoding="utf-8")
     baseline = ast.parse(source)
     baseline.body = [node for node in baseline.body if isinstance(node, ast.FunctionDef)
                      and node.name in ("review_patch", "_assess", "_reply")]

@@ -67,7 +67,9 @@ def test_codex_runs_default_review_for_the_existing_settings(codex, repo, no_mod
     edit(repo)
     _, got, _ = invoke(codex, monkeypatch, capsys, "stop", {**stop(repo), "last_assistant_message": "Done."})
     assert REPORT in got["systemMessage"] and len(reviewed) == 1 and no_model == []
-    assert "model-free patch review ran" in got["systemMessage"]
+    # LEAD NOTE 2026-12-04 (rc-0.4.0 merge of wiring wave 1): the Stop note now reads "The patch review ran", as the
+    # default review may ask the default model for proposals; wave 1 changed its own Stop tests the same way.
+    assert "patch review ran" in got["systemMessage"]
 
 
 def test_prompt_uses_shared_prepare_and_codex_context(codex, repo, monkeypatch, capsys):

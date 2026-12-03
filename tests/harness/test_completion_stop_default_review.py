@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
-"""The owner's ruling R1 (2026-11-23): with no reviewer approved in the person's key file, the Stop hook runs G6's
-model-free patch review (``completion_loop._final_review``) of the change and shows its report, with how long it took and
-how to turn the reviewer loop on. It calls no model and never blocks the turn. These go through the real hook process
+"""The owner's ruling (2026-12-03): with no model available, the Stop hook still runs G6's
+patch review (``completion_loop._final_review``) of the change and shows its report, with how long it took and
+how to turn the reviewer loop on. This unavailable-model route never sends or blocks the turn. These go through the real hook process
 entry (``completion_hook.main``) on a real repository; tests/harness/test_stop_default_review.py (stop-exact-review
 38628f4c, ported as it is) holds the same at ``advance``.
 
@@ -47,7 +47,7 @@ def repo(tmp_path, monkeypatch):
 
 @pytest.fixture
 def no_model(monkeypatch):
-    """Every way G6 builds or calls a model fails the test."""
+    """Model selection reports unavailable; any actual model construction or send fails the test."""
     called: list[str] = []
 
     def forbidden(name):
@@ -62,6 +62,7 @@ def no_model(monkeypatch):
                           (host_models, ("CodexCaller", "ClaudeCodeCaller", "_run", "_start_model_call"))):
         for name in names:
             monkeypatch.setattr(module, name, forbidden(f"{module.__name__}.{name}"))
+    monkeypatch.setattr(proposer, "default_caller", lambda: llm.NoModel())
     return called
 
 
@@ -107,14 +108,18 @@ def test_a_default_stop_runs_the_model_free_review_and_shows_its_report(repo, no
     assert code == 0 and set(said) == {"systemMessage"}          # shown to the person; no "decision": "block"
     message = said["systemMessage"]
     assert message.startswith(REPORT)
-    assert "model-free" in message and "seconds" in message and "untested" in message
+    assert "patch review" in message and "seconds" in message and "untested" in message
     assert f"{loop.CRITIC_LINE}=codex" in message and "Nothing was tested" not in message
-    assert reviewed == [(repo.resolve(), {"task": "fix the parser", "base": git(repo, "rev-parse", "HEAD"),
-                                          # LEAD NOTE 2026-12-02 (ruling W1B-R; w_specs/W1.md:15,31,68): the
-                                          # caller sends no requirement; review_patch adds the default preservation.
-                                          "requirements": [],
-                                          # LEAD NOTE 2026-12-01 (R-F1 point 1 / D-1): default review asks no proposer
-                                          "timeout_s": loop.REVIEW_S, "search": {"propose": False}})]
+    assert len(reviewed) == 1 and reviewed[0][0] == repo.resolve()
+    arguments = dict(reviewed[0][1])
+    assert isinstance(arguments.pop("llm"), llm.NoModel)
+    assert 1 <= arguments.pop("timeout_s") < loop.REVIEW_S
+    assert arguments == {"task": "fix the parser", "base": git(repo, "rev-parse", "HEAD"),
+                         # LEAD NOTE 2026-12-04 (rc-0.4.0 merge of wiring wave 1 over ruling W1B-R;
+                         # w_specs/W1.md:15,31,68): the caller sends no requirement; review_patch adds the
+                         # default preservation. Wave 1's proposer and test-adequacy search are kept.
+                         "requirements": [],
+                         "search": {"propose": False, "test_adequacy": True}}
     assert no_model == []
 
 
@@ -165,7 +170,13 @@ def test_the_default_review_keeps_the_boundary_rule(repo, no_model, reviewed, mo
     hooked(monkeypatch, capsys, "prompt", prompt(repo))
     edit(repo)
     said = json.loads(hooked(monkeypatch, capsys, "stop", stop(repo))[1])
-    assert set(said) == {"systemMessage"} and "boundary" in said["systemMessage"] and reviewed == []
+    message = said["systemMessage"]
+    assert set(said) == {"systemMessage"} and message.startswith(REPORT)
+    assert len(reviewed) == 1 and isinstance(reviewed[0][1]["llm"], llm.NoModel)
+    assert reviewed[0][1]["search"] == {"propose": False, "test_adequacy": True}
+    assert loop.NO_BOUNDARY.format(why="no backend here") in message
+    assert "seconds" in message and "Nothing was tested" not in message
+    assert no_model == []
 
 
 def test_the_real_model_free_review_calls_no_model_and_never_blocks(repo, no_model, monkeypatch, capsys):
@@ -181,5 +192,5 @@ def test_the_real_model_free_review_calls_no_model_and_never_blocks(repo, no_mod
     edit(repo)
     code, out, _ = hooked(monkeypatch, capsys, "stop", stop(repo))
     said = json.loads(out)
-    assert code == 0 and set(said) == {"systemMessage"} and "model-free" in said["systemMessage"]
+    assert code == 0 and set(said) == {"systemMessage"} and "patch review" in said["systemMessage"]
     assert no_model == []

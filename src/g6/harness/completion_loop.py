@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""The Stop hook checks each Python change by default with the model-free patch review, after its boundary check.
+"""The Stop hook checks each Python change by default with the model-free patch review, even without a boundary.
 With no approved reviewer it only shows the report, records the digest, and ends the turn; the reviewer loop is opt-in.
 
 The completion loop: when a coding agent says it has finished, test the work with checks it never saw, send failures
@@ -40,8 +40,9 @@ It is no protection against code running as the same user.
 The evidence. A model wrote the probes, so they never pass a requirement: they run only through
 ``verification_search._run_check``, confined, in scratch copies with no network, and they never reach the review. With no
 operating-system boundary the stage is refused and reported, and no model is asked. What stops the loop comes last:
-``patch_review.review_patch`` assesses the patch on the task's text, with no stated check, so the outcome is at most
-``insufficient_evidence``, and ``patch_report.completion_report`` puts what the probes did above its report.
+``patch_review.review_patch`` assesses the patch on the task's text and any expectations the person confirmed.
+Model-proposed checks give at most ``insufficient_evidence``; a confirmed expectation can detect a defect.
+``patch_report.completion_report`` puts what the loop's probes did above that separate review.
 
 The stop rule. ``g6.cegis.cegis`` holds it, as in L9: at most ``MAX_REPAIRS`` repairs, and an end when the agent leaves the
 code as it was. L9's runner waits for the agent inside the loop, and a hook cannot, so each hook runs ``cegis`` again:
@@ -164,9 +165,9 @@ OWING = ("completion_loop", "owing")
 REQUIREMENT = "task"
 RUN_BY_G6 = "G6 runs them for you when you finish, confined, with no network, and sends back what each did"
 REFUSED = "\n\nThe runner checked your work and refused it:\n- {wrong}\n{did}Put this right and finish."
-NO_BOUNDARY = ("G6's completion loop did not run: no operating-system boundary can confine model-written tests here "
-               "({why}), so G6 ran none of them and asked no model. Nothing was tested. g6 doctor says what this computer "
-               "needs for a boundary.")
+NO_BOUNDARY = ("Model-written tests were skipped; the proposer and critic did not run: no operating-system boundary "
+               "can confine model-written tests here ({why}). G6 asked no model. "
+               "g6 doctor says what this computer needs for a boundary.")
 NOT_APPROVED = ("The reviewer loop did not run: its scouts need approval. Add G6_LLM_PROVIDER=claude_code to {path} "
                 "to turn on the scouts' loop on your Claude Code sign-in.")
 NOT_ON = ("The reviewer loop did not run: no reviewer is approved. Add "
@@ -1251,21 +1252,68 @@ class _ReviewText(str):
         return value
 
 
-def _final_review(root: Path, task: str, base: str, session: Path | None = None) -> str:
-    """The patch review of what stopped the loop, on the task's text alone: what the loop ran is not given to it.
+def _final_review(root: Path, task: str, base: str, session: Path | None = None, *, boundary_reason: str = "") -> str:
+    """Review the task and its confirmed expectations; loop probes retain their separate authority.
 
-    Limit: one step has one consent latch. An LLMError that reaches the step's handler after G6's guard told of a
-    sharing refusal in the same step is reported as that refusal, whatever raised it. This review asks no model, so
-    it adds no refusal to the latch.
+    The default model may propose checks through the review's consent guard and deadline budget. A refusal caught
+    by its search stages is read from this step's consent latch and disclosed, while local checks still finish.
     """
+    from g6.harness import verification_proposer
     from g6.harness.review_evidence import default_preservation_enabled
+    from g6.core.component_process import ContainmentFailure, ExecutionInterrupted
+    from g6.mcp import behaviour
+    from g6.workforce import patch_checks
 
+    deadline, mark = _clock() + REVIEW_S, _consent_mark()
+    why = (NO_BOUNDARY.format(why=boundary_reason) if boundary_reason else
+           "model calls are disabled by G6_DISABLE_LLM" if os.environ.get("G6_DISABLE_LLM") else "")
+    from g6.core.llm import NoModel
+
+    caller = NoModel(why)
+    if not why:
+        try:
+            caller = verification_proposer.default_caller()
+            why = verification_proposer.unavailable(caller)
+        except (ExecutionInterrupted, ContainmentFailure):
+            raise
+        except Exception as exc:
+            why = "the configured model cannot be used: " + " ".join(str(exc).split())[:300]
+    # Leave a bounded share for model-free old-vs-new observations. The review retains its own search reserve.
+    reserve = min(30, REVIEW_S // 10)
+    # W1b ruling W1B-R: with default preservation on, the caller sends no requirement; review_patch adds it.
     requirements = [] if default_preservation_enabled() else [{"id": REQUIREMENT, "text": task[:20_000], "checks": []}]
-    reply = review_patch(root, task=task, requirements=requirements, base=base,
-                         timeout_s=REVIEW_S, search={"propose": False}, **({'session_folder': session} if
-                             os.environ.get("G6_W1_MODEL_FREE_PROBES", "").lower() == "on"
-                             and os.environ.get("G6_W1_REVIEW", "").lower() != "off" else {}))
+    probes = ({"session_folder": session} if session is not None
+              and os.environ.get("G6_W1_MODEL_FREE_PROBES", "").lower() == "on"
+              and os.environ.get("G6_W1_REVIEW", "").lower() != "off" else {})
+    reply = behaviour.reviewed(review_patch, str(root), task,
+        requirements=requirements, base=base,
+        timeout_s=max(1, int(deadline - _clock() - reserve)), llm=caller,
+        search={"propose": not bool(why), "test_adequacy": True}, **probes)
     assessment = reply.get("assessment") or {}
+    if assessment:
+        original_report = assessment.get("report") or patch_report.safe_render(assessment)
+        completion = assessment.setdefault("completion", {})
+        activities = completion.setdefault("activities", [])
+        failed = any(a.get("result") in ("failed", "error") for a in activities)
+        told = _consent_told(mark) if failed else None
+        if told is not None:
+            why = f"{_consent_code(told)}: sharing was refused during proposal search; requests and skips are in activities"
+        model_calls = (assessment.get("scope") or {}).get("search", {}).get("model_calls", 0)
+        if not why and not model_calls:
+            why = next((a["reason"] for a in activities if a.get("reason") and
+                        a.get("activity") in ("proposer stage", "search stage")), "no model request was sent")
+        completion["proposer_note"] = {"result": "stopped" if why and model_calls else "skipped" if why else "ran",
+            "reason": why, "model_calls": model_calls,
+            "not_run": [{"stage": a.get("stage", "the proposer"), "reason": a.get("reason", "")}
+                        for a in activities if a.get("activity") in ("proposer stage", "search stage")
+                        and a.get("result") in ("skipped", "failed", "error")]
+                       or ([{"stage": "template proposals, scenarios and free-form checks", "reason": why}]
+                           if why else [])}
+        completion["old_vs_new"] = ({"status": "not_run", "reason": NO_BOUNDARY.format(why=boundary_reason),
+                                     "functions": []} if boundary_reason else
+                                    patch_checks.review_change(repo_tests.change(root, base), deadline=deadline))
+        # Keep the existing report verbatim; these advisory sections belong only to the Stop review.
+        assessment["report"] = original_report + "\n" + "\n".join(patch_report._review_context(assessment))
     return _ReviewText(assessment.get("report") or ("The patch review gave no report: " + patch_report.code(
         (reply.get("warning_card") or {}).get("message", ""), 300)), assessment)
 
@@ -1665,7 +1713,15 @@ def _advance_inner(repo: str | Path, task: str, base: str, session: Path, scout:
     why = proposer.boundary(root)
     if why:
         cloud.record_sources((cloud.Source.text('host:execution-boundary', 'diagnostic', why),))
-        return refused(NO_BOUNDARY.format(why=why), ISOLATION_UNAVAILABLE, UNCONFINED)
+        reviewed = digest(repo_tests.diff_text(change))
+        started = _clock()
+        report = _final_review(root, task, base, boundary_reason=why)
+        state["final_assessment"] = getattr(report, "assessment", {})
+        seconds = _clock() - started
+        report += (f"\n\nThe model-free patch review ran in {seconds:.1f} seconds (limit {REVIEW_S} seconds).\n"
+                   + NO_BOUNDARY.format(why=why))
+        state["reviewed"] = reviewed
+        return refused(report, ISOLATION_UNAVAILABLE, UNCONFINED)
     scouts_selected = _scouts_chosen()
     critic = critic or (None if scouts_selected else critic_host())
     reviewing = critic is not None and not scouts_selected
@@ -1679,8 +1735,9 @@ def _advance_inner(repo: str | Path, task: str, base: str, session: Path, scout:
             report = _final_review(root, task, base, **({'session': session} if
                 os.environ.get("G6_W1_MODEL_FREE_PROBES", "").lower() == "on"
                 and os.environ.get("G6_W1_REVIEW", "").lower() != "off" else {}))
+            state["final_assessment"] = getattr(report, "assessment", {})
             seconds = _clock() - started
-            report += (f"\n\nThe model-free patch review ran in {seconds:.1f} seconds (limit {REVIEW_S} seconds). "
+            report += (f"\n\nThe patch review ran in {seconds:.1f} seconds (limit {REVIEW_S} seconds). "
                        "No reviewer loop ran; loop ending: untested.\n"
                        + (NOT_APPROVED if _scouts_chosen() else NOT_ON).format(path=path))
             state["reviewed"] = reviewed

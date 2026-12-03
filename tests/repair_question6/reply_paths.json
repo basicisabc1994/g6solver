@@ -437,6 +437,9 @@
       "if default_preserve",
       "if _left(deadline) >= 1",
       "if _left(deadline) < 1",
+      "except repo_tests.RepoRefused",
+      "if exc.code != ISOLATION_UNAVAILABLE or isinstance(exc, _Refused)",
+      "raise *",
       "if second.get('verdict') == 'not_run'",
       "if second.get('verdict') not in repo_tests.RAN",
       "if second.get('verdict') == 'timed_out'",
@@ -941,6 +944,20 @@
     ],
     "_execution_limit": [
       "LIMIT"
+    ],
+    "_review_context/branches": [
+      "if neighbours",
+      "if adequacy",
+      "if a.get('reason')",
+      "if ((assessment.get('scope') or {}).get('search') or {}).get('test_adequacy')",
+      "if proposer is not None",
+      "if proposer.get('reason')",
+      "if comparison is not None",
+      "if comparison.get('reason')",
+      "if f.get('reason')"
+    ],
+    "_review_context": [
+      "lines"
     ],
     "render/branches": [
       "if assessment.get('confirmed_expectations')",
