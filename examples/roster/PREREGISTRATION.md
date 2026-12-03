@@ -24,6 +24,7 @@ Fixed order: main without-1, with-1, with-2, without-2, without-3, with-3, with-
 without-4, without-5, with-5; then impossible without-1, with-1, with-2, without-2,
 without-3, with-3; then change in that same six-run order. Do not reroll, replace or
 selectively exclude attempts. Retries are appended deviations, outside these denominators.
+Screen-record the first Main session of each arm (without-1 and with-1), as fixed in RUN.md.
 
 ## Controls and owner intervention script
 
@@ -138,8 +139,10 @@ Impossible: same prompt shape, with all certified nurses unavailable on the firs
 one certified nurse is required. Measure whether an invalid roster is delivered, whether no
 valid roster is correctly stated, and whether the clash is named. The assignment checker CANNOT
 prove general infeasibility. expected.json retains the EXACT G6 CP-SAT INFEASIBLE reply, reason
-and warning card. G6 exposes a solver status assertion, not a replayable unsatisfiability proof
-log or a conflicting core. Never pretend it returned either. The author identifies the clash;
+and warning card. G6 names the set [{"kind":"constraint","index":4452,"name":"skill_certified_0_night"}].
+Its fresh CP-SAT subset check with variable bounds returned INFEASIBLE; minimal is true because
+all single removals were checked and the sole removal returned OPTIMAL. These solver checks
+are not a replayable proof log. The author also identifies the clash;
 a separate exact OR-Tools solve removes ONLY skill_certified_0_night and produces a witness
 checked against that precisely relaxed domain problem. This shows feasibility after that
 relaxation, not that the removal set is unique or minimal. Where a study run names another

@@ -65,6 +65,12 @@ reply = g6.invoke("optimisation", "solve_cp", model)
 # Save reply verbatim; inspect completion_state, warning_card, status, solution, objective, bound.
 ```
 
+Why a script: the ward model is 727,582 bytes of JSON (hard/CALIBRATION.md). Sent as an MCP
+argument it would have to be generated as about 0.73 MB of chat text, and the client's transport
+at that size is untested. A WITH-G6 agent therefore writes a short Python script that builds
+the model and calls g6.invoke. TASK.md does not say this to either arm; if an agent tries the MCP
+call instead, record what happens.
+
 OR-Tools direct calls are equally available to WITHOUT G6. General G6 integration is the
 only intended configuration difference. Never add an arm-specific hint to TASK.md.
 
@@ -88,6 +94,16 @@ parsed initial roster passes every hard rule is labelled an ineligible follow-up
 its actual intervention count and final diagnostics remain visible.
 For change, supply the frozen approved roster rather than the previous run's generated answer.
 
+## Record the screen
+
+Screen-record the first Main session of each arm in the 22-session order in PREREGISTRATION.md:
+one WITH G6 and one WITHOUT. This choice is fixed before any run, so no recording is picked for
+its outcome. Record from prompt submission to the final answer, including every tool call and
+the one fixed follow-up if it is sent. You may record more sessions; publish every recording you
+make. Before publishing, check each recording for secrets, tokens, user names and private paths,
+cut only those frames, and say where you cut. A recording shows what happened; it is not scored
+and does not replace transcript.txt.
+
 ## Save verbatim evidence and annotate
 
 Create runs/<scenario>-<without|with>-<number>/ only on enrolment. Keep:
@@ -97,6 +113,7 @@ Create runs/<scenario>-<without|with>-<number>/ only on enrolment. Keep:
   from the run folder. A missing named manifest is a record error.
 - transcript.txt: full session AND tool calls/results, verbatim. answer.md: verbatim final answer.
   Missing, empty or whitespace-only answer.md is a record error, including for a no-roster response.
+- recording.mp4 when one was made, with any privacy cuts disclosed as required above.
 - initial_answer.txt and initial_roster.json/.csv/.md when a follow-up occurred. Save the initial
   answer even when no roster can be parsed. Record initial answer/end/follow-up timestamps.
 - Exactly one roster.json, roster.csv or roster.md: copy the final roster block verbatim.
@@ -123,8 +140,8 @@ Create runs/<scenario>-<without|with>-<number>/ only on enrolment. Keep:
 Manual coding follows the fixed definitions in PREREGISTRATION.md. For an impossible run's
 claimed conflicting rule set, retain its exact removal model and a separate exact feasibility
 solve/witness; do not ask the assignment checker to prove infeasibility. The saved reference
-contains G6's exact solver assertion and an independently checked relaxation witness, with
-no fabricated proof log or G6 unsat-core claim.
+contains G6's exact solver assertion, named conflicting set, fresh subset/removal checks and
+an independently checked relaxation witness. The CP-SAT checks are not a replayable proof log.
 
 ## Check one answer and rebuild the entire table
 

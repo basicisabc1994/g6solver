@@ -67,12 +67,14 @@ OR-Tools code in the same environment; G6 is not granted exclusive access to exa
 ## Impossible and sickness references
 
 Impossible: first night requires a certified nurse, while all nine certified nurses are
-unavailable. G6 returned blocked-escalated, code G6_E_OPTIM_INFEASIBLE, status INFEASIBLE,
-with this exact reason: "CP-SAT proved that no assignment meets every constraint (its proof,
-which G6 does not re-check)". expected.json retains the entire reply. G6 does not expose a
-replayable proof log or name a conflict core here. The author identifies the clash. A separate
-exact OR-Tools solve removes ONLY skill_certified_0_night: OPTIMAL feasibility status in
-0.339584 seconds, and its witness passes every remaining domain rule. This is a feasibility
+unavailable. On this rc, G6 returned blocked-escalated, code G6_E_OPTIM_INFEASIBLE, status INFEASIBLE,
+and named [{"kind":"constraint","index":4452,"name":"skill_certified_0_night"}]. expected.json
+retains the entire reply verbatim. G6's fresh CP-SAT check of that subset with variable bounds
+returned INFEASIBLE; minimal is true: all single removals were checked, and the sole removal
+returned OPTIMAL. These are solver checks, not a replayable proof log or an independent
+derivation of CP-SAT's proof. The author also identifies the clash. A separate
+exact OR-Tools solve removes ONLY skill_certified_0_night and returns OPTIMAL. Its runtime is
+recorded in expected.json, and its witness passes every remaining domain rule. This is a feasibility
 witness after the stated relaxation, not an independent proof of the original infeasibility.
 
 Change: Chloe is off sick on 2027-01-18. Starting roster has 337 rows. CP-SAT returned OPTIMAL
