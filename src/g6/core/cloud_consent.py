@@ -215,6 +215,8 @@ class Capture:
     client_arguments: dict | None = None
     client_roots: tuple[Path, ...] = ()
     client_repositories: set[str] = field(default_factory=set)
+    # Host-set only while reviewing this checked client repository. Ordinary tools have no purpose grant.
+    review_repository: str = ''
     outputs: dict[int, tuple[object, str, tuple[Source, ...], dict]] = field(default_factory=dict)
     job: dict[str, str] | None = None
     expected_tool: object | None = None
@@ -1060,12 +1062,27 @@ def _basis(decisions: dict, provider: str, source: Source, supplied: Sequence[st
             return 'grant'
         if unsaved_suspension(provider) and not fresh:
             return ''
+    if (calling_client and capture is not None and capture.client is not None
+            and capture.client[0] in ('anthropic:claude_code', 'openai:codex')
+            and capture.review_repository in capture.client_repositories
+            and provider in ('anthropic:claude_code', 'openai:codex')):
+        repository = capture.review_repository
+        suffix = repository.removeprefix('repository:')
+        if source.source_id in (repository, 'review-task:' + suffix, 'model_inputs'):
+            # One existing-ledger grant for one repository and purpose. Check it through the same
+            # negative/pending/fresh-grant rules; unrelated carried sources still need their own basis.
+            purpose = Source.text('review:' + suffix, 'repository-review-purpose', '')
+            basis = _basis(decisions, provider, purpose, (), False)
+            if basis:
+                return basis
     capture = capture if calling_client else None
     if (not pending and not suspended(provider, decisions)
             and provider in ('anthropic:claude_code', 'openai:codex') and capture is not None
             and capture.client is not None and capture.client[0] == provider
             and ((source.source_id in capture.supplied and source.source_id == 'input:' + source.content_sha256)
                  or source.source_id in capture.client_repositories
+                 or (capture.review_repository in capture.client_repositories
+                     and source.source_id == 'review-task:' + capture.review_repository.removeprefix('repository:'))
                  or source.source_id == 'model_inputs'
                  or source.source_id == 'g6_operational')):
         return 'calling_client'
