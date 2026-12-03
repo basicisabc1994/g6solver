@@ -547,3 +547,19 @@ code:
 
 `review-hafx4#2` was found in the study's packing code, and the same device-name rule is in G6's shipped path check,
 so it has its own entry under "Paths and storage".
+
+## Clarity reports: the test method that checks the report (#68, ended at its review limit)
+
+These are limits of the test code that reads G6's rendered report (`tests/harness/test_asserted_report.py`), not of
+the report. Each is held by a strict expected failure in `tests/_review_clarityfu2r4/` until it is fixed.
+
+- **A run name that ends in an assertion prefix** is read as that prefix's completion, so the extracted name is cut
+  short and the inventory misses it. `review-clarityfu2r4#F2`.
+- **The fixed explanations for `crashed` and `run_inconsistent`** can be removed without the check noticing, because the
+  generic observed-verdict branch admits the bare verdict. The renderer always writes the explanations.
+  `review-clarityfu2r4#F4`.
+- **Two changed-line mutants** (prefix-only and section-only continuation checks) survive the committed controls.
+  `review-clarityfu2r4#F5`.
+
+Two must-close findings from the same review are fixed on the follow-up branch `claude/clarity-port-fu3`: a wrong
+field label standing in for isolation (`#F1`) and repair 3's rejection of separately attributed extensions (`#F3`).

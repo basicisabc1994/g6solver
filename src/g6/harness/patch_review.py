@@ -2152,6 +2152,19 @@ def _one_line(text: object) -> str:
     return "".join(" " if ord(ch) < 32 or ord(ch) == 127 else ch for ch in str(text))
 
 
+def _report_evidence(runs: list[dict], gate: dict, *, g6_observed: bool = False) -> list[dict]:
+    """Attribute G6's own executions at the producer boundary, otherwise require matched gate receipts.
+
+    The internal review knows what it ran, including base runs and unsuccessful attempts that issue no receipt.
+    Caller-supplied records cannot establish observation with their own provenance flag. Gate verdicts continue
+    to require artifact-bound receipts independently of this report-only attribution.
+    """
+    matched = {one["receipt"] for one in gate.get("receipts") or []
+               if one.get("receipt_status") == "matched" and one.get("receipt")}
+    return [{**run, "evidence_status": "observed_by_g6" if g6_observed or run.get("receipt") in matched else "asserted"}
+            for run in runs]
+
+
 def _reply(change, evaluated, reasons, unknowns, runs, skipped, receipts, ran, gate, merge_reasons, artifact, claim,
            sources, started, follow_ups=(), listed=(), assumed=(), search=None, defects=(), prepared=None,
            adequacy=None, config=None, counts=None, roots=(), stopped=(), proposer=None, first_action="",
@@ -2212,6 +2225,7 @@ def _reply(change, evaluated, reasons, unknowns, runs, skipped, receipts, ran, g
                    "repo_env": ran.get("repo_env"), "env_set_by_g6": ran.get("env_set_by_g6"),
                    "host_python_version": platform.python_version(), "platform": platform.platform()}
     # the envelope's evidence items are as they were before checks carried a provenance (in scope.checks_run)
+    runs = _report_evidence(runs, gate, g6_observed=True)
     evidence = [{"source": "g6.distill" if run.get("provenance") == "library" else "g6.workforce.repo_tests",
                  "summary": f"tier {int(run['tier'])}: {run['command']}: "
                  f"{run['verdict']}"[:200], "authority": "host-observed", "artifact_digest": artifact,
@@ -2220,6 +2234,7 @@ def _reply(change, evaluated, reasons, unknowns, runs, skipped, receipts, ran, g
                  **{key: value for key, value in run.items() if key != "provenance"}} for run in runs]
     proposals, assumptions = _listed(listed, assumed)
     assessment = {
+        "evidence_status": "asserted",
         "outcome": outcome, "summary": summary, "reasons": reasons,
         "requirements": evaluated,
         "requirements_without_adequate_check": [r["id"] for r in evaluated if r["status"] == NOT_ESTABLISHED],
@@ -2269,11 +2284,21 @@ def _reply(change, evaluated, reasons, unknowns, runs, skipped, receipts, ran, g
                               "answer": {"option": one.option, "text": one.answer.text,
                                          "answered_by": one.answered_by, "answered_at": one.answer.answered_at,
                                          "identity": "recorded as given, not authenticated"},
-                              "check": found} for one, found in zip(standard.expectations, enforced, strict=True)],
+                              "check": {**found, "evidence_status": "observed_by_g6"}}
+                             for one, found in zip(standard.expectations, enforced, strict=True)],
             "evidence": requirement_evidence.confirmed_evidence(
                 standard, enforced, artifact=artifact, base_commit=change.base_commit, environment=confirmed_environment,
                 integrity=[r["code"] for r in reasons if r["stage"] == "integrity"])}
     from g6.harness import patch_report   # A1: the readable report, derived from the fields above; it decides nothing
+    # This internal producer records what G6 observed, including static readings,
+    # attempted activities and findings. Attribution follows schema positions, not
+    # the presence of test runs. It grants no gate or evidence-issuer authority.
+    from g6.harness.report_input import observation_records
+
+    observations = observation_records(assessment)
+    for observation in observations:
+        observation["evidence_status"] = "observed_by_g6"
+    assessment["evidence_status"] = "observed_by_g6" if observations else "asserted"
     assessment["card"] = patch_report.card(assessment, None)
     assessment["report"] = patch_report.safe_render(assessment)
     card = warning_card(CODE, summary, next_actions[0])

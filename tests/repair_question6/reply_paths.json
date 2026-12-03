@@ -551,16 +551,6 @@
       "if integrity or disposition == 'note'",
       "if disposition == 'positive'",
       "if req['status'] == PASSED_ON_CHECKS",
-      "if disposition == 'question'",
-      "if disposition == 'finding'"
-    ],
-    "_apply_investigation": [
-      "[req for req in self_checked if req not in supported]"
-    ],
-    "_apply_investigation/branches": [
-      "if integrity or disposition == 'note'",
-      "if disposition == 'positive'",
-      "if req['status'] == PASSED_ON_CHECKS",
       "if req['id'] in self_checked",
       "if disposition == 'question'",
       "if disposition == 'finding'"
@@ -694,6 +684,12 @@
     "_one_line/branches": [
       "if ord(ch) < 32 or ord(ch) == 127"
     ],
+    "_report_evidence": [
+      "[{**run, 'evidence_status': 'observed_by_g6' if g6_observed or run.get('receipt') in matched else 'asserted'} for run in runs]"
+    ],
+    "_report_evidence/branches": [
+      "if g6_observed or run.get('receipt') in matched"
+    ],
     "_reply/branches": [
       "if issuer_inputs is not None",
       "if issuer_inputs is not None",
@@ -712,6 +708,7 @@
       "if investigation",
       "if issuer_inputs is not None",
       "if confirmed is not None",
+      "if observations",
       "if library_block"
     ],
     "_reply": [
@@ -740,8 +737,37 @@
     "_words": [
       "text"
     ],
+    "_at_base/branches": [
+      "if runs is None"
+    ],
     "_at_base": [
-      "at_base_observations((assessment.get('scope') or {}).get('checks_run') or [])"
+      "at_base_observations([run for run in runs if _observed(assessment, run)])"
+    ],
+    "_observed/branches": [
+      "if item is not None"
+    ],
+    "_observed": [
+      "item.get('evidence_status', inherited) == 'observed_by_g6'",
+      "inherited == 'observed_by_g6' and all((one.get('evidence_status', inherited) == 'observed_by_g6' for one in observation_records(assessment)))"
+    ],
+    "_inert/branches": [
+      "if type(value) is int",
+      "if isinstance(value, str) and value == value.strip() and _INERT.match(value)"
+    ],
+    "_inert": [
+      "str(value)",
+      "value",
+      "code(value)"
+    ],
+    "_assertion/branches": [
+      "if verdict in ('failed', 'fail', 'crashed', 'timed_out', 'run_inconsistent')",
+      "if passed is not None or verdict in ('pass', 'passed')",
+      "if type(passed) is int"
+    ],
+    "_assertion": [
+      "f'the agent reports {code(verdict)}; G6 did not run it'",
+      "f'the agent reports {count} passed; G6 did not run it'",
+      "f\"the agent reports {code(item.get('verdict', item.get('result', 'a result')))}; G6 did not run it\""
     ],
     "code/branches": [
       "if literal or confirmed",
@@ -762,7 +788,8 @@
     ],
     "_headline/branches": [
       "if outcome == 'test_integrity_compromised'",
-      "if first in ('test_weakened', 'runner_configuration_changed', 'gate_shortcut')"
+      "if first in ('test_weakened', 'runner_configuration_changed', 'gate_shortcut')",
+      "if outcome == 'supported_within_scope' and (not _observed(assessment))"
     ],
     "_headline": [
       "f'**{plain}** ({outcome}). Qualified draft: merging needs your separate approval.'"
@@ -770,10 +797,17 @@
     "_findings/branches": [
       "if r['code'] in TO_DO",
       "if found.get('provenance') == 'investigator'",
+      "if not _observed(assessment, found)",
+      "if not _observed(assessment, found)",
       "if reproduction.get('kind') == 'static'",
       "if reproduction.get('command')",
       "if found.get('code') == 'confirmed_expectation_failed'",
       "if found.get('code') == 'derived_test_regressed'",
+      "if reproduction.get('kind') == 'static'",
+      "if reproduction.get('command')",
+      "if found.get('code') == 'confirmed_expectation_failed'",
+      "if found.get('code') == 'derived_test_regressed'",
+      "if not _observed(assessment, found)",
       "if found.get('result') == 'counterexample'",
       "if str(reproduction.get('at_base', 'not run')).startswith('not run')",
       "if item"
@@ -786,6 +820,8 @@
     ],
     "_shown/branches": [
       "if req.get('status') == 'passed_on_stated_checks' and req.get('investigation_lift')",
+      "if not _observed(assessment, item)",
+      "if not _observed(assessment, item)",
       "if item.get('kind') != 'preserve' and checks and all((base.get(c) in ('failed', 'timed_out') for c in checks))"
     ],
     "_shown": [
@@ -800,6 +836,7 @@
       "lines"
     ],
     "_base_words/branches": [
+      "if not total",
       "if fail == total",
       "if passing == total",
       "if unrun == total",
@@ -813,6 +850,7 @@
       "if unrun"
     ],
     "_base_words": [
+      "'no stated check has an outcome at the base commit, so G6 cannot say whether they exercise the change'",
       "'the stated checks fail at the base commit, so they exercise the change'",
       "'the stated checks pass at the base commit too, so they may not exercise the change'",
       "'the stated checks could not run at the base commit, so G6 cannot say whether they exercise the change'",
@@ -821,6 +859,7 @@
     "_proposed/branches": [
       "if not own",
       "if a.get('requirement')",
+      "if _observed(assessment, a)",
       "if len(own) > 3"
     ],
     "_proposed": [
@@ -832,6 +871,8 @@
       "if search.get('model_calls')",
       "if activity.get('activity') in ('the proposer', 'the proposer (default: a model was available)')",
       "if activity.get('result') == 'skipped'",
+      "if not _observed(assessment, run)",
+      "if run.get('check') == 'stated checks at the base commit' and run.get('outcomes')",
       "if run.get('check') == 'stated checks at the base commit' and run.get('outcomes')",
       "if run.get('verdict') == 'run_inconsistent'",
       "if run.get('verdict') == 'crashed'",
@@ -841,11 +882,14 @@
       "if len(codes) > 4",
       "if outcome == 'supported_within_scope' and lifted",
       "if outcome == 'defect_detected' and any((f.get('provenance') == 'investigator' for f in (assessment.get('completion') or {}).get('defects_reproduced', {}).get('stated_and_repository_checks', [])))",
+      "if not _observed(assessment)",
+      "if outcome == 'supported_within_scope' and (not _observed(assessment))",
+      "if lifted",
       "if skipped",
       "if len(skipped) > 2"
     ],
     "_steps": [
-      "[f\"- **Proposed:** the patch {code(str(scope.get('artifact_digest', ''))[:12])} on base {code(str(scope.get('base_commit', ''))[:12])}, {len(requirements)} requirement(s); checks from {', '.join(who)}.\", f\"- **Tested:** {ran}; isolation {code(backend or 'none')}; {float(scope.get('seconds') or 0):.1f} seconds\" + (f'; {passed_over}' + (f' and {len(skipped) - 2} more not run' if len(skipped) > 2 else '') if skipped else '') + '.', f\"- **Gate:** {OUTCOMES.get(outcome, outcome.replace('_', ' '))} ({outcome}): {rule}{_gate_note(assessment)}.\", '- **Approve:** waiting for you: merging needs your separate approval.']"
+      "[f\"- **Proposed:** the patch {code(str(scope.get('artifact_digest', ''))[:12])} on base {code(str(scope.get('base_commit', ''))[:12])}, {len(requirements)} requirement(s); checks from {', '.join(who)}.\", f\"- **Tested:** {ran}; isolation {code(backend or 'none')}; {float(scope.get('seconds') or 0):.1f} seconds\" + (f'; {passed_over}' + (f' and {len(skipped) - 2} more not run' if len(skipped) > 2 else '') if skipped else '') + '.', f'- **Gate:** {gate_words} ({outcome}): {rule}{_gate_note(assessment)}.', '- **Approve:** waiting for you: merging needs your separate approval.']"
     ],
     "_lift_words/branches": [
       "if checks and set(checks) <= set(lift.get('written_with_patch') or ())",
@@ -873,7 +917,8 @@
     "_confirmed/branches": [
       "if statement.get('checked')",
       "if statement.get('refute')",
-      "if isinstance(question.get('outcomes'), dict)"
+      "if isinstance(question.get('outcomes'), dict)",
+      "if _observed(assessment, check)"
     ],
     "_confirmed": [
       "items"
@@ -889,7 +934,26 @@
     "render": [
       "'\\n'.join(lines)"
     ],
+    "_set_lines/branches": [
+      "if _observed(loop, one)",
+      "if one.get('hidden')",
+      "if one.get('left_out')",
+      "if one.get('hidden')"
+    ],
+    "_set_lines": [
+      "[f\"- Left out {code(one['label'])} ({kind}): {code(one['left_out'], 200)}\" if one.get('left_out') else f\"- Ran {code(one['label'])} ({kind}): {_inert(one.get('ran'))} probes.\", *[f'  - Refused: {code(why, 200)}' for why in (one.get('refused') or [])[:2]]]",
+      "[f\"- Reported set {code(one.get('label'))}: {code(one.get('ran', 0))} probes; left out: {code(one.get('left_out', ''))}. Reported visibility: \" + ('hidden from the agent.' if one.get('hidden') else 'the agent could read it.') + ' G6 did not run it.' + ''.join((f' Reported refusal: {code(why, 200)}.' for why in (one.get('refused') or [])[:2]))]"
+    ],
     "_loop_lines/branches": [
+      "if critic is None",
+      "if _observed(loop, critic) and critic.get('error')",
+      "if _observed(loop, critic)",
+      "if critic.get('error')",
+      "if not _observed(loop) or any((type(one.get('ran')) is not int for one in sets))",
+      "if any((_observed(loop, one) for one in sets))",
+      "if all((type(one.get('ran')) is int for one in sets))",
+      "if loop.get('boundary')",
+      "if any((one.get('late') for one in sets))",
       "if failing",
       "if ran",
       "if ran and loop.get('boundary')",
@@ -897,11 +961,11 @@
       "if one.get('hidden')",
       "if one.get('left_out')",
       "if critic is None",
-      "if critic.get('error')",
       "if critic is not None",
       "if failing"
     ],
     "_loop_lines": [
+      "['## What the completion loop reported', '- Each set below is attributed separately; reported probes were not run by G6.' if any((_observed(loop, one) for one in sets)) else '- The agent reports probe results; G6 did not run it.', f\"- Reported reason: {code(loop.get('reason'))}.\", f\"- Reported repairs: {code(loop.get('repairs'))} of at most {code(loop.get('max_repairs'))}.\", *([f\"- Reported probes: {code(sum((one['ran'] for one in sets)))}; still failing: {code(len(failing))}. This does not show the patch is right.\"] if all((type(one.get('ran')) is int for one in sets)) else []), *([f\"- Reported boundary: {code(loop['boundary'])}; scratch copies with no network.\"] if loop.get('boundary') else []), *([f\"- Reported late sets: {', '.join((code(one['label']) for one in sets if one.get('late')))}; after the agent stopped: {code(loop.get('late_because'), 200)}.\"] if any((one.get('late') for one in sets)) else []), f'- {PARENT_RULE}', *_note_lines(loop.get('reviewer_notes') or {}), *_cut([_set_lines(loop, one) for one in sets], BUDGET['findings'], 'loop.sets'), critic_line, *_cut([[f'- Reported failing probe: {code(case, 200)}.'] for case in failing], BUDGET['findings'], 'loop.failing'), '', 'A model wrote these probes, so none of them passes a requirement.']",
       "[*lines, '', 'A model wrote these probes, so none of them passes a requirement.']"
     ],
     "_times": [
@@ -932,8 +996,22 @@
     "_latest": [
       "next((run['results'][file] for run in reversed(reviews) if file in run['results']), None)"
     ],
+    "_review_record_lines/branches": [
+      "if observed",
+      "if observed",
+      "if observed and result == 'passed'",
+      "if observed"
+    ],
+    "_review_record_lines": [
+      "[head, *[f'  - {code(test)}: ' + ('G6 observed its test passes on the patch.' if observed and result == 'passed' else f'G6 observed {code(result)}.' if observed else f\"{_assertion({'result': result})}.\") for test, result in (one.get('results') or {}).items()]]"
+    ],
     "_review_lines/branches": [
       "if reviews",
+      "if not _observed(loop) or any((type(one.get('masked', 0)) is not int for one in reviews))",
+      "if any((_observed(loop, one) for one in reviews))",
+      "if loop.get('ending')",
+      "if loop.get('left')",
+      "if loop.get('boundary')",
       "if reviews",
       "if loop.get('ending')",
       "if count",
@@ -958,6 +1036,7 @@
       "if loop.get('boundary')"
     ],
     "_review_lines": [
+      "['## What the reviews reported', '- Each review below is attributed separately; reported results were not run by G6.' if any((_observed(loop, one) for one in reviews)) else '- The agent reports review results; G6 did not run it.', f'- {PARENT_RULE}', *_note_lines(notes), f\"- Reported reason: {code(loop.get('reason'))}.\", *([f\"- Reported ending: {code(loop['ending'])}.\"] if loop.get('ending') else []), f\"- Reported reviews: {code(len(reviews))}; repairs: {code(loop.get('repairs'))} of at most {code(loop.get('max_repairs'))}.\", *([f\"- The agent's reported reason for leaving the code unchanged: {code(loop['left'], 300)}.\"] if loop.get('left') else []), *([f\"- Reported boundary: {code(loop['boundary'])}.\"] if loop.get('boundary') else []), *_cut([_review_record_lines(loop, one) for one in reviews], BUDGET['findings'], 'loop.reviews'), '', '## What this loop does not show', *LOOP_LIMITS]",
       "[*lines, '', '## What this loop does not show', *LOOP_LIMITS]"
     ],
     "completion_report/branches": [
