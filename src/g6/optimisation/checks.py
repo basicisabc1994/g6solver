@@ -153,7 +153,9 @@ def _linear_checked(problem: LinearProblem, objective: bool = True, *,
 
 def check_feasible(problem: LinearProblem, values: dict[str, float]) -> Check:
     """``values`` meets every bound and constraint of ``problem`` (no objective)."""
-    return _done(_linear_checked(problem, objective=False), _feasibility(problem, values), tolerance=FEASIBILITY_TOL)
+    checked_rows: list[str] = []
+    failures = _feasibility(problem, values, checked_rows)
+    return _done(_linear_checked(problem, objective=False, checked_rows=checked_rows), failures, tolerance=FEASIBILITY_TOL)
 
 
 def check_mip(problem: LinearProblem, values: dict[str, float], objective: float | None,
@@ -180,12 +182,15 @@ def check_lp(problem: LinearProblem, values: dict[str, float], objective: float 
     upper bound; and then the dual objective ``sum(y_i * bound_i) + sum(d_j * bound_j)`` is a lower bound on every
     feasible point, so a primal objective equal to it is optimal.
     """
-    failures = _feasibility(problem, values)
+    checked_rows: list[str] = []
+    failures = _feasibility(problem, values, checked_rows)
+    checked = _linear_checked(problem, objective=False, checked_rows=checked_rows)
     if len(duals) != len(problem.constraints):
         failures.append(f"{len(duals)} duals for {len(problem.constraints)} constraints")
     recomputed = dual_objective = None
     if not failures:
         recomputed = math.fsum(a * values[n] for n, a in problem.objective.items())
+        checked.append("the objective recomputed")
         failures += _objective_failures(recomputed, objective)
     if not failures:
         sign = -1.0 if problem.maximise else 1.0
@@ -199,6 +204,7 @@ def check_lp(problem: LinearProblem, values: dict[str, float], objective: float 
         for n, given in (reduced_costs or {}).items():
             if n in d and abs(sign * given - d[n]) > zero:
                 failures.append(f"the solver's reduced cost for {n!r} ({given:g}) is not c - A^T y ({sign * d[n]:g})")
+        checked.append("the reduced costs recomputed as c - A^T y")
         parts: list[float] = []
         pressing = [(problem.label(i), yi, row.lb, row.ub) for i, (yi, row) in enumerate(zip(y, problem.constraints))]
         pressing += [(f"variable {n!r}", d[n], var.lb, var.ub) for n, var in problem.variables.items()]
@@ -215,6 +221,7 @@ def check_lp(problem: LinearProblem, values: dict[str, float], objective: float 
                                     "an upper bound it does not have")
                 else:
                     parts.append(value * ub)
+        checked.append("dual feasibility")
         if not failures:
             dual = math.fsum(parts)
             gap = sign * recomputed - dual
@@ -222,8 +229,7 @@ def check_lp(problem: LinearProblem, values: dict[str, float], objective: float 
             if abs(gap) > OPTIMALITY_TOL * _scaled(recomputed, dual, math.fsum(abs(p) for p in parts)):
                 failures.append(f"duality gap {abs(gap):g}: the duals bound the optimum at {dual_objective:g}, not "
                                 f"{recomputed:g}")
-    checked = _linear_checked(problem) + ["the reduced costs recomputed as c - A^T y", "dual feasibility",
-                                          "no duality gap"]
+            checked.append("no duality gap")
     return _done(checked, failures, tolerance=FEASIBILITY_TOL, certificate="duals", recomputed_objective=recomputed,
                  dual_objective=dual_objective)
 
