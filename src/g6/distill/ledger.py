@@ -622,7 +622,10 @@ class RecordStore:
         if rows is None:
             rows = {}
         if checked is None:
-            checked = set()
+            try:
+                return self._references(record, writing=writing, stack=stack, rows=rows, checked=set())
+            except RecursionError as error:
+                raise LedgerError("reference chain is too deep to check") from error
         key = (type(record), record.content_id)
         if key in stack:
             raise LedgerError("cyclic record reference")

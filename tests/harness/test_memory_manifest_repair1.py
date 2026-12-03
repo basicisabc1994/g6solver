@@ -669,12 +669,15 @@ def test_lead_policy_limits_and_boundaries():
         'Limit: `remove` writes its undo intent again before each deletion, holding the bytes of every file deleted '
         'so far, so its cost grows with the square of the bytes removed in one call.',
         # Review 2 lead rulings N4, N5 and N6: document the existing transaction limits.
+        # review 3 N7 (2026-12-01): the N4 Limit now names restore
         'Limit: a process that dies after `remove` or `restore` commits and before it records AFTER (and, for removal, '
-        '`memory_removed`) leaves the change unrecorded; the next chain reads it as a `gap`, so it fails closed.',
+        '`memory_removed`) leaves the change unrecorded; a later `remove` given the last recorded AFTER reads it as a '
+        '`gap` and refuses. `restore` takes no anchor: after an unrecorded removal that left the store empty, it proceeds.',
         'Limit: `restore` also rewrites its intent before each file, so its cost grows with the square of the file count.',
+        # review 3 N9 (2026-12-01)
         'Limit: `restore` and `remove` act only when the workflow record stores their BEFORE event; with the record '
-        'switched off, or on a run the record never started, they refuse and change nothing beyond completing pending '
-        'transaction recovery.',
+        "switched off, or on a run the record never started, they refuse and change nothing beyond taking the writers' "
+        'lock and completing pending transaction recovery.',
     ]
     for sentence in sentences:
         assert sentence in policy

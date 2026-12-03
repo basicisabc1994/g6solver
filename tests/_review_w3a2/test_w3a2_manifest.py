@@ -77,13 +77,16 @@ def policy():
                     .read_text(encoding='utf-8').split())
 
 
+# review 3 N7 (2026-12-01): the N4 Limit now names restore
 N4_LIMIT = ('Limit: a process that dies after `remove` or `restore` commits and before it records AFTER (and, for '
-            'removal, `memory_removed`) leaves the change unrecorded; the next chain reads it as a `gap`, so it fails '
-            'closed.')
+            'removal, `memory_removed`) leaves the change unrecorded; a later `remove` given the last recorded AFTER '
+            'reads it as a `gap` and refuses. `restore` takes no anchor: after an unrecorded removal that left the '
+            'store empty, it proceeds.')
 N5_LIMIT = 'Limit: `restore` also rewrites its intent before each file, so its cost grows with the square of the file count.'
+# review 3 N9 (2026-12-01)
 N6_LIMIT = ('Limit: `restore` and `remove` act only when the workflow record stores their BEFORE event; with the record '
-            'switched off, or on a run the record never started, they refuse and change nothing beyond completing '
-            'pending transaction recovery.')
+            "switched off, or on a run the record never started, they refuse and change nothing beyond taking the writers' "
+            'lock and completing pending transaction recovery.')
 
 
 # ---------------------------------------------------------------------------------------------------------------
