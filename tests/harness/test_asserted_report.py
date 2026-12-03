@@ -944,6 +944,33 @@ def test_cr3_asserted_records_keep_every_detail_shown_by_observed_renderer(kind,
         assert not unrecognised, (kind, "observed details missing from inventory: unrecognised", unrecognised)
         return details
 
+    def split_extension(line):
+        """Separate a supported extension while preserving its own attribution."""
+        outside_spans = re.sub(span_pattern, lambda match: " " * len(match[0]), line)
+        run = run_field(line)
+        if run:
+            outside_spans = " " * run[1] + outside_spans[run[1]:]
+        extension = re.search(r"(?:^|- | )(?:(?:Observed|Reported) )?"
+                              r"(source digest|note digest)(?:: | is )", outside_spans, re.I)
+        if not extension:
+            return line, None
+        label = extension[1].lower()
+        tail = line[extension.end():]
+        fenced = re.match(span_pattern, tail)
+        if fenced:
+            value, end = fenced[2].strip(), extension.end() + fenced.end()
+        else:
+            value = tail.rstrip().removesuffix(".")
+            end = extension.end() + len(value)
+        # A label inside another plain value is not a structural boundary.
+        before = line[:extension.start()].rstrip()
+        boundary = (not before or before.endswith((";", "."))
+                    or re.search(span_pattern + r"$", before))
+        attribution = "- " + line[extension.start():end].strip().removeprefix("- ") if boundary else ""
+        if line[end:end + 1] == ".":
+            end += 1
+        return line[:extension.start()].rstrip() + line[end:], (label, value, bool(fenced), attribution)
+
     def positioned(record, accounted):
         """Map each displayed token to its field/position, independently of its value.
 
@@ -967,34 +994,14 @@ def test_cr3_asserted_records_keep_every_detail_shown_by_observed_renderer(kind,
                 else:
                     continue
             # Extension labels are separate fields even inline after a known form.
-            outside_spans = re.sub(span_pattern, lambda match: " " * len(match[0]), line)
             run = run_field(line) if family == "record" else None
-            if run:
-                outside_spans = " " * run[1] + outside_spans[run[1]:]
-            extension = re.search(r"(?:^|- | )(?:(?:Observed|Reported) )?"
-                                  r"(source digest|note digest)(?:: | is )", outside_spans, re.I)
+            line, extension = split_extension(line)
             if extension:
-                label = extension[1].lower()
-                tail = line[extension.end():]
-                fenced = re.match(span_pattern, tail)
-                if fenced:
-                    value, end = fenced[2].strip(), extension.end() + fenced.end()
-                else:
-                    value = tail.rstrip().removesuffix(".")
-                    end = extension.end() + len(value)
+                label, value, fenced, attribution = extension
                 key = ("extension", label)
                 count = occurrences.get(key, 0)
                 occurrences[key] = count + 1
-                # Preserve this field's own label before removing its value. A
-                # label inside another plain value is not a structural boundary.
-                before = line[:extension.start()].rstrip()
-                boundary = (not before or before.endswith((";", "."))
-                            or re.search(span_pattern + r"$", before))
-                attribution = "- " + line[extension.start():end].strip().removeprefix("- ") if boundary else ""
-                put((*key, count), value, bool(fenced), raw, attribution)
-                if line[end:end + 1] == ".":
-                    end += 1
-                line = line[:extension.start()].rstrip() + line[end:]
+                put((*key, count), value, fenced, raw, attribution)
             matches = list(re.finditer(span_pattern, line))
             # Number tokens are recognised outside spans, with their original positions.
             plain = re.sub(span_pattern, lambda m: " " * len(m[0]), line)
@@ -1084,7 +1091,16 @@ def test_cr3_asserted_records_keep_every_detail_shown_by_observed_renderer(kind,
                         tokens = [t for t in tokens if t[0] > line.index("; isolation")]
                         names = ["isolation"]
                     else:
-                        names = ["activity-check", "activity-requirement", "activity-result", "isolation"]
+                        names = ["activity-check", "activity-requirement", "activity-result"]
+                        # Isolation is its own labelled suffix, never the next
+                        # value after the activity's attributed result.
+                        isolation = next((token for token in tokens
+                                          if line[:token[0]].endswith("; isolation ")
+                                          and line[token[1]:] == "; 0.0 seconds."), None)
+                        if isolation:
+                            tokens.remove(isolation)
+                            fenced = any(m.start() == isolation[0] and m.end() == isolation[1] for m in matches)
+                            put(("isolation", 0), isolation[2], fenced, raw)
                 elif line.startswith("  - Read from the files"):
                     names = ["import-file", "import-line", "import-text", "command"]
                 elif line.startswith("  - Reproduce:"):
@@ -1171,6 +1187,9 @@ def test_cr3_asserted_records_keep_every_detail_shown_by_observed_renderer(kind,
                 if (first and continuation and template in framing
                         and framing_position(record, section, line, template) and index + 1 < len(accounted)):
                     following, _, following_section = accounted[index + 1]
+                    # The original continuation is inventoried separately below;
+                    # only its core can establish the head's enclosing form.
+                    following, _ = split_extension(following)
                     form = (r"  - the agent reports (?:<value>|(?:\d+|an unspecified number) passed); "
                             r"G6 did not run it; reported reproduction: <value>\." + continuation)
                     if following_section == section and re.fullmatch(form, re.sub(span_pattern, "<value>", following)):
@@ -1185,6 +1204,8 @@ def test_cr3_asserted_records_keep_every_detail_shown_by_observed_renderer(kind,
 
     def attributed(raw):
         # Attribution belongs to renderer labels, never a displayed value or span.
+        if kind == "activity" and raw.startswith("- **Tested:**"):
+            raw, _ = split_extension(raw)
         structural = re.sub(span_pattern, "<value>", raw)
         if structural.startswith("- **Tested:**") and kind == "run":
             run = run_field(raw)
@@ -1205,6 +1226,10 @@ def test_cr3_asserted_records_keep_every_detail_shown_by_observed_renderer(kind,
                                      "scope shown in full below, answered by <value> "
                                      "(recorded as given, not authenticated); ",
         }.get(kind)
+        if kind == "activity" and structural.startswith("- **Tested:**"):
+            return bool(re.fullmatch(re.escape(enclosing) +
+                                    r"the agent reports (?:<value>|(?:\d+|an unspecified number) passed); "
+                                    r"G6 did not run it; isolation <value>; 0\.0 seconds\.", structural))
         if enclosing and structural.startswith(enclosing):
             return bool(re.match(r"the agent reports (?:<value>|(?:\d+|an unspecified number) passed); "
                                  r"G6 did not run it(?:;|$)", structural[len(enclosing):]))
