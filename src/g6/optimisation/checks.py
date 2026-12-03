@@ -94,7 +94,8 @@ def _each(count: int, noun: str, plural: str = "") -> list[str]:
 
 # --- linear and integer programmes -------------------------------------------------------------------------------------
 
-def _feasibility(problem: LinearProblem, values: dict[str, float]) -> list[str]:
+def _feasibility(problem: LinearProblem, values: dict[str, float],
+                 checked_rows: list[str] | None = None) -> list[str]:
     failures = []
     for name, var in problem.variables.items():
         x = values.get(name)
@@ -112,6 +113,8 @@ def _feasibility(problem: LinearProblem, values: dict[str, float]) -> list[str]:
     for i, row in enumerate(problem.constraints):
         parts = [a * values[n] for n, a in row.terms.items()]
         activity = math.fsum(parts)
+        if checked_rows is not None:
+            checked_rows.append(problem.label(i))
         tol = FEASIBILITY_TOL * _scaled(math.fsum(abs(p) for p in parts), row.lb, row.ub)
         if row.lb is not None and activity < row.lb - tol:
             failures.append(f"{problem.label(i)} comes to {activity:g}, below its lb {row.lb:g}")
@@ -139,10 +142,12 @@ def _bound_failures(maximise: bool, objective: float | None, bound: float | None
     return []
 
 
-def _linear_checked(problem: LinearProblem, objective: bool = True) -> list[str]:
+def _linear_checked(problem: LinearProblem, objective: bool = True, *,
+                    checked_rows: list[str] | None = None) -> list[str]:
     integers = " and integer where declared" if any(v.integer for v in problem.variables.values()) else ""
     found = [f"{line} within its bounds{integers}" for line in _each(len(problem.variables), "variable")]
-    return found + [problem.label(i) for i in range(len(problem.constraints))] + (
+    rows = [problem.label(i) for i in range(len(problem.constraints))] if checked_rows is None else checked_rows
+    return found + rows + (
         ["the objective recomputed"] if objective else [])
 
 
@@ -154,13 +159,15 @@ def check_feasible(problem: LinearProblem, values: dict[str, float]) -> Check:
 def check_mip(problem: LinearProblem, values: dict[str, float], objective: float | None,
               bound: float | None = None) -> Check:
     """Feasibility (integrality included), the objective recomputed, and the bound on the right side of it."""
-    failures = _feasibility(problem, values)
+    checked_rows: list[str] = []
+    failures = _feasibility(problem, values, checked_rows)
     recomputed = None
     if not failures:
         recomputed = math.fsum(a * values[n] for n, a in problem.objective.items())
         failures += _objective_failures(recomputed, objective)
         failures += _bound_failures(problem.maximise, objective, bound)
-    checked = _linear_checked(problem) + (["the bound on the right side of the answer"] if bound is not None else [])
+    checked = _linear_checked(problem, checked_rows=checked_rows) + (
+        ["the bound on the right side of the answer"] if bound is not None else [])
     return _done(checked, failures, tolerance=FEASIBILITY_TOL, recomputed_objective=recomputed)
 
 
@@ -305,11 +312,13 @@ def check_cp(problem: CpProblem, values: dict[str, int], objective: float | None
             failures.append(f"variable {name!r} has no integer value ({x!r})")
         elif not math.ceil(var.lb) <= x <= math.floor(var.ub):
             failures.append(f"{name!r} = {int(x)} is outside [{var.lb:g}, {var.ub:g}]")
+    checked_rows: list[str] = []
     recomputed = None
     if not failures:
         ints = {n: int(x) for n, x in values.items()}
         for i, row in enumerate(problem.constraints):
             activity = sum(int(a) * ints[n] for n, a in row.terms.items())
+            checked_rows.append(problem.label(i))
             if (row.lb is not None and activity < row.lb) or (row.ub is not None and activity > row.ub):
                 failures.append(f"{problem.label(i)} comes to {activity}, outside [{row.lb}, {row.ub}]")
         for group in problem.all_different:
@@ -321,7 +330,7 @@ def check_cp(problem: CpProblem, values: dict[str, int], objective: float | None
             failures += _objective_failures(recomputed, objective)
             failures += _bound_failures(problem.maximise, objective, bound)
     checked = [f"{line} an integer within its bounds" for line in _each(len(problem.variables), "variable")]
-    checked += [problem.label(i) for i in range(len(problem.constraints))]
+    checked += checked_rows
     checked += _each(len(problem.all_different), "all-different group")
     checked += ["the objective recomputed", "the bound on the right side of the answer"] if problem.objective else []
     return _done(checked, failures, tolerance=0.0, recomputed_objective=recomputed)

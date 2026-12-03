@@ -184,9 +184,12 @@ def _integer(problem: LinearProblem, seconds: float) -> dict[str, Any]:
                   "check": check}
 
 
-def _cp_sat(problem: CpProblem, seconds: float, *, assumptions: bool = False) -> dict[str, Any]:
+def _cp_sat(problem: CpProblem, seconds: float, *, assumptions: bool = False,
+            deadline: float | None = None) -> dict[str, Any]:
     """One CP-SAT solve: the status, the values, the objective and the bound."""
     started = monotonic()
+    if deadline is None:
+        deadline = started + seconds
     cp_model = ortools("ortools.sat.python.cp_model")
     model = cp_model.CpModel()
     var = {name: model.new_int_var(math.ceil(v.lb), math.floor(v.ub), name) for name, v in problem.variables.items()}
@@ -215,14 +218,14 @@ def _cp_sat(problem: CpProblem, seconds: float, *, assumptions: bool = False) ->
     if problem.objective:
         (model.maximize if problem.maximise else model.minimize)(linear(problem.objective))
     solver = cp_model.CpSolver()
-    remaining = seconds - (monotonic() - started)
+    remaining = deadline - monotonic()
     if remaining <= 0:
-        return {"status": "UNKNOWN", "limit": "TIME"}
+        return {"status": "UNKNOWN", "limit": "TIME", "solver_ran": False}
     solver.parameters.max_time_in_seconds = remaining
     if assumptions:
         solver.parameters.num_search_workers = 1
     status = solver.solve(model)
-    raw: dict[str, Any] = {"status": solver.status_name(status)}
+    raw: dict[str, Any] = {"status": solver.status_name(status), "solver_ran": True}
     if status in (cp_model.OPTIMAL, cp_model.FEASIBLE):
         raw["values"] = {name: int(solver.value(v)) for name, v in var.items()}
         if problem.objective:
@@ -251,7 +254,7 @@ def _cp_infeasibility(problem: CpProblem, deadline: float) -> dict[str, Any]:
         if remaining <= 0:
             explanation["time_limit_reached"] = True
             return {"status": "NOT_RUN"}
-        raw = _cp_sat(subset, remaining, assumptions=True) if assumptions else _cp_sat(subset, remaining)
+        raw = _cp_sat(subset, remaining, assumptions=assumptions, deadline=deadline)
         if raw["status"] == "UNKNOWN":
             explanation["time_limit_reached"] = True
         return raw
@@ -321,8 +324,9 @@ def _constraint(problem: CpProblem, seconds: float) -> dict[str, Any]:
     for name, v in problem.variables.items():
         if math.ceil(v.lb) > math.floor(v.ub):
             raise Refusal(INFEASIBLE, f"no integer lies within the bounds of {name!r} ([{v.lb:g}, {v.ub:g}])")
-    raw = _cp_sat(problem, max(0.0, deadline - monotonic()))
-    out: dict[str, Any] = {"engine_version": version(), "status": raw["status"], "problem": summary}
+    raw = _cp_sat(problem, max(0.0, deadline - monotonic()), deadline=deadline)
+    out: dict[str, Any] = {"engine_version": version(), "status": raw["status"], "problem": summary,
+                           "external_solver_ran": raw["solver_ran"]}
     status = raw["status"]
     if status == "INFEASIBLE":
         explanation = _cp_infeasibility(problem, deadline)

@@ -92,7 +92,8 @@ def finish(operation: str, *, engine: str, engine_version: str = "", status: str
            reason: str = "", optimal: bool | None = None, objective: Any = None, bound: Any = None,
            solution: dict[str, Any] | None = None, certificate: dict[str, Any] | None = None, check: Any = None,
            problem: dict[str, Any] | None = None, elapsed_s: float = 0.0, request_id: str = "",
-           run_id: str = "", search: dict[str, Any] | None = None) -> OptimResult:
+           run_id: str = "", search: dict[str, Any] | None = None,
+           external_solver_ran: bool | None = None) -> OptimResult:
     """``operation``'s outcome labelled: state, warning card, evidence and ids. Never ``verified``. ``search`` is how
     far a search got (``minimise``, ``global_search``); it is kept in the evidence and decides the draft's card."""
     checked = check.as_dict() if check is not None else {}
@@ -110,7 +111,7 @@ def finish(operation: str, *, engine: str, engine_version: str = "", status: str
         optimal, objective, bound, solution = (None if code != CERTIFICATE_REFUTED else False), None, None, {}
     gap = abs(objective - bound) if objective is not None and bound is not None else None
     relative_gap = gap / max(1.0, abs(objective)) if gap is not None else None
-    ran = bool(engine_version)
+    ran = bool(engine_version) if external_solver_ran is None else external_solver_ran
     evidence: dict[str, Any] = {
         "kind": "optimisation_answer" if not code else "optimisation_check" if ran else "optimisation_refusal",
         "operation": operation,
