@@ -371,6 +371,10 @@ def _steps(assessment: dict) -> list[str]:
         who.append("G6's proposer, a model whose proposals decide nothing")
     runs = scope.get("checks_run") or []
     shown = []
+    for activity in (assessment.get("completion") or {}).get("activities", []):
+        if activity.get("activity") in ("the proposer", "the proposer (default: a model was available)"):
+            shown.append(activity["activity"] + (": skipped (" + code(activity.get("reason", ""), 160) + ")"
+                                                if activity.get("result") == "skipped" else ": ran"))
     for run in runs[:3]:
         name = RUNS.get(run.get("check"), str(run.get("check", "")))
         if run.get("check") == "stated checks at the base commit" and run.get("outcomes"):
@@ -480,6 +484,19 @@ def render(assessment: dict) -> str:
     lines += ["", "## How this was decided", *_steps(assessment), "", STANDING_NOTE]
     if assessment.get("not_checked"):
         lines.append("Not checked: " + "; ".join(str(item) for item in assessment["not_checked"]) + ".")
+    # Every selected file remains named, including omissions beyond the compact overview.
+    scope = assessment.get("scope") or {}
+    ledger = [run["selection_detail"] for run in scope.get("checks_run", ()) if run.get("selection_detail")]
+    ledger += [f"{item['check']}: not run ({item['reason']})" for item in scope.get("checks_skipped", ())
+               if item.get("tier") == 2 and item.get("check") != "tests that touch the changed modules"]
+    ledger += [text for text in assessment.get("unknowns", ())
+               if "selected files did not load" in text or "loading unknown; not counted" in text]
+    if ledger:
+        from g6.workforce.repo_tests import MAX_DERIVED
+
+        lines += ["", "Selected tests (static imports; dynamic imports, plugins and importlib are not seen; "
+                  f"safety ceiling {MAX_DERIVED} files to bound process overhead):"]
+        lines += [f"- {code(str(text), None)}" for text in ledger]
     return "\n".join(lines)
 
 
@@ -808,7 +825,10 @@ def card_lines(value: dict) -> list[str]:
     named = "; ".join(f"{r['count']} {r['what']} by {code(r['by'])} inside {code(r['isolation'])}" for r in runs)
     model = (" (" + checked["model_relation"] + "; it did not see the agent's reasoning)"
              if any(r["by"].startswith("reviewer:") for r in runs) else
-             " No model was asked." if checked.get("model_calls") == 0 else " Model calls: not recorded.")
+             " No model was asked." if checked.get("model_calls") == 0 else
+             f" Model calls: {checked['model_calls']}." if isinstance(checked.get("model_calls"), int)
+             and not isinstance(checked["model_calls"], bool) and checked["model_calls"] > 0 else
+             " Model calls: not recorded.")
     caught, missing, needs = value["caught"], value["not_checked"], value["needs_you"]
     def count(number):
         return "not recorded" if number is None else str(number)

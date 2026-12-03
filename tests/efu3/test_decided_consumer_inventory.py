@@ -18,7 +18,8 @@ READERS = {
     "harness/verification_search.py": {"reading", "_messages", "_refused_access", "_uncollected", "read"},
     "workforce/bench.py": {"_in_place"},
     "workforce/receipt_store.py": {"_body"},
-    "workforce/repo_tests.py": {"_judge", "_progress", "shadowed", "run_before", "loaded_from", "established"},
+    "workforce/repo_tests.py": {"_judge", "_progress", "shadowed", "run_before", "loaded_from", "established",
+                               "changed_loaded", "selection_audit"},
 }
 
 # Entry points which receive a producer's return. Dispatchers pass to the named

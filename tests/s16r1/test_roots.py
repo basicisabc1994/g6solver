@@ -69,6 +69,8 @@ def source_sites(extra=()):
             if isinstance(node, ast.Call):
                 name = qualified(node.func)
                 if name in {'g6.core.consent_declarations.model_sources',
+                            'g6.core.semantic.directory_sources',
+                            'g6.core.semantic.file_sources', 'g6.core.semantic.read_text',
                             'g6.harness.completion_loop._scouts', 'g6.harness.completion_loop._scout'} or (
                     name.startswith('g6.core.cloud_consent.') and name.rsplit('.', 1)[-1] in {
                     'Source', 'text', 'boundary_sources', 'request_sources', 'bind_output',
@@ -95,6 +97,27 @@ SOURCE_SITES = {
     'g6.core.consent_callers._Unknown.complete_with_images',
     'g6.core.consent_declarations.Declaration.sources',
     'g6.core.consent_declarations.model_sources',
+    # Semantic seam: the one interpreting send joins its question and carried sources before guard.
+    # Planted case: test_semantic_more_sites.test_cloud_consent_is_checked_without_poisoning_reply.
+    'g6.core.semantic._send',
+    # Repair 2: repository, workspace and folder-text roots are declared by one seam helper, only for an explicit
+    # caller; a refused root is UNKNOWN. Planted cases: tests/_review_lanec1/test_lc1_consent_repository_content.py,
+    # test_semantic_repair1.test_s2_folder_text_needs_its_own_grant,
+    # test_semantic_repair2.test_device_named_root_with_explicit_cloud_caller_keeps_fixed_result.
+    'g6.core.semantic.directory_sources',
+    # Repair 3: file-origin refusals and each directory helper caller remain visible to this inventory.
+    # Planted cases: test_semantic_repair2.test_read_outside_root_is_unknown_even_if_root_changes_before_declaration,
+    # test_every_root_of_a_two_root_retriever_is_declared, test_workspace_note_lists_the_reading, and
+    # test_semantic_repair1.test_s2_folder_text_needs_its_own_grant.
+    'g6.core.semantic.file_sources',
+    'g6.core.semantic.read_text',
+    'g6.context.retrieve.Retriever.retrieve',
+    'g6.context.workspace.Workspace._notes',
+    'g6.grounding.retrieval.TextRetriever.search',
+    # Read-bound folder origins: test_semantic_read_origins (offline, identity mismatch, cached source retention).
+    'g6.grounding.retrieval.TextRetriever.from_folder',
+    # Planted knowledge passages: test_lc1_knowledge_search.py (local search, no folder grant).
+    'g6._context_engine._engine._fused',
     'g6.harness.completion_loop.ToolSession.run',
     # the consent merge into the 0.3 line: each owned host launch takes the check (planted in
     # tests/metaharness/test_consent_watched_hosts.py)
@@ -227,6 +250,9 @@ SOURCE_SITES = {
     'g6.harness.completion_loop._record_report',
     'g6.workforce.coding_certificate.workflow_justification',
     'g6.harness.workflow.evidence.outcome_sources',
+    # W1a (R-X1, D-12): probe custody's one publication writes each retained file through
+    # cloud_consent.write_retained; it builds no consent source and sends nothing.
+    'g6.harness.probe_custody._publish',
 }
 
 
@@ -414,7 +440,8 @@ def test_carried_source_is_planted_on_every_content_boundary(tmp_path, monkeypat
                 obj.deadline, obj.room, obj.stage = time.monotonic() + 100, 1, ['']
                 obj.model, obj.found = 'fake', SimpleNamespace(activities=[])
                 obj.context = proposer.RepositoryContext(marker, (), (), ())
-                obj.limits = SimpleNamespace(calls=[])
+                # LEAD NOTE 2026-12-01 (R-F2 point 3 / D-2): the stand-in gains admission(); _ask now asks it
+                obj.limits = SimpleNamespace(calls=[], admission=lambda: (True, 100.0))
                 def send(*args, **kwargs):
                     callers.guard(host_models.CodexCaller()).complete('', marker)
                     raise LLMError('synthetic end')
@@ -465,7 +492,10 @@ def test_scout_same_run_without_each_grant_starts_no_process(tmp_path, monkeypat
     assert sent == []
 
 
-def test_workspace_and_environment_do_not_attribute_an_unscoped_prompt(tmp_path):
+def test_workspace_and_environment_do_not_attribute_an_unscoped_prompt(tmp_path, monkeypatch):
+    # Session approval is separate from the source grants challenged below.
+    from g6.core import keys as session_keys
+    monkeypatch.setattr(session_keys, 'read', lambda: {'G6_LLM_PROVIDER': 'codex'})
     from g6.agents._runtime.consent import consent_run
     from g6.agents._runtime.model import AgentRefusal
     sent = []
@@ -544,6 +574,8 @@ def test_scout_retry_carries_unknown_child_diagnostics(tmp_path, monkeypatch):
     monkeypatch.setattr(host_models, '_environment', lambda *args: {})
     monkeypatch.setattr(loop.ToolSession, 'locate', lambda self: 'fake')
     stand_in_hosts(monkeypatch, lambda system, text: sent.append(text) or 'fake reply')
+    # Approve the synthetic tool session; unknown retry diagnostics remain withheld.
+    monkeypatch.setattr(host_models.key_file, 'read', lambda: {'G6_LLM_PROVIDER': 'claude_code'})
     loop._scout(SimpleNamespace(repo=cwd), 'task', '{title} {text}', where, loop.ToolSession().run,
                 time.monotonic() + 10000)
     assert len(sent) == 1
@@ -622,8 +654,10 @@ def test_sdk_enclosing_admission_cannot_hide_new_carried_sources():
     class SDK(callers.SDKClient):
         base_url = 'https://api.anthropic.com'
     sdk = SDK()
-    grant('model_inputs', 'anthropic:api')
+    # LEAD NOTE 2026-12-01 (owner ruling N-4): a revoke withdraws every EARLIER grant for the provider, so the revoke
+    # comes first and the model_inputs grant after it; the test still pins that a late carried source is refused.
     cloud.revoke('document:revoked', 'anthropic:api')
+    grant('model_inputs', 'anthropic:api')
     carried = cloud.Source.text('document:revoked', 'late-passage', 'PRIVATE_LATE_SDK_SOURCE')
     with (cloud.admission('anthropic:api', declarations.model_sources(), cloud.sha256('original')),
           callers._sdk_call(sdk, 'anthropic:api')):
@@ -712,6 +746,8 @@ OPERATIONAL_FACTORIES = {
     # the override kernel's tool: its fixed refusal while agentic.run is not allowed, and the door's refusal of a
     # sensitive op the person has not allowed (as invoke_reply does), neither carrying source content
     'g6.mcp.agentic.register.g6_agentic_run',
+    # R5: fixed provider-id refusal and canonical calling-provider hint; no argument bytes.
+    'g6.mcp.cloud_consent.register.g6_cloud_revoke',
 }
 
 

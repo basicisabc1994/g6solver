@@ -34,6 +34,18 @@ def no_real_host_program(monkeypatch, request):
     if request.node.get_closest_marker('real_host_program') is None:
         for name in ('G6_CLAUDE', 'G6_CODEX'):
             monkeypatch.setenv(name, NO_HOST_PROGRAM)
+        # Auto deliberately ignores environment-only program overrides. Keep
+        # ordinary host lookup synthetic too; individual tests stand it in.
+        from g6.core import host_models
+        ordinary = host_models.find_program
+        monkeypatch.setattr(host_models, 'find_program',
+                            lambda name: None if name in ('claude', 'codex') else ordinary(name))
+
+
+@pytest.fixture(autouse=True)
+def isolated_codex_home(monkeypatch, tmp_path_factory):
+    """Doctor reads hooks.json; give every test an empty Codex home, never the person's own."""
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path_factory.mktemp("codex-home")))
 
 
 @pytest.fixture(autouse=True)

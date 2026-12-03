@@ -35,6 +35,8 @@ SCHEMA = "workflow.event.v1"
 PROVENANCE = ("host_observed", "person_confirmed", "attributed_label", "model_inference", "rule_derived")
 ORIGINS = ("loop_session", "review_job", "tool_calls")   # tool_calls: a task's calls that belong to no one review
 REF_KINDS = ("review", "loop_state", "question", "receipt", "report")
+TYPED_REF_KINDS = ("process_artifact", "inventory", "manifest", "calibration", "memory_entry", "candidate")
+REF_KINDS += TYPED_REF_KINDS
 RUN_STARTED = "run_started"
 ANNOTATION_KINDS = ("annotation", "supersession")
 MAX_TEXT = 200          # the longest string an event holds: a code, an id or a short label, never a document
@@ -71,7 +73,13 @@ def event_id(run: str, kind: str, native: str) -> str:
 
 
 def now() -> str:
-    return datetime.now(UTC).strftime(TIME_FORMAT)
+    return format_time(datetime.now(UTC))
+
+
+def format_time(moment: datetime) -> str:
+    """Canonical UTC components, including four year digits on every platform."""
+    return (f"{moment.year:04d}-{moment.month:02d}-{moment.day:02d}T"
+            f"{moment.hour:02d}:{moment.minute:02d}:{moment.second:02d}Z")
 
 
 @dataclass(frozen=True)
@@ -86,6 +94,8 @@ class Ref:
         if self.kind not in REF_KINDS or not isinstance(self.id, str) or not _NAME.match(self.id) \
                 or not isinstance(self.sha256, str) or not _HEX64.match(self.sha256):
             raise EventRefused("a reference names a known kind, an id and a SHA-256")
+        if self.kind in TYPED_REF_KINDS and not _HEX64.fullmatch(self.id):
+            raise EventRefused("a new reference id is an opaque digest")
 
 
 def _small(value: Any, depth: int = 0) -> bool:
@@ -135,7 +145,7 @@ class Event:
         if not isinstance(self.kind, str) or not re.fullmatch(r"[a-z][a-z0-9_]{0,63}", self.kind):
             raise EventRefused("an event's kind is a short lower-case name")
         try:
-            datetime.strptime(self.at, TIME_FORMAT)
+            parsed_at = datetime.strptime(self.at, TIME_FORMAT)
         except (TypeError, ValueError):
             raise EventRefused("an event's time is UTC, to the second") from None
         if not isinstance(self.provenance, str) or self.provenance not in PROVENANCE:
@@ -149,10 +159,24 @@ class Event:
             raise EventRefused("what was and was not observed is listed by short names")
         if not isinstance(self.data, Mapping) or len(self.data) > MAX_ITEMS:
             raise EventRefused("an event's data is a small mapping")
+        from g6.harness.workflow.typed_schema import REGISTRY, accepts, envelope_missing, validate
+
+        typed = self.kind in REGISTRY and "w_version" in self.data
+        if typed and (validate(self.kind, self.data) or self.observed
+                      or self.sources != (workflow_source(self.project),)
+                      or format_time(parsed_at) != self.at
+                      or any(name not in envelope_missing(self.kind) for name in self.missing)
+                      or any(not accepts("H", ref.id) for ref in self.refs)):
+            raise EventRefused("a typed event follows its closed data and envelope contract")
         for key, value in self.data.items():
+            # Only registered source literals need an exception to the historical forbidden-name rule.
+            registered = typed and type(self.data.get("w_version")) is int and self.data["w_version"] == 1 \
+                and key in REGISTRY.get(self.kind, {}) and accepts(
+                REGISTRY[self.kind][key], value)
             if not isinstance(key, str) or not re.fullmatch(r"[a-z][a-z0-9_]{0,63}", key) or key in TEXT_KEYS:
-                raise EventRefused("an event's data uses short field names, and none that would hold text: "
-                                   "task, patch, output and answer text stay in the artefact a reference points to")
+                if not (key == "source" and registered):
+                    raise EventRefused("an event's data uses short field names, and none that would hold text: "
+                                       "task, patch, output and answer text stay in the artefact a reference points to")
             if not _small(value):
                 raise EventRefused(f"an event's data holds codes, counts, seconds, ids and digests of at most "
                                    f"{MAX_TEXT} characters, never a document")

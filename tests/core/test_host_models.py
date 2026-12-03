@@ -296,7 +296,8 @@ def test_a_reply_past_the_cap_is_refused(programs: StandIn, key_file, provider: 
 
 
 @pytest.mark.parametrize("caller_type", [host_models.ClaudeCodeCaller, host_models.CodexCaller])
-def test_a_program_that_hangs_is_stopped_at_its_deadline_with_its_whole_tree(programs: StandIn, caller_type) -> None:
+def test_a_program_that_hangs_is_stopped_at_its_deadline_with_its_whole_tree(programs: StandIn, key_file, caller_type) -> None:
+    _approve(key_file, 'claude_code' if caller_type is host_models.ClaudeCodeCaller else 'codex')
     programs.behave(mode="hang")
     started = time.monotonic()
     with pytest.raises(llm.LLMError, match=llm.REPLY_TIMEOUT):

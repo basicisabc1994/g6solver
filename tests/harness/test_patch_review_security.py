@@ -264,6 +264,9 @@ def _tier2(monkeypatch, second, replay=lambda rel: {"verdict": "not_run", "said"
             return {rel: replay(rel) for rel in ids}
         if all("::" in node for node in ids):
             return result(ids)
+        # Per-file scheduling: the failure belongs to test_more, not the earlier test_calc rerun.
+        if ids == ["test_calc.py"]:
+            return result(["test_calc.py::test_add"])
         if spend:
             if clock is None:
                 time.sleep(timeout_s + 0.2)

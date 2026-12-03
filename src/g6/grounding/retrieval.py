@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """The ``Retriever`` protocol and a stdlib BM25 retriever over caller-supplied text."""
 from __future__ import annotations
+from g6.core.semantic import scoped
 
 import math
 import re
@@ -49,6 +50,7 @@ class Passage:
 
 @runtime_checkable
 class Retriever(Protocol):
+    @scoped
     def search(self, query: str, top_k: int = 3) -> list[Passage]: ...
 
 
@@ -67,6 +69,8 @@ class TextRetriever:
 
     def __init__(self, passages: list[tuple[str, str]], *, k1: float = 1.5, b: float = 0.75) -> None:
         self._docs = [(src, txt, Counter(content_terms(txt))) for src, txt in passages if txt.strip()]
+        self._roots: tuple[Path, ...] = ()
+        self._origins = ()  # one read-bound origin per cached document; absent/None is UNKNOWN
         self._k1, self._b = k1, b
         lengths = [sum(c.values()) for _, _, c in self._docs]
         self._avg = (sum(lengths) / len(lengths)) if lengths else 0.0
@@ -82,14 +86,23 @@ class TextRetriever:
 
     @classmethod
     def from_folder(cls, root: str | Path, patterns: tuple[str, ...] = ("*.md", "*.txt")) -> TextRetriever:
+        from g6.core import semantic
+
         root = Path(root)
         files = sorted({p for pat in patterns for p in root.rglob(pat) if p.is_file()})
-        return cls.from_texts({str(p.relative_to(root)): p.read_text(encoding="utf-8", errors="replace")
-                               for p in files})
+        texts, origins = {}, {}
+        for path in files:
+            label = str(path.relative_to(root))
+            texts[label], origins[label] = semantic.read_text(path, (root,))
+        retriever = cls.from_texts(texts)
+        retriever._roots = (root,)
+        retriever._origins = tuple(origins[src] for src, _, _ in retriever._docs)
+        return retriever
 
     def __len__(self) -> int:
         return len(self._docs)
 
+    @scoped
     def search(self, query: str, top_k: int = 3) -> list[Passage]:
         terms = content_terms(query)
         scored = []
@@ -104,4 +117,23 @@ class TextRetriever:
             if score > 0:
                 scored.append(Passage(txt, src, round(score, 4)))
         scored.sort(key=lambda p: -p.score)
-        return scored[:top_k]
+        from g6.core import semantic
+        with semantic.use_request() as scope:
+            if scope.llm is None:
+                return scored[:top_k]
+        from g6.core import cloud_consent as cloud
+        if not self._roots:
+            return scored[:top_k]
+        # Offer only passages already supplied to this retriever; preserve their source identities.
+        offered = [Passage(txt, src, 0.0, "semantic", "caller_supplied") for src, txt, _ in self._docs]
+        index = {(p.source, p.text): str(n) for n, p in enumerate(offered)}
+        floor = [index[(p.source, p.text)] for p in scored[:top_k]]
+        origins = getattr(self, '_origins', ())
+        refs = [s for n in range(len(self._docs))
+                for s in (origins[n] if n < len(origins) and origins[n] else (cloud.UNKNOWN,))]
+        with cloud.request_sources(refs):
+            reading = semantic.decide("retrieval", query, floor,
+                       [semantic.Candidate(str(n), p.text) for n, p in enumerate(offered)])
+        if reading.by == "floor":
+            return scored[:top_k]
+        return [offered[int(key)] for key in dict.fromkeys(reading.value)][:max(0, top_k)]

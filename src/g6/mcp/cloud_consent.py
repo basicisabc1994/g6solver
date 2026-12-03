@@ -7,7 +7,6 @@ from g6.core.decoder_limits import json_value as _decode_json
 import json
 from copy import deepcopy
 import contextvars
-import re
 import inspect
 from functools import partial, wraps
 from typing import get_origin, get_type_hints
@@ -19,7 +18,7 @@ from g6.core import cloud_consent as policy
 from g6.core.llm import LLMError
 from g6.mcp.consent import request_consent
 
-_PROVIDER = re.compile(r'(?:anthropic:(?:claude_code|api)|openai:(?:codex|api)|openrouter:api|endpoint:[0-9a-f]{64})\Z')
+_PROVIDER = policy.PROVIDER_ID
 _PUBLIC = object()
 _INSIDE: contextvars.ContextVar[bool] = contextvars.ContextVar('g6_tool_body', default=False)
 #: What to record once this call's reply reaches the client (``g6.mcp.repair.observed``), kept by the call's middleware.
@@ -75,6 +74,18 @@ def _source_function(fn):
                 try:
                     from g6.core.external_data import detached
                     value, refs, metadata = detached(value)
+                    # Match the producer's receipt first, then enrich only the detached
+                    # snapshot. Evidence must not discard a receipt or erase UNKNOWN.
+                    if capture.model_calls and isinstance(value, dict):
+                        for field in ('evidence', 'limits'):
+                            prior = value.get(field)
+                            value[field] = prior if isinstance(prior, list) else [prior] if prior else []
+                        value['evidence'].extend(capture.model_calls)
+                        value['limits'].append(
+                            'The MCP client name is self-declared; model selection assumes same-user processes. '
+                            'A process controlling the server environment, including its search path, can decide '
+                            'which program runs. '
+                            'Installation does not establish a working sign-in.')
                     # A refused reply gains its repair block (g6.mcp.repair: G6's own words, codes and templates)
                     # on the frozen snapshot, so the sources it carries are exactly the snapshot's.
                     repaired = _repaired(fn.__name__, arguments, value, capture)
@@ -186,13 +197,59 @@ def client_provider(ctx: Any) -> str:
     return CLIENTS.get(name, 'cloud:unknown')
 
 
+async def client_roots(session) -> tuple:
+    """Only protocol-declared workspace roots, never a tool argument or process cwd."""
+    from pathlib import Path
+    from urllib.parse import urlsplit
+    from urllib.request import url2pathname
+    try:
+        capabilities = session.client_params.capabilities
+        if capabilities.roots is None:
+            return ()
+    except AttributeError:
+        return ()
+    result = await session.list_roots()
+    roots = []
+    for root in result.roots:
+        uri = urlsplit(str(root.uri))
+        if uri.scheme != 'file' or uri.netloc not in ('', 'localhost') or uri.query or uri.fragment:
+            continue
+        path = Path(url2pathname(uri.path))
+        if path.is_absolute():
+            roots.append(path)
+    return tuple(roots)
+
+
+def _provider_error(provider: str, *, revoking: bool = False) -> dict | None:
+    if _PROVIDER.fullmatch(provider) or (revoking and provider == 'cloud:unknown'):
+        return None
+    message = ('Use a provider id of the form openai:codex, anthropic:claude_code, openai:api, '
+               'anthropic:api, openrouter:api, or endpoint:<64 lowercase hex digits>.')
+    capture = policy.calling_capture()
+    own = capture.client[0] if capture is not None and capture.client is not None else ''
+    if policy.canonical_provider(provider) == own:
+        message += f' For this calling client, use {own}.'
+    return {'status': 'invalid', 'code': 'G6_E_CLOUD_CONSENT_INPUT', 'message': message}
+
+
 async def request_grant(ctx: Any, source: str, provider: str, *, description: str = '', label: str = '') -> dict:
-    if not _PROVIDER.fullmatch(provider):
-        return {'status': 'invalid', 'code': 'G6_E_CLOUD_CONSENT_INPUT'}
+    invalid = _provider_error(provider)
+    if invalid:
+        return invalid
     capture = policy.current_capture()
     scope = policy.source_id(source)
+    if scope == policy.SUSPENSION_SOURCE:
+        return {'status': 'invalid', 'code': 'G6_E_CLOUD_CONSENT_INPUT',
+                'message': 'This source identifier is reserved for automatic-sharing suspension and cannot be granted.'}
     from g6.mcp.repair import declined
     session = getattr(ctx, 'session', None)     # no client context: no dialog can open, and no session holds a decision
+    negative = policy.unsaved_negative(scope, provider)
+    unsaved = {'status': 'declined', 'code': policy.STATE_UNAVAILABLE,
+               'message': policy.unsaved_suspension_words(provider, negative or 'decline')}
+    if negative:
+        if not policy.unsaved_suspension(provider) and policy.suspended(provider):
+            unsaved['message'] = policy.half_saved_words(provider, negative)
+        return unsaved
     previous = declined(session, scope, provider)
     if previous:
         return {'status': previous, 'code': policy.REQUIRED}
@@ -215,6 +272,26 @@ async def request_grant(ctx: Any, source: str, provider: str, *, description: st
             'What is sent cannot be recalled. You can revoke future sharing at any time with g6_cloud_revoke. '
             'Accept only if you want this sharing; your supplied name is an attribution, not authenticated identity.')
     if consent.status != 'accepted':
+        if consent.status == 'declined':
+            try:
+                recorded = []
+                with anyio.CancelScope(shield=True):
+                    status = await anyio.to_thread.run_sync(policy._decline, source, provider, revision, recorded)
+            except policy.NegativeNameRefused as exc:
+                return {'status': 'declined', 'code': 'G6_E_CLOUD_CONSENT_INPUT', 'message': str(exc)}
+            except policy.NegativeNameUnsaved:
+                return {'status': 'declined', 'code': policy.STATE_UNAVAILABLE, 'recorded': True,
+                        'message': policy.half_saved_words(provider, 'decline')}
+            except Exception:
+                policy.unsaved_suspension(provider, remember='decline')
+                policy.unsaved_decline(scope, provider, remember=True)
+                return unsaved
+            declined(session, scope, provider, consent.status)
+            result = {'status': status, 'code': policy.REQUIRED, 'sources': recorded,
+                      'message': policy.suspension_words(provider) + ' ' + policy.withdrawn_words(provider)}
+            if len(recorded) > 1:
+                result['message'] = 'A folder of that name was recorded too. ' + result['message']
+            return result
         declined(session, scope, provider, consent.status)
         return {'status': consent.status, 'code': policy.REQUIRED}
     status = await anyio.to_thread.run_sync(policy._grant, scope, provider, revision, consent.answer)
@@ -270,7 +347,8 @@ def protect_reply(ctx: Any, result: dict, sources, *, supplied=(), job=None, rec
         body = json.dumps(result, separators=(',', ':'), allow_nan=False)
         sources = policy.boundary_sources(sources, carried=known or ())
         payload = policy.sha256(body)
-        with policy.admission(client_provider(ctx), sources, payload, supplied=supplied, disclose=record):
+        with policy.admission(client_provider(ctx), sources, payload, supplied=supplied, disclose=record,
+                              calling_client=False):
             return result
     except (LLMError, ValueError, RecursionError, MemoryError):
         return withheld_reply(result, job=job, metadata=metadata,
@@ -345,6 +423,8 @@ def install(server) -> None:
                     return result
                 capture.expected_tool = getattr(getattr(tool, 'fn', None), '_g6_tool_identity', None)
                 capture.client = client_provider(ctx), session
+                # A revoke needs only its provider; roots must never prevent the no from reaching policy.
+                capture.client_roots = () if context.message.name == 'g6_cloud_revoke' else await client_roots(session)
                 def inputs(value):
                     if isinstance(value, str):
                         try:
@@ -394,33 +474,72 @@ def register(server, context_type):
     from g6.core.guidance_builders import envelope_fields, warning_card
     from g6.mcp.consent_controls import public_instructions
 
-    def reply(operation):
+    def after_no(value, provider):
+        value['rollback_or_containment'] = (
+            f'The "no" for {provider} was recorded before this reply; nothing needs to be rolled back.')
+        return value
+
+    def reply(operation, *, revoking="", status=False):
         try:
             result = operation()
+            extra = {"suspended_providers": policy.suspensions()} if status else {}
+        except policy.NegativeNameRefused as exc:
+            refused = blocked_reply(f"[G6_E_CLOUD_CONSENT_INPUT] {exc}")
+            return public_instructions(after_no(refused, revoking) if revoking != 'cloud:unknown' else refused)
+        except policy.NegativeNameUnsaved:
+            return public_instructions(after_no(blocked_reply(
+                f'[{policy.STATE_UNAVAILABLE}] {policy.half_saved_words(revoking, "revocation")}'), revoking))
         except (LLMError, ValueError, RecursionError, MemoryError):
-            return public_instructions(blocked_reply(
-                f'[{policy.STATE_UNAVAILABLE}] Sharing state is unavailable; no sharing was authorized.'))
+            message = ('The revocation could not be saved. This process will not return this source to a client '
+                       'G6 cannot name until it ends. Tell the person.' if revoking == 'cloud:unknown' else
+                       policy.unsaved_suspension_words(revoking, 'revocation') if revoking else
+                       'Sharing state is unavailable; this operation could not be completed.')
+            return public_instructions(blocked_reply(f'[{policy.STATE_UNAVAILABLE}] {message}'))
         capture = policy.current_capture()
         if isinstance(result, dict) and capture is not None and capture.client is not None \
                 and capture.client[0] == 'cloud:unknown':
             result = dict(result)
             if isinstance(result.get('source'), str):
                 result['source'] = 'source:' + policy.sha256(result['source'])
+            if isinstance(result.get('sources'), list):
+                result['sources'] = ['source:' + policy.sha256(scope) for scope in result['sources']]
             if 'provider' in result and not _PROVIDER.fullmatch(result['provider']):
                 result['provider'] = 'cloud:unknown'
-        return {'ok': True, 'result': result, **envelope_fields(reliability_label='qualified-draft',
+        value = {'ok': True, 'result': result, **extra, **envelope_fields(reliability_label='qualified-draft',
             warning_card=warning_card('G6_E_CLOUD_CONSENT', 'Sharing settings and attempted disclosures.',
                                       'Read the source/provider scope. Revocation stops later sends.'), evidence=[])}
+        return after_no(value, revoking) if revoking else value
 
     async def g6_cloud_grant(source: str, provider: str, ctx) -> dict:
         """Ask in the client dialog before sharing a source/repository with a cloud provider. Sent data cannot be recalled."""
         try:
             result = await request_grant(ctx, source, provider)
         except (LLMError, ValueError, RecursionError, MemoryError):
-            return blocked_reply(f'[{policy.STATE_UNAVAILABLE}] Sharing state is unavailable; no sharing was authorized.')
+            return blocked_reply(f'[{policy.STATE_UNAVAILABLE}] Sharing state is unavailable; '
+                                 'this sharing request could not be completed.')
+        if result.get('code') == 'G6_E_CLOUD_CONSENT_INPUT':
+            value = blocked_reply(f'[G6_E_CLOUD_CONSENT_INPUT] {result["message"]}')
+            return after_no(value, provider) if result['status'] == 'declined' else value
+        if result.get('code') == policy.STATE_UNAVAILABLE:
+            value = blocked_reply(f'[{policy.STATE_UNAVAILABLE}] {result["message"]}')
+            return after_no(value, provider) if result.get('recorded') else value
+        if result['status'] == 'pending':
+            return blocked_reply(f'[{policy.REQUIRED}] A "no" for {provider} was still being saved when the '
+                                 'person answered; nothing was recorded and no data was sent. Ask again.')
+        if result['status'] == 'stale':
+            return blocked_reply(f'[{policy.REQUIRED}] The sharing state changed while the dialog was open; '
+                                 'nothing was recorded and no data was sent. Ask again.')
         if result['status'] != 'granted':
             previous = result['status'] if result['status'] in ('declined', 'cancelled') else 'did not grant'
-            return blocked_reply(f'[{policy.REQUIRED}] The person {previous} sharing; no data was sent.')
+            scopes = result.get('sources', [])
+            capture = policy.current_capture()
+            if capture is not None and capture.client is not None and capture.client[0] == 'cloud:unknown':
+                scopes = ['source:' + policy.sha256(scope) for scope in scopes]
+            recorded = ' Recorded source identifiers: ' + ', '.join(scopes) + '.' if scopes else ''
+            folder = ' ' + result['message'] if result.get('message') else ''
+            value = blocked_reply(f'[{policy.REQUIRED}] The person {previous} sharing; no data was sent.'
+                                  + recorded + folder)
+            return after_no(value, provider) if result.get('message') else value
         return reply(lambda: result)
     g6_cloud_grant.__annotations__['ctx'] = context_type
     server.tool()(public_tool(g6_cloud_grant))
@@ -429,16 +548,19 @@ def register(server, context_type):
     @public_tool
     def g6_cloud_revoke(source: str, provider: str) -> dict:
         """Revoke a source/provider grant immediately, without a dialog. Data already sent cannot be recalled."""
-        return reply(lambda: policy.revoke(source, provider))
+        invalid = _provider_error(provider, revoking=True)
+        if invalid:
+            return public_instructions(blocked_reply(f'[G6_E_CLOUD_CONSENT_INPUT] {invalid["message"]}'))
+        return reply(lambda: policy.revoke(source, provider), revoking=provider)
 
     @server.tool()
     @public_tool
     def g6_cloud_grants() -> dict:
         """List active source/provider grants, their times and attribution hashes."""
-        return reply(policy.grants)
+        return reply(policy.grants, status=True)
 
     @server.tool()
     @public_tool
     def g6_disclosures() -> dict:
         """Read attempted cloud disclosures by source/file/passage ids, hashes, provider and time; never text."""
-        return reply(policy.disclosures)
+        return reply(policy.disclosures, status=True)

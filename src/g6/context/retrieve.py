@@ -13,9 +13,11 @@ so a caller cannot load an arbitrary file through a forged handle, and labels th
 ``trust="untrusted"`` (CTX-007, CTX-011).
 """
 from __future__ import annotations
+from g6.core.semantic import scoped
 
 import os
 from collections.abc import Callable, Iterable, Mapping, Sequence
+from contextlib import nullcontext
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -55,11 +57,15 @@ class Retrieval:
     missing_roots: tuple[str, ...] = ()
     skipped_suffix: int = 0
     suffixes: tuple[str, ...] = ()
+    mechanisms: tuple[dict[str, Any], ...] = ()
 
     def summary(self) -> dict[str, Any]:
-        return {"candidates": len(self.candidates), "files_scanned": self.files_scanned, "truncated": self.truncated,
-                "capped": self.capped, "unreadable": self.unreadable, "missing_roots": list(self.missing_roots),
-                "skipped_suffix": self.skipped_suffix, "suffixes": list(self.suffixes)}
+        summary = {"candidates": len(self.candidates), "files_scanned": self.files_scanned, "truncated": self.truncated,
+                   "capped": self.capped, "unreadable": self.unreadable, "missing_roots": list(self.missing_roots),
+                   "skipped_suffix": self.skipped_suffix, "suffixes": list(self.suffixes)}
+        if self.mechanisms:
+            summary["mechanisms"] = list(self.mechanisms)
+        return summary
 
 
 def query_terms(query: str) -> list[str]:
@@ -126,23 +132,35 @@ class Retriever:
                 break
         return sorted(files), truncated, tuple(missing), skipped
 
+    @scoped
     def retrieve(self, query: str, *, budget: int = 2000) -> Retrieval:
         """The keyword candidates for ``query`` in file order, at most ``max(64, budget)`` of them."""
+        from g6.core import semantic
+
+        refs = []
         terms = query_terms(query)
         files, truncated, missing, skipped = self._files()
         cap = max(64, int(budget))
         handles: list[RepositoryHandle] = []
+        offered: list[RepositoryHandle] = []
         unreadable = 0
         capped = False
         for path in files if terms else []:
             rel = path.relative_to(self.base).as_posix()
             name_match = any(term in rel.lower() for term in terms)
+            offered.append(_handle("file_path", rel))
             lines: list[tuple[int, str]] = []
             try:
-                text = path.read_text(encoding="utf-8-sig", errors="replace")
+                text, origin = semantic.read_text(path, self.roots, encoding="utf-8-sig")
+                if origin:
+                    refs.extend(origin)
             except OSError:
                 unreadable += 1
                 text = ""
+            # The semantic candidate pool is masked and bounded, within the same roots/suffixes.
+            for number, line in enumerate(text.splitlines()[:_LINES_PER_FILE], start=1):
+                if len(offered) < cap:
+                    offered.append(_handle("grep_result", rel, number, self.mask(line.strip())[:_SNIPPET_CHARS]))
             for number, line in enumerate(text.splitlines(), start=1):
                 if any(term in line.lower() for term in terms):
                     # masked before truncation, so a cut cannot leave half a secret unrecognised
@@ -155,9 +173,23 @@ class Retriever:
             if len(handles) >= cap:
                 capped = True
                 break
+        # Lexical candidates are retained in the offered pool, including later matching lines.
+        pool = {h.identity: h for h in [*handles, *offered]}
+        choices = list(pool.values())[:cap]
+        ids = {h.identity: str(n) for n, h in enumerate(choices)}
+        floor = [ids[h.identity] for h in handles if h.identity in ids]
+        sources = nullcontext()
+        if refs:
+            from g6.core import cloud_consent as cloud
+            sources = cloud.request_sources(refs)
+        with sources, semantic.directory_sources(self.roots):
+            reading = semantic.decide("retrieval", query, floor,
+                        [semantic.Candidate(str(n), h.summary) for n, h in enumerate(choices)])
+        if reading.by != "floor":
+            handles = [choices[int(key)] for key in dict.fromkeys(reading.value)][:cap]
         return Retrieval(query=query, candidates=tuple(handles), files_scanned=len(files), truncated=truncated,
                          capped=capped, unreadable=unreadable, missing_roots=missing, skipped_suffix=skipped,
-                         suffixes=tuple(sorted(self.suffixes)))
+                         suffixes=tuple(sorted(self.suffixes)), mechanisms=tuple(semantic.mechanisms()))
 
     def is_candidate(self, handle: RepositoryHandle, query: str, *, budget: int = 4000) -> bool:
         """Whether the live filesystem produces ``handle`` for ``query`` (recomputed, never taken from a packet)."""

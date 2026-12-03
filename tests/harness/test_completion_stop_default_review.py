@@ -111,7 +111,8 @@ def test_a_default_stop_runs_the_model_free_review_and_shows_its_report(repo, no
     assert f"{loop.CRITIC_LINE}=codex" in message and "Nothing was tested" not in message
     assert reviewed == [(repo.resolve(), {"task": "fix the parser", "base": git(repo, "rev-parse", "HEAD"),
                                           "requirements": [{"id": "task", "text": "fix the parser", "checks": []}],
-                                          "timeout_s": loop.REVIEW_S})]
+                                          # LEAD NOTE 2026-12-01 (R-F1 point 1 / D-1): default review asks no proposer
+                                          "timeout_s": loop.REVIEW_S, "search": {"propose": False}})]
     assert no_model == []
 
 

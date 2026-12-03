@@ -284,6 +284,7 @@
       "if confirmed is not None",
       "if type(confirmed) is not ExpectationStandard",
       "raise _Refused('G6_E_INPUT_VALIDATION', 'confirmed is the standard of the expectations the person confirmed (an ExpectationStandard)')",
+      "if investigation is not None",
       "if expected_artifact_digest and artifact != expected_artifact_digest",
       "if confirmed is not None and confirmed.expectations or any((one.template == 'differential.v1' for one in instances))",
       "if proposed",
@@ -299,7 +300,7 @@
     ],
     "review_patch": [
       "blocked_reply('[G6_E_PATCH_STALE] working tree differs from the supplied artifact digest')",
-      "_assess(root, change, stated, ids, stated_ids, norm, before, artifact, task, claim, sources, deadline=deadline, limit=limit, started=started, listed=listed, assumed=assumed, unmapped=unmapped, proposed=proposed, placed=placed, instances=instances, config=config, roots=roots, llm=llm, confirmed=confirmed if confirmed is not None and confirmed.expectations else None)",
+      "_assess(root, change, stated, ids, stated_ids, norm, before, artifact, task, claim, sources, deadline=deadline, limit=limit, started=started, listed=listed, assumed=assumed, unmapped=unmapped, proposed=proposed, placed=placed, instances=instances, config=config, roots=roots, llm=llm, default_propose=search is None, confirmed=confirmed if confirmed is not None and confirmed.expectations else None, investigation=investigator_readings)",
       "refused",
       "blocked_reply(f'[{CODE}] {exc}')"
     ],
@@ -401,7 +402,8 @@
     ],
     "_assess.unusable/branches": [
       "if ran.get('verdict') not in repo_tests.RAN",
-      "if found is None"
+      "if found is None",
+      "if key not in loading_unknowns"
     ],
     "_assess.unusable": [
       "False",
@@ -430,30 +432,55 @@
       "if verdicts[check]['verdict'] in DEFECTS",
       "if raised",
       "if verdicts[check]['verdict'] != 'passed' and check not in stated_ids",
+      "if instances",
+      "if blocked",
+      "if selection is not None",
+      "if any((r['stage'] in ('integrity', 'tier_1') for r in reasons))",
+      "if any((r['stage'] == 'integrity' for r in reasons))",
+      "if _left(deadline) < 1",
+      "if not derived",
+      "if _left(deadline) >= 1",
+      "if _left(deadline) < 1",
+      "if second.get('verdict') == 'not_run'",
+      "if second.get('verdict') not in repo_tests.RAN",
+      "if second.get('verdict') == 'timed_out'",
+      "if loaded == []",
+      "if second['verdict'] in UNTRUSTED",
+      "if second['verdict'] == repo_tests.RUN_INCONSISTENT",
+      "if second['verdict'] == repo_tests.CRASHED",
+      "if unusable(2, second)",
+      "if loaded == []",
+      "if second['verdict'] in (repo_tests.FAILED, 'collection_error')",
+      "if second['verdict'] not in repo_tests.RAN",
+      "if 'loading unknown; not counted' not in detail",
+      "if missing",
+      "if default_propose",
+      "if os.environ.get('G6_DISABLE_LLM')",
+      "if not why",
+      "if llm is not None",
+      "except (*LETS_THROUGH, repo_tests.RepoRefused)",
+      "raise *",
+      "except Exception",
+      "if why",
       "if config is not None and config['propose']",
       "if any((r['stage'] == 'integrity' for r in reasons))",
+      "if not change.files",
       "if proposer is not None",
-      "if instances",
+      "if default_activity is not None",
+      "if added",
+      "if prepared is None",
+      "if more is not None",
+      "if prepared.tree is None",
+      "if default_activity is not None",
       "if proposer is not None",
       "if prepared is not None",
       "if prepared is not None",
       "if prepared is not None",
       "if _stage(stopped, \"the proposer's free-form checks\", proposer.rest, applied) is not None",
+      "if default_activity is not None",
+      "if proposals.calls",
+      "if not proposals.calls",
       "if prepared is not None",
-      "if found['verdict'] == FAILED",
-      "if found['verdict'] == 'counterexample'",
-      "if any((r['stage'] in ('integrity', 'tier_1') for r in reasons))",
-      "if any((r['stage'] == 'integrity' for r in reasons))",
-      "if _left(deadline) < 1",
-      "if more",
-      "if not derived",
-      "if second['verdict'] in UNTRUSTED",
-      "if second['verdict'] == repo_tests.RUN_INCONSISTENT",
-      "if second['verdict'] == repo_tests.CRASHED",
-      "if unusable(2, second)",
-      "if second['verdict'] in (repo_tests.FAILED, 'collection_error')",
-      "if second['verdict'] not in repo_tests.RAN",
-      "if missing",
       "if prepared is not None and (prepared.formal or prepared.symbolic)",
       "if any((r['stage'] == 'integrity' for r in reasons))",
       "if prepared is not None",
@@ -486,6 +513,7 @@
       "if final is None",
       "if repo_tests._moved(before, final)",
       "if rel not in repo_tests.submodules_not_hashed(before)",
+      "if first",
       "if ran.get('source_before') and ran['source_before'] != artifact",
       "if index < len(statuses)",
       "if found['receipt_status'] != 'matched'",
@@ -493,6 +521,7 @@
       "if finding.get('code') == 'shortcut_in_answer' and (not in_diff)",
       "if finding.get('code') == 'marker_on_new_test'",
       "if finding.get('code') in INTEGRITY_FINDINGS",
+      "if investigation",
       "if not stated",
       "if not req['checks']",
       "if verdicts[check]['verdict'] not in DEFECTS and verdicts[check]['verdict'] != 'passed'",
@@ -505,10 +534,26 @@
       "if missing",
       "if self_checked",
       "if proposals",
+      "if investigation",
       "if confirmed is not None"
     ],
+    "_assess.structural_results/branches": [
+      "if part is not None",
+      "if found['verdict'] == FAILED",
+      "if found['verdict'] == 'counterexample'"
+    ],
     "_assess": [
-      "_reply(change, evaluated, reasons, unknowns, runs, skipped, receipts, first or second, gate, merge_reasons, artifact, claim, sources, started, follow_ups, listed, assumed, search=search, defects=defects, first_action=MISSING_IMPORT_ASK.format(name=missing[0]) if missing else SELF_CHECKED_ASK.format(ids=self_checked) if self_checked else '', prepared=prepared, adequacy=adequacy, config=config, counts={'template_instances': len(instances), 'proposed_checks': len(proposed), 'model_calls': proposals.calls if proposals else 0}, roots=roots, stopped=stopped, proposer=proposals, neighbourhood=neighbourhood, issuer_inputs={'check_sha': check_sha, 'written': lambda check: written.get(check, True), 'again': again, 'observed': observed}, confirmed=(confirmed, enforced) if confirmed is not None else None)"
+      "_reply(change, evaluated, reasons, unknowns, runs, skipped, receipts, environment_run, gate, merge_reasons, artifact, claim, sources, started, follow_ups, listed, assumed, search=search, defects=defects, first_action=MISSING_IMPORT_ASK.format(name=missing[0]) if missing else SELF_CHECKED_ASK.format(ids=self_checked) if self_checked else '', prepared=prepared, adequacy=adequacy, config=config, counts={'template_instances': len(instances), 'proposed_checks': len(proposed), 'model_calls': proposals.calls if proposals else 0}, roots=roots, stopped=stopped, proposer=proposals, neighbourhood=neighbourhood, issuer_inputs={'check_sha': check_sha, 'written': lambda check: written.get(check, True), 'again': again, 'observed': observed, **({'investigation': investigation} if investigation else {})}, confirmed=(confirmed, enforced) if confirmed is not None else None)"
+    ],
+    "_apply_investigation/branches": [
+      "if integrity or disposition == 'note'",
+      "if disposition == 'positive'",
+      "if req['status'] == PASSED_ON_CHECKS",
+      "if disposition == 'question'",
+      "if disposition == 'finding'"
+    ],
+    "_apply_investigation": [
+      "[req for req in self_checked if req not in supported]"
     ],
     "_authored": [
       "_written(check, change, root)",
@@ -634,6 +679,8 @@
       "if ord(ch) < 32 or ord(ch) == 127"
     ],
     "_reply/branches": [
+      "if issuer_inputs is not None",
+      "if issuer_inputs is not None",
       "if r['code'] in {CONFIRMED_FAILED, CONFIRMED_NOT_RUN}",
       "if 'integrity' in stages",
       "if codes & DEFECT_CODES",
@@ -642,6 +689,7 @@
       "if unknowns",
       "if run.get('provenance') == 'library'",
       "if neighbourhood is not None",
+      "if investigation",
       "if issuer_inputs is not None",
       "if confirmed is not None",
       "if library_block"
@@ -760,6 +808,8 @@
     "_steps/branches": [
       "if search.get('template_instances') or search.get('proposed_checks')",
       "if search.get('model_calls')",
+      "if activity.get('activity') in ('the proposer', 'the proposer (default: a model was available)')",
+      "if activity.get('result') == 'skipped'",
       "if run.get('check') == 'stated checks at the base commit' and run.get('outcomes')",
       "if run.get('verdict') == 'run_inconsistent'",
       "if run.get('verdict') == 'crashed'",
@@ -800,7 +850,8 @@
     ],
     "render/branches": [
       "if assessment.get('confirmed_expectations')",
-      "if assessment.get('not_checked')"
+      "if assessment.get('not_checked')",
+      "if ledger"
     ],
     "render": [
       "'\\n'.join(lines)"
@@ -961,6 +1012,7 @@
       "if checked.get('unchecked')",
       "if any((r['by'].startswith('reviewer:') for r in runs))",
       "if checked.get('model_calls') == 0",
+      "if isinstance(checked.get('model_calls'), int) and (not isinstance(checked['model_calls'], bool)) and (checked['model_calls'] > 0)",
       "if value['repaired'] is None",
       "if any((r['what'] == 'model probes' or (r['what'] == 'reviews' and r['count'] > 1) for r in runs))",
       "if value.get('identities_incomplete')",

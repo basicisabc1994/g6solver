@@ -1932,6 +1932,9 @@ PATH_PLACES = {
     ("distill/rectify_gate.py", "_pinning"): (NOT_IMPORT, 1, "a pinning test's repository path, refused when absolute"),
     ("mcp/stdio.py", "_placeholder_path"): (NOT_IMPORT, 1, "the stdin placeholder's temporary folder, which must be "
                                                               "absolute"),
+    # the skill installer's repair 1 (PR #31): recovery reads a retained journal's destination
+    ("skills/install.py", "recover_installs"): (NOT_IMPORT, 1, "a retained install journal's destination, refused when "
+                                                                "not absolute"),
     ("mcp/improve.py", "_stands_alone"): (THE_RULE, 2, "names the two predicates it does not use, and why"),
     ("mcp/improve.py", "_import_path"): (BY_RULE, 1, "the server's one root as an absolute argument"),
     ("mcp/improve.py", "<module>"): (FROM_RULE, 3, "the bootstrap inserts the exact roots from its list argument"),
@@ -2022,6 +2025,8 @@ PATH_PLACES = {
     # a full path, and none builds a child's import path or names its interpreter
     ("core/cloud_consent.py", "repository_source"): (NOT_IMPORT, 1, "the repository a sharing grant names, resolved to "
                                                                     "the identifier it is granted by"),
+    ("mcp/cloud_consent.py", "client_roots"): (NOT_IMPORT, 1, "a workspace root declared by the MCP client: only a "
+                                                            "full local file path can scope repository sharing"),
     ("_context_engine/_scope.py", "_plain_folder"): (NOT_IMPORT, 1, "the folder a server starts in, or a root its "
                                                                     "configuration lists: a full path, or it is no root"),
     ("_context_engine/_scope.py", "inside"): (NOT_IMPORT, 1, "a path a caller asks to index, held inside a listed root"),
@@ -2032,6 +2037,11 @@ PATH_PLACES = {
     ('workforce/repo_tests.py', '_read_collection'): (NOT_IMPORT, 1, 'normalize an absolute collected definition path within the reviewed repository'),
     ('workforce/_collection_effects.py', '<module>'): (WORDS, 7, 'installed collection lookup table and source-policy comments name import paths; no child path is built'),
     ('workforce/_collection_effects.py', '__init__'): (NOT_IMPORT, 1, 'reject an absolute declared repository import root in the static source reader'),
+    ('core/cloud_consent.py', '_negative_sources'): (NOT_IMPORT, 1, 'relative folders named by negative sharing decisions; never a child interpreter or import path'),
+    # I1 trial (2026-12-01): the W4 foundation's destination reader and the investigator's probe-path check
+    ('harness/protected_inventory.py', 'resolve_destination'): (NOT_IMPORT, 1, 'a tool destination made relative to the '
+                                                                               'installation root when absolute; never an import path'),
+    ('harness/investigator.py', 'test_path'): (NOT_IMPORT, 1, "a probe's relative test file path, refused when absolute"),
 }
 #: Each place that builds a G6 child's import path or names its interpreter, which decides by the rule.
 RULED = (("mcp/improve.py", "_import_path"), ("mcp/improve.py", "_pinned_python"),

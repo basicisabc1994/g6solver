@@ -420,10 +420,14 @@ class ToolSession(consent.ConsentClaude):
     this: the program found the same way, a clean environment, the prompt on stdin, a bounded run, and nothing kept on
     disk. It starts in ``cwd``, may write only there and in ``where``, and runs no hook and no MCP server."""
 
-    def run(self, prompt: str, cwd: Path, where: Path, seconds: float) -> str:
+    def run(self, prompt: str, cwd: Path, where: Path, seconds: float, *,
+            copy_origins: tuple[Path, ...] | None = None) -> str:
+        """Given copy_origins, declare those folders as the origins of cwd and where's copied bytes."""
+        if copy_origins is not None and not copy_origins:
+            raise ValueError("copy_origins must declare at least one folder")
         refs = cloud.boundary_sources((cloud.Source.text('model_inputs', 'scout-request', prompt),
                                        cloud.Source.text('agent_environment', 'scout-environment', '')),
-                                      directories=(cwd, where))
+                                      directories=(cwd, where) if copy_origins is None else copy_origins)
         with cloud.admission("anthropic:claude_code", refs, cloud.sha256(prompt)), cloud.request_sources(refs):
             program = self.locate()
             with host_models._folders() as (_, files):
@@ -450,9 +454,12 @@ class ToolSession(consent.ConsentClaude):
 
 def scout_host() -> Host | None:
     """The scouts' session, when the key file's own ``G6_LLM_PROVIDER`` line approves Claude Code; else None."""
-    if (keys.get("G6_LLM_PROVIDER") or "").strip().lower() != "claude_code":
+    if not host_models.session_approved('claude_code'):
         return None
-    caller = proposer._backend(provider_from_env())
+    try:
+        caller = proposer._backend(provider_from_env())
+    except (LLMError, ValueError):
+        return None
     return ToolSession(caller.model).run if isinstance(caller, host_models.ClaudeCodeCaller) else None
 
 
@@ -1245,9 +1252,14 @@ class _ReviewText(str):
 
 
 def _final_review(root: Path, task: str, base: str) -> str:
-    """The patch review of what stopped the loop, on the task's text alone: what the loop ran is not given to it."""
+    """The patch review of what stopped the loop, on the task's text alone: what the loop ran is not given to it.
+
+    Limit: one step has one consent latch. An LLMError that reaches the step's handler after G6's guard told of a
+    sharing refusal in the same step is reported as that refusal, whatever raised it. This review asks no model, so
+    it adds no refusal to the latch.
+    """
     reply = review_patch(root, task=task, requirements=[{"id": REQUIREMENT, "text": task[:20_000], "checks": []}], base=base,
-                         timeout_s=REVIEW_S)
+                         timeout_s=REVIEW_S, search={"propose": False})
     assessment = reply.get("assessment") or {}
     return _ReviewText(assessment.get("report") or ("The patch review gave no report: " + patch_report.code(
         (reply.get("warning_card") or {}).get("message", ""), 300)), assessment)

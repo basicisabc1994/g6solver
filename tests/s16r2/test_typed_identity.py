@@ -23,9 +23,12 @@ def test_every_typed_id_is_prepared_and_answered_in_both_orders(first, second):
     class Dialog:
         async def elicit_form(self, **kw):
             return SimpleNamespace(action='accept', content={'value': 'Person'})
+    # LEAD NOTE 2026-12-01 (owner ruling N-4, "a no withdraws them all"): a revoke for a provider withdraws every
+    # EARLIER grant for that provider, so the revoke of `private` now comes before the grant of `shared`; the test
+    # still pins that the refused source's packet never carries the text and the granted one does.
+    cloud.revoke('private', 'openai:codex')
     assert asyncio.run(request_grant(SimpleNamespace(session=Dialog(), request_id='grant'),
                                     'shared', 'openai:codex'))['status'] == 'granted'
-    cloud.revoke('private', 'openai:codex')
     sent = []
     class Stream:
         async def send(self, message):

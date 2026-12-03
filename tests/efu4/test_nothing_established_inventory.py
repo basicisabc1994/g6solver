@@ -318,10 +318,18 @@ def scan(root: Path) -> dict[tuple[str, str], set[str]]:
 #: Every function the scan finds, classified. A row of the matrix (``ROWS``) for each that states something of a run;
 #: for the others, why what they read states nothing.
 CLASSIFIED = {
+    ("workforce/repo_tests.py", "_learning_binding"): "outcome learning's binding beside a receipt: the live "
+                                                      "reader's own result for each requested id",
+    ("harness/outcome_history.py", "_status"): "not a run report: a receipt's bound live reading, or a stored "
+                                               "observation receipt's own result, by verification_search's "
+                                               "evidence_class",
     # the reader itself, and the producer
     ("workforce/repo_tests.py", "read_report"): "the one reader: decides every state from the whole report",
     ("workforce/repo_tests.py", "of"): "the reading's statement for a check, with whose code ran",
     ("workforce/repo_tests.py", "established"): "the one statement: the reading and whose code ran",
+    ("workforce/repo_tests.py", "changed_loaded"): "inside loading telemetry only; states no pass or failure",
+    ("workforce/repo_tests.py", "tests_change"): "requires the one statement and an observed changed module",
+    ("workforce/repo_tests.py", "selection_audit"): "words: named omissions and loading gaps; never support",
     ("workforce/repo_tests.py", "shadowed"): "whose code ran, for the files given",
     ("workforce/repo_tests.py", "loaded_from"): "whose code ran, for every Python file of the tree",
     ("workforce/repo_tests.py", "run_before"): "a replay's baseline",
@@ -363,6 +371,7 @@ CLASSIFIED = {
                                           "through a stored receipt (a test receipt)",
     # the other harness readers
     ("harness/verification_search.py", "reading"): "a proposed check's run",
+    ("harness/investigator.py", "_run"): "a proposed check's run",
     ("harness/verification_search.py", "read"): "a proposed check's run",
     ("harness/verification_search.py", "measure_adequacy"): "test adequacy: counts of mutants for the report only, "
                                                             "never an outcome; ruled outside this change",

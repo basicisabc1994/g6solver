@@ -204,6 +204,7 @@ NAME_ALONE = {
     ("_base_revision", "_in"): (2, "looks in G6's own copy; what is written there is _disk's"),
     ("of", "_in"): (1, "Established.of: a test file's scope, read by the id pytest was given for it (_test_id's rule) "
                        "and compared with the report's node ids; nothing is looked at or opened"),
+    ("changed_loaded", "_in"): (1, "compares the runner's module inventory with the system's spelling; opens no file"),
 }
 
 
@@ -239,7 +240,8 @@ def test_every_path_made_from_a_listed_name_asks_whether_it_is_exact_or_is_ruled
         key = (owner(call), "_in" if call.func.id == "_in" else "_on_disk[0]")
         alone[key] = alone.get(key, 0) + 1
     assert alone == {key: count for key, (count, _) in NAME_ALONE.items()}
-    assert asked == {"_disk", "_tracked_new", "diff_read.found"} and total == 44     # collection evidence adds three guarded _disk reads (794f766b / 2e2a234e)
+    # I1 trial: lane B's changed_loaded and the learning port each add one to 44
+    assert asked == {"_disk", "_tracked_new", "diff_read.found"} and total == 46     # collection evidence adds three guarded _disk reads (794f766b / 2e2a234e); changed_loaded adds one comparison, no read
     functions = {owner(node) + "." + node.name if owner(node) else node.name: node for node in ast.walk(tree)
                  if isinstance(node, ast.FunctionDef)}
     for name in asked:      # the answer is read, not dropped

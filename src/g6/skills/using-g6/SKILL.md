@@ -35,7 +35,7 @@ When a G6 reply carries `repair`, follow its step; if `by` is person, tell the p
 - **select.** Unsure which step fits or repairing a refused call: `g6_select`; [read selection and repair steps](references/find.md).
 - **question.** Task leaves behaviour undecided: `g6_confirm_behaviour`; [read before asking](references/question.md).
 - **mission.** A standard of done, fixed before the work and confirmed by the person: `g6_premortem`, then the `g6_mission_*` tools (`references/lifecycle.md`). [Read the mission steps](references/mission.md).
-- **consent.** Sharing or withdrawing sources: `g6_cloud_grant`, `g6_cloud_revoke`, `g6_cloud_grants`, `g6_disclosures`; [read the consent rules](references/consent.md).
+- **consent.** G6 uses the calling Claude Code / Codex sign-in by default for tool-less completions; `G6_LLM_PROVIDER=none` opts out; a different provider asks first. Sharing or withdrawing sources: `g6_cloud_grant`, `g6_cloud_revoke`, `g6_cloud_grants`, `g6_disclosures`; [read the consent rules](references/consent.md).
 - **context.** Index or cite the person's documents: `g6_knowledge_add`, `g6_knowledge_search`, `g6_knowledge_context`; [read context admission and replies](references/context.md).
 - **improve.** Self-improvement on a folder: `g6_improve_enrol`, `g6_improve_start`, `g6_improve_resume`, `g6_improve_demote`, `g6_improve_status`, `g6_improve_stop`; [read before enrolling or running](references/improve.md).
 - **rules.** Derive answers from facts: `datalog`, `prolog`, `graph_reasoning` through `g6_invoke`; [read engine selection and sessions](references/rules.md).
@@ -63,6 +63,7 @@ the one-time access grant; on macOS they refuse. On `G6_E_ISOLATION_UNAVAILABLE`
 On Windows, a check that runs git can fail inside the boundary until the person runs the grants `g6 doctor` prints:
 tell the person, never run a grant yourself, and do not rewrite a correct patch.
 Superpowers lifecycle skills are optional companions, not prerequisites for using G6.
+Bundled `langextract-usage` is Google's guide to the `langextract` library; G6's extraction guidance is in `g6-ctx-langextract`.
 
 Loop: in Claude Code with G6's plugin, its Stop hook runs the review-until-clean loop when you finish; elsewhere,
 call `g6_review_until_clean` (`references/lifecycle.md`).
