@@ -89,6 +89,9 @@ None. Each must-close finding on code that ships was closed before the tag:
 - `limit-receipt-path-tail`: G6 issues no test receipt when a module loaded from outside the repository has the same
   name as a file in it, such as a folder named like a standard-library or installed module. G6 matches the two by
   the end of their paths. The run then counts as caller-declared, never as observed by G6. This fails safe.
+- `review-lpfu3#1`: When pytest's root is a folder below the repository, a learning receipt records the requested
+  node with the root's prefix and the collected node without it, so G6 learns nothing from that honest passing
+  reading. This fails safe: a reading is lost, never invented.
 - `rc030-mustclose#B1`: The coding gate's `verify_answer` can return the verdict `pass` on a test run the caller
   reports. That pass is `qualified-draft` with the evidence basis `caller-declared`, never a result G6 observed.
 - `rc030-mustclose#B3`: Requirement evidence takes the run, control and reference positions it is handed, without a

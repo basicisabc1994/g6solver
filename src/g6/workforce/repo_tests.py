@@ -610,6 +610,13 @@ class RunReport:
         """Whether the producer recorded any identity in this requested scope."""
         return type(check) is str and any(report_covers(check, node) for node in self.nodes)
 
+    def dispositions(self) -> dict[str, dict[str, str]]:
+        """Receipt-owned phase facts for every collected node, including phases that never ran."""
+        if not self.valid:
+            return {}
+        return {node: {phase: self.phases.get(self.full(node), {}).get(phase, 'not_run')
+                       for phase in REPORT_PHASES} for node in self.data.get('collected_ids', ())}
+
     def wire(self) -> dict:
         """A fresh wire representation for the producer's result builder."""
         def thaw(value):
@@ -3925,11 +3932,14 @@ def _learning_binding(found: dict, ids: list[str], *, repository: str, check_dig
     """What a receipt binds for outcome learning only (``receipt_store._record``'s ``learning``): the repository
     identity, the check bytes, and each requested id's result as the live reader (``verification_search.reading``)
     gives it, with its ``collection`` qualifier, so learning never reads the run a second way and
-    ``verification_search.evidence_class`` decides from the whole reading."""
+    ``verification_search.evidence_class`` decides from the whole reading. ``test_outcomes`` belongs in the receipt
+    body only; the sidecar writer excludes it."""
     from g6.harness.verification_search import reading
 
     readings = {node: reading(found, node) for node in ids}
     return {'repository_id': repository, 'check_digests': check_digests,
+            'test_outcomes': read_report(found).dispositions(),
+            'probe_observations': read_report(found).wire().get('probe_observations'),
             'readings': {node: {'result': found['result'], 'collection': found.get('collection') is True}
                          for node, found in readings.items()}}
 

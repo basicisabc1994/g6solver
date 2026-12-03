@@ -54,7 +54,18 @@ def _receipt(row: dict, *, base=False) -> dict | None:
     if not any(row.get('node') == req or row.get('node', '').startswith(req + '::')
                for req in body.get('tests', {}).get('requested', [])):
         return None
+    if 'test' in check and check['test'] != row.get('node', '').partition('::')[2]:
+        # A retained check replays its own selector (``retained_checks``): only the node this receipt ran.
+        return None
     return body
+
+
+def _selector(row: dict) -> str:
+    """The test a retained check replays: its stored selector, else the one its receipt-backed node names, so a replay
+    never selects more than its receipt ran. A node naming only a file selects the whole file, and ``_receipt`` admits
+    that only on a receipt that ran the whole file."""
+    check = row['check']
+    return check['test'] if 'test' in check else row.get('node', '').partition('::')[2]
 
 
 def _admitted(row: dict, repository: str) -> bool:
@@ -72,12 +83,47 @@ def _admitted(row: dict, repository: str) -> bool:
             or not isinstance(check.get('sha256'), str) or len(check['sha256']) != 64
             or any(c not in '0123456789abcdef' for c in check['sha256'])):
         return False
+    from g6.harness.verification_search import _NODE
+
+    # The selector a retained check replays (``retained_checks``), as pytest names a test inside its file.
+    test = _selector(row)
+    if not isinstance(test, str) or (test and not _NODE.fullmatch(test)):
+        return False
     if check['source'] and hashlib.sha256(check['source'].encode('utf-8')).hexdigest() != check.get('sha256'):
         return False
     body = _receipt(row)
     if body is None:
         return False
     passed, failed = _status(body, row['node'])
+    if ('judging' in check or any(key in check and (check[key] is None or _judged_its_own_way(check[key]))
+                                 for key in ('template_instance', 'template', 'template_id'))):
+        restored = _judging(check.get('judging'))
+        if not (restored and restored.get('judge') and restored['keep_observations']):
+            # Any formal/custom-judged metadata rules out pytest fallback, even without its descriptor.
+            return False
+        intent = check.get('intent')
+        base = None if restored['patch_only'] else _receipt(row, base=True)
+        if restored['patch_only']:
+            if classification != 'counterexample' or intent != 'change' or not failed:
+                return False
+        elif classification in {'counterexample', 'fails_on_base_too'}:
+            if intent != 'preserve' or not failed or base is None:
+                return False
+        patch_reading = {'result': 'passed' if passed else 'failed' if failed else 'error', 'detail': '',
+                         'observations': body.get('probe_observations',
+                                                 body.get('result', {}).get('probe_observations'))}
+        base_reading = None
+        if base is not None:
+            base_passed, base_failed = _status(base, row['node'])
+            base_reading = {'result': 'passed' if base_passed else 'failed' if base_failed else 'error', 'detail': '',
+                            'observations': base.get('probe_observations',
+                                                     base.get('result', {}).get('probe_observations'))}
+        try:
+            return restored['judge'](intent, patch_reading, base_reading).get('result') == classification
+        except LETS_THROUGH:
+            raise
+        except Exception:  # unreadable trace observations or judge arguments establish nothing
+            return False
     if classification == 'not_refuted':
         return passed
     if classification in {'defect_detected', 'unconfirmed_failure'}:
@@ -89,15 +135,10 @@ def _admitted(row: dict, repository: str) -> bool:
             return (classification == 'counterexample' and passed and _status(base, row['node'])[0]
                     and isinstance(patch_observed, list) and bool(patch_observed)
                     and isinstance(base_observed, list) and bool(base_observed) and patch_observed != base_observed)
-        judging = check.get('judging')
-        if (classification == 'counterexample' and isinstance(judging, dict) and judging.get('patch_only') is True
-                and _judging(judging) is not None):
-            # A patch-only check (a formal replay of intent change) is judged on the patch alone, by its own judge
-            # (``verification_formal._judge``): it has no base run, and its failure on the patch is the finding.
-            return failed
         if not failed or base is None:
             return False
-        return _status(base, row['node'])[0] if classification == 'counterexample' else _status(base, row['node'])[1]
+        base_passed, base_failed = _status(base, row['node'])
+        return base_passed if classification == 'counterexample' else base_failed
     return not passed and not failed
 
 
@@ -152,7 +193,7 @@ class History:
         for row in self.rows:
             if row['classification'] in REPRODUCED and row.get('check', {}).get('sha256'):
                 # Repeated executions refresh recency but never create duplicate regression checks.
-                key = (row['check']['sha256'], row['check']['file'], row['check'].get('test', ''))
+                key = (row['check']['sha256'], row['check']['file'], _selector(row))
                 unique.pop(key, None)
                 unique[key] = row
         return tuple(unique.values())
@@ -313,7 +354,7 @@ def exercised(source: str, changed=()) -> list[str]:
     """Import names from check bytes; changed modules are used only when no import is named."""
     try:
         tree = ast.parse(source)
-    except SyntaxError:
+    except (SyntaxError, RecursionError, MemoryError):   # text too deep for the parser names no import either
         return []
     names = {alias.name.split('.')[0] for node in ast.walk(tree) if isinstance(node, ast.Import) for alias in node.names}
     names |= {node.module.split('.')[0] for node in ast.walk(tree) if isinstance(node, ast.ImportFrom) and node.module}
@@ -418,7 +459,7 @@ def retained_checks(change, requirement: str):
     checks, origins, skipped = [], {}, []
     for _, row in rows:
         check = row['check']
-        ident = 'retained-' + digest([check['sha256'], check['file'], check.get('test', '')])[:20]
+        ident = 'retained-' + digest([check['sha256'], check['file'], _selector(row)])[:20]
         activity = {'activity': 'retained check', 'check': ident, 'requirement': requirement,
                     'origin': 'retained', 'intent': 'preserve', 'provenance': 'proposed', 'model_calls': 0,
                     'seconds': 0.0, 'finding': row['finding']}
@@ -444,7 +485,7 @@ def retained_checks(change, requirement: str):
         try:
             # Apply all of the existing proposed-check byte and placement restrictions again.
             one = vs.proposed_checks([{'id': ident, 'requirement_id': requirement, 'intent': intent,
-                                      'file': check['file'], 'source': check['source'], 'test': check.get('test', '')}],
+                                      'file': check['file'], 'source': check['source'], 'test': _selector(row)}],
                                      {requirement})[0]
             vs.placements(change.repo, [one])
         except ValueError:
@@ -478,12 +519,15 @@ UNJUDGED = ('its origin judged it its own way, and that judge cannot be restored
 
 def _judged_its_own_way(instance) -> bool:
     """Whether a row kept before judging descriptors names an instance whose check a template judges its own way (a
-    formal template, or a multi-step access rule, replayed by ``verification_formal``): such a row cannot be judged as
+    formal template id, or a multi-step access rule, replayed by ``verification_formal``): such a row cannot be judged as
     it was, so it is never run as evidence. An instance that cannot be read again is treated the same way."""
     from g6.harness import verification_templates as vt
 
+    if isinstance(instance, str):
+        definition = vt.REGISTRY.get(instance)
+        return definition is None or bool(definition.formal)
     if not isinstance(instance, dict):
-        return False
+        return instance is not None
     try:
         one = vt.TemplateInstance.model_validate({'id': 'retained', **instance})
         return bool(vt.REGISTRY[one.template].formal) or vt.multi_step(one)
@@ -506,7 +550,9 @@ def _judging(judging) -> dict | None:
     judge = judging.get('judge')
     if judge is None:
         return found
-    if (not isinstance(judge, dict) or judge.get('call') not in JUDGES or type(judge.get('args')) is not list
+    # A stored name is checked as text before it is looked up: any other value names no judge and restores none.
+    if (not isinstance(judge, dict) or type(judge.get('call')) is not str or judge['call'] not in JUDGES
+            or type(judge.get('args')) is not list
             or not all(type(arg) in (int, str, bool) for arg in judge['args'])):
         return None
     module, _, name = judge['call'].rpartition('.')

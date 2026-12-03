@@ -445,15 +445,17 @@ CONSUMERS = {
                                 "_record"},
     "harness/verification_search.py": {"reading", "_messages", "_refused_access", "_uncollected", "search"},
     "harness/completion_loop.py": {"_read"},
+    # LEAD NOTE 2026-12-02 (ruling LPF2-R): classify the validated binding producer and receipt-owned phase reconciler.
     "workforce/repo_tests.py": {"read_report", "_judge", "_progress", "_run", "run_before", "shadowed", "loaded_from",
-                                "established"},
-    "workforce/receipt_store.py": {"_body"},
+                                "established", "_learning_binding"},
+    "workforce/receipt_store.py": {"_body", "lookup_learning"},
     "bundles/agent_change.py": {"run", "_as_run"},
     "metaharness/coding.py": {"coding_oracle", "_mutants_killed"},
     "workforce/bench.py": {"_in_place"},
 }
 PHASE_FIELDS = {"test_outcomes", "failed_ids", "setup_errors", "collected_ids", "omitted_ids", "rootdir"}
-VALIDATED_FIELDS = {"phases", "nodes", "failed", "omitted", "full", "wire", "collection_errors",
+# LEAD NOTE 2026-12-02 (ruling LPF2-R): RunReport.dispositions is a projection of the already validated snapshot.
+VALIDATED_FIELDS = {"phases", "nodes", "failed", "omitted", "full", "wire", "dispositions", "collection_errors",
                     "collection_errors_for", "outcome", "body_result", "loading_known",
                     "withheld", "of"}   # the one statement (``established``): its reading's states and its answer
 
@@ -491,6 +493,10 @@ def test_every_report_consumer_uses_the_producer_validated_form_only():
             if name == "read_report":
                 continue  # the sole raw reader; the schema and plants measure it
             calls = {ast.unparse(n.func) for n in ast.walk(functions[name]) if isinstance(n, ast.Call)}
+            # LEAD NOTE 2026-12-02 (ruling LPF2-R): lookup_learning consumes stored receipt facts, not raw runner reports.
+            if (rel, name) == ("workforce/receipt_store.py", "lookup_learning"):
+                assert {"lookup", "report_covers"} <= calls  # receipt custody and selector coverage are still required
+                continue
             if name == "_run":
                 assert "_progress" in calls  # builder consumes the schema-read progress, not a raw report
                 continue
