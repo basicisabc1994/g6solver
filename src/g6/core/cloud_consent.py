@@ -75,6 +75,7 @@ _DECLINE_LOCK = threading.Lock()
 _LOCAL_CONSENT: dict = {}
 _UNSAVED_NEGATIVES: dict[str, str] = {}
 _NEGATIVES_IN_PROGRESS: dict[tuple[str | None, str], int] = {}
+_NEGATIVE_GENERATIONS: dict[tuple[str | None, str], int] = {}
 _FRESH_GRANTS: dict[tuple[str | None, str], set[str]] = {}
 _PATIENT: contextvars.ContextVar[bool] = contextvars.ContextVar('g6_negative_patient_lock', default=False)
 _SOURCES: contextvars.ContextVar[tuple[Source, ...]] = contextvars.ContextVar('g6_request_sources', default=())
@@ -776,15 +777,20 @@ def _grant(source: str, provider: str, revision: str, attribution: str) -> str:
         if _decision(ledger, scope, provider)[1] != revision:
             return 'stale'
         with _DECLINE_LOCK:
-            if (_NEGATIVES_IN_PROGRESS.get((_negative_home(), provider), 0)
+            home = _negative_home()
+            if (_NEGATIVES_IN_PROGRESS.get((home, provider), 0)
                     or _NEGATIVES_IN_PROGRESS.get((None, provider), 0)):
                 return 'pending'
+            keys = ((home, provider), (None, provider))
+            generation = tuple(_NEGATIVE_GENERATIONS.get(key, 0) for key in keys)
         _append(ledger, 'grant', {'source': scope, 'provider': provider, 'time': _time(),
                                 'attribution_sha256': sha256(attribution)})
         if unsaved_suspension(provider):
             row = _decisions(ledger)[scope, provider]
             with _DECLINE_LOCK:
-                _FRESH_GRANTS.setdefault((_negative_home(), provider), set()).add(row['entry_sha256'])
+                # A later no, including a veto without a home, must not make this earlier row fresh.
+                if generation == tuple(_NEGATIVE_GENERATIONS.get(key, 0) for key in keys):
+                    _FRESH_GRANTS.setdefault((home, provider), set()).add(row['entry_sha256'])
     return 'granted'
 
 
@@ -847,6 +853,7 @@ def _record_negative(source: str, provider: str, *, kind: str = 'revocation') ->
             if not unnamed:
                 with _DECLINE_LOCK:
                     key = home, provider
+                    _NEGATIVE_GENERATIONS[key] = _NEGATIVE_GENERATIONS.get(key, 0) + 1
                     _NEGATIVES_IN_PROGRESS[key] = _NEGATIVES_IN_PROGRESS.get(key, 0) + 1
                 counted = True
         patient = _PATIENT.set(True)
@@ -935,6 +942,14 @@ def _memo_negative(scope: str, provider: str, home: str | None, *, remember: str
     pair = sha256(json.dumps((home, scope, provider), sort_keys=True))
     with _DECLINE_LOCK:
         if remember:
+            if scope == SUSPENSION_SOURCE:
+                # Every remembered suspension, the adapter's fallback included, ends earlier fresh grants; a veto
+                # without a home ends them in every home.
+                key = home, provider
+                _NEGATIVE_GENERATIONS[key] = _NEGATIVE_GENERATIONS.get(key, 0) + 1
+                for fresh in tuple(_FRESH_GRANTS):
+                    if fresh[1] == provider and (home is None or fresh[0] == home):
+                        del _FRESH_GRANTS[fresh]
             _UNSAVED_NEGATIVES[pair] = remember
         return _UNSAVED_NEGATIVES.get(pair, '')
 

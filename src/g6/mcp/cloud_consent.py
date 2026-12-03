@@ -524,11 +524,11 @@ def register(server, context_type):
             value = blocked_reply(f'[{policy.STATE_UNAVAILABLE}] {result["message"]}')
             return after_no(value, provider) if result.get('recorded') else value
         if result['status'] == 'pending':
-            return blocked_reply(f'[{policy.REQUIRED}] A "no" for {provider} was still being saved when the '
-                                 'person answered; nothing was recorded and no data was sent. Ask again.')
+            return blocked_reply(f'[{policy.REQUIRED}] A "no" for {provider} was still being saved when G6 '
+                                 'tried to record the answer; nothing was recorded and no data was sent. Ask again.')
         if result['status'] == 'stale':
-            return blocked_reply(f'[{policy.REQUIRED}] The sharing state changed while the dialog was open; '
-                                 'nothing was recorded and no data was sent. Ask again.')
+            return blocked_reply(f'[{policy.REQUIRED}] The sharing state changed after this question was prepared; '
+                                 'the answer was not applied, nothing was recorded and no data was sent. Ask again.')
         if result['status'] != 'granted':
             previous = result['status'] if result['status'] in ('declined', 'cancelled') else 'did not grant'
             scopes = result.get('sources', [])
