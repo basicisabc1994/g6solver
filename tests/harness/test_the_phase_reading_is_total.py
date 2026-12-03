@@ -339,6 +339,8 @@ NOT_READ = {
     "ignored_loadable": RECEIPT,
     "baseline": "a replay's verdict at the base commit (run_before): _on_base reads it; it names no test",
     "patched": "a replay's verdict on the patch when it did not match its tests (run_before): _on_base reads it",
+    "baseline_withheld": ("why a replay's failure at the base commit is not shown to be the base code's own "
+                          "(run_before): _on_base reads it; it names no test"),
 }
 #: The fields of the plugin's own report (``_BOOT``'s ``_Counted.write``) that ``_progress`` reads as counts, never
 #: passing them on.

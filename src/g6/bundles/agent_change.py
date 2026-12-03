@@ -121,9 +121,13 @@ def run(inputs: dict[str, str], llm: Any = None) -> BundleResult:
                                 code="G6_E_NO_CHANGE")
         named = _listed(inputs.get("tests", ""))
         tests, _more = (named, 0) if named else rt.derive_tests(change)
-        if not tests:
-            return BundleResult("blocked-escalated", "No test touches this change (none was changed, and none names a "
-                                "changed module or imports it). Name the tests to run.", code="G6_E_NO_TESTS")
+        if not tests:   # review 3: a file selection did not read may reach the change; its note stays
+            return BundleResult("blocked-escalated", (
+                "No test was selected for this change, and G6 did not read some files (each is named in the notes), so "
+                "a test may still touch it through one of them. Name the tests to run."
+                if getattr(tests, "not_read", None) else "No test touches this change (none was changed, and none "
+                "names a changed module or imports it). Name the tests to run."),
+                notes=rt.selection_notes(tests), code="G6_E_NO_TESTS")
         diff = rt.diff_text(change)
         selected_runs = dict(rt.run_selection(change, tests, deadline=time.monotonic() + rt.DEFAULT_TIMEOUT_S,
                             execute=lambda ids, timeout_s: rt.run(repo, ids, timeout_s=timeout_s)))
@@ -132,8 +136,7 @@ def run(inputs: dict[str, str], llm: Any = None) -> BundleResult:
 
     reports = {rel: rt.read_report(out) for rel, out in selected_runs.items()}
     established = {rel: rt.established(report, repo=repo).of() for rel, report in reports.items()}
-    qualifying = [rel for rel, out in selected_runs.items()
-                  if established[rel] in rt.RAN and (named or rt.tests_change(change, out))]
+    qualifying = [rel for rel in selected_runs if established[rel] in rt.RAN]
     failed_runs = [rel for rel in qualifying if established[rel] == rt.FAILED]
     whole = rt.FAILED if failed_runs else rt.PASSED if qualifying and len(qualifying) == len(tests) else "unknown"
     found = {"verdict": rt.FAILED if failed_runs else whole,
