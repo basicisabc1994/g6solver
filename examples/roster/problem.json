@@ -1,0 +1,33 @@
+{
+  "name": "Harbour Cafe, 7-13 December 2026",
+  "currency": "AUD",
+  "days": ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"],
+  "shifts": ["morning", "evening"],
+  "hours_per_shift": 4,
+  "max_shifts_per_week": 5,
+  "overtime_multiplier": "1.5",
+  "demand": {
+    "Monday": {"morning": 2, "evening": 1},
+    "Tuesday": {"morning": 2, "evening": 1},
+    "Wednesday": {"morning": 2, "evening": 1},
+    "Thursday": {"morning": 2, "evening": 1},
+    "Friday": {"morning": 2, "evening": 1},
+    "Saturday": {"morning": 3, "evening": 2},
+    "Sunday": {"morning": 3, "evening": 2}
+  },
+  "staff": {
+    "Ava": {"barista": true, "hourly_rate": 24, "contract_hours": 20,
+      "unavailable": [["Tuesday", "evening"], ["Friday", "evening"]]},
+    "Ben": {"barista": true, "hourly_rate": 26, "contract_hours": 16,
+      "unavailable": [["Monday", "morning"], ["Thursday", "morning"]]},
+    "Cara": {"barista": true, "hourly_rate": 28, "contract_hours": 16,
+      "unavailable": [["Thursday", "evening"], ["Saturday", "morning"]]},
+    "Dev": {"barista": false, "hourly_rate": 23, "contract_hours": 16,
+      "unavailable": [["Monday", "evening"], ["Tuesday", "evening"], ["Sunday", "evening"]]},
+    "Eli": {"barista": false, "hourly_rate": 25, "contract_hours": 12,
+      "unavailable": [["Wednesday", "evening"], ["Friday", "morning"]]},
+    "Finn": {"barista": false, "hourly_rate": 27, "contract_hours": 12,
+      "unavailable": [["Tuesday", "morning"], ["Thursday", "morning"], ["Wednesday", "morning"]]}
+  },
+  "fairness": "Among minimum-cost rosters, minimise the largest minus smallest number of shifts across all six staff."
+}
