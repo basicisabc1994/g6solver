@@ -1,78 +1,65 @@
 ---
 name: g6-optimisation
-description: Use when you are about to propose a schedule, allocation, assignment, route, flow, packing or production plan that must keep stated rules, call a plan the best, cheapest or fastest, or tune a non-linear formula's inputs by trial and error, and the numbers come from your own working rather than a solver.
+description: Use when you are about to make a weekly staff roster or propose a schedule, allocation, assignment, route, flow, packing or production plan that must keep stated rules, call a plan the best, cheapest or fastest, or tune a non-linear formula's inputs by trial and error, and the numbers come from your own working rather than a solver.
 ---
 
 # G6 optimisation
 
-Solves linear, integer, constraint, routing, flow and scheduling problems with OR-Tools, in process, and checks every
-answer in pure Python before it is reported. Where optimality can be shown without trusting the solver, it is; where
-it cannot, the reply says how far the answer may be from the best. A non-linear objective over a box is searched with
-SciPy: a local method from several starts, or a global search, the answer re-evaluated by G6 and never called optimal.
+Solves declarative models with OR-Tools in process; checks answers in pure Python. SciPy searches non-linear
+objectives over bounded inputs; these answers are re-evaluated and never called globally optimal.
 
 ## When to use it
 
-- You are about to hand someone a timetable, a rota, a delivery route or a resource split.
-- A plan must respect hard limits (capacities, budgets, machine order, time windows) and one broken limit matters.
-- A draft says "optimal", "cheapest", "minimal" or "the best we can do".
-- You need shadow prices (duals) or reduced costs from a linear programme.
-- You need the lowest or highest value of a non-linear formula over bounded inputs, continuous or whole numbers:
-  `minimise` or `global_search`, not a guess from a few tries.
+- A roster, timetable, route or allocation must respect hard rules.
+- A draft claims "optimal", "cheapest", "minimal" or "fastest".
+- You need LP shadow prices or reduced costs, or a bounded non-linear search.
 
 ## When not to use it
 
-- Whether a set of logical constraints can hold at all, or a counterexample to a rule: use `formal`.
-- A formula to simplify, differentiate or solve: use `algebra`.
-- Deciding whether an agent may take an action: use `action_gating`.
-- Checking a plan of G6 op calls before it runs: use `g6.navigator`'s `check_plan`.
+- Logical satisfiability or counterexamples: `formal`; symbolic formulas: `algebra`.
+- Action permission: `action_gating`; G6 call-plan structure: `g6.navigator.check_plan`.
 
 ## Ops
 
-- `solve_lp`: a linear programme on GLOP; an optimum is shown by its duals, and no optimum is shown infeasible
-  (least-violation duals) or unbounded (a feasible point and an improving ray) when G6 can show it; otherwise the
-  reason says the solver's word is unchecked.
+Copy inputs from **Examples** or `examples.<op>` in `g6_invoke("optimisation", "help", "{}")`. Adapt values and
+JSON-serialize into `params_json`. The selector reuses these examples; tests run each against the schema and solver.
+
+- `solve_lp`: GLOP linear programme; duals show optimality, least-violation duals infeasibility, a feasible point
+  and improving ray unboundedness. If G6 cannot confirm a solver claim, the reply says so.
 - `solve_mip`: a mixed-integer programme on SCIP; the answer checked, with the solver's bound and gap.
 - `solve_cp`: a constraint model on CP-SAT (integer variables with finite bounds, linear constraints, `all_different`
   groups, an optional objective), checked exactly.
-- `solve_knapsack`: the most valuable items that fit, any number of weight dimensions, checked.
-- `solve_job_shop`: each job's tasks in order, one task at a time per machine, the makespan minimised and checked.
-- `solve_assignment`: rows paired with columns at least cost (`costs`, `null` for a forbidden pair); optimality shown
-  by the residual network.
-- `solve_max_flow`: the largest flow from `source` to `sink`, shown maximal by a cut of the same capacity.
-- `solve_min_cost_flow`: every supply met at least cost; optimality shown by the residual network.
-- `solve_routing`: routes that visit every node once (`distances`, `vehicles`, `depot`, optional `demands` and
-  `capacities`, `time_windows`, `travel_times`), checked, never called optimal without proof.
-- `minimise`: a SciPy local method (`method`: `L-BFGS-B`, `Nelder-Mead` or `Powell`) from `starts` starting points
-  (the first at `x0` if given, the rest drawn with `seed`) over continuous `variables`; the answer is a local minimum,
-  with the number of different minima the starts found.
-- `global_search`: differential evolution over the box, integer variables included (or a `backend` registered in
-  Python); the answer is the best point found.
+- `solve_knapsack`: most valuable items fitting capacities, multiple weight dimensions.
+- `solve_job_shop`: ordered tasks, no machine overlaps; minimise makespan.
+- `solve_assignment`: least-cost row/column pairing; `null` forbids a pair; residual-network certificate.
+- `solve_max_flow`: source-to-sink flow; equal-capacity cut proves maximality.
+- `solve_min_cost_flow`: meet supplies/demands at least cost; residual-network certificate.
+- `solve_routing`: visit every node once; optional capacities and time windows; no optimality proof.
+- `minimise`: local `L-BFGS-B`, `Nelder-Mead` or `Powell`, from multiple `starts` (`x0` first, others seeded).
+- `global_search`: differential evolution, including integers, or a Python-registered `backend`; best point found.
 
 ## Reading the result
 
-Inputs are declarative data: a linear expression is `{variable: coefficient}`, a constraint `{"name", "terms", "lb",
-"ub"}`, a network a list of arcs `{"from", "to", "capacity", "cost"}`. `sense` is `minimise` or `maximise`;
+Linear expressions map variables to coefficients; constraints carry `name`, `terms`, `lb`/`ub`; arcs carry `from`,
+`to`, `capacity`, `cost`. `sense` is `minimise` or `maximise`;
 `time_limit` is at most 60 seconds. The reply gives `objective`, `solution`, `optimal`, `bound`, `gap`, `certificate`
 and `check` (what was checked and any failures).
 
-- `qualified-draft`, `G6_E_OPTIM_SOLVER_ANSWER`: an answer that passed the check. The best state; nothing here is
-  `verified`.
+- `qualified-draft`, `G6_E_OPTIM_SOLVER_ANSWER`: passed the check; never `verified`.
 - `qualified-draft`, `G6_E_OPTIM_NOT_PROVEN_OPTIMAL`: feasible and checked, but not proven best; the card names the
   gap, or says there is no bound.
-- `blocked-escalated`: `G6_E_OPTIM_INFEASIBLE` and `G6_E_OPTIM_UNBOUNDED` (shown by G6 for a linear programme when
-  it can; otherwise, and for `solve_mip` and `solve_cp`, the reason says it rests on the solver's own proof),
+- `blocked-escalated`: `G6_E_OPTIM_INFEASIBLE` and `G6_E_OPTIM_UNBOUNDED` (integer proofs rest on the solver),
   `G6_E_OPTIM_TIME_LIMIT` with no answer, `G6_E_OPTIM_CERTIFICATE_REFUTED` (the check contradicted the solver),
   `G6_E_OPTIM_MODEL_INVALID`.
 
 A draft's code is on `warning_card.code`; the result's own `code` is empty unless it is blocked.
 
-For `minimise` and `global_search`, every variable needs finite bounds (`lb` is 0 unless given), and `expression` is a
-JSON tree, never code: a number, a variable's name, or `[operation, argument, ...]` with `+`, `*`, `min`, `max`,
+For non-linear ops, finite bounds are required (`lb` defaults to 0). `expression` is a JSON tree, never code: a number,
+variable name, or `[operation, argument, ...]` with `+`, `*`, `min`, `max`,
 `-`, `/`, `^`, `neg`, `abs`, `sqrt`, `exp`, `log`, `sin`, `cos`, `tan`, `tanh`, `atan`, and `["table", [c0, c1,
-...], i]` for a choice an integer variable makes; at most 2,000 nodes, 50 deep, 50 variables. The point is
-re-evaluated by G6's own interpreter and its bounds checked; `minimise` also checks the projected gradient and nearby
-points. The search stops at `max_evaluations` (default 20,000) or `time_limit`; `solution.converged` and
-`evidence[0].search` say how far it got.
+...], i]` for an integer choice; at most 2,000 nodes, 50 deep, 50 variables. G6 checks values and bounds; `minimise`
+also checks projected gradients and neighbours. `max_evaluations` defaults to 20,000; `solution.converged` and
+`evidence[0].search` report progress.
 
 - `qualified-draft`: `G6_E_OPTIM_LOCAL_OPTIMUM` (a local minimum; the card says whether the starts disagreed),
   `G6_E_OPTIM_BEST_FOUND` (the best point a global search found, converged by its own test) or
@@ -83,44 +70,32 @@ points. The search stops at `max_evaluations` (default 20,000) or `time_limit`; 
 
 ## Alone and composed
 
-Alone, over MCP: `g6_invoke("optimisation", "solve_lp", params_json)`. From Python:
-`from g6.optimisation import solve_lp, solve_mip, solve_routing, solve_max_flow, minimise, global_search`;
-`register_backend(name, run)` adds a `global_search` backend, whose answers are re-checked like any other.
+MCP: `g6_invoke("optimisation", "solve_lp", params_json)`. Python: import solving functions from `g6.optimisation`.
+`register_backend(name, run)` adds a re-checked `global_search` backend.
 
 Composed:
 
-- Use `formal`'s `unsat_core` on the same rules written as SMT-LIB to find which ones conflict when a model here comes
-  back infeasible.
-- Give `coding_agent_gate`'s `verify_answer` the reply as an evidence item of kind `log` before reporting a plan as
-  done (it counts as caller-declared); an outward action the plan triggers goes through `action_gating` first.
+- For infeasible CP models, read `certificate.infeasibility`: the assumption core, fresh subset solve and each
+  single-removal solve. These checks still trust CP-SAT. MIP clashes are not named here; use `solve_cp` when applicable.
+- Give `coding_agent_gate.verify_answer` the reply as `log` evidence (caller-declared); gate outward actions with
+  `action_gating`.
 
 ## Failure modes it catches
 
-- `rule_breaking_plan` (a plan that breaks one of your rules): every answer is checked against the model you sent
-  before it is reported: each constraint and bound, capacities and flow conservation, machine order and overlaps,
-  every node visited once, loads and time windows. A violation blocks it with `G6_E_OPTIM_CERTIFICATE_REFUTED`.
-- `unproven_optimum` (a plan called the best when nobody proved it): where it can, G6 shows optimality without
-  trusting the solver (duals for a linear programme, an equal cut for a maximum flow, no negative cycle in the
-  residual network for an assignment or a minimum-cost flow). Elsewhere `optimal` is true only when the solver proves
-  it, with its bound and gap closed; a feasible answer short of that is `G6_E_OPTIM_NOT_PROVEN_OPTIMAL`, naming the
-  gap or saying there is no bound.
-- `wrong_optimiser` (a poor solution from the wrong optimisation method): `minimise` calls a local method's answer
-  local and runs several starts, saying when they found different minima and pointing to `global_search`; a search
-  stopped by its limits says it did not converge; and every point is re-evaluated, so a method that misreports is
-  refused.
+- `rule_breaking_plan`: checks bounds, constraints, capacities, conservation, scheduling and routing rules encoded
+  in the submitted model. A violation blocks with `G6_E_OPTIM_CERTIFICATE_REFUTED`.
+- `unproven_optimum`: names the certificate or solver bound and gap; feasible answers without proof retain
+  `G6_E_OPTIM_NOT_PROVEN_OPTIMAL`.
+- `wrong_optimiser`: local answers stay local; multiple starts expose different minima, limits expose incomplete
+  searches, and re-evaluation catches misreported values.
 
 ## Blind spots
 
-- The model is yours. A rule you left out is a rule nobody checks, and a wrong coefficient gives a wrong plan that
-  passes.
-- An integer or constraint optimum rests on the solver's bound, which G6 does not re-derive, and an integer or
-  constraint model called infeasible or unbounded rests on the solver's proof, which G6 does not re-check.
-- Continuous values are compared within a small tolerance scaled to the numbers, not exactly.
-- A hard problem may hit the time limit: with an answer, it is not proven optimal; with none, it is blocked.
-- No stochastic models, and no sensitivity analysis beyond GLOP's duals and reduced costs. Non-linear objectives are
-  searched only within bounds, with no other constraints, and never proven optimal: differential evolution can pass
-  its own test in a local basin (run another `seed`), and the gradient check uses finite differences. Around a local
-  answer a few dozen points are sampled; with `abs`, `min`, `max` or a table, SciPy's flag alone backs the word minimum.
+- Omitted rules and incorrect coefficients are not detected. Integer proofs trust the solver; continuous checks
+  use scaled tolerances. A timeout with no answer is blocked.
+- No stochastic models or sensitivity analysis beyond duals/reduced costs. Non-linear searches support bounds
+  only; differential evolution can converge locally. Gradients use finite differences, neighbours are sampled;
+  nonsmooth minima rely on SciPy's success flag.
 
 ## What it needs
 
@@ -138,6 +113,39 @@ Composed:
 
 `objective` is 36 with 2 doors and 6 windows, `optimal` is true, and `certificate.duals` with `check.certificate`
 `duals` show it without trusting the solver.
+
+```g6-example op=solve_mip
+{"variables": {"x": {"lb": 0, "ub": 2, "integer": true}}, "constraints": [{"name": "coverage", "terms": {"x": 1}, "lb": 1}], "objective": {"x": 3}, "sense": "minimise"}
+```
+
+```g6-example op=solve_cp
+{"variables": {"x": {"lb": 0, "ub": 2, "integer": true}}, "constraints": [{"name": "coverage", "terms": {"x": 1}, "lb": 1}], "objective": {"x": 3}, "sense": "minimise"}
+```
+
+Both return x = 1, objective 3. Feasibility and the objective are checked; optimality rests on SCIP or CP-SAT,
+respectively: "proved optimal by the solver (SCIP), gap 0" or "proved optimal by the solver (CP-SAT), gap 0". Report
+the solver's `bound` and `gap` too. For an LP report the dual certificate G6 checked. Keep `completion_state` as
+returned; do not replace it with a blanket "verified".
+
+```g6-example op=solve_knapsack
+{"values": [3, 4], "weights": [2, 3], "capacities": [3]}
+```
+
+```g6-example op=solve_job_shop
+{"jobs": [[{"machine": "oven", "duration": 2}], [{"machine": "oven", "duration": 1}]]}
+```
+
+```g6-example op=solve_assignment
+{"costs": [[1, 3], [4, 2]]}
+```
+
+```g6-example op=solve_max_flow
+{"arcs": [{"from": "a", "to": "b", "capacity": 3}], "source": "a", "sink": "b"}
+```
+
+```g6-example op=solve_min_cost_flow
+{"arcs": [{"from": "a", "to": "b", "capacity": 3, "cost": 2}], "supplies": {"a": 3, "b": -3}}
+```
 
 ```g6-example op=solve_routing
 {"distances": [[0, 2, 9, 10], [2, 0, 6, 4], [9, 6, 0, 8], [10, 4, 8, 0]], "time_limit": 1}
@@ -159,15 +167,63 @@ Two wells: the start at `x0` finds the shallow one near 0.96, other starts the d
 
 Two whole numbers whose product is 12 and sum is 7: 3 and 4, objective 0, `G6_E_OPTIM_BEST_FOUND`.
 
+### Weekly staff roster
+
+Five people, seven ordered shifts, two people per shift. Binary `x_p_s` assigns person p to shift s. Named rules
+encode coverage, maximum shifts, no back-to-back and availability (person 0 unavailable on shift 0). `ot_p` counts
+shifts above two regular shifts: `sum(x_p_s) - ot_p <= 2`; positive costs make overtime exact at an optimum.
+Substitute real availability, regular allowances and overtime costs (here 1..5 units/shift). Include the preceding
+week's boundary shift if needed.
+
+This builds the same documented `variables` mapping and `terms`/`lb`/`ub` rows used above, with no new input shape:
+
+```python
+# weekly-roster
+people, shifts = range(5), range(7)
+variables = {f"x_{p}_{s}": {"lb": 0, "ub": 1, "integer": True} for p in people for s in shifts}
+variables.update({f"ot_{p}": {"lb": 0, "ub": 5, "integer": True} for p in people})
+rules = [{"name": f"coverage_{s}", "terms": {f"x_{p}_{s}": 1 for p in people}, "lb": 2, "ub": 2}
+         for s in shifts]
+for p in people:
+    work = {f"x_{p}_{s}": 1 for s in shifts}
+    rules.append({"name": f"max_shifts_{p}", "terms": work, "ub": 5})
+    rules.extend({"name": f"no_back_to_back_{p}_{s}", "terms": {f"x_{p}_{s}": 1, f"x_{p}_{s+1}": 1}, "ub": 1}
+                 for s in range(6))
+    rules.append({"name": f"overtime_{p}", "terms": {**work, f"ot_{p}": -1}, "ub": 2})
+rules.append({"name": "availability_0_0", "terms": {"x_0_0": 1}, "lb": 0, "ub": 0})
+roster = {"variables": variables, "constraints": rules, "objective": {f"ot_{p}": p + 1 for p in people},
+          "sense": "minimise"}
+```
+
+Send `json.dumps(roster)` to `g6_invoke("optimisation", "solve_cp", params_json)` (or `solve_mip`). From
+`solution.values`, list each shift's people with `x_p_s == 1`. Hand over that roster, every named `check.checked`
+rule, `objective`, and `warning_card.message` with `bound`/`gap`. Retain "not proven optimal" when applicable.
+For a fixed assignment use `g6.optimisation.checks.check_cp(CpProblem.model_validate(roster), values, objective,
+bound)` (`CpProblem` from `g6.optimisation.schema`); `failures` names broken rules.
+
+An impossible Monday: both people are needed, but Alice is unavailable.
+
+```python
+# impossible-roster
+impossible = {
+    "variables": {"alice": {"lb": 0, "ub": 1}, "bob": {"lb": 0, "ub": 1}},
+    "constraints": [
+        {"name": "coverage_monday", "terms": {"alice": 1, "bob": 1}, "lb": 2},
+        {"name": "availability_monday", "terms": {"alice": 1}, "ub": 0},
+    ],
+}
+```
+
+Send `json.dumps(impossible)` to `solve_cp`. Report: "These rules cannot all hold together: coverage_monday,
+availability_monday; relax one." Say (a) a fresh solve checked this set alone with variable bounds is infeasible;
+(b) it is minimal only if removing each rule made it feasible. Keep the solver's own infeasibility claim separate.
+The initial solve and explanation share `time_limit`; report partial results and unfinished checks verbatim.
+Unnamed rows use zero-based `constraint[index]`; all-different groups use `all_different[index]` and are included
+explicitly in the tested set. Prefer names as above.
+
 ## The four open problems
 
-- **Learning signals.** Not yet: it writes nothing to a run ledger itself. Each catch is a labelled result with its
-  own `G6_E_OPTIM_*` code and the failed check in `evidence`; recording it is the caller's step today.
-- **Evaluators the model cannot influence.** The checks are the package's own pure-Python code, recomputing every
-  constraint and objective from the model you sent; no model call runs anywhere in the package. The caller supplies
-  the model, never the check.
-- **Transfer by failure mode.** The checks belong to the problem class, not to a task: a dual certificate or an equal
-  cut shows optimality for any instance. Not yet: its catch rate on task families it was not built on has not been
-  measured.
-- **Enough held-out cases.** Not yet: its own catch rate and false-alarm rate are not judged by a sequential test. A
-  repeated workflow that uses it can be tuned with `g6.metaharness`, whose gate judges a change on held-out cases.
+- **Learning signals.** Labelled codes and check evidence; no run-ledger recording here.
+- **Evaluators the model cannot influence.** Pure-Python checks; callers supply models, never checks; no model calls.
+- **Transfer by failure mode.** Certificates apply across instances; cross-task catch rates unmeasured.
+- **Enough held-out cases.** Catch/false-alarm rates unmeasured; `g6.metaharness` can evaluate repeated workflows.

@@ -171,6 +171,10 @@ def _answer_card(engine: str, version: str, check: Any, optimal: bool | None, bo
         basis = "There is no objective, so any answer that meets every constraint will do."
     elif check.certificate in _CERTIFICATES:
         basis = f"Its optimality is shown by {_CERTIFICATES[check.certificate]}, which G6 checked."
+    elif bound is not None and gap is not None and ("CP-SAT" in engine or "SCIP" in engine):
+        solver = "CP-SAT" if "CP-SAT" in engine else "SCIP"
+        basis = (f"It was proved optimal by the solver ({solver}), gap {gap:g}; its optimality rests on the solver's "
+                 f"own bound ({bound:g}), which G6 did not re-derive.")
     else:
         basis = (f"Its optimality rests on the solver's own bound ({bound:g}), which G6 did not re-derive."
                  if bound is not None else "Its optimality rests on the solver's own proof, which G6 did not "

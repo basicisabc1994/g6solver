@@ -142,7 +142,8 @@ def _bound_failures(maximise: bool, objective: float | None, bound: float | None
 def _linear_checked(problem: LinearProblem, objective: bool = True) -> list[str]:
     integers = " and integer where declared" if any(v.integer for v in problem.variables.values()) else ""
     found = [f"{line} within its bounds{integers}" for line in _each(len(problem.variables), "variable")]
-    return found + _each(len(problem.constraints), "constraint") + (["the objective recomputed"] if objective else [])
+    return found + [problem.label(i) for i in range(len(problem.constraints))] + (
+        ["the objective recomputed"] if objective else [])
 
 
 def check_feasible(problem: LinearProblem, values: dict[str, float]) -> Check:
@@ -320,7 +321,8 @@ def check_cp(problem: CpProblem, values: dict[str, int], objective: float | None
             failures += _objective_failures(recomputed, objective)
             failures += _bound_failures(problem.maximise, objective, bound)
     checked = [f"{line} an integer within its bounds" for line in _each(len(problem.variables), "variable")]
-    checked += _each(len(problem.constraints), "constraint") + _each(len(problem.all_different), "all-different group")
+    checked += [problem.label(i) for i in range(len(problem.constraints))]
+    checked += _each(len(problem.all_different), "all-different group")
     checked += ["the objective recomputed", "the bound on the right side of the answer"] if problem.objective else []
     return _done(checked, failures, tolerance=0.0, recomputed_objective=recomputed)
 
