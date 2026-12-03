@@ -1,12 +1,13 @@
 # SPDX-License-Identifier: Apache-2.0
 """Review-4 regressions and controls; all sends and receipts are offline."""
 # ruff: noqa: F811
+import contextvars
 import threading
 
 import pytest
 
 from g6.core import model_calls
-from g6.core.model_calls import note_child_model_calls, note_model_call
+from g6.core.model_calls import counting, note_child_model_calls, note_model_call
 from g6.harness.shared_budget import FAST_REVIEW, BudgetRefused, SharedBudget
 from tests.harness.test_w4_repair import observed_budget  # noqa: F401
 from tests.workflow.test_typed_writer_units import memory_writer  # noqa: F401
@@ -308,3 +309,224 @@ def test_preexisting_history_cannot_hide_imports_after_backend_closes(observed_b
         for context in reversed(opened):
             context.__exit__(None, None, None)
         model_calls._scopes.set(previous)
+
+
+@pytest.mark.parametrize("foreign", [False, True], ids=["control_plain", "foreign"])
+@pytest.mark.parametrize("foreign_first", [False, True], ids=["drain", "foreign_exit"])
+def test_foreign_counter_overlap_refuses_before_losing_guards(observed_budget, foreign, foreign_first):
+    """Removing the foreign-scope check permits an unreserved note or a falsely complete end."""
+    def exercise():
+        first, events = observed_budget
+        second = SharedBudget(FAST_REVIEW, first.boundary, clock=first._clock)
+        one = first.work(minimum_seconds=0, cleanup_confirmed=True)
+        two = second.work(minimum_seconds=0, cleanup_confirmed=True)
+        one.__enter__()
+        external = counting() if foreign else None
+        if external is not None:
+            external.__enter__()
+        two.__enter__()
+        scopes = model_calls._scopes.get()
+        try:
+            if foreign:
+                with pytest.raises(BudgetRefused, match="G6_E_COUNTER_SCOPE_ORDER:.*foreign core scope"):
+                    one.__exit__(None, None, None)
+                assert model_calls._scopes.get() == scopes
+                assert first._tainted and second._tainted
+                if foreign_first:
+                    external.__exit__(None, None, None)
+                    external = None
+                with pytest.raises(BudgetRefused, match="G6_E_COUNTER_SCOPE_ORDER"):
+                    note_model_call()
+                assert (first.requests, second.requests) == (0, 0)
+                second.snapshot(complete=True)
+                ends = [data for kind, data in events if kind == "budget_snapshot"]
+                assert all(not data["complete"] for data in ends)
+                before_drain = model_calls._scopes.get()
+                if foreign_first:
+                    with pytest.raises(BudgetRefused, match="G6_E_COUNTER_SCOPE_ORDER"):
+                        two.__exit__(None, None, None)
+                else:
+                    # B itself can exit safely. Retained refused A must not force a
+                    # second refusal that interrupts the host's foreign-scope cleanup.
+                    two.__exit__(None, None, None)
+                # A safe B reset may remove B, but never the still-live foreign scope.
+                if not foreign_first:
+                    assert model_calls._scopes.get() == scopes[:-1]
+                else:
+                    assert model_calls._scopes.get() == before_drain
+            else:
+                one.__exit__(None, None, None)
+                note_model_call()
+                note_model_call()
+                with pytest.raises(BudgetRefused, match="G6_E_BUDGET_EXHAUSTED: requests"):
+                    note_model_call()
+                two.__exit__(None, None, None)
+                assert second.requests == 2
+                assert not model_calls._scopes.get()
+        finally:
+            # Dispose of deliberately refused generators in their owning context, after all
+            # user scopes have ended; no note is made during this test-only cleanup.
+            for context in (two, one):
+                try:
+                    context.__exit__(None, None, None)
+                except BudgetRefused:
+                    pass
+            if external is not None:
+                external.__exit__(None, None, None)
+            from g6.harness import shared_budget as sb
+            for entry in reversed(sb._COUNTS.get()):
+                if not entry.drained:
+                    entry.counter.__exit__(None, None, None)
+                    entry.drained = True
+                    sb._REFUSED_COUNTS.pop(id(entry), None)
+            sb._COUNTS.set(())
+            model_calls._scopes.set(())
+    contextvars.Context().run(exercise)
+
+
+@pytest.mark.parametrize("backend_closed", [False, True], ids=["control_live", "closed"])
+@pytest.mark.parametrize("sibling", [False, True], ids=["child_work", "sibling"])
+def test_preexisting_family_subtracts_only_this_works_overlap(observed_budget, backend_closed, sibling):
+    """Family growth outside the work must not hide its three later imported sends."""
+    shared, events = observed_budget
+    shared = SharedBudget(type(FAST_REVIEW)(60, 5, 6), shared.boundary, clock=shared._clock)
+    entered, release, imported = threading.Event(), threading.Event(), threading.Event()
+    errors = []
+
+    def child():
+        try:
+            if sibling:
+                assert release.wait(3)
+                note_child_model_calls(scoped=2, process=2)
+                imported.set()
+            else:
+                with shared.work(minimum_seconds=0, cleanup_confirmed=True):
+                    entered.set()
+                    assert release.wait(3)
+                    note_child_model_calls(scoped=3, process=3)
+        except BaseException as error:
+            errors.append(error)
+
+    backend = shared.backend_request(object(), max_output_chars=100)
+    backend.__enter__()
+    thread = threading.Thread(target=child)
+    thread.start()
+    try:
+        if sibling:
+            with shared.work(minimum_seconds=0, cleanup_confirmed=True):
+                release.set()
+                assert imported.wait(3)
+                if backend_closed:
+                    backend.__exit__(None, None, None)
+                    backend = None
+                note_child_model_calls(scoped=3, process=3)
+        else:
+            assert entered.wait(3)
+            note_child_model_calls(scoped=2, process=2)
+            if backend_closed:
+                backend.__exit__(None, None, None)
+                backend = None
+            release.set()
+        thread.join(3)
+        assert not thread.is_alive() and not errors, errors
+    finally:
+        release.set()
+        thread.join(3)
+        if backend is not None:
+            backend.__exit__(None, None, None)
+    assert shared.requests == 6 and not shared._pending
+    end = [data for kind, data in events if kind == "budget_snapshot"][-1]
+    assert end["complete"] is False
+
+
+@pytest.mark.parametrize("refused", [False, True], ids=["control_clean", "refused"])
+def test_refused_counter_collection_cannot_reset_later_live_work(observed_budget, refused):
+    """Dropping a refused counter must not defer its unsafe reset to garbage collection."""
+    import gc
+    from g6.harness import shared_budget as sb
+
+    shared, _ = observed_budget
+    previous_scopes, previous_counts = model_calls._scopes.get(), sb._COUNTS.get()
+    retained = set(sb._REFUSED_COUNTS)
+
+    def refuse_then_restore():
+        one = shared.work(minimum_seconds=0)
+        second = SharedBudget(FAST_REVIEW, shared.boundary, clock=shared._clock)
+        two = second.work(minimum_seconds=0)
+        one.__enter__()
+        with counting():
+            two.__enter__()
+            with pytest.raises(BudgetRefused, match="G6_E_COUNTER_SCOPE_ORDER"):
+                one.__exit__(None, None, None)
+            two.__exit__(None, None, None)
+        model_calls._scopes.set(previous_scopes)
+        sb._COUNTS.set(previous_counts)
+
+    if refused:
+        refuse_then_restore()
+    live = SharedBudget(FAST_REVIEW, shared.boundary, clock=shared._clock)
+    with live.work(minimum_seconds=0, cleanup_confirmed=True):
+        gc.collect()
+        note_model_call()
+        note_model_call()
+        with pytest.raises(BudgetRefused, match="G6_E_BUDGET_EXHAUSTED: requests"):
+            note_model_call()
+    assert live.requests == 2
+    # No scopes from this test remain live; explicitly dispose of its retained refusals.
+    for key in set(sb._REFUSED_COUNTS) - retained:
+        entry = sb._REFUSED_COUNTS.pop(key)
+        entry.counter.__exit__(None, None, None)
+        entry.drained = True
+    model_calls._scopes.set(previous_scopes)
+
+
+@pytest.mark.parametrize("history", ["control", "abandoned", "refused"])
+def test_old_work_collection_preserves_later_guards(observed_budget, history):
+    """Finalizing a detached old opening must not poison or reset ordinary later work."""
+    import gc
+    from g6.harness import shared_budget as sb
+
+    def exercise():
+        first, events = observed_budget
+        retained = set(sb._REFUSED_COUNTS)
+        variables = (model_calls._scopes, sb._COUNTS, sb._WORK, sb._ACTIVE, sb._REQUEST)
+        before = [variable.get() for variable in variables]
+        old = None
+        if history != "control":
+            enclosing = counting()
+            enclosing.__enter__()
+            one = first.work(minimum_seconds=0, cleanup_confirmed=True)
+            one.__enter__()
+            if history == "refused":
+                with counting():
+                    with pytest.raises(BudgetRefused, match="G6_E_COUNTER_SCOPE_ORDER"):
+                        one.__exit__(None, None, None)
+            # The host's enclosing core scope has ended, but the old work's generator
+            # survives until collection. No live foreign scope remains to cross.
+            enclosing.__exit__(None, None, None)
+            old = [one]
+            old.append(old)
+            del one
+        live = SharedBudget(FAST_REVIEW, first.boundary, clock=first._clock)
+        with live.work(minimum_seconds=0, cleanup_confirmed=True):
+            old = None
+            gc.collect()
+            assert not first._works
+            note_model_call()
+            note_model_call()
+            with pytest.raises(BudgetRefused, match="G6_E_BUDGET_EXHAUSTED: requests"):
+                note_model_call()
+        assert live.requests == 2 and not live._pending
+        end = [data for kind, data in events if kind == "budget_snapshot"
+               and data["meter_id"] == live.meter_id][-1]
+        assert end["complete"] is True
+        # No work from this test is live; dispose retained counters in their owning context.
+        for key in set(sb._REFUSED_COUNTS) - retained:
+            entry = sb._REFUSED_COUNTS.pop(key)
+            if not entry.drained:
+                entry.counter.__exit__(None, None, None)
+                entry.drained = True
+        for variable, value in zip(variables, before):
+            variable.set(value)
+
+    contextvars.Context().run(exercise)

@@ -15,6 +15,7 @@ from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar, Token
 from dataclasses import dataclass
 
+from g6.core import model_calls
 from g6.core.ledger import digest
 from g6.core.model_calls import counting, noting
 from g6.harness.workflow.typed_schema import accepts
@@ -88,7 +89,8 @@ class _Work:
         self.meter, self.closed = meter, False
         self.orphans = 0
         self.roots: list[_Request] = []
-        self.preexisting: list[tuple[_Request, int]] = []
+        self.noted: Callable[[], int] = lambda: 0
+        self.preexisting: dict[_Request, int | None] = {}
 
 
 _ACTIVE: ContextVar[tuple[object, ...]] = ContextVar("g6_shared_budget_active", default=())
@@ -104,30 +106,70 @@ class _Count:
     counter: object
     owner: ContextVar
     token: Token
+    scopes: tuple
+    meter: SharedBudget
     closing: bool = False
     drained: bool = False
+    refused: bool = False
 
 
 _COUNTS: ContextVar[tuple[_Count, ...]] = ContextVar("g6_shared_budget_counts", default=())
+# Detached or refused core generators must not perform unchecked resets during garbage collection.
+# Retain them unless an ownership-checked, scope-checked drain can close them safely.
+_REFUSED_COUNTS: dict[int, _Count] = {}
 
 
 @contextmanager
-def _counting(before_call):
+def _counting(before_call, meter):
     """Defer an outer counter's reset until this module's counters above it have exited.
 
-    Closed work guards are already inert. A separate token checks context ownership so a
+    Normally closed work guards are already inert. A separate token checks context ownership so a
     copied child context never unwinds its parent's deferred counters.
+    Crossing a foreign core scope refuses before reset and leaves affected guards refusing
+    further notes, even after their work closes. Their meters cannot report a complete end.
+    Detached or refused core generators remain retained until a safe drain; abandoning the context does
+    not certify cleanup or permit their unchecked garbage-collection reset.
     """
-    counter = counting(before_call=before_call)
+    def guarded():
+        if entry.refused:
+            raise BudgetRefused("G6_E_COUNTER_SCOPE_ORDER: cannot reset across a live foreign core scope")
+        before_call()
+
+    def refuse(stack):
+        for affected in stack:
+            affected.refused = True
+            affected.meter._tainted = True
+            if not affected.drained:
+                _REFUSED_COUNTS[id(affected)] = affected
+        raise BudgetRefused("G6_E_COUNTER_SCOPE_ORDER: cannot reset across a live foreign core scope")
+
+    counter = counting(before_call=guarded)
     noted = counter.__enter__()
     owner = ContextVar("g6_shared_counter_owner")
-    entry = _Count(counter, owner, owner.set(None))
+    entry = _Count(counter, owner, owner.set(None), model_calls._scopes.get(), meter)
     _COUNTS.set((*_COUNTS.get(), entry))
     try:
         yield noted
     finally:
         entry.closing = True
         stack = _COUNTS.get()
+        # An earlier host reset can detach an abandoned opening. Its retained generator
+        # must never reset this context later, or poison unrelated live work on collection.
+        live = model_calls._scopes.get()
+        for abandoned in stack:
+            if (abandoned.closing and abandoned.scopes[-1] not in live
+                    and (abandoned is not entry or not abandoned.refused)):
+                _REFUSED_COUNTS[id(abandoned)] = abandoned
+                stack = tuple(item for item in stack if item is not abandoned)
+        if entry not in stack:
+            _REFUSED_COUNTS[id(entry)] = entry
+        _COUNTS.set(stack)
+        # A foreign scope between this opening and a later one can reset away that later guard.
+        if entry in stack:
+            later = stack[stack.index(entry) + 1:]
+            expected = (*entry.scopes, *(item.scopes[-1] for item in later if not item.drained))
+            if model_calls._scopes.get() != expected:
+                refuse(stack)
         while stack and stack[-1].closing:
             current = stack[-1]
             if not current.drained:
@@ -135,11 +177,19 @@ def _counting(before_call):
                     current.owner.reset(current.token)
                 except ValueError:  # inherited from a different execution context
                     break
+                # Keep ownership available if a foreign scope prevents this deferred drain.
+                current.token = current.owner.set(None)
+                if model_calls._scopes.get() != current.scopes:
+                    if current.refused and current is not entry:
+                        break  # Retain the unsafe old drain without refusing this safe exit.
+                    refuse(stack)
+                current.owner.reset(current.token)
             stack = stack[:-1]
             _COUNTS.set(stack)
             if not current.drained:
                 current.drained = True
                 current.counter.__exit__(None, None, None)
+                _REFUSED_COUNTS.pop(id(current), None)
 
 
 class SharedBudget:
@@ -264,12 +314,15 @@ class SharedBudget:
 
     @contextmanager
     def work(self, *, minimum_seconds: float, cleanup_confirmed: bool = False):
-        """Before/end snapshots, including a refused start. Host exceptions propagate unchanged.
+        """Before/end snapshots, including a refused start. Supported scopes preserve host exceptions.
 
         cleanup_confirmed is a trusted supervisor's fact, never inferred from returning normally.
-        Guards retained from this opening become inert when its work scope closes.
+        Guards retained from a supported opening become inert when its work scope closes.
         Work counters unwind in opening order's reverse even when work exits out of order.
-        Pre-existing backend families own only their count increase since this work started.
+        A foreign core counter crossing that order refuses with G6_E_COUNTER_SCOPE_ORDER;
+        affected guards keep refusing notes and affected work ends remain incomplete.
+        Pre-existing backend families own only counts overlapping this work's counter;
+        that overlap is frozen at backend closure, excluding sibling-only and later imports.
         """
         if self._active_work() is not None:
             with self.stage(minimum_seconds=minimum_seconds):
@@ -282,7 +335,7 @@ class SharedBudget:
             while member is not None:
                 root = member.root
                 if member.meter is self and not root.closed and root not in seen:
-                    work.preexisting.append((root, root.noted()))
+                    work.preexisting[root] = None
                     seen.add(root)
                 member = member.parent
             self._cleanup_confirmed = False
@@ -295,7 +348,8 @@ class SharedBudget:
             return 0
         try:
             self.require_time(minimum_seconds)
-            with _counting(self._guard()) as noted:
+            with _counting(self._guard(), self) as noted:
+                work.noted = noted
                 yield self
             normal = True
         except BaseException:
@@ -312,10 +366,10 @@ class SharedBudget:
                     self._tainted = True
                 # What this opening's count holds beyond the sends admitted outside a backend context, and beyond
                 # the reconciled backend counts, is a child's send, including imports after a backend closed.
-                # A family already open at entry owns its new counts, including tickets not settled yet.
-                # Its earlier counts never belonged to this work counter.
-                preexisting = sum(max(0, (root.explained if root.closed else root.noted()) - offset)
-                                  for root, offset in work.preexisting)
+                # While a pre-existing family remains open, every work count also belongs to it.
+                # Closure freezes only THIS work's overlap, never the family's sibling counts.
+                preexisting = sum(noted() if overlap is None else overlap
+                                  for overlap in work.preexisting.values())
                 self._requests += max(0, noted() - work.orphans - sum(root.explained for root in work.roots)
                                       - preexisting)
                 self.observe_overruns()
@@ -593,7 +647,7 @@ class SharedBudget:
                 self.refuse(tickets[0])
                 self.require_time(0)
             # A context inside another of this meter opens no second count: one send would be two units.
-            with (_counting(self._guard(member)) if root is member else nullcontext(root.noted)) as root.noted:
+            with (_counting(self._guard(member), self) if root is member else nullcontext(root.noted)) as root.noted:
                 try:
                     yield metered
                 except BaseException:
@@ -613,10 +667,18 @@ class SharedBudget:
                         unfinished = [ticket for ticket in tickets if not ticket.settled]
                         if not unfinished:
                             # Close atomically with the final drain: a guard cannot append an unowned ticket.
-                            member.closed = True
+                            # Imported totals bypass observers. Sample the family and its work
+                            # overlaps together, so a child import cannot straddle this boundary.
+                            with model_calls._lock:
+                                member.closed = True
+                                count = root.noted()
+                                if root is member:
+                                    for work in self._works:
+                                        if root in work.preexisting:
+                                            work.preexisting[root] = work.noted()
                             # Unexplained counts beyond waiting tickets are imports; quiet caller attempts
                             # beyond what the family already charged are retained too.
-                            imports = max(0, root.noted() - root.explained - len(root.waiting()))
+                            imports = max(0, count - root.explained - len(root.waiting()))
                             root.explained += imports
                             extra = max(imports, (metered.calls if metered is not None else 0)
                                         - (root.charged - charged_before))
