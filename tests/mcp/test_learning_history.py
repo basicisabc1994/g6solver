@@ -49,6 +49,46 @@ def test_history_dialog_fingerprints_before_asking(monkeypatch, action):
             "unavailable": schema.CONSENT_NO_DIALOG}[action]
 
 
+@pytest.mark.parametrize("failed_step", ["chain", "notice"])
+def test_forget_reports_which_data_was_removed(monkeypatch, tmp_path, failed_step):
+    from g6.harness import outcome_history as h
+    from g6.mcp import learning_history as surface
+    from g6.core.ledger import ChainLedger, digest
+
+    path = tmp_path / "outcomes.jsonl"
+    marker = path.with_suffix(".notice")
+    ChainLedger(path).append(h.KIND, digest({"synthetic": 0}), {"synthetic": 0})
+    marker.write_text("disclosed", encoding="utf-8")
+    monkeypatch.setattr(surface.repo_tests, "checked_repo", lambda root: tmp_path)
+    monkeypatch.setattr(h, "repository_id", lambda root: "a" * 64)
+    monkeypatch.setattr(h, "store_path", lambda repository: path)
+    unlink = Path.unlink
+
+    def fail(target, *args, **kwargs):
+        if target == (path if failed_step == "chain" else marker):
+            raise PermissionError("PRIVATE_FAILURE_PATH")
+        return unlink(target, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", fail)
+
+    class Session:
+        async def elicit_form(self, **kwargs):
+            return SimpleNamespace(action="accept", content={"value": "Fixture"})
+
+    result = asyncio.run(surface.g6_learning_history(str(tmp_path), SimpleNamespace(session=Session(), request_id="id"),
+                                                   action="forget"))
+    assert result["ok"] is False and check_envelope(result) == []
+    assert marker.exists()
+    if failed_step == "chain":
+        assert path.exists() and result["message"] == "Nothing was erased."
+    else:
+        assert not path.exists()
+        assert result["status"] == "partial_erase"
+        assert result["reason"] == "G6_E_LEARNING_HISTORY_PARTIAL_ERASE"
+        assert result["message"] == "Local outcome history erased; disclosure marker remains. Execution receipts remain."
+        assert "PRIVATE_FAILURE_PATH" not in str(result)
+
+
 def test_list_has_no_check_text_or_dialog(monkeypatch):
     from g6.harness import outcome_history as h
     from g6.mcp import learning_history as surface

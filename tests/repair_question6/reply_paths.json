@@ -1376,6 +1376,7 @@
       "if listed['history_unavailable']",
       "raise ValueError('outcome history unreadable; count unknown, nothing removed')",
       "if consent.status != 'accepted'",
+      "except history.ForgetIncomplete",
       "except (OSError, ValueError)",
       "if isinstance(exc, repo_tests.RepoRefused)"
     ],
@@ -1383,6 +1384,7 @@
       "_reply(_listed(root))",
       "_reply({**refusal(consent, nothing='Nothing was erased.'), 'status': 'refused'})",
       "_reply({'status': 'forgotten', 'message': 'Local outcome history erased; execution receipts remain.'})",
+      "_reply({**blocked_reply(f'[{code}] {message}'), 'status': 'partial_erase', 'reason': code, 'message': message})",
       "_reply({**blocked_reply(f'[{code}] {exc}'), 'status': 'refused', 'reason': str(exc), 'message': 'Nothing was erased.'})"
     ]
   }

@@ -353,6 +353,10 @@ def take_notice(root: Path) -> str:
     return NOTICE
 
 
+class ForgetIncomplete(OSError):
+    """The history chain was erased, but its disclosure marker could not be removed."""
+
+
 def forget(root: Path, repository: str, *, expected: str | None = None) -> None:
     """Internal deletion, called only after the MCP client dialog. Receipts remain execution evidence."""
     if not repository or repository_id(root) != repository:
@@ -361,8 +365,18 @@ def forget(root: Path, repository: str, *, expected: str | None = None) -> None:
     with receipt_store._locked(path):
         if expected is not None and fingerprint(repository) != expected:
             raise ValueError('history changed while the dialog was open; nothing removed')
-        path.unlink(missing_ok=True)
-        path.with_suffix('.notice').unlink(missing_ok=True)
+        try:
+            path.unlink()
+        except FileNotFoundError:
+            removed_chain = False
+        else:
+            removed_chain = True
+        try:
+            path.with_suffix('.notice').unlink(missing_ok=True)
+        except OSError as exc:
+            if removed_chain:
+                raise ForgetIncomplete('history erased; disclosure marker remains') from exc
+            raise
 
 
 def disclose(reply: dict, root: Path) -> dict:

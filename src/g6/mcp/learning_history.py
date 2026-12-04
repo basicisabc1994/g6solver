@@ -65,6 +65,11 @@ async def g6_learning_history(repo: str, ctx, action: str = "list") -> dict:
             return _reply({**refusal(consent, nothing="Nothing was erased."), "status": "refused"})
         history.forget(root, repository, expected=expected)
         return _reply({"status": "forgotten", "message": "Local outcome history erased; execution receipts remain."})
+    except history.ForgetIncomplete:
+        code = "G6_E_LEARNING_HISTORY_PARTIAL_ERASE"
+        message = "Local outcome history erased; disclosure marker remains. Execution receipts remain."
+        return _reply({**blocked_reply(f"[{code}] {message}"), "status": "partial_erase",
+                       "reason": code, "message": message})
     except (OSError, ValueError) as exc:
         code = exc.code if isinstance(exc, repo_tests.RepoRefused) else "G6_E_LEARNING_HISTORY_REFUSED"
         return _reply({**blocked_reply(f"[{code}] {exc}"), "status": "refused",
