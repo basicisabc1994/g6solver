@@ -82,4 +82,9 @@ def test_refusal_scrubs_each_whole_field_before_cut(field, limit):
     # LEAD NOTE 2026-12-05 (ruling T4): the reference is the shared masker the product uses (completion_loop._seen),
     # not redact.scrub, which does not recognise this token shape and so would expect the fragment to survive.
     shown = report.refused[0][field]
+    if field in ("id", "path"):
+        # LEAD NOTE 2026-12-05 (merge of w3fu into rc-0.4.0): the owner's 12-02 fail-closed ruling for investigator
+        # path fields wins. Masked text followed by a separator may hide a rooted path, so the whole field is withheld.
+        assert shown == "[LOCAL PATH]"
+        return
     assert shown == loop._seen(value).masked()[:limit] and "ghp_" not in shown
