@@ -265,7 +265,7 @@ def reviewing(trigger):
             checkpoint = (max(states, key=lambda e: e.data["seq"]).data["checkpoint_sha256"]
                           if states else digest(["g6.review.no_checkpoint.v1", frame.boundary.task]))
             scope = frame.open_review(trigger, checkpoint)
-            scope.__enter__()
+            scope.__enter__(readings_only=True)
     except Exception:
         scope = None
     try:
@@ -310,7 +310,7 @@ class Entry:
 
 
 class Review:
-    """Use as a context manager; its one budget owns every nested stage and retry."""
+    """One review meter; product callers open readings without enforcing guards."""
 
     def __init__(self, boundary, trigger, checkpoint_sha256, *, cell_inputs=None,
                  minimum_seconds=0.0, cleanup_confirmed=False):
@@ -335,7 +335,16 @@ class Review:
         # Exactly one meter, including the fallback. No session-wide meter exists.
         self.budget = SharedBudget(FAST_REVIEW if self.mode == "fast" else SLOW_REVIEW, boundary)
 
-    def __enter__(self):
+    @contextmanager
+    def _readings(self):
+        self.budget.snapshot()
+        try:
+            yield self.budget
+        finally:
+            # No stages drew on this meter; cleanup/accounting completeness is unknown.
+            self.budget.snapshot()
+
+    def __enter__(self, *, readings_only=False):
         with self._lock:
             if self._depth > 0:
                 self._depth += 1
@@ -343,8 +352,9 @@ class Review:
             if self._entered:
                 raise ValueError("a review context can be entered only once")
             self._entered = True
-            self._scope = self.budget.work(minimum_seconds=self.minimum_seconds,
-                                           cleanup_confirmed=self.cleanup_confirmed)
+            self._scope = (self._readings() if readings_only else
+                           self.budget.work(minimum_seconds=self.minimum_seconds,
+                                            cleanup_confirmed=self.cleanup_confirmed))
             self._scope.__enter__()
             try:
                 self._token = _REVIEW.set(self)
@@ -987,6 +997,19 @@ class Frame:
         except Exception:
             self._unsaved = True
         return observation
+
+    def learning_held(self) -> bool:
+        """Read the recorded hold for metadata only; never scan, persist or admit learning."""
+        try:
+            return bool(self.attachments is None or not policy.enabled()[0]
+                        or os.environ.get("G6_PROTECTED_MONITOR", "").strip().lower() == "off"
+                        or os.environ.get("G6_LEARNING", "").strip().lower() == "off"
+                        or not self._state_valid or self._unsaved or self._breached or self._held
+                        or not self._baseline or not self._previous
+                        or self._baseline[1].status not in _STORED or self._previous[1].status not in _STORED
+                        or protection.learning_held(self._previous[0], baseline=self._baseline[0]))
+        except Exception:
+            return True
 
     def learning_allowed(self) -> bool:
         if self.attachments is None:

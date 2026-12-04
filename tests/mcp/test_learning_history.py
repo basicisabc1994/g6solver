@@ -57,7 +57,7 @@ def test_list_has_no_check_text_or_dialog(monkeypatch):
     row = {"classification": "counterexample", "check": {"source": "secret", "sha256": "a", "file": "test_a"}}
     monkeypatch.setattr(h, "read", lambda root: h.History("a" * 64, (row,)))
     monkeypatch.setattr(h, "store_path", lambda repository: Path("outcomes.jsonl"))
-    monkeypatch.setattr(h, "learning_reason", lambda: "Learning held: fixture")
+    monkeypatch.setattr(h, "learning_reason", lambda **kw: "Learning held: fixture")
     from g6.core import cloud_consent as cloud
     with cloud.collect_sources():
         result = asyncio.run(surface.g6_learning_history("repo", None))

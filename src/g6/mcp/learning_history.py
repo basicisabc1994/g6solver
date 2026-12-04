@@ -25,7 +25,7 @@ def _listed(root: Path) -> dict:
     held = history.read(root)
     if not held.repository:
         raise ValueError("no root-commit repository identity; nothing removed")
-    reason = history.learning_reason()
+    reason = history.learning_reason(read_only=True)
     return {"ok": True, "repository": held.repository, "store_path": str(history.store_path(held.repository)),
             "row_count": None if held.unavailable else len(held.rows) + held.rejected, "admitted_count": len(held.rows),
             "retained_count": len(held.retained), "rejected_count": held.rejected,

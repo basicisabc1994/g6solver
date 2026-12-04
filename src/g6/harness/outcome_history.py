@@ -33,11 +33,12 @@ repository_id = receipt_store.repository_id
 LETS_THROUGH = (ExecutionInterrupted, ContainmentFailure)
 
 
-def learning_reason() -> str:
+def learning_reason(*, read_only=False) -> str:
     """Recheck the same protected permission used by memory_manifest at each mutation/reuse.
 
     No active checked installation frame is a hold, including direct Python calls.
     Linked and hard-linked installs cannot satisfy the frame's protected scan.
+    read_only reports the recorded hold for metadata without admitting mutation/reuse.
     """
     if os.environ.get('G6_LEARNING', '').lower() == 'off':
         return 'Learning held: G6_LEARNING=off; no outcomes recorded or retained checks reused.'
@@ -45,7 +46,7 @@ def learning_reason() -> str:
 
     try:
         frame = session_frame.current()
-        if frame is not None and frame.learning_allowed() is True:
+        if frame is not None and (frame.learning_held() is False if read_only else frame.learning_allowed() is True):
             return ''
     except LETS_THROUGH:
         raise
