@@ -654,9 +654,10 @@ def render(assessment: dict) -> str:
     if assessment.get("confirmed_expectations"):   # only when the review enforced any: otherwise the report is as it was
         lines += ["", "## What the person confirmed"]
         lines += _cut(_confirmed(assessment), CONFIRMED_SHOWN, "assessment.confirmed_expectations") or ["- None."]
-    lines += [f"- Cheapest next call: {code((one.get('cheapest_check') or {}).get('tool', ''))} for "
-              f"{code(one.get('requirement', ''))}: {code(one.get('untested', ''), 200)}."
-              for one in (assessment.get("completion", {}).get("follow_up") or [])[:3]]
+    lines += [f"- Cheapest next call: {code('g6_review_patch')} for {code(one.get('requirement', ''))}"
+              + (f"; check {code(one['check'])}" if one.get("check") else "")
+              + f"; inspect {code(f'assessment.completion.follow_up[{index}]')} before running it."
+              for index, one in enumerate((assessment.get("completion", {}).get("follow_up") or [])[:3])]
     lines += ["", "## For you to decide", *_decide(assessment)[:BUDGET["decide"]]]
     lines += ["", "## How this was decided", *_steps(assessment), "", STANDING_NOTE]
     if assessment.get("not_checked"):

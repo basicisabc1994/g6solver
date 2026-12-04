@@ -747,6 +747,7 @@
       "if issuer_inputs is not None",
       "if confirmed is not None",
       "if observations",
+      "if search",
       "if library_block"
     ],
     "_reply": [
@@ -982,6 +983,7 @@
     ],
     "render/branches": [
       "if assessment.get('confirmed_expectations')",
+      "if one.get('check')",
       "if assessment.get('not_checked')",
       "if ledger"
     ],
@@ -1287,6 +1289,7 @@
     "compact/branches": [
       "if not isinstance(assessment, dict)",
       "if 'card' in assessment",
+      "if one.get('check')",
       "if 'card' in reply",
       "if saved",
       "if probes is not None",

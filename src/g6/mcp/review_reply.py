@@ -182,7 +182,13 @@ def compact(reply: dict, job_id: str, saved: str | None) -> dict:
                            **({"card": assessment["card"]} if "card" in assessment else {}),
                            "reasons": [*integrity, *short(others, "assessment.reasons")],
                            "next_actions": short([*(assessment.get("next_actions") or []),
-                               *(assessment.get("completion", {}).get("follow_up") or [])], "assessment.next_actions"),
+                               *({"action": "Inspect the full follow-up call before running it.",
+                                  "tool": "g6_review_patch", "requirement": one.get("requirement", ""),
+                                  "follow_up_index": index,
+                                  **({"check": one["check"]} if one.get("check") else {})}
+                                 for index, one in enumerate(
+                                     assessment.get("completion", {}).get("follow_up") or []))],
+                               "assessment.next_actions"),
                            "unknowns": short(assessment.get("unknowns") or [], "assessment.unknowns")},
             "merge": short(reply.get("merge"), "merge"),
             **({"card": reply["card"]} if "card" in reply else {}),

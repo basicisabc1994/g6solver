@@ -88,7 +88,14 @@ def test_mcp_follow_up_reaches_compact_reply_and_report_without_deciding(rig, mo
     assessment = full["assessment"]
     calls = assessment["completion"].get("follow_up", [])
     assert calls and calls[0]["cheapest_check"]["tool"] == "g6_review_patch"
-    assert calls[0] in short["assessment"]["next_actions"]
+    assert {"action": "Inspect the full follow-up call before running it.", "tool": "g6_review_patch",
+            "requirement": "R", "follow_up_index": 0} in short["assessment"]["next_actions"]
+    # LEAD NOTE 2026-12-05 (ruling C3 of review 1): the entries wave 5 adds carry no repository or caller text. The
+    # older "<id>: <reason>; suggested: <test>" action (patch_review._reply, present at a6cb3dfd) still quotes the
+    # requirement; that is a known limit of 0.4.0, not this wave's, so only the follow-up entries are checked here.
+    added = [a for a in short["assessment"]["next_actions"] if isinstance(a, dict) and "follow_up_index" in a]
+    assert added and requirements[0]["text"] not in json.dumps(added)
+    assert calls[0]["cheapest_check"]["arguments"]["requirements"][0]["text"] == requirements[0]["text"]
     assert "g6_review_patch" in assessment["report"]
     monkeypatch.setattr(resolution, "build", lambda *a, **k: [])
     _, without = review_call(rig.repo, requirements)
@@ -153,7 +160,7 @@ def test_history_list_and_dialog_bound_forget_after_stop(rig, answer, monkeypatc
     # (owner ruling 2026-11-30: learning hold on linked or hard-linked installs). This test is about the history
     # a person can list and erase after learning recorded something, not the hold, so learning is allowed here
     # as in tests/harness/test_learning_history.py; every other assertion stays as written.
-    monkeypatch.setattr(outcome_history, "learning_reason", lambda: "")
+    monkeypatch.setattr(outcome_history, "learning_reason", lambda **kw: "")
     rig.prompt()
     rig.patch()
     _, assessment = rig.stop()
