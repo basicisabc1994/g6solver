@@ -564,5 +564,6 @@ the report. Each is held by a strict expected failure in `tests/_review_clarityf
 - **Two changed-line mutants** (prefix-only and section-only continuation checks) survive the committed controls.
   `review-clarityfu2r4#F5`.
 
-Two must-close findings from the same review are fixed on the follow-up branch `claude/clarity-port-fu3`: a wrong
-field label standing in for isolation (`#F1`) and repair 3's rejection of separately attributed extensions (`#F3`).
+Two must-close findings from the same review were fixed by its follow-up (PR #70), which is part of this release: a
+wrong field label standing in for isolation (`#F1`) and repair 3's rejection of separately attributed extensions
+(`#F3`). They are not limits of 0.4.0.
