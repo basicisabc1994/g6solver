@@ -113,14 +113,14 @@ Bound Stop and MCP patch reviews open the session's review frame and record its 
 inputs means an explicit slow fallback with unknown competence; stages do not draw from that budget in 0.4.0.
 Repository-literal probes run by default within the existing time cap, unless `G6_W1_MODEL_FREE_PROBES=off`,
 `G6_W1_REVIEW=off` or templates are disabled. Derived quotes record byte-exact checks only inside a bound frame.
-The MCP reply keeps the probe count; its person report still says no session folder. `completion.follow_up` offers
+The MCP reply keeps the probe count; its person report still says no session folder. `assessment.completion.follow_up` offers
 deterministic advisory next calls, carried into the compact reply's next_actions output and named in at most three
 report lines.
 Neither these calls nor the readings add authority. Signal admission stays unwired without frozen Expected identities.
 
 At prompts and blocking Stops, the workflow record supplies a deterministic self-view summary: the module's fixed
-text, at most 600 characters, with no model call or artifact read. Its events distinguish `prompt_context` and
-`stop_reason` delivery. `G6_HINTS=off` in the key file suppresses prompt delivery; with `G6_WORKFLOW_RECORD=off`, neither
+text, at most 600 characters, with no model call or artifact read. Its events tell prompt delivery
+(`prompt_context`) from stop delivery (`stop_reason`). `G6_HINTS=off` in the key file suppresses prompt delivery; with `G6_WORKFLOW_RECORD=off`, neither
 summary is delivered or recorded. Missing record data stays unknown.
 
 With no such hook, and with `G6_LOOP_CRITIC=codex` in the person's key

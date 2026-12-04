@@ -67,7 +67,7 @@ minimum time left. `G6_W1_MODEL_FREE_PROBES=off`, `G6_W1_REVIEW=off` or disabled
 remain for the person; MCP carries their count without creating a session report folder. Bound reviews record exact
 source-quote checks and open the session review frame: absent cell inputs explicitly record slow mode. The shared
 budget records readings; stages do not draw on it yet. No calibration configuration is invented.
-Every assessment carries advisory `completion.follow_up` calls, also in the compact MCP reply's next_actions output;
+Every assessment carries advisory `assessment.completion.follow_up` calls, also in the compact MCP reply's next_actions output;
 the report names at most three cheapest calls. Their needs are requirements to meet, never permission or a changed outcome.
 
 With the workflow record on, prompts and blocking Stops also carry G6's fixed summary of this session's record,

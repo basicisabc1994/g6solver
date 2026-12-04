@@ -214,7 +214,7 @@ def product(tmp_path: Path, monkeypatch, reviews: list[dict], sets: list, moves:
 
     last = [PASSES]
 
-    def run_check(change, placed, source, node, *, at_base, timeout_s, roots=()):
+    def run_check(change, placed, source, node, *, at_base, timeout_s, roots=(), deadline=None):
         # The parent rule (owner's ruling R4; 38628f4c): a reviewer's test now also runs at the parent, after its run on
         # the patch, and gives there what it gave on the patch, as K counts a test that fails as a finding.
         if Path(placed).name != loop.critic_file(max(len(seen) - again, 1)):
