@@ -945,7 +945,14 @@
     "_execution_limit": [
       "LIMIT"
     ],
+    "_investigated/branches": [
+      "if note.get('results')"
+    ],
+    "_investigated": [
+      "lines"
+    ],
     "_review_context/branches": [
+      "if completion.get('investigated') is not None",
       "if neighbours",
       "if adequacy",
       "if a.get('reason')",

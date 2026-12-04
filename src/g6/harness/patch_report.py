@@ -591,10 +591,33 @@ def _execution_limit() -> str:
     return LIMIT
 
 
+def _investigated(note: dict) -> list[str]:
+    """One bounded Stop-only disclosure; model probe text never becomes report markup or authority."""
+    families = (note.get("families") or {}).get("investigators") or []
+    intended = (note.get("families") or {}).get("intended")
+    lines = ["", "## Investigated", "- Investigator: " + code(", ".join(families) or intended or "none", 80) + ".",
+             "- " + code(note.get("stop_reason", ""), 600) + "."]
+    lines.append("- Tool-less: sees only G6's packed issue, diff, change map, grep context, earlier results and refusals; "
+                 "cannot browse the repository.")
+    lines += _cut([[f"- {code((r.get('probe') or {}).get('id'), 64)} "
+                    f"({code((r.get('probe') or {}).get('path'), 120)}): "
+                    f"{code('base ' + str(r.get('base')), 40)}, {code('patch ' + str(r.get('patch')), 40)}. "
+                    "Reproduce: " + code("python -m pytest " + (r.get("probe") or {}).get("path", ""), 200) + "."]
+                   for r in note.get("results", [])], 6, "assessment.completion.investigated.results")
+    if note.get("results"):
+        lines.append("- Probe source and receipt fields are retained in `assessment.completion.investigated`; "
+                     "save the retained source at its probe path before running the command at base and patch.")
+    lines += _cut([["- Not reached: " + code(reason, 300) + "."] for reason in note.get("not_reached", [])],
+                  4, "assessment.completion.investigated.not_reached")
+    return lines
+
+
 def _review_context(assessment: dict) -> list[str]:
     """Bounded advisory disclosures, only for fields the review actually supplies; none decides an outcome."""
     completion = assessment.get("completion") or {}
     lines = []
+    if completion.get("investigated") is not None:
+        lines += _investigated(completion["investigated"])
     neighbours = [t for t in (completion.get("neighbourhood") or {}).get("targets", [])
                   if t.get("kind") == "sibling"]
     if neighbours:
