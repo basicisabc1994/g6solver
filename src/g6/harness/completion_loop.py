@@ -70,7 +70,7 @@ from typing import Any
 
 from g6.cegis import InputDomain, SearchResult, cegis
 from g6.context.redact import MASK, mask_paths, secret_spans
-from g6.core import host_models, keys
+from g6.core import component_process, host_models, keys
 from g6.core.errors import ISOLATION_UNAVAILABLE
 from g6.core.ledger import digest
 from g6.core.llm import LLMCaller, LLMError, _start_model_call
@@ -78,7 +78,7 @@ from g6.core.model_calls import counting
 from g6.core import cloud_consent as cloud, consent_callers as consent
 from g6.core.consent_callers import provider_from_env
 from g6.core.storage import state_path
-from g6.harness import patch_report
+from g6.harness import patch_report, verification_proposer
 from g6.harness.completion_hook import CHILD
 from g6.harness import verification_proposer as proposer
 from g6.harness import verification_search as vs
@@ -436,6 +436,7 @@ class ToolSession(consent.ConsentClaude):
     def run(self, prompt: str, cwd: Path, where: Path, seconds: float, *,
             copy_origins: tuple[Path, ...] | None = None) -> str:
         """Given copy_origins, declare those folders as the origins of cwd and where's copied bytes."""
+        deadline = _clock() + seconds
         if copy_origins is not None and not copy_origins:
             raise ValueError("copy_origins must declare at least one folder")
         refs = cloud.boundary_sources((cloud.Source.text('model_inputs', 'scout-request', prompt),
@@ -453,13 +454,17 @@ class ToolSession(consent.ConsentClaude):
                         "--no-session-persistence", "--max-turns", str(SCOUT_TURNS),
                         "--max-budget-usd", f"{SCOUT_CAP_USD:.2f}", *(("--model", self.model) if self.model else ())]
                 env = host_models._environment(self.keep_env, files / "tmp") | {CHILD: "1"}
-                return self._launch(argv, prompt, cwd, files, env, seconds)
+                return self._launch(argv, prompt, cwd, files, env, deadline - _clock())
 
     def _launch(self, argv: list[str], stdin: str, cwd: Path, files: Path, env: dict[str, str],
                 seconds: float) -> str:
         """Launch and read the answer in one scope, before the watched launch releases its admitted send. The sharing
         check holds across it, with the sources ``run`` declared (``consent.session_admission``)."""
+        deadline = _clock() + seconds
         with cloud.admission(**consent.session_admission(self, stdin)):
+            seconds = deadline - _clock()
+            if seconds <= 0:
+                raise LLMError(NO_TIME)
             _start_model_call()
             code, printed, errors = host_models._run(argv, stdin, cwd, files, env, seconds, self.program.name)
             return self._reply(code, printed, errors, files, (stdin,))
@@ -613,9 +618,12 @@ def _gate(tree: Path, got: ProbeRun) -> list[str]:
 
 
 @contextmanager
-def _base_copy(change: repo_tests.Change, seconds: float):
+def _base_copy(change: repo_tests.Change, seconds: float, *, deadline: float | None = None):
     """A scratch copy of the base commit's code: no history, and nothing of the change."""
-    deadline, report = time.monotonic() + seconds + 120, {}
+    now = time.monotonic()
+    own_end, report = now + seconds + 120, {}
+    # The enclosing end uses _clock; the copy consumes a monotonic timestamp.
+    deadline = min(own_end, now + (deadline - _clock())) if deadline is not None else own_end
     with repo_tests.repository_copy(change.repo, deadline=deadline, report=report, base=change.base_commit) as copy:
         with repo_tests._base_revision(change, copy, deadline, materialised=report.get("links_materialised")):
             yield copy
@@ -634,9 +642,15 @@ def _scout(change: repo_tests.Change, task: str, text: str, where: Path, host: H
             failed = failed or NO_TIME
             break
         try:
-            with _base_copy(change, left) as copy:
+            with _base_copy(change, left, deadline=deadline) as copy:
                 with cloud.request_sources(origins if again else ()):
-                    host(asked + again, copy, where, left)
+                    left = min(SCOUT_SECONDS, deadline - _clock() - RUN_S)
+                    if left < MIN_SCOUT_S:
+                        failed = failed or NO_TIME
+                        break
+                    with component_process.window(left) as window:
+                        window.deadline = min(window.deadline, time.monotonic() + (deadline - _clock() - RUN_S))
+                        host(asked + again, copy, where, left)
         except (LLMError, repo_tests.CopyNotRun, OSError) as exc:
             failed = f"{type(exc).__name__}: {exc}"[:400]
         got, origins = _snapshot_probe(run_set(change, where / "probes", at_base=True, deadline=deadline))
@@ -745,8 +759,13 @@ def _seen(text: str | None, limit: int | None = None) -> Seen:
     text = text or ""
     lost = [found.start() for found in re.finditer("\r\n", text)]       # the carriage return each CRLF loses
     whole = repo_tests._normal(text)
+    secrets = secret_spans(text)
+    # Displayed prose can adjoin a GitHub token to another word; keep the entire token masked there too.
+    for found in re.finditer(r"gh[pousr]_[A-Za-z0-9]{20,}", text):
+        if not any(begin <= found.start() and found.end() <= end for begin, end in secrets):
+            secrets.append((found.start(), found.end()))
     spans = [(begin - bisect.bisect_left(lost, begin), end - bisect.bisect_left(lost, end))
-             for begin, end in secret_spans(text)]
+             for begin, end in secrets]
 
     def by_row(shown: str, spans: list[tuple[int, int]]) -> tuple[list[str], list[list[tuple[int, int, int]]]]:
         rows = _rows(shown)
@@ -976,7 +995,7 @@ def run_critic(change: repo_tests.Change, task: str, caller: LLMCaller, system: 
     pack = _pack(change, shown, task, proof)
     sent, hidden = _masked_pack(change, shown, task, proof)
     masked = max(sent.count(MASK) - pack.count(MASK), 1) if sent != pack else 0
-    returned = False
+    returned, timeout_session = False, None
     try:
         refs = tuple(cloud.Source.text(cloud.repository_source(change.repo), rel, sent)
                      for rel in (*change.sources, "candidate.patch"))
@@ -993,18 +1012,22 @@ def run_critic(change: repo_tests.Change, task: str, caller: LLMCaller, system: 
                 remaining = min(CRITIC_SECONDS, deadline - _clock())
                 if remaining <= 0:
                     return {**found, "error": "no time left in this Stop review; critic not sent"}
+                timeout_session = CompletionSession(guarded, "")
                 try:
-                    with CompletionSession(guarded, "")._round_timeouts(
+                    with timeout_session._round_timeouts(
                             remaining, deadline=deadline, preserve_shorter=True) as allowed:
                         if not allowed or _clock() >= deadline:
-                            return {**found, "error": "no time left in this Stop review; critic not sent"}
-                        response = guarded.complete(system, sent + (f"\n\n{MASKED_NOTE}" if masked else "") + told)
+                            found["error"] = "no time left in this Stop review; critic not sent"
+                        else:
+                            response = guarded.complete(system, sent + (f"\n\n{MASKED_NOTE}" if masked else "") + told)
+                            returned = True
                 except _RoundRefused:
-                    return {**found, "error": "no time left in this Stop review; critic not sent"}
+                    found["error"] = "no time left in this Stop review; critic not sent"
             else:
                 response = guarded.complete(system, sent + (f"\n\n{MASKED_NOTE}" if masked else "") + told)
-            returned = True
-            found = critic_report(response, proof=proof)
+                returned = True
+            if returned:
+                found = critic_report(response, proof=proof)
     except (LLMError, OSError) as exc:
         found["error"] = f"{type(exc).__name__}: {exc}"[:400]
     if hidden and found["verdict"] == "none":
@@ -1012,7 +1035,9 @@ def run_critic(change: repo_tests.Change, task: str, caller: LLMCaller, system: 
     if found["test"]:
         where.mkdir(parents=True, exist_ok=True)
         (where / critic_file(n)).write_text(found["test"] + "\n", encoding="utf-8")
-    return {**found, "reviewer": _named(caller), "review_returned": returned, **({"masked": masked} if masked else {})}
+    notices = timeout_session.timeout_not_enforced if timeout_session is not None else []
+    return {**found, "reviewer": _named(caller), "review_returned": returned, **({"masked": masked} if masked else {}),
+            **({"timeout_not_enforced": notices} if notices else {})}
 
 
 def _read_whole(patch: str, task: str) -> bool:
@@ -1299,6 +1324,18 @@ class _ReviewText(str):
         return value
 
 
+class _ProbeNote(str):
+    """An executor-generated note keeps its origin when passed directly to a display helper."""
+
+    def __new__(cls, ident: str, reason: str):
+        note = super().__new__(cls, f"{ident}: {reason}")
+        note.provenance = {"origin": "probe", "probe_id": ident, "reason": reason}
+        return note
+
+    def __getnewargs__(self):
+        return self.provenance["probe_id"], self.provenance["reason"]
+
+
 def _investigation_evidence(report, requirement: str):
     """Bind quoted task probes only, with one executor-owned digest pair; other records remain notes."""
     from g6.harness import authority
@@ -1309,11 +1346,17 @@ def _investigation_evidence(report, requirement: str):
         digests = report.run_digests.get(probe["id"], {})
         own = (digests.get("base"), digests.get("patch"))
         if not result.get("quotes_verified") or not probe.get("quotes"):
-            report.not_reached.append(f"{probe['id']}: no binding to the stated task rule; retained as a note")
+            reason = "no binding to the stated task rule; retained as a note"
+            report.not_reached_provenance[str(len(report.not_reached))] = {
+                "origin": "probe", "probe_id": probe["id"], "reason": reason}
+            report.not_reached.append(_ProbeNote(probe["id"], reason))
             continue
         # One Investigation has one pair. Never borrow another probe's digest or infer kept scope from its target.
         if pair is not None and own != pair:
-            report.not_reached.append(f"{probe['id']}: different execution digests; retained as a note")
+            reason = "different execution digests; retained as a note"
+            report.not_reached_provenance[str(len(report.not_reached))] = {
+                "origin": "probe", "probe_id": probe["id"], "reason": reason}
+            report.not_reached.append(_ProbeNote(probe["id"], reason))
             continue
         pair = own
         bindings.append(authority.Binding(requirement_id=requirement, result=result))
@@ -1403,29 +1446,20 @@ def _reproduction_omission_text(results: list[dict]) -> str:
     return "; ".join(f"{count} results omitted: {reason}" for reason, count in _reproduction_omissions(results).items())
 
 
-def _reproduction_text(value: str, results: list[dict]) -> str:
-    """Generate structured omission notes; never substitute substrings in a stored string."""
-    kept, _ = _displayable_reproductions(results)
-    for result in results:
-        if result not in kept:
-            ident = (result.get("probe") or {}).get("id", "")
-            for reason in ("no binding to the stated task rule; retained as a note",
-                           "different execution digests; retained as a note"):
-                if value == f"{ident}: {reason}":
-                    return "1 result omitted: " + reason
-    masked = _seen(value).masked()
-    # Stock stops are G6 metadata, even when a short probe ID occurs in their prose.
-    if value in {"wall-clock limit", "run budget", "round limit", "unknown author family",
-                 "no investigator of another family is available", "refused round reply",
-                 "refused workspace edits", "no new probes"} or re.fullmatch(
-            r"(?:session failed|investigation unavailable) \([A-Za-z_][A-Za-z_0-9]*\)(?:: G6_E_[A-Z0-9_]+)?", value):
-        return masked
-    # Match references in the original; masking may already have erased an ID.
-    # Discard the whole note, never replace a substring inside masked text.
-    referenced = [result for result in results if result not in kept and any(
-        identifier and identifier in value for identifier in ((result.get("probe") or {}).get("path", ""),
-                                                              (result.get("probe") or {}).get("id", "")))]
-    return _reproduction_omission_text(referenced) if referenced else masked
+def _reproduction_text(value: str, results: list[dict], *, provenance: dict | None = None) -> str:
+    """G6 disclosures are independent; only an explicitly attributed probe note can be omitted."""
+    provenance = provenance or getattr(value, "provenance", None)
+    if provenance and provenance.get("origin") == "probe":
+        for result in results:
+            if (result.get("probe") or {}).get("id") == provenance.get("probe_id") and _reproduction_loss(result):
+                return "1 result omitted: " + _seen(provenance["reason"]).masked()
+    return _seen(value).masked()
+
+
+def _reproduction_notes(report: dict) -> list[str]:
+    provenance = report.get("not_reached_provenance") or {}
+    return [_reproduction_text(value, report.get("results", []), provenance=provenance.get(str(index)))
+            for index, value in enumerate(report.get("not_reached", []))]
 
 
 def _reproduction_prefix(*, masked: bool = False) -> str:
@@ -1439,11 +1473,12 @@ def _reproduction_prefix(*, masked: bool = False) -> str:
     limit = 16_000 - len(head) - 2
     results, omitted = _displayable_reproductions(report.results)
     data = {"results": results[:6], "sources": {},
-            "not_reached": [_reproduction_text(note, report.results) for note in report.not_reached[:6]]}
+            "not_reached": _reproduction_notes(report.model_dump(mode="json"))[:6]}
     if len(report.results) > len(data["results"]):
         data["results_dropped"] = len(report.results) - len(data["results"])
     if omitted:
         data["results_dropped_reasons"] = _reproduction_omissions(report.results)
+        data["results_omitted"] = _reproduction_omission_text(report.results)
 
     def model_value(value):
         if isinstance(value, str):
@@ -1494,7 +1529,6 @@ def _final_review(root: Path, task: str, base: str, session: Path | None = None,
     The default model may propose checks through the review's consent guard and deadline budget. A refusal caught
     by its search stages is read from this step's consent latch and disclosed, while local checks still finish.
     """
-    from g6.harness import verification_proposer
     from g6.harness.review_evidence import default_preservation_enabled
     from g6.core.component_process import ContainmentFailure, ExecutionInterrupted
     from g6.mcp import behaviour
@@ -1779,11 +1813,12 @@ def _reviews_report(state: dict, reason: str, code: str, ending: str, review: st
 
 
 def _scouts(change: repo_tests.Change, task: str, session: Path, state: dict, shipped: Harness, host: Host,
-            when: str) -> None:
+            when: str, *, deadline: float | None = None) -> None:
     """The scouts' sets still to make, each kept as it ends, so a hook cut short loses only the one it was in. The agent's
     own scout comes first, as what it is told is that scout's work. Before the fix, one with no time left waits for the
     Stop hook, which works on a copy of the base commit too."""
-    deadline = _clock() + SCOUTS_S
+    own_end = _clock() + SCOUTS_S
+    deadline = min(own_end, deadline) if deadline is not None else own_end
     for label, text in [("scout", shipped.scout), *((f"held{i}", one) for i, one in enumerate(shipped.hidden_scouts))]:
         if label in state["sets"]:
             continue
@@ -2076,7 +2111,7 @@ def _advance_inner(repo: str | Path, task: str, base: str, session: Path, scout:
 
     try:
         if scout is not None:
-            _scouts(change, task, session, state, shipped, scout, AT_STOP)
+            _scouts(change, task, session, state, shipped, scout, AT_STOP, deadline=ends)
             if not reviewing and all(one["left_out"] for one in state["sets"].values()):
                 return _finish(session, state, _report(root, task, base, state, "no probe set could run", session),
                                patch=_patch_now(root, base))

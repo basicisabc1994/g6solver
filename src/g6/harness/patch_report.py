@@ -171,11 +171,20 @@ def _issuer(assessment: dict, requirement: object, form: str = "; {}") -> str:
     return form.format(f"evidence {shown}, and the evidence issuer: {said}")
 
 
-def _plain(node: object) -> str:
-    """The repository's plain command for ``node``: its own pytest, with none of G6's isolating options."""
+def _pytest_argument(node: object) -> str:
+    """One exact argument for the platform's default shell."""
+    import os
     import shlex
 
-    return code(f"python -m pytest {shlex.quote(str(node))}", 200)
+    value = str(node)
+    if re.fullmatch(r"[A-Za-z0-9_@%+=:,./-]+", value):
+        return value
+    return "'" + value.replace("'", "''") + "'" if os.name == "nt" else shlex.quote(value)
+
+
+def _plain(node: object) -> str:
+    """The repository's plain command for ``node``: its own pytest, with none of G6's isolating options."""
+    return code(f"python -m pytest {_pytest_argument(node)}", None)
 
 
 def _words(text: str) -> str:
@@ -620,8 +629,7 @@ def _execution_limit() -> str:
 
 def _investigated(note: dict) -> list[str]:
     """One bounded Stop-only disclosure; model probe text never becomes report markup or authority."""
-    from shlex import quote
-    from g6.harness.completion_loop import _displayable_reproductions, _reproduction_text, _reproduction_omission_text
+    from g6.harness.completion_loop import _displayable_reproductions, _reproduction_notes, _reproduction_omission_text
 
     results, omitted = _displayable_reproductions(note.get("results", []))
     def model_text(value):
@@ -636,15 +644,15 @@ def _investigated(note: dict) -> list[str]:
     lines += _cut([[f"- {code((r.get('probe') or {}).get('id'), 64)} "
                     f"({code((r.get('probe') or {}).get('path'), 120)}): "
                     f"{code('base ' + str(r.get('base')), 40)}, {code('patch ' + str(r.get('patch')), 40)}. "
-                    "Reproduce: " + code("python -m pytest " + quote((r.get("probe") or {}).get("path", "")), None) + "."]
+                    "Reproduce: " + _plain((r.get("probe") or {}).get("path", "")) + "."]
                    for r in results], 6, "assessment.completion.investigated.results")
     if omitted:
         lines.append("- " + _reproduction_omission_text(note.get("results", [])) + ".")
+        lines.append("- The omitted records are retained in `assessment.completion.investigated`.")
     if results:
         lines.append("- Probe source and receipt fields are retained in `assessment.completion.investigated`; "
                      "save the retained source at its probe path before running the command at base and patch.")
-    lines += _cut([["- Not reached: " + code(_reproduction_text(reason, note.get("results", [])), 300) + "."]
-                   for reason in note.get("not_reached", [])],
+    lines += _cut([["- Not reached: " + code(reason, 300) + "."] for reason in _reproduction_notes(note)],
                   4, "assessment.completion.investigated.not_reached")
     return lines
 
@@ -742,6 +750,10 @@ def _set_lines(loop: dict, one: dict) -> list[str]:
             + "".join(f" Reported refusal: {code(why, 200)}." for why in (one.get('refused') or [])[:2])]
 
 
+def _timeout_lines(record: dict) -> list[str]:
+    return ["- Timeout disclosure: " + code(notice, 300) + "." for notice in record.get("timeout_not_enforced", [])]
+
+
 def _loop_lines(loop: dict) -> list[str]:
     """What the completion loop did. Its probes are a model's, so they speak only to what they tried: nothing here says
     the patch is right, and what they never touched stays in the review's list of what is not established."""
@@ -772,7 +784,7 @@ def _loop_lines(loop: dict) -> list[str]:
                 f"- {PARENT_RULE}",
                 *_note_lines(loop.get("reviewer_notes") or {}),
                 *_cut([_set_lines(loop, one) for one in sets], BUDGET['findings'], 'loop.sets'),
-                critic_line,
+                critic_line, *_timeout_lines(critic or {}),
                 *_cut([[f"- Reported failing probe: {code(case, 200)}."] for case in failing],
                       BUDGET['findings'], 'loop.failing'),
                 "", "A model wrote these probes, so none of them passes a requirement."]
@@ -795,6 +807,7 @@ def _loop_lines(loop: dict) -> list[str]:
                      f"- Ran {code(one['label'])} ({kind}): {one['ran']} probes.")
         lines += [f"  - Refused: {code(why, 200)}" for why in (one.get("refused") or [])[:2]]
     lines.append("- No reviewer from another model family read the patch." if critic is None else critic_line)
+    lines += _timeout_lines(critic or {})
     if critic is not None:
         lines.append(f"- {PARENT_RULE}")
     lines += _note_lines(loop.get("reviewer_notes") or {})
@@ -872,7 +885,7 @@ def _review_record_lines(loop: dict, one: dict) -> list[str]:
                                                 ("claimed", "first rejected claim", 200),
                                                 ("told", "retry explanation (reviewer told once and answered again)", 200),
                                                 ("masked", "masking count", 140)) if one.get(field))
-    return [head, *[f"  - {code(test)}: " + (
+    return [head, *_timeout_lines(one), *[f"  - {code(test)}: " + (
         "G6 observed its test passes on the patch." if observed and result == "passed" else
         f"G6 observed {code(result)}." if observed else f"{_assertion({'result': result})}.")
         for test, result in (one.get('results') or {}).items()]]
@@ -934,6 +947,7 @@ def _review_lines(loop: dict) -> list[str]:
         lines.append(f"- A reviewer from another model family read the patch {_times(len(reviews))}: "
                      + ", ".join(code(one.get("verdict")) for one in reviews) + ".")
     for one in reviews:
+        lines += _timeout_lines(one)
         if one.get("told"):
             lines.append(f"- Review {one['n']} first named a defect, {code(one['claimed'], 200)}, but its test would not run: "
                          f"{code(one['told'], 200)}. The reviewer was told once, and answered again.")

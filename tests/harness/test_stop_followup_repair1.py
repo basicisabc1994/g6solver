@@ -254,10 +254,10 @@ def test_deadline_declines_an_uninstallable_timeout(tmp_path, monkeypatch, mode)
 @pytest.mark.parametrize("reason", ["wall-clock limit", "run budget", "round limit", "unknown author family",
     "no investigator of another family is available", "refused round reply", "refused workspace edits",
     "no new probes", "session failed (RuntimeError)", "investigation unavailable (ValueError)"])
-def test_short_id_reference_omits_whole_note_and_preserves_stock_stop(reason):
+def test_independent_disclosure_preserves_short_id_substrings_and_stop(reason):
     one = result("a", "tests/two  spaces/test_rule.py")
     note = "Could not read prefixasuffix: stopped."
-    assert loop._reproduction_text(note, [one]) == loop._reproduction_omission_text([one])
+    assert loop._reproduction_text(note, [one]) == note
     assert loop._reproduction_text(reason, [one]) == reason
 
 

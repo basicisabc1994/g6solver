@@ -61,6 +61,9 @@ def default_scout():
         return None
 
     def scout(prompt, cwd, where, seconds):
+        from g6.harness.completion_loop import _clock
+
+        deadline = _clock() + seconds
         # These bytes come from the existing base-copy producer, not the live patch.
         files, size = [], 0
         for path in sorted(cwd.rglob("*.py")):
@@ -73,12 +76,16 @@ def default_scout():
             if size > 100_000:
                 break
             files.append(f"{path.relative_to(cwd).as_posix()}:\n{body}")
+        prompt = prompt + "\n\nBase files:\n" + "\n\n".join(files)
+        seconds = deadline - _clock()
+        if seconds <= 0:
+            raise LLMError("no time left for scout; request not sent")
         caller.timeout = seconds
         raw = caller.complete(
             'G6_SCOUT_JSON: Write probes without tools. Return only JSON with "tree" (the requested tree object) '
             'and "probes" (a mapping of test_*.py basenames to Python source). Never run code. '
             'Use the supplied base files. Follow the requested cross-product and random-case counts.',
-            prompt + "\n\nBase files:\n" + "\n\n".join(files))
+            prompt)
         try:
             data = json_value(raw)
         except ValueError as exc:
@@ -193,7 +200,7 @@ def repair_evidence(assessment: dict) -> str:
         if (assessment.get("outcome") == "defect_detected" and one.get("code") in authority.DEFECT_CODES
                 and one.get("provenance") == "investigator"):
             from g6.harness.completion_loop import _displayable_reproductions, _reproduction_omission_text
-            from shlex import quote
+            from g6.harness.patch_report import _pytest_argument
 
             kept, _ = _displayable_reproductions([one.get("reproduction") or {}])
             if not kept:
@@ -202,7 +209,7 @@ def repair_evidence(assessment: dict) -> str:
             probe = (one.get("reproduction") or {}).get("probe") or {}
             if probe.get("path"):
                 lines.append(f"{one['code']}: {probe.get('id', '')}\n"
-                             f"Reproduce: python -m pytest {quote(probe['path'])}")
+                             f"Reproduce: python -m pytest {_pytest_argument(probe['path'])}")
             continue
         if one.get("code") not in ("check_failed", "derived_test_regressed", "confirmed_expectation_failed"):
             continue

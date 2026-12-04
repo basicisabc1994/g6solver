@@ -92,8 +92,9 @@ def test_mask_whole_model_text_before_display_framing(field):
 def test_lossy_identifier_is_omitted_whole_from_all_surfaces(field, value):
     record = result()
     record["probe"][field] = value
-    report = inv.InvestigationReport(results=[record], sources={record["probe"]["path"]: "assert True"},
-        not_reached=[f"{record['probe']['id']}: no binding to the stated task rule; retained as a note"])
+    record["quotes_verified"] = False
+    report = inv.InvestigationReport(results=[record], sources={record["probe"]["path"]: "assert True"})
+    loop._investigation_evidence(report, "task")
     original = copy.deepcopy(report.model_dump(mode="json"))
     for prefix in prefixes(report):
         data = json.loads(prefix.split("\n", 2)[2])
@@ -306,13 +307,14 @@ def test_investigation_carries_end_to_round_and_each_run(world, monkeypatch, wal
 
 @pytest.mark.parametrize("field", ["id", "path"])
 @pytest.mark.parametrize("around", ["{}", "prefix{}suffix"])
-def test_arbitrary_notes_cannot_name_omitted_identifiers(field, around):
+def test_independent_notes_are_masked_without_probe_substring_search(field, around):
     record = result("ghp_" + "a" * 24, "tests/two  spaces/test_rule.py")
     identifier = record["probe"][field]
     report = inv.InvestigationReport(results=[record], not_reached=["Could not read " + around.format(identifier) + ": stopped."])
     original = copy.deepcopy(report.model_dump(mode="json"))
     for text in prefixes(report) + ["\n".join(patch_report._investigated(original)), report.markdown()]:
-        assert identifier not in text and "omitted" in text
+        assert "a" * 24 not in text and "omitted" in text
+        assert patch_report._code_text(loop._seen(report.not_reached[0]).masked(), None) in patch_report._code_text(text, None)
     assert report.model_dump(mode="json") == original
 
 

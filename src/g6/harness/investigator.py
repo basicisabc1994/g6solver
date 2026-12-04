@@ -151,12 +151,13 @@ class InvestigationReport(BaseModel):
     diff_files_left_out: int = 0
     refusals_dropped: int = 0
     # Executor-owned metadata, outside the shared ProbeResult schema and never read from a model manifest.
+    not_reached_provenance: dict[str, dict] = Field(default_factory=dict)
     run_digests: dict[str, dict[str, str | None]] = Field(default_factory=dict)
     sources: dict[str, str] = Field(default_factory=dict)
 
     def markdown(self) -> str:
         from g6.harness.completion_loop import (
-            _displayable_reproductions, _model_display, _reproduction_text, _reproduction_omission_text,
+            _displayable_reproductions, _model_display, _reproduction_notes, _reproduction_omission_text,
         )
 
         results, omitted = _displayable_reproductions(self.results)
@@ -183,7 +184,7 @@ class InvestigationReport(BaseModel):
         if self.refusals_dropped:
             lines.append(f"Refusals not retained: {self.refusals_dropped}.")
         if self.not_reached:
-            lines.append("Not reached: " + "; ".join(_reproduction_text(note, self.results) for note in self.not_reached) + ".")
+            lines.append("Not reached: " + "; ".join(_reproduction_notes(self.model_dump(mode="json"))) + ".")
         return "\n\n".join(lines)
 
 
