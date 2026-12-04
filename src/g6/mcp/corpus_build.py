@@ -141,6 +141,10 @@ TOOL_DATA: dict[str, dict[str, Any]] = {
         "before the work: what done would mean, how the task can fail, open questions, ambiguous requirements",
         "an intent contract, a proposed standard of done and competing failure hypotheses, with no model call",
         "a proposal: nothing is frozen, confirmed or checked", ("plan", "stuck", "diagnose")),
+    "g6_learning_history": _tool(
+        "inspect counts of G6's local check history for a repository, or request forgetting it",
+        "local outcome counts and learning controls; deletion only after the client's dialog accepts",
+        "check source, erased execution receipts or permission to learn. " + _PERSON, ("verify", "diagnose")),
     "g6_confirm_behaviour": _tool(
         "the task does not decide a behaviour: ask the person one question about the unclear, ambiguous case",
         "the person's confirmed answer, enforced on each later review of the task",

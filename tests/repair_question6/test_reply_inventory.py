@@ -277,6 +277,11 @@ def test_combined_check_validation_returns_keep_historical_text(monkeypatch, bra
 @pytest.mark.parametrize('text', TEXTS)
 def test_full_reply_and_report_each_outcome_keep_every_text_leaf(tmp_path, monkeypatch, text):
     from tests.repair_question2.helpers import REQUIREMENTS, TASK, repo, stated
+    # W5-1/W5-2: compare historical leaves with probes explicitly off and the
+    # additive advisory builder empty. test_resolution_wiring covers those calls.
+    from g6.harness import resolution
+    monkeypatch.setenv('G6_W1_MODEL_FREE_PROBES', 'off')
+    monkeypatch.setattr(resolution, 'build', lambda *a, **k: [])
     root = repo(tmp_path)
     stated(monkeypatch)
     captured = []
@@ -307,12 +312,13 @@ def test_full_reply_and_report_each_outcome_keep_every_text_leaf(tmp_path, monke
             old.setattr(patch_report, 'render', renderer_68ca0eb.render)
             historical = dict(bound.arguments)
             historical.pop("neighbourhood", None)
-            # LEAD NOTE 2026-12-02 (ruling W1S6-D): `_reply` gained `probe_notes=None` after the frozen producer;
-            # with the probe stage off by default it stays None, so it is not forwarded to the frozen `_reply`.
+            historical.pop("task", None)  # W5-2: new builder input; the frozen producer has no advisory calls.
+            # W5-1: explicitly off above, so no probe_notes go to the frozen producer.
             assert historical.pop("probe_notes", None) is None
             expected = frozen(review_entry_68ca0eb._reply, patch_review)(**historical)
         actual = copy.deepcopy(actual)
         actual["assessment"]["completion"].pop("neighbourhood", None)
+        assert actual["assessment"]["completion"].pop("follow_up") == []  # W5-2 additive field only.
         # x-touched adds a complete, named ledger; assert it before comparing every historical text leaf.
         selected = ("\n\nSelected tests (static imports; dynamic imports, plugins and importlib are not seen; "
                     "safety ceiling 10000 files to bound process overhead):\n"

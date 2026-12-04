@@ -298,7 +298,7 @@
       "if reuse_checks",
       "if intent is not None and type(intent) is ProposalIntent",
       "if confirmed is not None and confirmed.expectations",
-      "if os.environ.get('G6_W1_MODEL_FREE_PROBES', '').lower() == 'on' and os.environ.get('G6_W1_REVIEW', '').lower() != 'off' and (config or {}).get('templates', True)",
+      "if model_free_probes.enabled(config)",
       "except LETS_THROUGH",
       "raise *",
       "except repo_tests.RepoRefused",
@@ -308,7 +308,7 @@
     ],
     "review_patch": [
       "blocked_reply('[G6_E_PATCH_STALE] working tree differs from the supplied artifact digest')",
-      "_assess(root, change, stated, ids, stated_ids, norm, before, artifact, task, claim, sources, deadline=deadline, limit=limit, started=started, listed=listed, assumed=assumed, unmapped=unmapped, proposed=proposed, placed=placed, instances=instances, config=config, roots=roots, llm=llm, default_propose=search is None, **{'reuse_checks': True} if reuse_checks else {}, **{'proposal_requirements': [r for r in listed if r.id.startswith('intent.')]} if intent is not None and type(intent) is ProposalIntent else {}, confirmed=confirmed if confirmed is not None and confirmed.expectations else None, investigation=investigator_readings, default_preserve=default_preserve, **{'session_folder': session_folder} if os.environ.get('G6_W1_MODEL_FREE_PROBES', '').lower() == 'on' and os.environ.get('G6_W1_REVIEW', '').lower() != 'off' and (config or {}).get('templates', True) else {})",
+      "_assess(root, change, stated, ids, stated_ids, norm, before, artifact, task, claim, sources, deadline=deadline, limit=limit, started=started, listed=listed, assumed=assumed, unmapped=unmapped, proposed=proposed, placed=placed, instances=instances, config=config, roots=roots, llm=llm, default_propose=search is None, **{'reuse_checks': True} if reuse_checks else {}, **{'proposal_requirements': [r for r in listed if r.id.startswith('intent.')]} if intent is not None and type(intent) is ProposalIntent else {}, confirmed=confirmed if confirmed is not None and confirmed.expectations else None, investigation=investigator_readings, default_preserve=default_preserve, **{'session_folder': session_folder} if model_free_probes.enabled(config) else {})",
       "refused",
       "blocked_reply(f'[{CODE}] {exc}')"
     ],
@@ -492,7 +492,7 @@
       "if proposals.calls",
       "if not proposals.calls",
       "if prepared is not None",
-      "if os.environ.get('G6_W1_MODEL_FREE_PROBES', '').lower() == 'on' and os.environ.get('G6_W1_REVIEW', '').lower() != 'off' and (config or {}).get('templates', True)",
+      "if model_free_probes.enabled(config)",
       "if second",
       "if any((r['stage'] in ('integrity', 'tier_1', 'tier_2') for r in reasons))",
       "if retained",
@@ -1218,6 +1218,17 @@
     "probe_report/branches": [
       "if not held"
     ],
+    "probe_report.display/branches": [
+      "if isinstance(value, GitName)",
+      "if isinstance(value, dict)",
+      "if isinstance(value, (list, tuple))"
+    ],
+    "probe_report.display": [
+      "shown_name(value)",
+      "{display(key): display(item) for key, item in value.items()}",
+      "[display(item) for item in value]",
+      "value"
+    ],
     "probe_report": [
       "''",
       "'\\n'.join(lines)"
@@ -1278,6 +1289,7 @@
       "if 'card' in assessment",
       "if 'card' in reply",
       "if saved",
+      "if probes is not None",
       "if len(json.dumps(shown, ensure_ascii=False)) - kept <= BUDGET"
     ],
     "compact": [
@@ -1332,6 +1344,40 @@
       "public_instructions(blocked_reply(f'{_DENIED} patch_review.review runs repository code; the host must allow it'))",
       "blocked_reply(str(exc))",
       "jobs.start(lambda: behaviour.reviewed(review, repo, task, requirements=requirements or [], tests=tests or [], claim=claim, sources=sources, base=base, expected_artifact_digest=expected_artifact_digest, timeout_s=timeout_s, intent=intent, proposed_checks=proposed_checks, template_instances=template_instances, search=search, import_roots=import_roots or []), compact=workflow.finishing(finish, repo, task, intent))"
+    ]
+  },
+  "src/g6/mcp/learning_history.py": {
+    "_reply/branches": [
+      "if 'completion_state' not in value"
+    ],
+    "_reply": [
+      "cloud.bind_output(value, (cloud.Source.text('completion_history', 'metadata', json.dumps(value, sort_keys=True)),))"
+    ],
+    "_listed/branches": [
+      "if not held.repository",
+      "raise ValueError('no root-commit repository identity; nothing removed')",
+      "if held.unavailable"
+    ],
+    "_listed": [
+      "{'ok': True, 'repository': held.repository, 'store_path': str(history.store_path(held.repository)), 'row_count': None if held.unavailable else len(held.rows) + held.rejected, 'admitted_count': len(held.rows), 'retained_count': len(held.retained), 'rejected_count': held.rejected, 'history_unavailable': held.unavailable, 'learning_held': bool(reason), 'learning_reason': reason, 'off_switch': 'G6_LEARNING=off'}"
+    ],
+    "g6_learning_history/branches": [
+      "if action not in ('list', 'forget')",
+      "raise ValueError('action must be list or forget; nothing removed')",
+      "if action == 'list'",
+      "if not repository",
+      "raise ValueError('no root-commit repository identity; nothing removed')",
+      "if listed['history_unavailable']",
+      "raise ValueError('outcome history unreadable; count unknown, nothing removed')",
+      "if consent.status != 'accepted'",
+      "except (OSError, ValueError)",
+      "if isinstance(exc, repo_tests.RepoRefused)"
+    ],
+    "g6_learning_history": [
+      "_reply(_listed(root))",
+      "_reply({**refusal(consent, nothing='Nothing was erased.'), 'status': 'refused'})",
+      "_reply({'status': 'forgotten', 'message': 'Local outcome history erased; execution receipts remain.'})",
+      "_reply({**blocked_reply(f'[{code}] {exc}'), 'status': 'refused', 'reason': str(exc), 'message': 'Nothing was erased.'})"
     ]
   }
 }
