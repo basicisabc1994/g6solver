@@ -5,12 +5,12 @@ from types import SimpleNamespace
 
 import pytest
 
-from g6.harness import patch_review, resolution
+from g6.harness import patch_review, resolution, verification_search as vs, verification_templates as vt
 from g6.mcp.review_reply import compact
 
 
 @pytest.mark.parametrize("path", ["missing", "source", "template"])
-def test_every_follow_up_call_validates_through_public_inputs(path):
+def test_every_follow_up_call_validates_through_public_inputs(path, tmp_path):
     requirement = {"id": "R", "text": "Keep behavior", "checks": [], "kind": "preserve",
                    "provenance": "stated", "status": "not_established" if path == "missing" else "passed"}
     failure = {"requirement": "R", "check": "edge", "result": "counterexample", "evidence_class": "defect",
@@ -20,7 +20,7 @@ def test_every_follow_up_call_validates_through_public_inputs(path):
             "bindings": {"function": "words.edge", "cases": [{"args": [0], "returns": 0}]}}
     assessment = {"requirements": [requirement],
                   "scope": {"base_commit": "b" * 40, "import_roots": ["src"]}}
-    calls = resolution.build(assessment, repo="synthetic", task="Keep behavior",
+    calls = resolution.build(assessment, repo=str(tmp_path), task="Keep behavior",
                              _execution_findings=[] if path == "missing" else [failure])
     assert len(calls) == 1
     for call in calls:
@@ -30,6 +30,7 @@ def test_every_follow_up_call_validates_through_public_inputs(path):
         accepted = patch_review._inputs(**{name: bound.arguments[name]
                                           for name in inspect.signature(patch_review._inputs).parameters})
         assert accepted[0][0].id == "R"
+        assert vs.placements(tmp_path, accepted[3]) == {one.id: vs.placement(one) for one in accepted[3]}
         assert arguments["requirements"] == [{"id": "R", "text": "Keep behavior", "checks": []}]
         if path == "missing":
             assert accepted[-1]["propose"] is True
@@ -38,6 +39,24 @@ def test_every_follow_up_call_validates_through_public_inputs(path):
             assert accepted[3][0].test == "test_edge"
         else:
             assert accepted[4][0].bindings == failure["template_instance"]["bindings"]
+            instance = accepted[4][0]
+            compiled, placed, _ = vt.compiled_check(tmp_path, instance, instance.bindings, [])
+            assert vs.placements(tmp_path, [compiled]) == {compiled.id: placed}
+
+
+def test_refused_follow_up_placement_is_a_fixed_note(monkeypatch, tmp_path):
+    assessment = {"requirements": [{"id": "R", "text": "Keep behavior", "checks": [], "status": "passed"}]}
+    failure = {"requirement": "R", "check": "edge", "result": "counterexample", "evidence_class": "defect",
+               "reproduction": {"text": "def test_edge():\n    assert False\n", "file": "tests/test_edge.py",
+                                "node": "tests/test_edge.py::test_edge"}}
+
+    def refused(*args):
+        raise ValueError("PRIVATE_PLACEMENT_DETAIL")
+
+    monkeypatch.setattr(vs, "placements", refused)
+    assert resolution.build(assessment, repo=str(tmp_path), task="Keep behavior", _execution_findings=[failure]) == []
+    assert assessment["completion"]["follow_up_notes"] == [{
+        "reason": "G6_E_FOLLOW_UP_PLACEMENT", "message": "Follow-up withheld: proposed check placement refused."}]
 
 
 def test_reply_follow_up_is_additive(monkeypatch):
