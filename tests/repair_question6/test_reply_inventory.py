@@ -187,7 +187,9 @@ def test_report_error_return_and_all_outcome_renderers(tmp_path, monkeypatch, te
     root = repo(tmp_path)
     stated(monkeypatch)
     monkeypatch.setattr(patch_review, 'uuid', SimpleNamespace(uuid4=lambda: UUID(int=1)))
-    reply = patch_review.review_patch(root, task=TASK, requirements=REQUIREMENTS)
+    # LEAD NOTE 2026-12-04 (rc-0.4.0): since the proposer default (PR #30), a review called with no search setting
+    # records the proposer stage, which the frozen renderer predates; the proposer is turned off, as a person may.
+    reply = patch_review.review_patch(root, task=TASK, requirements=REQUIREMENTS, search={"propose": False})
     assessment = reply['assessment']
     for outcome in patch_report.OUTCOMES:
         one = copy.deepcopy(assessment)
@@ -286,7 +288,8 @@ def test_full_reply_and_report_each_outcome_keep_every_text_leaf(tmp_path, monke
         return original(*a, **k)
     monkeypatch.setattr(patch_review, '_reply', capture)
     monkeypatch.setattr(patch_review, 'uuid', SimpleNamespace(uuid4=lambda: UUID(int=1)))
-    patch_review.review_patch(root, task=TASK, requirements=REQUIREMENTS)
+    # LEAD NOTE 2026-12-04 (rc-0.4.0): the proposer is turned off, as above; the frozen producer predates its stage.
+    patch_review.review_patch(root, task=TASK, requirements=REQUIREMENTS, search={"propose": False})
     # The report states the seconds since the review started, to a tenth: both renders read one fixed instant,
     # as they share one request-ID source. The seconds text stays compared.
     instant = captured[-1].arguments['started'] + 1.0
