@@ -326,6 +326,10 @@ CLASSIFIED = {
     ("harness/outcome_history.py", "_status"): "not a run report: a receipt's bound live reading, or a stored "
                                                "observation receipt's own result, by verification_search's "
                                                "evidence_class",
+    # LEAD NOTE 2026-12-04 (0.4.0 wave 4, ruling L5): the session frame's check_recorded writer, added by this wave.
+    ("harness/session_frame.py", "record_check"): "not a run report: the self-view's record of one run, the verdict "
+                                                  "from the one reader beside the runner's own completed, degraded "
+                                                  "and changed flags; decides no pass, failure or requirement",
     # the reader itself, and the producer
     ("workforce/repo_tests.py", "read_report"): "the one reader: decides every state from the whole report",
     ("workforce/repo_tests.py", "of"): "the reading's statement for a check, with whose code ran",

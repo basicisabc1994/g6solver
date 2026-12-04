@@ -39,6 +39,7 @@ import json
 import os
 import re
 import sys
+import time
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from typing import Any
@@ -237,9 +238,33 @@ def _hint(task: str) -> str:
         return ""
 
 
-def _context(found: str, task: str) -> dict:
-    """What the agent is told as a task starts: what the scouts found, then the hint."""
-    said = "\n\n".join(part for part in (found, _hint(task)) if part)
+def _session_summary(point: str, delivered: str) -> str:
+    """Fixed session text only: no model, artifact read, or change to hook decisions."""
+    try:
+        from g6.core import keys
+        from g6.harness import self_view, session_frame
+        from g6.harness.workflow import policy
+
+        if not policy.enabled()[0] or point == "prompt" and (keys.get(HINTS_LINE) or "").strip().lower() == "off":
+            return ""
+        frame = session_frame.current()
+        if frame is None:
+            return ""
+        events = sorted(frame._events(), key=lambda event: event.data["seq"])
+        view = self_view.self_view(events, clock=time.monotonic)
+        if set(self_view.INVENTORIES) <= set(view.not_observed):
+            return ""  # Lead ruling L4: nothing observed, nothing to say; no delivery is recorded either.
+        said = self_view.summary(view)
+        self_view.write(frame.boundary, view, point=point, delivered=delivered, summary=said)
+        return said
+    except Exception:  # optional context never prevents a prompt or a Stop
+        return ""
+
+
+def _context(found: str, task: str, *, starting=True) -> dict:
+    """Scouts and the task-start hint, followed by the fixed summary of this session's record."""
+    said = "\n\n".join(part for part in (found, _hint(task) if starting else "",
+                                          _session_summary("prompt", "prompt_context")) if part)
     return {"hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": said}} if said else {}
 
 
@@ -365,7 +390,7 @@ def _prompt_dispatch(event, session, task, known, observed, entry, *, client):
                 cloud.write_retained(known, json.dumps(asked).encode('utf-8'))
             if not armed:
                 with _accepted_prompt(event, asked, frame, client=client):
-                    return {}
+                    return _context("", task, starting=False)
         else:
             asked = _record(session, event["cwd"], task)
     if armed:
@@ -470,7 +495,17 @@ def _stop_bound(event: dict, asked: dict, run: Path, *, provider: str) -> dict:
         else:
             adapters.observe_step(asked["repo"], asked["task"], run, step, base=asked["base"])    # never fails the hook
     if step.action == loop.CONTINUE:
-        return {"decision": "block", "reason": step.text}
+        learning_text = ""
+        try:
+            from g6.harness import patch_report
+
+            learning = (loop._load(run).get("final_assessment", {}).get("completion") or {}).get("learning")
+            if learning:
+                learning_text = "\n".join(patch_report._review_context({"completion": {"learning": learning}}))
+        except Exception:  # the report remains in the review record if this optional disclosure cannot be read
+            pass
+        said = "\n\n".join(part for part in (step.text, learning_text, _session_summary("stop", "stop_reason")) if part)
+        return {"decision": "block", "reason": said}
     if step.note:      # no loop ran, so nothing but this tells the next prompt that a turn ended
         (run / TURN_ENDED).touch()
     said = step.text or step.note

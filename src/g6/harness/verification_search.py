@@ -916,6 +916,12 @@ def search(change: repo_tests.Change, checks: list[ProposedCheck], placed: dict[
         if origin.note_only:
             activity.probe_runs.append({"on": "base" if at_base else "patch", "raw": ran})
         found = _guarded(change, ran, reading(ran, node))
+        from g6.harness.session_frame import check_observer
+
+        kind = ("retained" if origin.label == "retained" else "formal_replay" if origin.keep_observations
+                else "template" if origin.template else "suite")
+        check_observer(change.repo, [node], side="base" if at_base else "patch", kind=kind,
+                       check_sha256=_sha(one.source))(ran)
         if origin.template == "differential.v1":   # the binding as the run's reading read it from its record
             activity.owned_runs.append(found.get("owned_probe") is True and bool(found.get('execution_artifact')))
             if found.get('execution_artifact'):
