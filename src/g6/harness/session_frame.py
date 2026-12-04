@@ -261,7 +261,7 @@ def reviewing(trigger):
     try:
         frame = current()
         if frame is not None:
-            states = [e for e in frame._events() if e.kind == "state_bound"]
+            states = [e for e in frame._events() if e.kind == "state_bound" and e.task == frame.boundary.task]
             checkpoint = (max(states, key=lambda e: e.data["seq"]).data["checkpoint_sha256"]
                           if states else digest(["g6.review.no_checkpoint.v1", frame.boundary.task]))
             scope = frame.open_review(trigger, checkpoint)
