@@ -171,6 +171,12 @@ def compact(reply: dict, job_id: str, saved: str | None) -> dict:
     integrity = [r for r in reasons if r.get("stage") == "integrity"]
     others = [r for r in reasons if r.get("stage") != "integrity"]
     how = f'metaharness_job(job_id="{job_id}", detail="full")'
+    actions = assessment.get("next_actions") or []
+    references = [{"action": "Inspect the full follow-up call before running it.",
+                   "tool": "g6_review_patch", "requirement": one.get("requirement", ""),
+                   "follow_up_index": index,
+                   **({"check": one["check"]} if one.get("check") else {})}
+                  for index, one in enumerate(assessment.get("completion", {}).get("follow_up") or [])]
     for items, chars in SHORTENINGS:
         cut: set[str] = set()
 
@@ -181,13 +187,8 @@ def compact(reply: dict, job_id: str, saved: str | None) -> dict:
             "assessment": {"report": report, "outcome": assessment.get("outcome"),
                            **({"card": assessment["card"]} if "card" in assessment else {}),
                            "reasons": [*integrity, *short(others, "assessment.reasons")],
-                           "next_actions": short([*(assessment.get("next_actions") or []),
-                               *({"action": "Inspect the full follow-up call before running it.",
-                                  "tool": "g6_review_patch", "requirement": one.get("requirement", ""),
-                                  "follow_up_index": index,
-                                  **({"check": one["check"]} if one.get("check") else {})}
-                                 for index, one in enumerate(
-                                     assessment.get("completion", {}).get("follow_up") or []))],
+                           "next_actions": short([*actions[:items - 1], *references, *actions[items - 1:]]
+                               if references else actions,
                                "assessment.next_actions"),
                            "unknowns": short(assessment.get("unknowns") or [], "assessment.unknowns")},
             "merge": short(reply.get("merge"), "merge"),

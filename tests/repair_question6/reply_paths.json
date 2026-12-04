@@ -1288,8 +1288,9 @@
     ],
     "compact/branches": [
       "if not isinstance(assessment, dict)",
-      "if 'card' in assessment",
       "if one.get('check')",
+      "if 'card' in assessment",
+      "if references",
       "if 'card' in reply",
       "if saved",
       "if probes is not None",
@@ -1357,6 +1358,8 @@
       "cloud.bind_output(value, (cloud.Source.text('completion_history', 'metadata', json.dumps(value, sort_keys=True)),))"
     ],
     "_listed/branches": [
+      "if repository is not None and held.repository != repository",
+      "raise ValueError('repository identity changed; nothing removed')",
       "if not held.repository",
       "raise ValueError('no root-commit repository identity; nothing removed')",
       "if held.unavailable"
