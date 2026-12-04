@@ -94,15 +94,18 @@ python examples/roster/hard/relax.py --directory .build/roster/impossible
 ```
 
 ```text
-{"status": "INFEASIBLE", "wall_seconds": 0.5712486000002173, "objective": null, "bound": null, "gap": null}
+{"status": "INFEASIBLE", "wall_seconds": 0.8541203999993741, "objective": null, "bound": null, "gap": null}
 Example diagnosis: 2027-01-04/night requires 1 certified nurse(s), but all 9 are unavailable.
 Separate exact solve: OPTIMAL, witness passes; removed skill_certified_0_night
 ```
 
-G6 reports CP-SAT's infeasibility result. The example names the clashing rules;
-G6 does not return a conflict core. `relax.py` removes only that certified-cover
-constraint, solves separately with OR-Tools, and checks the witness against
-exactly the relaxed problem. This witness does not prove the original infeasibility.
+G6 reports CP-SAT's infeasibility result and names the rule that cannot hold with
+the rest: `skill_certified_0_night`. It re-solves that rule alone with the variable
+bounds (still infeasible) and checks that removing it makes the problem solvable.
+These are fresh CP-SAT solves, not a replayable proof. `relax.py` records the set
+G6 named, removes only that certified-cover constraint, solves separately with
+OR-Tools, and checks the witness against exactly the relaxed problem. This witness
+does not prove the original infeasibility.
 
 ## 3. Repair the sickness change
 
