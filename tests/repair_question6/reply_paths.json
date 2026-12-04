@@ -284,6 +284,7 @@
       "if confirmed is not None",
       "if type(confirmed) is not ExpectationStandard",
       "raise _Refused('G6_E_INPUT_VALIDATION', 'confirmed is the standard of the expectations the person confirmed (an ExpectationStandard)')",
+      "if investigation is not None",
       "if expected_artifact_digest and artifact != expected_artifact_digest",
       "if confirmed is not None and confirmed.expectations or any((one.template == 'differential.v1' for one in instances))",
       "if proposed",
@@ -299,7 +300,7 @@
     ],
     "review_patch": [
       "blocked_reply('[G6_E_PATCH_STALE] working tree differs from the supplied artifact digest')",
-      "_assess(root, change, stated, ids, stated_ids, norm, before, artifact, task, claim, sources, deadline=deadline, limit=limit, started=started, listed=listed, assumed=assumed, unmapped=unmapped, proposed=proposed, placed=placed, instances=instances, config=config, roots=roots, llm=llm, confirmed=confirmed if confirmed is not None and confirmed.expectations else None)",
+      "_assess(root, change, stated, ids, stated_ids, norm, before, artifact, task, claim, sources, deadline=deadline, limit=limit, started=started, listed=listed, assumed=assumed, unmapped=unmapped, proposed=proposed, placed=placed, instances=instances, config=config, roots=roots, llm=llm, confirmed=confirmed if confirmed is not None and confirmed.expectations else None, investigation=investigator_readings)",
       "refused",
       "blocked_reply(f'[{CODE}] {exc}')"
     ],
@@ -493,6 +494,7 @@
       "if finding.get('code') == 'shortcut_in_answer' and (not in_diff)",
       "if finding.get('code') == 'marker_on_new_test'",
       "if finding.get('code') in INTEGRITY_FINDINGS",
+      "if investigation",
       "if not stated",
       "if not req['checks']",
       "if verdicts[check]['verdict'] not in DEFECTS and verdicts[check]['verdict'] != 'passed'",
@@ -505,10 +507,22 @@
       "if missing",
       "if self_checked",
       "if proposals",
+      "if investigation",
       "if confirmed is not None"
     ],
     "_assess": [
-      "_reply(change, evaluated, reasons, unknowns, runs, skipped, receipts, first or second, gate, merge_reasons, artifact, claim, sources, started, follow_ups, listed, assumed, search=search, defects=defects, first_action=MISSING_IMPORT_ASK.format(name=missing[0]) if missing else SELF_CHECKED_ASK.format(ids=self_checked) if self_checked else '', prepared=prepared, adequacy=adequacy, config=config, counts={'template_instances': len(instances), 'proposed_checks': len(proposed), 'model_calls': proposals.calls if proposals else 0}, roots=roots, stopped=stopped, proposer=proposals, neighbourhood=neighbourhood, issuer_inputs={'check_sha': check_sha, 'written': lambda check: written.get(check, True), 'again': again, 'observed': observed}, confirmed=(confirmed, enforced) if confirmed is not None else None)"
+      "_reply(change, evaluated, reasons, unknowns, runs, skipped, receipts, first or second, gate, merge_reasons, artifact, claim, sources, started, follow_ups, listed, assumed, search=search, defects=defects, first_action=MISSING_IMPORT_ASK.format(name=missing[0]) if missing else SELF_CHECKED_ASK.format(ids=self_checked) if self_checked else '', prepared=prepared, adequacy=adequacy, config=config, counts={'template_instances': len(instances), 'proposed_checks': len(proposed), 'model_calls': proposals.calls if proposals else 0}, roots=roots, stopped=stopped, proposer=proposals, neighbourhood=neighbourhood, issuer_inputs={'check_sha': check_sha, 'written': lambda check: written.get(check, True), 'again': again, 'observed': observed, **({'investigation': investigation} if investigation else {})}, confirmed=(confirmed, enforced) if confirmed is not None else None)"
+    ],
+    "_apply_investigation/branches": [
+      "if integrity or disposition == 'note'",
+      "if disposition == 'positive'",
+      "if req['status'] == PASSED_ON_CHECKS",
+      "if req['id'] in self_checked",
+      "if disposition == 'question'",
+      "if disposition == 'finding'"
+    ],
+    "_apply_investigation": [
+      "[req for req in self_checked if req not in supported]"
     ],
     "_authored": [
       "_written(check, change, root)",
@@ -634,14 +648,21 @@
       "if ord(ch) < 32 or ord(ch) == 127"
     ],
     "_reply/branches": [
+      "if issuer_inputs is not None",
+      "if issuer_inputs is not None",
       "if r['code'] in {CONFIRMED_FAILED, CONFIRMED_NOT_RUN}",
+      "if investigation",
+      "if investigation",
+      "if req.get('investigation_lift')",
       "if 'integrity' in stages",
       "if codes & DEFECT_CODES",
       "if 'evidence' in stages",
       "if first_action and outcome == INSUFFICIENT",
       "if unknowns",
       "if run.get('provenance') == 'library'",
+      "if investigation",
       "if neighbourhood is not None",
+      "if investigation",
       "if issuer_inputs is not None",
       "if confirmed is not None",
       "if library_block"
@@ -701,6 +722,7 @@
     ],
     "_findings/branches": [
       "if r['code'] in TO_DO",
+      "if found.get('provenance') == 'investigator'",
       "if reproduction.get('kind') == 'static'",
       "if reproduction.get('command')",
       "if found.get('code') == 'confirmed_expectation_failed'",
@@ -716,6 +738,7 @@
       "[[f\"- {code(item.get('requirement', ''), 40)} {code(item.get('text', ''), 80)}: {code(_words(str(item.get('reason', ''))), 120)}; to settle it: {code(item.get('settle_by', ''), 140)}\" + _issuer(assessment, item.get('requirement'))] for item in (assessment.get('completion') or {}).get('not_established', [])]"
     ],
     "_shown/branches": [
+      "if req.get('status') == 'passed_on_stated_checks' and req.get('investigation_lift')",
       "if item.get('kind') != 'preserve' and checks and all((base.get(c) in ('failed', 'timed_out') for c in checks))"
     ],
     "_shown": [
@@ -767,11 +790,22 @@
       "if s.get('tier') == 3 and 'not run' in str(s.get('reason', ''))",
       "if codes",
       "if len(codes) > 4",
+      "if outcome == 'supported_within_scope' and lifted",
+      "if outcome == 'defect_detected' and any((f.get('provenance') == 'investigator' for f in (assessment.get('completion') or {}).get('defects_reproduced', {}).get('stated_and_repository_checks', [])))",
       "if skipped",
       "if len(skipped) > 2"
     ],
     "_steps": [
       "[f\"- **Proposed:** the patch {code(str(scope.get('artifact_digest', ''))[:12])} on base {code(str(scope.get('base_commit', ''))[:12])}, {len(requirements)} requirement(s); checks from {', '.join(who)}.\", f\"- **Tested:** {ran}; isolation {code(backend or 'none')}; {float(scope.get('seconds') or 0):.1f} seconds\" + (f'; {passed_over}' + (f' and {len(skipped) - 2} more not run' if len(skipped) > 2 else '') if skipped else '') + '.', f\"- **Gate:** {OUTCOMES.get(outcome, outcome.replace('_', ' '))} ({outcome}): {rule}{_gate_note(assessment)}.\", '- **Approve:** waiting for you: merging needs your separate approval.']"
+    ],
+    "_lift_words/branches": [
+      "if checks and set(checks) <= set(lift.get('written_with_patch') or ())",
+      "if checks and set(checks) <= set(lift.get('passes_at_base_too') or ())"
+    ],
+    "_lift_words": [
+      "'stated checks were written with the patch'",
+      "'stated checks pass at the base commit too'",
+      "'no stated check is independent of the patch'"
     ],
     "_gate_note": [
       "f\"; {count} proposed check{('s' if count != 1 else '')} could not be judged\" if count else ''"
