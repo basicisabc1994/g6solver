@@ -109,6 +109,12 @@ def _record_quotes(tree, derived, artifact):
     for quotes in derived.quotes.values():
         for quote in quotes:
             try:
+                component_process.checkpoint()
+            except component_process.ExecutionInterrupted as exc:
+                if exc.stopped:
+                    raise
+                return  # Optional observations stop here; keep the derived probes.
+            try:
                 raw = tree._model_free_blobs[(tree.change.base_commit, quote["path"])]
                 offset, length = quote["offset"], quote["length"]
                 # Repository import contracts are base documentation in the closed event schema.
