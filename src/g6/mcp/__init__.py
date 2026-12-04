@@ -140,7 +140,19 @@ def describe_reply(component: str, *, allow_sensitive: frozenset[str] | None = N
     return reply_for_agent(info)
 
 
+def _semantic_reply(function):
+    # Keep Pydantic lazy until the owned entry installs its warning policy.
+    from functools import wraps
+
+    @wraps(function)
+    def observed(*args, **kwargs):
+        from g6.core.semantic import reply_scope
+        return reply_scope(function)(*args, **kwargs)
+    return observed
+
+
 @capture_stdout
+@_semantic_reply
 def invoke_reply(component: str, op: str, params_json: str = "{}", *, registry: Any = None,
                  allow_sensitive: frozenset[str] | None = None) -> dict[str, Any]:
     """The ``g6_invoke`` reply: the component's answer (or why there is none) inside the library envelope, through the
