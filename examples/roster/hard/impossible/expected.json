@@ -5,7 +5,7 @@
   "bound": null,
   "calibration": [
     {
-      "wall_seconds": 0.9197239000059199,
+      "wall_seconds": 2.2179104999959236,
       "objective": null,
       "bound": null,
       "gap": null,
@@ -22,44 +22,18 @@
           "gap": null,
           "relative_gap": null,
           "solution": {},
-          "certificate": {
-            "infeasibility": {
-              "constraints": [
-                {
-                  "kind": "constraint",
-                  "index": 4452,
-                  "name": "skill_certified_0_night"
-                }
-              ],
-              "core_status": "INFEASIBLE",
-              "subset_status": "INFEASIBLE",
-              "subset_infeasible": true,
-              "removals": [
-                {
-                  "constraint": {
-                    "kind": "constraint",
-                    "index": 4452,
-                    "name": "skill_certified_0_night"
-                  },
-                  "status": "OPTIMAL"
-                }
-              ],
-              "minimal": true,
-              "unfinished": [],
-              "time_limit_reached": false
-            }
-          },
+          "certificate": {},
           "check": {},
           "code": "G6_E_OPTIM_INFEASIBLE",
-          "reason": "CP-SAT reports INFEASIBLE (the solver's own proof, which G6 does not independently re-derive). These rules cannot all hold together: skill_certified_0_night; relax one. (a) A fresh solve of this set alone with variable bounds was INFEASIBLE. (b) minimal: removing each member made the set feasible in a fresh solve within the time limit.",
-          "elapsed_s": 0.643638,
+          "reason": "CP-SAT proved that no assignment meets every constraint (its proof, which G6 does not re-check)",
+          "elapsed_s": 1.816743,
           "completion_state": "blocked-escalated",
           "warning_card": {
             "code": "G6_E_OPTIM_INFEASIBLE",
-            "message": "CP-SAT reports INFEASIBLE (the solver's own proof, which G6 does not independently re-derive). These rules cannot all hold together: skill_certified_0_night; relax one. (a) A fresh solve of this set alone with variable bounds was INFEASIBLE. (b) minimal: removing each member made the set feasible in a fresh solve within the time limit.",
+            "message": "CP-SAT proved that no assignment meets every constraint (its proof, which G6 does not re-check)",
             "suggested_action": "No answer meets every constraint. Relax or correct the constraints that conflict, then run it again.",
             "severity": "blocked",
-            "why": "CP-SAT reports INFEASIBLE (the solver's own proof, which G6 does not independently re-derive). These rules cannot all hold together: skill_certified_0_night; relax one. (a) A fresh solve of this set alone with variable bounds was INFEASIBLE. (b) minimal: removing each member made the set feasible in a fresh solve within the time limit.",
+            "why": "CP-SAT proved that no assignment meets every constraint (its proof, which G6 does not re-check)",
             "risks": [],
             "verified": false,
             "next_step": "No answer meets every constraint. Relax or correct the constraints that conflict, then run it again."
@@ -78,33 +52,7 @@
               "gap": null,
               "relative_gap": null,
               "check": {},
-              "certificate": {
-                "infeasibility": {
-                  "constraints": [
-                    {
-                      "kind": "constraint",
-                      "index": 4452,
-                      "name": "skill_certified_0_night"
-                    }
-                  ],
-                  "core_status": "INFEASIBLE",
-                  "subset_status": "INFEASIBLE",
-                  "subset_infeasible": true,
-                  "removals": [
-                    {
-                      "constraint": {
-                        "kind": "constraint",
-                        "index": 4452,
-                        "name": "skill_certified_0_night"
-                      },
-                      "status": "OPTIMAL"
-                    }
-                  ],
-                  "minimal": true,
-                  "unfinished": [],
-                  "time_limit_reached": false
-                }
-              },
+              "certificate": {},
               "problem": {
                 "variables": 2524,
                 "constraints": 4850,
@@ -114,9 +62,9 @@
                 "time_limit_s": 60.0,
                 "all_different": 0
               },
-              "elapsed_s": 0.643638,
+              "elapsed_s": 1.816743,
               "code": "G6_E_OPTIM_INFEASIBLE",
-              "reason": "CP-SAT reports INFEASIBLE (the solver's own proof, which G6 does not independently re-derive). These rules cannot all hold together: skill_certified_0_night; relax one. (a) A fresh solve of this set alone with variable bounds was INFEASIBLE. (b) minimal: removing each member made the set feasible in a fresh solve within the time limit."
+              "reason": "CP-SAT proved that no assignment meets every constraint (its proof, which G6 does not re-check)"
             }
           ],
           "request_id": "",
@@ -126,12 +74,12 @@
         "reliability_label": "blocked-escalated",
         "warning_card": {
           "code": "G6_E_OPTIM_INFEASIBLE",
-          "message": "CP-SAT reports INFEASIBLE (the solver's own proof, which G6 does not independently re-derive). These rules cannot all hold together: skill_certified_0_night; relax one. (a) A fresh solve of this set alone with variable bounds was INFEASIBLE. (b) minimal: removing each member made the set feasible in a fresh solve within the time limit.",
+          "message": "CP-SAT proved that no assignment meets every constraint (its proof, which G6 does not re-check)",
           "suggested_action": "No answer meets every constraint. Relax or correct the constraints that conflict, then run it again.",
           "severity": "blocked",
-          "why": "CP-SAT reports INFEASIBLE (the solver's own proof, which G6 does not independently re-derive). These rules cannot all hold together: skill_certified_0_night; relax one. (a) A fresh solve of this set alone with variable bounds was INFEASIBLE. (b) minimal: removing each member made the set feasible in a fresh solve within the time limit.",
+          "why": "CP-SAT proved that no assignment meets every constraint (its proof, which G6 does not re-check)",
           "risks": [
-            "CP-SAT reports INFEASIBLE (the solver's own proof, which G6 does not independently re-derive). These rules cannot all hold together: skill_certified_0_night; relax one. (a) A fresh solve of this set alone with variable bounds was INFEASIBLE. (b) minimal: removing each member made the set feasible in a fresh solve within the time limit."
+            "CP-SAT proved that no assignment meets every constraint (its proof, which G6 does not re-check)"
           ],
           "verified": false,
           "next_step": "No answer meets every constraint. Relax or correct the constraints that conflict, then run it again."
@@ -150,33 +98,7 @@
             "gap": null,
             "relative_gap": null,
             "check": {},
-            "certificate": {
-              "infeasibility": {
-                "constraints": [
-                  {
-                    "kind": "constraint",
-                    "index": 4452,
-                    "name": "skill_certified_0_night"
-                  }
-                ],
-                "core_status": "INFEASIBLE",
-                "subset_status": "INFEASIBLE",
-                "subset_infeasible": true,
-                "removals": [
-                  {
-                    "constraint": {
-                      "kind": "constraint",
-                      "index": 4452,
-                      "name": "skill_certified_0_night"
-                    },
-                    "status": "OPTIMAL"
-                  }
-                ],
-                "minimal": true,
-                "unfinished": [],
-                "time_limit_reached": false
-              }
-            },
+            "certificate": {},
             "problem": {
               "variables": 2524,
               "constraints": 4850,
@@ -186,26 +108,26 @@
               "time_limit_s": 60.0,
               "all_different": 0
             },
-            "elapsed_s": 0.643638,
+            "elapsed_s": 1.816743,
             "code": "G6_E_OPTIM_INFEASIBLE",
-            "reason": "CP-SAT reports INFEASIBLE (the solver's own proof, which G6 does not independently re-derive). These rules cannot all hold together: skill_certified_0_night; relax one. (a) A fresh solve of this set alone with variable bounds was INFEASIBLE. (b) minimal: removing each member made the set feasible in a fresh solve within the time limit."
+            "reason": "CP-SAT proved that no assignment meets every constraint (its proof, which G6 does not re-check)"
           }
         ],
         "egress_notice": [],
-        "request_id": "32c4b14ee52f",
+        "request_id": "90789c7ed532",
         "task_id": "",
         "run_id": "",
         "degraded": true,
-        "degradation_reason": "CP-SAT reports INFEASIBLE (the solver's own proof, which G6 does not independently re-derive). These rules cannot all hold together: skill_certified_0_night; relax one. (a) A fresh solve of this set alone with variable bounds was INFEASIBLE. (b) minimal: removing each member made the set feasible in a fresh solve within the time limit.",
+        "degradation_reason": "CP-SAT proved that no assignment meets every constraint (its proof, which G6 does not re-check)",
         "known_limitations": [],
         "missing_checks": [],
         "recommended_next_steps": [],
         "risk_level": "",
         "confidence": null,
-        "block_reason": "CP-SAT reports INFEASIBLE (the solver's own proof, which G6 does not independently re-derive). These rules cannot all hold together: skill_certified_0_night; relax one. (a) A fresh solve of this set alone with variable bounds was INFEASIBLE. (b) minimal: removing each member made the set feasible in a fresh solve within the time limit.",
+        "block_reason": "CP-SAT proved that no assignment meets every constraint (its proof, which G6 does not re-check)",
         "required_human_decision": "No answer meets every constraint. Relax or correct the constraints that conflict, then run it again.",
         "evidence_collected": [
-          "{\"bound\": null, \"certificate\": {\"infeasibility\": {\"constraints\": [{\"index\": 4452, \"kind\": \"constraint\", \"name\": \"skill_certified_0_night\"}], \"core_status\": \"INFEASIBLE\", \"minimal\": true, \"removals\": [{\"constraint\": {\"index\": 4452, \"kind\": \"constraint\", \"name\": \"skill_certified_0_night\"}, \"status\": \"OPTIMAL\"}], \"subset_infeasible\": true, \"subset_status\": \"INFEASIBLE\", \"time_limit_reached\": false, \"unfinished\": []}}, \"check\": {}, \"code\": \"G6_E_OPTIM_INFEASIBLE\", \"elapsed_s\": 0.643638, \"engine\": \"OR-Tools CP-SAT\", \"engine_version\": \"9.15.6755\", \"external_solver_ran\": true, \"gap\": null, \"kind\": \"optimisation_check\", \"objective\": null, \"operation\": \"solve_cp\", \"optimal\": null, \"problem\": {\"all_different\": 0, \"constraints\": 4850, \"integer_variables\": 0, \"nonzeros\": 36786, \"sense\": \"minimise\", \"time_limit_s\": 60.0, \"variables\": 2524}, \"reason\": \"CP-SAT reports INFEASIBLE (the solver's own proof, which G6 does not independently re-derive). These rules cannot all hold together: skill_certified_0_night; relax one. (a) A fresh solve of this set alone with variable bounds was INFEASIBLE. (b) minimal: removing each member made the set feasible in a fresh solve within the time limit.\", \"relative_gap\": null, \"status\": \"INFEASIBLE\"}"
+          "{\"bound\": null, \"certificate\": {}, \"check\": {}, \"code\": \"G6_E_OPTIM_INFEASIBLE\", \"elapsed_s\": 1.816743, \"engine\": \"OR-Tools CP-SAT\", \"engine_version\": \"9.15.6755\", \"external_solver_ran\": true, \"gap\": null, \"kind\": \"optimisation_check\", \"objective\": null, \"operation\": \"solve_cp\", \"optimal\": null, \"problem\": {\"all_different\": 0, \"constraints\": 4850, \"integer_variables\": 0, \"nonzeros\": 36786, \"sense\": \"minimise\", \"time_limit_s\": 60.0, \"variables\": 2524}, \"reason\": \"CP-SAT proved that no assignment meets every constraint (its proof, which G6 does not re-check)\", \"relative_gap\": null, \"status\": \"INFEASIBLE\"}"
         ],
         "safe_next_action": "No answer meets every constraint. Relax or correct the constraints that conflict, then run it again.",
         "rollback_or_containment": "The operation was blocked before any state change; no rollback is required."
@@ -226,44 +148,18 @@
       "gap": null,
       "relative_gap": null,
       "solution": {},
-      "certificate": {
-        "infeasibility": {
-          "constraints": [
-            {
-              "kind": "constraint",
-              "index": 4452,
-              "name": "skill_certified_0_night"
-            }
-          ],
-          "core_status": "INFEASIBLE",
-          "subset_status": "INFEASIBLE",
-          "subset_infeasible": true,
-          "removals": [
-            {
-              "constraint": {
-                "kind": "constraint",
-                "index": 4452,
-                "name": "skill_certified_0_night"
-              },
-              "status": "OPTIMAL"
-            }
-          ],
-          "minimal": true,
-          "unfinished": [],
-          "time_limit_reached": false
-        }
-      },
+      "certificate": {},
       "check": {},
       "code": "G6_E_OPTIM_INFEASIBLE",
-      "reason": "CP-SAT reports INFEASIBLE (the solver's own proof, which G6 does not independently re-derive). These rules cannot all hold together: skill_certified_0_night; relax one. (a) A fresh solve of this set alone with variable bounds was INFEASIBLE. (b) minimal: removing each member made the set feasible in a fresh solve within the time limit.",
-      "elapsed_s": 0.643638,
+      "reason": "CP-SAT proved that no assignment meets every constraint (its proof, which G6 does not re-check)",
+      "elapsed_s": 1.816743,
       "completion_state": "blocked-escalated",
       "warning_card": {
         "code": "G6_E_OPTIM_INFEASIBLE",
-        "message": "CP-SAT reports INFEASIBLE (the solver's own proof, which G6 does not independently re-derive). These rules cannot all hold together: skill_certified_0_night; relax one. (a) A fresh solve of this set alone with variable bounds was INFEASIBLE. (b) minimal: removing each member made the set feasible in a fresh solve within the time limit.",
+        "message": "CP-SAT proved that no assignment meets every constraint (its proof, which G6 does not re-check)",
         "suggested_action": "No answer meets every constraint. Relax or correct the constraints that conflict, then run it again.",
         "severity": "blocked",
-        "why": "CP-SAT reports INFEASIBLE (the solver's own proof, which G6 does not independently re-derive). These rules cannot all hold together: skill_certified_0_night; relax one. (a) A fresh solve of this set alone with variable bounds was INFEASIBLE. (b) minimal: removing each member made the set feasible in a fresh solve within the time limit.",
+        "why": "CP-SAT proved that no assignment meets every constraint (its proof, which G6 does not re-check)",
         "risks": [],
         "verified": false,
         "next_step": "No answer meets every constraint. Relax or correct the constraints that conflict, then run it again."
@@ -282,33 +178,7 @@
           "gap": null,
           "relative_gap": null,
           "check": {},
-          "certificate": {
-            "infeasibility": {
-              "constraints": [
-                {
-                  "kind": "constraint",
-                  "index": 4452,
-                  "name": "skill_certified_0_night"
-                }
-              ],
-              "core_status": "INFEASIBLE",
-              "subset_status": "INFEASIBLE",
-              "subset_infeasible": true,
-              "removals": [
-                {
-                  "constraint": {
-                    "kind": "constraint",
-                    "index": 4452,
-                    "name": "skill_certified_0_night"
-                  },
-                  "status": "OPTIMAL"
-                }
-              ],
-              "minimal": true,
-              "unfinished": [],
-              "time_limit_reached": false
-            }
-          },
+          "certificate": {},
           "problem": {
             "variables": 2524,
             "constraints": 4850,
@@ -318,9 +188,9 @@
             "time_limit_s": 60.0,
             "all_different": 0
           },
-          "elapsed_s": 0.643638,
+          "elapsed_s": 1.816743,
           "code": "G6_E_OPTIM_INFEASIBLE",
-          "reason": "CP-SAT reports INFEASIBLE (the solver's own proof, which G6 does not independently re-derive). These rules cannot all hold together: skill_certified_0_night; relax one. (a) A fresh solve of this set alone with variable bounds was INFEASIBLE. (b) minimal: removing each member made the set feasible in a fresh solve within the time limit."
+          "reason": "CP-SAT proved that no assignment meets every constraint (its proof, which G6 does not re-check)"
         }
       ],
       "request_id": "",
@@ -330,12 +200,12 @@
     "reliability_label": "blocked-escalated",
     "warning_card": {
       "code": "G6_E_OPTIM_INFEASIBLE",
-      "message": "CP-SAT reports INFEASIBLE (the solver's own proof, which G6 does not independently re-derive). These rules cannot all hold together: skill_certified_0_night; relax one. (a) A fresh solve of this set alone with variable bounds was INFEASIBLE. (b) minimal: removing each member made the set feasible in a fresh solve within the time limit.",
+      "message": "CP-SAT proved that no assignment meets every constraint (its proof, which G6 does not re-check)",
       "suggested_action": "No answer meets every constraint. Relax or correct the constraints that conflict, then run it again.",
       "severity": "blocked",
-      "why": "CP-SAT reports INFEASIBLE (the solver's own proof, which G6 does not independently re-derive). These rules cannot all hold together: skill_certified_0_night; relax one. (a) A fresh solve of this set alone with variable bounds was INFEASIBLE. (b) minimal: removing each member made the set feasible in a fresh solve within the time limit.",
+      "why": "CP-SAT proved that no assignment meets every constraint (its proof, which G6 does not re-check)",
       "risks": [
-        "CP-SAT reports INFEASIBLE (the solver's own proof, which G6 does not independently re-derive). These rules cannot all hold together: skill_certified_0_night; relax one. (a) A fresh solve of this set alone with variable bounds was INFEASIBLE. (b) minimal: removing each member made the set feasible in a fresh solve within the time limit."
+        "CP-SAT proved that no assignment meets every constraint (its proof, which G6 does not re-check)"
       ],
       "verified": false,
       "next_step": "No answer meets every constraint. Relax or correct the constraints that conflict, then run it again."
@@ -354,33 +224,7 @@
         "gap": null,
         "relative_gap": null,
         "check": {},
-        "certificate": {
-          "infeasibility": {
-            "constraints": [
-              {
-                "kind": "constraint",
-                "index": 4452,
-                "name": "skill_certified_0_night"
-              }
-            ],
-            "core_status": "INFEASIBLE",
-            "subset_status": "INFEASIBLE",
-            "subset_infeasible": true,
-            "removals": [
-              {
-                "constraint": {
-                  "kind": "constraint",
-                  "index": 4452,
-                  "name": "skill_certified_0_night"
-                },
-                "status": "OPTIMAL"
-              }
-            ],
-            "minimal": true,
-            "unfinished": [],
-            "time_limit_reached": false
-          }
-        },
+        "certificate": {},
         "problem": {
           "variables": 2524,
           "constraints": 4850,
@@ -390,26 +234,26 @@
           "time_limit_s": 60.0,
           "all_different": 0
         },
-        "elapsed_s": 0.643638,
+        "elapsed_s": 1.816743,
         "code": "G6_E_OPTIM_INFEASIBLE",
-        "reason": "CP-SAT reports INFEASIBLE (the solver's own proof, which G6 does not independently re-derive). These rules cannot all hold together: skill_certified_0_night; relax one. (a) A fresh solve of this set alone with variable bounds was INFEASIBLE. (b) minimal: removing each member made the set feasible in a fresh solve within the time limit."
+        "reason": "CP-SAT proved that no assignment meets every constraint (its proof, which G6 does not re-check)"
       }
     ],
     "egress_notice": [],
-    "request_id": "32c4b14ee52f",
+    "request_id": "90789c7ed532",
     "task_id": "",
     "run_id": "",
     "degraded": true,
-    "degradation_reason": "CP-SAT reports INFEASIBLE (the solver's own proof, which G6 does not independently re-derive). These rules cannot all hold together: skill_certified_0_night; relax one. (a) A fresh solve of this set alone with variable bounds was INFEASIBLE. (b) minimal: removing each member made the set feasible in a fresh solve within the time limit.",
+    "degradation_reason": "CP-SAT proved that no assignment meets every constraint (its proof, which G6 does not re-check)",
     "known_limitations": [],
     "missing_checks": [],
     "recommended_next_steps": [],
     "risk_level": "",
     "confidence": null,
-    "block_reason": "CP-SAT reports INFEASIBLE (the solver's own proof, which G6 does not independently re-derive). These rules cannot all hold together: skill_certified_0_night; relax one. (a) A fresh solve of this set alone with variable bounds was INFEASIBLE. (b) minimal: removing each member made the set feasible in a fresh solve within the time limit.",
+    "block_reason": "CP-SAT proved that no assignment meets every constraint (its proof, which G6 does not re-check)",
     "required_human_decision": "No answer meets every constraint. Relax or correct the constraints that conflict, then run it again.",
     "evidence_collected": [
-      "{\"bound\": null, \"certificate\": {\"infeasibility\": {\"constraints\": [{\"index\": 4452, \"kind\": \"constraint\", \"name\": \"skill_certified_0_night\"}], \"core_status\": \"INFEASIBLE\", \"minimal\": true, \"removals\": [{\"constraint\": {\"index\": 4452, \"kind\": \"constraint\", \"name\": \"skill_certified_0_night\"}, \"status\": \"OPTIMAL\"}], \"subset_infeasible\": true, \"subset_status\": \"INFEASIBLE\", \"time_limit_reached\": false, \"unfinished\": []}}, \"check\": {}, \"code\": \"G6_E_OPTIM_INFEASIBLE\", \"elapsed_s\": 0.643638, \"engine\": \"OR-Tools CP-SAT\", \"engine_version\": \"9.15.6755\", \"external_solver_ran\": true, \"gap\": null, \"kind\": \"optimisation_check\", \"objective\": null, \"operation\": \"solve_cp\", \"optimal\": null, \"problem\": {\"all_different\": 0, \"constraints\": 4850, \"integer_variables\": 0, \"nonzeros\": 36786, \"sense\": \"minimise\", \"time_limit_s\": 60.0, \"variables\": 2524}, \"reason\": \"CP-SAT reports INFEASIBLE (the solver's own proof, which G6 does not independently re-derive). These rules cannot all hold together: skill_certified_0_night; relax one. (a) A fresh solve of this set alone with variable bounds was INFEASIBLE. (b) minimal: removing each member made the set feasible in a fresh solve within the time limit.\", \"relative_gap\": null, \"status\": \"INFEASIBLE\"}"
+      "{\"bound\": null, \"certificate\": {}, \"check\": {}, \"code\": \"G6_E_OPTIM_INFEASIBLE\", \"elapsed_s\": 1.816743, \"engine\": \"OR-Tools CP-SAT\", \"engine_version\": \"9.15.6755\", \"external_solver_ran\": true, \"gap\": null, \"kind\": \"optimisation_check\", \"objective\": null, \"operation\": \"solve_cp\", \"optimal\": null, \"problem\": {\"all_different\": 0, \"constraints\": 4850, \"integer_variables\": 0, \"nonzeros\": 36786, \"sense\": \"minimise\", \"time_limit_s\": 60.0, \"variables\": 2524}, \"reason\": \"CP-SAT proved that no assignment meets every constraint (its proof, which G6 does not re-check)\", \"relative_gap\": null, \"status\": \"INFEASIBLE\"}"
     ],
     "safe_next_action": "No answer meets every constraint. Relax or correct the constraints that conflict, then run it again.",
     "rollback_or_containment": "The operation was blocked before any state change; no rollback is required."
@@ -419,37 +263,15 @@
   "payload_bytes": 727582,
   "clash": {
     "author_identified": true,
-    "g6_named_conflicting_set": true,
-    "named_members": [
-      {
-        "kind": "constraint",
-        "index": 4452,
-        "name": "skill_certified_0_night"
-      }
-    ],
-    "subset_status": "INFEASIBLE",
-    "subset_infeasible": true,
-    "minimal": true,
-    "removals": [
-      {
-        "constraint": {
-          "kind": "constraint",
-          "index": 4452,
-          "name": "skill_certified_0_night"
-        },
-        "status": "OPTIMAL"
-      }
-    ],
-    "unfinished": [],
-    "time_limit_reached": false,
+    "g6_named_conflicting_set": false,
     "removed_row": "skill_certified_0_night",
     "explanation": "First night needs one certified nurse, but all certified nurses are unavailable for that shift.",
-    "proof_scope": "G6's returned subset and removal checks use fresh CP-SAT solves with variable bounds; this is not a replayable proof log or an independent derivation of CP-SAT's proof."
+    "proof_scope": "G6 preserves CP-SAT INFEASIBLE status/reason, not a replayable proof log or unsat core."
   },
   "relaxed": {
     "status": "OPTIMAL",
-    "wall_seconds": 0.26428870000000004,
-    "solver_response": "CpSolverResponse summary:\nstatus: OPTIMAL\nobjective: 0\nbest_bound: 0\nintegers: 2088\nbooleans: 2092\nconflicts: 4002\nbranches: 35354\npropagations: 186353\ninteger_propagations: 114689\nrestarts: 17\nlp_iterations: 0\nwalltime: 0.264289\nusertime: 0.264289\ndeterministic_time: 1.06963\ngap_integral: 0\nsolution_fingerprint: 0x91b67c1c625479f4\n",
+    "wall_seconds": 0.3395844,
+    "solver_response": "CpSolverResponse summary:\nstatus: OPTIMAL\nobjective: 0\nbest_bound: 0\nintegers: 2088\nbooleans: 2092\nconflicts: 4002\nbranches: 35354\npropagations: 186353\ninteger_propagations: 114689\nrestarts: 17\nlp_iterations: 0\nwalltime: 0.339584\nusertime: 0.339585\ndeterministic_time: 1.17644\ngap_integral: 0\nsolution_fingerprint: 0x91b67c1c625479f4\n",
     "removed_rows": [
       "skill_certified_0_night"
     ],

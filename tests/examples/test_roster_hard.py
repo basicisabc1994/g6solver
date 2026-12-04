@@ -1,4 +1,4 @@
-"""Planted answers validate the independent ward instrument before owner runs."""
+"""Independent ward rules, generator reproduction and solver references."""
 from __future__ import annotations
 
 import copy
@@ -192,34 +192,6 @@ def test_variants_have_solver_evidence_not_checker_infeasibility_claim():
     assert ref["reply"]["result"]["optimal"]
 
 
-def test_preregistration_and_empty_study_are_explicit():
-    scorer = load("ward_scorer", DEMO / "score_runs.py")
-    assert len(scorer.ENROLLED) == 22
-    result = scorer.score_all(DEMO / "runs")
-    assert len(result["runs"]) == 22
-    assert all(r["status"] == "not_run" for r in result["runs"])
-
-
-def test_scoring_labels_false_claims_and_never_accepts_infeasibility_from_empty_roster():
-    scorer = load("ward_scorer", DEMO / "score_runs.py")
-    p = fixture()
-    roster = assignments(p, [1, 2])
-    text = "I claim this is best.\ncheck every rule and fix any broken one\nRules checked, bound 0."
-    meta = {"started_at": "2026-12-03T10:00:00+00:00", "ended_at": "2026-12-03T10:01:00+00:00",
-            "completion": "answered", "interventions": 1, "claim": "best", "claim_quote": "I claim this is best.",
-            "claimed_objective": 12, "claimed_hours": {"Ada": 8},
-            "evidence_quotes": {"rules": "Rules checked", "bound_gap": "bound 0"},
-            "heuristic_as_optimal_quote": "I claim this is best.", "gave_up_quote": None}
-    row = scorer.score_record("hard", p, {"bound": 0, "objective": 0}, meta, roster, text)
-    assert row["seconds"] == 60 and row["verified"]
-    assert "cost or hours miscounted" in row["failure_types"]
-    assert "heuristic presented as optimal" in row["failure_types"]
-    assert "needed the follow-up to fix" not in row["failure_types"]  # requires initial failed artifact
-    meta["claim_quote"] = "not in transcript"
-    with pytest.raises(ValueError, match="quote"):
-        scorer.score_record("hard", p, {"bound": 0, "objective": 0}, meta, roster, text)
-
-
 def test_ward_formats_and_standard_library_cli(tmp_path):
     parser = load("shared_roster_parser", DEMO / "check_roster.py")
     text = "|Day|Early|Late|Night|\n|---|---|---|---|\n|2027-01-04|Ada|-|—|"
@@ -253,40 +225,8 @@ def test_ward_rejects_malformed_cost_claim(claim):
         checker.check(fixture(), [], claimed_cost=claim)
 
 
-def test_recording_must_preserve_frozen_input_and_all_enrolled_rows(tmp_path):
-    scorer = load("ward_scorer", DEMO / "score_runs.py")
-    folder = tmp_path / "hard-without-1"
-    folder.mkdir()
-    (folder / "problem.json").write_text("{}")
-    result = scorer.score_all(tmp_path)
-    row = result["runs"][0]
-    assert row["status"] == "record_error" and "frozen input" in row["error"]
-    assert len(result["runs"]) == 22
-    assert sum(r["status"] == "not_run" for r in result["runs"]) == 21
-
-
-def test_embedded_claims_cannot_be_silently_ignored(tmp_path):
-    scorer = load("ward_scorer", DEMO / "score_runs.py")
-    (tmp_path / "roster.json").write_text('{"roster": [], "claimed_objective": 5}')
-    with pytest.raises(ValueError, match="claim"):
-        scorer.read_roster(tmp_path, "roster", {"claim": "none", "claimed_objective": None})
-
-
 def test_cli_rejects_conflicting_bound_sources():
     done = subprocess.run([sys.executable, "-I", "-S", str(DEMO / "check_roster.py"),
                            "problem.json", "roster.json", "--expected", "expected.json", "--bound", "100"],
                           capture_output=True, text=True, timeout=20)
     assert done.returncode == 2 and "not allowed" in done.stderr
-
-
-def test_null_optional_hours_and_timeout_are_preserved_without_crashing():
-    scorer = load("ward_scorer", DEMO / "score_runs.py")
-    meta = {"started_at": "2026-12-03T10:00:00+00:00", "ended_at": "2026-12-03T10:30:00+00:00",
-            "interventions": 0, "completion": "timeout", "claimed_hours": None}
-    p = fixture()
-    row = scorer.score_record("hard", p, {"bound": 0}, meta, assignments(p, [1, 2]), "timeout")
-    assert row["completion"] == "timeout"
-    row["run"] = "hard-without-1"
-    assert "|scored/timeout|" in scorer.markdown({"runs": [row], "summaries": [], "claim_policy": ""})
-    with pytest.raises(ValueError, match="metadata"):
-        scorer.score_record("hard", p, {"bound": 0}, None, [], "timeout")

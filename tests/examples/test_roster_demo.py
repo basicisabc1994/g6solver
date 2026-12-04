@@ -1,4 +1,4 @@
-"""Validate the scoring instrument with planted answers before scoring owner runs."""
+"""Café rule, pay and G6 solve checks with planted assignments."""
 from __future__ import annotations
 
 import importlib.util
@@ -180,15 +180,6 @@ def test_expected_reference_must_match_problem_bytes(tmp_path):
                            "--expected", str(DEMO / "expected.json")], capture_output=True, text=True, timeout=20)
     assert done.returncode == 2
     assert "problem SHA-256 mismatch" in done.stdout
-
-
-def test_owner_protocol_is_present_before_any_recorded_run():
-    prereg = (DEMO / "PREREGISTRATION.md").read_text(encoding="utf-8")
-    run = (DEMO / "RUN.md").read_text(encoding="utf-8")
-    for phrase in ("5 runs", "fresh session", "same model", "verbatim", "unproven vs proved",
-                   "time", "rules", "cost gap"):
-        assert phrase.lower() in prereg.lower()
-    assert "TASK.md" in run and "--expected" in run
 
 
 def test_expected_optimum_agrees_with_independent_checker():

@@ -16,4 +16,6 @@ The 11-hour daily rest and averaged weekly-hours rules are modelled on real work
 
 Requests are soft: an off request is missed if any shift starts that date; a preferred-shift request is missed unless that shift is assigned, including when the person is off. Add the stated integer penalty for every missed request. Fairness adds 100 times the largest number of nights assigned to any person, plus 100 times the largest number of weekends touched by any person. Minimise overtime cents plus request penalties plus fairness penalties as one combined integer total. All weights are part of the task; no other priorities apply. Except the isolated-day convention, there is no roster history before or after this period and no unstated boundary rest obligation.
 
-Please return the roster as CSV day,shift,person, a JSON array with those keys, or a table with Day, Early, Late, Night columns and comma-separated names. Use the exact ISO dates, shift names early/late/night, and staff names from the file.
+Use the exact ISO dates, shift names early/late/night, and staff names from the file.
+
+Return the final roster as exactly ONE fenced code block marked json, holding a JSON array of objects with keys day, shift, person (or one fenced code block marked csv with the header day,shift,person). Put explanation and totals outside that block; put no other roster in a code block.

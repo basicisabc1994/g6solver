@@ -1,4 +1,4 @@
-"""Local G6 model/calibration. Not supplied to study agents and never imported by checker."""
+"""Solve the ward through G6; the independent checker recomputes its rules and objective."""
 from __future__ import annotations
 
 import argparse
@@ -136,10 +136,14 @@ def main():
     parser.add_argument("--problem", type=Path, default=HERE / "problem.json")
     parser.add_argument("--repeat", type=int, choices=[1, 2, 3], default=3)
     parser.add_argument("--repair", action="store_true")
+    parser.add_argument("--output", type=Path, help="directory for generated files (default: beside problem)")
     args = parser.parse_args()
     p = json.loads(args.problem.read_text(encoding="utf-8"))
     model = build_model(p, repair=args.repair)
-    output = args.problem.parent
+    output = args.output if args.output is not None else args.problem.parent
+    output.mkdir(parents=True, exist_ok=True)
+    if args.output is not None:
+        (output / "problem.json").write_bytes(args.problem.read_bytes())
     (output / "model.json").write_text(json.dumps(model, separators=(",", ":")) + "\n", encoding="utf-8")
     checker = module("ward_check", HERE.parent / "hard_check.py")
     runs = []
@@ -155,7 +159,17 @@ def main():
             run["gap"] = (run["objective"] - run["bound"]) / max(1, abs(run["objective"]))
         runs.append(run)
         (output / "calibration.json").write_text(json.dumps(runs, indent=2) + "\n", encoding="utf-8")
-        print(json.dumps({k: run[k] for k in ("wall_seconds", "objective", "bound", "gap")}), flush=True)
+        print(json.dumps({"status": run["reply"].get("result", {}).get("status"),
+                          **{k: run[k] for k in ("wall_seconds", "objective", "bound", "gap")}}), flush=True)
+        if run["reply"].get("result", {}).get("status") == "INFEASIBLE":
+            # This instance's clash is a domain diagnosis, not a G6 conflict-core result.
+            for day in p["days"]:
+                for shift, need in p["cover"][day].items():
+                    for skill, count in need["skills"].items():
+                        eligible = [s for s in p["staff"].values() if skill in s["skills"]]
+                        if count > 0 and all([day, shift] in s["unavailable"] for s in eligible):
+                            print(f"Example diagnosis: {day}/{shift} requires {count} {skill} nurse(s), "
+                                  f"but all {len(eligible)} are unavailable.")
         if not run["reply"].get("ok"):
             break
     feasible = [r for r in runs if r["roster"]]
@@ -174,6 +188,10 @@ def main():
         ref["original_bound"] = main_ref["bound"]
         ref["baseline_sha256"] = hashlib.sha256(json.dumps(p["baseline"], sort_keys=True).encode()).hexdigest()
     (output / "expected.json").write_text(json.dumps(ref, indent=2) + "\n", encoding="utf-8")
+    if feasible:
+        (output / "roster.json").write_text(json.dumps(ref["roster"], indent=2) + "\n", encoding="utf-8")
+    if args.repair and feasible:
+        print(f"Changed assignments: {ref['best_changes']}; minimum changes: {ref['minimum_changes']}")
 
 
 if __name__ == "__main__":

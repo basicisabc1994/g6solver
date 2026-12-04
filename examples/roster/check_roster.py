@@ -8,6 +8,7 @@ import io
 import importlib.util
 import json
 import re
+import unicodedata
 from collections import Counter
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
@@ -26,16 +27,41 @@ def money(value):
         raise ValueError("invalid money") from exc
 
 
+def json_enclosed(text):
+    """Whether one outer JSON container encloses all text, even if its syntax is bad."""
+    stack = []
+    quoted = escaped = False
+    for index, char in enumerate(text):
+        if quoted:
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == '"':
+                quoted = False
+        elif char == '"':
+            quoted = True
+        elif char in "[{":
+            stack.append(char)
+        elif char in "]}":
+            if not stack or stack.pop() != ("[" if char == "]" else "{"):
+                return False
+            if not stack:
+                return index == len(text) - 1
+    return False
+
+
 def parse_roster(text):
     """Read one CSV/JSON roster or one Markdown table, preserving duplicate rows.
 
-    Markdown may have surrounding prose; claims in prose are recorded by the owner,
-    never guessed here. A malformed table is an error, not a partial roster.
+    Markdown may have surrounding prose; claims in prose are never guessed here.
+    A malformed table is an error, not a partial roster.
     """
     if not isinstance(text, str):
         raise ValueError("roster must be text")
     text = text.strip().lstrip("\ufeff")
     claims = {}
+    json_document = False
     if text.startswith(("[", "{")):
         def object_fields(pairs):
             fields = {}
@@ -50,9 +76,15 @@ def parse_roster(text):
 
         try:
             data = json.loads(text, object_pairs_hook=object_fields, parse_constant=invalid_constant)
+            json_document = True
+        except json.JSONDecodeError as exc:
+            # A Markdown link prefix is not a JSON document. Enclosed JSON stays strict.
+            if json_enclosed(text):
+                raise ValueError(str(exc)) from exc
         except Exception as exc:
             # Decoder failures (including recursion/resource limits) are input errors.
             raise ValueError(str(exc)) from exc
+    if json_document:
         if isinstance(data, dict):
             if set(data) - {"roster", "claimed_cost", "claimed_optimal", "claimed_objective"}:
                 raise ValueError("unknown JSON fields")
@@ -61,29 +93,35 @@ def parse_roster(text):
         if not isinstance(data, list):
             raise ValueError("JSON needs an array or a roster object")
         rows = data
-    elif any(line.strip().startswith("|") for line in text.splitlines()):
+    elif any(line.strip().startswith("|") or re.match(r"(?i)^day\s*\|", line.strip())
+             for line in text.splitlines()):
         supported = (["day", "shift", "person"], ["day", "shift", "people"],
                      ["day", "morning", "evening"], ["day", "early", "late", "night"])
-        tables, current = [], []
-        for line in [*text.splitlines(), ""]:
-            if line.strip().startswith("|"):
-                current.append([c.strip() for c in line.strip().removeprefix("|").removesuffix("|").split("|")])
-            elif current:
-                if "|" in line and [c.lower() for c in current[0]] in supported:
-                    raise ValueError("Markdown roster rows need a leading pipe")
-                tables.append(current)
-                current = []
-        matches = [table for table in tables if [c.lower() for c in table[0]] in supported]
+        lines = text.splitlines()
+        cells = [[c.strip() for c in line.strip().removeprefix("|").removesuffix("|").split("|")]
+                 for line in lines]
+        matches = [index for index in range(len(cells) - 1)
+                   if [c.lower() for c in cells[index]] in supported
+                   and ("|" in lines[index + 1]
+                        or (lines[index + 1] and all(
+                            c in ":_\u2212" or c.isspace() or unicodedata.category(c) == "Pd"
+                            for c in lines[index + 1])))]
         if len(matches) != 1:
             raise ValueError("expected exactly one supported roster table")
-        cells = matches[0]
-        if len(cells) < 2 or any(not re.fullmatch(r":?-+:?", c) for c in cells[1]):
-            raise ValueError("Markdown needs a header and separator")
-        header = [c.lower() for c in cells[0]]
-        if any(len(row) != len(header) for row in cells[1:]):
-            raise ValueError("Markdown needs exactly the header's number of columns")
+        start = matches[0]
+        header = [c.lower() for c in cells[start]]
+        if (len(cells[start + 1]) != len(header)
+                or not all(re.fullmatch(r":?-+:?", c) for c in cells[start + 1])):
+            raise ValueError("Markdown needs a valid separator with exactly the header's number of columns")
         rows = []
-        for values in cells[2:]:
+        end = start + 2
+        for index in range(start + 2, len(lines)):
+            if "|" not in lines[index]:
+                break
+            end = index + 1
+            values = cells[index]
+            if len(values) != len(header):
+                raise ValueError("Markdown needs exactly the header's number of columns")
             day, *rest = values
             if not day or (header[1] == "shift" and not rest[0]):
                 raise ValueError("Markdown needs nonempty day and shift")
@@ -93,6 +131,11 @@ def parse_roster(text):
                     continue
                 for person in people.split(","):
                     rows.append({"day": day, "shift": shift, "person": person.strip()})
+        widths = {len(h) for h in supported}
+        for index, values in enumerate(cells):
+            if (not start + 2 <= index < end and len(values) in widths
+                    and re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", values[0])):
+                raise ValueError("roster row outside the supported Markdown table")
     else:
         try:
             # strict=True alone still permits quotes inside unquoted fields.
@@ -121,6 +164,60 @@ def parse_roster(text):
     if "claimed_objective" in claims and (type(claims["claimed_objective"]) is not int or claims["claimed_objective"] < 0):
         raise ValueError("claimed_objective must be a nonnegative integer")
     return [{k: row[k].strip() for k in ("day", "shift", "person")} for row in rows], claims
+
+
+class RosterParseError(ValueError):
+    """An answer failed parsing, distinct from unreadable or ambiguous artifacts."""
+
+
+def parse_roster_artifact(text):
+    try:
+        roster, _claims = parse_roster(text)
+    except ValueError as exc:
+        raise RosterParseError(str(exc)) from exc
+    return roster
+
+
+def parse_answer(text):
+    """Extract one JSON/CSV roster from the answer, never a Markdown table."""
+    def structured(payload, kind):
+        payload = payload.strip().lstrip("\ufeff")
+        if kind == "json":
+            if not payload.startswith("[") or not json_enclosed(payload):
+                raise RosterParseError("JSON answer must be a bare roster array")
+        else:
+            try:
+                header = next(csv.reader(io.StringIO(payload), strict=True), None)
+            except csv.Error as exc:
+                raise RosterParseError(str(exc)) from exc
+            # Do not let the manual reader dispatch a CSV-labelled block to Markdown.
+            if header != ["day", "shift", "person"]:
+                raise RosterParseError("CSV header must be day,shift,person")
+            if any(line.strip().startswith("|") or re.match(r"(?i)^day\s*\|", line.strip())
+                   for line in payload.splitlines()):
+                raise RosterParseError("Markdown tables are not an accepted answer format")
+        return parse_roster_artifact(payload)
+
+    # Fence nesting is deliberately not interpreted (RUN.md): every line that opens a fence labelled json or csv starts
+    # a roster block, wherever it stands, and there must be exactly one, closed by a matching fence.
+    lines = text.lstrip("\ufeff").splitlines()
+    fences = [(i, m) for i, line in enumerate(lines)
+              if (m := re.fullmatch(r"( {0,3})(`{3,}|~{3,})[ \t]*([^ \t]*)(.*)", line))]
+    if not fences:
+        payload = text.strip().lstrip("\ufeff")
+        return structured(payload, "json" if payload.startswith("[") else "csv")
+    # The label is the whole first word of the info string, compared exactly: json/example is another label.
+    openers = [(i, m) for i, m in fences if m[3].lower() in ("json", "csv")]
+    if len(openers) != 1:
+        raise RosterParseError(f"expected exactly one fenced JSON/CSV roster block, found {len(openers)}")
+    start, opening = openers[0]
+    indent, fence, kind = len(opening[1]), opening[2], opening[3].lower()
+    closing = re.compile(r" {0,3}" + re.escape(fence[0]) + "{" + str(len(fence)) + r",}[ \t]*")
+    end = next((i for i in range(start + 1, len(lines)) if closing.fullmatch(lines[i])), None)
+    if end is None:
+        raise RosterParseError("the fenced JSON/CSV roster block is not closed")
+    body = [line[min(indent, len(line) - len(line.lstrip(" "))):] for line in lines[start + 1:end]]
+    return structured("\n".join(body), kind)
 
 
 def check(problem, roster, *, optimal_cost=None, optimal_spread=None, claimed_cost=None, claimed_optimal=None,
@@ -229,7 +326,8 @@ def plain_report(report, currency):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("problem", type=Path)
-    parser.add_argument("roster", type=Path)
+    parser.add_argument("roster", type=Path, nargs="?", help="roster file for a manual check")
+    parser.add_argument("--answer", type=Path, help="answer containing one JSON/CSV roster")
     reference = parser.add_mutually_exclusive_group()
     reference.add_argument("--optimal-cost")
     reference.add_argument("--expected", type=Path)
@@ -239,9 +337,18 @@ def main():
     parser.add_argument("--claimed-optimal", action="store_true", default=None)
     parser.add_argument("--json", action="store_true", help="emit a machine-readable report")
     args = parser.parse_args()
+    if (args.roster is None) == (args.answer is None):
+        parser.error("provide exactly one of roster or --answer")
     try:
         problem = json.loads(args.problem.read_text(encoding="utf-8-sig"))
-        roster, claims = parse_roster(args.roster.read_text(encoding="utf-8-sig"))
+        if args.answer is not None:
+            try:
+                roster = parse_answer(args.answer.read_text(encoding="utf-8-sig"))
+            except RosterParseError as exc:
+                raise ValueError(f"no valid roster returned: {exc}") from exc
+            claims = {}
+        else:
+            roster, claims = parse_roster(args.roster.read_text(encoding="utf-8-sig"))
         spread = None
         incumbent = None
         expected = None

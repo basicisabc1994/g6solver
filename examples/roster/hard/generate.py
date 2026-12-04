@@ -84,9 +84,10 @@ def main():
                 "Count each removed day/shift/person row and each added row as one change: replacing one nurse "
                 "with another is two changes. All other staff data, requests and rules are in problem.json. "
                 "Keeping changes to a minimum is the only repair priority; report the original overtime, "
-                "request and fairness totals for information. Return the complete revised roster, using CSV "
-                "day,shift,person, a JSON array with those keys, or a Day, Early, Late, Night table with "
-                "comma-separated names.\n")
+                "request and fairness totals for information.\n\n"
+                "Return the final roster as exactly ONE fenced code block marked json, holding a JSON array "
+                "of objects with keys day, shift, person (or one fenced code block marked csv with the header "
+                "day,shift,person). Put explanation and totals outside that block; put no other roster in a code block.\n")
         (args.output.parent / "TASK.md").write_text(task, encoding="utf-8")
 
 

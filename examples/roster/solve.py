@@ -1,6 +1,7 @@
-"""Reproduce expected.json using G6's local CP-SAT component; never used to score runs."""
+"""Solve the café through G6 and save its roster and full solver reference."""
 from __future__ import annotations
 
+import argparse
 import hashlib
 import json
 from decimal import Decimal
@@ -84,10 +85,15 @@ def solve(problem):
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--output", type=Path, default=HERE, help="directory for generated files")
+    args = parser.parse_args()
     problem_path = HERE / "problem.json"
     expected = solve(json.loads(problem_path.read_text(encoding="utf-8")))
     expected["problem_sha256"] = hashlib.sha256(problem_path.read_bytes()).hexdigest()
-    (HERE / "expected.json").write_text(json.dumps(expected, indent=2) + "\n", encoding="utf-8")
+    args.output.mkdir(parents=True, exist_ok=True)
+    (args.output / "expected.json").write_text(json.dumps(expected, indent=2) + "\n", encoding="utf-8")
+    (args.output / "roster.json").write_text(json.dumps(expected["roster"], indent=2) + "\n", encoding="utf-8")
     print(f"Checked G6 optimum: AUD {expected['optimal_cost']}; fairness spread {expected['optimal_spread']}")
 
 

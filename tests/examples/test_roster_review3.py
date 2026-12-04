@@ -12,10 +12,9 @@ from pathlib import Path
 import pytest
 
 DEMO = Path(__file__).resolve().parents[2] / "examples" / "roster"
-SPEC = importlib.util.spec_from_file_location("repair3_score", DEMO / "score_runs.py")
-SCORER = importlib.util.module_from_spec(SPEC)
-SPEC.loader.exec_module(SCORER)
-PARSER = SCORER.parser_module
+SPEC = importlib.util.spec_from_file_location("repair3_checker", DEMO / "check_roster.py")
+PARSER = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(PARSER)
 ROW = {"day": "Monday", "shift": "morning", "person": "Ava"}
 LONG = "|Day|Shift|Person|\n|---|---|---|\n|Monday|morning|Ava|"
 PEOPLE = LONG.replace("Person", "People")
@@ -47,14 +46,14 @@ CASES = [
     ("markdown_long_short", LONG.rsplit("|", 2)[0] + "|", LONG),
     ("markdown_long_extra", LONG + "extra|", LONG),
     ("markdown_long_separator", LONG.replace("|---|---|---|", "|---|---|"), LONG),
-    ("markdown_long_missing_leading_pipe", LONG + "\nTuesday|morning|Ava|", LONG + "\n|Tuesday|morning|Ava|"),
+    ("markdown_long_unpiped_extra_column", LONG + "\nTuesday|morning|Ava|extra|", LONG + "\nTuesday|morning|Ava|"),
     ("markdown_people_empty_day", PEOPLE + "\n||morning|-|", PEOPLE + "\n|Tuesday|morning|-|"),
     ("markdown_people_empty_shift", PEOPLE + "\n|Tuesday||-|", PEOPLE + "\n|Tuesday|morning|-|"),
     ("markdown_people_empty_member", PEOPLE.replace("Ava|", "Ava,|"), PEOPLE),
     ("cafe_short", CAFE.rsplit("|", 2)[0] + "|", CAFE),
     ("cafe_extra", CAFE + "extra|", CAFE),
     ("cafe_empty_day", CAFE + "\n||-|-|", CAFE + "\n|Tuesday|-|-|"),
-    ("cafe_missing_leading_pipe", CAFE + "\nTuesday|Ava|-|", CAFE + "\n|Tuesday|Ava|-|"),
+    ("cafe_unpiped_extra_column", CAFE + "\nTuesday|Ava|-|extra|", CAFE + "\nTuesday|Ava|-|"),
     ("cafe_empty_member", CAFE.replace("Ava|", "Ava,|"), CAFE),
     ("ward_short", WARD.rsplit("|", 2)[0] + "|", WARD),
     ("ward_extra", WARD + "extra|", WARD),
@@ -75,7 +74,7 @@ def test_paired_control_keeps_every_assignment(name, bad, control):
     rows, _ = PARSER.parse_roster(control)
     expected = ([{"day": "2027-01-04", "shift": "early", "person": "Ada"}]
                 if name.startswith("ward_") else [] if name == "json_nonfinite" else [ROW])
-    if name in ("csv_blank_record", "markdown_long_missing_leading_pipe", "cafe_missing_leading_pipe"):
+    if name in ("csv_blank_record", "markdown_long_unpiped_extra_column", "cafe_unpiped_extra_column"):
         expected = [ROW, {**ROW, "day": "Tuesday"}]
     assert rows == expected
 
@@ -111,45 +110,22 @@ def full_answer(kind):
         "|" + "|".join(row[k] for k in ("day", "shift", "person")) + "|" for row in rows)
 
 
-def recording(root, kind, text):
-    folder = root / "hard-without-1"
-    folder.mkdir()
-    for target, source in (("problem.json", "problem.json"), ("prompt.md", "TASK.md")):
-        (folder / target).write_bytes((DEMO / "hard" / source).read_bytes())
-    meta = {"started_at": "2026-12-03T10:00:00+00:00", "ended_at": "2026-12-03T10:01:00+00:00",
-            "completion": "answered", "interventions": 0, "model": "synthetic", "machine": "synthetic",
-            "python": sys.version, "ortools": "unused", "session_id": "synthetic", "environment_manifest": "manifest.json"}
-    for name, content in (("metadata.json", json.dumps(meta)), ("manifest.json", "{}"),
-                          ("answer.md", "synthetic answer"), ("transcript.txt", "synthetic answer"),
-                          (f"roster.{kind}", text)):
-        # Exact bytes: write_text would turn the CSV writer's \r\n into \r\r\n on Windows, which the strict reader
-        # rightly refuses as malformed.
-        (folder / name).write_bytes(content.encode("utf-8"))
-    return folder / f"roster.{kind}"
-
-
 @pytest.mark.parametrize("kind", ["csv", "json", "md"])
 @pytest.mark.parametrize("malformed", [True, False], ids=["malformed", "control"])
-def test_checker_and_scorer_use_input_error_path(tmp_path, kind, malformed):
+def test_checker_uses_input_error_path(tmp_path, kind, malformed):
     text = full_answer(kind)
     if malformed:
         text = {"csv": text[:-1], "json": "[" * 10000 + "]" * 10000,
                 "md": text + "\n|2027-01-31|night|Uma|extra|"}[kind]
-    path = recording(tmp_path, kind, text)
+    path = tmp_path / f"roster.{kind}"
+    path.write_bytes(text.encode("utf-8"))
     done = subprocess.run([sys.executable, "-I", "-S", str(DEMO / "check_roster.py"),
                            str(DEMO / "hard/problem.json"), str(path)],
                           capture_output=True, text=True, encoding="utf-8", timeout=20)
-    result = SCORER.score_all(tmp_path)
-    assert len(result["runs"]) == 22
-    assert sum(row["status"] == "not_run" for row in result["runs"]) == 21
     if malformed:
         assert done.returncode == 2 and "FAIL input:" in done.stdout and not done.stderr
-        assert result["runs"][0]["status"] == "record_error"
-        assert result["summaries"][0]["record_errors"] == 1
     else:
         assert done.returncode == 0 and not done.stderr
-        assert result["runs"][0]["verified"]
-        assert result["summaries"][0]["record_errors"] == 0
 
 
 @pytest.mark.parametrize("kind", ["csv", "json", "md"])

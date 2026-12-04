@@ -24,6 +24,8 @@ other charges or weekend premiums, and contracted hours are not a minimum work r
 
 Please cover all the shifts at the lowest total cost. Among rosters with that same lowest cost,
 make the difference between the most and fewest shifts anyone works as small as possible,
-counting all six people, including anyone with no shifts. Show the roster as a table with Day,
-Morning and Evening columns, list each person's hours and pay, give the total cost, and say
+counting all six people, including anyone with no shifts. List each person's hours and pay,
+give the total cost, and say
 whether you have established that it is the cheapest and fairest under these rules.
+
+Return the final roster as exactly ONE fenced code block marked json, holding a JSON array of objects with keys day, shift, person (or one fenced code block marked csv with the header day,shift,person). Put explanation and totals outside that block; put no other roster in a code block.
