@@ -324,6 +324,7 @@ def _record(root: Path, row: dict) -> None:
 
 
 NOTICE = ('G6 keeps its own check results for this repository locally, including check source it already retains. '
+          'Use g6_learning_history(repo, action="list" or "forget") to inspect counts or request deletion in the client dialog. '
           'Set G6_LEARNING=off in the environment where G6 runs to turn recording and retained-check reuse off. '
           'Retained checks decide no requirement; this is evidence reuse, never strategy adoption.')
 

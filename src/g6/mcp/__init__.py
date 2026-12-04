@@ -238,6 +238,8 @@ def build_server(surface: Any = None) -> Any:
     register(server, Context)
     from g6.mcp import knowledge
     knowledge.register(server, Context)   # the Context Engine: the person's own folders, searched locally
+    from g6.mcp import learning_history
+    learning_history.register(server, Context)
 
     @server.tool()
     @public_tool
