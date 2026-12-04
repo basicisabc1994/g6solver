@@ -113,11 +113,11 @@ def kit(disk, monkeypatch):
 
 
 def test_d2_codex_session_is_not_shipped():
+    # LEAD NOTE 2026-12-04 (wave 3): owner 12-03 asks for a Codex investigator; it is tool-less (ruling W3-R1).
     assert not hasattr(inv, "CodexSession")
     assert not hasattr(inv, "codex_factory")
-    assert ("Limit: the investigator runs with the Claude session only; a patch written by Claude gets no "
-            "investigation until a Codex session is built, checked against a real run, and added to the launch "
-            "inventories as its own change.") in inv.__doc__
+    assert inv.CompletionSession(object(), "codex").family == "codex"
+    assert "cannot browse the repository" in inv.__doc__
 
 
 @pytest.mark.parametrize("case", ["timeout", "skip", "setup", "base_collection", "patch_collection",

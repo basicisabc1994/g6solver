@@ -137,6 +137,25 @@ def default_critic():
     return caller
 
 
+def investigator_factory(provider: str, caller=None):
+    """Reuse the Stop critic's guarded caller, or obtain one under exactly its default checks."""
+    from g6.harness import investigator
+
+    scopes = review_scopes()
+    if (provider != other_provider(_client()) or provider not in HOSTS or not scopes or not _enabled()
+            or (keys.read().get("G6_LOOP_CRITIC") or "").strip().lower() in ("off", "none")
+            or not all(cloud.is_granted(scope, provider) for scope in scopes)):
+        return None
+    caller = default_critic() if caller is None else caller
+    if caller is None:
+        return None
+    caller = consent.guard(caller)
+    if consent.destination(caller).provider != provider:
+        return None
+    family = "codex" if provider == "openai:codex" else "claude"
+    return investigator.SessionFactory({family: lambda: investigator.CompletionSession(caller, family)})
+
+
 def consent_notice() -> str:
     provider = other_provider(_client())
     if not provider:
@@ -168,6 +187,15 @@ def repair_evidence(assessment: dict) -> str:
         "stated_and_repository_checks", [])
     lines = []
     for one in found:
+        from g6.harness import authority
+
+        if (assessment.get("outcome") == "defect_detected" and one.get("code") in authority.DEFECT_CODES
+                and one.get("provenance") == "investigator"):
+            probe = (one.get("reproduction") or {}).get("probe") or {}
+            if probe.get("path"):
+                lines.append(f"{one['code']}: {probe.get('id', '')}\n"
+                             f"Reproduce: python -m pytest {probe['path']}")
+            continue
         if one.get("code") not in ("check_failed", "derived_test_regressed", "confirmed_expectation_failed"):
             continue
         reproduction = one.get("reproduction") or {}

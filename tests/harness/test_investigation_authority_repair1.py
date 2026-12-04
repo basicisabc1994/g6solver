@@ -267,9 +267,11 @@ def test_required_limits_are_stated_in_both_docstrings():
         "Limit: the lift of the authorship abstention still rests on a kind the model wrote; how often a lifted patch "
         "is wrong is not measured here, and the review wiring places the lift under class admission.",
         # LEAD NOTE 2026-12-02 (ruling F1): the receipt Limit now says what binds an accusation
+        # LEAD NOTE 2026-12-04 (wave 3): the Stop review now computes the digests, so "no caller computes them yet"
+        # became untrue; only that sentence changes, every limit stays.
         "Limit: an admitted class accuses (`defect_detected`) only when `g6.workforce.receipt_store.check` matches "
         "both receipts against the digests G6's own base and patch runs began on (`Investigation.base_digest` and "
-        "`Investigation.patch_digest`). No caller computes those digests for investigator runs yet. When they are "
+        "`Investigation.patch_digest`). The Stop review takes these digests from G6's executor's `source_before`. When they are "
         "absent the probe never accuses: it stays a question (`insufficient_evidence`). Any error while checking "
         "counts as no match. `investigation` is internal wiring input and is never a tool argument.",
     ]

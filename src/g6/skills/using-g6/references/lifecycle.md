@@ -74,6 +74,14 @@ which the person grants; never change permissions yourself.
 
 ## The review-until-clean loop, over MCP
 
+At done, the Stop review attempts an allowed investigator before the critic, which starts from its reproduction;
+G6 binds readings to its own base/patch run receipts and reports what was not reached.
+For both families it uses the critic's guarded tool-less caller under the same repository review grant: Codex
+investigates a Claude Code author's patch, and Claude investigates a Codex author's patch. It sees only G6's packed
+instruction, issue, diff, change map, grep context, earlier round results and refusals. It cannot browse the repository.
+G6 validates each returned probe record and source, writes new test files and runs admitted probes inside its boundary.
+The Python-only Claude tool-session adapter still requires the explicit provider setting; Stop never uses it.
+
 The Stop hook runs scouts only when the person names the calling client's provider in their key file:
 `G6_LLM_PROVIDER=claude_code` for Claude Code or `G6_LLM_PROVIDER=codex` for Codex; own-provider scouts ask no dialog.
 With no provider filed, scouts are off. The default critic still uses the other family and needs one repository dialog;

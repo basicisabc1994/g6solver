@@ -29,6 +29,12 @@ For a Python task, work in this order (each step in full: `lifecycle.md`).
 
 Loop: in Claude Code with G6's plugin, its Stop hook runs the review-until-clean loop when you finish; elsewhere,
 call `g6_review_until_clean` (`lifecycle.md`).
+At done, the Stop review attempts an allowed investigator before the critic, which starts from its reproduction;
+G6 binds readings to its own base/patch run receipts and reports what was not reached.
+For both families it uses the critic's guarded tool-less caller under the same repository review grant: Codex
+investigates a Claude Code author's patch, and Claude investigates a Codex author's patch. It sees only G6's packed
+instruction, issue, diff, change map, grep context, earlier round results and refusals. It cannot browse the repository.
+G6 validates the JSON reply, writes new test files and runs only admitted probes inside its boundary.
 The hook runs scouts only when the person names the calling client's provider in their key file:
 `G6_LLM_PROVIDER=claude_code` for Claude Code or `G6_LLM_PROVIDER=codex` for Codex; own-provider scouts ask no dialog.
 Its default critic runs after one client dialog per repository through `g6_cloud_grant`, even with scouts off, with the

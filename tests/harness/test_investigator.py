@@ -98,6 +98,103 @@ def investigate(world, rounds, **budget):
     return report, session
 
 
+@pytest.mark.parametrize("fails", [False, True])
+@pytest.mark.parametrize("cycle", [False, True])
+def test_completion_timeout_reaches_every_wrapper_and_restores_exactly(tmp_path, fails, cycle):
+    mod = api()
+    seen = []
+
+    class Sender:
+        timeout = 600
+        inner_reads = 0
+
+        @property
+        def inner(self):
+            self.inner_reads += 1
+            assert self.inner_reads == 1, "wrapper cycle was revisited"
+            return outer if cycle else None
+
+        def complete(self, *args):
+            seen.append([getattr(level, "timeout") for level in levels])
+            if fails:
+                raise RuntimeError("offline send failed")
+            return '{"probes": []}'
+
+    sender = Sender()
+    middle = SimpleNamespace(inner=sender, timeout=None)
+    outer = SimpleNamespace(inner=middle, timeout=1200, complete=sender.complete)
+    levels = [outer, middle, sender]
+    request = mod.RoundRequest(workspace=tmp_path, base=tmp_path, patch=tmp_path,
+        issue=ISSUE, diff="", instruction="plan", round=1, seconds=10, results=[], refused=[],
+        change_map={}, grep=[], context_cuts={}, repo=tmp_path, data={})
+    session = mod.CompletionSession(outer, "codex")
+    if fails:
+        with pytest.raises(RuntimeError, match="offline send failed"):
+            session.run(request)
+    else:
+        session.run(request)
+    assert seen == [[10, 10, 10]]
+    assert [level.timeout for level in levels] == [1200, None, 600]
+    assert session.timeout_not_enforced == []
+
+
+def test_completion_restores_absent_timeout(tmp_path):
+    mod = api()
+    caller = SimpleNamespace(complete=lambda *args: '{"probes": []}')
+    request = mod.RoundRequest(workspace=tmp_path, base=tmp_path, patch=tmp_path,
+        issue=ISSUE, diff="", instruction="plan", round=1, seconds=10, results=[], refused=[],
+        change_map={}, grep=[], context_cuts={}, repo=tmp_path, data={})
+    mod.CompletionSession(caller, "codex").run(request)
+    assert not hasattr(caller, "timeout")
+
+
+@pytest.mark.parametrize("unavailable", ["readonly", "slots", "getter", "ignored"])
+@pytest.mark.parametrize("fails", [False, True])
+def test_unsettable_timeout_still_runs_and_records_round_limit(world, unavailable, fails):
+    mod = api()
+    seen = []
+    sender = SimpleNamespace(timeout=600)
+
+    class Wrapper:
+        __slots__ = ("inner",)
+
+        def __init__(self):
+            self.inner = sender
+
+        def complete(self, *args):
+            seen.append(sender.timeout)
+            if fails:
+                raise RuntimeError("offline send failed")
+            return '{"probes": []}'
+
+    class ReadOnly(Wrapper):
+        @property
+        def timeout(self):
+            return 1200
+
+    class BadGetter(Wrapper):
+        @property
+        def timeout(self):
+            raise ValueError("offline getter unavailable")
+
+    class IgnoredSetter(ReadOnly):
+        @ReadOnly.timeout.setter
+        def timeout(self, value):
+            pass
+
+    caller = {"readonly": ReadOnly, "slots": Wrapper, "getter": BadGetter,
+              "ignored": IgnoredSetter}[unavailable]()
+    session = mod.CompletionSession(caller, "codex")
+    report = mod.investigate(world.change, ISSUE,
+        session_factory=mod.SessionFactory({"codex": lambda: session}),
+        budget=mod.InvestigationBudget(max_rounds=1, max_runs=2))
+    assert len(seen) == 1 and 0 < seen[0] <= 180
+    assert sender.timeout == 600
+    assert "Investigator time limit was not enforceable at caller level 0 (round 1)" in report.not_reached
+    assert report.rounds == 1 and not world.runs
+    assert report.stop_reason == ("session failed (RuntimeError)" if fails else "no new probes")
+
+
 def test_four_probe_results_and_round_feedback(world):
     records = [probe(), probe("variant_good", "variant"), probe("variant_bad", "variant"), probe("kept", "kept")]
     report, session = investigate(world, [write_round(records), write_round([])])
