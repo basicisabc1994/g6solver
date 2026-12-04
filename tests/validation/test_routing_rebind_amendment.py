@@ -43,10 +43,13 @@ WF27 = HERE / "amendments" / "2026-11-27" / "routing_workflow_rebind.json"
 
 # Later semantic guidance changes only select; historical amendments bind its earlier digest.
 SEMANTIC = HERE / "amendments" / "2026-11-29" / "routing_semantic_select_rebind.json"
+CONSENT_DISCOVER = HERE / "amendments/2026-12-05/routing_consent_discover_rebind.json"
 
 
 def _before_semantic() -> dict:
-    return {**run.route_digests(), "select": freeze.read(SEMANTIC)["routes"]["select"]["before"]}
+    return {**run.route_digests(),
+            **{route: row["before"] for route, row in freeze.read(CONSENT_DISCOVER)["routes"].items()},
+            "select": freeze.read(SEMANTIC)["routes"]["select"]["before"]}
 
 
 def _before_question() -> dict:
@@ -99,6 +102,8 @@ def test_every_route_is_bound_as_it_stands_and_no_task_changed():
     learn = freeze.read(LEARN)["routes"]
     # "review" is the release amendment's (RELEASE, below), which replaced REVIEW's
     assert run.load_tasks()["routes"] == {**now["routes"],
+                                          **{route: row["after"] for route, row in
+                                             freeze.read(CONSENT_DISCOVER)["routes"].items()},
                                           "select": freeze.read(SEMANTIC)["routes"]["select"]["after"],
                                           **{route: row["after"] for route, row in learn.items()},
                                           "question": freeze.read(QUESTION)["routes"]["question"]["after"],

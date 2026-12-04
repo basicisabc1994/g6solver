@@ -1,0 +1,31 @@
+{
+  "date": "2026-12-05",
+  "reason": "Rebind consent and discover as they stand at 935ac18a, by the lead ruling. The first-parent digest audit from 0f5faadd found c3137236 changed both routes: the consent skill section now says \"G6 uses the calling Claude Code / Codex sign-in by default for tool-less completions; `G6_LLM_PROVIDER=none` opts out; a different provider asks first\", its consent detail adds \"Outside that model exemption, the consent rule remains:\", and g6_help says \"uses the calling Claude Code / Codex sign-in by default when installed, then the other installed host, then plain code.\" Commit 2c502d1e changed consent again: its detail says \"That dialog never enrols scouts.\", and g6_cloud_grant now says \"review:<repository hash> covers that repository's files, current/future task texts and G6-built model inputs for reviews of its changes, in one sign-in-host dialog.\" No other first-parent commit in that interval changed either digest; their tool schemas did not change. All six affected tasks were checked; all three expected calls remain registered and schema-compatible. Every task, budget, expected call, completion rule and bar is retained unchanged. No model session was run.",
+  "previous_pins": {
+    "bars_digest": "9ece1f1270b5c92be487a94db62aff4f8a7a01958b343a856d6080547620f043",
+    "tasks_digest": "bd887ee3d69a5db428640659eb63a53c18e025a0c16997bac0ba1c83e8d15e8e"
+  },
+  "pins": {
+    "bars_digest": "9ece1f1270b5c92be487a94db62aff4f8a7a01958b343a856d6080547620f043",
+    "tasks_digest": "819671763d791129ef3a9ce98aac70117c8dd848d8b6b1ba724e33b909909177"
+  },
+  "retired": {
+    "tasks.json": "tasks.retired-bd887ee3d69a.json",
+    "frozen.json": "frozen.retired-40af539e191a.json"
+  },
+  "routes": {
+    "consent": {
+      "before": "013bb1f0dc10102278d594d0b953e1652896a4a1140bf58e2a373f7c0e8d9ab4",
+      "after": "a60c63a5ec45324a528ccce2b482c0af44ecf2012943cd13571d6f1704614342"
+    },
+    "discover": {
+      "before": "e3a616e571b6f4de20f9e90a7bf509a46e8e35f819932b062ffd7c3f174059be",
+      "after": "10818794641a4d57478480874515f031a29795764296ab9824d5524e065f8763"
+    }
+  },
+  "tasks": "Every task, budget, expected call, completion rule and bar retained unchanged.",
+  "rulings": [
+    "Earlier amendments are history, retained unchanged.",
+    "EVERY_ROUTE moved between 0f5faadd and 935ac18a. Its pre-existing every-route mismatch remains unchanged; this amendment retains its frozen digest and does not rebind it."
+  ]
+}
