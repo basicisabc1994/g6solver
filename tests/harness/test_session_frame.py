@@ -84,6 +84,16 @@ def install_control(monkeypatch, mode="fast", status="written"):
     monkeypatch.setattr(sf, "_control", control)
 
 
+def test_wave5_no_cell_inputs_records_explicit_slow_mode(capture):
+    frame, events = capture
+    with frame.open_review("stop", H) as review:
+        assert review.mode == "slow"
+    modes = [e for e in events if e.kind == "mode_selected"]
+    assert len(modes) == 1 and modes[0].data["choice_reason"] == "fallback"
+    assert any(e.kind == "review_invoked" for e in events)
+    assert len([e for e in events if e.kind == "budget_snapshot"]) == 2
+
+
 def test_refused_entry_starts_before_dispatch_and_finishes(capture):
     frame, events = capture
     result = {"outcome": "insufficient_evidence", "reason": "consent"}

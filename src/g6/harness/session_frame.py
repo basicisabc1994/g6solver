@@ -64,8 +64,18 @@ def _reset(variable, token):
 
 def _control(boundary, cell_inputs):
     """The one W2a adapter: (mode, competence write, mode write). May raise."""
-    from g6.harness import control_data
+    from importlib import import_module
 
+    control_data = import_module("g6.harness.control_data")
+
+    if cell_inputs is None:
+        # An absence identity, never a measured feature cell or calibration claim.
+        assessed = write(boundary, "competence_assessed", dict(
+            scope_id=digest(["g6.review_cell.unavailable.v1"]), outside_scope=True, n=0, reason="unknown"))
+        result = (write(boundary, "mode_selected", dict(mode="slow", router_kind="cold_rule", risk="unknown",
+                  novelty="unknown", competence_event=assessed.event_id, choice_reason="fallback"))
+                  if assessed.status in _STORED else None)
+        return "slow", assessed, result
     risk = cell_inputs["risk"]
     cell = control_data.feature_cell(cell_inputs["language"], cell_inputs["ast_kind"],
                                     cell_inputs["test_loading"], risk, cell_inputs["oracle_mask"])
@@ -235,6 +245,37 @@ def use(frame):
         yield frame
     finally:
         _reset(_CURRENT, token)
+
+
+@contextmanager
+def reviewing(trigger):
+    """Open the bound review's readings without changing work or suppressing its errors.
+
+    The latest bound checkpoint is attribution, not fresh artifact evidence. With
+    no checkpoint yet, the task identity marks that absence. Stages draw no runs
+    or requests from this meter in 0.4.0.
+    """
+    import sys
+
+    scope = None
+    try:
+        frame = current()
+        if frame is not None:
+            states = [e for e in frame._events() if e.kind == "state_bound"]
+            checkpoint = (max(states, key=lambda e: e.data["seq"]).data["checkpoint_sha256"]
+                          if states else digest(["g6.review.no_checkpoint.v1", frame.boundary.task]))
+            scope = frame.open_review(trigger, checkpoint)
+            scope.__enter__()
+    except Exception:
+        scope = None
+    try:
+        yield
+    finally:
+        if scope is not None:
+            try:
+                scope.__exit__(*sys.exc_info())
+            except Exception:
+                pass  # Optional observation cannot replace a review result or work exception.
 
 
 def bind(session_id_raw, repo, task, base, *, client, phase, protection_root=None, attachments=None) -> Frame | None:

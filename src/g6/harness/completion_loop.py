@@ -78,7 +78,7 @@ from g6.core.model_calls import counting
 from g6.core import cloud_consent as cloud, consent_callers as consent
 from g6.core.consent_callers import provider_from_env
 from g6.core.storage import state_path
-from g6.harness import patch_report
+from g6.harness import model_free_probes, patch_report, session_frame
 from g6.harness.completion_hook import CHILD
 from g6.harness import verification_proposer as proposer
 from g6.harness import verification_search as vs
@@ -1304,12 +1304,12 @@ def _final_review(root: Path, task: str, base: str, session: Path | None = None,
     # W1b ruling W1B-R: with default preservation on, the caller sends no requirement; review_patch adds it.
     requirements = [] if default_preservation_enabled() else [{"id": REQUIREMENT, "text": task[:20_000], "checks": []}]
     probes = ({"session_folder": session} if session is not None
-              and os.environ.get("G6_W1_MODEL_FREE_PROBES", "").lower() == "on"
-              and os.environ.get("G6_W1_REVIEW", "").lower() != "off" else {})
-    reply = behaviour.reviewed(review_patch, str(root), task,
-        requirements=requirements, base=base, intent=premortem_store.load(root, task), reuse_checks=True,
-        timeout_s=max(1, int(deadline - _clock() - reserve)), llm=caller,
-        search={"propose": not bool(why), "test_adequacy": True}, **probes)
+              and model_free_probes.enabled() else {})
+    with session_frame.reviewing("stop"):
+        reply = behaviour.reviewed(review_patch, str(root), task,
+            requirements=requirements, base=base, intent=premortem_store.load(root, task), reuse_checks=True,
+            timeout_s=max(1, int(deadline - _clock() - reserve)), llm=caller,
+            search={"propose": not bool(why), "test_adequacy": True}, **probes)
     assessment = reply.get("assessment") or {}
     if assessment:
         original_report = assessment.get("report") or patch_report.safe_render(assessment)
@@ -1357,8 +1357,7 @@ def _record_report(root: Path, task: str, base: str, session: Path, state: dict,
 def _report(root: Path, task: str, base: str, state: dict, reason: str, session: Path | None = None) -> str:
     """What the probes did, above the patch review of what stopped the loop. They are not given to the review."""
     review = _final_review(root, task, base, **({'session': session} if
-        os.environ.get("G6_W1_MODEL_FREE_PROBES", "").lower() == "on"
-        and os.environ.get("G6_W1_REVIEW", "").lower() != "off" else {}))
+        model_free_probes.enabled() else {}))
     if session is not None:
         _record_report(root, task, base, session, state, Step(STOP), review)
     rounds, ran = state.get("rounds") or [], state.get("ran") or {}
@@ -1518,8 +1517,7 @@ def _review_end(root: Path, task: str, base: str, session: Path, state: dict, re
     reviews = state.get("reviews") or []
     _owe_row(task, base, session, state, _patch_now(root, base))
     review = _final_review(root, task, base, **({'session': session} if
-        os.environ.get("G6_W1_MODEL_FREE_PROBES", "").lower() == "on"
-        and os.environ.get("G6_W1_REVIEW", "").lower() != "off" else {}))
+        model_free_probes.enabled() else {}))
     _write_row(session, state)
     # The last read of the patch: nothing this step does waits between here and the clean result, as the slow review and the
     # log's lock are behind it. It promises only that the patch at this read is the one the last review read. It does not hold
@@ -1752,7 +1750,8 @@ def _advance_inner(repo: str | Path, task: str, base: str, session: Path, scout:
         cloud.record_sources((cloud.Source.text('host:execution-boundary', 'diagnostic', why),))
         reviewed = digest(repo_tests.diff_text(change))
         started = _clock()
-        report = _final_review(root, task, base, boundary_reason=why)
+        report = _final_review(root, task, base, boundary_reason=why, **({'session': session} if
+            model_free_probes.enabled() else {}))
         state["final_assessment"] = getattr(report, "assessment", {})
         seconds = _clock() - started
         report += (f"\n\nThe model-free patch review ran in {seconds:.1f} seconds (limit {REVIEW_S} seconds).\n"
@@ -1771,8 +1770,7 @@ def _advance_inner(repo: str | Path, task: str, base: str, session: Path, scout:
             reviewed = digest(repo_tests.diff_text(change))
             started = _clock()
             report = _final_review(root, task, base, **({'session': session} if
-                os.environ.get("G6_W1_MODEL_FREE_PROBES", "").lower() == "on"
-                and os.environ.get("G6_W1_REVIEW", "").lower() != "off" else {}))
+                model_free_probes.enabled() else {}))
             state["final_assessment"] = getattr(report, "assessment", {})
             seconds = _clock() - started
             report += (f"\n\nThe patch review ran in {seconds:.1f} seconds (limit {REVIEW_S} seconds). "

@@ -48,8 +48,11 @@ def review(repo: str | os.PathLike, **kwargs: Any) -> dict:
     from g6.core.stop import STOPPED
     from g6.harness.patch_review import review_patch
 
+    from g6.harness import session_frame
+
     try:
-        return review_patch(repo, **kwargs)
+        with session_frame.reviewing("mcp"):
+            return review_patch(repo, **kwargs)
     except component_process.ExecutionInterrupted as exc:
         if exc.stopped:
             return refused_send(blocked_reply(f"[{STOPPED}] the patch review was stopped before it finished: {exc}"),
@@ -178,7 +181,8 @@ def compact(reply: dict, job_id: str, saved: str | None) -> dict:
             "assessment": {"report": report, "outcome": assessment.get("outcome"),
                            **({"card": assessment["card"]} if "card" in assessment else {}),
                            "reasons": [*integrity, *short(others, "assessment.reasons")],
-                           "next_actions": short(assessment.get("next_actions") or [], "assessment.next_actions"),
+                           "next_actions": short([*(assessment.get("next_actions") or []),
+                               *(assessment.get("completion", {}).get("follow_up") or [])], "assessment.next_actions"),
                            "unknowns": short(assessment.get("unknowns") or [], "assessment.unknowns")},
             "merge": short(reply.get("merge"), "merge"),
             **({"card": reply["card"]} if "card" in reply else {}),
@@ -194,6 +198,10 @@ def compact(reply: dict, job_id: str, saved: str | None) -> dict:
             "warning_card": short(reply.get("warning_card"), "warning_card"),
             "evidence": short(evidence, "evidence"),
         }
+        probes = assessment.get("completion", {}).get("probe_notes")
+        if probes is not None:
+            shown["assessment"]["completion"] = {"probe_notes": {
+                "count": probes.get("count", 0), "held_for_person": probes.get("held_for_person", True)}}
         shown["full_assessment"]["shortened"] = sorted(cut)
         kept = len(json.dumps(report, ensure_ascii=False)) + len(json.dumps(integrity, ensure_ascii=False))
         if len(json.dumps(shown, ensure_ascii=False)) - kept <= BUDGET:

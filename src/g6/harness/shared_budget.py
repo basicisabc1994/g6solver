@@ -2,7 +2,8 @@
 """One bounded-work meter shared by stages, backend retries and supervised runner attempts.
 
 No backend is selected or called here; backend_request() yields the existing MeteredCaller. This
-module is not installed in any product path. Characters remain characters in MeteredCaller;
+module opens readings in bound Stop and MCP review frames; stages do not draw on it yet.
+Characters remain characters in MeteredCaller;
 provider usage is the only source of token categories. Whole-client token refusal is unknown.
 """
 from __future__ import annotations
