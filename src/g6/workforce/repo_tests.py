@@ -4647,11 +4647,13 @@ def _copy_snapshot(repo: Path, *, deadline: float | None = None) -> dict[str, st
 
 @contextmanager
 def _base_revision(change: Change, copy: Path, deadline: float, keep: frozenset[str] = frozenset(),
-                   materialised: dict[str, str] | None = None):
+                   materialised: dict[str, str] | None = None, *, restore_to: Path | None = None):
     """Temporarily restore all base-revision differences in the bounded replay copy, except the files and folders
     ``keep`` names, which stay as the copy has them. A changed link (at the base or in the copy), or a change at a
     link the copy holds as its target's copy (``materialised``: the copy's ``links_materialised``), or below its
-    target, cannot be put back as it was: ``CopyNotRun`` (``OLD_BASELINE_NOT_RUN``)."""
+    target, cannot be put back as it was: ``CopyNotRun`` (``OLD_BASELINE_NOT_RUN``).
+    ``restore_to``, when given, is a caller-owned fresh folder for the saved patch bytes; the copy then keeps its
+    base revision on exit. Otherwise restoration is to the copy, as before."""
     from contextlib import ExitStack
 
     diffed, others = _private(change.repo, change.base_commit,   # never the repository's index (the review of VS-4)
@@ -4684,10 +4686,17 @@ def _base_revision(change: Change, copy: Path, deadline: float, keep: frozenset[
             count += 1
             size += len(current) if current is not None else 0
             _copy_caps(count, size, deadline)
+            saved = target
+            if restore_to is not None:
+                saved = (_disk(restore_to, rel) if isinstance(rel, GitName)
+                         else restore_to / inside(restore_to, rel, "file"))
+                if saved is None or not _within(restore_to.resolve(), saved.resolve()):
+                    raise CopyNotRun(OLD_BASELINE_NOT_RUN)
+                saved.parent.mkdir(parents=True, exist_ok=True)
             if current is None:
-                restore.callback(target.unlink, missing_ok=True)
+                restore.callback(saved.unlink, missing_ok=True)
             else:
-                restore.callback(target.write_bytes, current)
+                restore.callback(saved.write_bytes, current)
             if rel in base:
                 mode, kind, oid, length = base[rel]
                 if kind != "blob" or mode not in ("100644", "100755"):

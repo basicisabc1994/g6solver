@@ -845,7 +845,9 @@ def test_r3_retained_links_limit_is_exact():
 
 def test_r2_public_text_preserves_authored_absolute_looking_text():
     for text in ("/api/users returns an error", "C:/example is an input", "\\\\server is an input"):
-        assert inv._public_text(text, scrub=False) == text
+        # B4R-D clauses (a)/(b) withhold drive/UNC roots; D2 keeps unrelated /api text.
+        expected = text if text.startswith("/api/") else inv.WITHHELD_FIELD
+        assert inv._public_text(text, scrub=False) == expected
 
 
 def test_r2_request_scrubs_only_its_own_roots_and_reports_changed_inputs():
@@ -924,3 +926,27 @@ def test_f17_a_masked_refusal_identifier_is_counted(kit):
     assert "[REDACTED]" in report.refused[0]["id"]
     assert session.requests[1].refused[0]["id"] == report.refused[0]["id"]
     assert report.masked_values == 1
+
+
+def test_r4_pin_round_two_masks_round_one_workspace_in_a_refused_row(kit):
+    # Port of review 4's first test_r4_07 pin; every round's workspace remains a root.
+    seen = []
+
+    def first(request):
+        seen.append(request.workspace)
+        bad = probe("absolute") | {"path": " " + str(request.workspace / "tests/test_absolute.py")}
+        # R4-01 now masks the bad path early; rationale still pins earlier roots in round-two feedback.
+        good = probe() | {"rationale": f"I wrote the probe in {request.workspace}."}
+        write([good])(request)
+        (request.workspace / "probes.json").write_text(json.dumps([good, bad]), encoding="utf-8")
+
+    report, session = kit.investigate([first, lambda request: None], max_rounds=2)
+    assert len(session.requests) == 2
+    assert seen[0].name not in session.requests[1].prompt(), session.requests[1].refused
+
+
+def test_r4_pin_a_quote_that_stops_inside_a_word_is_not_verified(kit):
+    # Port of review 4's second test_r4_07 pin: retain the trailing word boundary.
+    record = probe() | {"quotes": ["add returns the sum of integ"]}
+    report, _ = kit.investigate([write([record])], max_rounds=1)
+    assert report.results and report.results[0]["quotes_verified"] is False

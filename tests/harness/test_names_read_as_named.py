@@ -240,8 +240,9 @@ def test_every_path_made_from_a_listed_name_asks_whether_it_is_exact_or_is_ruled
         key = (owner(call), "_in" if call.func.id == "_in" else "_on_disk[0]")
         alone[key] = alone.get(key, 0) + 1
     assert alone == {key: count for key, (count, _) in NAME_ALONE.items()}
-    # I1 trial: lane B's changed_loaded and the learning port each add one to 44
-    assert asked == {"_disk", "_tracked_new", "diff_read.found"} and total == 46     # collection evidence adds three guarded _disk reads (794f766b / 2e2a234e); changed_loaded adds one comparison, no read
+    # I1 trial: lane B's changed_loaded and the learning port each add one to 44; rc-0.4.0 merge of the investigator
+    # follow-ups (2026-12-04): _base_revision's restore_to adds one _disk read
+    assert asked == {"_disk", "_tracked_new", "diff_read.found"} and total == 47     # collection evidence adds three guarded _disk reads (794f766b / 2e2a234e); changed_loaded adds one comparison, no read
     functions = {owner(node) + "." + node.name if owner(node) else node.name: node for node in ast.walk(tree)
                  if isinstance(node, ast.FunctionDef)}
     for name in asked:      # the answer is read, not dropped

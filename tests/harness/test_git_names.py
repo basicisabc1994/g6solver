@@ -869,6 +869,8 @@ ALLOWED = {
         "a decided reading and its withholding state, data; neither is rendered here",
     "g6.workforce.repo_tests: Established(report, 'loading_unknown' if found is None else 'foreign_code' if found else '')":
         "the decided reading holds the report and ownership state as data, never display text",
+    "g6.harness.investigator: ''.join(chunks)":
+        "_public_text: replace only an operational root's original span; authored name boundaries stay whole",
     "g6.harness.investigator: side + '/'": "side is base or patch, names G6 chose; the scan ignores control flow",
     "g6.harness.investigator: RoundRequest(workspace=workspace, base=workspace / 'base', patch=workspace / 'patch', "
     "repo=change.repo, issue=data['issue'], diff=data['diff'], instruction=instruction, round=number, seconds=seconds, "
