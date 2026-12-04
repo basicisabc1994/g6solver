@@ -594,7 +594,8 @@ def run_set(change: repo_tests.Change, probes: Path, *, at_base: bool, deadline:
         if left < vs.MIN_RUN_S:
             runs.append({"verdict": "timed_out", "said": "G6's time for this hook ran out before this file ran"})
             break
-        runs.append(vs._run_check(change, placed[one.id], one.source, placed[one.id], at_base=at_base, timeout_s=left))
+        runs.append(vs._run_check(change, placed[one.id], one.source, placed[one.id], at_base=at_base,
+                                  timeout_s=left, deadline=deadline))
     return _read(change, runs)
 
 
@@ -1335,7 +1336,8 @@ def _ensure_investigation(change, task: str, *, boundary_reason: str = "", calle
         slot["evidence"] = None
         return slot
     report = investigator.investigate(change, {"issue": task, "author_family": author}, session_factory=factory,
-        budget=investigator.InvestigationBudget(max_rounds=1, max_runs=2, wall_s=wall_s))
+        budget=investigator.InvestigationBudget(max_rounds=1, max_runs=2, wall_s=wall_s,
+                                              deadline=slot.get("loop_ends")))
     slot.update(report=report, artifact=before, evidence=_investigation_evidence(report, REQUIREMENT))
     if before != digest(repo_tests.snapshot(change.repo)):
         report.not_reached.append("repository changed during investigation; no authority from these runs")
@@ -1346,9 +1348,29 @@ def _ensure_investigation(change, task: str, *, boundary_reason: str = "", calle
 def _displayable_reproductions(results: list[dict]) -> tuple[list[dict], int]:
     """Omit whole records whose model-written join identifiers cannot be shown exactly. Never rewrite evidence."""
     kept = [result for result in results if all(
-        _seen(value).masked() == value for value in
-        ((result.get("probe") or {}).get("path", ""), (result.get("probe") or {}).get("id", "")))]
+        patch_report._code_text(_seen(value).masked(), limit) == value for value, limit in
+        (((result.get("probe") or {}).get("path", ""), 120), ((result.get("probe") or {}).get("id", ""), 64)))]
     return kept, len(results) - len(kept)
+
+
+def _reproduction_text(value: str, results: list[dict]) -> str:
+    """Mask whole note text; references to omitted records name only their count and reason."""
+    kept, _ = _displayable_reproductions(results)
+    for result in results:
+        if result not in kept:
+            ident = (result.get("probe") or {}).get("id", "")
+            for reason in ("no binding to the stated task rule; retained as a note",
+                           "different execution digests; retained as a note"):
+                if value == f"{ident}: {reason}":
+                    return "1 result omitted: " + reason
+    identifiers = {value for result in results if result not in kept
+                   for value in ((result.get("probe") or {}).get("id", ""),
+                                 (result.get("probe") or {}).get("path", "")) if value}
+    if identifiers:
+        pattern = "|".join(re.escape(item) for item in sorted(identifiers, key=len, reverse=True))
+        value = re.sub(pattern,
+                       "[1 result omitted: probe identifier would change under masking or display]", value)
+    return _seen(value).masked()
 
 
 def _reproduction_prefix(*, masked: bool = False) -> str:
@@ -1361,7 +1383,8 @@ def _reproduction_prefix(*, masked: bool = False) -> str:
            "Untrusted reproduction data (G6 results; model-written probes):\n"
     limit = 16_000 - len(head) - 2
     results, omitted = _displayable_reproductions(report.results)
-    data = {"results": results[:6], "sources": {}, "not_reached": report.not_reached[:6]}
+    data = {"results": results[:6], "sources": {},
+            "not_reached": [_reproduction_text(note, report.results) for note in report.not_reached[:6]]}
     if len(report.results) > len(data["results"]):
         data["results_dropped"] = len(report.results) - len(data["results"])
     if omitted:
@@ -1369,7 +1392,7 @@ def _reproduction_prefix(*, masked: bool = False) -> str:
 
     def model_value(value):
         if isinstance(value, str):
-            return _seen(value).masked() if masked else value
+            return _seen(value).masked()
         if isinstance(value, list):
             return [model_value(item) for item in value]
         if isinstance(value, dict):

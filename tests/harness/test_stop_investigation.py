@@ -504,7 +504,7 @@ def test_stop_allowance_starts_at_entry_and_retains_fresh_final_review(
     monkeypatch.setattr(defaults, "investigator_factory", lambda *args: object())
 
     def investigate(*args, **kwargs):
-        assert kwargs["budget"].deadline is None
+        assert kwargs["budget"].deadline == start + loop.STOP_S - loop.REVIEW_S
         available = start + loop.STOP_S - loop.REVIEW_S - now[0]
         assert kwargs["budget"].wall_s == min(180.0, loop.REVIEW_S / 3, available)
         budgets.append(kwargs["budget"].wall_s)

@@ -52,7 +52,9 @@ def exercise(tmp_path, monkeypatch, elapsed):
                                     None, object(), '', True, '')
     finally:
         loop._STOP_INVESTIGATION.reset(token)
-    assert len(budgets) == 1 and budgets[0].deadline is None
+    # LEAD NOTE 2026-12-04 (follow-up ruling F2): the investigation now receives the entry-anchored loop end as
+    # an absolute ceiling (here the clock starts at 0 and loading takes no time), beside its own wall budget.
+    assert len(budgets) == 1 and budgets[0].deadline == loop.STOP_S - loop.REVIEW_S
     assert elapsed <= budgets[0].wall_s <= loop.REVIEW_S / 3
     return deadlines[0] + loop.REVIEW_S
 

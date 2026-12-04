@@ -186,11 +186,18 @@ def repair_evidence(assessment: dict) -> str:
     found = ((assessment.get("completion") or {}).get("defects_reproduced") or {}).get(
         "stated_and_repository_checks", [])
     lines = []
+    omitted = 0
     for one in found:
         from g6.harness import authority
 
         if (assessment.get("outcome") == "defect_detected" and one.get("code") in authority.DEFECT_CODES
                 and one.get("provenance") == "investigator"):
+            from g6.harness.completion_loop import _displayable_reproductions
+
+            kept, dropped = _displayable_reproductions([one.get("reproduction") or {}])
+            omitted += dropped
+            if not kept:
+                continue
             probe = (one.get("reproduction") or {}).get("probe") or {}
             if probe.get("path"):
                 lines.append(f"{one['code']}: {probe.get('id', '')}\n"
@@ -202,6 +209,8 @@ def repair_evidence(assessment: dict) -> str:
         node = reproduction.get("command") or reproduction.get("node") or one.get("check")
         if node:
             lines.append(f"{one['code']}: {one.get('check', node)}\nReproduce: {node}")
+    if omitted:
+        lines.append(f"{omitted} results omitted: probe identifier would change under masking or display.")
     return "\n\n".join(lines)
 
 

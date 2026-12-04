@@ -790,8 +790,6 @@
     ],
     "code/branches": [
       "if literal or confirmed",
-      "if isinstance(value, str)",
-      "if ch.isprintable()",
       "if limit is not None and len(text) > limit",
       "if text[0] == '`' or text[-1] == '`'"
     ],
@@ -1208,6 +1206,17 @@
     "probe_report": [
       "''",
       "'\\n'.join(lines)"
+    ],
+    "_code_text": [
+      "text[:limit - 3] + '...' if limit is not None and len(text) > limit else text"
+    ],
+    "_code_text/branches": [
+      "if isinstance(value, str)",
+      "if ch.isprintable()",
+      "if limit is not None and len(text) > limit"
+    ],
+    "_investigated.model_text": [
+      "_reproduction_text(value, note.get('results', []))"
     ]
   },
   "src/g6/mcp/review_reply.py": {

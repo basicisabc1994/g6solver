@@ -554,7 +554,7 @@ def test_k1_k2_k3_k4_k9_k16_round_feedback_and_source_custody(kit, monkeypatch):
                ("two", True): "passed", ("two", False): "failed"}
     records = [probe("one"), probe("two") | dict(quotes=["a different rule sentence"])]
     source = "raise AssertionError('this source must never execute in G6')\n"
-    def run(change, placed, supplied, node, *, at_base, timeout_s):
+    def run(change, placed, supplied, node, *, at_base, timeout_s, deadline=None):
         kit.runs.append((placed, at_base, supplied, timeout_s))
         return runner_report(node + "::test_probe", answers[Path(placed).stem[5:], at_base])
     monkeypatch.setattr(inv.verification_search, "_run_check", run)
@@ -688,7 +688,7 @@ def test_f01_manifest_decoder_memory_error_is_a_local_refusal(kit, monkeypatch):
 
 
 def test_f04_a_patch_collection_failure_keeps_the_passed_base(kit, monkeypatch):
-    def run(change, placed, source, node, *, at_base, timeout_s):
+    def run(change, placed, source, node, *, at_base, timeout_s, deadline=None):
         if at_base:
             return runner_report(node + "::test_probe")
         return runner_report(node + "::test_probe", "failed", test_outcomes={}, collected_ids=[], failed_ids=[],
@@ -806,7 +806,7 @@ def test_r2_patch_side_cannot_start_after_base_spends_its_minimum_time(monkeypat
     monkeypatch.setattr(inv, "_prepare", lambda *a: (ISSUE, ""))
     monkeypatch.setattr(inv, "_context", lambda *a: ({}, [], {}))
     monkeypatch.setattr(inv, "_admit", lambda *a: ([(inv.Probe.model_validate(probe()), SOURCE)], False))
-    def run(*args, at_base, seconds):
+    def run(*args, at_base, seconds, deadline=None):
         runs.append((at_base, seconds))
         now[0] += 16.0
         return ("failed" if at_base else "passed"), None

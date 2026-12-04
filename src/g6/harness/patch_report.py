@@ -231,6 +231,13 @@ def _assertion(item: dict) -> str:
     return f"the agent reports {code(item.get('verdict', item.get('result', 'a result')))}; G6 did not run it"
 
 
+def _code_text(value: object, limit: int | None = 140) -> str:
+    """The exact ordinary code-span text, shared with lossless identifier admission."""
+    text = " ".join((shown(value) if isinstance(value, str) else str(value)).split())
+    text = "".join(ch if ch.isprintable() else "?" for ch in text) or "(empty)"
+    return text[:limit - 3] + "..." if limit is not None and len(text) > limit else text
+
+
 def code(value: object, limit: int | None = 140, *, literal: bool = False, confirmed: bool = False) -> str:
     """``value`` as one inert code span: on one line, cut at ``limit`` characters, fenced by more backticks than any
     run inside it (padded where it begins or ends with one), so nothing in it is read as Markdown or HTML."""
@@ -238,11 +245,10 @@ def code(value: object, limit: int | None = 140, *, literal: bool = False, confi
 
     if literal or confirmed:
         text = caller_text(value, literal=literal) or "(empty)"
+        if limit is not None and len(text) > limit:
+            text = text[:limit - 3] + "..."
     else:
-        text = " ".join((shown(value) if isinstance(value, str) else str(value)).split())   # a name git gave, by its rule
-        text = "".join(ch if ch.isprintable() else "?" for ch in text) or "(empty)"
-    if limit is not None and len(text) > limit:
-        text = text[:limit - 3] + "..."
+        text = _code_text(value, limit)
     fence = "`" * (max((len(run) for run in re.findall(r"`+", text)), default=0) + 1)
     pad = " " if text[0] == "`" or text[-1] == "`" else ""
     return f"{fence}{pad}{text}{pad}{fence}"
@@ -593,13 +599,16 @@ def _execution_limit() -> str:
 
 def _investigated(note: dict) -> list[str]:
     """One bounded Stop-only disclosure; model probe text never becomes report markup or authority."""
-    from g6.harness.completion_loop import _displayable_reproductions
+    from g6.harness.completion_loop import _displayable_reproductions, _reproduction_text
 
     results, omitted = _displayable_reproductions(note.get("results", []))
+    def model_text(value):
+        return _reproduction_text(value, note.get("results", []))
+
     families = (note.get("families") or {}).get("investigators") or []
     intended = (note.get("families") or {}).get("intended")
-    lines = ["", "## Investigated", "- Investigator: " + code(", ".join(families) or intended or "none", 80) + ".",
-             "- " + code(note.get("stop_reason", ""), 600) + "."]
+    lines = ["", "## Investigated", "- Investigator: " + code(model_text(", ".join(families) or intended or "none"), 80) + ".",
+             "- " + code(model_text(note.get("stop_reason", "")), 600) + "."]
     lines.append("- Tool-less: sees only G6's packed issue, diff, change map, grep context, earlier results and refusals; "
                  "cannot browse the repository.")
     lines += _cut([[f"- {code((r.get('probe') or {}).get('id'), 64)} "
@@ -612,7 +621,7 @@ def _investigated(note: dict) -> list[str]:
     if results:
         lines.append("- Probe source and receipt fields are retained in `assessment.completion.investigated`; "
                      "save the retained source at its probe path before running the command at base and patch.")
-    lines += _cut([["- Not reached: " + code(reason, 300) + "."] for reason in note.get("not_reached", [])],
+    lines += _cut([["- Not reached: " + code(model_text(reason), 300) + "."] for reason in note.get("not_reached", [])],
                   4, "assessment.completion.investigated.not_reached")
     return lines
 
