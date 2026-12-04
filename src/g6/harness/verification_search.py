@@ -925,11 +925,13 @@ def search(change: repo_tests.Change, checks: list[ProposedCheck], placed: dict[
                                     else min(attempt_s, _bound(deadline - _clock()))), **rooted,
                          **({'artefact': before} if before is not None and
                             (origin.template == 'differential.v1' or origin.note_only) else {}))
+        run_seconds.append(float(ran.get("seconds") or 0.0))
         observed(ran)
         observed_runs[at_base] = ran
         if origin.note_only:
             activity.probe_runs.append({"on": "base" if at_base else "patch", "raw": ran})
         found = _guarded(change, ran, reading(ran, node))
+        run_seconds[-1] = float(found.get("seconds", run_seconds[-1]))
         if origin.template == "differential.v1":   # the binding as the run's reading read it from its record
             activity.owned_runs.append(found.get("owned_probe") is True and bool(found.get('execution_artifact')))
             if found.get('execution_artifact'):
@@ -940,6 +942,7 @@ def search(change: repo_tests.Change, checks: list[ProposedCheck], placed: dict[
 
     for one in checks:
         observed_runs.clear()
+        run_seconds = []
         origin = admitted_origins[one.id]
         activity = _activity(one, placed[one.id], origin)
         if origin.note_only:
@@ -948,7 +951,9 @@ def search(change: repo_tests.Change, checks: list[ProposedCheck], placed: dict[
         done.activities.append(activity)
         if budget_exhausted or deadline - _clock() < 2 * MIN_RUN_S:
             budget_exhausted = True
-            activity.update(result="skipped", reason=exhausted_reason)
+            reason = (f"{reuse_held} {exhausted_reason}"
+                      if origin.label == 'retained' and reuse_held else exhausted_reason)
+            activity.update(result="skipped", reason=reason)
             continue
         node = activity["node"]
         try:   # what G6's own reading of the runs raises is this check's error, never the review's (review I2)
@@ -1031,6 +1036,9 @@ def search(change: repo_tests.Change, checks: list[ProposedCheck], placed: dict[
             if origin.note_only:
                 done.notes.append({"check": one.id, "template": origin.template, "result": "error",
                                    "detail": activity["reason"]})
+        finally:
+            # Skips and propagated stops still report the time of every run that returned.
+            activity["seconds"] = round(sum(run_seconds), 3)
     return done
 
 
