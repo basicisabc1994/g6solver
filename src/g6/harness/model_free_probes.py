@@ -88,8 +88,8 @@ class ProbeNotes(dict):
 
 
 def enabled(config=None):
-    """Opt in with G6_W1_MODEL_FREE_PROBES=on; the existing review off controls still apply."""
-    return (os.environ.get("G6_W1_MODEL_FREE_PROBES", "").lower() == "on"
+    """On by default; either review off control or disabled templates holds probes."""
+    return (os.environ.get("G6_W1_MODEL_FREE_PROBES", "").lower() != "off"
             and os.environ.get("G6_W1_REVIEW", "").lower() != "off"
             and (config or {}).get("templates", True))
 
@@ -97,6 +97,28 @@ def enabled(config=None):
 def candidates(change):
     """Cheap bind guard; actual public/changed/module-function filtering is static in derive."""
     return any(p.endswith(".py") and not change_map._is_test(p) for p in change.files)
+
+
+def _record_quotes(tree, derived, artifact):
+    """Observe the exact cached base bytes used to derive quotes, only in a bound frame."""
+    from g6.harness import session_frame, source_quotes
+
+    frame = session_frame.current()
+    if frame is None:
+        return
+    for quotes in derived.quotes.values():
+        for quote in quotes:
+            try:
+                raw = tree._model_free_blobs[(tree.change.base_commit, quote["path"])]
+                offset, length = quote["offset"], quote["length"]
+                # Repository import contracts are base documentation in the closed event schema.
+                source_class = "base_documentation" if quote["source_class"] == "import_contract" else quote["source_class"]
+                source_quotes.record(frame.boundary, raw, raw[offset:offset + length], offset,
+                                     source_class, artifact_sha256=artifact)
+            except LETS_THROUGH:
+                raise
+            except Exception:  # Missing observation cannot change derivation or review authority.
+                pass
 
 
 def _base_bytes(tree, rel):
@@ -693,13 +715,6 @@ def run(root, change, derived: Derived, *, config, deadline: float, artifact: st
                     template=activity.get("template", "").replace(".", "_"), status="skipped", reason=why))
         if _clock() >= end:
             return None
-        if session_folder is None:
-            result.not_reached.append(dict(check="person probe report", reason="no session folder"))
-        else:
-            with component_process.window(end-_clock()):
-                component_process.checkpoint()
-                _person_report(session_folder, artifact, result, in_time)
-                component_process.checkpoint()
         return True
 
     try:
@@ -715,6 +730,22 @@ def run(root, change, derived: Derived, *, config, deadline: float, artifact: st
         result.not_reached.append(dict(check="model-free probes", reason=vs.stopped(exc)))
     finally:
         component_process.checkpoint()
+    # Preparation and execution errors are reportable too, within the same local allowance.
+    left = end - _clock()
+    if left > 0:
+        if session_folder is None:
+            result.not_reached.append(dict(check="person probe report", reason="no session folder"))
+        else:
+            def report():
+                in_time()
+                _person_report(session_folder, artifact, result, in_time)
+                return True
+            if repo_tests.within(left, report) is None and not any(
+                    note["check"] == "person probe report" for note in result.not_reached):
+                result.not_reached.append(dict(check="person probe report", reason="time"))
+    elif session_folder is not None:
+        result.not_reached.append(dict(check="person probe report", reason="time"))
+    component_process.checkpoint()
     return result
 
 
@@ -732,8 +763,10 @@ def stage(root, change, *, config, deadline, artifact, before, roots=(), execute
     try:
         def read():
             tree = vt.Tree.read(Path(root), change, min(end, started+2), tuple(roots), bounded=True)
-            return derive(tree, change, requirement_id=RESERVED_REQUIREMENT, executed=frozenset(executed),
-                          deadline=min(deadline, started+2), room=room)
+            derived = derive(tree, change, requirement_id=RESERVED_REQUIREMENT, executed=frozenset(executed),
+                             deadline=min(deadline, started+2), room=room)
+            _record_quotes(tree, derived, artifact)
+            return derived
         derived = repo_tests.within(max(0.001, min(2, deadline-started)), read)
         if derived is None:
             return Result(not_reached=[dict(check="derivation", reason="time")])
