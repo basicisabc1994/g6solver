@@ -2,7 +2,8 @@
 """Source/provider admission shared by model callers and MCP egress (design 16).
 
 The host is trusted. The ledger is not an authentication service against code
-running as the same OS user. An OS lock serialises reading, disclosure and sending
+running as the same OS user. A process controlling the server environment, including
+its search path, can still decide which program runs. An OS lock serialises reading, disclosure and sending
 with revocation; an admitted in-flight send finishes before revocation returns.
 """
 from __future__ import annotations
@@ -32,6 +33,10 @@ STATE_UNAVAILABLE = 'G6_E_CLOUD_CONSENT_STATE'
 WITHHELD = ('Results were withheld from a source not shared with this provider. '
             'Use g6_cloud_grant with the source or repository and provider; '
             'only acceptance in the client dialog grants sharing.')
+# Scope ids G6 tells a person to name are never relative folder names.
+_PUBLIC_SCOPES = frozenset({'unrecorded', 'repositories', 'model_inputs', 'agent_environment', 'jobs', 'workflows',
+    'missions', 'improvement', 'host_configuration', 'completion_history', 'component_catalogue',
+    'component_data', 'consent_metadata', 'host:configuration', 'host:execution-boundary'})
 _ID = re.compile(r'[A-Za-z0-9_.:-]{1,200}\Z')
 _HASH = re.compile(r'[0-9a-f]{64}\Z')
 #: Guards which taking of the lock is in force (``_CURRENT``) and who uses it; a thread waits on it for the lock.
@@ -39,6 +44,11 @@ _TAKEN = threading.Condition()
 #: The short lock on the ledger's bytes: each append holds it (inside the lock) while it writes, and the read ahead of
 #: a send (``refuse_unshared``) holds it alone, so that read never waits for a send that is out.
 _WRITE = threading.RLock()
+# Session guidance and failed-negative vetoes are separate process-local state.
+# Neither can authorise a send; a veto survives later grants and changes of home.
+_DECLINE_LOCK = threading.Lock()
+_LOCAL_CONSENT: dict = {}
+_UNSAVED_NEGATIVES: dict[str, str] = {}
 _SOURCES: contextvars.ContextVar[tuple[Source, ...]] = contextvars.ContextVar('g6_request_sources', default=())
 _CAPTURE: contextvars.ContextVar[Capture | None] = contextvars.ContextVar('g6_source_capture', default=None)
 _POLICY: contextvars.ContextVar[bool] = contextvars.ContextVar('g6_consent_io', default=False)
@@ -75,6 +85,9 @@ class _Hold:
     lock: _Lock
     send: tuple[str, frozenset, bool]
     carried: object | None = None
+    calling_client: bool = False
+    supplied: tuple[str, ...] = ()
+    requester: bool = False
     live: bool = True
 
     def here(self) -> bool:
@@ -155,15 +168,12 @@ UNKNOWN = Source('unrecorded', sha256('unrecorded'), sha256('unrecorded'), False
 def withheld_message(provider: str, sources: Sequence[Source] = ()) -> str:
     """Only scope identifiers and recipient identity; never file names or source bytes."""
     recipient = provider if _ID.fullmatch(provider) else 'cloud:unknown'
-    public = {'unrecorded', 'repositories', 'model_inputs', 'agent_environment', 'jobs', 'workflows',
-              'missions', 'improvement', 'host_configuration', 'completion_history', 'component_catalogue',
-              'component_data', 'consent_metadata', 'host:configuration', 'host:execution-boundary'}
     capture = _CAPTURE.get()
     supplied = capture.supplied if capture is not None else ()
     def label(scope):
         opaque = any(scope.startswith(prefix) and _HASH.fullmatch(scope[len(prefix):])
                      for prefix in ('repository:', 'input:'))
-        return scope if scope in public or opaque or input_source(scope) in supplied else 'source:' + sha256(scope)
+        return scope if scope in _PUBLIC_SCOPES or opaque or input_source(scope) in supplied else 'source:' + sha256(scope)
     scopes = ', '.join(dict.fromkeys(label(s.source_id) for s in sources)) or 'unrecorded'
     return f'{WITHHELD} Withheld source identifiers: {scopes}. Provider: {recipient}.'
 
@@ -174,13 +184,18 @@ class Capture:
     client: tuple[str, object] | None = None
     supplied: set[str] = field(default_factory=set)
     client_arguments: dict | None = None
+    client_roots: tuple[Path, ...] = ()
+    client_repositories: set[str] = field(default_factory=set)
+    client_repository_parents: dict[str, tuple[str, ...]] = field(default_factory=dict)
     outputs: dict[int, tuple[object, str, tuple[Source, ...], dict]] = field(default_factory=dict)
     job: dict[str, str] | None = None
     expected_tool: object | None = None
     returned: tuple[object, str, tuple[Source, ...] | None, bool, dict] | None = None
     review_unsent: bool = False
     refused_provider: str = ''
+    model_calls: list[dict] = field(default_factory=list)
     parent: Capture | None = field(default=None, repr=False, compare=False)
+    live: bool = field(default=True, repr=False, compare=False)
 
 
 def record_sources(sources: Sequence[Source]) -> None:
@@ -199,6 +214,14 @@ def current_capture() -> Capture | None:
     return _CAPTURE.get()
 
 
+def calling_capture() -> Capture | None:
+    """Only a running request (or an owned job's running snapshot) supplies client authority."""
+    capture = _CAPTURE.get()
+    while capture is not None and capture.client is None:
+        capture = capture.parent
+    return capture if capture is not None and capture.live else None
+
+
 def boundary_sources(declared: Sequence[Source] = (), *, carried: Sequence[Source] = (),
                      directories: Sequence[str | Path] = (), inherit: bool = True) -> tuple[Source, ...]:
     """Join origins at a boundary; a producer may add scope, never erase origin.
@@ -211,6 +234,26 @@ def boundary_sources(declared: Sequence[Source] = (), *, carried: Sequence[Sourc
     refs = (*(_SOURCES.get() if inherit else ()), *carried, *declared,
             *(Source.text(repository_source(path), 'process-readable-directory', '') for path in directories))
     return tuple(dict.fromkeys(refs))
+
+
+def client_repository(repo: str | Path) -> None:
+    """Record a declared repository only inside a root supplied by this request's client.
+
+    A tool's repo argument alone never declares workspace authority. Resolve without
+    links using the same containment rule as repository_source; retain only scope ids.
+    """
+    capture = calling_capture()
+    if capture is None:
+        return
+    for root in capture.client_roots:
+        try:
+            resolved = contained(root, repo, refuse_links=True)
+            scope = repository_source(resolved)
+        except (OSError, ValueError):
+            continue
+        capture.client_repositories.add(scope)
+        capture.client_repository_parents[scope] = tuple(repository_source(parent) for parent in resolved.parents)
+        return
 
 
 def _output_digest(value):
@@ -383,9 +426,11 @@ def collect_sources() -> Iterator[Capture]:
     try:
         yield capture
     finally:
+        capture.live = False  # copied contexts share the expiry marker, never extend this request/job
         _CAPTURE.reset(token)
         if parent is not None:
             record_sources(capture.sources)
+            parent.model_calls.extend(capture.model_calls)
             for identity, stored in capture.outputs.items():
                 old = parent.outputs.get(identity)
                 if old is not None and old[0] is stored[0]:
@@ -401,6 +446,20 @@ def admitted(provider: str) -> bool:
     sends only there."""
     hold = _HELD.get()
     return hold is not None and hold.here() and hold.send[0] == provider
+
+
+def recheck_model_authority() -> None:
+    """Re-read the live basis of an enclosing admission immediately before a model handoff.
+
+    Preparation and model-count observers may end a request or change its inputs.
+    A held send serialises revocation, but cannot keep an ended request's exemption.
+    Raw Python backends without a consent admission borrow no calling-client basis.
+    """
+    hold = _HELD.get()
+    if hold is not None and hold.here():
+        with _locked() as ledger:
+            _refuse_unshared(_decisions(ledger), hold.send[0], hold.send[1], hold.supplied,
+                             hold.calling_client, hold.requester)
 
 
 def ledger_path() -> Path:
@@ -431,7 +490,7 @@ def _validate(kind, ident, body, seen):
                     return ['invalid disclosure source']
                 if not _HASH.fullmatch(row['item_id']) or not _HASH.fullmatch(row['content_sha256']):
                     return ['invalid disclosure digests']
-                if row['basis'] not in ('client-supplied', 'grant'):
+                if row['basis'] not in ('client-supplied', 'grant', 'calling_client'):
                     return ['invalid disclosure basis']
     except (KeyError, TypeError, ValueError):
         return ['malformed consent record']
@@ -655,10 +714,90 @@ def _grant(source: str, provider: str, revision: str, attribution: str) -> str:
     return 'granted'
 
 
+def _negative_sources(source: str) -> tuple[str, ...]:
+    """Best-effort extra folder scopes, looked up only after the named write is attempted."""
+    if source in _PUBLIC_SCOPES or source == 'g6_operational':
+        return ()
+    given = Path(source)
+    if given.is_absolute() or given.drive or ':' in source:
+        return ()
+    capture = calling_capture()
+    roots = list(capture.client_roots if capture is not None else ())
+    try:
+        roots.insert(0, Path.cwd())
+    except Exception:
+        pass  # An unavailable server folder cannot drop the named negative either.
+    scopes = []
+    for root in dict.fromkeys(roots):
+        try:
+            resolved = contained(root, source, refuse_links=True)
+            if resolved.is_dir():
+                scopes.append(repository_source(resolved))
+        except Exception:
+            continue  # A refused/unresolvable root contributes no folder scope.
+    return tuple(dict.fromkeys(scopes))
+
+
+def _record_negative(source: str, provider: str, *, kind: str = 'revocation') -> tuple[str, ...]:
+    scopes = [source_id(source)]  # Exactly the release's named scope, without a folder lookup.
+    folders_checked = False
+    try:
+        with _locked() as ledger:
+            try:
+                try:
+                    _append(ledger, 'revoke', {'source': scopes[0], 'provider': provider, 'time': _time()})
+                finally:
+                    # Even a failed first write must veto all intended, resolvable folders.
+                    scopes.extend(scope for scope in _negative_sources(source) if scope not in scopes)
+                    folders_checked = True
+                for scope in scopes[1:]:
+                    _append(ledger, 'revoke', {'source': scope, 'provider': provider, 'time': _time()})
+            except BaseException:
+                # Set the veto before releasing the ledger lock to another send.
+                for scope in scopes:
+                    unsaved_negative(scope, provider, remember=kind)
+                raise
+    except BaseException as exc:
+        # A failed lock acquisition still needs the same intended-scope vetoes.
+        if not folders_checked:
+            scopes.extend(scope for scope in _negative_sources(source) if scope not in scopes)
+        for scope in scopes:
+            unsaved_negative(scope, provider, remember=kind)
+        if isinstance(exc, Exception) and not isinstance(exc, LLMError):
+            raise _refusal(LLMError(f'{STATE_UNAVAILABLE}: sharing decision could not be written; '
+                                    'nothing was sent')) from exc
+        raise
+    return tuple(scopes)
+
+
 def revoke(source: str, provider: str) -> dict:
-    with _locked() as ledger:
-        _append(ledger, 'revoke', {'source': source_id(source), 'provider': provider, 'time': _time()})
-    return {'status': 'revoked', 'source': source_id(source), 'provider': provider}
+    scopes = _record_negative(source, provider)
+    result = {'status': 'revoked', 'source': scopes[0], 'sources': list(scopes), 'provider': provider}
+    if len(scopes) > 1:
+        result['message'] = 'A folder of that name was recorded too.'
+    return result
+
+
+def _decline(source: str, provider: str, revision: str, recorded: list[str] | None = None) -> str:
+    """A person's later decline wins even if a grant arrived while the dialog was open."""
+    scopes = _record_negative(source, provider, kind='decline')
+    if recorded is not None:
+        recorded.extend(scopes)
+    return 'declined'
+
+
+def unsaved_negative(source: str, provider: str, *, remember: str = '') -> str:
+    """Retain the failed negative's kind for this process, independently of session guidance."""
+    pair = sha256(json.dumps((source_id(source), provider), sort_keys=True))
+    with _DECLINE_LOCK:
+        if remember:
+            _UNSAVED_NEGATIVES[pair] = remember
+        return _UNSAVED_NEGATIVES.get(pair, '')
+
+
+def unsaved_decline(source: str, provider: str, *, remember: bool = False) -> bool:
+    """Compatibility predicate: any failed negative vetoes this pair."""
+    return bool(unsaved_negative(source, provider, remember='decline' if remember else ''))
 
 
 def grants() -> list[dict]:
@@ -671,23 +810,44 @@ def disclosures() -> list[dict]:
         return [row['body'] for row in ledger.entries() if row['kind'] == 'disclosure']
 
 
+def _basis(decisions: dict, provider: str, source: Source, supplied: Sequence[str], calling_client: bool,
+           requester: bool = False) -> str:
+    """The one admission rule and the disclosure basis it establishes for a source."""
+    if not source.recorded:
+        return ''
+    if unsaved_decline(source.source_id, provider):
+        return ''
+    capture = calling_capture()
+    row = decisions.get((source.source_id, provider))
+    if provider == 'cloud:unknown':
+        return ('client-supplied' if requester and row is None and source.source_id in supplied
+                and source.source_id == 'input:' + source.content_sha256 else '')
+    if row is not None:
+        return 'grant' if row['kind'] == 'grant' else ''  # a recorded negative always wins
+    capture = capture if calling_client else None
+    if (provider in ('anthropic:claude_code', 'openai:codex') and capture is not None
+            and capture.client is not None and capture.client[0] == provider
+            and ((source.source_id in capture.supplied and source.source_id == 'input:' + source.content_sha256)
+                 or source.source_id in capture.client_repositories
+                 or source.source_id == 'model_inputs'
+                 or source.source_id == 'g6_operational')):
+        parents = capture.client_repository_parents.get(source.source_id, ())
+        if any(unsaved_decline(parent, provider) or decisions.get((parent, provider), {}).get('kind') == 'revoke'
+               for parent in parents):
+            return ''
+        return 'calling_client'
+    # Supplied means these exact argument bytes, never a path or repository handle.
+    if (source.source_id in supplied and source.source_id.startswith('input:')
+            and source.source_id == 'input:' + source.content_sha256):
+        return 'client-supplied'
+    return ''
+
+
 def _refuse_unshared(decisions: dict, provider: str, refs: Sequence[Source], supplied: Sequence[str],
-                     requester: bool = False) -> None:
-    """Admission's one rule: every source of a send is shared with its recipient, or the send is refused. A
-    recipient G6 cannot name (``cloud:unknown``) has no grant and is refused, except for ``requester``: the reply
-    to the request it came in on (G6's MCP catalogue and selector), which may carry that client's own exact input
-    back, unless a decision (a revocation) is on record for it."""
-    def allowed(source):
-        row = decisions.get((source.source_id, provider))
-        granted, revision = (row['kind'] == 'grant', row['entry_sha256']) if row is not None else (False, '')
-        # Supplied means these exact argument bytes, never content fetched
-        # through a path, repository or retained-record handle.
-        literal = (source.source_id in supplied and source.source_id.startswith('input:')
-                   and source.source_id == 'input:' + source.content_sha256)
-        if provider == 'cloud:unknown':
-            return source.recorded and literal and not revision
-        return source.recorded and (granted or literal and not revision)
-    if provider == 'cloud:unknown' and not requester or not all(allowed(source) for source in refs):
+                    calling_client: bool = False, requester: bool = False) -> None:
+    """Every source needs a basis at the same single send-time check."""
+    if (provider == 'cloud:unknown' and not requester) or not all(
+            _basis(decisions, provider, source, supplied, calling_client, requester) for source in refs):
         capture = _CAPTURE.get()
         if capture is not None:
             capture.refused_provider = provider
@@ -695,7 +855,7 @@ def _refuse_unshared(decisions: dict, provider: str, refs: Sequence[Source], sup
 
 
 def refuse_unshared(provider: str, sources: Sequence[Source], *, local: bool = False,
-                    supplied: Sequence[str] = ()) -> None:
+                    supplied: Sequence[str] = (), calling_client: bool = False) -> None:
     """Admission's decision taken ahead of a send's preparation, so a send its sources are not shared for is refused as
     admission would refuse it before anything else about the send is looked at (its program, its command). It holds
     nothing past its return and discloses nothing; passing it admits nothing: the send still takes ``admission``. It
@@ -705,17 +865,19 @@ def refuse_unshared(provider: str, sources: Sequence[Source], *, local: bool = F
     record_sources(refs)
     if local:
         return
-    _refuse_unshared(_written(), provider, refs, supplied)
+    _refuse_unshared(_written(), provider, refs, supplied, calling_client)
 
 
 @contextmanager
 def admission(provider: str, sources: Sequence[Source], payload_sha256: str, *, local: bool = False,
-              supplied: Sequence[str] = (), disclose: bool = True, requester: bool = False) -> Iterator[None]:
+              supplied: Sequence[str] = (), disclose: bool = True, calling_client: bool = False,
+              model_selection: dict | None = None, requester: bool = False) -> Iterator[None]:
     """One check, at send time. Holding the lock through send gives revocation a single order. ``requester``
-    marks the reply to the request it came in on (``_refuse_unshared``).
+    marks only the reply to the incoming catalogue request, including an unnamed client.
 
     Disclosure is an attempt, durably logged first: a crash/transport error cannot say
     whether the recipient received it. Local computation needs no sharing state.
+    Only tool-less model-send sites opt into ``calling_client``; other admissions need grants or exact supplied bytes.
     """
     refs = boundary_sources(sources, carried=prompt_sources()) or (UNKNOWN,)
     record_sources(refs)
@@ -728,7 +890,7 @@ def admission(provider: str, sources: Sequence[Source], payload_sha256: str, *, 
     try:
         with lock.guard:
             decisions = _decisions(lock.ledger)
-            _refuse_unshared(decisions, provider, refs, supplied, requester)
+            _refuse_unshared(decisions, provider, refs, supplied, calling_client, requester)
             # A check inside an admitted send of this context to the same recipient, of no source that send did not
             # disclose, is that send's own step (a host session's launch): it is checked, and disclosed once.
             enclosing = joined.send if joined is not None else None
@@ -738,15 +900,18 @@ def admission(provider: str, sources: Sequence[Source], payload_sha256: str, *, 
                 _append(lock.ledger, 'disclosure', {'provider': provider, 'time': _time(), 'status': 'attempted',
                     'payload_sha256': payload_sha256,
                     'sources': [{'source': s.source_id, 'item_id': s.item_id, 'content_sha256': s.content_sha256,
-                                 'basis': 'client-supplied' if s.source_id in supplied and
-                                     (s.source_id, provider) not in decisions else 'grant'} for s in refs]})
-            hold = _Hold(lock, (provider, frozenset(refs), disclose or repeated), carried_into_thread())
+                                 'basis': _basis(decisions, provider, s, supplied, calling_client, requester)} for s in refs]})
+            hold = _Hold(lock, (provider, frozenset(refs), disclose or repeated), carried_into_thread(),
+                         calling_client=calling_client, supplied=tuple(supplied), requester=requester)
     except BaseException:
         _POLICY.reset(policy)
         _leave(lock)
         raise
     token = _HELD.set(hold)
     try:
+        capture = _CAPTURE.get()
+        if model_selection is not None and capture is not None:
+            capture.model_calls.append(dict(model_selection, status='attempted'))
         yield
     finally:
         _HELD.reset(token)

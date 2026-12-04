@@ -187,6 +187,8 @@ def test_session_launch_uses_captured_ownership(fake_host, review_dir, monkeypat
     from g6.core.consent_callers import CallerWrapper
     from g6.harness.completion_loop import ToolSession
 
+    # Enroll the synthetic tool session independently of its source grants.
+    monkeypatch.setattr(host_models.key_file, "read", lambda: {"G6_LLM_PROVIDER": "claude_code"})
     original = usage._open_input
     blocked = set()
     launches = []

@@ -66,8 +66,10 @@ class Jobs:
         self._lock = Lock()
 
     def start(self, operation, *, compact=None):
-        capture = cloud.current_capture()
+        capture = cloud.calling_capture()
         origin = (capture.client, frozenset(capture.supplied)) if capture is not None else (None, frozenset())
+        workspace = ((capture.client_roots, frozenset(capture.client_repositories),
+                      dict(capture.client_repository_parents)) if capture is not None else ((), frozenset(), {}))
         context = copy_context()
         with self._lock:
             if sum(not job.done() for job in self._jobs.values()) >= 16:
@@ -80,16 +82,18 @@ class Jobs:
                     self._provenance.pop(oldest, None)
                     self._refreshers.pop(oldest, None)
             ident = uuid4().hex
-            self._jobs[ident] = self._pool.submit(context.run, self._run, operation, compact, ident, origin)
+            self._jobs[ident] = self._pool.submit(context.run, self._run, operation, compact, ident, origin, workspace)
         return cloud.bind_output({"ok": True, "job_id": ident, "status": "pending",
                 "completion_state": "qualified-draft",
                 "note": "Execution is pending. Poll metaharness_job; this is not an evaluation result."}, ())
 
-    def _run(self, operation, compact, ident, origin):
+    def _run(self, operation, compact, ident, origin, workspace):
         refs = shown_refs = (cloud.UNKNOWN,)
         metadata = shown_metadata = {}
         with cloud.collect_sources() as capture:
             capture.client, capture.supplied = origin[0], set(origin[1])
+            capture.client_roots, capture.client_repositories = workspace[0], set(workspace[1])
+            capture.client_repository_parents = dict(workspace[2])
             try:
                 result = operation()
                 prepare = getattr(compact, "prepare", None)
@@ -100,6 +104,16 @@ class Jobs:
                     with self._lock:
                         self._refreshers[ident] = refresh
                 body, known, metadata = freeze_output(result)
+                enriched_external = None
+                if capture.model_calls:
+                    detached = restore(_decode_json(body), receipts(result))
+                    if isinstance(detached, dict):
+                        prior = detached.get('evidence')
+                        evidence = prior if isinstance(prior, list) else [prior] if prior else []
+                        detached['evidence'] = [*evidence, *capture.model_calls]
+                        body = json.dumps(detached, separators=(',', ':'), allow_nan=False)
+                        # Wrapping scalar evidence moves its external receipt into the list.
+                        enriched_external = receipts(detached)
                 refs = cloud.boundary_sources(carried=(*(known if known is not None else
                     cloud.current_sources() or (cloud.UNKNOWN,)), *capture.sources))
                 metadata = shown_metadata = _FrozenResult.of(metadata)
@@ -110,14 +124,16 @@ class Jobs:
                 # A card is refreshed on each poll, so the retained snapshot holds none.
                 retained_body = (json.dumps(strip(_decode_json(body)), separators=(',', ':'), allow_nan=False)
                                  if callable(strip) else body)
-                full = _FrozenResult.completed(ident, retained_body, external=receipts(result))
+                full = _FrozenResult.completed(ident, retained_body,
+                    external=receipts(result) if enriched_external is None else enriched_external)
                 if compact:
                     try:
                         # A compactor must render the full snapshot, not reread
                         # the producer's mutable result under its old receipt.
                         # A result's process-local custody (a review's task binding) goes with the copy.
                         custody = getattr(result, "custody", None)
-                        copy = restore(_decode_json(body), receipts(result))
+                        copy = restore(_decode_json(body),
+                                       receipts(result) if enriched_external is None else enriched_external)
                         detached = cloud.bind_output(custody(copy) if callable(custody) else copy, refs,
                                                      metadata=metadata.read())
                         shown = compact(detached, ident)
