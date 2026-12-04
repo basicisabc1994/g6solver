@@ -21,8 +21,10 @@ def _reply(value: dict) -> dict:
                                                      json.dumps(value, sort_keys=True)),))
 
 
-def _listed(root: Path) -> dict:
+def _listed(root: Path, *, repository: str | None = None) -> dict:
     held = history.read(root)
+    if repository is not None and held.repository != repository:
+        raise ValueError("repository identity changed; nothing removed")
     if not held.repository:
         raise ValueError("no root-commit repository identity; nothing removed")
     reason = history.learning_reason(read_only=True)
@@ -51,7 +53,7 @@ async def g6_learning_history(repo: str, ctx, action: str = "list") -> dict:
         # Count and fingerprint describe one snapshot; release the lock before the dialog.
         with history.receipt_store._locked(history.store_path(repository)):
             expected = history.fingerprint(repository)
-            listed = _listed(root)
+            listed = _listed(root, repository=repository)
         if listed["history_unavailable"]:
             raise ValueError("outcome history unreadable; count unknown, nothing removed")
         consent = await request_consent(ctx,
