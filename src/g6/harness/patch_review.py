@@ -29,7 +29,7 @@
    failing on the patch where G6 cannot say it passed at the base commit (no failing test it can name, the time
    budget spent, a copy over its cap or a base run that never happened, a replay not read or not comparable, one
    that passed in the copy), or the run of those tests giving no result (``derived_test_not_compared``; the launch
-   review's I4), a changed file of test data or a snapshot (one not Python under a ``tests``, ``test``, ``testing``
+   review's I4), a selection stopped on G6's own error (``selection_not_completed``), a changed file of test data or a snapshot (one not Python under a ``tests``, ``test``, ``testing``
    or ``__snapshots__`` folder, which G6 does not compare: ``test_data_changed``, with a next action asking the
    person to read its diff; the launch review's I3), a module the tests could not import that a line the patch adds
    imports (``patch_imports_missing_module``: the next action asks the person to check that it is the package
@@ -63,6 +63,12 @@ only when tier 1 found no integrity problem and no defect, and then, when nothin
 checks that passed run against the base commit's code in a copy: one that passes there too may not exercise the
 change, an unknown with a next action and never an outcome (review I8); tier 3 (mutation, old-against-new probes)
 is not run here, except mutation for test adequacy and old-against-new probes as template instances, when asked.
+For a selected file, "did not load the changed code" means its complete session-end module inventory contains none
+of the paths audited by ``repo_tests.changed_modules`` (production changes when present, otherwise edited tests).
+The inventory cannot see a module whose import raised, a module imported in a child process, or one removed before
+the session ended; this absence decides no outcome. A stated check's verdict seen in such a run reaches the issuer
+as ``changed_code_not_loaded``. Files never started for time are named unknowns, without an evidence reason;
+selection stops between files at the checks' deadline and discards an interrupted selection.
 
 Each requirement and each check says where it came from (``provenance``). A request's requirements are ``stated``, of
 kind ``requirement``; only a ``stated``, ``repository_stated`` or ``person_confirmed`` one is assessed. An ``inferred``
@@ -117,7 +123,8 @@ change between is the review's integrity problem; and a review with an integrity
 count, as the runs it does not believe are no evidence. The run again lets an operator stop and unconfirmed cleanup
 through, as every handler of the review does (``LETS_THROUGH``). Every other run of a stated check on the patch, the
 tests that touch the changed modules and their replays in a copy, adds what it saw of that check, in the order it ran
-(``_observed``), so a failure seen between two passes reaches the issuer too; none of it decides a field. Every run is
+(``_observed``), so a failure seen between two passes reaches the issuer too, as ``changed_code_not_loaded`` when
+that run's complete inventory lacks the changed code; none of it decides a field. Every run is
 read by phase, from the runner's own report, in one place (``phases_of``, ``body_of``; review 4's finding 1): only a call
 phase that ran and failed is a failure of a test's body. A set-up or teardown error is an error (``ERROR``): the review's
 own verdict counts it as ``failed``, as it always has, and the issuer is told it is unknown, never a control killed and
@@ -1269,6 +1276,7 @@ def _assess(root, change, stated, ids, stated_ids, norm, before, artifact, task,
     runs: list[dict] = []
     skipped: list[dict] = []
     defects: list[dict] = []   # each stated or derived check that failed, for the completion report's reproductions
+    loading_unknowns: set[tuple] = set()
 
     def reason(stage: str, code: str, detail: str, node: str = "", ran: dict | None = None) -> None:
         reasons.append({"stage": stage, "code": code, "detail": detail})
@@ -1288,7 +1296,10 @@ def _assess(root, change, stated, ids, stated_ids, norm, before, artifact, task,
             return True
         for rel, where in found.items():
             reason("evidence", "changed_code_not_loaded", SHADOW_REASON.format(tier=tier, path=shown(rel), **where))
-            unknowns.append(SHADOW_UNKNOWN.format(tier=tier, path=shown(rel), **where))
+            key = (rel, *sorted(where.items()))
+            if key not in loading_unknowns:
+                unknowns.append(SHADOW_UNKNOWN.format(tier=tier, path=shown(rel), **where))
+                loading_unknowns.add(key)
         return bool(found)
 
     # Integrity, before anything runs: every changed test-related file through G6's weakening detector (review C2); a
@@ -1424,32 +1435,69 @@ def _assess(root, change, stated, ids, stated_ids, norm, before, artifact, task,
 
     # Tier 2: the tests that touch the changed modules, only when tier 1 found no integrity problem and no defect.
     second: dict = {}
+    selected_runs: dict[str, dict] = {}
     # G6 0.3: each run after the first that collects a stated check on the patch, in the order it ran, with each such
     # check's verdict there; every one reaches the issuer (assessment.requirement_evidence), a failure included
     observed: list[dict] = []
+    blocked = any(r["stage"] in ("integrity", "tier_1") for r in reasons)
+    selection = None if blocked else _stage(stopped, "selecting tests", lambda: repo_tests.derive_tests(change,
+        roots=roots, time_up=lambda: time.monotonic() >= deadline))
+    selected, _more = selection if selection is not None else ([], 0)
+    unknowns.extend(repo_tests.selection_notes(selected))
+    for rel in getattr(selected, "unreached", ()):
+        skipped.append({"tier": 2, "check": shown(rel), "reason": f"safety ceiling {getattr(selected, 'limit', repo_tests.MAX_DERIVED)} files"})
+    # Run each selected file separately even if tier 1 named it: a batch inventory cannot
+    # attribute a module load to an individual test file.
+    derived = list(selected)
     if any(r["stage"] in ("integrity", "tier_1") for r in reasons):
-        found = "an integrity problem" if any(r["stage"] == "integrity" for r in reasons) else "a defect"
-        skipped.append({"tier": 2, "check": "tests that touch the changed modules", "reason": f"tier 1 found {found}"})
+        tier_one_problem = "an integrity problem" if any(r["stage"] == "integrity" for r in reasons) else "a defect"
+        skipped.append({"tier": 2, "check": "tests that touch the changed modules",
+                        "reason": f"tier 1 found {tier_one_problem}"})
+        skipped.extend({"tier": 2, "check": shown(rel), "reason": f"tier 1 found {tier_one_problem}"} for rel in derived)
+    elif selection is None:
+        said = "selection stopped on an error; no test was selected"
+        skipped.append({"tier": 2, "check": "tests that touch the changed modules", "reason": said})
+        reason("evidence", "selection_not_completed", said)
+    elif not getattr(selected, "completed", True):
+        skipped.append({"tier": 2, "check": "tests that touch the changed modules",
+                        "reason": "time budget: selection did not finish"})
     elif _left(deadline) < 1:
-        skipped.append({"tier": 2, "check": "tests that touch the changed modules", "reason": "the time budget is spent"})
+        skipped.extend({"tier": 2, "check": shown(rel), "reason": "time budget"} for rel in derived)
+        selected_runs.update((rel, repo_tests._not_run_report("time budget")) for rel in derived)
+        if not derived:
+            skipped.append({"tier": 2, "check": "tests that touch the changed modules", "reason": "time budget"})
     else:
-        derived, more = repo_tests.derive_tests(change)
-        derived = [rel for rel in derived if rel not in present]
-        if more:
-            unknowns.append(f"{more} more test file(s) touch the changed modules and were not run (the limit is "
-                            f"{repo_tests.MAX_DERIVED})")
         if not derived:
             skipped.append({"tier": 2, "check": "tests that touch the changed modules",
-                            "reason": "no other test file names a changed module"})
-        else:
-            from g6.harness.workflow.evidence import capture_sources
+                            "reason": "no other test file touches a changed module"})
+        pending = repo_tests.TestSelection({rel: getattr(selected, "reasons", {}).get(rel, [{"rule": "names"}])
+                                           for rel in derived}, len(derived))
+        from g6.harness.workflow.evidence import capture_sources
 
-            check_sources = capture_sources(root, derived)
-            second = _confined(_execute(root, derived, timeout_s=max(1, _left(deadline)), **_rooted(roots)))
-            runs.append(_record(2, "tests that touch the changed modules", derived, second, provenance=DERIVED,
-                                sources=check_sources))
+        for rel in pending:
+            derived = [rel]
+            check_sources = capture_sources(root, derived) if _left(deadline) >= 1 else {}
+            # Source capture consumes the same deadline, on the review's clock.
+            second = (repo_tests._not_run_report("time budget") if _left(deadline) < 1 else
+                      _confined(_execute(root, derived, timeout_s=max(1, _left(deadline)), **_rooted(roots))))
+            selected_runs[rel] = second
+            if second.get("verdict") == "not_run":
+                skipped.append({"tier": 2, "check": shown(rel), "reason": second.get("said") or "not run"})
+                continue
+            record = _record(2, "tests that touch the changed modules", [rel], second, provenance=DERIVED,
+                             sources=check_sources)
+            loaded = repo_tests.changed_loaded(repo_tests.changed_modules(change), second)
+            record.update(selection=pending.reasons[rel], tested_change=repo_tests.tests_change(change, second),
+                          changed_loaded=loaded,
+                          selection_detail=f"{shown(rel)} ({repo_tests.selection_rule(pending, rel)})")
+            runs.append(record)
+            if second.get("verdict") not in repo_tests.RAN:
+                skipped.append({"tier": 2, "check": shown(rel), "reason": "time budget" if second.get("verdict") ==
+                                "timed_out" else second.get("said") or second.get("verdict")})
             seen = {"run": ["derived"], "verdicts": _observed(stated_ids, second)}   # a stated check it collected
             observed.append(seen)
+            if loaded == []:
+                seen["verdicts"] = dict.fromkeys(seen["verdicts"], NOT_LOADED)
             if second["verdict"] in UNTRUSTED:
                 reason("integrity", "run_not_trusted", _untrusted(2, second))
             elif second["verdict"] == repo_tests.RUN_INCONSISTENT:
@@ -1461,16 +1509,19 @@ def _assess(root, change, stated, ids, stated_ids, norm, before, artifact, task,
             elif unusable(2, second):   # its failures, and its passes, are of code the patch did not change
                 seen["verdicts"] = dict.fromkeys(seen["verdicts"], NOT_LOADED)
             elif second["verdict"] in (repo_tests.FAILED, "collection_error"):
-                _on_base(root, change, derived, second, deadline, runs, unknowns, reason, roots, stated=stated_ids,
+                _on_base(root, change, [rel], second, deadline, runs, unknowns, reason, roots, stated=stated_ids,
                          observed=observed)
             elif second["verdict"] not in repo_tests.RAN:   # the launch review's I4: nothing compared, no support
                 said = (f"the tests that touch the changed modules did not run to a result ({second['verdict']}): "
                         f"{second.get('said', '')}")
                 unknowns.append(said)
                 reason("evidence", NOT_COMPARED, said)
+    audit = repo_tests.selection_audit(change, selected_runs)
+    unknowns.extend(audit)
     # the launch review's I6: a module the patch imports that is not installed here is asked about, never put on the
     # environment
-    missing = _patch_imports_missing(change, [ran for ran in (first, second) if ran.get("verdict") == "collection_error"])
+    missing = _patch_imports_missing(change, [ran for ran in (first, *selected_runs.values())
+                                            if ran.get("verdict") == "collection_error"])
     if missing:
         reason("evidence", "patch_imports_missing_module", MISSING_IMPORT_REASON.format(names=", ".join(missing)))
     asks = [*(MISSING_IMPORT_ASK.format(name=name) for name in missing), *asks]
@@ -1568,10 +1619,11 @@ def _assess(root, change, stated, ids, stated_ids, norm, before, artifact, task,
     for rel, why in repo_tests.submodules_not_hashed(final or {}).items():
         if rel not in repo_tests.submodules_not_hashed(before):
             reason("evidence", "submodule_not_hashed", SUBMODULE_NOT_HASHED.format(path=shown(rel), why=why))
-    in_place = [(tier, ran) for tier, ran in ((1, first), (2, second)) if ran]
+    in_place = ([(1, first)] if first else []) + [(2, ran) for ran in selected_runs.values()
+                                                               if ran.get("verdict") != "not_run"]
     for tier, ran in in_place:   # review I4: changed and changed back around a run, the snapshots above still match
         if ran.get("source_before") and ran["source_before"] != artifact:
-            reason("integrity", "repository_changed_during_review", f"the tier {tier} run began on a working tree "
+            reason("integrity", "repository_changed_during_review", f"the tier {int(tier)} run began on a working tree "
                    "other than the one under review (its digest is not the artifact digest)")
     gate = _gate(task, claim, [ran for _, ran in in_place], artifact, scanned)
     statuses = [found.get("receipt_status", "unknown") for found in gate["receipts"]]
@@ -1581,7 +1633,7 @@ def _assess(root, change, stated, ids, stated_ids, norm, before, artifact, task,
     for found, (_, ran) in zip(receipts, in_place):
         if found["receipt_status"] != "matched":
             why = ran.get("receipt_withheld") or ran.get("receipt_error") or ""
-            unknowns.append(f"tier {found['tier']}'s test receipt did not match ({found['receipt_status']}"
+            unknowns.append(f"tier {int(found['tier'])}'s test receipt did not match ({found['receipt_status']}"
                             + (f": {why}" if why else "") + "), so the coding gate counted that run as caller-declared")
     merge_reasons = []
     in_diff = any(finding.get("code") == "shortcut_in_diff" for finding in gate["findings"])
@@ -1628,7 +1680,8 @@ def _assess(root, change, stated, ids, stated_ids, norm, before, artifact, task,
         neighbourhood["skipped"].append(change_map.skip("change map", f"static analysis stopped ({type(exc).__name__})"))
     skipped.extend({**entry, "check": _one_line(entry["check"]), "reason": _one_line(entry["reason"])}
                    for entry in neighbourhood["skipped"])
-    return _reply(change, evaluated, reasons, unknowns, runs, skipped, receipts, first or second, gate, merge_reasons,
+    environment_run = first or next((out for out in selected_runs.values() if out.get("verdict") != "not_run"), second)
+    return _reply(change, evaluated, reasons, unknowns, runs, skipped, receipts, environment_run, gate, merge_reasons,
                   artifact, claim, sources, started, follow_ups, listed, assumed, search=search, defects=defects,
                   first_action=(MISSING_IMPORT_ASK.format(name=missing[0]) if missing else
                                 SELF_CHECKED_ASK.format(ids=self_checked) if self_checked else ""),
@@ -1868,10 +1921,14 @@ def _on_base(root, change, derived, second, deadline, runs, unknowns, reason, ro
         elif out.get("baseline") == "passed":
             uncompared(f"{shown(rel)} fails on the patch, and its run there could not be compared with its passing run at "
                        f"the base commit ({out.get('said') or out.get('patched')})")
-        elif out.get("baseline"):
+        elif out.get("baseline") in (repo_tests.FAILED, "collection_error") and not out.get("baseline_withheld"):
             unknowns.append(f"{shown(rel)} fails on the patch and did not pass at the base commit either "
                             f"({out['baseline']}), so G6 does not count it as a defect of this patch"
                             + (f" ({out['said']})" if out.get("said") else ""))
+        elif out.get("baseline_withheld"):   # review 3: a base failure of code from elsewhere, or of unknown code
+            uncompared(f"{shown(rel)} fails on the patch, and its run at the base commit does not show whose code failed "
+                       f"there ({repo_tests.NO_AUTHORITY.get(out['baseline_withheld'], out['baseline_withheld'])}), so "
+                       "G6 cannot say whether the patch broke it")
         else:   # review I6: the base run never happened, so nothing says the file failed there
             uncompared(f"{shown(rel)} fails on the patch and could not be run at the base commit, so G6 cannot say whether "
                        f"the patch broke it ({out.get('said') or out.get('verdict')})")
@@ -1996,7 +2053,7 @@ def _reply(change, evaluated, reasons, unknowns, runs, skipped, receipts, ran, g
                    "host_python_version": platform.python_version(), "platform": platform.platform()}
     # the envelope's evidence items are as they were before checks carried a provenance (in scope.checks_run)
     evidence = [{"source": "g6.distill" if run.get("provenance") == "library" else "g6.workforce.repo_tests",
-                 "summary": f"tier {run['tier']}: {run['command']}: "
+                 "summary": f"tier {int(run['tier'])}: {run['command']}: "
                  f"{run['verdict']}"[:200], "authority": "host-observed", "artifact_digest": artifact,
                  "base_commit": change.base_commit,
                  "scope": "these test outcomes on this working tree; not complete correctness",

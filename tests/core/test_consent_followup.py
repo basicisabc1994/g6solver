@@ -2032,6 +2032,7 @@ PATH_PLACES = {
     ('workforce/repo_tests.py', '_read_collection'): (NOT_IMPORT, 1, 'normalize an absolute collected definition path within the reviewed repository'),
     ('workforce/_collection_effects.py', '<module>'): (WORDS, 7, 'installed collection lookup table and source-policy comments name import paths; no child path is built'),
     ('workforce/_collection_effects.py', '__init__'): (NOT_IMPORT, 1, 'reject an absolute declared repository import root in the static source reader'),
+    ('workforce/verify.py', 'test_selection'): (NOT_IMPORT, 2, 'reject absolute candidate names while deriving static import roots; no child import path or interpreter is built'),
 }
 #: Each place that builds a G6 child's import path or names its interpreter, which decides by the rule.
 RULED = (("mcp/improve.py", "_import_path"), ("mcp/improve.py", "_pinned_python"),

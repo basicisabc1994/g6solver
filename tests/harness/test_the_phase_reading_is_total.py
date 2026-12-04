@@ -331,12 +331,15 @@ NOT_READ = {
     "repo_env": HOW, "env_set_by_g6": HOW,
     "isolation": "the boundary the run had: _confined refuses a run none confined, before it is read",
     "source_before": "the snapshot the run began on: _run_again reads it, to refuse a run of another tree",
-    "loaded_outside": COPY, "loaded_complete": COPY, "submodules_not_hashed": COPY, "links_left_out": COPY,
+    "loaded_outside": COPY, "loaded_complete": COPY, "loaded_inside": "inside module paths: changed_loaded's selection audit",
+    "submodules_not_hashed": COPY, "links_left_out": COPY,
     "links_materialised": COPY, "generated_copied": COPY, "generated_left_out": COPY,
     "receipt": RECEIPT, "receipt_withheld": RECEIPT, "receipt_error": RECEIPT, "ignored_inputs": RECEIPT,
     "ignored_loadable": RECEIPT,
     "baseline": "a replay's verdict at the base commit (run_before): _on_base reads it; it names no test",
     "patched": "a replay's verdict on the patch when it did not match its tests (run_before): _on_base reads it",
+    "baseline_withheld": ("why a replay's failure at the base commit is not shown to be the base code's own "
+                          "(run_before): _on_base reads it; it names no test"),
 }
 #: The fields of the plugin's own report (``_BOOT``'s ``_Counted.write``) that ``_progress`` reads as counts, never
 #: passing them on.

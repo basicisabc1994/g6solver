@@ -661,6 +661,7 @@ def _disk_sinks(flow: _Flow) -> list[str]:
 
 #: The modules a git name starts from: the reader and every module that imports it.
 ROOTS = ('g6.workforce.repo_tests', 'g6.workforce._collection_effects', 'g6.harness.patch_review', 'g6.harness.change_map',
+         'g6.harness.patch_report',   # imports the selection ceiling for the report's complete ledger
          'g6.harness.completion_loop', 'g6.harness.completion_hook',
          'g6.harness.verification_templates', 'g6.harness.verification_search', 'g6.harness.verification_proposer',
          'g6.harness.verification_controller', 'g6.workforce.verify', 'g6.bundles.agent_change', 'g6.mcp.review_loop',
@@ -858,6 +859,15 @@ def test_the_folder_held_is_named_in_the_form_the_system_gives_and_containment_c
 #: matches any more fails it too.
 _NEVER_SHOWN = "never shown to a person or a model"
 ALLOWED = {
+    "g6.workforce.repo_tests: TestSelection({rel: why for rel, why in reasons.items() if rel in safe}, limit)":
+        "the ordered selection and its reasons keep git names as data; every displayed name uses shown",
+    "g6.harness.patch_review: repo_tests.TestSelection({rel: getattr(selected, 'reasons', {}).get(rel, "
+    "[{'rule': 'names'}]) for rel in derived}, len(derived))":
+        "per-file scheduling metadata keeps raw names as data, displayed through shown",
+    "g6.workforce.repo_tests: Established(report, report.withheld[0])":
+        "a decided reading and its withholding state, data; neither is rendered here",
+    "g6.workforce.repo_tests: Established(report, 'loading_unknown' if found is None else 'foreign_code' if found else '')":
+        "the decided reading holds the report and ownership state as data, never display text",
     "g6.core.git_name: ''.join((_ESCAPED.get(ch) or _octal(ch) for ch in path))": "the rule itself: the text it quotes",
     "g6.workforce.repo_tests: str.__str__(rel)": ("_on_disk: the name given to the system as given, where its bytes name "
                                                    "another file for git there: looked at, never opened; " + _NEVER_SHOWN),

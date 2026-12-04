@@ -51,7 +51,7 @@ never skipped).
 
 `patch_check` returns `files`, `sources`, `tests_changed`, `tests_added`, `tests_removed`, `tests_moved`,
 `runner_files` (files that configure or stand in for the test runner, such as `conftest.py`), `does_not_parse` and
-`tests_to_run` (`more_tests` beyond the cap of 25). Changed Python that does not parse, or a touched runner file, makes
+`tests_to_run` (`more_tests` counts files beyond the named safety ceiling). Changed Python that does not parse, or a touched runner file, makes
 the card red. It runs no test.
 
 Codes: `G6_E_REPO_READ` and `G6_E_REPO_CHANGE_READ` (`qualified-draft`); `G6_E_REPO_INPUT`, `G6_E_CODE_NO_ROOT`,

@@ -36,6 +36,7 @@
       ],
       "_on_base": [
         "baseline",
+        "baseline_withheld",
         "failed_ids",
         "output",
         "patched",
@@ -608,6 +609,14 @@
       "type": "<class 'str'>",
       "constraint": "text only"
     },
+    "baseline_withheld": {
+      "meaning": "why a replay's failure at the base commit is not shown to be the base code's own (run_before): _on_base reads it",
+      "consumers": [
+        "harness/patch_review.py:_on_base"
+      ],
+      "type": "<class 'str'>",
+      "constraint": "text only"
+    },
     "changed": {
       "meaning": "the tracked files the run changed: its verdict says so (changed_tracked_files, never believed)",
       "consumers": [
@@ -827,6 +836,14 @@
       ],
       "type": "<class 'str'>",
       "constraint": "text only"
+    },
+    "loaded_inside": {
+      "meaning": "repository-relative module paths observed at session end; changed_loaded audits selection, never coverage",
+      "consumers": [
+        "workforce/repo_tests.py:changed_loaded"
+      ],
+      "type": "{<class 'str'>: <class 'str'>}",
+      "constraint": "text keys and values; only complete telemetry attributes loading; absent telemetry is unknown"
     }
   },
   "values": {
