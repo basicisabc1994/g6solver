@@ -20,6 +20,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from pathlib import Path
 
+from g6.core import component_process
 from g6.core.decoder_limits import json_value
 from g6.core.ledger import canonical, digest
 from g6.core.storage import contained, plain_file, state_path
@@ -55,6 +56,15 @@ def _missing() -> WriteResult:
     return WriteResult("missing", missing=("internal_error",))
 
 
+def _observation_allowed() -> bool:
+    """Start optional observations only within the active allowance; never enforce review work."""
+    try:
+        component_process.checkpoint()
+        return True
+    except Exception:
+        return False
+
+
 def _reset(variable, token):
     try:
         variable.reset(token)
@@ -68,22 +78,28 @@ def _control(boundary, cell_inputs):
 
     control_data = import_module("g6.harness.control_data")
 
+    if not _observation_allowed():
+        return "slow", None, None
     if cell_inputs is None:
         # An absence identity, never a measured feature cell or calibration claim.
         assessed = write(boundary, "competence_assessed", dict(
             scope_id=digest(["g6.review_cell.unavailable.v1"]), outside_scope=True, n=0, reason="unknown"))
         result = (write(boundary, "mode_selected", dict(mode="slow", router_kind="cold_rule", risk="unknown",
                   novelty="unknown", competence_event=assessed.event_id, choice_reason="fallback"))
-                  if assessed.status in _STORED else None)
+                  if assessed.status in _STORED and _observation_allowed() else None)
         return "slow", assessed, result
     risk = cell_inputs["risk"]
     cell = control_data.feature_cell(cell_inputs["language"], cell_inputs["ast_kind"],
                                     cell_inputs["test_loading"], risk, cell_inputs["oracle_mask"])
     registry = control_data.read_registry()
+    if not _observation_allowed():
+        return "slow", None, None
     assessed = control_data.write_competence(boundary, cell, registry)
-    if assessed.status not in _STORED:
+    if assessed.status not in _STORED or not _observation_allowed():
         return "slow", assessed, None
     known = control_data.competence(cell, registry)
+    if not _observation_allowed():
+        return "slow", assessed, None
     result = control_data.write_mode(boundary, risk, known, False, competence_event=assessed.event_id)
     return control_data.cold_mode(risk, control_data.novelty(known), False)[0], assessed, result
 
@@ -91,6 +107,8 @@ def _control(boundary, cell_inputs):
 def write(boundary, kind, data, *, artifact_sha256="", refs=(), occurrence_id=None) -> WriteResult:
     """The typed writer, with attribution and its extended envelope kept intact."""
     try:
+        if not _observation_allowed():
+            return _missing()
         return typed_writer.append_typed(boundary.record, boundary.task, boundary.run, kind,
             session_id=boundary.session_id, phase=boundary.phase, invocation_id=boundary.invocation_id,
             data=data, artifact_sha256=artifact_sha256, refs=refs, occurrence_id=occurrence_id)
@@ -117,7 +135,7 @@ def check_observer(root, ids, *, side, kind="suite", check_sha256=""):
     def record_check(ran):
         try:
             frame = current()
-            if frame is None or not policy.enabled()[0] or not check_sha256:
+            if frame is None or not _observation_allowed() or not policy.enabled()[0] or not check_sha256:
                 return
             if not ran.get("isolation", {}).get("backend") or "seconds" not in ran:
                 return  # A skipped/refused call is not an execution.
@@ -154,7 +172,7 @@ def check_observer(root, ids, *, side, kind="suite", check_sha256=""):
             pass
 
     try:
-        if current() is not None and policy.enabled()[0] and not check_sha256:
+        if current() is not None and _observation_allowed() and policy.enabled()[0] and not check_sha256:
             from g6.harness.workflow.evidence import source_digests
 
             sources = source_digests(root, ids)
@@ -170,7 +188,7 @@ def check_observer(root, ids, *, side, kind="suite", check_sha256=""):
 def observe(frame, method, *args, **kwargs):
     """An observer's failure never changes the dispatched work or its reply."""
     try:
-        return getattr(frame, method)(*args, **kwargs) if frame is not None else None
+        return getattr(frame, method)(*args, **kwargs) if frame is not None and _observation_allowed() else None
     except Exception:
         return None
 
@@ -179,7 +197,7 @@ def observe(frame, method, *args, **kwargs):
 def observing_entry(frame, entry, operation_sha256, args_sha256):
     """Fail open only for observation errors; preserve all work exceptions."""
     scope = state = None
-    if frame is not None:
+    if frame is not None and _observation_allowed():
         try:
             scope = frame.entry(entry, operation_sha256, args_sha256)
             state = scope.__enter__()
@@ -260,12 +278,13 @@ def reviewing(trigger):
     scope = None
     try:
         frame = current()
-        if frame is not None:
+        if frame is not None and _observation_allowed():
             states = [e for e in frame._events() if e.kind == "state_bound" and e.task == frame.boundary.task]
             checkpoint = (max(states, key=lambda e: e.data["seq"]).data["checkpoint_sha256"]
                           if states else digest(["g6.review.no_checkpoint.v1", frame.boundary.task]))
-            scope = frame.open_review(trigger, checkpoint)
-            scope.__enter__(readings_only=True)
+            if _observation_allowed():
+                scope = frame.open_review(trigger, checkpoint)
+                scope.__enter__(readings_only=True)
     except Exception:
         scope = None
     try:
@@ -289,6 +308,8 @@ def bind(session_id_raw, repo, task, base, *, client, phase, protection_root=Non
         project, task_id = adapters.identities(repo, task)
         held = record.ProjectRecord(project)
         baseline = hashlib.sha256(base.encode("utf-8")).hexdigest() if base else ""
+        if not _observation_allowed():
+            return None
         run = held.start_run(task_id, "tool_calls", "coding:" + session_id,
                              baseline_sha256=baseline, at=record.now())
         if not held.run_chain(task_id, run).exists():
@@ -337,12 +358,14 @@ class Review:
 
     @contextmanager
     def _readings(self):
-        self.budget.snapshot()
+        if _observation_allowed():
+            self.budget.snapshot()
         try:
             yield self.budget
         finally:
             # No stages drew on this meter; cleanup/accounting completeness is unknown.
-            self.budget.snapshot()
+            if _observation_allowed():
+                self.budget.snapshot()
 
     def __enter__(self, *, readings_only=False):
         with self._lock:
@@ -360,7 +383,7 @@ class Review:
                 self._token = _REVIEW.set(self)
                 self._depth = 1
                 before = self.budget.writes[0] if self.budget.writes else None
-                if (before and before.status in _STORED and self.mode_result
+                if (_observation_allowed() and before and before.status in _STORED and self.mode_result
                         and self.mode_result.status in _STORED):
                     self.invoked = write(self.boundary, "review_invoked", dict(
                         checkpoint_sha256=self.checkpoint_sha256, trigger=self.trigger,
@@ -733,7 +756,8 @@ class Frame:
                     if len(body.encode("utf-8")) > _MAX_MANIFEST_BYTES:
                         raise ValueError("oversized tool inventory")
                     plain(path.with_name(path.name + ".part"))
-                    write_whole(path, body)
+                    if _observation_allowed():
+                        write_whole(path, body)
                 self._tool_protection = inventory
                 return inventory
 
@@ -791,7 +815,8 @@ class Frame:
     def _save_inventory(self, observation):
         """Optional acceleration; an inventory save failure never changes an observation."""
         try:
-            if self._full_composition is None or self._unsaved or observation.snapshot.status not in _STORED:
+            if (not _observation_allowed() or self._full_composition is None or self._unsaved
+                    or observation.snapshot.status not in _STORED):
                 return
             inventory, manifest = self._full_composition
             if (manifest.status != "complete" or inventory.status != "complete" or inventory.policy is None
@@ -806,7 +831,7 @@ class Frame:
             body = canonical(dict(schema="g6.session_frame.inventory.v1", patterns=list(inventory.policy.patterns),
                 bound=list(inventory.policy.bound), complete=True, attachments=list(inventory.attachments),
                 paths=list(inventory.paths)))
-            if len(body.encode("utf-8")) <= _MAX_MANIFEST_BYTES:
+            if len(body.encode("utf-8")) <= _MAX_MANIFEST_BYTES and _observation_allowed():
                 write_whole(path, body)
         except Exception:
             pass
@@ -913,6 +938,8 @@ class Frame:
                     status=manifest.status, unsafe=list(manifest.unsafe), event_id=result.event_id, write_status=result.status)
 
     def _persist(self):
+        if not _observation_allowed():
+            raise ValueError("optional observation allowance unavailable")
         from g6.harness.workflow._store import plain, write_whole
 
         if not self._state_valid:
@@ -930,14 +957,19 @@ class Frame:
                                   previous=self._encode_manifest(self._previous), held=self._held))
             if len(body.encode("utf-8")) > _MAX_MANIFEST_BYTES:
                 raise ValueError
+            if not _observation_allowed():
+                raise ValueError("optional observation allowance unavailable")
             write_whole(path, body)
             self._seen_state = True
 
     def snapshot(self, moment) -> SnapshotObservation:
-        if self.attachments is None:
-            return SnapshotObservation(_missing())
         self._reusable_observation = None
         self._last_observation_at = None
+        if not _observation_allowed():
+            self._unsaved = True
+            return SnapshotObservation(_missing())
+        if self.attachments is None:
+            return SnapshotObservation(_missing())
         try:
             restored = not self._unsaved
             if restored:
@@ -951,6 +983,9 @@ class Frame:
                 return SnapshotObservation(_missing())
             self._snapshot_moment = moment
             try:
+                if not _observation_allowed():
+                    self._unsaved = True
+                    return SnapshotObservation(_missing())
                 manifest = self._scan()
             finally:
                 self._snapshot_moment = None
@@ -963,6 +998,9 @@ class Frame:
                     and newest.data["manifest_sha256"] == manifest.sha256
                     and newest.data["files"] == len(manifest.entries) and newest.data["bytes"] == manifest.bytes):
                 previous = manifest, WriteResult("duplicate", newest.event_id, seq=newest.data["seq"])
+            if not _observation_allowed():
+                self._unsaved = True
+                return SnapshotObservation(_missing())
             observation = record_snapshot(self.boundary, manifest, moment=moment, previous=previous)
         except Exception:
             self._state_valid = False
@@ -982,7 +1020,7 @@ class Frame:
                 try:
                     self._persist()
                 except OSError:
-                    if attempt < 2:
+                    if attempt < 2 and _observation_allowed():
                         time.sleep((0.02, 0.05)[attempt])
                 except Exception:
                     break
@@ -1012,7 +1050,7 @@ class Frame:
             return True
 
     def learning_allowed(self) -> bool:
-        if self.attachments is None:
+        if self.attachments is None or not _observation_allowed():
             return False
         try:
             if not policy.enabled()[0] or os.environ.get("G6_PROTECTED_MONITOR", "").strip().lower() == "off":
