@@ -7,7 +7,7 @@ import copy
 
 def build(assessment: dict, *, repo: str, task: str, _execution_findings=None) -> list[dict]:
     requirements = assessment.get('requirements', [])
-    stated = [{key: r[key] for key in ('id', 'text', 'kind', 'provenance') if key in r} |
+    stated = [{key: r[key] for key in ('id', 'text') if key in r} |
               {'checks': [c['id'] for c in r.get('checks', []) if c.get('provenance', 'stated') == 'stated']}
               for r in requirements]
     out = []

@@ -1,9 +1,43 @@
 """Follow-up calls are reply data and three report lines, never a changed decision."""
+import inspect
 import time
 from types import SimpleNamespace
 
+import pytest
+
 from g6.harness import patch_review, resolution
 from g6.mcp.review_reply import compact
+
+
+@pytest.mark.parametrize("path", ["missing", "source", "template"])
+def test_every_follow_up_call_validates_through_public_inputs(path):
+    requirement = {"id": "R", "text": "Keep behavior", "checks": [], "kind": "preserve",
+                   "provenance": "stated", "status": "not_established" if path == "missing" else "passed"}
+    failure = {"requirement": "R", "check": "edge", "result": "counterexample", "evidence_class": "defect",
+               "reproduction": {"text": "def test_edge():\n    assert False\n", "node": "test_edge.py::test_edge"}}
+    if path == "template":
+        failure["template_instance"] = {"template": "example.v1", "intent": "preserve",
+            "bindings": {"function": "words.edge", "cases": [{"args": [0], "returns": 0}]}}
+    assessment = {"requirements": [requirement],
+                  "scope": {"base_commit": "b" * 40, "import_roots": ["src"]}}
+    calls = resolution.build(assessment, repo="synthetic", task="Keep behavior",
+                             _execution_findings=[] if path == "missing" else [failure])
+    assert len(calls) == 1
+    for call in calls:
+        arguments = call["cheapest_check"]["arguments"]
+        bound = inspect.signature(patch_review.review_patch).bind(**arguments)
+        bound.apply_defaults()
+        accepted = patch_review._inputs(**{name: bound.arguments[name]
+                                          for name in inspect.signature(patch_review._inputs).parameters})
+        assert accepted[0][0].id == "R"
+        assert arguments["requirements"] == [{"id": "R", "text": "Keep behavior", "checks": []}]
+        if path == "missing":
+            assert accepted[-1]["propose"] is True
+        elif path == "source":
+            assert accepted[3][0].source == failure["reproduction"]["text"]
+            assert accepted[3][0].test == "test_edge"
+        else:
+            assert accepted[4][0].bindings == failure["template_instance"]["bindings"]
 
 
 def test_reply_follow_up_is_additive(monkeypatch):
