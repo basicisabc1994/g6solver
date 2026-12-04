@@ -414,7 +414,8 @@ def test_carried_source_is_planted_on_every_content_boundary(tmp_path, monkeypat
                 obj.deadline, obj.room, obj.stage = time.monotonic() + 100, 1, ['']
                 obj.model, obj.found = 'fake', SimpleNamespace(activities=[])
                 obj.context = proposer.RepositoryContext(marker, (), (), ())
-                obj.limits = SimpleNamespace(calls=[])
+                # LEAD NOTE 2026-12-01 (R-F2 point 3 / D-2): the stand-in gains admission(); _ask now asks it
+                obj.limits = SimpleNamespace(calls=[], admission=lambda: (True, 100.0))
                 def send(*args, **kwargs):
                     callers.guard(host_models.CodexCaller()).complete('', marker)
                     raise LLMError('synthetic end')

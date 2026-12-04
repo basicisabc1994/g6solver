@@ -172,8 +172,8 @@ def decided(reply: dict) -> dict:
 
 # --- off changes nothing -------------------------------------------------------------------------------------------------
 
-@pytest.mark.parametrize("search", [None, {"propose": False}, {"templates": True, "propose": False}],
-                         ids=["search-none", "propose-false", "templates-and-propose-false"])
+@pytest.mark.parametrize("search", [{"propose": False}, {"templates": True, "propose": False}, {"templates": True}],
+                         ids=["propose-false", "templates-and-propose-false", "templates-only"])
 def test_with_propose_off_no_model_call_is_made_and_no_decided_field_changes(tmp_path, monkeypatch, ready, search):
     root = _repo(tmp_path, CODEC, {"textcodec.py": CODEC_PATCH})
     Tiers(monkeypatch)

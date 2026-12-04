@@ -1245,9 +1245,14 @@ class _ReviewText(str):
 
 
 def _final_review(root: Path, task: str, base: str) -> str:
-    """The patch review of what stopped the loop, on the task's text alone: what the loop ran is not given to it."""
+    """The patch review of what stopped the loop, on the task's text alone: what the loop ran is not given to it.
+
+    Limit: one step has one consent latch. An LLMError that reaches the step's handler after G6's guard told of a
+    sharing refusal in the same step is reported as that refusal, whatever raised it. This review asks no model, so
+    it adds no refusal to the latch.
+    """
     reply = review_patch(root, task=task, requirements=[{"id": REQUIREMENT, "text": task[:20_000], "checks": []}], base=base,
-                         timeout_s=REVIEW_S)
+                         timeout_s=REVIEW_S, search={"propose": False})
     assessment = reply.get("assessment") or {}
     return _ReviewText(assessment.get("report") or ("The patch review gave no report: " + patch_report.code(
         (reply.get("warning_card") or {}).get("message", ""), 300)), assessment)

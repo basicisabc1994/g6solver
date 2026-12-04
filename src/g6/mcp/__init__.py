@@ -360,7 +360,9 @@ def _metaharness_tools(server: Any, surface: Any, context_type: Any) -> None:
         no requirement, and reads vacuous when the patch could not have broken it. Optional search: {"templates":
         false} runs free-form checks only; {"test_adequacy": true} also mutates the changed lines and reports how many
         mutants each requirement's stated checks killed and how many survived, which changes no outcome.
-        {"propose": true} has G6 ask the model you configured for G6 (G6_LLM_PROVIDER; none, no call) for checks:
+        With search absent, G6 asks your available configured model for checks (G6_LLM_PROVIDER; none, no call),
+        unless G6_DISABLE_LLM is set. Explicit search keeps its settings: {"propose": false}, or search without
+        propose, disables proposing; {"propose": true} opts in. Configuration:
         "proposer": "templates_first" (the default: template by template, then scenarios as questions, then free-form
         tests where no template applied) or "free_form" (free-form tests only), within "max_model_calls" (default
         10), "max_input_chars", "max_output_tokens" and "max_context_chars" per call, each holding for every request
