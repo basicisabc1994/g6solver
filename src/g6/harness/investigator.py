@@ -5,7 +5,11 @@ Factories are supplied explicitly by the caller after its permission checks. Imp
 this module, constructing a factory, and scripted investigations read no key file and
 discover no provider. Only G6's existing confined runner executes accepted probes.
 
-Limit: the investigator runs with the Claude session only; a patch written by Claude gets no investigation until a Codex session is built, checked against a real run, and added to the launch inventories as its own change.
+The Stop review supplies the caller-approved factory and consumes the reproduction before its critic judges.
+Limit: the Stop investigator is tool-less for both families. It sees only RoundRequest.prompt() (instruction, issue,
+diff, change map, grep context, earlier round results and refusals) and cannot browse the repository.
+Python callers may still choose ClaudeSession with explicit provider enrolment; the following host-folder limit
+concerns that tool-session adapter, which Stop does not use.
 Limit: the host program tells its model the folder it runs in, so the scratch folder's path reaches the provider.
 Limit: the patch is read and masked once before the first round, and that step has no clock of its own.
 Limit: masking finds only the shapes g6.context.redact knows.
@@ -92,7 +96,11 @@ class Receipts(BaseModel):
 class ProbeResult(BaseModel):
     """`quotes_verified` says each quote is in the issue word for word and is at least three words long, not that it states a rule.
 
+    Historical pre-W1b limit, superseded by the Stop receipt binding below:
     Limit: at this commit no run is asked for a receipt, so both receipts are null and no probe result of a real investigation carries authority. A later stage (W1b) asks for and binds them.
+
+    Limit: receipts come only from G6's confined runs. The Stop caller binds their source_before digests separately;
+    absent receipts or digests confer no accusation authority. A receipt alone never establishes oracle correctness.
     """
     model_config = ConfigDict(extra="forbid", strict=True)
     probe: Probe
@@ -142,6 +150,9 @@ class InvestigationReport(BaseModel):
     patch_mask_limited: bool = False
     diff_files_left_out: int = 0
     refusals_dropped: int = 0
+    # Executor-owned metadata, outside the shared ProbeResult schema and never read from a model manifest.
+    run_digests: dict[str, dict[str, str | None]] = Field(default_factory=dict)
+    sources: dict[str, str] = Field(default_factory=dict)
 
     def markdown(self) -> str:
         lines = [f"Investigation: {len(self.results)} probes, {self.runs_used} G6 runs, {self.rounds} rounds.",
@@ -188,6 +199,86 @@ class RoundRequest:
 
 class Session(Protocol):
     def run(self, request: RoundRequest) -> object: ...
+
+
+SYSTEM = ('G6_INVESTIGATOR_JSON: Investigate without tools; return only JSON: {"probes": [Probe records with '
+          'one extra "source" field containing Python text]}. Never run code. Each symptom, variant or sibling '
+          'probe quotes the stated rule it tests verbatim in "quotes"; kept probes have empty quotes and explain '
+          'their outside scope in "rationale". Use the existing id, kind, path, quotes, target and rationale fields. '
+          'You cannot browse the repository: use only the packed context. The hunting plan\'s tool and file '
+          'instructions describe G6 operations: you return JSON, and G6 validates names, writes files and runs probes.')
+
+
+class _RoundRefused(ValueError):
+    """A malformed completion is a refused round, never a review-ending exception."""
+
+
+class CompletionSession:
+    """Tool-less generation through a caller already guarded and approved by the review owner."""
+
+    def __init__(self, caller, family: str):
+        self.caller, self.family = caller, _family(family)
+
+    def run(self, request: RoundRequest) -> None:
+        from g6.core import cloud_consent as cloud
+        from g6.core.decoder_limits import json_value
+        from g6.harness.completion_defaults import task_source
+
+        # Same origins as the critic pack: repository bytes, its task and G6-built model inputs.
+        # request_sources inherits carried origins; an unrelated source still refuses the send.
+        prompt = request.prompt()
+        refs = (cloud.Source.text(cloud.repository_source(request.repo), "investigation-context", prompt),
+                task_source(request.repo, request.issue),
+                cloud.Source.text("model_inputs", "investigator-plan", SYSTEM + "\n" + request.instruction))
+        timeout = getattr(self.caller, "timeout", None)
+        self.caller.timeout = request.seconds
+        try:
+            with cloud.request_sources(refs):
+                raw = self.caller.complete(SYSTEM, prompt)
+        finally:
+            if timeout is not None:
+                self.caller.timeout = timeout
+        try:
+            data = json_value(raw)
+        except (ValueError, TypeError, RecursionError, MemoryError) as exc:
+            raise _RoundRefused("investigator reply must be valid JSON") from exc
+        if not isinstance(data, dict) or not isinstance(data.get("probes"), list):
+            raise _RoundRefused("investigator reply must contain a probes array")
+        if len(data["probes"]) > MAX_PROBES:
+            raise _RoundRefused("investigator reply has too many probes")
+        records, files = [], []
+        # Validate the entire envelope before writing anything. _admit retains all remaining policy.
+        for record in data["probes"]:
+            if not isinstance(record, dict) or not isinstance(record.get("source"), str):
+                raise _RoundRefused("investigator probe needs a Python source string")
+            name, source = record.get("path"), record["source"]
+            try:
+                if not isinstance(name, str) or any(ord(char) < 32 for char in name):
+                    raise ValueError("path is not text")
+                Probe.test_path(name)
+                path = request.workspace / name
+                if not path.resolve().is_relative_to(request.workspace.resolve() / "tests"):
+                    raise ValueError("path outside workspace")
+            except (ValueError, OSError) as exc:
+                raise _RoundRefused("probe path must name a plain relative tests/test_*.py inside the workspace") from exc
+            try:
+                size = len(source.encode("utf-8"))
+            except UnicodeError as exc:
+                raise _RoundRefused("probe source must be UTF-8") from exc
+            if size > MAX_SOURCE_BYTES:
+                raise _RoundRefused("probe exceeds source byte limit")
+            # Never overwrite a previous scratch probe; repository-file checks remain in _admit.
+            if path.exists():
+                raise _RoundRefused("existing probe file cannot be edited")
+            records.append({key: value for key, value in record.items() if key != "source"})
+            files.append((path, source))
+        manifest = json.dumps(records)
+        if len(manifest.encode("utf-8")) > MAX_MANIFEST_BYTES:
+            raise _RoundRefused("manifest exceeds byte limit")
+        for path, source in files:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(source, encoding="utf-8", newline="\n")
+        (request.workspace / "probes.json").write_text(manifest, encoding="utf-8", newline="\n")
 
 
 class ScriptedSession:
@@ -599,6 +690,16 @@ def _admit(workspace, before, after, report, number, seen_ids, seen_paths):
     return accepted, False
 
 
+class _RunResult(tuple):
+    """Keep the two-value runner seam, with its executor-owned starting digest beside it."""
+
+    def __new__(cls, state, receipt, source_before):
+        value = super().__new__(cls, (state, receipt))
+        value.source_before = (source_before if isinstance(source_before, str)
+                               and re.fullmatch(r"[0-9a-f]{64}", source_before) else None)
+        return value
+
+
 def _run(change, probe, source, *, at_base, seconds):
     ran = verification_search._run_check(change, probe.path, source, probe.path,
                                           at_base=at_base, timeout_s=seconds)
@@ -612,7 +713,8 @@ def _run(change, probe, source, *, at_base, seconds):
     elif verification_search._to_a_result(found) and not (at_base and found.get("collection")):
         state = found["result"]
     receipt = ran.get("receipt")
-    return state, receipt if state in ("passed", "failed") and isinstance(receipt, str) and receipt else None
+    return _RunResult(state, receipt if state in ("passed", "failed") and isinstance(receipt, str) and receipt else None,
+                      ran.get("source_before"))
 
 
 def _probe_limit(report: InvestigationReport, budget: InvestigationBudget, deadline: float) -> str:
@@ -686,6 +788,10 @@ def investigate(change: repo_tests.Change, task: str | Mapping, *, session_facto
                         session.run(request)
                     except (component_process.ExecutionInterrupted, component_process.ContainmentFailure):
                         raise
+                    except _RoundRefused as exc:
+                        _refuse(report, number, str(exc))
+                        report.stop_reason = "refused round reply"
+                        break
                     except Exception as exc:
                         report.stop_reason = _exception("session failed", exc)
                         break
@@ -716,13 +822,16 @@ def investigate(change: repo_tests.Change, task: str | Mapping, *, session_facto
                             written_by="investigator", round=number).model_dump(mode="json")
                         # Append before execution: a refused boundary preserves the partial record.
                         report.results.append(result)
+                        report.sources[probe.path] = source
+                        report.run_digests[probe.id] = {"base": None, "patch": None}
                         for side in ("base", "patch"):
                             seconds = min(budget.run_timeout_s, int(deadline - time.monotonic()))
                             if seconds < verification_search.MIN_RUN_S:
                                 report.stop_reason = "wall-clock limit"
                                 break
-                            result[side], result["receipts"][side] = _run(
-                                change, probe, source, at_base=side == "base", seconds=seconds)
+                            observed = _run(change, probe, source, at_base=side == "base", seconds=seconds)
+                            result[side], result["receipts"][side] = observed
+                            report.run_digests[probe.id][side] = getattr(observed, "source_before", None)
                             report.runs_used += 1
                         if report.stop_reason:
                             break
