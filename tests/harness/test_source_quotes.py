@@ -2,6 +2,27 @@
 import pytest
 
 
+@pytest.mark.parametrize("source_class,recorded_class", [
+    ("base_test", "base_test"), ("import_contract", "base_documentation"),
+])
+def test_wave5_derived_quote_records_bound_bytes_only(monkeypatch, source_class, recorded_class):
+    from types import SimpleNamespace
+    from g6.harness import model_free_probes as probes, session_frame, source_quotes
+    seen = []
+    raw = b"prefix quote suffix"
+    quote = probes._blob_quote(raw, "words.py", None, source_class)
+    tree = SimpleNamespace(change=SimpleNamespace(base_commit="base"),
+                           _model_free_blobs={("base", "words.py"): raw})
+    derived = probes.Derived(quotes={"probe": [quote]})
+    monkeypatch.setattr(source_quotes, "record", lambda *a, **kw: seen.append((a, kw)))
+    with session_frame.use(SimpleNamespace(boundary="boundary")):
+        probes._record_quotes(tree, derived, "a" * 64)
+    assert seen == [(("boundary", raw, raw, 0, recorded_class), {"artifact_sha256": "a" * 64})]
+    with session_frame.use(None):
+        probes._record_quotes(tree, derived, "a" * 64)
+    assert len(seen) == 1
+
+
 @pytest.mark.parametrize("quote,offset,matched", [
     (b"Return the input unchanged.\r\n", 7, True),
     (b"Returns its input.", 7, False),

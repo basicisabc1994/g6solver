@@ -84,6 +84,16 @@ def install_control(monkeypatch, mode="fast", status="written"):
     monkeypatch.setattr(sf, "_control", control)
 
 
+def test_wave5_no_cell_inputs_records_explicit_slow_mode(capture):
+    frame, events = capture
+    with frame.open_review("stop", H) as review:
+        assert review.mode == "slow"
+    modes = [e for e in events if e.kind == "mode_selected"]
+    assert len(modes) == 1 and modes[0].data["choice_reason"] == "fallback"
+    assert any(e.kind == "review_invoked" for e in events)
+    assert len([e for e in events if e.kind == "budget_snapshot"]) == 2
+
+
 def test_refused_entry_starts_before_dispatch_and_finishes(capture):
     frame, events = capture
     result = {"outcome": "insufficient_evidence", "reason": "consent"}
@@ -2028,6 +2038,34 @@ def test_n1_first_failed_save_still_saves_and_learns(unsaved_frames, monkeypatch
     assert first._saved_held() is False
     assert first.snapshot("after").snapshot.status == "written" and first._unsaved is False
     assert (first.learning_allowed(), new_frame().learning_allowed()) == (True, True)
+
+
+@pytest.mark.parametrize("cell", [None, {"language": "python", "ast_kind": "function", "test_loading": "unknown",
+                                      "risk": "unknown", "oracle_mask": 0}])
+def test_control_stops_optional_writes_after_allowance(monkeypatch, cell):
+    from g6.core import component_process
+    from g6.harness import control_data, session_frame as sf
+    from g6.harness.workflow.typed_writer import WriteResult
+
+    now, starts = [0.0], []
+    monkeypatch.setattr(component_process.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(control_data, "feature_cell", lambda *args: ("a" * 64,))
+    monkeypatch.setattr(control_data, "read_registry", lambda: {})
+    # LEAD NOTE 2026-12-05 (wave 5 ruling E2): a real competence reading carries outside_scope; without it the cell path's
+    # write_competence fails before any write, so the feature-cell case never reached the allowance it tests.
+    monkeypatch.setattr(control_data, "competence", lambda *args: {"n": 0, "reason": "unknown", "outside_scope": True})
+
+    def append(boundary, kind, data, **kwargs):
+        starts.append((kind, now[0]))
+        now[0] = 2.0
+        return WriteResult("written", event_id="a" * 64)
+
+    monkeypatch.setattr(sf, "write", append)
+    boundary = SimpleNamespace()
+    boundary.write = lambda kind, data: sf.write(boundary, kind, data)
+    with component_process.window(1.0):
+        sf._control(boundary, cell)
+    assert starts == [("competence_assessed", 0.0)]
 
 
 def test_n3_refused_file_status_is_saved_as_held(persisted_frames, monkeypatch):

@@ -682,6 +682,10 @@ def render(assessment: dict) -> str:
     if assessment.get("confirmed_expectations"):   # only when the review enforced any: otherwise the report is as it was
         lines += ["", "## What the person confirmed"]
         lines += _cut(_confirmed(assessment), CONFIRMED_SHOWN, "assessment.confirmed_expectations") or ["- None."]
+    lines += [f"- Cheapest next call: {code('g6_review_patch')} for {code(one.get('requirement', ''))}"
+              + (f"; check {code(one['check'])}" if one.get("check") else "")
+              + f"; inspect {code(f'assessment.completion.follow_up[{index}]')} before running it."
+              for index, one in enumerate((assessment.get("completion", {}).get("follow_up") or [])[:3])]
     lines += ["", "## For you to decide", *_decide(assessment)[:BUDGET["decide"]]]
     lines += ["", "## How this was decided", *_steps(assessment), "", STANDING_NOTE]
     if assessment.get("not_checked"):
@@ -1161,14 +1165,25 @@ def probe_report(assessment: dict) -> str:
     """Person's supplemental saved report; never used as Step.text or author feedback."""
     import json
 
+    from g6.core.git_name import GitName, shown_name
+
+    def display(value):
+        if isinstance(value, GitName):
+            return shown_name(value)
+        if isinstance(value, dict):
+            return {display(key): display(item) for key, item in value.items()}
+        if isinstance(value, (list, tuple)):
+            return [display(item) for item in value]
+        return value
+
     held = assessment.get("completion", {}).get("probe_notes", {})
     if not held:
         return ""
     lines = ["## G6 observed, not counted"]
     for note in held.get("readings", []):
-        lines.append("- " + code(json.dumps(note, ensure_ascii=True, sort_keys=True), limit=None))
+        lines.append("- " + code(json.dumps(display(note), ensure_ascii=True, sort_keys=True), limit=None))
     for skip in held.get("not_reached", []):
-        lines.append("- Not reached: " + code(json.dumps(skip, ensure_ascii=True, sort_keys=True), limit=None))
+        lines.append("- Not reached: " + code(json.dumps(display(skip), ensure_ascii=True, sort_keys=True), limit=None))
     return "\n".join(lines)
 
 

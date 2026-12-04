@@ -1104,6 +1104,8 @@ def review_patch(repo: str | Path, *, task: str, requirements: list[dict], tests
                 placed = verification_search.placements(root, proposed)
             except ValueError as exc:
                 raise _Refused("G6_E_INPUT_VALIDATION", str(exc)) from exc
+        from g6.harness import model_free_probes
+
         # Rule 11: only a normative requirement is assessed; the others are listed, and their checks never run.
         listed = [req for req in stated if req.provenance not in NORMATIVE]
         stated = [req for req in stated if req.provenance in NORMATIVE]
@@ -1121,9 +1123,7 @@ def review_patch(repo: str | Path, *, task: str, requirements: list[dict], tests
                        confirmed=confirmed if confirmed is not None and confirmed.expectations
                        else None, investigation=investigator_readings, default_preserve=default_preserve,
                        **({'session_folder': session_folder} if
-                           os.environ.get("G6_W1_MODEL_FREE_PROBES", "").lower() == "on"
-                           and os.environ.get("G6_W1_REVIEW", "").lower() != "off"
-                           and (config or {}).get("templates", True) else {}))
+                           model_free_probes.enabled(config) else {}))
     except LETS_THROUGH:
         raise   # an operator stop, a spent allowance or unconfirmed process cleanup must reach the enclosing door
     except repo_tests.RepoRefused as exc:
@@ -1722,10 +1722,8 @@ def _assess(root, change, stated, ids, stated_ids, norm, before, artifact, task,
                     (a["reason"] for a in proposals.activities if a.get("reason")), "no model request was sent")
     structural = list(prepared.structural) if prepared is not None else []
     mf = None
-    if (os.environ.get("G6_W1_MODEL_FREE_PROBES", "").lower() == "on"
-            and os.environ.get("G6_W1_REVIEW", "").lower() != "off"
-            and (config or {}).get("templates", True)):
-        from g6.harness import model_free_probes
+    from g6.harness import model_free_probes
+    if model_free_probes.enabled(config):
 
         mf = model_free_probes.stage(root, change, config=config or {}, deadline=deadline, artifact=artifact,
             session_folder=session_folder,
@@ -1917,7 +1915,7 @@ def _assess(root, change, stated, ids, stated_ids, norm, before, artifact, task,
                    for entry in neighbourhood["skipped"])
     environment_run = first or next((out for out in selected_runs.values() if out.get("verdict") != "not_run"), second)
     reply = _reply(change, evaluated, reasons, unknowns, runs, skipped, receipts, environment_run, gate, merge_reasons,
-                  artifact, claim, sources, started, follow_ups, listed, assumed, search=search, defects=defects,
+                  artifact, claim, sources, started, follow_ups, listed, assumed, search=search, defects=defects, task=task,
                   first_action=(MISSING_IMPORT_ASK.format(name=missing[0]) if missing else
                                 SELF_CHECKED_ASK.format(ids=self_checked) if self_checked else ""),
                   prepared=prepared, adequacy=adequacy, config=config,
@@ -2306,13 +2304,13 @@ def _report_evidence(runs: list[dict], gate: dict, *, g6_observed: bool = False)
 def _reply(change, evaluated, reasons, unknowns, runs, skipped, receipts, ran, gate, merge_reasons, artifact, claim,
            sources, started, follow_ups=(), listed=(), assumed=(), search=None, defects=(), prepared=None,
            adequacy=None, config=None, counts=None, roots=(), stopped=(), proposer=None, first_action="",
-           issuer_inputs=None, confirmed=None, neighbourhood=None, probe_notes=None) -> dict:
+           issuer_inputs=None, confirmed=None, neighbourhood=None, probe_notes=None, task="") -> dict:
     """The reply. ``first_action``: the next action that stands first for an insufficient-evidence outcome in place of
     the general one (the launch review's I6: a module the patch imports that is not installed here).
     ``issuer_inputs``: each stated check's SHA-256 and whether the patch wrote it, every other run that observed a
     stated check on the patch and the run again, for ``assessment.requirement_evidence``
     (``g6.harness.requirement_evidence``), the issuer's statement for each requirement beside the review's own reading."""
-    # Keep the historical reply signature and no-investigation inputs exact. The optional
+    # Keep the historical positional arguments and no-investigation inputs exact. The optional
     # review-only context travels beside issuer inputs, and is removed before issuance.
     issuer_inputs = dict(issuer_inputs) if issuer_inputs is not None else None
     investigation = issuer_inputs.pop("investigation", None) if issuer_inputs is not None else None
@@ -2445,6 +2443,10 @@ def _reply(change, evaluated, reasons, unknowns, runs, skipped, receipts, ran, g
         observation["evidence_status"] = "observed_by_g6"
     assessment["evidence_status"] = "observed_by_g6" if observations else "asserted"
     assessment["card"] = patch_report.card(assessment, None)
+    from g6.harness import resolution
+
+    assessment["completion"]["follow_up"] = resolution.build(
+        assessment, repo=str(change.repo), task=task, _execution_findings=search.defects if search else None)
     assessment["report"] = patch_report.safe_render(assessment)
     card = warning_card(CODE, summary, next_actions[0])
     library_block = "library_defect_detected" in codes

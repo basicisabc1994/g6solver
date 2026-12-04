@@ -3,6 +3,7 @@
 
 Expected identities must come from frozen host configuration. A self-consistent artifact alone grants nothing.
 Legacy lists remain decodable, but without the versioned provenance envelope remain notes (reason=version).
+Unwired in 0.4.0: no frozen Expected configuration exists; inventing one would manufacture calibration evidence.
 """
 from __future__ import annotations
 

@@ -3,11 +3,15 @@
 from __future__ import annotations
 
 import copy
+import hashlib
+from pathlib import Path
+
+from g6.harness import verification_search as vs
 
 
-def build(assessment: dict, *, repo: str, task: str) -> list[dict]:
+def build(assessment: dict, *, repo: str, task: str, _execution_findings=None) -> list[dict]:
     requirements = assessment.get('requirements', [])
-    stated = [{key: r[key] for key in ('id', 'text', 'kind', 'provenance') if key in r} |
+    stated = [{key: r[key] for key in ('id', 'text') if key in r} |
               {'checks': [c['id'] for c in r.get('checks', []) if c.get('provenance', 'stated') == 'stated']}
               for r in requirements]
     out = []
@@ -21,6 +25,15 @@ def build(assessment: dict, *, repo: str, task: str) -> list[dict]:
 
     def entry(requirement, behaviour, call, *, person=None, model=False, check=''):
         call['arguments'].update(within)
+        try:
+            proposed = vs.proposed_checks(call['arguments'].get('proposed_checks', []),
+                                          {r['id'] for r in call['arguments']['requirements']})
+            vs.placements(Path(repo), proposed)
+        except (ValueError, OSError):
+            assessment.setdefault('completion', {}).setdefault('follow_up_notes', []).append({
+                'reason': 'G6_E_FOLLOW_UP_PLACEMENT',
+                'message': 'Follow-up withheld: proposed check placement refused.'})
+            return
         needs = {'isolation': True, 'sensitive_allow': 'patch_review.review',
                  'consent': ['client_request', 'client_repository'], 'model': model}
         out.append({'requirement': requirement, **({'check': check} if check else {}),
@@ -41,7 +54,9 @@ def build(assessment: dict, *, repo: str, task: str) -> list[dict]:
             args['search'] = {'propose': True}
         entry(req['id'], req['text'], {'tool': 'g6_review_patch', 'arguments': args}, model=model)
     completion = assessment.get('completion', {})
-    for failure in completion.get('defects_reproduced', {}).get('proposed_checks', []):
+    findings = (_execution_findings if _execution_findings is not None else
+                completion.get('defects_reproduced', {}).get('proposed_checks', []))
+    for failure in findings:
         if failure.get('result') not in ('counterexample', 'unconfirmed_failure'):
             continue
         # The patch run's reading by the one rule (``verification_search.evidence_class``): a collection or probe
@@ -62,9 +77,17 @@ def build(assessment: dict, *, repo: str, task: str) -> list[dict]:
         elif reproduction.get('text'):
             # The reproduction ran the selected test only; the replay selects the same one.
             test = str(reproduction.get('node', '')).partition('::')[2]
+            source = str(reproduction['text'])
+            file = str(reproduction.get('file') or str(reproduction.get('node', '')).partition('::')[0])
+            # A reproduction names its placed file. Remove only G6's exact source-hash folder,
+            # keeping the original proposal's relative directory and filename for a fresh placement.
+            parts = file.split('/')
+            placed_folder = vs.FOLDER + hashlib.sha256(source.encode('utf-8')).hexdigest()[:12]
+            if len(parts) > 1 and parts[-2] == placed_folder:
+                file = '/'.join([*parts[:-2], parts[-1]])
             args['proposed_checks'] = [{'id': 'settle-reproduction', 'requirement_id': requirement['id'],
                 'intent': 'preserve' if failure['result'] == 'counterexample' else 'change',
-                'file': 'test_settle_reproduction.py', 'source': str(reproduction['text']),
+                'file': file, 'source': source,
                 **({'test': test} if test else {})}]
         entry(ident, f"The expectation reproduced by {failure.get('check', 'the proposed check')} is unconfirmed.",
               {'tool': 'g6_review_patch', 'arguments': args}, check=failure.get('check', ''),

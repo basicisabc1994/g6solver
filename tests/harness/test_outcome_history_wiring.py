@@ -22,4 +22,5 @@ def test_protected_learning_hold_and_missing_frame_are_fail_closed(monkeypatch):
 
 def test_notice_names_a_real_off_switch():
     assert "G6_LEARNING=off" in history.NOTICE
-    assert "learning_history" not in history.NOTICE
+    # Wave 4 had no such tool; W5-6 now supplies the real inspect/forget route.
+    assert "g6_learning_history" in history.NOTICE

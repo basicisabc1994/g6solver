@@ -58,6 +58,17 @@ labelled retained, decide no requirement and never adopt a strategy. G6 records 
 The first stored result discloses this local retention; `G6_LEARNING=off` where G6 runs turns recording and reuse off.
 Learning is held when installation protection cannot allow it, including linked and hard-linked installs: install copies.
 An ordinary `g6_review_patch` over MCP does not automatically load premortems or opt into this retention.
+Use `g6_learning_history(repo, action="list")` for the local store path, counts and current learning hold, without
+check source or a dialog. `action="forget"` asks the person in the client's dialog, then erases that repository's
+history only if it has not changed. Decline, cancel or unavailable dialog erases nothing; execution receipts remain.
+
+Model-free repository-literal probes are on by default, within their existing 60-second/20% cap and 150-second
+minimum time left. `G6_W1_MODEL_FREE_PROBES=off`, `G6_W1_REVIEW=off` or disabled templates holds them. Their readings
+remain for the person; MCP carries their count without creating a session report folder. Bound reviews record exact
+source-quote checks and open the session review frame: absent cell inputs explicitly record slow mode. The shared
+budget records readings; stages do not draw on it yet. No calibration configuration is invented.
+Every assessment carries advisory `completion.follow_up` calls, also in the compact MCP reply's next_actions output;
+the report names at most three cheapest calls. Their needs are requirements to meet, never permission or a changed outcome.
 
 With the workflow record on, prompts and blocking Stops also carry G6's fixed summary of this session's record,
 at most 600 characters, with a delivery event in that record. It calls no model and reads no artifacts.

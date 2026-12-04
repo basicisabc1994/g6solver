@@ -419,17 +419,17 @@ def test_M7_stage_read_refusal_cannot_refuse_the_review(mf, setup_probe, monkeyp
 
 
 @pytest.mark.parametrize("setting", [None, "off", "invalid", "on"])
-def test_probe_opt_in_setting(mf, monkeypatch, setting):
+def test_probe_default_on_setting(mf, monkeypatch, setting):
     monkeypatch.delenv("G6_W1_REVIEW", raising=False)
     if setting is None:
         monkeypatch.delenv("G6_W1_MODEL_FREE_PROBES", raising=False)
     else:
         monkeypatch.setenv("G6_W1_MODEL_FREE_PROBES", setting)
-    assert mf.enabled({}) is (setting == "on")
+    assert mf.enabled({}) is (setting != "off")
 
 
-@pytest.mark.parametrize("setting", [None, "off", "invalid"])
-def test_stage_is_off_without_explicit_opt_in(mf, monkeypatch, setting):
+@pytest.mark.parametrize("setting", ["off", "OFF"])
+def test_stage_is_off_with_explicit_off(mf, monkeypatch, setting):
     from pathlib import Path
     from types import SimpleNamespace
 
@@ -451,7 +451,8 @@ def test_stage_off_is_identical_to_070c9285(repo, monkeypatch, mf):
     from types import SimpleNamespace
     from uuid import UUID
 
-    monkeypatch.delenv("G6_W1_MODEL_FREE_PROBES", raising=False)
+    # W5-1: absence now enables probes; this historical comparison needs explicit off.
+    monkeypatch.setenv("G6_W1_MODEL_FREE_PROBES", "off")
     now = time.monotonic()
     monkeypatch.setattr(patch_review, "time", SimpleNamespace(monotonic=lambda: now))
     monkeypatch.setattr(patch_review, "uuid", SimpleNamespace(uuid4=lambda: UUID(int=1)))
@@ -485,4 +486,6 @@ def test_stage_off_is_identical_to_070c9285(repo, monkeypatch, mf):
     assert actual["ok"] and expected["ok"], (actual, expected)
     assert (recorder.calls, recorder.at_base_calls) == expected_calls
     assert "probe_notes" not in actual["assessment"]["completion"]
+    # W5-2 is additive even when probes are off; compare the historical fields.
+    assert actual["assessment"]["completion"].pop("follow_up") == []
     assert _timeless(json.dumps(actual, sort_keys=True)) == _timeless(json.dumps(expected, sort_keys=True))

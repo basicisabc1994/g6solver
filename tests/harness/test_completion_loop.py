@@ -2108,9 +2108,9 @@ def test_a_patch_that_changes_during_the_final_review_earns_no_clean_end(world, 
     Reviewed(monkeypatch)
     real = loop._final_review
 
-    def edits(root, task, base) -> str:
+    def edits(root, task, base, **kw) -> str:   # LEAD NOTE: wave 5 passes session= when model-free probes are on
         world.edit(FIXED + "# changed during the final review\n")
-        return real(root, task, base)
+        return real(root, task, base, **kw)
 
     monkeypatch.setattr(loop, "_final_review", edits)
     world.edit()
@@ -3195,9 +3195,9 @@ def test_a_final_patch_that_cannot_be_read_still_leaves_the_runs_row(world, monk
     def gone(change):
         raise repo_tests.RepoRefused("G6_E_GIT_REPO_INVALID", "the repository went away")
 
-    def goes_away(root, task, base) -> str:
+    def goes_away(root, task, base, **kw) -> str:   # LEAD NOTE: wave 5 passes session= when model-free probes are on
         monkeypatch.setattr(repo_tests, "diff_text", gone)
-        return real(root, task, base)
+        return real(root, task, base, **kw)
 
     monkeypatch.setattr(loop, "_final_review", goes_away)
     world.edit()
@@ -3209,7 +3209,7 @@ def test_a_final_patch_that_cannot_be_read_still_leaves_the_runs_row(world, monk
 
 @pytest.mark.parametrize("failure", [KeyboardInterrupt, RuntimeError])
 def test_a_run_that_dies_in_its_final_review_already_owes_its_row(world, monkeypatch, failure):
-    def dies(*args):
+    def dies(*args, **kw):   # LEAD NOTE: wave 5 passes session= when model-free probes are on
         raise failure("the final review never came back")
 
     Reviewed(monkeypatch, "test_critic.py")

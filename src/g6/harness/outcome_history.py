@@ -46,11 +46,12 @@ def review_records():
         _RECORDED.reset(token)
 
 
-def learning_reason() -> str:
+def learning_reason(*, read_only=False) -> str:
     """Recheck the same protected permission used by memory_manifest at each mutation/reuse.
 
     No active checked installation frame is a hold, including direct Python calls.
     Linked and hard-linked installs cannot satisfy the frame's protected scan.
+    read_only reports the recorded hold for metadata without admitting mutation/reuse.
     """
     if os.environ.get('G6_LEARNING', '').lower() == 'off':
         return 'Learning held: G6_LEARNING=off; no outcomes recorded or retained checks reused.'
@@ -58,7 +59,7 @@ def learning_reason() -> str:
 
     try:
         frame = session_frame.current()
-        if frame is not None and frame.learning_allowed() is True:
+        if frame is not None and (frame.learning_held() is False if read_only else frame.learning_allowed() is True):
             return ''
     except LETS_THROUGH:
         raise
@@ -339,6 +340,7 @@ def _record(root: Path, row: dict) -> None:
 
 
 NOTICE = ('G6 keeps its own check results for this repository locally, including check source it already retains. '
+          'Use g6_learning_history(repo, action="list" or "forget") to inspect counts or request deletion in the client dialog. '
           'Set G6_LEARNING=off in the environment where G6 runs to turn recording and retained-check reuse off. '
           'Retained checks decide no requirement; this is evidence reuse, never strategy adoption.')
 
@@ -366,6 +368,10 @@ def take_notice(root: Path) -> str:
     return NOTICE
 
 
+class ForgetIncomplete(OSError):
+    """The history chain was erased, but its disclosure marker could not be removed."""
+
+
 def forget(root: Path, repository: str, *, expected: str | None = None) -> None:
     """Internal deletion, called only after the MCP client dialog. Receipts remain execution evidence."""
     if not repository or repository_id(root) != repository:
@@ -374,8 +380,18 @@ def forget(root: Path, repository: str, *, expected: str | None = None) -> None:
     with receipt_store._locked(path):
         if expected is not None and fingerprint(repository) != expected:
             raise ValueError('history changed while the dialog was open; nothing removed')
-        path.unlink(missing_ok=True)
-        path.with_suffix('.notice').unlink(missing_ok=True)
+        try:
+            path.unlink()
+        except FileNotFoundError:
+            removed_chain = False
+        else:
+            removed_chain = True
+        try:
+            path.with_suffix('.notice').unlink(missing_ok=True)
+        except OSError as exc:
+            if removed_chain:
+                raise ForgetIncomplete('history erased; disclosure marker remains') from exc
+            raise
 
 
 def disclose(reply: dict, root: Path) -> dict:
