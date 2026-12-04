@@ -741,7 +741,8 @@ def run(root, change, derived: Derived, *, config, deadline: float, artifact: st
                 _person_report(session_folder, artifact, result, in_time)
                 return True
             if repo_tests.within(left, report) is None and not any(
-                    note["check"] == "person probe report" for note in result.not_reached):
+                    note["check"] == "person probe report" and note["reason"] == "time"
+                    for note in result.not_reached):
                 result.not_reached.append(dict(check="person probe report", reason="time"))
     elif session_folder is not None:
         result.not_reached.append(dict(check="person probe report", reason="time"))
