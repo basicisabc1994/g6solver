@@ -152,6 +152,12 @@ def _bytecode(relative: str) -> bool:
     return relative.endswith(".pyc") and Path(relative).parent.name == "__pycache__"
 
 
+def _discovery(relative: str) -> bool:
+    # Case-folded on every platform, before readability checks or byte charging: an upper-case .PY that
+    # Windows imports is never missed, and a stray one elsewhere is only checked and charged, never trusted.
+    return relative.casefold().endswith((".py", "certificate.json"))
+
+
 def _walk(root: Path, scan: _Scan):
     """Layer bounds/no-indirection pruning over the repository's metadata/race-aware walk.
 
@@ -277,9 +283,9 @@ def compose_protected_set(root: Path, *, attachments: tuple[str | Path, ...] = (
         package = Path(g6.__file__).absolute().parent
         package.relative_to(base)
         for rel, plain in _walk(package, scan):
-            if not plain or rel.casefold().endswith((".py", "certificate.json")) and not _readable(rel):
+            if not plain or _discovery(rel) and not _readable(rel):
                 unsafe.append(digest(rel))
-            elif rel.casefold().endswith((".py", "certificate.json")):
+            elif _discovery(rel):
                 scan.bytes += rel.info.st_size
                 scan.check()
         if unsafe:
@@ -425,7 +431,7 @@ def scan_manifest(inventory: ProtectedInventory) -> ProtectedManifest:
         package = Path(g6.__file__).absolute().parent.relative_to(inventory.root)
         for relative, _ in listed:
             path = Path(relative)
-            if path.is_relative_to(package) and relative.casefold().endswith((".py", "certificate.json")):
+            if path.is_relative_to(package) and _discovery(relative):
                 if not _readable(relative):
                     unsafe.append(digest(relative))
                     raise PathRefused("discovery input has a refused name or more than one name")
