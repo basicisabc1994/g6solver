@@ -406,7 +406,6 @@
       "handle.read(limit + 1)"
     ],
     "_assess/branches": [
-      "if reuse_checks",
       "if default_preserve",
       "if runner",
       "if loadable",

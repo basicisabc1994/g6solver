@@ -997,10 +997,15 @@ def search(change: repo_tests.Change, checks: list[ProposedCheck], placed: dict[
                                                                                                  at_base)
             if verdict.get("differences") and not origin.judge:   # review I6: the base commit observed again
                 again = read(at_base=True) if deadline - _clock() >= MIN_RUN_S else None
+                repeat_held = reuse_held if origin.label == 'retained' else ''
                 activity["runs"].append({"on": "base commit, again", **(_summary(again) if again else {
-                    "result": "skipped", "reason": exhausted_reason if budget_exhausted else OUT_OF_TIME})})
-                verdict = _stable(verdict, at_base, {"result": "skipped", "detail": "budget"}
-                                  if again is None and exhausted_reason == "budget" else again)
+                    "result": "skipped", "reason": repeat_held or (exhausted_reason if budget_exhausted else OUT_OF_TIME)})})
+                if again is None and repeat_held:
+                    verdict = {"result": "skipped", "reason": repeat_held,
+                               "detail": NOT_REPEATED.format(why=repeat_held)}
+                else:
+                    verdict = _stable(verdict, at_base, {"result": "skipped", "detail": "budget"}
+                                      if again is None and exhausted_reason == "budget" else again)
             if skip == OUT_OF_TIME and verdict["result"] == CHECK_ERROR and on_patch["result"] != "error":
                 # only where the base run would have decided the result
                 verdict = {"result": CHECK_ERROR, "detail": f"its run at the base commit was not started: {OUT_OF_TIME}"}

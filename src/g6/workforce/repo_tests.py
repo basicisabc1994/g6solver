@@ -4727,7 +4727,7 @@ def run_before(change: Change, *, roots: tuple[str, ...] = (), timeout_s: int = 
             notify = observer(copy, ids, side=side) if observer is not None else None
         except Exception:
             pass  # Optional session recording cannot affect replay.
-        ran = _run(copy, ids, receipt=observer is not None, _receipt_repository=change.repo, **kwargs)
+        ran = _run(copy, ids, **kwargs)
         try:
             if notify is not None:
                 notify(ran)

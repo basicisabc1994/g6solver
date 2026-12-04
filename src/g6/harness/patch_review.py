@@ -202,6 +202,7 @@ from g6.core.ledger import digest
 from g6.core.guidance_builders import envelope_fields, warning_card
 from g6.core.result import Result
 from g6.evidence.mapping import id_of
+from g6.harness import outcome_history
 from g6.safety_engine.weakening import _kind as _weakening_kind
 from g6.safety_engine.weakening import _pytest_settings, detect_test_weakening
 from g6.workforce import repo_tests
@@ -465,7 +466,7 @@ def _execute_at_base(change: repo_tests.Change, ids: list[str], *, timeout_s: in
     from g6.harness.session_frame import check_observer
 
     observed = check_observer(change.repo, ids, side="base")
-    ran = repo_tests.run_at_base(change, ids, roots=roots, timeout_s=timeout_s, require_isolation=True, receipt=True)
+    ran = repo_tests.run_at_base(change, ids, roots=roots, timeout_s=timeout_s, require_isolation=True)
     observed(ran)
     return ran
 
@@ -1011,6 +1012,7 @@ def _grounding(claim: str, sources: dict[str, str] | None) -> dict:
             "note": "lexical support against caller-supplied text, not entailment; it does not decide the outcome"}
 
 
+@outcome_history.review_records()
 def review_patch(repo: str | Path, *, task: str, requirements: list[dict], tests: list[str] | tuple[str, ...] = (),
                  claim: str = "", sources: dict[str, str] | None = None, base: str = "HEAD",
                  expected_artifact_digest: str = "", timeout_s: int = 300, intent: dict | None = None,
@@ -1361,8 +1363,6 @@ def _assess(root, change, stated, ids, stated_ids, norm, before, artifact, task,
     preserve_sources: dict[str, str] = {}
     learning_sources = {}
     learning_stopped = []
-    if reuse_checks:
-        from g6.harness import outcome_history
     if default_preserve:
         from g6.harness import review_evidence
 

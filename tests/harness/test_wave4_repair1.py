@@ -247,30 +247,38 @@ def test_review_observer_is_bound_before_runner_changes_frame(monkeypatch, tmp_p
 
 
 def test_base_review_requests_runner_owned_digest_evidence(monkeypatch, tmp_path):
-    calls = []
-    monkeypatch.setattr(repo_tests, "run_at_base", lambda *a, **kw: calls.append(kw) or {})
-    patch_review._execute_at_base(SimpleNamespace(repo=tmp_path), [NODE], timeout_s=30)
-    assert calls[0]["receipt"] is True
+    calls, seen = [], []
+    raw = {**result([NODE]), "check_digests": {"test_keep.py": SHA}, "receipt": ""}
+    monkeypatch.setattr(repo_tests, "run_at_base", lambda *a, **kw: calls.append(kw) or raw)
+    monkeypatch.setattr(session_frame, "check_observer", lambda *a, **kw: seen.append)
+    assert patch_review._execute_at_base(SimpleNamespace(repo=tmp_path), [NODE], timeout_s=30) is raw
+    assert calls[0].get("receipt", False) is False
+    assert seen == [raw] and seen[0]["check_digests"] == {"test_keep.py": SHA}
 
 
-def test_old_test_observers_capture_before_both_receipt_backed_runs(monkeypatch, tmp_path):
-    calls, captures = [], []
+def test_old_test_observers_capture_raw_digests_without_changing_run_options(monkeypatch, tmp_path):
+    calls, captures, seen = [], [], []
+    monkeypatch.setattr(repo_tests.time, "monotonic", lambda: 1.0)
     monkeypatch.setattr(repo_tests, "repository_copy", lambda *a, **kw: nullcontext(tmp_path))
     monkeypatch.setattr(repo_tests, "_base_revision", lambda *a, **kw: nullcontext())
     monkeypatch.setattr(repo_tests, "interpreter", lambda *a: "unused")
     def run(root, ids, **kw):
         calls.append(kw)
-        return result([NODE])
+        return {**result([NODE]), "check_digests": {"test_keep.py": SHA}, "receipt": ""}
     def observe(root, ids, *, side):
         captures.append((side, len(calls)))
-        return lambda raw: None
+        return seen.append
     monkeypatch.setattr(repo_tests, "_run", run)
     change = SimpleNamespace(repo=tmp_path, before={"test_keep.py": SOURCE}, renamed={},
                              base_commit="a" * 40, sources=None)
     repo_tests.run_before(change, timeout_s=30, observer=observe)
     assert captures == [("base", 0), ("patch", 1)]
-    assert len(calls) == 2 and all(kw["receipt"] is True for kw in calls)
-    assert all(kw["_receipt_repository"] == tmp_path for kw in calls)
+    assert len(calls) == 2 and all(kw.get("receipt", False) is False for kw in calls)
+    assert all(raw["check_digests"] == {"test_keep.py": SHA} for raw in seen) and len(seen) == 2
+    observed_calls = calls[:]
+    calls.clear()
+    repo_tests.run_before(change, timeout_s=30)
+    assert calls == observed_calls
 
 
 @pytest.mark.parametrize("entry", ["record_check", "record_stated", "take_notice"])

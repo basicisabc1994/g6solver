@@ -10,7 +10,8 @@ from __future__ import annotations
 import ast
 import hashlib
 import os
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
+from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -32,6 +33,17 @@ CUT = ('{cut} older admitted row(s) were cut from ranking to stay within the sel
        'the newest {kept} were ranked')
 repository_id = receipt_store.repository_id
 LETS_THROUGH = (ExecutionInterrupted, ContainmentFailure)
+_RECORDED = ContextVar('g6_review_recorded_outcomes', default=(None, 0))
+
+
+@contextmanager
+def review_records():
+    """Isolate this review's successful appends, including nested/refused reviews."""
+    token = _RECORDED.set((None, 0))
+    try:
+        yield
+    finally:
+        _RECORDED.reset(token)
 
 
 def learning_reason() -> str:
@@ -320,6 +332,8 @@ def _record(root: Path, row: dict) -> None:
             ident = digest(row)
             if not any(e['id'] == ident for e in ledger.entries()):
                 ledger.append(KIND, ident, row)
+                recorded_root, count = _RECORDED.get()
+                _RECORDED.set((root, (count if recorded_root == root else 0) + 1))
         except (RecursionError, MemoryError):
             raise LedgerError("a stored JSON record exceeds decoder limits") from None
 
@@ -382,13 +396,19 @@ def disclose(reply: dict, root: Path) -> dict:
         card['message'] = (card.get('message', '') + ' ' + notice).strip()
         learning['notice'] = notice
     held = learning_reason()
+    recorded_root, count = _RECORDED.get()
+    recorded = count if recorded_root == root else 0
     retained = [a for a in completion.get('activities', []) if a.get('origin') == 'retained']
     became_held = any(a.get('reason', '').startswith('Learning held:') for a in retained)
-    if became_held or (held and any(a.get('runs') for a in retained)):
-        learning['note'] = ('Learning became held during the review; no further retained runs were started '
-                            'after the hold. Earlier runs retain their evidence.')
+    if became_held or (held and (recorded or any(a.get('runs') for a in retained))):
+        learning['note'] = ('Learning became held during the review; held learning prevents further recording '
+                            'and retained-check reuse. Earlier runs retain their evidence.')
+        if held:
+            learning['note'] += ' ' + held.partition(';')[0] + '.'
     else:
         learning['note'] = held or 'Learning on: at most five retained checks, each deciding no requirement.'
+    if recorded:
+        learning['note'] += f' {recorded} outcome(s) recorded earlier in this review.'
     return reply
 
 
