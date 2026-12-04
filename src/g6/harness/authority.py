@@ -17,7 +17,7 @@ word, not that it tests the requirement; how often it supports a wrong patch is 
 Limit: a probe that passed at the base commit and could not run to a result on the patch is a note and does not lower the outcome.
 Limit: an admitted class accuses (`defect_detected`) only when `g6.workforce.receipt_store.check` matches both
 receipts against the digests G6's own base and patch runs began on (`Investigation.base_digest` and
-`Investigation.patch_digest`). No caller computes those digests for investigator runs yet. When they are absent the
+`Investigation.patch_digest`). The Stop review takes these digests from G6's executor's `source_before`. When they are absent the
 probe never accuses: it stays a question (`insufficient_evidence`). Any error while checking counts as no match.
 `investigation` is internal wiring input and is never a tool argument.
 """
@@ -240,7 +240,7 @@ class Investigation(_Strict):
 
     classes_path is a trusted Python-only fixture/calibration hook, never an agent field.
     base_digest and patch_digest are trusted Python-only wiring: the digests G6's own base and patch runs of the
-    probes began on (each receipt's ``source_before``). No caller computes them yet; absent, no reading accuses.
+    probes began on (each receipt's ``source_before``). The Stop review supplies them; absent, no reading accuses.
     Do not expose this object as a tool argument accepting claimed run results.
     """
     results: list[Binding]

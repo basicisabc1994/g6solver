@@ -93,7 +93,7 @@ labelled `symptom`. G6 checks that it failed at the base commit, passes on the p
 word, not that it tests the requirement; how often it supports a wrong patch is not measured.
 Limit: an admitted class accuses (`defect_detected`) only when `g6.workforce.receipt_store.check` matches both
 receipts against the digests G6's own base and patch runs began on (`Investigation.base_digest` and
-`Investigation.patch_digest`). No caller computes those digests for investigator runs yet. When they are absent the
+`Investigation.patch_digest`). The Stop review takes these digests from G6's executor's `source_before`. When they are absent the
 probe never accuses: it stays a question (`insufficient_evidence`). Any error while checking counts as no match.
 `investigation` is internal wiring input and is never a tool argument.
 Limit: investigator findings have no persisted check identity, so workflow check identity lists omit them and
@@ -1028,7 +1028,7 @@ def review_patch(repo: str | Path, *, task: str, requirements: list[dict], tests
     final patch; never expose claimed results as tool arguments. This input runs no investigator or model.
     Limit: an admitted class accuses (`defect_detected`) only when `g6.workforce.receipt_store.check` matches both
     receipts against the digests G6's own base and patch runs began on (`Investigation.base_digest` and
-    `Investigation.patch_digest`). No caller computes those digests for investigator runs yet. When they are absent the
+    `Investigation.patch_digest`). The Stop review takes these digests from G6's executor's `source_before`. When they are absent the
     probe never accuses: it stays a question (`insufficient_evidence`). Any error while checking counts as no match.
     `investigation` is internal wiring input and is never a tool argument.
     ``session_folder`` (Python only) is the host-owned completion-session folder for opt-in probe custody and reports.
