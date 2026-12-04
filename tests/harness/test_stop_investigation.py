@@ -319,3 +319,173 @@ def test_prefix_limit_includes_header_and_counts_initial_result_cap():
     _, data = _prefix_record(inv.InvestigationReport(results=[record] * 7))
     assert data["results"] == [record] * 6
     assert data["results_dropped"] == 1
+
+
+@pytest.mark.parametrize("field", ["target", "rationale", "quotes", "not_reached", "source"])
+def test_prefix_masks_each_model_value_without_consuming_json(monkeypatch, field):
+    from g6.core import keys
+
+    monkeypatch.setattr(keys, "read", lambda: {})
+    value = "-----BEGIN PRIVATE KEY-----\nsynthetic payload"
+    record = dict(probe=probe(), base="failed", patch="passed",
+                  receipts=dict(base="password = 'abcd'", patch="p"))
+    report = inv.InvestigationReport(results=[record] * 7, sources={probe()["path"]: "assert True\n"})
+    if field == "source":
+        report.sources[probe()["path"]] = value
+    elif field == "not_reached":
+        report.not_reached = [value]
+    else:
+        report.results[0]["probe"][field] = [value] if field == "quotes" else value
+    before = report.model_dump(mode="json")
+    prefix, data = _prefix_record(report, masked=True)
+    assert len(prefix) <= 16_000
+    assert len(data["results"]) == 6 and data["results_dropped"] == 1
+    shown = (data["sources"][probe()["path"]] if field == "source" else
+             data["not_reached"][0] if field == "not_reached" else
+             data["results"][0]["probe"][field][0] if field == "quotes" else
+             data["results"][0]["probe"][field])
+    assert shown == loop._seen(value).masked() and shown != value
+    assert data["results"][0]["receipts"] == record["receipts"]
+    assert report.model_dump(mode="json") == before
+
+
+def test_mask_expansion_is_bounded_before_serialization_and_drop_accounting(monkeypatch):
+    from g6.core import keys
+
+    monkeypatch.setattr(keys, "read", lambda: {})
+    record = dict(probe=probe(), base="failed", patch="passed", receipts=dict(base="b", patch="p"))
+    record["probe"]["target"] = "x" * 6500
+    source = "# password = 'abcd'\n" * 350
+    report = inv.InvestigationReport(results=[record], sources={probe()["path"]: source})
+    prefix, data = _prefix_record(report, masked=True)
+    assert len(prefix) <= 16_000 and data["results"]
+    assert "abcd" not in prefix
+    # Expansion of many small values must also trigger whole-result dropping after serialization.
+    record["probe"]["quotes"] = ["password = 'abcd'"] * 800
+    report = inv.InvestigationReport(results=[record] * 7)
+    prefix, data = _prefix_record(report, masked=True)
+    assert len(prefix) <= 16_000
+    assert len(data["results"]) + data["results_dropped"] == 7
+
+
+@pytest.mark.parametrize("masked", [False, True])
+def test_escaped_notes_cannot_exceed_final_bound_after_results_are_dropped(monkeypatch, masked):
+    from g6.core import keys
+
+    monkeypatch.setattr(keys, "read", lambda: {})
+    record = dict(probe=probe(), base="failed", patch="passed", receipts=dict(base="b", patch="p"))
+    report = inv.InvestigationReport(results=[record] * 7, not_reached=["\U0001f9ea" * 400] * 6)
+    prefix, data = _prefix_record(report, masked=masked)
+    assert len(prefix) <= 16_000
+    assert len(data["results"]) + data["results_dropped"] == 7
+    assert len(data["not_reached"]) + data["not_reached_dropped"] == 6
+
+
+def test_source_mask_expansion_is_marked_before_source_limit(monkeypatch):
+    from g6.core import keys
+
+    monkeypatch.setattr(keys, "read", lambda: {})
+    source = "#" + "a" * 7978 + "\n# password = 'abcd'\n"
+    assert len(source) <= 8000 < len(loop._seen(source).masked())
+    record = dict(probe=probe(), base="failed", patch="passed", receipts=dict(base="b", patch="p"))
+    prefix, data = _prefix_record(inv.InvestigationReport(results=[record], sources={probe()["path"]: source}),
+                                  masked=True)
+    shown = data["sources"][probe()["path"]]
+    assert len(prefix) <= 16_000 and len(shown) <= 8000
+    assert shown.endswith("[cut]") and "abcd" not in shown
+
+
+@pytest.mark.parametrize("masked", [False, True])
+@pytest.mark.parametrize("size", [7999, 8000, 8001, 8100])
+def test_source_cut_marker_is_visible_within_whole_prefix_bound(monkeypatch, masked, size):
+    from g6.core import keys
+
+    monkeypatch.setattr(keys, "read", lambda: {})
+    source = "#" + "a" * (size - 1)
+    record = dict(probe=probe(), base="failed", patch="passed", receipts=dict(base="b", patch="p"))
+    report = inv.InvestigationReport(results=[record], sources={probe()["path"]: source})
+    before = report.model_dump(mode="json")
+    prefix, data = _prefix_record(report, masked=masked)
+    shown = data["sources"][probe()["path"]]
+    assert len(prefix) <= 16_000 and len(shown) <= 8000
+    if size > 8000:
+        assert shown.endswith("[cut]") and shown != source
+    else:
+        assert shown == source
+    assert report.model_dump(mode="json") == before
+
+
+@pytest.mark.parametrize("elapsed", [0.0, 180.0])
+@pytest.mark.parametrize("preparation", [0.0, 25.0])
+def test_stop_allowance_starts_at_entry_and_retains_fresh_final_review(tmp_path, monkeypatch, elapsed, preparation):
+    from types import SimpleNamespace
+    from pathlib import Path
+    from g6.core import keys
+    from g6.core.llm import NoModel
+    from g6.harness import codex_hooks, verification_proposer
+    from g6.mcp import behaviour
+    from g6.workforce import patch_checks
+
+    class EndOfLoop(Exception):
+        pass
+
+    start = 100.0
+    now, ends, final_calls, final_deadlines = [start], [], [], []
+    change = SimpleNamespace(repo=tmp_path, sources=("calc.py",))
+    monkeypatch.setattr(keys, "read", lambda: {})
+    monkeypatch.setattr(loop, "_clock", lambda: now[0])
+
+    def load(*args):
+        now[0] += preparation
+        return {}
+
+    monkeypatch.setattr(loop, "_load", load)
+    monkeypatch.setattr(loop.repo_tests, "checked_repo", lambda *args: tmp_path)
+    monkeypatch.setattr(loop.repo_tests, "change", lambda *args: change)
+    monkeypatch.setattr(loop.repo_tests, "snapshot", lambda *args: {"calc.py": "same"})
+    monkeypatch.setattr(loop.proposer, "boundary", lambda *args: "")
+    monkeypatch.setattr(loop, "_scouts_chosen", lambda: False)
+    monkeypatch.setattr(loop, "scout_host", lambda: None)
+    monkeypatch.setattr(loop, "harness", lambda: object())
+    monkeypatch.setattr(defaults, "investigator_factory", lambda *args: object())
+
+    def investigate(*args, **kwargs):
+        assert kwargs["budget"].deadline is None
+        assert elapsed <= kwargs["budget"].wall_s <= loop.REVIEW_S / 3
+        now[0] += elapsed
+        return inv.InvestigationReport(stop_reason="wall-clock limit")
+
+    def review_round(*args):
+        ends.append(args[-1])
+        now[0] = args[-1]  # Consume the entire remaining loop allowance.
+        raise EndOfLoop
+
+    def cegis(*args, **kwargs):
+        kwargs["runner"].check()
+        pytest.fail("review round was not reached")
+
+    monkeypatch.setattr(inv, "investigate", investigate)
+    monkeypatch.setattr(loop, "review_round", review_round)
+    monkeypatch.setattr(loop, "cegis", cegis)
+    monkeypatch.setattr(verification_proposer, "default_caller", NoModel)
+    monkeypatch.setattr(behaviour, "reviewed", lambda *args, **kwargs:
+                        final_calls.append(kwargs) or {"assessment": {"report": "offline review"}})
+    monkeypatch.setattr(patch_checks, "review_change", lambda *args, **kwargs:
+                        final_deadlines.append(kwargs["deadline"]) or {})
+    token = loop._STOP_INVESTIGATION.set({})
+    try:
+        with defaults.client_scope("openai:codex", str(tmp_path), "add returns the sum"):
+            with pytest.raises(EndOfLoop):
+                loop._advance_inner(tmp_path, "add returns the sum", "HEAD", tmp_path / "session",
+                                    None, object(), "", True, "")
+            loop._final_review(tmp_path, "add returns the sum", "HEAD")
+    finally:
+        loop._STOP_INVESTIGATION.reset(token)
+    assert ends == [start + loop.STOP_S - loop.REVIEW_S]
+    assert final_calls[0]["timeout_s"] == loop.REVIEW_S - 30
+    assert final_deadlines == [start + loop.STOP_S]
+    codex_timeout = codex_hooks.configuration()["hooks"]["Stop"][0]["hooks"][0]["timeout"]
+    hooks_path = Path(__file__).resolve().parents[2] / "plugins/g6/hooks/hooks.json"
+    claude_hooks = json.loads(hooks_path.read_text(encoding="utf-8"))["hooks"]["Stop"]
+    claude_timeouts = [hook["timeout"] for group in claude_hooks for hook in group["hooks"]]
+    assert final_deadlines[0] - start <= min(loop.STOP_S, codex_timeout, *claude_timeouts)

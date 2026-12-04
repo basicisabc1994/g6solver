@@ -1350,9 +1350,23 @@ def _reproduction_prefix(*, masked: bool = False) -> str:
     data = {"results": report.results[:6], "sources": {}, "not_reached": report.not_reached[:6]}
     if len(report.results) > len(data["results"]):
         data["results_dropped"] = len(report.results) - len(data["results"])
+
+    def model_value(value):
+        if isinstance(value, str):
+            return _seen(value).masked() if masked else value
+        if isinstance(value, list):
+            return [model_value(item) for item in value]
+        if isinstance(value, dict):
+            return {key: model_value(item) for key, item in value.items()}
+        return value
+
     for result in data["results"]:
         path = result["probe"]["path"]
-        data["sources"][path] = report.sources.get(path, "")[:8000]
+        source = model_value(report.sources.get(path, ""))
+        data["sources"][path] = source[:7991] + "... [cut]" if len(source) > 8000 else source
+    # Mask model values before JSON framing and bounds; executor observations and dictionary keys stay exact.
+    data["results"] = [{**result, "probe": model_value(result["probe"])} for result in data["results"]]
+    data["not_reached"] = model_value(data["not_reached"])
     while len(json.dumps(data)) > limit and data["sources"]:
         data["sources"].pop(next(reversed(data["sources"])))
     if len(json.dumps(data)) > limit:
@@ -1372,9 +1386,11 @@ def _reproduction_prefix(*, masked: bool = False) -> str:
         while len(json.dumps(data)) > limit and data["results"]:
             data["results"].pop()
             data["results_dropped"] = data.get("results_dropped", 0) + 1
+        # Escaped supplementary Unicode in even six shortened notes can exceed the remaining JSON budget.
+        while len(json.dumps(data)) > limit and data["not_reached"]:
+            data["not_reached"].pop()
+            data["not_reached_dropped"] = data.get("not_reached_dropped", 0) + 1
     text = json.dumps(data, ensure_ascii=True)
-    if masked:
-        text = _seen(text).masked()
     return head + text + "\n\n"
 
 
@@ -1825,6 +1841,7 @@ def _advance(repo: str | Path, task: str, base: str, session: Path, scout: Host 
 def _advance_inner(repo: str | Path, task: str, base: str, session: Path, scout: Host | None, critic: LLMCaller | None,
              said: str, answered: bool, agent: str) -> Step:
     """One step, with the session held: the state is read here, so a step sees what the one before it wrote."""
+    ends = _clock() + STOP_S - REVIEW_S  # Investigation and preparation spend this step's loop allowance.
     state = _load(session)
     if patch_report.legacy_review_notes(state.get("reviews") or []):
         reason = state["stop"] = "saved reviewer failures lack parent observations; no checks ran in this call"
@@ -1915,7 +1932,6 @@ def _advance_inner(repo: str | Path, task: str, base: str, session: Path, scout:
     rounds, reviews = state.setdefault("rounds", []), state.setdefault("reviews", [])
     if state.get("stop") == CLEAN and reviews and reviews[-1]["patch"] != digest(repo_tests.diff_text(change)):
         del rounds[-1], reviews[-1], state["stop"]      # a clean stop no report carried speaks only for the patch it read
-    ends = _clock() + STOP_S - REVIEW_S
 
     def reviewed() -> tuple[set[str], str]:
         failing, text = review_round(change, task, critic, shipped, session, reviews, ends)
