@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Host-bound session observations. No hook wiring, model calls or review decisions.
+"""Host-bound session observations, used by completion_hook and MCP dispatch; no model calls or review decisions.
 
 Record and snapshot failures are observations with missing data, never hook failures.
 Exceptions from dispatched work (including interruption and containment) still escape.
@@ -95,6 +95,91 @@ class _Boundary(EventBoundary):
 
 def current() -> Frame | None:
     return _CURRENT.get()
+
+
+def check_observer(root, ids, *, side, kind="suite", check_sha256=""):
+    """Capture check identity before a review run; observe its raw result, never report text.
+
+    A single file uses its byte digest (as receipt check_digests does). A suite of
+    files hashes the requested selectors and their captured file digests together.
+    Missing capture, frame or record leaves the review untouched.
+    """
+    frame = None
+    ids = tuple(ids)
+
+    def record_check(ran):
+        try:
+            if frame is None or current() is not frame or not policy.enabled()[0] or not check_sha256:
+                return
+            if not ran.get("isolation", {}).get("backend") or "seconds" not in ran:
+                return  # A skipped/refused call is not an execution.
+            from g6.workforce import repo_tests
+
+            if "g6_observation" in ran:
+                observed = repo_tests.read_observation(ran)
+                if observed is None:
+                    return
+                # The observation runner returns this shape only after its unchanged-source
+                # comparison; these are the same flags its receipt producer records.
+                completed = observed["g6_observation"]["result"] in {"passed", "failed"}
+                unchanged = True
+            else:
+                if type(ran.get("changed")) is not list:
+                    return
+                report = repo_tests.read_report(ran)
+                # This event counts terminal executions, including failures. The runner's
+                # completed flag still means pytest's clean exit and is never rewritten.
+                completed = bool(report.valid and report.verdict in repo_tests.RAN and report.phases
+                    and not report.data.get("degraded") and not report.data.get("collection_stopped")
+                    and not report.omitted and not report.collection_errors
+                    and all("teardown" in phases or phases.get("collection") == "skipped"
+                            for phases in report.phases.values()))
+                unchanged = not ran["changed"]
+            from g6.workforce import receipt_store
+
+            # Prefer the snapshot attached to this execution. A missing receipt does not
+            # erase its evidence; a conflicting or malformed snapshot must not be replaced.
+            if "check_digests" in ran:
+                check_digests = ran["check_digests"]
+            else:
+                receipt = receipt_store.lookup_learning(ran.get("receipt", ""),
+                    artifact_digest=ran.get("source_before", ""), _observations=True)
+                check_digests = receipt.get("check_digests", {}) if receipt else {}
+            sources = {node: check_digests.get(node.partition("::")[0]) for node in ids}
+            if not sources or any(not isinstance(sha, str) or len(sha) != 64
+                    or any(c not in "0123456789abcdef" for c in sha) for sha in sources.values()):
+                return
+            files = {node.partition("::")[0]: sha for node, sha in sources.items()}
+            executed_sha256 = next(iter(files.values())) if len(files) == 1 else digest({
+                "checks": list(ids), "sources": sources})
+            if executed_sha256 != check_sha256:
+                return  # The captured bytes were not the bytes the runner executed.
+            verdict = observed["verdict"] if "g6_observation" in ran else report.verdict
+            data = dict(check_sha256=executed_sha256, side=side, kind=kind,
+                        verdict=verdict if verdict in {"passed", "failed", "not_run", "timed_out"} else "error",
+                        completed=completed, source_unchanged=unchanged, seconds=ran["seconds"])
+            if ran.get("receipt"):
+                data["receipt_sha256"] = ran["receipt"]
+            with frame._entry_lock:
+                data["run_index"] = frame._check_run_index
+                frame._check_run_index += 1
+            frame.boundary.write("check_recorded", data)
+        except Exception:  # Optional recording never changes the run or review result.
+            pass
+
+    try:
+        frame = current()
+        if frame is not None and policy.enabled()[0] and not check_sha256:
+            from g6.harness.workflow.evidence import source_digests
+
+            sources = source_digests(root, ids)
+            if sources and all(node in sources for node in ids):
+                files = {node.partition("::")[0]: sha for node, sha in sources.items()}
+                check_sha256 = next(iter(files.values())) if len(files) == 1 else digest({
+                    "checks": list(ids), "sources": sources})
+    except Exception:
+        check_sha256 = ""
+    return record_check
 
 
 def observe(frame, method, *args, **kwargs):
@@ -307,6 +392,7 @@ class Frame:
         self._breached = False
         self._entries = Counter()
         self._entry_lock = threading.Lock()
+        self._check_run_index = 0
         self._tool_protection = None
         self._tool_inventory_lock = threading.Lock()
         if attachments is not None:

@@ -147,6 +147,8 @@ def test_stated_execution_records_a_defect_and_keeps_the_check(monkeypatch):
 def test_retained_base_timeout_is_skipped_not_stale(monkeypatch):
     from types import SimpleNamespace
     from g6.harness import verification_search as vs
+    # R1-1 rechecks permission before each retained run; this test measures timeout handling.
+    monkeypatch.setattr(history(), 'learning_reason', lambda: '')
     clock, calls = [0.0], []
     monkeypatch.setattr(vs, '_clock', lambda: clock[0])
     def run(*args, **kwargs):
@@ -170,6 +172,8 @@ def test_retained_check_the_base_cannot_collect_still_runs_on_the_patch(monkeypa
     from types import SimpleNamespace
     from g6.harness import verification_search as vs
     from tests.harness.efu2_cases import FAILED, report
+    # R1-1 rechecks permission before each retained run; allow learning to test collection handling.
+    monkeypatch.setattr(history(), 'learning_reason', lambda: '')
     calls = []
     one = vs.ProposedCheck(id='retained-added', requirement_id='R1', intent='preserve', file='test_added.py',
                            source='from calc import added\n\ndef test_added():\n    assert added() == 1\n')

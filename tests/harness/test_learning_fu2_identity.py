@@ -10,6 +10,16 @@ from g6.core.ledger import digest
 
 from g6.harness import outcome_history as h, verification_search as vs
 
+
+@pytest.fixture(autouse=True)
+def _lead_learning_allowed(monkeypatch):
+    # LEAD NOTE 2026-12-04 (0.4.0 wave 4, ruling L2): outcome history now holds learning unless a checked session
+    # frame allows it, so a plain Python call records nothing. These tests are about what is recorded and reused,
+    # not the hold (tests/harness/test_outcome_history_wiring.py covers it): learning is allowed here, and every
+    # assertion stays as written.
+    from g6.harness import outcome_history
+    monkeypatch.setattr(outcome_history, "learning_reason", lambda: "")
+
 @pytest.mark.parametrize("kind", ["stated", "free-form", "generic-template", "formal", "symbolic", "multi-step"])
 @pytest.mark.parametrize("collision", ["id", "same-bytes", "modified-retained"])
 def test_each_retained_kind_rejects_caller_identity(monkeypatch, kind, collision):

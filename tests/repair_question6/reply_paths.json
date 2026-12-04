@@ -20,11 +20,11 @@
       "if change is not None"
     ],
     "_execute": [
-      "repo_tests.run_before(replace(change, before=texts), roots=roots, timeout_s=timeout_s, require_isolation=True)",
-      "repo_tests.run(root, ids, roots=roots, timeout_s=timeout_s, receipt=True, require_isolation=True)"
+      "repo_tests.run_before(replace(change, before=texts), roots=roots, timeout_s=timeout_s, require_isolation=True, observer=check_observer)",
+      "ran"
     ],
     "_execute_at_base": [
-      "repo_tests.run_at_base(change, ids, roots=roots, timeout_s=timeout_s, require_isolation=True)"
+      "ran"
     ],
     "_rooted": [
       "{'roots': roots} if roots else {}"
@@ -109,8 +109,10 @@
       "except ValidationError",
       "raise bad(f\"each requirement is {{id, text, checks}}: {exc.errors()[0]['msg']}\")",
       "if intent is not None",
+      "if proposal",
       "except ValueError",
       "raise bad(f'intent must be an intent contract: {exc}')",
+      "if proposal",
       "if len({r.id for r in stated}) != len(stated)",
       "raise bad('requirement ids must be unique')",
       "if proposed_checks is not None and proposed_checks != []",
@@ -284,6 +286,7 @@
       "if confirmed is not None",
       "if type(confirmed) is not ExpectationStandard",
       "raise _Refused('G6_E_INPUT_VALIDATION', 'confirmed is the standard of the expectations the person confirmed (an ExpectationStandard)')",
+      "if intent is not None",
       "if review_evidence.default_preservation_enabled() and any((req.id == review_evidence.PRESERVE_ID and req.provenance not in NORMATIVE for req in stated))",
       "raise _Refused('G6_E_INPUT_VALIDATION', 'requirement ids must be unique')",
       "if investigation is not None",
@@ -292,6 +295,8 @@
       "if proposed",
       "except ValueError",
       "raise _Refused('G6_E_INPUT_VALIDATION', str(exc))",
+      "if reuse_checks",
+      "if intent is not None and type(intent) is ProposalIntent",
       "if confirmed is not None and confirmed.expectations",
       "if os.environ.get('G6_W1_MODEL_FREE_PROBES', '').lower() == 'on' and os.environ.get('G6_W1_REVIEW', '').lower() != 'off' and (config or {}).get('templates', True)",
       "except LETS_THROUGH",
@@ -303,7 +308,7 @@
     ],
     "review_patch": [
       "blocked_reply('[G6_E_PATCH_STALE] working tree differs from the supplied artifact digest')",
-      "_assess(root, change, stated, ids, stated_ids, norm, before, artifact, task, claim, sources, deadline=deadline, limit=limit, started=started, listed=listed, assumed=assumed, unmapped=unmapped, proposed=proposed, placed=placed, instances=instances, config=config, roots=roots, llm=llm, default_propose=search is None, confirmed=confirmed if confirmed is not None and confirmed.expectations else None, investigation=investigator_readings, default_preserve=default_preserve, **{'session_folder': session_folder} if os.environ.get('G6_W1_MODEL_FREE_PROBES', '').lower() == 'on' and os.environ.get('G6_W1_REVIEW', '').lower() != 'off' and (config or {}).get('templates', True) else {})",
+      "_assess(root, change, stated, ids, stated_ids, norm, before, artifact, task, claim, sources, deadline=deadline, limit=limit, started=started, listed=listed, assumed=assumed, unmapped=unmapped, proposed=proposed, placed=placed, instances=instances, config=config, roots=roots, llm=llm, default_propose=search is None, **{'reuse_checks': True} if reuse_checks else {}, **{'proposal_requirements': [r for r in listed if r.id.startswith('intent.')]} if intent is not None and type(intent) is ProposalIntent else {}, confirmed=confirmed if confirmed is not None and confirmed.expectations else None, investigation=investigator_readings, default_preserve=default_preserve, **{'session_folder': session_folder} if os.environ.get('G6_W1_MODEL_FREE_PROBES', '').lower() == 'on' and os.environ.get('G6_W1_REVIEW', '').lower() != 'off' and (config or {}).get('templates', True) else {})",
       "refused",
       "blocked_reply(f'[{CODE}] {exc}')"
     ],
@@ -414,6 +419,7 @@
       "if data",
       "if len(data) > 10",
       "if present",
+      "if reuse_checks",
       "if first['verdict'] in UNTRUSTED",
       "if first['verdict'] == repo_tests.RUN_INCONSISTENT",
       "if first['verdict'] == repo_tests.CRASHED",
@@ -436,6 +442,7 @@
       "if getattr(selected, 'not_read', None)",
       "if default_preserve",
       "if _left(deadline) >= 1",
+      "if reuse_checks",
       "if _left(deadline) < 1",
       "except repo_tests.RepoRefused",
       "if exc.code != ISOLATION_UNAVAILABLE or isinstance(exc, _Refused)",
@@ -454,6 +461,9 @@
       "if default_preserve",
       "if default_preserve",
       "if verdicts[node]['verdict'] == 'passed' and controls.get(node) != 'passed'",
+      "if reuse_checks and stated",
+      "if reused is not None",
+      "if retained",
       "if default_propose",
       "if os.environ.get('G6_DISABLE_LLM')",
       "if not why",
@@ -484,6 +494,9 @@
       "if os.environ.get('G6_W1_MODEL_FREE_PROBES', '').lower() == 'on' and os.environ.get('G6_W1_REVIEW', '').lower() != 'off' and (config or {}).get('templates', True)",
       "if second",
       "if any((r['stage'] in ('integrity', 'tier_1', 'tier_2') for r in reasons))",
+      "if retained",
+      "if any((r['stage'] == 'integrity' for r in reasons))",
+      "if isinstance(before, verification_search.ExecutionSnapshot)",
       "if prepared is not None and (prepared.formal or prepared.symbolic)",
       "if any((r['stage'] == 'integrity' for r in reasons))",
       "if prepared is not None",
@@ -493,13 +506,17 @@
       "if proposals",
       "if any((r['stage'] == 'integrity' for r in reasons))",
       "if isinstance(before, verification_search.ExecutionSnapshot)",
+      "if search is None",
+      "if fresh is not None",
       "if search is not None",
       "if search is not None",
       "if formal is not None",
+      "if reuse_checks",
+      "if search",
       "if config is not None and config['test_adequacy']",
       "if integrity",
       "if config is not None and config['test_adequacy']",
-      "if instances or proposed or adequacy is not None or stopped",
+      "if instances or proposed or retained or (adequacy is not None) or stopped",
       "if prepared is not None",
       "if search",
       "if adequacy is not None",
@@ -541,7 +558,8 @@
       "if proposals",
       "if mf is not None",
       "if investigation",
-      "if confirmed is not None"
+      "if confirmed is not None",
+      "if reuse_checks"
     ],
     "_assess.reason/branches": [
       "if node"
@@ -563,7 +581,7 @@
       "if found['verdict'] == 'counterexample'"
     ],
     "_assess": [
-      "_reply(change, evaluated, reasons, unknowns, runs, skipped, receipts, environment_run, gate, merge_reasons, artifact, claim, sources, started, follow_ups, listed, assumed, search=search, defects=defects, first_action=MISSING_IMPORT_ASK.format(name=missing[0]) if missing else SELF_CHECKED_ASK.format(ids=self_checked) if self_checked else '', prepared=prepared, adequacy=adequacy, config=config, counts={'template_instances': len(instances), 'proposed_checks': len(proposed), 'model_calls': proposals.calls if proposals else 0}, roots=roots, stopped=stopped, proposer=proposals, neighbourhood=neighbourhood, probe_notes=model_free_probes.notes(mf) if mf is not None else None, issuer_inputs={'check_sha': check_sha, 'written': lambda check: written.get(check, True), 'again': again, 'observed': observed, **({'investigation': investigation} if investigation else {})}, confirmed=(confirmed, enforced) if confirmed is not None else None)"
+      "reply"
     ],
     "_apply_investigation/branches": [
       "if integrity or disposition == 'note'",
@@ -954,6 +972,8 @@
     ],
     "_review_context/branches": [
       "if completion.get('investigated') is not None",
+      "if learning",
+      "if learning.get('notice')",
       "if neighbours",
       "if adequacy",
       "if a.get('reason')",

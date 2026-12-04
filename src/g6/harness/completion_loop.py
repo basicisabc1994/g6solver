@@ -1416,7 +1416,7 @@ def _final_review(root: Path, task: str, base: str, session: Path | None = None,
     The default model may propose checks through the review's consent guard and deadline budget. A refusal caught
     by its search stages is read from this step's consent latch and disclosed, while local checks still finish.
     """
-    from g6.harness import verification_proposer
+    from g6.harness import verification_proposer, premortem_store
     from g6.harness.review_evidence import default_preservation_enabled
     from g6.core.component_process import ContainmentFailure, ExecutionInterrupted
     from g6.mcp import behaviour
@@ -1454,7 +1454,7 @@ def _final_review(root: Path, task: str, base: str, session: Path | None = None,
               and os.environ.get("G6_W1_MODEL_FREE_PROBES", "").lower() == "on"
               and os.environ.get("G6_W1_REVIEW", "").lower() != "off" else {})
     reply = behaviour.reviewed(review_patch, str(root), task,
-        requirements=requirements, base=base,
+        requirements=requirements, base=base, intent=premortem_store.load(root, task), reuse_checks=True,
         timeout_s=max(1, int(deadline - _clock() - reserve)), llm=caller,
         search={"propose": not bool(why), "test_adequacy": True},
         **({"investigation": investigation} if investigation is not None else {}), **probes)

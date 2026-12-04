@@ -48,3 +48,17 @@ repair limit: a scout or reviewer case failing at parent and patch, a failed sta
 existing tier-2 test passing at base and failing on the patch. Notes, questions, proposed checks without authority,
 and not-established requirements never block. The person can set `G6_LOOP_BLOCK=off` in the key file to stop blocking;
 the report says it is off. `G6_LLM_PROVIDER=none` and `G6_DISABLE_LLM` still disable model calls.
+
+`g6_premortem` keeps its intent contract for that repository and the exact task text. The Stop review reads it as
+unconfirmed proposals for checks and questions: no item passes, fails or blocks a requirement by itself. Only the
+person's `g6_confirm_behaviour` answer or a mission's confirmed standard gives an expectation authority.
+
+The Stop review reuses at most five receipt-backed earlier reproductions before new proposed checks. They are
+labelled retained, decide no requirement and never adopt a strategy. G6 records only its own runner's outcomes.
+The first stored result discloses this local retention; `G6_LEARNING=off` where G6 runs turns recording and reuse off.
+Learning is held when installation protection cannot allow it, including linked and hard-linked installs: install copies.
+An ordinary `g6_review_patch` over MCP does not automatically load premortems or opt into this retention.
+
+With the workflow record on, prompts and blocking Stops also carry G6's fixed summary of this session's record,
+at most 600 characters, with a delivery event in that record. It calls no model and reads no artifacts.
+`G6_HINTS=off` in the person's key file suppresses the prompt summary too; `G6_WORKFLOW_RECORD=off` suppresses both.

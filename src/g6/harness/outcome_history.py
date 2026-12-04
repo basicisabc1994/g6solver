@@ -9,6 +9,9 @@ from __future__ import annotations
 
 import ast
 import hashlib
+import os
+from contextlib import contextmanager, nullcontext
+from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -30,6 +33,39 @@ CUT = ('{cut} older admitted row(s) were cut from ranking to stay within the sel
        'the newest {kept} were ranked')
 repository_id = receipt_store.repository_id
 LETS_THROUGH = (ExecutionInterrupted, ContainmentFailure)
+_RECORDED = ContextVar('g6_review_recorded_outcomes', default=(None, 0))
+
+
+@contextmanager
+def review_records():
+    """Isolate this review's successful appends, including nested/refused reviews."""
+    token = _RECORDED.set((None, 0))
+    try:
+        yield
+    finally:
+        _RECORDED.reset(token)
+
+
+def learning_reason() -> str:
+    """Recheck the same protected permission used by memory_manifest at each mutation/reuse.
+
+    No active checked installation frame is a hold, including direct Python calls.
+    Linked and hard-linked installs cannot satisfy the frame's protected scan.
+    """
+    if os.environ.get('G6_LEARNING', '').lower() == 'off':
+        return 'Learning held: G6_LEARNING=off; no outcomes recorded or retained checks reused.'
+    from g6.harness import session_frame
+
+    try:
+        frame = session_frame.current()
+        if frame is not None and frame.learning_allowed() is True:
+            return ''
+    except LETS_THROUGH:
+        raise
+    except Exception:
+        pass
+    return ('Learning held: the installation protection check did not allow learning (linked or hard-linked '
+            'installs require copies); no outcomes recorded or retained checks reused.')
 
 
 def store_path(repository: str) -> Path:
@@ -282,24 +318,29 @@ def read(root: Path) -> History:
 
 def _record(root: Path, row: dict) -> None:
     """Only execution call sites use this, after reading G6's own runner reports."""
+    if learning_reason():
+        return
     repository = repository_id(root)
     if not repository or not _admitted(row, repository):
         return
     path = store_path(repository)
     with receipt_store._locked(path):
+        if learning_reason():
+            return
         try:
             ledger = ChainLedger(path)
             ident = digest(row)
             if not any(e['id'] == ident for e in ledger.entries()):
                 ledger.append(KIND, ident, row)
+                recorded_root, count = _RECORDED.get()
+                _RECORDED.set((root, (count if recorded_root == root else 0) + 1))
         except (RecursionError, MemoryError):
             raise LedgerError("a stored JSON record exceeds decoder limits") from None
 
 
 NOTICE = ('G6 keeps its own check results for this repository locally, including check source it already retains. '
-          'Use g6_invoke("learning_history", "list", {"repo": <repository>}) to inspect counts and the store path, '
-          'or g6_invoke("learning_history", "forget", {"repo": <repository>}) to ask to erase this history in '
-          'the client dialog.')
+          'Set G6_LEARNING=off in the environment where G6 runs to turn recording and retained-check reuse off. '
+          'Retained checks decide no requirement; this is evidence reuse, never strategy adoption.')
 
 
 def fingerprint(repository: str) -> str:
@@ -309,11 +350,15 @@ def fingerprint(repository: str) -> str:
 
 def take_notice(root: Path) -> str:
     """Once after the first persisted result; forget resets it. No check result is invented."""
+    if learning_reason():
+        return ''
     repository = repository_id(root)
     if not repository:
         return ''
     path = store_path(repository)
     with receipt_store._locked(path):
+        if learning_reason():
+            return ''
         marker = path.with_suffix('.notice')
         if not path.is_file() or not path.stat().st_size or marker.exists():
             return ''
@@ -335,18 +380,35 @@ def forget(root: Path, repository: str, *, expected: str | None = None) -> None:
 
 def disclose(reply: dict, root: Path) -> dict:
     """Add the first-record disclosure to the existing warning card, without changing evidence authority."""
+    completion = reply.get('assessment', {}).setdefault('completion', {})
+    learning = completion.setdefault('learning', {})
     try:
         notice = take_notice(root)
     except LETS_THROUGH:
         raise
     except (OSError, ValueError):
         notice = ''
-        if read(root).rows:
+        if not learning_reason() and read(root).rows:
             # An unwritable marker never silently suppresses disclosure.
             notice = NOTICE
     if notice:
         card = reply.setdefault('warning_card', {})
         card['message'] = (card.get('message', '') + ' ' + notice).strip()
+        learning['notice'] = notice
+    held = learning_reason()
+    recorded_root, count = _RECORDED.get()
+    recorded = count if recorded_root == root else 0
+    retained = [a for a in completion.get('activities', []) if a.get('origin') == 'retained']
+    became_held = any(a.get('reason', '').startswith('Learning held:') for a in retained)
+    if became_held or (held and (recorded or any(a.get('runs') for a in retained))):
+        learning['note'] = ('Learning became held during the review; held learning prevents further recording '
+                            'and retained-check reuse. Earlier runs retain their evidence.')
+        if held:
+            learning['note'] += ' ' + held.partition(';')[0] + '.'
+    else:
+        learning['note'] = held or 'Learning on: at most five retained checks, each deciding no requirement.'
+    if recorded:
+        learning['note'] += f' {recorded} outcome(s) recorded earlier in this review.'
     return reply
 
 
@@ -366,7 +428,7 @@ def exercised(source: str, changed=()) -> list[str]:
 
 def record_check(change, check, placed: str, patch: dict, base: dict | None, classification: str, *,
                  origin='proposed', engine='g6_review_patch', refuted_by_difference=False) -> None:
-    if classification not in CLASSIFICATIONS:
+    if os.environ.get('G6_LEARNING', '').lower() == 'off' or classification not in CLASSIFICATIONS:
         return
     body = receipt_store.lookup_learning(patch.get('receipt', ''), artifact_digest=patch.get('source_before', ''),
                                 _observations=True)
@@ -427,6 +489,8 @@ def check_sources(root: Path, nodes) -> dict[str, str]:
 
 def record_stated(change, sources: dict[str, str], runs, *, artifact: str) -> None:
     """One row per executed stated/derived check, using only receipt-owned verdicts."""
+    if os.environ.get('G6_LEARNING', '').lower() == 'off':
+        return
     from types import SimpleNamespace
     from g6.workforce import repo_tests
 
@@ -450,6 +514,8 @@ def record_stated(change, sources: dict[str, str], runs, *, artifact: str) -> No
 
 def retained_checks(change, requirement: str):
     """Overlap, then recency. No execution at preflight; missing exercised files stay stale."""
+    if learning_reason():
+        return [], {}, []
     from g6.harness import verification_search as vs
     from g6.workforce import repo_tests
 
@@ -508,7 +574,14 @@ def retained_checks(change, requirement: str):
                                   refuted_by_difference=check.get('refuted_by_difference', False),
                                   instance=instance, retained_check=checks[-1],
                                   retained_digest=digest(checks[-1].model_dump()), **judged)
-    return checks, origins, skipped
+    # The reader already admitted these rows against its repository identity. Lock
+    # that store, rather than resolving a potentially different repository again.
+    # An empty real History has no store and no rows to release.
+    repository = getattr(history, 'repository', '')
+    with receipt_store._locked(store_path(repository)) if repository else nullcontext():
+        if learning_reason():
+            return [], {}, []
+        return checks, origins, skipped
 
 
 #: The judges a retained check's origin may name and have restored (``verification_templates.compiled_check``).

@@ -48,14 +48,19 @@ def test_all_receipt_consumers_render_snapshots_and_no_live_receipt_checks_remai
         'workflow.py:finishing.refresh'}
     assert {site for site, calls in found.items() if 'read_retained' in calls} == {
         'completion_loop.py:_load', 'completion_loop.py:read_report', 'review_loop.py:_asked', 'digest.py:read',
-        'completion_hook.py:_task'}
+        'completion_hook.py:_task',
+        # Wave 4: exact-task premortem bytes are admitted only against their completion digest, then their saved
+        # source custody is recorded before they become non-normative Stop-review input.
+        'premortem_store.py:load'}
     assert {site for site, calls in found.items() if 'write_retained' in calls} == {
         'completion_loop.py:_save', 'review_loop.py:_asked', 'digest.py:write',
         'completion_hook.py:_record', 'completion_hook.py:_again',
         # ed652bc3: on_prompt's write of the joined task to task.json moved, unchanged, into _prompt_dispatch, which
         # holds the session's one-prompt lock around it
         'completion_hook.py:_prompt_dispatch',
-         'probe_custody.py:_publish'}
+         'probe_custody.py:_publish',
+        # Wave 4: operational proposal state, under the writer lock; no answer or confirmed standard is written.
+        'premortem_store.py:save'}
     planted = tmp_path / 'new.py'
     planted.write_text('def late(value):\n    refs = alias.output_sources(value)\n    return str(value), refs\n')
     assert receipt_consumers([planted]) == {'new.py:late': {'output_sources'}}

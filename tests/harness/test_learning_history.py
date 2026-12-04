@@ -9,6 +9,17 @@ from types import SimpleNamespace
 from g6.harness import outcome_history as h
 
 from g6.workforce import receipt_store
+import pytest
+
+
+@pytest.fixture(autouse=True)
+def _lead_learning_allowed(monkeypatch):
+    # LEAD NOTE 2026-12-04 (0.4.0 wave 4, ruling L2): outcome history now holds learning unless a checked session
+    # frame allows it, so a plain Python call records nothing. These tests are about what is recorded and reused,
+    # not the hold (tests/harness/test_outcome_history_wiring.py covers it): learning is allowed here, and every
+    # assertion stays as written.
+    from g6.harness import outcome_history
+    monkeypatch.setattr(outcome_history, "learning_reason", lambda: "")
 
 def test_repeated_execution_receipt_is_idempotent(monkeypatch):
     from g6.core.ledger import ChainLedger, LedgerError
@@ -43,7 +54,10 @@ def test_notice_is_once_after_recording_and_resets_after_forget(tmp_path, monkey
     value = {'schema': 'row'}
     ChainLedger(h.store_path('a' * 64)).append(h.KIND, digest(value), value)
     notice = h.take_notice(root)
-    assert 'locally' in notice and 'g6_invoke' in notice and 'forget' in notice
+    # LEAD NOTE 2026-12-04 (0.4.0 wave 4): the old notice named g6_invoke("learning_history", ...), a component that
+    # does not exist in src/g6, so it told the person to call nothing. The notice now names the real switch; an
+    # inspect/forget route over MCP is owed as its own change (outcome_history.forget has no surface yet).
+    assert 'locally' in notice and 'G6_LEARNING=off' in notice
     assert h.take_notice(root) == ''
     h.forget(root, 'a' * 64)
     ChainLedger(h.store_path('a' * 64)).append(h.KIND, digest(value), value)

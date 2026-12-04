@@ -425,7 +425,7 @@ for _name in ("changed", "os_errors", "import_path", "env_set_by_g6", "ignored_l
 REPORT_FIELDS["changed"] = ReportField([str], [], "files that changed under the run",
                                        "text members; named only beside the verdict that says files changed")
 for _name in ("failure_messages", "messages", "repo_env", "loaded_outside", "loaded_inside", "submodules_not_hashed", "links_left_out",
-              "links_materialised", "generated_copied", "generated_left_out", "ignored_inputs"):
+              "links_materialised", "generated_copied", "generated_left_out", "ignored_inputs", "check_digests"):
     REPORT_FIELDS[_name] = ReportField({str: str}, {}, "execution annotation by identity", "text keys and values")
 REPORT_FIELDS["isolation"] = ReportField(_ISOLATION, {"backend": "recorded"}, "execution boundary",
                                         "known typed fields, backend required", required_members=("backend",))
@@ -3742,13 +3742,12 @@ def _run(repo: Path, tests: list[str], *, roots: tuple[str, ...], timeout_s: int
     receipt_repository = receipt_store.repository_id(_receipt_repository or repo) if receipt else ''
     # Bind the exact test bytes before execution, including unchanged tracked tests absent from sparse snapshots.
     check_digests = {}
-    if receipt:
-        for node in ids:
-            relative = node.partition('::')[0]
-            path = _disk(repo, relative)
-            if (path is not None and not path.is_symlink() and path.resolve().is_relative_to(repo.resolve())
-                    and path.is_file()):
-                check_digests[relative] = hashlib.sha256(path.read_bytes()).hexdigest()
+    for node in ids:
+        relative = node.partition('::')[0]
+        path = _disk(repo, relative)
+        if (path is not None and not path.is_symlink() and path.resolve().is_relative_to(repo.resolve())
+                and path.is_file()):
+            check_digests[relative] = hashlib.sha256(path.read_bytes()).hexdigest()
     command = f"pytest {len(ids)} test id(s) in place"
     isolation = confine_summary([])
     own_config: list[str] = []   # the arguments of the empty configuration G6 names when the repository has none
@@ -3768,7 +3767,8 @@ def _run(repo: Path, tests: list[str], *, roots: tuple[str, ...], timeout_s: int
                 "failed_ids": list(tally.get("failed_ids", [])), "setup_errors": tally.get("setup_errors", {}),
                 "degraded": verdict not in RAN or ("expected" in tally and
                     (tally["expected"] is None or tally["expected"] != tally.get("finished"))), "receipt": "",
-                "source_before": ledger.digest(before), "rootdir": _root(repo, tally.get("rootdir") or ""),
+                "source_before": ledger.digest(before), "check_digests": dict(check_digests),
+                "rootdir": _root(repo, tally.get("rootdir") or ""),
                 "failure_messages": tally.get("failure_messages") or {},
                 "os_errors": list(tally.get("os_errors") or []),
                 "missing_modules": list(tally.get("missing_modules") or []),
@@ -4713,7 +4713,7 @@ def _base_revision(change: Change, copy: Path, deadline: float, keep: frozenset[
 
 
 def run_before(change: Change, *, roots: tuple[str, ...] = (), timeout_s: int = DEFAULT_TIMEOUT_S,
-               network: bool = False, require_isolation: bool = False) -> dict[str, dict]:
+               network: bool = False, require_isolation: bool = False, observer: Callable | None = None) -> dict[str, dict]:
     """Execute the old changed/deleted tests against copied current code, never overwrite the caller's tests.
 
     Same file/time caps as the main run. All old files are restored together for cross-file imports; each file gets
@@ -4723,10 +4723,26 @@ def run_before(change: Change, *, roots: tuple[str, ...] = (), timeout_s: int = 
     ``change.before`` that ``change.renamed`` moved there runs at its old path at the base commit, where the new one
     is absent, and its tests are matched across the move (review I6). ``require_isolation``: a run no backend would
     confine is refused before it starts, and that refusal is raised, not returned (``run``).
+    ``observer`` optionally captures identity before each actual side's run and takes
+    its raw result before comparison can discard it. Observer failures are nonfatal.
     """
     bound = max(1, min(int(timeout_s), MAX_TIMEOUT_S))
     started, results = time.monotonic(), {}
     old_path = {new: old for old, new in change.renamed.items()}
+
+    def observed_run(copy, ids, side, **kwargs):
+        notify = None
+        try:
+            notify = observer(copy, ids, side=side) if observer is not None else None
+        except Exception:
+            pass  # Optional session recording cannot affect replay.
+        ran = _run(copy, ids, **kwargs)
+        try:
+            if notify is not None:
+                notify(ran)
+        except Exception:
+            pass
+        return ran
 
     def moved(outcomes: dict | None, old: str, new: str) -> set[str]:
         """The test ids of a base run at ``old``, as they read at ``new``."""
@@ -4745,9 +4761,10 @@ def run_before(change: Change, *, roots: tuple[str, ...] = (), timeout_s: int = 
             with repository_copy(change.repo, deadline=started + bound, before=change.before, report=report,
                                  base=change.base_commit) as copy:
                 with _base_revision(change, copy, started + bound, materialised=report.get("links_materialised")):
-                    baseline = _run(copy, [old_path.get(rel, rel)], roots=roots, timeout_s=bound, network=network,
-                                    copied=True, python=interpreter(change.repo), scratch_dir=copy.parent,
-                                    deadline=started + bound, links=report, require_isolation=require_isolation)
+                    baseline = observed_run(copy, [old_path.get(rel, rel)], "base", roots=roots,
+                                            timeout_s=bound, network=network, copied=True,
+                                            python=interpreter(change.repo), scratch_dir=copy.parent,
+                                            deadline=started + bound, links=report, require_isolation=require_isolation)
                 base_report = read_report(baseline)
                 baseline = base_report.wire()
                 base_reading = established(base_report, sources=getattr(change, "sources", None))
@@ -4763,7 +4780,7 @@ def run_before(change: Change, *, roots: tuple[str, ...] = (), timeout_s: int = 
                 if remaining < 1:
                     results[rel] = _not_run_report(SAID["timed_out"].format(seconds=bound))
                     continue
-                results[rel] = _run(copy, [rel], roots=roots, timeout_s=int(remaining), network=network,
+                results[rel] = observed_run(copy, [rel], "patch", roots=roots, timeout_s=int(remaining), network=network,
                                     copied=True, python=interpreter(change.repo), scratch_dir=copy.parent,
                                     deadline=started + bound, links=report, require_isolation=require_isolation)
                 patch_report = read_report(results[rel])

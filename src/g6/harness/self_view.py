@@ -1,5 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Bounded, immutable observations of a caller-selected session; no artifact reads."""
+"""Bounded, immutable observations of a caller-selected session; no artifact reads.
+
+completion_hook delivers summary() at prompts and blocking Stops and records each with write().
+"""
 from __future__ import annotations
 
 import hashlib
@@ -466,7 +469,7 @@ def summary(view) -> str:
 
 
 def write(boundary, view, *, point, delivered, summary) -> WriteResult:
-    """At most one typed write. W2b owns summary artifact storage and delivery."""
+    """At most one typed write; completion_hook delivers the fixed text without an artifact."""
     try:
         data = dict(point=point, view_sha256=view.view_sha256, status=view.status, events_read=view.events_read,
                     sources=view.sources, truncated=view.truncated, delivered=delivered, summary_chars=0)

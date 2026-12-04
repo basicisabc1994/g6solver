@@ -64,6 +64,10 @@ def test_unreadable_formal_judge_descriptor_cannot_admit_counterexample(monkeypa
 @pytest.mark.parametrize('scope', ['leaf', 'file'], ids=['control-leaf', 'expanded-file'])
 def test_sidecar_cannot_expand_a_leaf_run_to_whole_file(monkeypatch, scope):
     memory_stores(monkeypatch)
+    # LEAD NOTE 2026-12-04 (0.4.0 wave 4, ruling L2): outcome history now holds learning unless a checked session
+    # frame allows it, so a plain Python call records nothing. This test is about sidecar scope, not the hold:
+    # learning is allowed here so the leaf control can record; every assertion stays as written.
+    monkeypatch.setattr(h, 'learning_reason', lambda: '')
     monkeypatch.setattr(rs, '_executable', lambda _: {})
     leaf = FILE + '::test_a'
     raw = result([leaf])

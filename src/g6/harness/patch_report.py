@@ -623,6 +623,12 @@ def _review_context(assessment: dict) -> list[str]:
     lines = []
     if completion.get("investigated") is not None:
         lines += _investigated(completion["investigated"])
+    learning = completion.get("learning")
+    if learning:
+        lines += ["", "## Retained checks (evidence reuse only)",
+                  "- " + code(learning.get("note", ""), 600)]
+        if learning.get("notice"):
+            lines.append("- " + code(learning["notice"], 900))
     neighbours = [t for t in (completion.get("neighbourhood") or {}).get("targets", [])
                   if t.get("kind") == "sibling"]
     if neighbours:

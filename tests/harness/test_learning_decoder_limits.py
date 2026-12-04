@@ -10,6 +10,16 @@ from g6.harness import outcome_history
 from g6.workforce import receipt_store
 
 
+@pytest.fixture(autouse=True)
+def _lead_learning_allowed(monkeypatch):
+    # LEAD NOTE 2026-12-04 (0.4.0 wave 4, ruling L2): outcome history now holds learning unless a checked session
+    # frame allows it, so a plain Python call records nothing. These tests are about what is recorded and reused,
+    # not the hold (tests/harness/test_outcome_history_wiring.py covers it): learning is allowed here, and every
+    # assertion stays as written.
+    from g6.harness import outcome_history
+    monkeypatch.setattr(outcome_history, "learning_reason", lambda: "")
+
+
 @pytest.mark.parametrize('failure', ['deep', 'memory'])
 @pytest.mark.parametrize('operation', ['open', 'entries', 'append'])
 @pytest.mark.parametrize('store', ['receipt', 'outcome'])
