@@ -88,6 +88,21 @@ grant to that provider. `G6_LOOP_CRITIC=off` in the person's key file is an opti
 to the agent within the existing repair limit. Notes, questions, proposed checks without authority and not-established
 requirements never block. `G6_LOOP_BLOCK=off` in the person's key file disables blocking; the report says it is off.
 
+The premortem's contract is retained under the question store's exact repository/task identity, and enters the Stop
+review as proposals only. Deterministic `interpret` questions supplement its elicitor's questions (three shown at most);
+no model interprets the task on this path. Confirmation still goes through `g6_confirm_behaviour` or the mission dialog.
+
+The Stop review can run up to five earlier receipt-backed reproductions first, labelled retained. Each decides no
+requirement; a missing receipt or changed check digest admits nothing. This reuses evidence, never a strategy.
+Only G6's classified runner outcomes enter the local store. `G6_LEARNING=off` turns recording and reuse off, and the
+installation protection check holds learning for linked or hard-linked installs (use copies). The report names a hold
+and the first stored result gives the off switch. The ordinary MCP patch-review path retains its existing defaults.
+
+At prompts and blocking Stops, the workflow record supplies a deterministic self-view summary: the module's fixed
+text, at most 600 characters, with no model call or artifact read. Its events distinguish `prompt_context` and
+`stop_reason` delivery. `G6_HINTS=off` in the key file suppresses prompt delivery; with `G6_WORKFLOW_RECORD=off`, neither
+summary is delivered or recorded. Missing record data stays unknown.
+
 With no such hook, and with `G6_LOOP_CRITIC=codex` in the person's key
 file, call `g6_review_until_clean` when you finish, with the folder, the task and one session name for the task, then poll
 `metaharness_job`. Repeat the same task on each call: another is refused. It needs the host permission
