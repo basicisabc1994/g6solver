@@ -5,7 +5,7 @@ from __future__ import annotations
 import copy
 
 
-def build(assessment: dict, *, repo: str, task: str) -> list[dict]:
+def build(assessment: dict, *, repo: str, task: str, _execution_findings=None) -> list[dict]:
     requirements = assessment.get('requirements', [])
     stated = [{key: r[key] for key in ('id', 'text', 'kind', 'provenance') if key in r} |
               {'checks': [c['id'] for c in r.get('checks', []) if c.get('provenance', 'stated') == 'stated']}
@@ -41,7 +41,9 @@ def build(assessment: dict, *, repo: str, task: str) -> list[dict]:
             args['search'] = {'propose': True}
         entry(req['id'], req['text'], {'tool': 'g6_review_patch', 'arguments': args}, model=model)
     completion = assessment.get('completion', {})
-    for failure in completion.get('defects_reproduced', {}).get('proposed_checks', []):
+    findings = (_execution_findings if _execution_findings is not None else
+                completion.get('defects_reproduced', {}).get('proposed_checks', []))
+    for failure in findings:
         if failure.get('result') not in ('counterexample', 'unconfirmed_failure'):
             continue
         # The patch run's reading by the one rule (``verification_search.evidence_class``): a collection or probe

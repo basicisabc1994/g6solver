@@ -2445,7 +2445,8 @@ def _reply(change, evaluated, reasons, unknowns, runs, skipped, receipts, ran, g
     assessment["card"] = patch_report.card(assessment, None)
     from g6.harness import resolution
 
-    assessment["completion"]["follow_up"] = resolution.build(assessment, repo=str(change.repo), task=task)
+    assessment["completion"]["follow_up"] = resolution.build(
+        assessment, repo=str(change.repo), task=task, _execution_findings=search.defects if search else None)
     assessment["report"] = patch_report.safe_render(assessment)
     card = warning_card(CODE, summary, next_actions[0])
     library_block = "library_defect_detected" in codes
