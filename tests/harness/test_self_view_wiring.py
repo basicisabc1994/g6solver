@@ -54,7 +54,7 @@ def review_rig(tmp_path, monkeypatch):
     from g6.core.ledger import digest
     from g6.core.llm import NoModel
     from g6.harness import patch_review
-    from g6.workforce import repo_tests
+    from g6.workforce import receipt_store, repo_tests
     from tests.harness.test_patch_review import BAD, GOOD, TEST, ADD, _git, result
 
     monkeypatch.setenv("G6_HOME", str(tmp_path / "home"))
@@ -69,6 +69,7 @@ def review_rig(tmp_path, monkeypatch):
          "-c", "commit.gpgsign=false", "commit", "-qm", "base")
     (root / "calc.py").write_text(GOOD, encoding="utf-8")
     calls = []
+    receipts = {}
     sha = hashlib.sha256(TEST.encode()).hexdigest()
 
     def run(side, ids):
@@ -78,13 +79,14 @@ def review_rig(tmp_path, monkeypatch):
         body = {"tests": list(ids), "source_before": raw["source_before"], "source_after": raw["source_before"],
                 "check_digests": {"test_calc.py": sha}, "result": {"verdict": raw["verdict"],
                 "completed": raw["completed"]}}
-        if side == "patch":
-            raw["receipt"] = digest(body)
+        raw["receipt"] = digest(body)
+        receipts[raw["receipt"]] = body
         calls.append((side, sha, raw, body))
         return raw
 
     monkeypatch.setattr(repo_tests, "run", lambda root, ids, **kw: run("patch", ids))
     monkeypatch.setattr(repo_tests, "run_at_base", lambda change, ids, **kw: run("base", ids))
+    monkeypatch.setattr(receipt_store, "lookup_learning", lambda receipt, **kw: receipts.get(receipt))
     frame = session_frame.bind("review-checks", root, "Repair addition", "HEAD", client="codex", phase="repair")
     assert frame is not None
 
@@ -113,7 +115,7 @@ def test_review_records_each_run_and_side_from_the_runner_receipt(review_rig):
             "w_version", "session_id", "phase", "seq", "invocation_id"}} == {
                 "check_sha256": sha, "side": side, "kind": "suite",
                 **({"receipt_sha256": raw["receipt"]} if raw["receipt"] else {}),
-                "verdict": receipt["result"]["verdict"], "completed": receipt["result"]["completed"],
+                "verdict": receipt["result"]["verdict"], "completed": True,
                 "source_unchanged": receipt["source_before"] == receipt["source_after"],
                 "seconds": raw["seconds"], "run_index": index}
     assert set(self_view.self_view(events, clock=lambda: 0.0).not_observed) == set(self_view.INVENTORIES) - {"checks"}

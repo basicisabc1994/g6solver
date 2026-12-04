@@ -10,6 +10,7 @@ from __future__ import annotations
 import ast
 import hashlib
 import os
+from contextlib import nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -365,22 +366,29 @@ def forget(root: Path, repository: str, *, expected: str | None = None) -> None:
 
 def disclose(reply: dict, root: Path) -> dict:
     """Add the first-record disclosure to the existing warning card, without changing evidence authority."""
-    held = learning_reason()
-    learning = reply.get('assessment', {}).setdefault('completion', {}).setdefault('learning', {})
-    learning['note'] = held or 'Learning on: at most five retained checks, each deciding no requirement.'
+    completion = reply.get('assessment', {}).setdefault('completion', {})
+    learning = completion.setdefault('learning', {})
     try:
         notice = take_notice(root)
     except LETS_THROUGH:
         raise
     except (OSError, ValueError):
         notice = ''
-        if read(root).rows:
+        if not learning_reason() and read(root).rows:
             # An unwritable marker never silently suppresses disclosure.
             notice = NOTICE
     if notice:
         card = reply.setdefault('warning_card', {})
         card['message'] = (card.get('message', '') + ' ' + notice).strip()
         learning['notice'] = notice
+    held = learning_reason()
+    retained = [a for a in completion.get('activities', []) if a.get('origin') == 'retained']
+    became_held = any(a.get('reason', '').startswith('Learning held:') for a in retained)
+    if became_held or (held and any(a.get('runs') for a in retained)):
+        learning['note'] = ('Learning became held during the review; no further retained runs were started '
+                            'after the hold. Earlier runs retain their evidence.')
+    else:
+        learning['note'] = held or 'Learning on: at most five retained checks, each deciding no requirement.'
     return reply
 
 
@@ -400,7 +408,7 @@ def exercised(source: str, changed=()) -> list[str]:
 
 def record_check(change, check, placed: str, patch: dict, base: dict | None, classification: str, *,
                  origin='proposed', engine='g6_review_patch', refuted_by_difference=False) -> None:
-    if classification not in CLASSIFICATIONS:
+    if os.environ.get('G6_LEARNING', '').lower() == 'off' or classification not in CLASSIFICATIONS:
         return
     body = receipt_store.lookup_learning(patch.get('receipt', ''), artifact_digest=patch.get('source_before', ''),
                                 _observations=True)
@@ -461,6 +469,8 @@ def check_sources(root: Path, nodes) -> dict[str, str]:
 
 def record_stated(change, sources: dict[str, str], runs, *, artifact: str) -> None:
     """One row per executed stated/derived check, using only receipt-owned verdicts."""
+    if os.environ.get('G6_LEARNING', '').lower() == 'off':
+        return
     from types import SimpleNamespace
     from g6.workforce import repo_tests
 
@@ -544,7 +554,14 @@ def retained_checks(change, requirement: str):
                                   refuted_by_difference=check.get('refuted_by_difference', False),
                                   instance=instance, retained_check=checks[-1],
                                   retained_digest=digest(checks[-1].model_dump()), **judged)
-    return checks, origins, skipped
+    # The reader already admitted these rows against its repository identity. Lock
+    # that store, rather than resolving a potentially different repository again.
+    # An empty real History has no store and no rows to release.
+    repository = getattr(history, 'repository', '')
+    with receipt_store._locked(store_path(repository)) if repository else nullcontext():
+        if learning_reason():
+            return [], {}, []
+        return checks, origins, skipped
 
 
 #: The judges a retained check's origin may name and have restored (``verification_templates.compiled_check``).

@@ -3,6 +3,7 @@
 
 The retained payload carries the existing source custody and byte digest. A damaged
 or missing proposal admits nothing; ordinary MCP reviews never read this store.
+Hook task identity is the prompt with surrounding whitespace trimmed, shared by confirmation and this store.
 """
 from __future__ import annotations
 

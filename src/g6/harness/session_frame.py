@@ -104,10 +104,12 @@ def check_observer(root, ids, *, side, kind="suite", check_sha256=""):
     files hashes the requested selectors and their captured file digests together.
     Missing capture, frame or record leaves the review untouched.
     """
+    frame = None
+    ids = tuple(ids)
+
     def record_check(ran):
         try:
-            frame = current()
-            if frame is None or not policy.enabled()[0] or not check_sha256:
+            if frame is None or current() is not frame or not policy.enabled()[0] or not check_sha256:
                 return
             if not ran.get("isolation", {}).get("backend") or "seconds" not in ran:
                 return  # A skipped/refused call is not an execution.
@@ -124,14 +126,36 @@ def check_observer(root, ids, *, side, kind="suite", check_sha256=""):
             else:
                 if type(ran.get("changed")) is not list:
                     return
-                completed = ran.get("completed")
-                if completed is None and ran.get("degraded") is True:
-                    completed = False  # The runner explicitly marked an incomplete execution.
-                if type(completed) is not bool:
-                    return  # Legacy/missing completion is not a measured flag.
+                report = repo_tests.read_report(ran)
+                # This event counts terminal executions, including failures. The runner's
+                # completed flag still means pytest's clean exit and is never rewritten.
+                completed = bool(report.valid and report.verdict in repo_tests.RAN and report.phases
+                    and not report.data.get("degraded") and not report.data.get("collection_stopped")
+                    and not report.omitted and not report.collection_errors
+                    and all("teardown" in phases or phases.get("collection") == "skipped"
+                            for phases in report.phases.values()))
                 unchanged = not ran["changed"]
-            verdict = ran.get("verdict") if "g6_observation" in ran else repo_tests.read_report(ran).verdict
-            data = dict(check_sha256=check_sha256, side=side, kind=kind,
+            from g6.workforce import receipt_store
+
+            # Prefer the snapshot attached to this execution. A missing receipt does not
+            # erase its evidence; a conflicting or malformed snapshot must not be replaced.
+            if "check_digests" in ran:
+                check_digests = ran["check_digests"]
+            else:
+                receipt = receipt_store.lookup_learning(ran.get("receipt", ""),
+                    artifact_digest=ran.get("source_before", ""), _observations=True)
+                check_digests = receipt.get("check_digests", {}) if receipt else {}
+            sources = {node: check_digests.get(node.partition("::")[0]) for node in ids}
+            if not sources or any(not isinstance(sha, str) or len(sha) != 64
+                    or any(c not in "0123456789abcdef" for c in sha) for sha in sources.values()):
+                return
+            files = {node.partition("::")[0]: sha for node, sha in sources.items()}
+            executed_sha256 = next(iter(files.values())) if len(files) == 1 else digest({
+                "checks": list(ids), "sources": sources})
+            if executed_sha256 != check_sha256:
+                return  # The captured bytes were not the bytes the runner executed.
+            verdict = observed["verdict"] if "g6_observation" in ran else report.verdict
+            data = dict(check_sha256=executed_sha256, side=side, kind=kind,
                         verdict=verdict if verdict in {"passed", "failed", "not_run", "timed_out"} else "error",
                         completed=completed, source_unchanged=unchanged, seconds=ran["seconds"])
             if ran.get("receipt"):
@@ -144,7 +168,8 @@ def check_observer(root, ids, *, side, kind="suite", check_sha256=""):
             pass
 
     try:
-        if current() is not None and policy.enabled()[0] and not check_sha256:
+        frame = current()
+        if frame is not None and policy.enabled()[0] and not check_sha256:
             from g6.harness.workflow.evidence import source_digests
 
             sources = source_digests(root, ids)

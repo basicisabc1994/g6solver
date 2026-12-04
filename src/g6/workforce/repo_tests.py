@@ -425,7 +425,7 @@ for _name in ("changed", "os_errors", "import_path", "env_set_by_g6", "ignored_l
 REPORT_FIELDS["changed"] = ReportField([str], [], "files that changed under the run",
                                        "text members; named only beside the verdict that says files changed")
 for _name in ("failure_messages", "messages", "repo_env", "loaded_outside", "loaded_inside", "submodules_not_hashed", "links_left_out",
-              "links_materialised", "generated_copied", "generated_left_out", "ignored_inputs"):
+              "links_materialised", "generated_copied", "generated_left_out", "ignored_inputs", "check_digests"):
     REPORT_FIELDS[_name] = ReportField({str: str}, {}, "execution annotation by identity", "text keys and values")
 REPORT_FIELDS["isolation"] = ReportField(_ISOLATION, {"backend": "recorded"}, "execution boundary",
                                         "known typed fields, backend required", required_members=("backend",))
@@ -3742,13 +3742,12 @@ def _run(repo: Path, tests: list[str], *, roots: tuple[str, ...], timeout_s: int
     receipt_repository = receipt_store.repository_id(_receipt_repository or repo) if receipt else ''
     # Bind the exact test bytes before execution, including unchanged tracked tests absent from sparse snapshots.
     check_digests = {}
-    if receipt:
-        for node in ids:
-            relative = node.partition('::')[0]
-            path = _disk(repo, relative)
-            if (path is not None and not path.is_symlink() and path.resolve().is_relative_to(repo.resolve())
-                    and path.is_file()):
-                check_digests[relative] = hashlib.sha256(path.read_bytes()).hexdigest()
+    for node in ids:
+        relative = node.partition('::')[0]
+        path = _disk(repo, relative)
+        if (path is not None and not path.is_symlink() and path.resolve().is_relative_to(repo.resolve())
+                and path.is_file()):
+            check_digests[relative] = hashlib.sha256(path.read_bytes()).hexdigest()
     command = f"pytest {len(ids)} test id(s) in place"
     isolation = confine_summary([])
     own_config: list[str] = []   # the arguments of the empty configuration G6 names when the repository has none
@@ -3768,7 +3767,8 @@ def _run(repo: Path, tests: list[str], *, roots: tuple[str, ...], timeout_s: int
                 "failed_ids": list(tally.get("failed_ids", [])), "setup_errors": tally.get("setup_errors", {}),
                 "degraded": verdict not in RAN or ("expected" in tally and
                     (tally["expected"] is None or tally["expected"] != tally.get("finished"))), "receipt": "",
-                "source_before": ledger.digest(before), "rootdir": _root(repo, tally.get("rootdir") or ""),
+                "source_before": ledger.digest(before), "check_digests": dict(check_digests),
+                "rootdir": _root(repo, tally.get("rootdir") or ""),
                 "failure_messages": tally.get("failure_messages") or {},
                 "os_errors": list(tally.get("os_errors") or []),
                 "missing_modules": list(tally.get("missing_modules") or []),
@@ -4727,7 +4727,7 @@ def run_before(change: Change, *, roots: tuple[str, ...] = (), timeout_s: int = 
             notify = observer(copy, ids, side=side) if observer is not None else None
         except Exception:
             pass  # Optional session recording cannot affect replay.
-        ran = _run(copy, ids, **kwargs)
+        ran = _run(copy, ids, receipt=observer is not None, _receipt_repository=change.repo, **kwargs)
         try:
             if notify is not None:
                 notify(ran)

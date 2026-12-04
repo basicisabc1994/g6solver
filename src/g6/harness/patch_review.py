@@ -465,7 +465,7 @@ def _execute_at_base(change: repo_tests.Change, ids: list[str], *, timeout_s: in
     from g6.harness.session_frame import check_observer
 
     observed = check_observer(change.repo, ids, side="base")
-    ran = repo_tests.run_at_base(change, ids, roots=roots, timeout_s=timeout_s, require_isolation=True)
+    ran = repo_tests.run_at_base(change, ids, roots=roots, timeout_s=timeout_s, require_isolation=True, receipt=True)
     observed(ran)
     return ran
 

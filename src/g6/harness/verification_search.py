@@ -897,31 +897,39 @@ def search(change: repo_tests.Change, checks: list[ProposedCheck], placed: dict[
     observed_runs = {}
     budget_exhausted = False
     exhausted_reason = OUT_OF_TIME
+    reuse_held = ''
     rooted = {"roots": tuple(roots)} if roots else {}
     if select:
         checks = verification_controller.order_checks(
             checks, patch_only=lambda ident: admitted_origins[ident].patch_only)
 
     def read(at_base: bool) -> dict | None:
-        nonlocal budget_exhausted, exhausted_reason
+        nonlocal budget_exhausted, exhausted_reason, reuse_held
+        from g6.harness.session_frame import check_observer
+
+        kind = ("retained" if origin.label == "retained" else "formal_replay" if origin.keep_observations
+                else "template" if origin.template else "suite")
+        observed = check_observer(change.repo, [node], side="base" if at_base else "patch", kind=kind,
+                                  check_sha256=_sha(one.source))
         if attempts is not None and not attempts():
             budget_exhausted, exhausted_reason = True, "budget"
             return None
+        if origin.label == 'retained':
+            from g6.harness.outcome_history import learning_reason
+
+            reuse_held = reuse_held or learning_reason()
+            if reuse_held:
+                return None
         ran = _run_check(change, activity["placed"], one.source, node, at_base=at_base,
                          timeout_s=(max(0.001, min(attempt_s, deadline - _clock())) if origin.note_only
                                     else min(attempt_s, _bound(deadline - _clock()))), **rooted,
                          **({'artefact': before} if before is not None and
                             (origin.template == 'differential.v1' or origin.note_only) else {}))
+        observed(ran)
         observed_runs[at_base] = ran
         if origin.note_only:
             activity.probe_runs.append({"on": "base" if at_base else "patch", "raw": ran})
         found = _guarded(change, ran, reading(ran, node))
-        from g6.harness.session_frame import check_observer
-
-        kind = ("retained" if origin.label == "retained" else "formal_replay" if origin.keep_observations
-                else "template" if origin.template else "suite")
-        check_observer(change.repo, [node], side="base" if at_base else "patch", kind=kind,
-                       check_sha256=_sha(one.source))(ran)
         if origin.template == "differential.v1":   # the binding as the run's reading read it from its record
             activity.owned_runs.append(found.get("owned_probe") is True and bool(found.get('execution_artifact')))
             if found.get('execution_artifact'):
@@ -946,6 +954,9 @@ def search(change: repo_tests.Change, checks: list[ProposedCheck], placed: dict[
         try:   # what G6's own reading of the runs raises is this check's error, never the review's (review I2)
             # a retained check is run at the base first, unless its own judging has no base run (patch_only)
             retained_base = read(at_base=True) if origin.label == 'retained' and not origin.patch_only else None
+            if origin.label == 'retained' and reuse_held:
+                activity.update(result='skipped', reason=reuse_held)
+                continue
             if retained_base is not None:
                 activity['runs'].append({'on': 'base commit', **_summary(retained_base)})
                 if deadline - _clock() < MIN_RUN_S:
@@ -953,8 +964,11 @@ def search(change: repo_tests.Change, checks: list[ProposedCheck], placed: dict[
                     continue
             on_patch = read(at_base=False)
             if on_patch is None:
-                budget_exhausted = True
-                activity.update(result="skipped", reason="budget")
+                if origin.label == 'retained' and reuse_held:
+                    activity.update(result="skipped", reason=reuse_held)
+                else:
+                    budget_exhausted = True
+                    activity.update(result="skipped", reason="budget")
                 continue
             activity["runs"].append({"on": "patch", **_summary(on_patch)})
             if retained_base is not None and retained_base.get('collection') and on_patch.get('collection'):
