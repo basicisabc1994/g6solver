@@ -155,3 +155,167 @@ def test_reproduction_prefix_is_untrusted_and_contains_source():
         assert json.loads(prefix.split("\n", 2)[2].strip())["sources"]["tests/test_symptom.py"] == "assert False\n"
     finally:
         loop._STOP_INVESTIGATION.reset(token)
+
+
+@pytest.mark.parametrize("elapsed", [0, 650])
+def test_final_review_has_its_own_reserve_after_investigation(tmp_path, monkeypatch, elapsed):
+    from types import SimpleNamespace
+    from g6.core import keys
+    from g6.core.llm import NoModel
+    from g6.harness import verification_proposer
+    from g6.mcp import behaviour
+    from g6.workforce import patch_checks
+
+    now, calls, deadlines = [100.0], [], []
+    monkeypatch.setattr(keys, "read", lambda: {})
+    monkeypatch.setattr(loop, "_clock", lambda: now[0])
+    monkeypatch.setattr(loop.repo_tests, "snapshot", lambda *a: {"calc.py": "same"})
+    monkeypatch.setattr(loop.repo_tests, "change", lambda *a: SimpleNamespace(repo=tmp_path))
+    monkeypatch.setattr(defaults, "default_critic", lambda: object())
+    monkeypatch.setattr(defaults, "investigator_factory", lambda *a: object())
+    monkeypatch.setattr(verification_proposer, "default_caller", NoModel)
+    monkeypatch.setattr(behaviour, "reviewed", lambda *a, **kw: calls.append(kw) or {
+        "assessment": {"report": "offline review"}})
+    monkeypatch.setattr(patch_checks, "review_change", lambda *a, **kw: deadlines.append(kw["deadline"]) or {})
+
+    def investigate(*a, **kw):
+        # The final review can itself be the first caller of _ensure_investigation.
+        now[0] += kw["budget"].wall_s
+        return inv.InvestigationReport(stop_reason="wall-clock limit")
+
+    monkeypatch.setattr(inv, "investigate", investigate)
+    token = loop._STOP_INVESTIGATION.set({})
+    try:
+        with defaults.client_scope("anthropic:claude_code", str(tmp_path), "add integers correctly"):
+            if elapsed:
+                loop._ensure_investigation(SimpleNamespace(repo=tmp_path), "add integers correctly")
+                now[0] += elapsed
+            loop._final_review(tmp_path, "add integers correctly", "HEAD")
+        assert calls[0]["timeout_s"] == loop.REVIEW_S - 30
+        assert deadlines == [now[0] + loop.REVIEW_S]
+    finally:
+        loop._STOP_INVESTIGATION.reset(token)
+
+
+def test_later_loop_critic_keeps_ordinary_timeout(world, tmp_path, monkeypatch):
+    class Caller:
+        timeout = 1500
+        seen = []
+
+        def complete(self, system, user):
+            self.seen.append(self.timeout)
+            return "offline malformed reply"
+
+    caller = Caller()
+    monkeypatch.setattr(loop, "_clock", lambda: 650.0)
+    # Guard selection is tested separately; this checks the real critic's timeout wiring.
+    monkeypatch.setattr(loop.consent, "guard", lambda value: value)
+    token = loop._STOP_INVESTIGATION.set({"report": inv.InvestigationReport(), "deadline": 600.0})
+    try:
+        loop.run_critic(world.change, "add integers correctly", caller, "review", tmp_path / "critic",
+                        patch=loop.repo_tests.diff_read(world.change), whole=True)
+        assert caller.seen == [1500]
+        assert caller.timeout == 1500
+    finally:
+        loop._STOP_INVESTIGATION.reset(token)
+
+
+def test_stop_investigation_uses_only_its_own_wall_budget(world, monkeypatch):
+    from g6.core import keys
+
+    now, budgets = [1000.0], []
+    monkeypatch.setattr(keys, "read", lambda: {})
+    monkeypatch.setattr(loop, "_clock", lambda: now[0])
+    monkeypatch.setattr(inv.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(loop.repo_tests, "snapshot", lambda *a: {"calc.py": "same"})
+    monkeypatch.setattr(defaults, "default_critic", lambda: object())
+
+    def expired(request):
+        assert 0 < request.seconds <= min(180.0, loop.REVIEW_S / 3)
+        now[0] += request.seconds + 1
+
+    session = inv.ScriptedSession([expired])
+    factory = inv.SessionFactory({"codex": lambda: session})
+    monkeypatch.setattr(defaults, "investigator_factory", lambda *a: factory)
+    real = inv.investigate
+
+    def investigate(*a, **kw):
+        budgets.append(kw["budget"])
+        return real(*a, **kw)
+
+    monkeypatch.setattr(inv, "investigate", investigate)
+    token = loop._STOP_INVESTIGATION.set({"deadline": 10.0})
+    try:
+        with defaults.client_scope("anthropic:claude_code", str(world.change.repo), "add integers correctly"):
+            slot = loop._ensure_investigation(world.change, "add integers correctly")
+        assert len(session.requests) == 1  # An unrelated stale deadline must not stop this investigation.
+        assert budgets[0].deadline is None
+        assert 0 < budgets[0].wall_s <= loop.REVIEW_S / 3
+        assert slot["report"].stop_reason == "wall-clock limit"
+        assert not world.runs
+    finally:
+        loop._STOP_INVESTIGATION.reset(token)
+
+
+def _prefix_record(report, *, masked=False):
+    token = loop._STOP_INVESTIGATION.set({"report": report})
+    try:
+        prefix = loop._reproduction_prefix(masked=masked)
+        return prefix, json.loads(prefix.split("\n", 2)[2].strip())
+    finally:
+        loop._STOP_INVESTIGATION.reset(token)
+
+
+@pytest.mark.parametrize("field", ["target", "rationale", "quotes", "not_reached"])
+@pytest.mark.parametrize("masked", [False, True])
+def test_entire_reproduction_prefix_bounds_model_strings(field, masked):
+    record = dict(probe=probe(), base="failed", patch="passed", receipts=dict(base="b", patch="p"))
+    report = inv.InvestigationReport(results=[record], sources={probe()["path"]: "x" * 8000})
+    value = "ordinary target \u2603\n\"" * 6000
+    if field == "not_reached":
+        report.not_reached = [value] * 6
+    else:
+        report.results[0]["probe"][field] = [value] if field == "quotes" else value
+    before = report.model_dump(mode="json")
+    prefix, data = _prefix_record(report, masked=masked)
+    assert len(prefix) <= 16_000
+    assert data["results"] and "[cut]" in prefix
+    shortened = (data["not_reached"][0] if field == "not_reached" else
+                 data["results"][0]["probe"][field][0] if field == "quotes" else
+                 data["results"][0]["probe"][field])
+    assert len(shortened) <= 256 and shortened.endswith("[cut]")
+    for key in ("base", "patch", "receipts"):
+        assert data["results"][0][key] == record[key]
+    assert data["results"][0]["probe"]["path"] == probe()["path"]
+    assert report.model_dump(mode="json") == before
+
+
+@pytest.mark.parametrize("field", ["receipts", "path", "quotes"])
+def test_prefix_drops_whole_trailing_results_and_counts_them(field):
+    first = dict(probe=probe(), base="failed", patch="passed", receipts=dict(base="b", patch="p"))
+    last = dict(probe=probe("last"), base="passed", patch="failed", receipts=dict(base="b", patch="p"))
+    if field == "receipts":
+        last["receipts"]["base"] = "r" * 20_000
+    elif field == "path":
+        last["probe"]["path"] = "tests/test_" + "p" * 20_000 + ".py"
+    else:
+        last["probe"]["quotes"] = ["many short quotes"] * 2000
+    report = inv.InvestigationReport(results=[first, last], not_reached=["note"])
+    before = report.model_dump(mode="json")
+    prefix, data = _prefix_record(report)
+    assert len(prefix) <= 16_000
+    assert data["results"] == [first]
+    assert data["results_dropped"] == 1
+    assert report.model_dump(mode="json") == before
+
+
+def test_prefix_limit_includes_header_and_counts_initial_result_cap():
+    for size in (15_500, 15_600, 15_700):
+        record = dict(probe=probe(), base="failed", patch="passed", receipts=dict(base="r" * size, patch="p"))
+        prefix, data = _prefix_record(inv.InvestigationReport(results=[record]))
+        assert len(prefix) <= 16_000
+        assert data["results"] in ([], [record])
+    record["receipts"]["base"] = "b"
+    _, data = _prefix_record(inv.InvestigationReport(results=[record] * 7))
+    assert data["results"] == [record] * 6
+    assert data["results_dropped"] == 1
