@@ -266,6 +266,49 @@ def _prefix_record(report, *, masked=False):
         loop._STOP_INVESTIGATION.reset(token)
 
 
+@pytest.mark.parametrize("masked", [False, True])
+@pytest.mark.parametrize("field", ["path", "id"])
+def test_masked_identifiers_omit_whole_results_in_prefix_and_report(monkeypatch, masked, field):
+    from g6.core import keys
+    from g6.harness import patch_report
+
+    monkeypatch.setattr(keys, "read", lambda: {})
+    unsafe = dict(probe=probe(), base="failed", patch="passed", receipts=dict(base="b", patch="p"))
+    unsafe["probe"][field] = ("tests/password = 'abcd'/test_rule.py" if field == "path" else
+                              "ghp_" + "a" * 24)  # This id also satisfies the admitted id pattern.
+    safe = dict(probe=probe("safe"), base="passed", patch="failed", receipts=dict(base="b", patch="p"))
+    report = inv.InvestigationReport(results=[unsafe, safe] + [unsafe] * 6,
+        sources={unsafe["probe"]["path"]: "unsafe source", safe["probe"]["path"]: "safe source"},
+        run_digests={unsafe["probe"]["id"]: dict(base="b", patch="p")})
+    original = report.model_dump(mode="json")
+    prefix, data = _prefix_record(report, masked=masked)
+    assert data["results"] == [safe]
+    assert data["sources"] == {safe["probe"]["path"]: "safe source"}
+    assert data["results_dropped"] == 7
+    assert data["results_dropped_reasons"] == {"probe identifier would change under masking": 7}
+    text = "\n".join(patch_report._investigated(report.model_dump(mode="json")))
+    assert "7 results omitted: probe identifier would change under masking" in text
+    assert "python -m pytest tests/test_safe.py" in text
+    for shown in (prefix, text):
+        assert unsafe["probe"][field] not in shown
+        assert "abcd" not in shown and "a" * 24 not in shown
+    assert report.model_dump(mode="json") == original
+
+
+def test_unsafe_only_report_does_not_offer_detached_source_or_command(monkeypatch):
+    from g6.core import keys
+    from g6.harness import patch_report
+
+    monkeypatch.setattr(keys, "read", lambda: {})
+    report = inv.InvestigationReport(results=[dict(probe=probe(path="tests/password='abcd'/test_rule.py"),
+        base="failed", patch="passed", receipts=dict(base="b", patch="p"))])
+    _, data = _prefix_record(report, masked=True)
+    text = "\n".join(patch_report._investigated(report.model_dump(mode="json")))
+    assert data["results"] == [] and data["sources"] == {} and data["results_dropped"] == 1
+    assert "Reproduce:" not in text and "Probe source and receipt" not in text
+    assert "1 results omitted: probe identifier would change under masking" in text
+
+
 @pytest.mark.parametrize("field", ["target", "rationale", "quotes", "not_reached"])
 @pytest.mark.parametrize("masked", [False, True])
 def test_entire_reproduction_prefix_bounds_model_strings(field, masked):
@@ -416,8 +459,10 @@ def test_source_cut_marker_is_visible_within_whole_prefix_bound(monkeypatch, mas
 
 
 @pytest.mark.parametrize("elapsed", [0.0, 180.0])
-@pytest.mark.parametrize("preparation", [0.0, 25.0])
-def test_stop_allowance_starts_at_entry_and_retains_fresh_final_review(tmp_path, monkeypatch, elapsed, preparation):
+@pytest.mark.parametrize("preparation", [0.0, 25.0, 4325.0, 4490.0, 4491.0, 4500.0, 4501.0])
+@pytest.mark.parametrize("preparation_stage", ["load", "snapshot"])
+def test_stop_allowance_starts_at_entry_and_retains_fresh_final_review(
+        tmp_path, monkeypatch, elapsed, preparation, preparation_stage):
     from types import SimpleNamespace
     from pathlib import Path
     from g6.core import keys
@@ -430,19 +475,28 @@ def test_stop_allowance_starts_at_entry_and_retains_fresh_final_review(tmp_path,
         pass
 
     start = 100.0
-    now, ends, final_calls, final_deadlines = [start], [], [], []
+    now, ends, final_calls, final_deadlines, budgets = [start], [], [], [], []
     change = SimpleNamespace(repo=tmp_path, sources=("calc.py",))
     monkeypatch.setattr(keys, "read", lambda: {})
     monkeypatch.setattr(loop, "_clock", lambda: now[0])
 
     def load(*args):
-        now[0] += preparation
+        if preparation_stage == "load":
+            now[0] += preparation
         return {}
+
+    snapshots = []
+
+    def snapshot(*args):
+        if not snapshots and preparation_stage == "snapshot":
+            now[0] += preparation
+        snapshots.append(now[0])
+        return {"calc.py": "same"}
 
     monkeypatch.setattr(loop, "_load", load)
     monkeypatch.setattr(loop.repo_tests, "checked_repo", lambda *args: tmp_path)
     monkeypatch.setattr(loop.repo_tests, "change", lambda *args: change)
-    monkeypatch.setattr(loop.repo_tests, "snapshot", lambda *args: {"calc.py": "same"})
+    monkeypatch.setattr(loop.repo_tests, "snapshot", snapshot)
     monkeypatch.setattr(loop.proposer, "boundary", lambda *args: "")
     monkeypatch.setattr(loop, "_scouts_chosen", lambda: False)
     monkeypatch.setattr(loop, "scout_host", lambda: None)
@@ -451,13 +505,15 @@ def test_stop_allowance_starts_at_entry_and_retains_fresh_final_review(tmp_path,
 
     def investigate(*args, **kwargs):
         assert kwargs["budget"].deadline is None
-        assert elapsed <= kwargs["budget"].wall_s <= loop.REVIEW_S / 3
-        now[0] += elapsed
+        available = start + loop.STOP_S - loop.REVIEW_S - now[0]
+        assert kwargs["budget"].wall_s == min(180.0, loop.REVIEW_S / 3, available)
+        budgets.append(kwargs["budget"].wall_s)
+        now[0] += min(elapsed, kwargs["budget"].wall_s)
         return inv.InvestigationReport(stop_reason="wall-clock limit")
 
     def review_round(*args):
         ends.append(args[-1])
-        now[0] = args[-1]  # Consume the entire remaining loop allowance.
+        now[0] = max(now[0], args[-1])  # A late preparation cannot rewind the clock.
         raise EndOfLoop
 
     def cegis(*args, **kwargs):
@@ -478,14 +534,24 @@ def test_stop_allowance_starts_at_entry_and_retains_fresh_final_review(tmp_path,
             with pytest.raises(EndOfLoop):
                 loop._advance_inner(tmp_path, "add returns the sum", "HEAD", tmp_path / "session",
                                     None, object(), "", True, "")
+            slot = loop._STOP_INVESTIGATION.get()
+            if preparation > loop.STOP_S - loop.REVIEW_S - 10:
+                assert not budgets
+                assert slot["report"].stop_reason == "Investigator did not run: no time left in this Stop review"
+                assert slot["report"].not_reached == ["no time left in this Stop review"]
+                assert slot["evidence"] is None
+                assert slot["report"].stop_reason in "\n".join(loop.patch_report._investigated(
+                    slot["report"].model_dump(mode="json")))
+            else:
+                assert len(budgets) == 1
             loop._final_review(tmp_path, "add returns the sum", "HEAD")
     finally:
         loop._STOP_INVESTIGATION.reset(token)
     assert ends == [start + loop.STOP_S - loop.REVIEW_S]
     assert final_calls[0]["timeout_s"] == loop.REVIEW_S - 30
-    assert final_deadlines == [start + loop.STOP_S]
+    assert final_deadlines == [start + max(loop.STOP_S, preparation + loop.REVIEW_S)]
     codex_timeout = codex_hooks.configuration()["hooks"]["Stop"][0]["hooks"][0]["timeout"]
     hooks_path = Path(__file__).resolve().parents[2] / "plugins/g6/hooks/hooks.json"
     claude_hooks = json.loads(hooks_path.read_text(encoding="utf-8"))["hooks"]["Stop"]
     claude_timeouts = [hook["timeout"] for group in claude_hooks for hook in group["hooks"]]
-    assert final_deadlines[0] - start <= min(loop.STOP_S, codex_timeout, *claude_timeouts)
+    assert final_deadlines[0] - start <= min(codex_timeout, *claude_timeouts)

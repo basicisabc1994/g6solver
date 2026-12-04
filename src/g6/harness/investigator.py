@@ -218,6 +218,60 @@ class CompletionSession:
 
     def __init__(self, caller, family: str):
         self.caller, self.family = caller, _family(family)
+        self.timeout_not_enforced: list[str] = []
+
+    @contextmanager
+    def _round_timeouts(self, seconds: float):
+        """Bound every reachable sender; restore even None or an originally absent attribute."""
+        missing = object()
+        current, seen, originals = self.caller, set(), []
+        self.timeout_not_enforced = []
+        try:
+            while current is not None and id(current) not in seen:
+                level = len(seen)
+                seen.add(id(current))
+                try:
+                    original = getattr(current, "timeout", missing)
+                    originals.append((current, original, level))
+                    current.timeout = seconds
+                    if getattr(current, "timeout", missing) != seconds:
+                        self.timeout_not_enforced.append(
+                            f"Investigator time limit was not enforceable at caller level {level}")
+                except (component_process.ExecutionInterrupted, component_process.ContainmentFailure):
+                    raise
+                except Exception:
+                    self.timeout_not_enforced.append(
+                        f"Investigator time limit was not enforceable at caller level {level}")
+                try:
+                    current = getattr(current, "inner", None)
+                except (component_process.ExecutionInterrupted, component_process.ContainmentFailure):
+                    raise
+                except Exception:
+                    self.timeout_not_enforced.append(
+                        f"Investigator time limit was not enforceable beyond caller level {level}")
+                    break
+            yield
+        finally:
+            for caller, original, level in reversed(originals):
+                try:
+                    if original is missing:
+                        if hasattr(caller, "timeout"):
+                            del caller.timeout
+                    else:
+                        caller.timeout = original
+                except (component_process.ExecutionInterrupted, component_process.ContainmentFailure):
+                    raise
+                except Exception:
+                    # A read-only attribute is unchanged; disclose a failed restore only if it changed.
+                    try:
+                        restored = getattr(caller, "timeout", missing) == original
+                    except (component_process.ExecutionInterrupted, component_process.ContainmentFailure):
+                        raise
+                    except Exception:
+                        restored = False
+                    if not restored:
+                        self.timeout_not_enforced.append(
+                            f"Investigator timeout could not be restored at caller level {level}")
 
     def run(self, request: RoundRequest) -> None:
         from g6.core import cloud_consent as cloud
@@ -230,14 +284,9 @@ class CompletionSession:
         refs = (cloud.Source.text(cloud.repository_source(request.repo), "investigation-context", prompt),
                 task_source(request.repo, request.issue),
                 cloud.Source.text("model_inputs", "investigator-plan", SYSTEM + "\n" + request.instruction))
-        timeout = getattr(self.caller, "timeout", None)
-        self.caller.timeout = request.seconds
-        try:
+        with self._round_timeouts(request.seconds):
             with cloud.request_sources(refs):
                 raw = self.caller.complete(SYSTEM, prompt)
-        finally:
-            if timeout is not None:
-                self.caller.timeout = timeout
         try:
             data = json_value(raw)
         except (ValueError, TypeError, RecursionError, MemoryError) as exc:
@@ -795,6 +844,9 @@ def investigate(change: repo_tests.Change, task: str | Mapping, *, session_facto
                     except Exception as exc:
                         report.stop_reason = _exception("session failed", exc)
                         break
+                    finally:
+                        report.not_reached.extend(f"{reason} (round {number})" for reason in
+                                                  getattr(session, "timeout_not_enforced", []))
                     try:
                         after = _inventory(workspace, deadline)
                     except ValueError as exc:

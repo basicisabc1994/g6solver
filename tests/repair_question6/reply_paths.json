@@ -946,7 +946,8 @@
       "LIMIT"
     ],
     "_investigated/branches": [
-      "if note.get('results')"
+      "if omitted",
+      "if results"
     ],
     "_investigated": [
       "lines"
