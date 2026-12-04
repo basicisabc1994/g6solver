@@ -279,6 +279,13 @@ def _headline(assessment: dict) -> str:
     return f"**{plain}** ({outcome}). Qualified draft: merging needs your separate approval."
 
 
+def _investigator_text(value: str, record: dict | None = None) -> str:
+    """Display copy only: omit a lossy record whole, otherwise mask the complete original value."""
+    from g6.harness.completion_loop import _model_display, _reproduction_omission_text
+
+    return _reproduction_omission_text([record]) or _model_display(value) if record else _model_display(value)
+
+
 def _findings(assessment: dict) -> list[list[str]]:
     from functools import partial
 
@@ -288,6 +295,13 @@ def _findings(assessment: dict) -> list[list[str]]:
               f"{code(_words(str(r.get('detail', ''))))}", *([IGNORED_TO_DO] if r["code"] in TO_DO else [])]
              for r in assessment.get("reasons", []) if r.get("stage") == "integrity"]
     for found in defects.get("stated_and_repository_checks", []):
+        if found.get("provenance") == "investigator":
+            from g6.harness.completion_loop import _reproduction_omission_text
+
+            omission = _reproduction_omission_text([found.get("reproduction") or {}])
+            if omission:
+                items.append(["- " + omission + "."])
+                continue
         show = partial(code, confirmed=found.get('code') == 'confirmed_expectation_failed')
         requirements = ", ".join(show(r) + _issuer(assessment, r, " ({})") for r in found.get("requirements", [])
                                  ) or "no stated requirement"
@@ -296,9 +310,10 @@ def _findings(assessment: dict) -> list[list[str]]:
                 f"{show(found.get('check', ''))}")
         if found.get("provenance") == "investigator":
             head = (f"- **Investigator probe failed** ({code(found.get('code'))}) for "
-                    f"{', '.join(code(r) for r in found.get('requirements', []))}: {code(found.get('check', ''))}")
+                    f"{', '.join(code(_investigator_text(r)) for r in found.get('requirements', []))}: "
+                    f"{code(reproduction['probe']['path'], 120)}")
             receipts = reproduction.get("receipts") or {}
-            how = (f"  - Reproduce: investigator probe {code(found.get('check', ''))}; "
+            how = (f"  - Reproduce: investigator probe {code(reproduction['probe']['path'], 120)}; "
                    f"base {code(reproduction.get('base', ''))} (receipt {code(receipts.get('base', ''))}); "
                    f"patch {code(reproduction.get('patch', ''))} (receipt {code(receipts.get('patch', ''))}); "
                    "the probe's text is not in this reply.")
@@ -377,8 +392,13 @@ def _shown(assessment: dict) -> list[list[str]]:
         line = f"- {code(item.get('requirement', ''), 40)} on " + ", ".join(code(c, 80) for c in checks)
         req = next((r for r in assessment.get("requirements", []) if r.get("id") == item.get("requirement")), {})
         if req.get("status") == "passed_on_stated_checks" and req.get("investigation_lift"):
-            line += "; rests on investigator probe " + ", ".join(
-                code(r["probe"]["path"], 80) for r in req["investigation_evidence"])
+            from g6.harness.completion_loop import _displayable_reproductions, _reproduction_omission_text
+
+            records = req["investigation_evidence"]
+            kept, omitted = _displayable_reproductions(records)
+            line += "; rests on investigator probe " + ", ".join(code(r["probe"]["path"], 120) for r in kept)
+            if omitted:
+                line += "; " + _reproduction_omission_text(records)
             if not _observed(assessment, item):
                 line += ": " + _assertion(item)
         elif not _observed(assessment, item):
@@ -393,7 +413,8 @@ def _decide(assessment: dict) -> list[str]:
     """The questions, then the unknowns themselves while they fit (only counted when they cannot), then merging,
     which always ends the part."""
     questions = (assessment.get("completion") or {}).get("open_questions", [])[:3]
-    lines = [f"- {code(q.get('question', ''), 300)}" for q in questions]
+    lines = [f"- {code(_investigator_text(q.get('question', ''), q if 'probe' in q else None), 300)}"
+             for q in questions]
     unknowns = assessment.get("unknowns") or []
     room = BUDGET["decide"] - len(lines) - 1
     if unknowns and room >= 2:
@@ -599,11 +620,12 @@ def _execution_limit() -> str:
 
 def _investigated(note: dict) -> list[str]:
     """One bounded Stop-only disclosure; model probe text never becomes report markup or authority."""
-    from g6.harness.completion_loop import _displayable_reproductions, _reproduction_text
+    from shlex import quote
+    from g6.harness.completion_loop import _displayable_reproductions, _reproduction_text, _reproduction_omission_text
 
     results, omitted = _displayable_reproductions(note.get("results", []))
     def model_text(value):
-        return _reproduction_text(value, note.get("results", []))
+        return _investigator_text(value)
 
     families = (note.get("families") or {}).get("investigators") or []
     intended = (note.get("families") or {}).get("intended")
@@ -614,14 +636,15 @@ def _investigated(note: dict) -> list[str]:
     lines += _cut([[f"- {code((r.get('probe') or {}).get('id'), 64)} "
                     f"({code((r.get('probe') or {}).get('path'), 120)}): "
                     f"{code('base ' + str(r.get('base')), 40)}, {code('patch ' + str(r.get('patch')), 40)}. "
-                    "Reproduce: " + code("python -m pytest " + (r.get("probe") or {}).get("path", ""), 200) + "."]
+                    "Reproduce: " + code("python -m pytest " + quote((r.get("probe") or {}).get("path", "")), None) + "."]
                    for r in results], 6, "assessment.completion.investigated.results")
     if omitted:
-        lines.append(f"- {omitted} results omitted: probe identifier would change under masking.")
+        lines.append("- " + _reproduction_omission_text(note.get("results", [])) + ".")
     if results:
         lines.append("- Probe source and receipt fields are retained in `assessment.completion.investigated`; "
                      "save the retained source at its probe path before running the command at base and patch.")
-    lines += _cut([["- Not reached: " + code(model_text(reason), 300) + "."] for reason in note.get("not_reached", [])],
+    lines += _cut([["- Not reached: " + code(_reproduction_text(reason, note.get("results", [])), 300) + "."]
+                   for reason in note.get("not_reached", [])],
                   4, "assessment.completion.investigated.not_reached")
     return lines
 

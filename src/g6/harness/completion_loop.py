@@ -956,7 +956,7 @@ def critic_file(n: int) -> str:
 def run_critic(change: repo_tests.Change, task: str, caller: LLMCaller, system: str, where: Path, n: int = 1,
                told: str = "", *, patch: repo_tests.DiffRead, whole: bool = False,
                system_sources: tuple[cloud.Source, ...] | None = None,
-               told_sources: tuple[cloud.Source, ...] | None = None) -> dict:
+               told_sources: tuple[cloud.Source, ...] | None = None, deadline: float | None = None) -> dict:
     """L9's critic: another model family reads the finished patch once, and K's, ``n`` the review it is. One that fails is
     recorded and L9 goes on. Its test, if it has one, waits in ``where`` to run with the probes. ``told``: what follows the
     pack, for a reviewer sent back. ``patch``: the caller's one read (``diff_read``). What it gives names the model called,
@@ -967,6 +967,8 @@ def run_critic(change: repo_tests.Change, task: str, caller: LLMCaller, system: 
     reads the patch as ``_shown`` makes it from that read's files. ``whole``: K's rule, that a reviewer who cannot be sent
     the whole task and patch is not asked (``TOO_LONG``)."""
     found = {"verdict": "failed", "rule": "", "why": "", "test": "", "error": ""}
+    if deadline is not None and _clock() >= deadline:
+        return {**found, "error": "no time left in this Stop review; critic not sent"}
     shown = _shown(change, patch)
     if whole and not _read_whole(shown.masked, task):
         return {**found, "error": TOO_LONG}
@@ -984,7 +986,23 @@ def run_critic(change: repo_tests.Change, task: str, caller: LLMCaller, system: 
         if told:
             refs += told_sources or (cloud.UNKNOWN,)
         with cloud.request_sources(refs):
-            response = consent.guard(caller).complete(system, sent + (f"\n\n{MASKED_NOTE}" if masked else "") + told)
+            guarded = consent.guard(caller)
+            if deadline is not None:
+                from g6.harness.investigator import CompletionSession, _RoundRefused
+
+                remaining = min(CRITIC_SECONDS, deadline - _clock())
+                if remaining <= 0:
+                    return {**found, "error": "no time left in this Stop review; critic not sent"}
+                try:
+                    with CompletionSession(guarded, "")._round_timeouts(
+                            remaining, deadline=deadline, preserve_shorter=True) as allowed:
+                        if not allowed or _clock() >= deadline:
+                            return {**found, "error": "no time left in this Stop review; critic not sent"}
+                        response = guarded.complete(system, sent + (f"\n\n{MASKED_NOTE}" if masked else "") + told)
+                except _RoundRefused:
+                    return {**found, "error": "no time left in this Stop review; critic not sent"}
+            else:
+                response = guarded.complete(system, sent + (f"\n\n{MASKED_NOTE}" if masked else "") + told)
             returned = True
             found = critic_report(response, proof=proof)
     except (LLMError, OSError) as exc:
@@ -1071,7 +1089,14 @@ def review_round(change: repo_tests.Change, task: str, critic: LLMCaller, shippe
     kept.parent.mkdir(parents=True, exist_ok=True)
     kept.write_bytes(patch.encode("utf-8"))
     (where / mine).unlink(missing_ok=True)
-    said = run_critic(change, task, critic, shipped.critic, where, n, patch=read, whole=True, system_sources=shipped.sources)
+    def critic_call(**kwargs):
+        if _clock() >= deadline:
+            return {"verdict": "failed", "rule": "", "why": "", "test": "",
+                    "error": "no time left in this Stop review; critic not sent"}
+        return run_critic(change, task, critic, shipped.critic, where, n, patch=read, whole=True,
+                          system_sources=shipped.sources, deadline=deadline, **kwargs)
+
+    said = critic_call()
 
     def run(name: str) -> None:
         from g6.harness.workflow.evidence import capture_sources
@@ -1104,9 +1129,8 @@ def review_round(change: repo_tests.Change, task: str, critic: LLMCaller, shippe
         told, claimed = said.pop("unrun"), said["rule"]
         (where / mine).unlink(missing_ok=True)
         del results[mine], failed[mine]
-        said.update(run_critic(change, task, critic, shipped.critic, where, n, told=WOULD_NOT_RUN.format(error=told),
-                               patch=read, whole=True, system_sources=shipped.sources,
-                               told_sources=diagnostics[mine]), told=told, claimed=claimed)
+        said.update(critic_call(told=WOULD_NOT_RUN.format(error=told), told_sources=diagnostics[mine]),
+                    told=told, claimed=claimed)
         if (where / mine).is_file():
             run(mine)
     # A round the critic could not answer ends as the consent refusal the guard told of during it (the latch), never by
@@ -1347,14 +1371,40 @@ def _ensure_investigation(change, task: str, *, boundary_reason: str = "", calle
 
 def _displayable_reproductions(results: list[dict]) -> tuple[list[dict], int]:
     """Omit whole records whose model-written join identifiers cannot be shown exactly. Never rewrite evidence."""
-    kept = [result for result in results if all(
-        patch_report._code_text(_seen(value).masked(), limit) == value for value, limit in
-        (((result.get("probe") or {}).get("path", ""), 120), ((result.get("probe") or {}).get("id", ""), 64)))]
+    kept = [result for result in results if not _reproduction_loss(result)]
     return kept, len(results) - len(kept)
 
 
+def _model_display(value: str, limit: int | None = None) -> str:
+    """Mask the entire original model value before the shared report display transform."""
+    return patch_report._code_text(_seen(value).masked(), limit)
+
+
+def _reproduction_loss(result: dict) -> str:
+    """One truthful reason for omitting a whole record; masking takes precedence over display loss."""
+    values = (((result.get("probe") or {}).get("path", ""), 120),
+              ((result.get("probe") or {}).get("id", ""), 64))
+    if any(_seen(value).masked() != value for value, _ in values):
+        return "probe identifier would change under masking"
+    if any(_model_display(value, limit) != value for value, limit in values):
+        return "probe identifier would change under display"
+    return ""
+
+
+def _reproduction_omissions(results: list[dict]) -> dict[str, int]:
+    reasons: dict[str, int] = {}
+    for result in results:
+        if reason := _reproduction_loss(result):
+            reasons[reason] = reasons.get(reason, 0) + 1
+    return reasons
+
+
+def _reproduction_omission_text(results: list[dict]) -> str:
+    return "; ".join(f"{count} results omitted: {reason}" for reason, count in _reproduction_omissions(results).items())
+
+
 def _reproduction_text(value: str, results: list[dict]) -> str:
-    """Mask whole note text; references to omitted records name only their count and reason."""
+    """Generate structured omission notes; never substitute substrings in a stored string."""
     kept, _ = _displayable_reproductions(results)
     for result in results:
         if result not in kept:
@@ -1363,14 +1413,19 @@ def _reproduction_text(value: str, results: list[dict]) -> str:
                            "different execution digests; retained as a note"):
                 if value == f"{ident}: {reason}":
                     return "1 result omitted: " + reason
-    identifiers = {value for result in results if result not in kept
-                   for value in ((result.get("probe") or {}).get("id", ""),
-                                 (result.get("probe") or {}).get("path", "")) if value}
-    if identifiers:
-        pattern = "|".join(re.escape(item) for item in sorted(identifiers, key=len, reverse=True))
-        value = re.sub(pattern,
-                       "[1 result omitted: probe identifier would change under masking or display]", value)
-    return _seen(value).masked()
+    masked = _seen(value).masked()
+    # Stock stops are G6 metadata, even when a short probe ID occurs in their prose.
+    if value in {"wall-clock limit", "run budget", "round limit", "unknown author family",
+                 "no investigator of another family is available", "refused round reply",
+                 "refused workspace edits", "no new probes"} or re.fullmatch(
+            r"(?:session failed|investigation unavailable) \([A-Za-z_][A-Za-z_0-9]*\)(?:: G6_E_[A-Z0-9_]+)?", value):
+        return masked
+    # Match references in the original; masking may already have erased an ID.
+    # Discard the whole note, never replace a substring inside masked text.
+    referenced = [result for result in results if result not in kept and any(
+        identifier and identifier in value for identifier in ((result.get("probe") or {}).get("path", ""),
+                                                              (result.get("probe") or {}).get("id", "")))]
+    return _reproduction_omission_text(referenced) if referenced else masked
 
 
 def _reproduction_prefix(*, masked: bool = False) -> str:
@@ -1388,7 +1443,7 @@ def _reproduction_prefix(*, masked: bool = False) -> str:
     if len(report.results) > len(data["results"]):
         data["results_dropped"] = len(report.results) - len(data["results"])
     if omitted:
-        data["results_dropped_reasons"] = {"probe identifier would change under masking": omitted}
+        data["results_dropped_reasons"] = _reproduction_omissions(report.results)
 
     def model_value(value):
         if isinstance(value, str):
@@ -1986,7 +2041,7 @@ def _advance_inner(repo: str | Path, task: str, base: str, session: Path, scout:
         if not reviewing and critic is not None and "critic" not in state:
             mark = _consent_mark()
             state["critic"] = run_critic(change, task, critic, shipped.critic, session / "sets" / "critic",
-                                         patch=repo_tests.diff_read(change), system_sources=shipped.sources)
+                                         patch=repo_tests.diff_read(change), system_sources=shipped.sources, deadline=ends)
             told = _consent_told(mark) if state["critic"].get("error") else None
             if told is not None:    # the latch after the critic's call, never its error text
                 del state["critic"]

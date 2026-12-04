@@ -186,22 +186,23 @@ def repair_evidence(assessment: dict) -> str:
     found = ((assessment.get("completion") or {}).get("defects_reproduced") or {}).get(
         "stated_and_repository_checks", [])
     lines = []
-    omitted = 0
+    omitted = []
     for one in found:
         from g6.harness import authority
 
         if (assessment.get("outcome") == "defect_detected" and one.get("code") in authority.DEFECT_CODES
                 and one.get("provenance") == "investigator"):
-            from g6.harness.completion_loop import _displayable_reproductions
+            from g6.harness.completion_loop import _displayable_reproductions, _reproduction_omission_text
+            from shlex import quote
 
-            kept, dropped = _displayable_reproductions([one.get("reproduction") or {}])
-            omitted += dropped
+            kept, _ = _displayable_reproductions([one.get("reproduction") or {}])
             if not kept:
+                omitted.append(one.get("reproduction") or {})
                 continue
             probe = (one.get("reproduction") or {}).get("probe") or {}
             if probe.get("path"):
                 lines.append(f"{one['code']}: {probe.get('id', '')}\n"
-                             f"Reproduce: python -m pytest {probe['path']}")
+                             f"Reproduce: python -m pytest {quote(probe['path'])}")
             continue
         if one.get("code") not in ("check_failed", "derived_test_regressed", "confirmed_expectation_failed"):
             continue
@@ -210,7 +211,7 @@ def repair_evidence(assessment: dict) -> str:
         if node:
             lines.append(f"{one['code']}: {one.get('check', node)}\nReproduce: {node}")
     if omitted:
-        lines.append(f"{omitted} results omitted: probe identifier would change under masking or display.")
+        lines.append(_reproduction_omission_text(omitted) + ".")
     return "\n\n".join(lines)
 
 

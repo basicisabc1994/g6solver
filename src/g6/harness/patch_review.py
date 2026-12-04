@@ -2246,16 +2246,25 @@ def _reply(change, evaluated, reasons, unknowns, runs, skipped, receipts, ran, g
     # a repository's names reach these texts as they are; each is one line (the fresh review of the F1-F8 fix pass)
     from g6.harness.behaviour_question import caller_text
 
-    reasons = [{**r, "detail": caller_text(r['detail'], literal=False)
-                if r['code'] in {CONFIRMED_FAILED, CONFIRMED_NOT_RUN} else _one_line(r["detail"])} for r in reasons]
+    from g6.harness import authority, patch_report
+
+    def investigator_detail(text):
+        reading = next((r for r in investigation or () if r["detail"] == text), None)
+        return patch_report._investigator_text(text, reading)
+
     investigator_questions = [r for r in investigation or () if r["disposition"] == "question" and any(
-        reason["stage"] == "evidence" and reason["code"] == r["code"] and reason["detail"] == _one_line(r["detail"])
+        reason["stage"] == "evidence" and reason["code"] == r["code"] and reason["detail"] == r["detail"]
         for reason in reasons)]
+    reasons = [{**r, "detail": caller_text(r['detail'], literal=False)
+                if r['code'] in {CONFIRMED_FAILED, CONFIRMED_NOT_RUN} else investigator_detail(r["detail"])
+                if r["code"] in authority.DEFECT_CODES or r["code"].startswith("investigator_")
+                else _one_line(r["detail"])} for r in reasons]
     unknowns = [_one_line(text) for text in unknowns]
     if investigation:
-        unknowns.extend(_one_line(r["detail"]) for r in investigation if r["disposition"] == "note")
+        unknowns.extend(investigator_detail(r["detail"]) for r in investigation if r["disposition"] == "note")
     follow_ups, first_action = [_one_line(text) for text in follow_ups], _one_line(first_action)
-    evaluated = [{**req, **{key: _one_line(req[key]) for key in ("reason", "suggested_test")
+    evaluated = [{**req, **{key: investigator_detail(req[key]) if req.get("investigation_findings") else _one_line(req[key])
+                            for key in ("reason", "suggested_test")
                             if isinstance(req.get(key), str)}} for req in evaluated]
     if investigation:   # why no stated check of a requirement whose abstention a probe lifted was independent
         written, at_base = (issuer_inputs or {}).get("written"), at_base_observations(runs)
@@ -2360,7 +2369,7 @@ def _reply(change, evaluated, reasons, unknowns, runs, skipped, receipts, ran, g
             "evidence": requirement_evidence.confirmed_evidence(
                 standard, enforced, artifact=artifact, base_commit=change.base_commit, environment=confirmed_environment,
                 integrity=[r["code"] for r in reasons if r["stage"] == "integrity"])}
-    from g6.harness import patch_report   # A1: the readable report, derived from the fields above; it decides nothing
+    # A1: the readable report is derived from the fields above; it decides nothing.
     # This internal producer records what G6 observed, including static readings,
     # attempted activities and findings. Attribution follows schema positions, not
     # the presence of test runs. It grants no gate or evidence-issuer authority.

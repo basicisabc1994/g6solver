@@ -712,7 +712,9 @@
       "if issuer_inputs is not None",
       "if issuer_inputs is not None",
       "if r['code'] in {CONFIRMED_FAILED, CONFIRMED_NOT_RUN}",
+      "if r['code'] in authority.DEFECT_CODES or r['code'].startswith('investigator_')",
       "if investigation",
+      "if req.get('investigation_findings')",
       "if investigation",
       "if req.get('investigation_lift')",
       "if 'integrity' in stages",
@@ -732,6 +734,9 @@
     ],
     "_reply": [
       "{**envelope_fields(reliability_label='blocked-escalated' if library_block else 'qualified-draft', warning_card=card, evidence=evidence, request_id=uuid.uuid4().hex[:12], degradation_reason=summary[:300]), 'ok': True, 'assessment': assessment, 'merge': {'status': 'requires_separate_approval', 'reason': MERGE_REASON, 'reasons': merge_reasons}, 'gate': gate, 'grounding': _grounding(claim, sources), 'artifact_digest': artifact}"
+    ],
+    "_reply.investigator_detail": [
+      "patch_report._investigator_text(text, reading)"
     ]
   },
   "src/g6/harness/patch_report.py": {
@@ -814,6 +819,8 @@
     "_findings/branches": [
       "if r['code'] in TO_DO",
       "if found.get('provenance') == 'investigator'",
+      "if omission",
+      "if found.get('provenance') == 'investigator'",
       "if not _observed(assessment, found)",
       "if not _observed(assessment, found)",
       "if reproduction.get('kind') == 'static'",
@@ -837,6 +844,7 @@
     ],
     "_shown/branches": [
       "if req.get('status') == 'passed_on_stated_checks' and req.get('investigation_lift')",
+      "if omitted",
       "if not _observed(assessment, item)",
       "if not _observed(assessment, item)",
       "if item.get('kind') != 'preserve' and checks and all((base.get(c) in ('failed', 'timed_out') for c in checks))"
@@ -845,6 +853,7 @@
       "items"
     ],
     "_decide/branches": [
+      "if 'probe' in q",
       "if unknowns and room >= 2",
       "if line.startswith('- and ')",
       "if unknowns"
@@ -1216,7 +1225,13 @@
       "if limit is not None and len(text) > limit"
     ],
     "_investigated.model_text": [
-      "_reproduction_text(value, note.get('results', []))"
+      "_investigator_text(value)"
+    ],
+    "_investigator_text": [
+      "_reproduction_omission_text([record]) or _model_display(value) if record else _model_display(value)"
+    ],
+    "_investigator_text/branches": [
+      "if record"
     ]
   },
   "src/g6/mcp/review_reply.py": {

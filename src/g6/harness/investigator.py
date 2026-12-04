@@ -155,11 +155,13 @@ class InvestigationReport(BaseModel):
     sources: dict[str, str] = Field(default_factory=dict)
 
     def markdown(self) -> str:
-        from g6.harness.completion_loop import _displayable_reproductions, _reproduction_text
+        from g6.harness.completion_loop import (
+            _displayable_reproductions, _model_display, _reproduction_text, _reproduction_omission_text,
+        )
 
         results, omitted = _displayable_reproductions(self.results)
         def model_text(value):
-            return _reproduction_text(value, self.results)
+            return _model_display(value)
 
         families = {key: [model_text(item) for item in value] if isinstance(value, list) else model_text(value)
                     for key, value in self.families.items()}
@@ -175,13 +177,13 @@ class InvestigationReport(BaseModel):
             lines.append(f"- `{probe['id']}` ({probe['kind']}): base {result['base']}, patch {result['patch']}; "
                          f"quotes verified: {str(result['quotes_verified']).lower()}.")
         if omitted:
-            lines.append(f"{omitted} results omitted: probe identifier would change under masking or display.")
+            lines.append(_reproduction_omission_text(self.results) + ".")
         if self.refused:
             lines.append(f"Refused: {len(self.refused)} records or file changes.")
         if self.refusals_dropped:
             lines.append(f"Refusals not retained: {self.refusals_dropped}.")
         if self.not_reached:
-            lines.append("Not reached: " + "; ".join(model_text(note) for note in self.not_reached) + ".")
+            lines.append("Not reached: " + "; ".join(_reproduction_text(note, self.results) for note in self.not_reached) + ".")
         return "\n\n".join(lines)
 
 
@@ -232,15 +234,18 @@ class CompletionSession:
         self.timeout_not_enforced: list[str] = []
 
     @contextmanager
-    def _round_timeouts(self, seconds: float, *, deadline: float | None = None):
+    def _round_timeouts(self, seconds: float, *, deadline: float | None = None, preserve_shorter: bool = False):
         """Bound every reachable sender; restore even None or an originally absent attribute."""
         if deadline is not None:
             deadline = min(time.monotonic() + seconds, deadline)
         missing = object()
         current, seen, originals = self.caller, set(), []
         self.timeout_not_enforced = []
+        allowed = True
         try:
             while current is not None and id(current) not in seen:
+                if deadline is not None and time.monotonic() >= deadline:
+                    raise _RoundRefused("no time left in this investigation round")
                 level = len(seen)
                 seen.add(id(current))
                 try:
@@ -251,32 +256,62 @@ class CompletionSession:
                 except Exception:
                     self.timeout_not_enforced.append(
                         f"Investigator time limit was not enforceable at caller level {level}")
+                if deadline is not None and time.monotonic() >= deadline:
+                    raise _RoundRefused("no time left in this investigation round")
                 try:
                     current = getattr(current, "inner", None)
                 except (component_process.ExecutionInterrupted, component_process.ContainmentFailure):
                     raise
                 except Exception:
+                    allowed = deadline is None
                     self.timeout_not_enforced.append(
                         f"Investigator time limit was not enforceable beyond caller level {level}")
                     break
             # Discover the whole chain first: even the leaf's inner lookup can spend the allowance.
+            installed = []
+            enforced = set()
             for caller, original, level in originals:
                 remaining = max(0, deadline - time.monotonic()) if deadline is not None else seconds
+                if preserve_shorter and isinstance(original, (int, float)) and original > 0:
+                    remaining = min(remaining, original)
                 if not remaining:
                     raise _RoundRefused("no time left in this investigation round")
                 try:
+                    started = time.monotonic()
                     caller.timeout = remaining
+                    # Installation itself can spend time. Reinstall from the
+                    # absolute end with a reserve for the observed setter cost,
+                    # then refuse the send if even that allowance no longer fits.
+                    if deadline is not None and remaining > deadline - time.monotonic():
+                        elapsed = time.monotonic() - started
+                        remaining = min(remaining, max(0, deadline - time.monotonic() - max(0.01, elapsed)))
+                        if not remaining:
+                            installed.append(math.inf)
+                            break
+                        caller.timeout = remaining
                     if getattr(caller, "timeout", missing) != remaining:
                         self.timeout_not_enforced.append(
                             f"Investigator time limit was not enforceable at caller level {level}")
+                    else:
+                        installed.append(remaining)
+                        enforced.add(level)
                 except (component_process.ExecutionInterrupted, component_process.ContainmentFailure):
                     raise
                 except Exception:
                     self.timeout_not_enforced.append(
                         f"Investigator time limit was not enforceable at caller level {level}")
-            if deadline is not None and time.monotonic() >= deadline:
-                raise _RoundRefused("no time left in this investigation round")
-            yield
+            if deadline is not None:
+                remaining = deadline - time.monotonic()
+                # An unsettable wrapper is disclosed, but the final sender must be bounded.
+                allowed = (allowed and len(seen) - 1 in enforced and remaining > 0
+                           and all(value <= remaining for value in installed))
+                if not allowed:
+                    self.timeout_not_enforced.append(
+                        "Model request not sent: timeout could not be installed within the investigation allowance")
+            with component_process.window(max(0, deadline - time.monotonic()) if deadline is not None else seconds) as window:
+                if deadline is not None:
+                    window.deadline = min(window.deadline, deadline)
+                yield allowed
         finally:
             for caller, original, level in reversed(originals):
                 try:
@@ -312,7 +347,9 @@ class CompletionSession:
                 task_source(request.repo, request.issue),
                 cloud.Source.text("model_inputs", "investigator-plan", SYSTEM + "\n" + request.instruction))
         with cloud.request_sources(refs):
-            with self._round_timeouts(request.seconds, deadline=deadline):
+            with self._round_timeouts(request.seconds, deadline=deadline) as allowed:
+                if not allowed:
+                    return
                 raw = self.caller.complete(SYSTEM, prompt)
         try:
             data = json_value(raw)
