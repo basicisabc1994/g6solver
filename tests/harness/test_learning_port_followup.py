@@ -13,6 +13,16 @@ from tests.harness import test_learning_review1_outcome_history as copied_cases
 from tests.harness.test_learning_review4 import REPOSITORY, memory_stores
 from tests.harness.test_proposed_checks import result
 
+
+@pytest.fixture(autouse=True)
+def _lead_learning_allowed(monkeypatch):
+    # LEAD NOTE 2026-12-04 (0.4.0 wave 4, ruling L2): outcome history now holds learning unless a checked session
+    # frame allows it, so a plain Python call records nothing. These tests are about what is recorded and reused,
+    # not the hold (tests/harness/test_outcome_history_wiring.py covers it): learning is allowed here, and every
+    # assertion stays as written.
+    from g6.harness import outcome_history
+    monkeypatch.setattr(outcome_history, "learning_reason", lambda: "")
+
 FILE = 'test_pair.py'
 SOURCE = 'def test_a():\n    assert True\n\ndef test_b():\n    assert False\n'
 SHA = hashlib.sha256(SOURCE.encode()).hexdigest()

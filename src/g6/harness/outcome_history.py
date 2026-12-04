@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import ast
 import hashlib
+import os
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -30,6 +31,28 @@ CUT = ('{cut} older admitted row(s) were cut from ranking to stay within the sel
        'the newest {kept} were ranked')
 repository_id = receipt_store.repository_id
 LETS_THROUGH = (ExecutionInterrupted, ContainmentFailure)
+
+
+def learning_reason() -> str:
+    """Recheck the same protected permission used by memory_manifest at each mutation/reuse.
+
+    No active checked installation frame is a hold, including direct Python calls.
+    Linked and hard-linked installs cannot satisfy the frame's protected scan.
+    """
+    if os.environ.get('G6_LEARNING', '').lower() == 'off':
+        return 'Learning held: G6_LEARNING=off; no outcomes recorded or retained checks reused.'
+    from g6.harness import session_frame
+
+    try:
+        frame = session_frame.current()
+        if frame is not None and frame.learning_allowed() is True:
+            return ''
+    except LETS_THROUGH:
+        raise
+    except Exception:
+        pass
+    return ('Learning held: the installation protection check did not allow learning (linked or hard-linked '
+            'installs require copies); no outcomes recorded or retained checks reused.')
 
 
 def store_path(repository: str) -> Path:
@@ -282,11 +305,15 @@ def read(root: Path) -> History:
 
 def _record(root: Path, row: dict) -> None:
     """Only execution call sites use this, after reading G6's own runner reports."""
+    if learning_reason():
+        return
     repository = repository_id(root)
     if not repository or not _admitted(row, repository):
         return
     path = store_path(repository)
     with receipt_store._locked(path):
+        if learning_reason():
+            return
         try:
             ledger = ChainLedger(path)
             ident = digest(row)
@@ -297,9 +324,8 @@ def _record(root: Path, row: dict) -> None:
 
 
 NOTICE = ('G6 keeps its own check results for this repository locally, including check source it already retains. '
-          'Use g6_invoke("learning_history", "list", {"repo": <repository>}) to inspect counts and the store path, '
-          'or g6_invoke("learning_history", "forget", {"repo": <repository>}) to ask to erase this history in '
-          'the client dialog.')
+          'Set G6_LEARNING=off in the environment where G6 runs to turn recording and retained-check reuse off. '
+          'Retained checks decide no requirement; this is evidence reuse, never strategy adoption.')
 
 
 def fingerprint(repository: str) -> str:
@@ -309,11 +335,15 @@ def fingerprint(repository: str) -> str:
 
 def take_notice(root: Path) -> str:
     """Once after the first persisted result; forget resets it. No check result is invented."""
+    if learning_reason():
+        return ''
     repository = repository_id(root)
     if not repository:
         return ''
     path = store_path(repository)
     with receipt_store._locked(path):
+        if learning_reason():
+            return ''
         marker = path.with_suffix('.notice')
         if not path.is_file() or not path.stat().st_size or marker.exists():
             return ''
@@ -335,6 +365,9 @@ def forget(root: Path, repository: str, *, expected: str | None = None) -> None:
 
 def disclose(reply: dict, root: Path) -> dict:
     """Add the first-record disclosure to the existing warning card, without changing evidence authority."""
+    held = learning_reason()
+    learning = reply.get('assessment', {}).setdefault('completion', {}).setdefault('learning', {})
+    learning['note'] = held or 'Learning on: at most five retained checks, each deciding no requirement.'
     try:
         notice = take_notice(root)
     except LETS_THROUGH:
@@ -347,6 +380,7 @@ def disclose(reply: dict, root: Path) -> dict:
     if notice:
         card = reply.setdefault('warning_card', {})
         card['message'] = (card.get('message', '') + ' ' + notice).strip()
+        learning['notice'] = notice
     return reply
 
 
@@ -450,6 +484,8 @@ def record_stated(change, sources: dict[str, str], runs, *, artifact: str) -> No
 
 def retained_checks(change, requirement: str):
     """Overlap, then recency. No execution at preflight; missing exercised files stay stale."""
+    if learning_reason():
+        return [], {}, []
     from g6.harness import verification_search as vs
     from g6.workforce import repo_tests
 

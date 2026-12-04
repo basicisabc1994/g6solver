@@ -18,6 +18,16 @@ from g6.workforce import receipt_store
 
 from tests.harness.efu2_cases import FAILED, NODE, PASSED, report
 
+
+@pytest.fixture(autouse=True)
+def _lead_learning_allowed(monkeypatch):
+    # LEAD NOTE 2026-12-04 (0.4.0 wave 4, ruling L2): outcome history now holds learning unless a checked session
+    # frame allows it, so a plain Python call records nothing. These tests are about what is recorded and reused,
+    # not the hold (tests/harness/test_outcome_history_wiring.py covers it): learning is allowed here, and every
+    # assertion stays as written.
+    from g6.harness import outcome_history
+    monkeypatch.setattr(outcome_history, "learning_reason", lambda: "")
+
 def test_resolution_serializes_compiler_source_without_custody():
     source = ExecutableSource('def test_edge(): pass\n', {'kind': 'example'})
     assessment = {'requirements': [], 'completion': {'defects_reproduced': {'proposed_checks': [
