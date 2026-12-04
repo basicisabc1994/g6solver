@@ -171,11 +171,22 @@ def _issuer(assessment: dict, requirement: object, form: str = "; {}") -> str:
     return form.format(f"evidence {shown}, and the evidence issuer: {said}")
 
 
-def _plain(node: object) -> str:
-    """The repository's plain command for ``node``: its own pytest, with none of G6's isolating options."""
+def _pytest_argument(node: object) -> str:
+    """One exact argument for the platform's default shell."""
+    import os
     import shlex
 
-    return code(f"python -m pytest {shlex.quote(str(node))}", 200)
+    value = str(node)
+    if re.fullmatch(r"[A-Za-z0-9_@%+=:,./-]+", value):
+        return value
+    if os.name == "nt":
+        return "'" + re.sub("['\u2018\u2019\u201a\u201b]", lambda match: match[0] * 2, value) + "'"
+    return shlex.quote(value)
+
+
+def _plain(node: object) -> str:
+    """The repository's plain command for ``node``: its own pytest, with none of G6's isolating options."""
+    return code(f"python -m pytest {_pytest_argument(node)}", None)
 
 
 def _words(text: str) -> str:
@@ -231,6 +242,13 @@ def _assertion(item: dict) -> str:
     return f"the agent reports {code(item.get('verdict', item.get('result', 'a result')))}; G6 did not run it"
 
 
+def _code_text(value: object, limit: int | None = 140) -> str:
+    """The exact ordinary code-span text, shared with lossless identifier admission."""
+    text = " ".join((shown(value) if isinstance(value, str) else str(value)).split())
+    text = "".join(ch if ch.isprintable() else "?" for ch in text) or "(empty)"
+    return text[:limit - 3] + "..." if limit is not None and len(text) > limit else text
+
+
 def code(value: object, limit: int | None = 140, *, literal: bool = False, confirmed: bool = False) -> str:
     """``value`` as one inert code span: on one line, cut at ``limit`` characters, fenced by more backticks than any
     run inside it (padded where it begins or ends with one), so nothing in it is read as Markdown or HTML."""
@@ -238,11 +256,10 @@ def code(value: object, limit: int | None = 140, *, literal: bool = False, confi
 
     if literal or confirmed:
         text = caller_text(value, literal=literal) or "(empty)"
+        if limit is not None and len(text) > limit:
+            text = text[:limit - 3] + "..."
     else:
-        text = " ".join((shown(value) if isinstance(value, str) else str(value)).split())   # a name git gave, by its rule
-        text = "".join(ch if ch.isprintable() else "?" for ch in text) or "(empty)"
-    if limit is not None and len(text) > limit:
-        text = text[:limit - 3] + "..."
+        text = _code_text(value, limit)
     fence = "`" * (max((len(run) for run in re.findall(r"`+", text)), default=0) + 1)
     pad = " " if text[0] == "`" or text[-1] == "`" else ""
     return f"{fence}{pad}{text}{pad}{fence}"
@@ -273,6 +290,13 @@ def _headline(assessment: dict) -> str:
     return f"**{plain}** ({outcome}). Qualified draft: merging needs your separate approval."
 
 
+def _investigator_text(value: str, record: dict | None = None) -> str:
+    """Display copy only: omit a lossy record whole, otherwise mask the complete original value."""
+    from g6.harness.completion_loop import _model_display, _reproduction_omission_text
+
+    return _reproduction_omission_text([record]) or _model_display(value) if record else _model_display(value)
+
+
 def _findings(assessment: dict) -> list[list[str]]:
     from functools import partial
 
@@ -282,6 +306,13 @@ def _findings(assessment: dict) -> list[list[str]]:
               f"{code(_words(str(r.get('detail', ''))))}", *([IGNORED_TO_DO] if r["code"] in TO_DO else [])]
              for r in assessment.get("reasons", []) if r.get("stage") == "integrity"]
     for found in defects.get("stated_and_repository_checks", []):
+        if found.get("provenance") == "investigator":
+            from g6.harness.completion_loop import _reproduction_omission_text
+
+            omission = _reproduction_omission_text([found.get("reproduction") or {}])
+            if omission:
+                items.append(["- " + omission + "."])
+                continue
         show = partial(code, confirmed=found.get('code') == 'confirmed_expectation_failed')
         requirements = ", ".join(show(r) + _issuer(assessment, r, " ({})") for r in found.get("requirements", [])
                                  ) or "no stated requirement"
@@ -290,9 +321,10 @@ def _findings(assessment: dict) -> list[list[str]]:
                 f"{show(found.get('check', ''))}")
         if found.get("provenance") == "investigator":
             head = (f"- **Investigator probe failed** ({code(found.get('code'))}) for "
-                    f"{', '.join(code(r) for r in found.get('requirements', []))}: {code(found.get('check', ''))}")
+                    f"{', '.join(code(_investigator_text(r)) for r in found.get('requirements', []))}: "
+                    f"{code(reproduction['probe']['path'], 120)}")
             receipts = reproduction.get("receipts") or {}
-            how = (f"  - Reproduce: investigator probe {code(found.get('check', ''))}; "
+            how = (f"  - Reproduce: investigator probe {code(reproduction['probe']['path'], 120)}; "
                    f"base {code(reproduction.get('base', ''))} (receipt {code(receipts.get('base', ''))}); "
                    f"patch {code(reproduction.get('patch', ''))} (receipt {code(receipts.get('patch', ''))}); "
                    "the probe's text is not in this reply.")
@@ -371,8 +403,13 @@ def _shown(assessment: dict) -> list[list[str]]:
         line = f"- {code(item.get('requirement', ''), 40)} on " + ", ".join(code(c, 80) for c in checks)
         req = next((r for r in assessment.get("requirements", []) if r.get("id") == item.get("requirement")), {})
         if req.get("status") == "passed_on_stated_checks" and req.get("investigation_lift"):
-            line += "; rests on investigator probe " + ", ".join(
-                code(r["probe"]["path"], 80) for r in req["investigation_evidence"])
+            from g6.harness.completion_loop import _displayable_reproductions, _reproduction_omission_text
+
+            records = req["investigation_evidence"]
+            kept, omitted = _displayable_reproductions(records)
+            line += "; rests on investigator probe " + ", ".join(code(r["probe"]["path"], 120) for r in kept)
+            if omitted:
+                line += "; " + _reproduction_omission_text(records)
             if not _observed(assessment, item):
                 line += ": " + _assertion(item)
         elif not _observed(assessment, item):
@@ -387,7 +424,8 @@ def _decide(assessment: dict) -> list[str]:
     """The questions, then the unknowns themselves while they fit (only counted when they cannot), then merging,
     which always ends the part."""
     questions = (assessment.get("completion") or {}).get("open_questions", [])[:3]
-    lines = [f"- {code(q.get('question', ''), 300)}" for q in questions]
+    lines = [f"- {code(_investigator_text(q.get('question', ''), q if 'probe' in q else None), 300)}"
+             for q in questions]
     unknowns = assessment.get("unknowns") or []
     room = BUDGET["decide"] - len(lines) - 1
     if unknowns and room >= 2:
@@ -593,26 +631,30 @@ def _execution_limit() -> str:
 
 def _investigated(note: dict) -> list[str]:
     """One bounded Stop-only disclosure; model probe text never becomes report markup or authority."""
-    from g6.harness.completion_loop import _displayable_reproductions
+    from g6.harness.completion_loop import _displayable_reproductions, _reproduction_notes, _reproduction_omission_text
 
     results, omitted = _displayable_reproductions(note.get("results", []))
+    def model_text(value):
+        return _investigator_text(value)
+
     families = (note.get("families") or {}).get("investigators") or []
     intended = (note.get("families") or {}).get("intended")
-    lines = ["", "## Investigated", "- Investigator: " + code(", ".join(families) or intended or "none", 80) + ".",
-             "- " + code(note.get("stop_reason", ""), 600) + "."]
+    lines = ["", "## Investigated", "- Investigator: " + code(model_text(", ".join(families) or intended or "none"), 80) + ".",
+             "- " + code(model_text(note.get("stop_reason", "")), 600) + "."]
     lines.append("- Tool-less: sees only G6's packed issue, diff, change map, grep context, earlier results and refusals; "
                  "cannot browse the repository.")
     lines += _cut([[f"- {code((r.get('probe') or {}).get('id'), 64)} "
                     f"({code((r.get('probe') or {}).get('path'), 120)}): "
                     f"{code('base ' + str(r.get('base')), 40)}, {code('patch ' + str(r.get('patch')), 40)}. "
-                    "Reproduce: " + code("python -m pytest " + (r.get("probe") or {}).get("path", ""), 200) + "."]
+                    "Reproduce: " + _plain((r.get("probe") or {}).get("path", "")) + "."]
                    for r in results], 6, "assessment.completion.investigated.results")
     if omitted:
-        lines.append(f"- {omitted} results omitted: probe identifier would change under masking.")
+        lines.append("- " + _reproduction_omission_text(note.get("results", [])) + ".")
+        lines.append("- The omitted records are retained in `assessment.completion.investigated`.")
     if results:
         lines.append("- Probe source and receipt fields are retained in `assessment.completion.investigated`; "
                      "save the retained source at its probe path before running the command at base and patch.")
-    lines += _cut([["- Not reached: " + code(reason, 300) + "."] for reason in note.get("not_reached", [])],
+    lines += _cut([["- Not reached: " + code(reason, 300) + "."] for reason in _reproduction_notes(note)],
                   4, "assessment.completion.investigated.not_reached")
     return lines
 
@@ -720,6 +762,10 @@ def _set_lines(loop: dict, one: dict) -> list[str]:
             + "".join(f" Reported refusal: {code(why, 200)}." for why in (one.get('refused') or [])[:2])]
 
 
+def _timeout_lines(record: dict) -> list[str]:
+    return ["- Timeout disclosure: " + code(notice, 300) + "." for notice in record.get("timeout_not_enforced", [])]
+
+
 def _loop_lines(loop: dict) -> list[str]:
     """What the completion loop did. Its probes are a model's, so they speak only to what they tried: nothing here says
     the patch is right, and what they never touched stays in the review's list of what is not established."""
@@ -750,7 +796,7 @@ def _loop_lines(loop: dict) -> list[str]:
                 f"- {PARENT_RULE}",
                 *_note_lines(loop.get("reviewer_notes") or {}),
                 *_cut([_set_lines(loop, one) for one in sets], BUDGET['findings'], 'loop.sets'),
-                critic_line,
+                critic_line, *_timeout_lines(critic or {}),
                 *_cut([[f"- Reported failing probe: {code(case, 200)}."] for case in failing],
                       BUDGET['findings'], 'loop.failing'),
                 "", "A model wrote these probes, so none of them passes a requirement."]
@@ -773,6 +819,7 @@ def _loop_lines(loop: dict) -> list[str]:
                      f"- Ran {code(one['label'])} ({kind}): {one['ran']} probes.")
         lines += [f"  - Refused: {code(why, 200)}" for why in (one.get("refused") or [])[:2]]
     lines.append("- No reviewer from another model family read the patch." if critic is None else critic_line)
+    lines += _timeout_lines(critic or {})
     if critic is not None:
         lines.append(f"- {PARENT_RULE}")
     lines += _note_lines(loop.get("reviewer_notes") or {})
@@ -850,7 +897,7 @@ def _review_record_lines(loop: dict, one: dict) -> list[str]:
                                                 ("claimed", "first rejected claim", 200),
                                                 ("told", "retry explanation (reviewer told once and answered again)", 200),
                                                 ("masked", "masking count", 140)) if one.get(field))
-    return [head, *[f"  - {code(test)}: " + (
+    return [head, *_timeout_lines(one), *[f"  - {code(test)}: " + (
         "G6 observed its test passes on the patch." if observed and result == "passed" else
         f"G6 observed {code(result)}." if observed else f"{_assertion({'result': result})}.")
         for test, result in (one.get('results') or {}).items()]]
@@ -912,6 +959,7 @@ def _review_lines(loop: dict) -> list[str]:
         lines.append(f"- A reviewer from another model family read the patch {_times(len(reviews))}: "
                      + ", ".join(code(one.get("verdict")) for one in reviews) + ".")
     for one in reviews:
+        lines += _timeout_lines(one)
         if one.get("told"):
             lines.append(f"- Review {one['n']} first named a defect, {code(one['claimed'], 200)}, but its test would not run: "
                          f"{code(one['told'], 200)}. The reviewer was told once, and answered again.")

@@ -204,7 +204,7 @@ def test_critic_starts_with_untrusted_reproduction_and_budget_is_bounded(world):
     data = json.loads(pack.split("\n", 2)[2].split("\n\nissue.txt:")[0])
     assert SOURCE in data["sources"].values()
     budget = world.budgets[0]
-    assert budget.deadline is None and 0 < budget.wall_s <= loop.REVIEW_S / 3
+    assert budget.deadline is not None and 0 < budget.wall_s <= loop.REVIEW_S / 3
     assert assessment["completion"]["investigated"]["not_reached"]
 
 

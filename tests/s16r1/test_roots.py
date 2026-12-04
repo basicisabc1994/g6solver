@@ -560,7 +560,7 @@ def test_scout_retry_carries_unknown_child_diagnostics(tmp_path, monkeypatch):
     for scope in (cloud.repository_source(cwd), cloud.repository_source(where), 'model_inputs', 'agent_environment'):
         grant(scope, 'anthropic:claude_code')
     @contextmanager
-    def base(*args):
+    def base(*args, **kwargs):
         yield cwd
     @contextmanager
     def scratch():

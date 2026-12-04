@@ -730,7 +730,9 @@
       "if issuer_inputs is not None",
       "if issuer_inputs is not None",
       "if r['code'] in {CONFIRMED_FAILED, CONFIRMED_NOT_RUN}",
+      "if r['code'] in authority.DEFECT_CODES or r['code'].startswith('investigator_')",
       "if investigation",
+      "if req.get('investigation_findings')",
       "if investigation",
       "if req.get('investigation_lift')",
       "if 'integrity' in stages",
@@ -751,6 +753,9 @@
     ],
     "_reply": [
       "{**envelope_fields(reliability_label='blocked-escalated' if library_block else 'qualified-draft', warning_card=card, evidence=evidence, request_id=uuid.uuid4().hex[:12], degradation_reason=summary[:300]), 'ok': True, 'assessment': assessment, 'merge': {'status': 'requires_separate_approval', 'reason': MERGE_REASON, 'reasons': merge_reasons}, 'gate': gate, 'grounding': _grounding(claim, sources), 'artifact_digest': artifact}"
+    ],
+    "_reply.investigator_detail": [
+      "patch_report._investigator_text(text, reading)"
     ]
   },
   "src/g6/harness/patch_report.py": {
@@ -770,7 +775,7 @@
       "form.format(f'evidence {shown}, and the evidence issuer: {said}')"
     ],
     "_plain": [
-      "code(f'python -m pytest {shlex.quote(str(node))}', 200)"
+      "code(f'python -m pytest {_pytest_argument(node)}', None)"
     ],
     "_words": [
       "text"
@@ -809,8 +814,6 @@
     ],
     "code/branches": [
       "if literal or confirmed",
-      "if isinstance(value, str)",
-      "if ch.isprintable()",
       "if limit is not None and len(text) > limit",
       "if text[0] == '`' or text[-1] == '`'"
     ],
@@ -835,6 +838,8 @@
     "_findings/branches": [
       "if r['code'] in TO_DO",
       "if found.get('provenance') == 'investigator'",
+      "if omission",
+      "if found.get('provenance') == 'investigator'",
       "if not _observed(assessment, found)",
       "if not _observed(assessment, found)",
       "if reproduction.get('kind') == 'static'",
@@ -858,6 +863,7 @@
     ],
     "_shown/branches": [
       "if req.get('status') == 'passed_on_stated_checks' and req.get('investigation_lift')",
+      "if omitted",
       "if not _observed(assessment, item)",
       "if not _observed(assessment, item)",
       "if item.get('kind') != 'preserve' and checks and all((base.get(c) in ('failed', 'timed_out') for c in checks))"
@@ -866,6 +872,7 @@
       "items"
     ],
     "_decide/branches": [
+      "if 'probe' in q",
       "if unknowns and room >= 2",
       "if line.startswith('- and ')",
       "if unknowns"
@@ -1028,7 +1035,7 @@
       "if failing"
     ],
     "_loop_lines": [
-      "['## What the completion loop reported', '- Each set below is attributed separately; reported probes were not run by G6.' if any((_observed(loop, one) for one in sets)) else '- The agent reports probe results; G6 did not run it.', f\"- Reported reason: {code(loop.get('reason'))}.\", f\"- Reported repairs: {code(loop.get('repairs'))} of at most {code(loop.get('max_repairs'))}.\", *([f\"- Reported probes: {code(sum((one['ran'] for one in sets)))}; still failing: {code(len(failing))}. This does not show the patch is right.\"] if all((type(one.get('ran')) is int for one in sets)) else []), *([f\"- Reported boundary: {code(loop['boundary'])}; scratch copies with no network.\"] if loop.get('boundary') else []), *([f\"- Reported late sets: {', '.join((code(one['label']) for one in sets if one.get('late')))}; after the agent stopped: {code(loop.get('late_because'), 200)}.\"] if any((one.get('late') for one in sets)) else []), f'- {PARENT_RULE}', *_note_lines(loop.get('reviewer_notes') or {}), *_cut([_set_lines(loop, one) for one in sets], BUDGET['findings'], 'loop.sets'), critic_line, *_cut([[f'- Reported failing probe: {code(case, 200)}.'] for case in failing], BUDGET['findings'], 'loop.failing'), '', 'A model wrote these probes, so none of them passes a requirement.']",
+      "['## What the completion loop reported', '- Each set below is attributed separately; reported probes were not run by G6.' if any((_observed(loop, one) for one in sets)) else '- The agent reports probe results; G6 did not run it.', f\"- Reported reason: {code(loop.get('reason'))}.\", f\"- Reported repairs: {code(loop.get('repairs'))} of at most {code(loop.get('max_repairs'))}.\", *([f\"- Reported probes: {code(sum((one['ran'] for one in sets)))}; still failing: {code(len(failing))}. This does not show the patch is right.\"] if all((type(one.get('ran')) is int for one in sets)) else []), *([f\"- Reported boundary: {code(loop['boundary'])}; scratch copies with no network.\"] if loop.get('boundary') else []), *([f\"- Reported late sets: {', '.join((code(one['label']) for one in sets if one.get('late')))}; after the agent stopped: {code(loop.get('late_because'), 200)}.\"] if any((one.get('late') for one in sets)) else []), f'- {PARENT_RULE}', *_note_lines(loop.get('reviewer_notes') or {}), *_cut([_set_lines(loop, one) for one in sets], BUDGET['findings'], 'loop.sets'), critic_line, *_timeout_lines(critic or {}), *_cut([[f'- Reported failing probe: {code(case, 200)}.'] for case in failing], BUDGET['findings'], 'loop.failing'), '', 'A model wrote these probes, so none of them passes a requirement.']",
       "[*lines, '', 'A model wrote these probes, so none of them passes a requirement.']"
     ],
     "_times": [
@@ -1066,7 +1073,7 @@
       "if observed"
     ],
     "_review_record_lines": [
-      "[head, *[f'  - {code(test)}: ' + ('G6 observed its test passes on the patch.' if observed and result == 'passed' else f'G6 observed {code(result)}.' if observed else f\"{_assertion({'result': result})}.\") for test, result in (one.get('results') or {}).items()]]"
+      "[head, *_timeout_lines(one), *[f'  - {code(test)}: ' + ('G6 observed its test passes on the patch.' if observed and result == 'passed' else f'G6 observed {code(result)}.' if observed else f\"{_assertion({'result': result})}.\") for test, result in (one.get('results') or {}).items()]]"
     ],
     "_review_lines/branches": [
       "if reviews",
@@ -1241,6 +1248,35 @@
     "probe_report": [
       "''",
       "'\\n'.join(lines)"
+    ],
+    "_code_text": [
+      "text[:limit - 3] + '...' if limit is not None and len(text) > limit else text"
+    ],
+    "_code_text/branches": [
+      "if isinstance(value, str)",
+      "if ch.isprintable()",
+      "if limit is not None and len(text) > limit"
+    ],
+    "_investigated.model_text": [
+      "_investigator_text(value)"
+    ],
+    "_investigator_text": [
+      "_reproduction_omission_text([record]) or _model_display(value) if record else _model_display(value)"
+    ],
+    "_investigator_text/branches": [
+      "if record"
+    ],
+    "_pytest_argument": [
+      "value",
+      "\"'\" + re.sub(\"['‘’‚‛]\", lambda match: match[0] * 2, value) + \"'\"",
+      "shlex.quote(value)"
+    ],
+    "_pytest_argument/branches": [
+      "if re.fullmatch('[A-Za-z0-9_@%+=:,./-]+', value)",
+      "if os.name == 'nt'"
+    ],
+    "_timeout_lines": [
+      "['- Timeout disclosure: ' + code(notice, 300) + '.' for notice in record.get('timeout_not_enforced', [])]"
     ]
   },
   "src/g6/mcp/review_reply.py": {

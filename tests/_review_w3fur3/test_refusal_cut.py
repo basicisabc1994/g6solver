@@ -1,0 +1,25 @@
+"""Candidate class neighbour: refusal feedback cuts a known secret before scrubbing.
+
+This is older code on the Stop investigator's prior-round feedback path.
+"""
+from g6.context.redact import scrub
+from g6.harness import investigator as inv
+
+
+def exercise(prefix):
+    secret = "ghp_" + "a" * 24
+    path = prefix + secret + "/test_rule.py"
+    assert secret not in scrub(path), "fixture secret must be one the shared scrubber knows"
+    report = inv.InvestigationReport()
+    inv._refuse(report, 1, "probe was refused", {"id": "rule", "path": path})
+    return report.refused[0]["path"], path
+
+
+def test_refusal_feedback_masks_whole_value_before_display_cut():
+    shown, original = exercise("tests/" + "x" * 279 + "/")
+    assert shown == scrub(original)[:300], (shown, scrub(original)[:300])
+
+
+def test_control_short_refusal_feedback_masks_known_secret():
+    shown, original = exercise("tests/short/")
+    assert shown == scrub(original)[:300]

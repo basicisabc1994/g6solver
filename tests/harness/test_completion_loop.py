@@ -80,7 +80,7 @@ class Runs:
         self.base, self.now, self.calls = base or CASES, now or PASSING, []
         monkeypatch.setattr(vs, "_run_check", self)
 
-    def __call__(self, change, placed, source, node, *, at_base, timeout_s, roots=()):
+    def __call__(self, change, placed, source, node, *, at_base, timeout_s, roots=(), deadline=None):
         self.calls.append(("base" if at_base else "patch", placed, source, timeout_s))
         # The parent rule (owner's ruling R4): a reviewer's test now also runs at the parent. With no parent stated for it,
         # it gives there what it gives on the patch, so a failing reviewer's test stays a finding, as these tests mean it.
@@ -524,7 +524,7 @@ def test_a_scout_session_has_no_shell_no_hooks_no_servers_and_keeps_nothing(monk
     assert seen["settings"]["disableAllHooks"] is True
     assert "Read(~/.g6/**)" in seen["settings"]["permissions"]["deny"]
     assert seen["env"][loop.CHILD] == "1"
-    assert seen["cwd"] == tmp_path and seen["timeout"] == 30.0
+    assert seen["cwd"] == tmp_path and 0 < seen["timeout"] <= 30.0  # Preparation spends the send allowance.
     assert "G6_ALLOW_UNCONFINED" not in seen["env"]
 
 

@@ -18,6 +18,10 @@ def exercise(tmp_path, monkeypatch, elapsed):
     change = SimpleNamespace(repo=tmp_path, sources=('calc.py',))
     monkeypatch.setattr(keys, 'read', lambda: {})
     monkeypatch.setattr(loop, '_clock', lambda: now[0])
+    # LEAD NOTE 2026-12-05 (ruling T1 of follow-up review 3): this fake clock stands for both the loop clock and
+    # time.monotonic, as in production where completion_loop._clock IS time.monotonic, so the conversion is the
+    # identity here; tests/_review_w3fur3/test_clock_*.py cover the conversion between different origins.
+    monkeypatch.setattr(loop, '_monotonic_end', lambda end: end)
     monkeypatch.setattr(loop, '_load', lambda *a: {})
     monkeypatch.setattr(loop.repo_tests, 'checked_repo', lambda *a: tmp_path)
     monkeypatch.setattr(loop.repo_tests, 'change', lambda *a: change)
@@ -52,7 +56,9 @@ def exercise(tmp_path, monkeypatch, elapsed):
                                     None, object(), '', True, '')
     finally:
         loop._STOP_INVESTIGATION.reset(token)
-    assert len(budgets) == 1 and budgets[0].deadline is None
+    # LEAD NOTE 2026-12-04 (follow-up ruling F2): the investigation now receives the entry-anchored loop end as
+    # an absolute ceiling (here the clock starts at 0 and loading takes no time), beside its own wall budget.
+    assert len(budgets) == 1 and budgets[0].deadline == loop.STOP_S - loop.REVIEW_S
     assert elapsed <= budgets[0].wall_s <= loop.REVIEW_S / 3
     return deadlines[0] + loop.REVIEW_S
 

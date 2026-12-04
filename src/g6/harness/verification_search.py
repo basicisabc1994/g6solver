@@ -102,6 +102,7 @@ from g6.core.decoder_limits import json_value as _decode_json
 
 import hashlib
 import json
+import math
 import os
 import re
 import shlex
@@ -513,7 +514,8 @@ def _copy_differs(copy: Path, artefact: dict[str, str], placed: str) -> bool:
 
 
 def _run_check(change: repo_tests.Change, placed: str, source: str, node: str, *, at_base: bool,
-               timeout_s: int, roots: tuple[str, ...] = (), artefact: dict[str, str] | None = None) -> dict:
+               timeout_s: int, roots: tuple[str, ...] = (), artefact: dict[str, str] | None = None,
+               deadline: float | None = None) -> dict:
     """Ordinary proposed tests retain their executor; confirmed checks and probes use G6's observation runner."""
     from contextlib import nullcontext
     from g6.harness import behaviour_runner
@@ -521,10 +523,12 @@ def _run_check(change: repo_tests.Change, placed: str, source: str, node: str, *
     generated = source.observation if type(source) is behaviour_runner.ExecutableSource else None
     owned = generated is not None
     overlay = {} if owned else {placed: source}
-    if at_base and not owned:
+    if at_base and not owned and deadline is None:
         return repo_tests.run_at_base(change, [node], roots=roots, timeout_s=timeout_s, overlay=overlay,
                                      require_isolation=True, receipt=True)
-    deadline = time.monotonic() + timeout_s
+    deadline = min(time.monotonic() + timeout_s, deadline if deadline is not None else math.inf)
+    if time.monotonic() >= deadline:
+        return {"verdict": "not_run", "said": "no time left for this check"}
     refused = {"verdict": "not_run", "said": NOT_THE_ARTEFACT, NOT_THE_ARTEFACT_KEY: True}
     try:
         report: dict = {}

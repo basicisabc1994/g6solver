@@ -70,7 +70,7 @@ from typing import Any
 
 from g6.cegis import InputDomain, SearchResult, cegis
 from g6.context.redact import MASK, mask_paths, secret_spans
-from g6.core import host_models, keys
+from g6.core import component_process, host_models, keys
 from g6.core.errors import ISOLATION_UNAVAILABLE
 from g6.core.ledger import digest
 from g6.core.llm import LLMCaller, LLMError, _start_model_call
@@ -78,7 +78,7 @@ from g6.core.model_calls import counting
 from g6.core import cloud_consent as cloud, consent_callers as consent
 from g6.core.consent_callers import provider_from_env
 from g6.core.storage import state_path
-from g6.harness import model_free_probes, patch_report, session_frame
+from g6.harness import model_free_probes, patch_report, session_frame, verification_proposer
 from g6.harness.completion_hook import CHILD
 from g6.harness import verification_proposer as proposer
 from g6.harness import verification_search as vs
@@ -436,6 +436,7 @@ class ToolSession(consent.ConsentClaude):
     def run(self, prompt: str, cwd: Path, where: Path, seconds: float, *,
             copy_origins: tuple[Path, ...] | None = None) -> str:
         """Given copy_origins, declare those folders as the origins of cwd and where's copied bytes."""
+        deadline = _clock() + seconds
         if copy_origins is not None and not copy_origins:
             raise ValueError("copy_origins must declare at least one folder")
         refs = cloud.boundary_sources((cloud.Source.text('model_inputs', 'scout-request', prompt),
@@ -453,13 +454,17 @@ class ToolSession(consent.ConsentClaude):
                         "--no-session-persistence", "--max-turns", str(SCOUT_TURNS),
                         "--max-budget-usd", f"{SCOUT_CAP_USD:.2f}", *(("--model", self.model) if self.model else ())]
                 env = host_models._environment(self.keep_env, files / "tmp") | {CHILD: "1"}
-                return self._launch(argv, prompt, cwd, files, env, seconds)
+                return self._launch(argv, prompt, cwd, files, env, deadline - _clock())
 
     def _launch(self, argv: list[str], stdin: str, cwd: Path, files: Path, env: dict[str, str],
                 seconds: float) -> str:
         """Launch and read the answer in one scope, before the watched launch releases its admitted send. The sharing
         check holds across it, with the sources ``run`` declared (``consent.session_admission``)."""
+        deadline = _clock() + seconds
         with cloud.admission(**consent.session_admission(self, stdin)):
+            seconds = deadline - _clock()
+            if seconds <= 0:
+                raise LLMError(NO_TIME)
             _start_model_call()
             code, printed, errors = host_models._run(argv, stdin, cwd, files, env, seconds, self.program.name)
             return self._reply(code, printed, errors, files, (stdin,))
@@ -581,6 +586,13 @@ def _snapshot_probe(value):
         raise json.JSONDecodeError("a JSON record exceeds decoder limits", "", 0) from None
 
 
+def _monotonic_end(end: float) -> float:
+    """Translate a loop-clock end without extending it by clock sampling time."""
+    mono_now = time.monotonic()
+    left = end - _clock()
+    return mono_now + left
+
+
 def run_set(change: repo_tests.Change, probes: Path, *, at_base: bool, deadline: float, only: str = "") -> ProbeRun:
     """The probes in ``probes`` (``only`` that file, if named) on the tree or at the base commit: each file in its own confined
     copy, with no network. A file with no time left before ``deadline`` is not started, so the set is unusable and says
@@ -594,7 +606,8 @@ def run_set(change: repo_tests.Change, probes: Path, *, at_base: bool, deadline:
         if left < vs.MIN_RUN_S:
             runs.append({"verdict": "timed_out", "said": "G6's time for this hook ran out before this file ran"})
             break
-        runs.append(vs._run_check(change, placed[one.id], one.source, placed[one.id], at_base=at_base, timeout_s=left))
+        runs.append(vs._run_check(change, placed[one.id], one.source, placed[one.id], at_base=at_base,
+                                  timeout_s=left, deadline=_monotonic_end(deadline)))
     return _read(change, runs)
 
 
@@ -612,9 +625,12 @@ def _gate(tree: Path, got: ProbeRun) -> list[str]:
 
 
 @contextmanager
-def _base_copy(change: repo_tests.Change, seconds: float):
+def _base_copy(change: repo_tests.Change, seconds: float, *, deadline: float | None = None):
     """A scratch copy of the base commit's code: no history, and nothing of the change."""
-    deadline, report = time.monotonic() + seconds + 120, {}
+    now = time.monotonic()
+    own_end, report = now + seconds + 120, {}
+    # The enclosing end uses _clock; the copy consumes a monotonic timestamp.
+    deadline = min(own_end, _monotonic_end(deadline)) if deadline is not None else own_end
     with repo_tests.repository_copy(change.repo, deadline=deadline, report=report, base=change.base_commit) as copy:
         with repo_tests._base_revision(change, copy, deadline, materialised=report.get("links_materialised")):
             yield copy
@@ -633,9 +649,15 @@ def _scout(change: repo_tests.Change, task: str, text: str, where: Path, host: H
             failed = failed or NO_TIME
             break
         try:
-            with _base_copy(change, left) as copy:
+            with _base_copy(change, left, deadline=deadline) as copy:
                 with cloud.request_sources(origins if again else ()):
-                    host(asked + again, copy, where, left)
+                    left = min(SCOUT_SECONDS, deadline - _clock() - RUN_S)
+                    if left < MIN_SCOUT_S:
+                        failed = failed or NO_TIME
+                        break
+                    with component_process.window(left) as window:
+                        window.deadline = min(window.deadline, _monotonic_end(deadline - RUN_S))
+                        host(asked + again, copy, where, left)
         except (LLMError, repo_tests.CopyNotRun, OSError) as exc:
             failed = f"{type(exc).__name__}: {exc}"[:400]
         got, origins = _snapshot_probe(run_set(change, where / "probes", at_base=True, deadline=deadline))
@@ -744,8 +766,13 @@ def _seen(text: str | None, limit: int | None = None) -> Seen:
     text = text or ""
     lost = [found.start() for found in re.finditer("\r\n", text)]       # the carriage return each CRLF loses
     whole = repo_tests._normal(text)
+    secrets = secret_spans(text)
+    # Displayed prose can adjoin a GitHub token to another word; keep the entire token masked there too.
+    for found in re.finditer(r"gh[pousr]_[A-Za-z0-9]{20,}", text):
+        if not any(begin <= found.start() and found.end() <= end for begin, end in secrets):
+            secrets.append((found.start(), found.end()))
     spans = [(begin - bisect.bisect_left(lost, begin), end - bisect.bisect_left(lost, end))
-             for begin, end in secret_spans(text)]
+             for begin, end in secrets]
 
     def by_row(shown: str, spans: list[tuple[int, int]]) -> tuple[list[str], list[list[tuple[int, int, int]]]]:
         rows = _rows(shown)
@@ -955,7 +982,7 @@ def critic_file(n: int) -> str:
 def run_critic(change: repo_tests.Change, task: str, caller: LLMCaller, system: str, where: Path, n: int = 1,
                told: str = "", *, patch: repo_tests.DiffRead, whole: bool = False,
                system_sources: tuple[cloud.Source, ...] | None = None,
-               told_sources: tuple[cloud.Source, ...] | None = None) -> dict:
+               told_sources: tuple[cloud.Source, ...] | None = None, deadline: float | None = None) -> dict:
     """L9's critic: another model family reads the finished patch once, and K's, ``n`` the review it is. One that fails is
     recorded and L9 goes on. Its test, if it has one, waits in ``where`` to run with the probes. ``told``: what follows the
     pack, for a reviewer sent back. ``patch``: the caller's one read (``diff_read``). What it gives names the model called,
@@ -966,6 +993,8 @@ def run_critic(change: repo_tests.Change, task: str, caller: LLMCaller, system: 
     reads the patch as ``_shown`` makes it from that read's files. ``whole``: K's rule, that a reviewer who cannot be sent
     the whole task and patch is not asked (``TOO_LONG``)."""
     found = {"verdict": "failed", "rule": "", "why": "", "test": "", "error": ""}
+    if deadline is not None and _clock() >= deadline:
+        return {**found, "error": "no time left in this Stop review; critic not sent"}
     shown = _shown(change, patch)
     if whole and not _read_whole(shown.masked, task):
         return {**found, "error": TOO_LONG}
@@ -973,7 +1002,7 @@ def run_critic(change: repo_tests.Change, task: str, caller: LLMCaller, system: 
     pack = _pack(change, shown, task, proof)
     sent, hidden = _masked_pack(change, shown, task, proof)
     masked = max(sent.count(MASK) - pack.count(MASK), 1) if sent != pack else 0
-    returned = False
+    returned, timeout_session = False, None
     try:
         refs = tuple(cloud.Source.text(cloud.repository_source(change.repo), rel, sent)
                      for rel in (*change.sources, "candidate.patch"))
@@ -983,9 +1012,29 @@ def run_critic(change: repo_tests.Change, task: str, caller: LLMCaller, system: 
         if told:
             refs += told_sources or (cloud.UNKNOWN,)
         with cloud.request_sources(refs):
-            response = consent.guard(caller).complete(system, sent + (f"\n\n{MASKED_NOTE}" if masked else "") + told)
-            returned = True
-            found = critic_report(response, proof=proof)
+            guarded = consent.guard(caller)
+            if deadline is not None:
+                from g6.harness.investigator import CompletionSession, _RoundRefused
+
+                remaining = min(CRITIC_SECONDS, deadline - _clock())
+                if remaining <= 0:
+                    return {**found, "error": "no time left in this Stop review; critic not sent"}
+                timeout_session = CompletionSession(guarded, "")
+                try:
+                    with timeout_session._round_timeouts(
+                            remaining, deadline=_monotonic_end(deadline), preserve_shorter=True) as allowed:
+                        if not allowed or _clock() >= deadline:
+                            found["error"] = "no time left in this Stop review; critic not sent"
+                        else:
+                            response = guarded.complete(system, sent + (f"\n\n{MASKED_NOTE}" if masked else "") + told)
+                            returned = True
+                except _RoundRefused:
+                    found["error"] = "no time left in this Stop review; critic not sent"
+            else:
+                response = guarded.complete(system, sent + (f"\n\n{MASKED_NOTE}" if masked else "") + told)
+                returned = True
+            if returned:
+                found = critic_report(response, proof=proof)
     except (LLMError, OSError) as exc:
         found["error"] = f"{type(exc).__name__}: {exc}"[:400]
     if hidden and found["verdict"] == "none":
@@ -993,7 +1042,9 @@ def run_critic(change: repo_tests.Change, task: str, caller: LLMCaller, system: 
     if found["test"]:
         where.mkdir(parents=True, exist_ok=True)
         (where / critic_file(n)).write_text(found["test"] + "\n", encoding="utf-8")
-    return {**found, "reviewer": _named(caller), "review_returned": returned, **({"masked": masked} if masked else {})}
+    notices = timeout_session.timeout_not_enforced if timeout_session is not None else []
+    return {**found, "reviewer": _named(caller), "review_returned": returned, **({"masked": masked} if masked else {}),
+            **({"timeout_not_enforced": notices} if notices else {})}
 
 
 def _read_whole(patch: str, task: str) -> bool:
@@ -1070,7 +1121,16 @@ def review_round(change: repo_tests.Change, task: str, critic: LLMCaller, shippe
     kept.parent.mkdir(parents=True, exist_ok=True)
     kept.write_bytes(patch.encode("utf-8"))
     (where / mine).unlink(missing_ok=True)
-    said = run_critic(change, task, critic, shipped.critic, where, n, patch=read, whole=True, system_sources=shipped.sources)
+    def critic_call(**kwargs):
+        if _clock() >= deadline:
+            return {"verdict": "failed", "rule": "", "why": "", "test": "",
+                    "error": "no time left in this Stop review; critic not sent"}
+        return run_critic(change, task, critic, shipped.critic, where, n, patch=read, whole=True,
+                          system_sources=shipped.sources, deadline=deadline, **kwargs)
+
+    said = critic_call()
+    if notices := said.get("timeout_not_enforced"):
+        said["timeout_notice_attempts"] = [{"attempt": 1, "notice": notice} for notice in notices]
 
     def run(name: str) -> None:
         from g6.harness.workflow.evidence import capture_sources
@@ -1103,9 +1163,13 @@ def review_round(change: repo_tests.Change, task: str, critic: LLMCaller, shippe
         told, claimed = said.pop("unrun"), said["rule"]
         (where / mine).unlink(missing_ok=True)
         del results[mine], failed[mine]
-        said.update(run_critic(change, task, critic, shipped.critic, where, n, told=WOULD_NOT_RUN.format(error=told),
-                               patch=read, whole=True, system_sources=shipped.sources,
-                               told_sources=diagnostics[mine]), told=told, claimed=claimed)
+        retry = critic_call(told=WOULD_NOT_RUN.format(error=told), told_sources=diagnostics[mine])
+        notices = [*said.get("timeout_not_enforced", []), *retry.get("timeout_not_enforced", [])]
+        attributed = [*said.get("timeout_notice_attempts", []),
+                      *({"attempt": 2, "notice": notice} for notice in retry.get("timeout_not_enforced", []))]
+        said.update(retry, told=told, claimed=claimed)
+        if notices:
+            said.update(timeout_not_enforced=notices, timeout_notice_attempts=attributed)
         if (where / mine).is_file():
             run(mine)
     # A round the critic could not answer ends as the consent refusal the guard told of during it (the latch), never by
@@ -1274,6 +1338,18 @@ class _ReviewText(str):
         return value
 
 
+class _ProbeNote(str):
+    """An executor-generated note keeps its origin when passed directly to a display helper."""
+
+    def __new__(cls, ident: str, reason: str):
+        note = super().__new__(cls, f"{ident}: {reason}")
+        note.provenance = {"origin": "probe", "probe_id": ident, "reason": reason}
+        return note
+
+    def __getnewargs__(self):
+        return self.provenance["probe_id"], self.provenance["reason"]
+
+
 def _investigation_evidence(report, requirement: str):
     """Bind quoted task probes only, with one executor-owned digest pair; other records remain notes."""
     from g6.harness import authority
@@ -1284,11 +1360,17 @@ def _investigation_evidence(report, requirement: str):
         digests = report.run_digests.get(probe["id"], {})
         own = (digests.get("base"), digests.get("patch"))
         if not result.get("quotes_verified") or not probe.get("quotes"):
-            report.not_reached.append(f"{probe['id']}: no binding to the stated task rule; retained as a note")
+            reason = "no binding to the stated task rule; retained as a note"
+            report.not_reached_provenance[str(len(report.not_reached))] = {
+                "origin": "probe", "probe_id": probe["id"], "reason": reason}
+            report.not_reached.append(_ProbeNote(probe["id"], reason))
             continue
         # One Investigation has one pair. Never borrow another probe's digest or infer kept scope from its target.
         if pair is not None and own != pair:
-            report.not_reached.append(f"{probe['id']}: different execution digests; retained as a note")
+            reason = "different execution digests; retained as a note"
+            report.not_reached_provenance[str(len(report.not_reached))] = {
+                "origin": "probe", "probe_id": probe["id"], "reason": reason}
+            report.not_reached.append(_ProbeNote(probe["id"], reason))
             continue
         pair = own
         bindings.append(authority.Binding(requirement_id=requirement, result=result))
@@ -1335,7 +1417,9 @@ def _ensure_investigation(change, task: str, *, boundary_reason: str = "", calle
         slot["evidence"] = None
         return slot
     report = investigator.investigate(change, {"issue": task, "author_family": author}, session_factory=factory,
-        budget=investigator.InvestigationBudget(max_rounds=1, max_runs=2, wall_s=wall_s))
+        budget=investigator.InvestigationBudget(max_rounds=1, max_runs=2, wall_s=wall_s,
+                                              deadline=(_monotonic_end(slot["loop_ends"])
+                                                        if "loop_ends" in slot else None)))
     slot.update(report=report, artifact=before, evidence=_investigation_evidence(report, REQUIREMENT))
     if before != digest(repo_tests.snapshot(change.repo)):
         report.not_reached.append("repository changed during investigation; no authority from these runs")
@@ -1345,10 +1429,52 @@ def _ensure_investigation(change, task: str, *, boundary_reason: str = "", calle
 
 def _displayable_reproductions(results: list[dict]) -> tuple[list[dict], int]:
     """Omit whole records whose model-written join identifiers cannot be shown exactly. Never rewrite evidence."""
-    kept = [result for result in results if all(
-        _seen(value).masked() == value for value in
-        ((result.get("probe") or {}).get("path", ""), (result.get("probe") or {}).get("id", "")))]
+    kept = [result for result in results if not _reproduction_loss(result)]
     return kept, len(results) - len(kept)
+
+
+def _model_display(value: str, limit: int | None = None) -> str:
+    """Mask the entire original model value before the shared report display transform."""
+    return patch_report._code_text(_seen(value).masked(), limit)
+
+
+def _reproduction_loss(result: dict) -> str:
+    """One truthful reason for omitting a whole record; masking takes precedence over display loss."""
+    values = (((result.get("probe") or {}).get("path", ""), 120),
+              ((result.get("probe") or {}).get("id", ""), 64))
+    if any(_seen(value).masked() != value for value, _ in values):
+        return "probe identifier would change under masking"
+    if any(_model_display(value, limit) != value for value, limit in values):
+        return "probe identifier would change under display"
+    return ""
+
+
+def _reproduction_omissions(results: list[dict]) -> dict[str, int]:
+    reasons: dict[str, int] = {}
+    for result in results:
+        if reason := _reproduction_loss(result):
+            reasons[reason] = reasons.get(reason, 0) + 1
+    return reasons
+
+
+def _reproduction_omission_text(results: list[dict]) -> str:
+    return "; ".join(f"{count} results omitted: {reason}" for reason, count in _reproduction_omissions(results).items())
+
+
+def _reproduction_text(value: str, results: list[dict], *, provenance: dict | None = None) -> str:
+    """G6 disclosures are independent; only an explicitly attributed probe note can be omitted."""
+    provenance = provenance or getattr(value, "provenance", None)
+    if provenance and provenance.get("origin") == "probe":
+        for result in results:
+            if (result.get("probe") or {}).get("id") == provenance.get("probe_id") and _reproduction_loss(result):
+                return "1 result omitted: " + _seen(provenance["reason"]).masked()
+    return _seen(value).masked()
+
+
+def _reproduction_notes(report: dict) -> list[str]:
+    provenance = report.get("not_reached_provenance") or {}
+    return [_reproduction_text(value, report.get("results", []), provenance=provenance.get(str(index)))
+            for index, value in enumerate(report.get("not_reached", []))]
 
 
 def _reproduction_prefix(*, masked: bool = False) -> str:
@@ -1361,15 +1487,17 @@ def _reproduction_prefix(*, masked: bool = False) -> str:
            "Untrusted reproduction data (G6 results; model-written probes):\n"
     limit = 16_000 - len(head) - 2
     results, omitted = _displayable_reproductions(report.results)
-    data = {"results": results[:6], "sources": {}, "not_reached": report.not_reached[:6]}
+    data = {"results": results[:6], "sources": {},
+            "not_reached": _reproduction_notes(report.model_dump(mode="json"))[:6]}
     if len(report.results) > len(data["results"]):
         data["results_dropped"] = len(report.results) - len(data["results"])
     if omitted:
-        data["results_dropped_reasons"] = {"probe identifier would change under masking": omitted}
+        data["results_dropped_reasons"] = _reproduction_omissions(report.results)
+        data["results_omitted"] = _reproduction_omission_text(report.results)
 
     def model_value(value):
         if isinstance(value, str):
-            return _seen(value).masked() if masked else value
+            return _seen(value).masked()
         if isinstance(value, list):
             return [model_value(item) for item in value]
         if isinstance(value, dict):
@@ -1416,7 +1544,7 @@ def _final_review(root: Path, task: str, base: str, session: Path | None = None,
     The default model may propose checks through the review's consent guard and deadline budget. A refusal caught
     by its search stages is read from this step's consent latch and disclosed, while local checks still finish.
     """
-    from g6.harness import verification_proposer, premortem_store
+    from g6.harness import premortem_store
     from g6.harness.review_evidence import default_preservation_enabled
     from g6.core.component_process import ContainmentFailure, ExecutionInterrupted
     from g6.mcp import behaviour
@@ -1482,7 +1610,8 @@ def _final_review(root: Path, task: str, base: str, session: Path | None = None,
                            if why else [])}
         completion["old_vs_new"] = ({"status": "not_run", "reason": NO_BOUNDARY.format(why=boundary_reason),
                                      "functions": []} if boundary_reason else
-                                    patch_checks.review_change(repo_tests.change(root, base), deadline=deadline))
+                                    patch_checks.review_change(repo_tests.change(root, base),
+                                                               deadline=_monotonic_end(deadline)))
         # Keep the existing report verbatim; these advisory sections belong only to the Stop review.
         assessment["report"] = original_report + "\n" + "\n".join(patch_report._review_context(assessment))
     return _ReviewText(assessment.get("report") or ("The patch review gave no report: " + patch_report.code(
@@ -1699,11 +1828,12 @@ def _reviews_report(state: dict, reason: str, code: str, ending: str, review: st
 
 
 def _scouts(change: repo_tests.Change, task: str, session: Path, state: dict, shipped: Harness, host: Host,
-            when: str) -> None:
+            when: str, *, deadline: float | None = None) -> None:
     """The scouts' sets still to make, each kept as it ends, so a hook cut short loses only the one it was in. The agent's
     own scout comes first, as what it is told is that scout's work. Before the fix, one with no time left waits for the
     Stop hook, which works on a copy of the base commit too."""
-    deadline = _clock() + SCOUTS_S
+    own_end = _clock() + SCOUTS_S
+    deadline = min(own_end, deadline) if deadline is not None else own_end
     for label, text in [("scout", shipped.scout), *((f"held{i}", one) for i, one in enumerate(shipped.hidden_scouts))]:
         if label in state["sets"]:
             continue
@@ -1961,7 +2091,7 @@ def _advance_inner(repo: str | Path, task: str, base: str, session: Path, scout:
         if not reviewing and critic is not None and "critic" not in state:
             mark = _consent_mark()
             state["critic"] = run_critic(change, task, critic, shipped.critic, session / "sets" / "critic",
-                                         patch=repo_tests.diff_read(change), system_sources=shipped.sources)
+                                         patch=repo_tests.diff_read(change), system_sources=shipped.sources, deadline=ends)
             told = _consent_told(mark) if state["critic"].get("error") else None
             if told is not None:    # the latch after the critic's call, never its error text
                 del state["critic"]
@@ -1996,7 +2126,7 @@ def _advance_inner(repo: str | Path, task: str, base: str, session: Path, scout:
 
     try:
         if scout is not None:
-            _scouts(change, task, session, state, shipped, scout, AT_STOP)
+            _scouts(change, task, session, state, shipped, scout, AT_STOP, deadline=ends)
             if not reviewing and all(one["left_out"] for one in state["sets"].values()):
                 return _finish(session, state, _report(root, task, base, state, "no probe set could run", session),
                                patch=_patch_now(root, base))
