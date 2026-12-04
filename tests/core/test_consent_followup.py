@@ -1935,6 +1935,12 @@ PATH_PLACES = {
     # the skill installer's repair 1 (PR #31): recovery reads a retained journal's destination
     ("skills/install.py", "recover_installs"): (NOT_IMPORT, 1, "a retained install journal's destination, refused when "
                                                                 "not absolute"),
+    # the 0.4.0 release candidate's merges: the clarity port's rooted references (38cda165) and the workflow record's
+    # cleanup of pre-upgrade records (f9ac73ce); each checks a path a caller or a record names, none builds an import path
+    ("coding_agent_gate/references.py", "check_references"): (NOT_IMPORT, 1, "a cited file reference, refused when "
+                                                                              "absolute or climbing out"),
+    ("harness/workflow/record.py", "legacy_project_id"): (NOT_IMPORT, 1, "a repository path, read as given or from the "
+                                                                          "current folder, for the old record id"),
     ("mcp/improve.py", "_stands_alone"): (THE_RULE, 2, "names the two predicates it does not use, and why"),
     ("mcp/improve.py", "_import_path"): (BY_RULE, 1, "the server's one root as an absolute argument"),
     ("mcp/improve.py", "<module>"): (FROM_RULE, 3, "the bootstrap inserts the exact roots from its list argument"),

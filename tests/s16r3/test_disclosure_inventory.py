@@ -51,7 +51,10 @@ def test_all_receipt_consumers_render_snapshots_and_no_live_receipt_checks_remai
         'completion_hook.py:_task'}
     assert {site for site, calls in found.items() if 'write_retained' in calls} == {
         'completion_loop.py:_save', 'review_loop.py:_asked', 'digest.py:write',
-        'completion_hook.py:_record', 'completion_hook.py:_again', 'completion_hook.py:on_prompt',
+        'completion_hook.py:_record', 'completion_hook.py:_again',
+        # ed652bc3: on_prompt's write of the joined task to task.json moved, unchanged, into _prompt_dispatch, which
+        # holds the session's one-prompt lock around it
+        'completion_hook.py:_prompt_dispatch',
          'probe_custody.py:_publish'}
     planted = tmp_path / 'new.py'
     planted.write_text('def late(value):\n    refs = alias.output_sources(value)\n    return str(value), refs\n')
