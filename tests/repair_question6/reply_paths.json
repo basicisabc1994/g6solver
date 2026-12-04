@@ -1235,7 +1235,8 @@
     ],
     "_pytest_argument": [
       "value",
-      "\"'\" + value.replace(\"'\", \"''\") + \"'\" if os.name == 'nt' else shlex.quote(value)"
+      "\"'\" + re.sub(\"['‘’‚‛]\", lambda match: match[0] * 2, value) + \"'\"",
+      "shlex.quote(value)"
     ],
     "_pytest_argument/branches": [
       "if re.fullmatch('[A-Za-z0-9_@%+=:,./-]+', value)",

@@ -324,6 +324,7 @@ def test_stop_run_set_carries_its_end(world, tmp_path, monkeypatch):
     (folder / "test_rule.py").write_text("def test_rule():\n    assert True\n", encoding="utf-8")
     now, deadlines = [100.0], []
     monkeypatch.setattr(loop, "_clock", lambda: now[0])
+    monkeypatch.setattr(loop.time, "monotonic", lambda: 10_000 + now[0])
     original = vs._run_check
 
     def run(*a, **kw):
@@ -332,4 +333,4 @@ def test_stop_run_set_carries_its_end(world, tmp_path, monkeypatch):
 
     monkeypatch.setattr(vs, "_run_check", run)
     loop.run_set(world.change, folder, at_base=True, deadline=125.0)
-    assert deadlines == [125.0]
+    assert deadlines == [10_125.0]  # The same physical end in the consumer's clock origin.

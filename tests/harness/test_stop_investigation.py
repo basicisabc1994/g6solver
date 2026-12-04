@@ -169,6 +169,10 @@ def test_final_review_has_its_own_reserve_after_investigation(tmp_path, monkeypa
     now, calls, deadlines = [100.0], [], []
     monkeypatch.setattr(keys, "read", lambda: {})
     monkeypatch.setattr(loop, "_clock", lambda: now[0])
+    # LEAD NOTE 2026-12-05 (ruling T1 of follow-up review 3): this fake clock stands for both the loop clock and
+    # time.monotonic, as in production where completion_loop._clock IS time.monotonic, so the conversion is the
+    # identity here; tests/_review_w3fur3/test_clock_*.py cover the conversion between different origins.
+    monkeypatch.setattr(loop, "_monotonic_end", lambda end: end)
     monkeypatch.setattr(loop.repo_tests, "snapshot", lambda *a: {"calc.py": "same"})
     monkeypatch.setattr(loop.repo_tests, "change", lambda *a: SimpleNamespace(repo=tmp_path))
     monkeypatch.setattr(defaults, "default_critic", lambda: object())
@@ -479,6 +483,10 @@ def test_stop_allowance_starts_at_entry_and_retains_fresh_final_review(
     change = SimpleNamespace(repo=tmp_path, sources=("calc.py",))
     monkeypatch.setattr(keys, "read", lambda: {})
     monkeypatch.setattr(loop, "_clock", lambda: now[0])
+    # LEAD NOTE 2026-12-05 (ruling T1 of follow-up review 3): this fake clock stands for both the loop clock and
+    # time.monotonic, as in production where completion_loop._clock IS time.monotonic, so the conversion is the
+    # identity here; tests/_review_w3fur3/test_clock_*.py cover the conversion between different origins.
+    monkeypatch.setattr(loop, "_monotonic_end", lambda end: end)
 
     def load(*args):
         if preparation_stage == "load":

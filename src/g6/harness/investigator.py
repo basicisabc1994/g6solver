@@ -625,7 +625,7 @@ def _public_text(value: str, roots=(), *, scrub: bool = True) -> str:
 
 
 def _bounded_text(value, limit: int, roots=()) -> str:
-    return _public_text(str(value)[:limit], roots)[:limit]
+    return _public_text(str(value), roots)[:limit]
 
 
 def _copy_visible(change, one: repo_tests.FileRead) -> bool:
@@ -692,7 +692,7 @@ def _refuse(report: InvestigationReport, number: int, reason: str, raw=None):
     row = {"round": number}
     for name, value, limit in (("id", raw.get("id", ""), 64), ("path", raw.get("path", ""), 300),
                                ("reason", reason, MAX_REASON_CHARS)):
-        plain = str(value)[:limit]
+        plain = str(value)
         if name in ("id", "path") and re.match(r"(?:[A-Za-z]:|[/\\])", plain):
             plain = "[LOCAL PATH]"
         masked = _public_text(plain)

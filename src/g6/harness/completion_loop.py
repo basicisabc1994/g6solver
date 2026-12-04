@@ -586,6 +586,13 @@ def _snapshot_probe(value):
         raise json.JSONDecodeError("a JSON record exceeds decoder limits", "", 0) from None
 
 
+def _monotonic_end(end: float) -> float:
+    """Translate a loop-clock end without extending it by clock sampling time."""
+    mono_now = time.monotonic()
+    left = end - _clock()
+    return mono_now + left
+
+
 def run_set(change: repo_tests.Change, probes: Path, *, at_base: bool, deadline: float, only: str = "") -> ProbeRun:
     """The probes in ``probes`` (``only`` that file, if named) on the tree or at the base commit: each file in its own confined
     copy, with no network. A file with no time left before ``deadline`` is not started, so the set is unusable and says
@@ -600,7 +607,7 @@ def run_set(change: repo_tests.Change, probes: Path, *, at_base: bool, deadline:
             runs.append({"verdict": "timed_out", "said": "G6's time for this hook ran out before this file ran"})
             break
         runs.append(vs._run_check(change, placed[one.id], one.source, placed[one.id], at_base=at_base,
-                                  timeout_s=left, deadline=deadline))
+                                  timeout_s=left, deadline=_monotonic_end(deadline)))
     return _read(change, runs)
 
 
@@ -623,7 +630,7 @@ def _base_copy(change: repo_tests.Change, seconds: float, *, deadline: float | N
     now = time.monotonic()
     own_end, report = now + seconds + 120, {}
     # The enclosing end uses _clock; the copy consumes a monotonic timestamp.
-    deadline = min(own_end, now + (deadline - _clock())) if deadline is not None else own_end
+    deadline = min(own_end, _monotonic_end(deadline)) if deadline is not None else own_end
     with repo_tests.repository_copy(change.repo, deadline=deadline, report=report, base=change.base_commit) as copy:
         with repo_tests._base_revision(change, copy, deadline, materialised=report.get("links_materialised")):
             yield copy
@@ -649,7 +656,7 @@ def _scout(change: repo_tests.Change, task: str, text: str, where: Path, host: H
                         failed = failed or NO_TIME
                         break
                     with component_process.window(left) as window:
-                        window.deadline = min(window.deadline, time.monotonic() + (deadline - _clock() - RUN_S))
+                        window.deadline = min(window.deadline, _monotonic_end(deadline - RUN_S))
                         host(asked + again, copy, where, left)
         except (LLMError, repo_tests.CopyNotRun, OSError) as exc:
             failed = f"{type(exc).__name__}: {exc}"[:400]
@@ -1015,7 +1022,7 @@ def run_critic(change: repo_tests.Change, task: str, caller: LLMCaller, system: 
                 timeout_session = CompletionSession(guarded, "")
                 try:
                     with timeout_session._round_timeouts(
-                            remaining, deadline=deadline, preserve_shorter=True) as allowed:
+                            remaining, deadline=_monotonic_end(deadline), preserve_shorter=True) as allowed:
                         if not allowed or _clock() >= deadline:
                             found["error"] = "no time left in this Stop review; critic not sent"
                         else:
@@ -1122,6 +1129,8 @@ def review_round(change: repo_tests.Change, task: str, critic: LLMCaller, shippe
                           system_sources=shipped.sources, deadline=deadline, **kwargs)
 
     said = critic_call()
+    if notices := said.get("timeout_not_enforced"):
+        said["timeout_notice_attempts"] = [{"attempt": 1, "notice": notice} for notice in notices]
 
     def run(name: str) -> None:
         from g6.harness.workflow.evidence import capture_sources
@@ -1154,8 +1163,13 @@ def review_round(change: repo_tests.Change, task: str, critic: LLMCaller, shippe
         told, claimed = said.pop("unrun"), said["rule"]
         (where / mine).unlink(missing_ok=True)
         del results[mine], failed[mine]
-        said.update(critic_call(told=WOULD_NOT_RUN.format(error=told), told_sources=diagnostics[mine]),
-                    told=told, claimed=claimed)
+        retry = critic_call(told=WOULD_NOT_RUN.format(error=told), told_sources=diagnostics[mine])
+        notices = [*said.get("timeout_not_enforced", []), *retry.get("timeout_not_enforced", [])]
+        attributed = [*said.get("timeout_notice_attempts", []),
+                      *({"attempt": 2, "notice": notice} for notice in retry.get("timeout_not_enforced", []))]
+        said.update(retry, told=told, claimed=claimed)
+        if notices:
+            said.update(timeout_not_enforced=notices, timeout_notice_attempts=attributed)
         if (where / mine).is_file():
             run(mine)
     # A round the critic could not answer ends as the consent refusal the guard told of during it (the latch), never by
@@ -1404,7 +1418,8 @@ def _ensure_investigation(change, task: str, *, boundary_reason: str = "", calle
         return slot
     report = investigator.investigate(change, {"issue": task, "author_family": author}, session_factory=factory,
         budget=investigator.InvestigationBudget(max_rounds=1, max_runs=2, wall_s=wall_s,
-                                              deadline=slot.get("loop_ends")))
+                                              deadline=(_monotonic_end(slot["loop_ends"])
+                                                        if "loop_ends" in slot else None)))
     slot.update(report=report, artifact=before, evidence=_investigation_evidence(report, REQUIREMENT))
     if before != digest(repo_tests.snapshot(change.repo)):
         report.not_reached.append("repository changed during investigation; no authority from these runs")
@@ -1594,7 +1609,8 @@ def _final_review(root: Path, task: str, base: str, session: Path | None = None,
                            if why else [])}
         completion["old_vs_new"] = ({"status": "not_run", "reason": NO_BOUNDARY.format(why=boundary_reason),
                                      "functions": []} if boundary_reason else
-                                    patch_checks.review_change(repo_tests.change(root, base), deadline=deadline))
+                                    patch_checks.review_change(repo_tests.change(root, base),
+                                                               deadline=_monotonic_end(deadline)))
         # Keep the existing report verbatim; these advisory sections belong only to the Stop review.
         assessment["report"] = original_report + "\n" + "\n".join(patch_report._review_context(assessment))
     return _ReviewText(assessment.get("report") or ("The patch review gave no report: " + patch_report.code(

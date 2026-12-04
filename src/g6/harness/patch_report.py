@@ -179,7 +179,9 @@ def _pytest_argument(node: object) -> str:
     value = str(node)
     if re.fullmatch(r"[A-Za-z0-9_@%+=:,./-]+", value):
         return value
-    return "'" + value.replace("'", "''") + "'" if os.name == "nt" else shlex.quote(value)
+    if os.name == "nt":
+        return "'" + re.sub("['\u2018\u2019\u201a\u201b]", lambda match: match[0] * 2, value) + "'"
+    return shlex.quote(value)
 
 
 def _plain(node: object) -> str:
