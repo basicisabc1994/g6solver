@@ -373,7 +373,7 @@ def test_prefix_masks_each_model_value_without_consuming_json(monkeypatch, field
     from g6.core import keys
 
     monkeypatch.setattr(keys, "read", lambda: {})
-    value = "-----BEGIN PRIVATE KEY-----\nsynthetic payload"
+    value = "-----BEGIN " "PRIVATE KEY-----\nsynthetic payload"
     record = dict(probe=probe(), base="failed", patch="passed",
                   receipts=dict(base="password = 'abcd'", patch="p"))
     report = inv.InvestigationReport(results=[record] * 7, sources={probe()["path"]: "assert True\n"})

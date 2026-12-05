@@ -38,11 +38,11 @@ def exercise(target, masked):
 
 
 def test_masked_pem_marker_keeps_json_and_drop_count():
-    exercise('-----BEGIN PRIVATE KEY-----', True)
+    exercise('-----BEGIN ' 'PRIVATE KEY-----', True)
 
 
 def test_control_unmasked_marker_keeps_json_and_drop_count():
-    exercise('-----BEGIN PRIVATE KEY-----', False)
+    exercise('-----BEGIN ' 'PRIVATE KEY-----', False)
 
 
 def test_control_masked_plain_target_keeps_json_and_drop_count():

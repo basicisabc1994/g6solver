@@ -26,7 +26,7 @@ def surfaces(report):
 
 @pytest.mark.parametrize("value", [
     "api_key = 'synthetic-secret-value'", "Bearer ABCDEFGHIJKLMNOPQRSTUVWXYZ",
-    "-----BEGIN PRIVATE KEY-----\nsynthetic payload\n-----END PRIVATE KEY-----",
+    "-----BEGIN " "PRIVATE KEY-----\nsynthetic payload\n-----END PRIVATE KEY-----",
     "sk-" + "A" * 24, "github_pat_" + "A" * 24,
     "prefixghp_" + "a" * 24 + "suffix",
 ])

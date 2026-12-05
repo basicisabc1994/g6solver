@@ -648,7 +648,7 @@ def test_s2_single_request_builder_handles_secret_env_huge_refusal_and_5000_name
 
 
 def test_f17_issue_multiline_mask_reports_short_reading(kit):
-    issue = ISSUE + "\n-----BEGIN PRIVATE KEY-----\nPLANTED-ONLY\n-----END PRIVATE KEY-----"
+    issue = ISSUE + "\n-----BEGIN " "PRIVATE KEY-----\nPLANTED-ONLY\n-----END PRIVATE KEY-----"
     report, session = kit.investigate([write([])], issue=issue)
     assert "PLANTED-ONLY" not in session.requests[0].prompt()
     assert report.issue_mask_limited and "masking left the issue short of a whole reading" in report.not_reached

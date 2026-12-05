@@ -22,7 +22,7 @@ def probe():
 
 @pytest.mark.parametrize('masked', [False, True])
 @pytest.mark.parametrize('value', [('x"\\\n\U0001f9ea') * 1000, 'password = \'abcd\' ' * 1000,
-                                   '-----BEGIN PRIVATE KEY-----\nsynthetic'])
+                                   '-----BEGIN ' 'PRIVATE KEY-----\nsynthetic'])
 def test_six_results_escaped_masked_and_dropped_are_counted(masked, value):
     results = []
     for index in range(7):

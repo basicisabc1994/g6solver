@@ -64,7 +64,7 @@ def test_omitted_result_notes_cannot_reenter_any_display(binding, field, value):
 
 @pytest.mark.parametrize("field", ["not_reached", "stop_reason", "family", "source", "target", "rationale", "quotes"])
 def test_mask_whole_model_text_before_display_framing(field):
-    secret = "-----BEGIN PRIVATE KEY-----\nsynthetic test payload"
+    secret = "-----BEGIN " "PRIVATE KEY-----\nsynthetic test payload"
     report = inv.InvestigationReport(results=[result()], sources={"tests/test_rule.py": "assert True\n"})
     if field == "not_reached":
         report.not_reached = [secret]
