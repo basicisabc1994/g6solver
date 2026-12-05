@@ -239,11 +239,15 @@ def ensure(store: ProjectStore, *, acc: Access | None = None) -> frozenset[str]:
 
 
 def _witness_holds(acc: Access, store: ProjectStore, edge: Edge, members: dict[str, Any], registrations: dict,
-                   documents: dict) -> bool:
+                   documents: dict, clock: Callable[[], datetime] = engine._utc) -> bool:
     member = members.get(edge.passage_id)
     if member is None:
         return False
     if member.uri not in documents:
+        # a source withdrawn while the traversal runs is not opened again (asked before every file it reads)
+        if may_use(store.registration(member.registration_id), clock()) \
+                or not engine.shared_with(acc, member.registration_id):
+            return False
         documents[member.uri], _ = engine._reread(acc.binding, registrations[member.registration_id], member)
         if documents[member.uri] is None:
             store.changed(member.registration_id, member.uri)
@@ -286,7 +290,7 @@ def traverse(acc: Access, start: str, relation: str, *, max_hops: int = 3, max_p
     documents: dict[str, Any] = {}
     usable = [e for e in edges if e.relation == relation and e.passage_id in members
               and allowed(nodes[e.subject]) and allowed(nodes[e.object])
-              and _witness_holds(acc, store, e, members, registrations, documents)]
+              and _witness_holds(acc, store, e, members, registrations, documents, clock)]
     def derive():
         out_of: dict[str, list[Edge]] = {}
         for edge in sorted(usable, key=lambda e: e.id):

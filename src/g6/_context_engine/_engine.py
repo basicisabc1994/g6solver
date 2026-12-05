@@ -527,9 +527,23 @@ def _route_hits(store: ProjectStore, request: SearchRequest, generation: Any, re
     return out
 
 
-def _fused(acc: Access, request: SearchRequest, *, clock: Clock, budget_tokens: int | None = None):
+def _withdrawn(report: BackendReport) -> BackendReport:
+    """A backend's report once a searched source was withdrawn before the reply: its counts covered that source."""
+    return report.model_copy(update={"searched": 0, **({"state": "partial", "reason": (
+        "a source was withdrawn during the search; its counts are not told")}
+        if report.state in ("answered", "empty") else {})})
+
+
+def _unshared(acc: Access, meta: dict[str, Any]) -> set[str]:
+    """The searched registrations this destination may no longer be told about (sharing withdrawn meanwhile)."""
+    return {rid for rid in meta["readable"] if not _granted(acc, rid)}
+
+
+def _fused(acc: Access, request: SearchRequest, *, clock: Clock, budget_tokens: int | None = None, _depth: int = 0):
     """The steps every passage search takes (the module docstring), over one or several routes; returns the store,
-    the narrowed access, the generation, the fusion, each item's consent source and what was denied or withheld."""
+    the narrowed access, the generation, the fusion, each item's consent source and what was denied or withheld.
+    A source withdrawn while the search ran is searched again without it, at the time of the check that saw it go,
+    so the counts and the order are those of the remaining scope; its denials are kept and it stays an origin."""
     from g6._context_engine._fuse import fuse
 
     store = ProjectStore(acc.binding)
@@ -592,8 +606,17 @@ def _fused(acc: Access, request: SearchRequest, *, clock: Clock, budget_tokens: 
         compared.append((report, kept, number))
     results = compared
     checkpoint("search:checked")
-    _, late = store.use(acc, list(usable), at=clock(), generation=generation.number)
+    checked_at = clock()
+    _, late = store.use(acc, list(usable), at=checked_at, generation=generation.number)
     denied.extend(late)
+    lost = set(readable) - set(scope_of(store, acc, checked_at)[0])
+    if lost and _depth < ROUNDS:   # a withdrawn source's words must not rank or count what is left
+        again = _fused(acc, request, clock=lambda: checked_at, budget_tokens=budget_tokens, _depth=_depth + 1)
+        if again[2] is not None:
+            again[5]["origins"] |= origins
+            again[5]["denied"] = list(dict.fromkeys([*again[5]["denied"], *(
+                d for d in _visible_denied(acc, denied) if d.registration_id in lost)]))
+        return again
     for gone in late:
         usable.pop(gone.passage_id, None)
     # Every ready route has the same rule: a window still occupied by denied hits cannot claim exhaustion.
@@ -617,7 +640,7 @@ def _fused(acc: Access, request: SearchRequest, *, clock: Clock, budget_tokens: 
     meta = {"withheld": tuple({"source": rid, "provider": acc.destination} for rid in sorted(withheld)),
             "denied": list(dict.fromkeys(_visible_denied(acc, denied))),
             "revisions": {rid: registrations[rid].authorisation_revision for rid in sorted(shown)},
-            "members": usable, "origins": origins}
+            "members": usable, "origins": origins, "readable": tuple(readable)}
     return store, acc, generation, fused, sources, meta
 
 
@@ -642,9 +665,11 @@ def search(acc: Access, request: SearchRequest, *, clock: Clock = _utc) -> tuple
                        cautions=[c for c in fused.cautions if all(p in shown for p in c["passages"])])
     if fused.refused:
         payload["refused"] = fused.refused
-    denied = tuple(dict.fromkeys([*meta["denied"], *_visible_denied(acc, late)]))
+    # a source unshared since the search: its denials are not told (asked again here) and no count covers it
+    denied = tuple(dict.fromkeys(_visible_denied(acc, [*meta["denied"], *late])))
+    backends = tuple(_incomplete(b) for b in fused.backends) if late else fused.backends
     response = SearchResponse(request=request, generation=generation.number,
-                              backends=tuple(_incomplete(b) for b in fused.backends) if late else fused.backends,
+                              backends=tuple(_withdrawn(b) for b in backends) if _unshared(acc, meta) else backends,
                               authorisation_revisions={r: v for r, v in meta["revisions"].items()
                                                        if r in {i.source for i in items}},
                               payload=payload, withheld=meta["withheld"], denied=denied)
@@ -676,10 +701,12 @@ def context(acc: Access, task: str, *, budget_tokens: int = 4000, routes: Sequen
     shown = {i.passage_id for i in items}
     from g6._context_engine._fuse import tokens_of
 
+    unshared = _unshared(acc, meta)   # a source unshared since the search: no count covers it, no denial of it
+    backends = [_incomplete(b) if late else b for b in fused.backends]
     body = {"task_sha256": sha256_hex(task), "generation": generation.number, "budget_tokens": budget_tokens,
             "items": [i.model_dump(mode="json") for i in items], "tokens": sum(tokens_of(i) for i in items),
             "omitted": fused.omitted + len(fused.items) - len(items), "refused": fused.refused,
-            "backends": [(_incomplete(b) if late else b).model_dump() for b in fused.backends],
+            "backends": [(_withdrawn(b) if unshared else b).model_dump() for b in backends],
             "groups": [list(g) for g in fused.groups if all(p in shown for p in g)],
             "cautions": [c for c in fused.cautions if all(p in shown for p in c["passages"])]}
     ident = "pack-" + sha256_hex(json.dumps(body, sort_keys=True, default=str))[:32] if items else ""
@@ -692,7 +719,7 @@ def context(acc: Access, task: str, *, budget_tokens: int = 4000, routes: Sequen
             store.depend(Dependent(kind="pack", ident=ident, registration_id=registration_id,
                                    passage_ids=tuple(i.passage_id for i in items if i.source == registration_id),
                                    generation=generation.number))
-    denied = list(dict.fromkeys([*meta["denied"], *_visible_denied(acc, late)]))
+    denied = list(dict.fromkeys(_visible_denied(acc, [*meta["denied"], *late])))
     return ({"pack": ident, **body, "withheld": list(meta["withheld"]), "denied": [d.model_dump() for d in denied]},
             _Origins((sources[i.passage_id] for i in items),
                      {*meta["origins"], *(d.registration_id for d in denied if d.registration_id)}))

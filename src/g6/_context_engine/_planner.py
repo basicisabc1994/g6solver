@@ -277,10 +277,14 @@ def run(acc: Access, query: str, needs: Sequence[str], *, limits: Limits = DEFAU
         asked = {"query": proposal["query"], "top_k": min(proposal.get("top_k", top_k), top_k),
                  "routes": tuple(r for r in proposal.get("routes", passage_routes) if r in passage_routes) or passage_routes}
     # the last check before anything is returned: a revoke or an expiry that arrived during the run is honoured
-    late = store.use(acc, list(items), at=clock(), generation=response.generation)[1] if items else []
+    walked = sorted({e["passage_id"] for p in paths for e in p["edges"]})   # paths found before the search, too
+    late = store.use(acc, [*items, *walked], at=clock(), generation=response.generation)[1] if items or walked else []
     for gone in late:
         items.pop(gone.passage_id, None)
         sources.pop(gone.passage_id, None)
+    gone_ids = {d.passage_id for d in late}
+    paths = [p for p in paths if not any(e["passage_id"] in gone_ids for e in p["edges"])]
+    path_sources = tuple(s for s in path_sources if s.item_id not in gone_ids)
     if late:
         stop = "refused"   # a source was withdrawn during the run: what is left says nothing about the needs it met
     kept: list[dict[str, Any]] = []
@@ -295,10 +299,13 @@ def run(acc: Access, query: str, needs: Sequence[str], *, limits: Limits = DEFAU
     shown = {i["passage_id"] for i in kept}
     cautioned = {p for c in response.payload.get("cautions", []) for p in c["passages"]}
     judged = []
+    # a route that did not search its whole scope (failed, partial, unavailable) cannot say a need is missing
+    incomplete = any(b.state not in ("answered", "empty") for b in response.backends)
     for need in declared:
         witnesses = _covered(need.text, kept)
         if not witnesses:
-            state = "unknown" if stop in ("budget", "unavailable", "refused") or response.withheld else "missing"
+            state = "unknown" if stop in ("budget", "unavailable", "refused") or response.withheld or incomplete \
+                else "missing"
         else:
             state = "conflicting" if set(witnesses) & cautioned else "found"
         judged.append(need.model_copy(update={"state": state, "witnesses": witnesses}))
