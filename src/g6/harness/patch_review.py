@@ -660,7 +660,18 @@ def _inputs(task, claim, tests, sources, timeout_s, requirements, intent=None, p
     if template_instances is not None and template_instances != []:
         from g6.harness import verification_search, verification_templates   # only for template instances
         try:
+            # G6's proposer names its instances in g6p-; a caller's may not take that namespace (rc030-mustclose#B6).
+            # The low-level parser admits it for G6's own instances, so the caller's are refused here, raw and as
+            # validated, before anything runs.
+            if isinstance(template_instances, (list, tuple)):
+                for index, item in enumerate(template_instances):
+                    data = item.model_dump() if isinstance(item, verification_templates.TemplateInstance) else item
+                    if verification_search.proposer_id(data.get("id") if isinstance(data, dict) else None):
+                        raise ValueError(f"template_instances.{index}: proposed check ids must be unique")
             instances = verification_templates.template_instances(template_instances, assessed)
+            for index, one in enumerate(instances):
+                if verification_search.proposer_id(one.id):
+                    raise ValueError(f"template_instances.{index}: proposed check ids must be unique")
         except ValueError as exc:
             refused = bad(str(exc))
             refused.help = getattr(exc, "help", "")

@@ -632,7 +632,7 @@ class Proposer:
         try:
             [check] = vs.proposed_checks([{"id": ident, "requirement_id": requirement, "intent": item["intent"],
                                            "file": f"test_g6_proposed_{index}.py", "source": item["source"],
-                                           "test": item.get("test", "")}], self.ids)
+                                           "test": item.get("test", "")}], self.ids, _proposer=True)
             placed = vs.placements(self.root, [check])
         except ValueError as exc:
             self._refused(FREE, requirement, f"it was refused: {exc}"[:400])
