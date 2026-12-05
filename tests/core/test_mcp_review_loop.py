@@ -80,7 +80,7 @@ class Rig:
         return subprocess.run(["git", "-C", str(self.repo), "-c", "user.name=t", "-c", "user.email=t@example.invalid", *args],
                               check=True, capture_output=True, text=True).stdout.strip()
 
-    def _run_check(self, change, placed, source, node, *, at_base, timeout_s, roots=()):
+    def _run_check(self, change, placed, source, node, *, at_base, timeout_s, roots=(), deadline=None):
         from tests.conftest import recorded_synthetic_check
         got = "failed" if self.failing else "passed"
         observed = f"{placed}::test_critic"
