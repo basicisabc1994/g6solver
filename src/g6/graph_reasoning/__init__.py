@@ -47,8 +47,10 @@ What it does, in process:
   engine ran, and why.
 
 Ops: ``reason`` (the interpretation, bounded), ``query`` (one atom's interval and the steps that set it), ``explain``
-(its derivation down to the facts, or why it stayed unknown) and ``check`` (the parse, safety, stratification and size
-report, nothing evaluated).
+(its derivation down to the facts, or why it stayed unknown), ``check`` (the parse, safety, stratification and size
+report, nothing evaluated) and ``cost`` (:mod:`g6.graph_reasoning.costs`: path totals and the cheapest route over edge
+costs that may be unknown; an unknown cost stays unknown, never zero or a guess, and a total through it is unknown
+unless its known lower bound already decides a limit).
 
 The best state is ``qualified-draft``. The interpretation is what your graph and rules say, not a proof a person has
 inspected, so nothing here is ``verified``. ``GraphReasoningBlock`` makes every op callable over MCP (``g6_invoke``);
@@ -70,6 +72,7 @@ Not ported from the archive's ``pyreason_mcp``, and why:
   static fixpoint over a fixed graph, and refuses what it does not read rather than ignoring it.
 """
 from g6.graph_reasoning import checks
+from g6.graph_reasoning.costs import cost
 from g6.graph_reasoning.envelope import Refusal, finish
 from g6.graph_reasoning.graph_reasoning_block import GraphReasoningBlock, GraphReasoningInput
 from g6.graph_reasoning.language import Model, parse_atom, parse_model
@@ -85,7 +88,7 @@ __g6_mitigates__: tuple[str, ...] = ("overstated_certainty", "contradictory_rule
 __g6_introduces__: tuple[str, ...] = ()
 
 __all__ = ["GraphReasoningBlock", "GraphReasoningInput", "GraphReasoningResult", "Model", "Refusal", "check_model",
-           "checks", "explain", "finish", "parse_atom", "parse_model", "query", "reason"]
+           "checks", "cost", "explain", "finish", "parse_atom", "parse_model", "query", "reason"]
 
 
 __g6_refusals__ = {
@@ -94,6 +97,8 @@ __g6_refusals__ = {
     "G6_E_GRAPH_REASONING_BAD_INTERVAL": "person",
     "G6_E_GRAPH_REASONING_CERTIFICATE_REFUTED": "person",
     "G6_E_GRAPH_REASONING_CONFLICT": "person",
+    "G6_E_GRAPH_REASONING_COSTS_KNOWN": "person",
+    "G6_E_GRAPH_REASONING_COST_UNKNOWN": "person",
     "G6_E_GRAPH_REASONING_ENGINES_DISAGREE": "person",
     "G6_E_GRAPH_REASONING_ENGINE_ANSWER": "person",
     "G6_E_GRAPH_REASONING_ENGINE_ERROR": "person",

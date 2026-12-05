@@ -484,6 +484,7 @@
     "op:formal/unsat_core": {"agent_facing": true, "route": "discover", "since": "0.1.0"},
     "op:goal_engine/propose_goal_tree": {"agent_facing": true, "route": "discover", "since": "0.3.0"},
     "op:graph_reasoning/check": {"agent_facing": true, "route": "rules", "since": "0.1.0"},
+    "op:graph_reasoning/cost": {"agent_facing": true, "route": "rules", "since": "0.4.0"},
     "op:graph_reasoning/explain": {"agent_facing": true, "route": "rules", "since": "0.1.0"},
     "op:graph_reasoning/query": {"agent_facing": true, "route": "rules", "since": "0.1.0"},
     "op:graph_reasoning/reason": {"agent_facing": true, "route": "rules", "since": "0.1.0"},
