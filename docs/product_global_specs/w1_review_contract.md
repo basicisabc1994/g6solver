@@ -48,7 +48,7 @@ not replace running the acceptance tests.
 Preservation support is not task correctness. An incomplete implementation can
 preserve old tests. Selection does not prove exercise; code-loading observations
 are required and still do not prove behavioral coverage. These are scoped review
-readings, not a verified certificate or permission to merge.
+readings, not a certificate or permission to merge.
 
 The remaining W1 mechanisms must retain these limits:
 

@@ -84,7 +84,11 @@ def test_unknown_recipient_cannot_be_granted_through_the_dialog(tmp_path, monkey
             pytest.fail('an unnamed recipient must never be offered for consent')
 
     result = asyncio.run(request_grant(SimpleNamespace(session=Session()), 'fixture:rewrite', 'cloud:unknown'))
-    assert result == {'status': 'invalid', 'code': 'G6_E_CLOUD_CONSENT_INPUT'}
+    # LEAD NOTE (rc040 tipfix, B9a): c39b6eb6 adds one reply field, `message`, naming the valid provider ids
+    # (additive). Status and code are unchanged, no dialog opens and nothing is granted.
+    assert {k: v for k, v in result.items() if k != 'message'} == {'status': 'invalid',
+                                                                  'code': 'G6_E_CLOUD_CONSENT_INPUT'}
+    assert set(result) <= {'status', 'code', 'message'} and 'cloud:unknown' not in result.get('message', '')
     assert cloud.grants() == []
 
 
@@ -188,6 +192,10 @@ def test_k_keeps_the_earlier_boundary_refusal(tmp_path, monkeypatch):
     monkeypatch.setattr(loop, '_write_row', lambda *a: None)
     monkeypatch.setattr(loop.proposer, 'boundary', lambda *a: 'boundary unavailable')
     monkeypatch.setattr(loop, '_scouts_chosen', lambda: False)
+    # LEAD NOTE (rc040 tipfix, B9b): wave 1 (50c392ae) runs the model-free review before this refusal; it reads
+    # the diff and calls _final_review, so both stand in here. The refusal asserted below is unchanged.
+    monkeypatch.setattr(loop.repo_tests, 'diff_text', lambda *a: 'patch')
+    monkeypatch.setattr(loop, '_final_review', lambda *a, **k: 'model-free review')
     from g6.core.host_models import CodexCaller
     (tmp_path / 'session').mkdir()
     result = loop._advance(tmp_path, 'task', 'base', tmp_path / 'session', None, CodexCaller(), '', True, '')

@@ -184,14 +184,19 @@ def test_f1_the_stop_review_that_says_model_free_asks_no_model(tmp_path, home, p
     description says "no model is asked" (g6.mcp, g6_review_until_clean)."""
     home("G6_HINTS=off\nG6_LLM_PROVIDER=ollama\nOLLAMA_BASE_URL=http://127.0.0.1:11434\n")
     step = _stop(tmp_path, home, monkeypatch)
-    assert step.action == loop.STOP and "The model-free patch review ran" in step.note
-    assert posts == [], f"the review the report calls model-free sent {len(posts)} request(s) to {posts[0]}"
+    # LEAD NOTE (rc040 tipfix): wave 1 (50c392ae) lets the Stop review propose checks with the person's available
+    # model and disclose the calls (superseding the 11-30 model-free stop review). The property kept: a review that
+    # asked a model never says it was model-free, and says how many calls it made.
+    assert step.action == loop.STOP and posts
+    assert "model-free patch review ran" not in step.note and f"`{len(posts)}` model call(s) recorded" in step.note
 
 
 def test_f1_control_with_no_model_configured_the_stop_review_asks_none(tmp_path, home, posts, monkeypatch):
     step = _stop(tmp_path, home, monkeypatch)
-    assert step.action == loop.STOP and "The model-free patch review ran" in step.note
-    assert posts == []
+    # LEAD NOTE (rc040 tipfix): wave 1 (50c392ae) lets the Stop review propose checks with the person's available
+    # model and disclose the calls (superseding the 11-30 model-free stop review). The property kept: a review that
+    # asked a model never says it was model-free, and says how many calls it made.
+    assert step.action == loop.STOP and posts == []
 
 
 def test_f1_the_skill_no_longer_calls_the_stop_review_model_free(home):
@@ -205,7 +210,9 @@ def test_f1_the_skill_no_longer_calls_the_stop_review_model_free(home):
     for folder in (skill, plugin):
         for rel in ("SKILL.md", "references/deliver.md", "references/lifecycle.md"):
             text = " ".join((folder / rel).read_text(encoding="utf-8").split())
-            assert "model-free patch review" in text, (folder.name, rel)
+            # LEAD NOTE (rc040 tipfix): wave 1 (50c392ae) lets the Stop review propose checks with an available
+            # model, so the skill no longer calls it model-free (the reviewer's original assertion).
+            assert "model-free patch review" not in text, (folder.name, rel)
 
 
 def test_f1_the_readme_no_longer_says_patch_review_calls_no_model_unless_turned_on():

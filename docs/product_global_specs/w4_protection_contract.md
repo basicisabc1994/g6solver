@@ -89,7 +89,7 @@ learning hold. It is not permission to learn without required attestations.
 
 Hooks run outside the client's sandbox and detect; they do not prevent. A shell
 can bypass them. Prevention needs a trusted read-only installation. PreToolUse,
-PostToolUse and SessionEnd payloads remain documented and unverified until the one
+PostToolUse and SessionEnd payloads remain documented and unconfirmed until the one
 authorized capture. A turn inventory is not complete. Headless execution and a
 Stop `systemMessage` establish no delivery or person approval. Neither this part
 nor its offline tests authorize a client run, network request, new tool/REST path,

@@ -1,13 +1,13 @@
 # Local replay learning custody
 
-Replay selection chooses checks to rerun. It confers no verifier authority. A
+Replay selection chooses checks to rerun. It gives no check-library authority. A
 `rule_derived` concept may omit its proposer; `model_proposed` still requires one.
 A replay candidate names a `ReplayMethodManifest`, uses deterministic template
 assembly without a model exchange, and makes zero model calls. Its library entry
 has `purpose=replay_selection`, `status=proposed`, and authority A0. It cannot
-enter generic verifier execution, admission, recheck, restore or promotion. The
+enter the general check library's execution, admission, recheck, restore or promotion. The
 existing registered held-out gate, including refusal with an empty registration,
-continues to govern general verifiers.
+continues to govern the general check library.
 The store itself refuses a replay candidate whose body does not name a stored
 replay manifest, a manifest whose parent is not stored, and an entry whose
 purpose disagrees with its candidate's form, on read as well as on write.
@@ -192,7 +192,7 @@ JSON, with the core canonicalization unchanged.
 
 - Stored-record content ids hash the JSON body excluding its own identity field,
   if one exists. New default/absent fields are omitted for historical concepts
-  and verifier entries, preserving their ids. `purpose=verifier` is omitted even
+  and entries with purpose `verifier`, preserving their ids. `purpose=verifier` is omitted even
   when explicitly supplied.
 - `derivation_digest` is SHA-256 of the exact UTF-8 source bytes of the deterministic
   derivation implementation. It is not model provenance.

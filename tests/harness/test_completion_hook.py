@@ -181,6 +181,9 @@ def test_a_task_starts_with_a_short_hint_that_never_repeats_the_prompt(repo, mon
     from g6.core import selector
 
     hints_on(repo)
+    # LEAD NOTE (rc040 tipfix): wave 2 (bc07b0fe) adds a one-time review-consent notice to the first prompt;
+    # it has its own tests, so this test observes the hint alone.
+    monkeypatch.setattr("g6.harness.completion_defaults.prompt_notice", lambda *a: "")
     monkeypatch.setattr(loop, "prepare", lambda *args: "")
     asked = "rename zqxsecretcustomer in the billing module before I say it is done"
     code, out, _ = hooked(monkeypatch, capsys, "prompt", prompt(repo, asked))
@@ -207,6 +210,9 @@ def test_the_hint_follows_what_the_scouts_found(repo, monkeypatch, capsys):
     from g6.core import selector
 
     hints_on(repo)
+    # LEAD NOTE (rc040 tipfix): wave 2 (bc07b0fe) adds a one-time review-consent notice to the first prompt;
+    # it has its own tests, so this test observes the hint alone.
+    monkeypatch.setattr("g6.harness.completion_defaults.prompt_notice", lambda *a: "")
     monkeypatch.setattr(loop, "prepare", lambda *args: "WHAT THE AGENT READS FIRST")
     said = context_of(hooked(monkeypatch, capsys, "prompt", prompt(repo, "fix it"))[1])
     assert said == "WHAT THE AGENT READS FIRST\n\n" + selector.hint("fix it")
@@ -224,6 +230,9 @@ def test_a_hint_that_fails_never_holds_the_prompt(repo, monkeypatch, capsys):
     from g6.core import selector
 
     hints_on(repo)
+    # LEAD NOTE (rc040 tipfix): wave 2 (bc07b0fe) adds a one-time review-consent notice to the first prompt;
+    # it has its own tests, so this test observes the hint alone.
+    monkeypatch.setattr("g6.harness.completion_defaults.prompt_notice", lambda *a: "")
     monkeypatch.setattr(loop, "prepare", lambda *args: "SCOUTS")
 
     def broken(prompt):
