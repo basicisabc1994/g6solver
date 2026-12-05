@@ -624,8 +624,17 @@ def _run_check(change: repo_tests.Change, placed: str, source: str, node: str, *
     owned = generated is not None
     overlay = {} if owned else {placed: source}
     if at_base and not owned and deadline is None:
-        return repo_tests.run_at_base(change, [node], roots=roots, timeout_s=timeout_s, overlay=overlay,
-                                     require_isolation=True, receipt=True)
+        # Only an attribution run captures the base copy (privately); a note-only probe's base run is unchanged.
+        attributing = artefact is not None and attribution_only
+        captured: dict = {}
+        ran = repo_tests.run_at_base(change, [node], roots=roots, timeout_s=timeout_s, overlay=overlay,
+                                    require_isolation=True, receipt=True,
+                                    **({'_execution_snapshot': captured} if attributing else {}))
+        if (attributing and captured.get(placed) == hashlib.sha256(source.encode("utf-8")).hexdigest()
+                and ran.get('source_before') == digest(captured)):
+            ran['execution_artifact'] = {'version': 'execution-run.v1', 'artifact_digest': digest(artefact),
+                                        'base_commit': change.base_commit, 'files': captured}
+        return ran
     deadline = min(time.monotonic() + timeout_s, deadline if deadline is not None else math.inf)
     if time.monotonic() >= deadline:
         return {"verdict": "not_run", "said": "no time left for this check"}
@@ -1065,8 +1074,8 @@ def search(change: repo_tests.Change, checks: list[ProposedCheck], placed: dict[
                             if bound else {}))
         if attributing and 'g6_observation' not in ran:
             record = ran.pop('execution_artifact', None)
-            if record and not at_base:
-                activity.execution_artifacts.append(record)
+            if record or at_base:
+                activity.execution_artifacts.append(record or {'base_commit': change.base_commit})
         run_seconds.append(float(ran.get("seconds") or 0.0))
         observed(ran)
         observed_runs[at_base] = ran
@@ -1186,13 +1195,22 @@ def search(change: repo_tests.Change, checks: list[ProposedCheck], placed: dict[
 
 
 def attributed(activity: dict, artifact: str) -> bool:
-    """Whether a check's run on the patch is shown to be on the reviewed bytes: the run's own record of the copy it ran
+    """Whether the runs deciding a check are shown to be on the reviewed bytes: the run's own record of the copy it ran
     in (``_run_check``'s ``execution_artifact``, made only when the copy's files were the bytes bound before anything
     ran and the run began on that copy) names the reviewed artifact's digest. No record, or another digest, is False:
-    attribution is shown, never assumed (the review of wire-diagnose, 3)."""
+    attribution is shown, never assumed (the review of wire-diagnose, 3). A base-dependent classification also needs
+    the exact proposed source at the base; a change check's ordinary pass or failure needs only the patch record.
+    Preserve readings and observation differences still need both records."""
     runs = getattr(activity, "execution_artifacts", None) or []
-    return bool(runs) and all(isinstance(run, dict) and run.get("artifact_digest") == artifact
-                              and not run.get("base_commit") for run in runs)
+    if not runs or any(not isinstance(run, dict) for run in runs):
+        return False
+    needs_base = activity.get('result') != UNCONFIRMED_FAILURE and not (
+        activity.get('intent') == 'change' and activity.get('result') == NOT_REFUTED)
+    if not needs_base:
+        runs = [run for run in runs if not run.get('base_commit')]
+    return (all(run.get("artifact_digest") == artifact for run in runs)
+            and any(not run.get('base_commit') for run in runs)
+            and (not needs_base or any(run.get('base_commit') for run in runs)))
 
 
 #: Pool compatibility's guard (``patch_review._loaded_elsewhere``), as a check's run reads it.
