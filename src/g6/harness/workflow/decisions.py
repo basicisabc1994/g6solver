@@ -88,16 +88,21 @@ class Decisions:
             raise EventRefused(str(refused)[:300]) from None
         return ident
 
-    def held(self, *, task: str) -> list[dict]:
+    def _held(self, *, task: str) -> list[dict]:
         """Every decision that bears on this task: the project's and the task's own, oldest first.
         ``RecordUnreadable`` when either store cannot be read."""
         rows = [entry["body"] for scope in ("project", "task") for entry in self._chain(task, scope).entries()]
         return sorted(rows, key=lambda body: body["at"])
 
+    def held(self, *, task: str) -> list[dict]:
+        """Unexpired project and task decisions, oldest first; validate both complete chains."""
+        moment = datetime.now(UTC)
+        return [body for body in self._held(task=task) if policy.retained(body["at"], "decisions", now=moment)]
+
     def standing(self, intervention_id: str, *, task: str, now: datetime, outcome_sha256: str) -> tuple[str, str]:
         """Where an intervention stands for this task: ``("suppressed", why)``, ``("reopened", why)`` or
         ``("open", "")``. The latest decision on it decides; a dismissal past the storage period no longer counts."""
-        mine = [body for body in self.held(task=task) if body["intervention"] == intervention_id]
+        mine = [body for body in self._held(task=task) if body["intervention"] == intervention_id]
         if not mine:
             return "open", ""
         last = mine[-1]

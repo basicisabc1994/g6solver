@@ -8,9 +8,11 @@ hold each one to a period.
 from __future__ import annotations
 
 import os
+from datetime import UTC, datetime
 
 POLICY_VERSION = "workflow-storage.v6"
-#: Days a record is kept after its newest entry. Finite for everything G6 writes.
+#: Days a file is kept after its newest entry; public readers apply the same period per entry. Exports are
+#: snapshots dated when made with their own 30-day life: an event may remain there up to 30 days after it expires.
 RETENTION_DAYS = {"events": 180, "annotations": 180, "decisions": 365, "feedback": 180, "exports": 30,
                   "receipts": 365, "sessions": 180}
 #: What a deletion or expiry receipt holds, and nothing else.
@@ -30,6 +32,8 @@ SESSION_ACCOUNTING = ".usage.json"          # sessions/<session-id>.usage.json, 
 SESSION_WRITER = "writer"                   # short writer gate, a lock only, never a second ledger
 HEAD, LOCK, PART = ".head", ".lock", ".part"
 SIDECARS = (HEAD, LOCK, PART)               # kept beside a file and removed with it
+# CORRECTIONS + HEAD holds digest-only replay checkpoints, including uncertain writes. It shares the
+# person's corrections file's lifetime, so expiry of a decision or feedback store cannot renew its choices.
 PERSON_FILES = (CORRECTIONS,)
 #: Each file name and the period it falls under: a RETENTION_DAYS key, "sidecar", or "person".
 FILES = {RUN_SUFFIX: "events", ANNOTATIONS: "annotations", DECISIONS: "decisions", FEEDBACK: "feedback",
@@ -55,6 +59,18 @@ WRITTEN_WHEN_OFF = (INSPECTION, RECORD_MD, RECEIPTS)
 RECORD_ENV = "G6_WORKFLOW_RECORD"
 #: Owner ruling, 2026-11-25: the record is on by default; the person turns it off with G6_WORKFLOW_RECORD=off.
 ON_BY_DEFAULT = True
+
+
+def retained(at: str, kind: str, *, now: datetime | None = None) -> bool:
+    """Whether a dated entry is within its period; an unreadable time grants no retention."""
+    from g6.harness.confirmed_expectation import TIME_FORMAT
+
+    try:
+        age = ((now or datetime.now(UTC)).astimezone(UTC)
+               - datetime.strptime(at, TIME_FORMAT).replace(tzinfo=UTC)).total_seconds()
+    except (TypeError, ValueError):
+        return False
+    return age <= RETENTION_DAYS[kind] * 86400
 
 
 def enabled() -> tuple[bool, str]:

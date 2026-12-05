@@ -26,7 +26,7 @@ from g6.core import cloud_consent as cloud
 from g6.harness.workflow import adapters, policy
 from g6.harness.workflow.friction import friction
 from g6.harness.workflow.obstacle import PROVENANCE_WORDS, WORDS, cut, next_check, obstacles, stated_outcome
-from g6.harness.workflow.record import workflow_source
+from g6.harness.workflow.record import ProjectRecord, workflow_source
 
 LEVELS = ("off", "narrow", "diagnosis", "suggestions")
 #: Raised only by the change that records a passed gate. G2 has not run: narrow is what G2 measures.
@@ -44,6 +44,7 @@ VALUE_SCOPE = "this task, as G6 observed it"
 MISSING_WORDS = {
     adapters.NO_OBSERVATION: "G6 recorded nothing for this task",
     "questions": "the question store could not be read",
+    "annotations": "the annotations could not be read",
     "no_receipt_backed_obstacle": "nothing G6 can show a receipt for stands in the way of a stated check",
 }
 
@@ -101,13 +102,23 @@ def build(project: str, task: str, *, assessment: Mapping | None = None, loop: M
         return {"level": now, "withheld": True, "policy_version": policy.POLICY_VERSION}
     confirmed, unread = _confirmed(task)
     try:
-        events = adapters.task_view(project, task)
+        events = adapters.task_view(project, task, questions=False)
     except Exception:  # noqa: BLE001 - an unreadable part of the record is missing coverage, not a failure
         events, unread = (), (*unread, "record")
+    try:
+        ProjectRecord(project).annotations(task)
+    except Exception:  # noqa: BLE001 - annotation availability is independent of recorded measurements
+        unread = (*unread, "annotations")
+    if "questions" not in unread:
+        try:
+            events = tuple(sorted((*events, *adapters.question_events(project, task)), key=lambda e: e.at))
+        except Exception:  # noqa: BLE001 - question coverage is independent of recorded tool measurements
+            unread = (*unread, "questions")
     outcome = stated_outcome(intent, confirmed, task)
     found = obstacles(assessment, loop, events, job_id=job_id)
     cost = friction(events, missing=unread)
-    missing = list(cost.missing)
+    # An unmeasured question count is not evidence of a question-store read failure.
+    missing = [name for name in cost.missing if name != "questions" or name in unread]
     if not found:
         missing.append("no_receipt_backed_obstacle")
     check = next_check(found, assessment)
@@ -219,16 +230,19 @@ def block(view: Mapping) -> list[str]:
         lines.append(f"- **A next check you may run:** {_code(check['command'])}" if check and check.get("command")
                      else "- **A next check you may run:** none")
     unmeasured = [n for n in cost.get("missing") or [] if n in ("wall_seconds", "active_g6_seconds", "provider_calls",
-                                                                "question_seconds")]
+                                                                "question_seconds", "questions", "approvals", "tool_calls")]
     active = cost.get("active_g6_seconds")
-    said = (f"{cost.get('questions', 0)} question(s), {cost.get('approvals', 0)} approval(s), "
-            f"{cost.get('tool_calls', 0)} tool call(s)" + (f", {active:g} s of G6 time" if active is not None else ""))
+    observed = [f"{cost[name]} {label}" for name, label in (("questions", "question(s)"),
+                ("approvals", "approval(s)"), ("tool_calls", "tool call(s)")) if cost.get(name) is not None]
+    if active is not None:
+        observed.append(f"{active:g} s of G6 time")
+    said = ", ".join(observed) or "not measured"
+    if unmeasured:
+        said += f"; not measured: {', '.join(unmeasured)}" if observed else f" ({', '.join(unmeasured)})"
     value = {"not_measured": "not measured", "observed": "observed for this task only",
              "self_reported": "self-reported for this task only", "controlled": "measured in a controlled run"}[
         view.get("value_result", "not_measured")]
-    lines.append(f"- **G6's own cost on this task:** {said}" + (f"; not measured: {', '.join(unmeasured)}"
-                                                                if unmeasured else "") +
-                 f". **Value to your work:** {value}.")
+    lines.append(f"- **G6's own cost on this task:** {said}. **Value to your work:** {value}.")
     if view.get("feedback_question") == "allowed" and len(lines) < MAX_LINES:
         lines.append("- **Feedback, as you opted in:** G6 may ask once, in your client's dialog, whether this made your work "
                      "easier (g6_feedback). Skipping is fine, and it changes nothing above.")

@@ -1099,9 +1099,19 @@ def read(repo, task: str, *, note: str = "", origin_kind: str = "", origin_id: s
         project, task_id = identities(repo, task)
         record = ProjectRecord(project)
         rows = record.events(task=task_id)
-        held = bundle([*rows, *record.annotations(task_id)])
+        from g6.harness.workflow._store import RecordUnreadable
+
+        try:
+            notes, missing = record.annotations(task_id), []
+        except RecordUnreadable:
+            notes, missing = (), ["annotations"]
+        held = bundle([*rows, *notes])
+        if missing:
+            held["missing"] = missing
         if origin_kind or origin_id:
-            runs = {e.run for e in rows if e.kind == "run_started" and e.data.get("origin_kind") == origin_kind
+            openings = [e for run in dict.fromkeys(e.run for e in rows)
+                        for e in record._read(record.run_chain(task_id, run))[:1]]
+            runs = {e.run for e in openings if e.kind == "run_started" and e.data.get("origin_kind") == origin_kind
                     and e.data.get("origin_sha256") == sha256(origin_id)}
             held["selected_run"] = next(iter(runs)) if len(runs) == 1 else ""
         return held

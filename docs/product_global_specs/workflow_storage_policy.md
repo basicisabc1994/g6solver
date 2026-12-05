@@ -29,6 +29,14 @@ feedback cooldown are its own.
 A period runs from the newest entry in a file. A chained file is removed whole once its newest entry is past its
 period; an older entry in a file still in use is not read once it is past its period.
 
+An export is a snapshot dated when it was made and keeps its own 30-day life. It can therefore show an event for
+up to 30 days after that event expires. Newly generated exports apply entry retention when they are made.
+
+The `corrections.json.head` sidecar keeps only file digests, entry numbers and replay progress. It shares the
+corrections file's lifetime and is removed with project deletion, so expiry of a decision or feedback store
+cannot make an unchanged corrections file apply those choices again. An interrupted or unreadable checkpoint
+refuses further choice writes; it never renews a dismissal. G6 never changes the person's corrections file.
+
 | What | Kept for | Where, under the project folder |
 |---|---|---|
 | `events`: what G6 observed in a run | 180 days | `tasks/<task-id>/runs/<run-id>.jsonl` |

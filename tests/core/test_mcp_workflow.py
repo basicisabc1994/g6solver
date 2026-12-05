@@ -42,7 +42,9 @@ def _recorded(repo, tmp_path) -> str:
     session = tmp_path / "session-a"
     session.mkdir(exist_ok=True)
     done = loop_state(2, done=True, ending="clean")
-    assert adapters.observe_loop(repo, TASK_TEXT, session, done, Step("stop", "clean"), at=at(0)) == ""
+    returned = Step("stop", "clean")
+    returned.text = "synthetic returned report"  # ADAPTED: a report event is written only for a returned report.
+    assert adapters.observe_loop(repo, TASK_TEXT, session, done, returned, at=at(0)) == ""
     project, task = adapters.identities(repo, TASK_TEXT)
     return rec.ProjectRecord(project).runs(task)[0]
 

@@ -140,6 +140,7 @@ WRITERS = {
     ("_store", "Chain.open"): "admitted",
     ("record", "ProjectRecord.start_run"): "admitted",
     ("lifecycle", "_write_receipts"): "admitted",   # receipts: written with the record off too, by name
+    ("lifecycle", "_save_correction_checkpoint"): "admitted",   # replay progress passes write_whole's switch
     ("lifecycle", "export"): "admitted",            # the inspection file: likewise
     ("session_store", "reserve_sequence"): "admitted",   # the session index: a position is kept before an event
     ("session_store", "bind_current_task"): "admitted",  # an accepted prompt changes its task under the writer gate
