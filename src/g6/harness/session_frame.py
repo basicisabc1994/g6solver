@@ -72,6 +72,17 @@ def _reset(variable, token):
         pass
 
 
+def _improvement_checked(frame):
+    """The one call into between-round improvement: an observation that never fails the hook around it."""
+    try:
+        if frame is not None and _observation_allowed():
+            from importlib import import_module
+
+            import_module("g6.harness.improvement").check(frame)
+    except Exception:
+        pass
+
+
 def _control(boundary, cell_inputs):
     """The one W2a adapter: (mode, competence write, mode write). May raise."""
     from importlib import import_module
@@ -217,6 +228,9 @@ def observe(frame, method, *args, **kwargs):
         return getattr(frame, method)(*args, **kwargs) if frame is not None and _observation_allowed() else None
     except Exception:
         return None
+    finally:
+        if method == "snapshot" and args in (("before",), ("after",)):  # the prompt hook's opening and Stop's closing
+            _improvement_checked(frame)
 
 
 @contextmanager
@@ -301,7 +315,7 @@ def reviewing(trigger):
     """
     import sys
 
-    scope = None
+    scope = frame = None
     try:
         frame = current()
         if frame is not None and _observation_allowed():
@@ -321,6 +335,8 @@ def reviewing(trigger):
                 scope.__exit__(*sys.exc_info())
             except Exception:
                 pass  # Optional observation cannot replace a review result or work exception.
+        if trigger == "mcp":  # a Stop review is followed by the Stop hook's closing snapshot, which checks
+            _improvement_checked(frame)
 
 
 def bind(session_id_raw, repo, task, base, *, client, phase, protection_root=None, attachments=None) -> Frame | None:
@@ -988,6 +1004,20 @@ class Frame:
             write_whole(path, body)
             self._seen_state = True
 
+    def protection(self) -> tuple[bool, str, str]:
+        """Recorded facts for improvement: (drift recorded, newest snapshot event, newest stop_improvement breach).
+
+        Drift is what the record holds, never a hold: a hold, or a record that cannot be read, is ``learning_held``."""
+        try:
+            events = sorted(self._events(), key=lambda e: e.data["seq"])
+            snapshots = [e for e in events if e.kind == "protected_snapshot"]
+            stops = [e.event_id for e in events if e.kind == "protected_breach"
+                     and e.data["action"] == "stop_improvement"]
+            return (bool(stops or any(e.data["status"] == "changed" for e in snapshots)),
+                    snapshots[-1].event_id if snapshots else "", stops[-1] if stops else "")
+        except Exception:
+            return False, "", ""
+
     def snapshot(self, moment) -> SnapshotObservation:
         self._reusable_observation = None
         self._last_observation_at = None
@@ -1002,7 +1032,7 @@ class Frame:
                 self._restore()
             if moment == "before" and self._baseline and self._baseline[1].status in _STORED:
                 return SnapshotObservation(WriteResult("duplicate", self._baseline[1].event_id))
-            if moment in ("after", "pre_learning") and (
+            if moment in ("after", "pre_learning", "pre_activation") and (
                     not self._state_valid or (self._baseline is None and moment != "after")
                     or (self._baseline is not None and (self._baseline[1].status not in _STORED
                         or self._baseline[0].status != "complete"))):
