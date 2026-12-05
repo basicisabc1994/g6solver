@@ -415,6 +415,12 @@ CLASSIFIED = {
                                                         "loaded_complete only withholds a repair pass",
     ("harness/workflow/evidence.py", "review_data"): "not a run report: the reply's checks_run records; a False "
                                                      "loaded_complete only withholds card counts",
+    # LEAD NOTE (rc040 tipfix): 0.4.0's patch_report imports repo_tests.MAX_DERIVED, so the scan now reads it; each
+    # function below calls patch_report's own _observed, which reads the reply's evidence_status, not a run report.
+    **{("harness/patch_report.py", name): "not a run report: the report renderer's own _observed reads the reply's "
+                                          "evidence_status"
+       for name in ("_at_base", "_confirmed", "_findings", "_headline", "_loop_lines", "_proposed", "_review_lines",
+                    "_review_record_lines", "_set_lines", "_shown", "_steps")},
 }
 
 

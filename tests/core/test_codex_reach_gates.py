@@ -106,10 +106,23 @@ def test_model_free_review_keeps_empty_checks_outcome_and_budget(monkeypatch):
     calls = []
     assessment = {"report": "G6 ran the model-free review.", "outcome": "insufficient_evidence"}
     monkeypatch.setattr(loop, "review_patch", lambda root, **kw: calls.append(kw) or {"assessment": assessment})
+    # LEAD NOTE (rc040 tipfix): 50c392ae adds the model-free old-vs-new step after the review; stubbed, as this
+    # test pins only the review call.
+    monkeypatch.setattr("g6.workforce.repo_tests.change", lambda root, base: None)
+    monkeypatch.setattr("g6.workforce.patch_checks.review_change", lambda change, **kw: {"status": "not_run"})
     result = loop._final_review(Path("project"), "fix parser", "base")
     assert result.assessment is assessment and result.assessment["outcome"] == "insufficient_evidence"
-    assert calls == [{"task": "fix parser", "requirements": [{"id": "task", "text": "fix parser", "checks": []}],
-                     "base": "base", "timeout_s": loop.REVIEW_S}]
+    # LEAD NOTE (rc040 tipfix): W1b ruling W1B-R sends no requirement while default preservation is on (review_patch
+    # adds it); wave 1 (50c392ae) passes the model, confirmed intent and reuse, and keeps a reserve for old-vs-new.
+    from g6.harness.review_evidence import default_preservation_enabled
+
+    [call] = calls
+    assert (call["task"], call["base"]) == ("fix parser", "base")
+    assert call["requirements"] == ([] if default_preservation_enabled() else
+                                    [{"id": "task", "text": "fix parser", "checks": []}])
+    assert all(requirement["checks"] == [] for requirement in call["requirements"])
+    assert call["search"]["propose"] is False
+    assert 0 < call["timeout_s"] <= loop.REVIEW_S - min(30, loop.REVIEW_S // 10)
 
 
 def test_hook_keeps_boundary_refusal_code(tmp_path, monkeypatch):

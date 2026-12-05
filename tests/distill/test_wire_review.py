@@ -1,5 +1,6 @@
 """Authority is applied after execution, never inherited from caller input."""
 from types import SimpleNamespace
+# LEAD NOTE (rc040 tipfix): 716a4b2f makes _reply read change.repo for its follow-up calls; the stand-in change names one.
 
 import pytest
 
@@ -51,7 +52,7 @@ def test_review_reply_preserves_envelope_and_authority(monkeypatch, authority, v
     monkeypatch.setattr(review, "check", lambda *a, **kw: [review.observation(entry, verdict)])
     reasons, runs = [], []
     review.apply_review({}, {}, reasons, runs)
-    reply = patch_review._reply(SimpleNamespace(base_commit="c" * 40, files=["app.py"]), [], reasons,
+    reply = patch_review._reply(SimpleNamespace(base_commit="c" * 40, files=["app.py"], repo="repo"), [], reasons,
         [], runs, [], [], {}, {}, [], "d" * 64, "", None, time.monotonic())
     assert reply["assessment"]["outcome"] == outcome
     assert reply["completion_state"] == label
@@ -129,7 +130,7 @@ def test_library_no_concern_cannot_satisfy_unestablished_requirement(monkeypatch
     review.apply_review({}, {}, reasons, runs)
     requirement = {"id": "R1", "text": "requested behaviour", "provenance": "stated", "checks": [], "kind": "behaviour",
                    "status": patch_review.NOT_ESTABLISHED, "reason": "no stated check"}
-    reply = patch_review._reply(SimpleNamespace(base_commit="c" * 40, files=["app.py"]), [requirement], reasons,
+    reply = patch_review._reply(SimpleNamespace(base_commit="c" * 40, files=["app.py"], repo="repo"), [requirement], reasons,
         [], runs, [], [], {}, {}, [], "d" * 64, "", None, time.monotonic())
     assert reply["assessment"]["outcome"] == "insufficient_evidence"
     assert reply["assessment"]["requirements_without_adequate_check"] == ["R1"]

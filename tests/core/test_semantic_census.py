@@ -201,4 +201,18 @@ def test_new_model_sends_outside_reader_are_not_silently_added():
         before = subprocess.run(["git", "show", "1744ed40:" + rel], cwd=repo, capture_output=True,
                                 text=True, encoding="utf-8")
         allowed = model_sends(before.stdout) if before.returncode == 0 else set()
+        allowed |= REVIEWED.get(rel, set())
         assert sends <= allowed, (rel, sends - allowed)
+
+
+# LEAD NOTE (rc040 tipfix): census-reviewed sends added after the baseline. Wave 2 (bc07b0fe): the default scout writes
+# probes through consent.guard on the calling host, only when the person's key file names that host's provider.
+# db37c46f: the critic's send goes through consent.guard(caller) under the loop's absolute deadline.
+# 14c71b63: every investigator CompletionSession is built on a consent.guard caller (completion_defaults, run_critic).
+# mcp/workflow.py's finishing.done calls its own local helper named complete(reply, job_id): not a model send.
+REVIEWED = {
+    "src/g6/harness/completion_defaults.py": {("default_scout.scout", "caller.complete")},
+    "src/g6/harness/completion_loop.py": {("run_critic", "guarded.complete")},
+    "src/g6/harness/investigator.py": {("CompletionSession.run", "self.caller.complete")},
+    "src/g6/mcp/workflow.py": {("finishing.done", "complete")},
+}

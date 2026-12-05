@@ -93,9 +93,31 @@ def observed_patch(rig):
     rig.patch()
 
 
+def grant_premortem(provider, **arguments):
+    """The person shares a premortem call's input with the reviewing provider, through the accepting dialog."""
+    import json
+
+    from g6.core import cloud_consent as cloud
+    from g6.mcp.cloud_consent import request_grant
+    from tests.conftest import accepted_cloud_name
+
+    class Accepting:
+        async def elicit_form(self, **kwargs):
+            return SimpleNamespace(action="accept", content={"value": accepted_cloud_name(kwargs["message"])})
+
+    source = cloud.input_source(json.dumps(arguments, sort_keys=True, default=str))
+    answer = asyncio.run(request_grant(SimpleNamespace(session=Accepting(), request_id="person-dialog"),
+                                       source, provider))
+    assert answer["status"] == "granted", answer
+
+
 def test_premortem_reaches_stop_as_proposals_and_failing_check_is_only_a_question(rig):
     got = tool("g6_premortem", repo=str(rig.repo), task=TASK, intent=INTENT)
     assert got["ok"] and got["model_calls"] == 0
+    # LEAD NOTE (rc040 tipfix): 7e024ed0 (lead ruling 2026-12-05) sends a saved premortem to the Stop review only
+    # when its source is shared with the reviewing provider (here the hook's client, Claude Code); unshared, it is
+    # omitted and the reply names this grant (paired in tests/core/test_premortem_consent.py). The person grants it.
+    grant_premortem("anthropic:claude_code", repo=str(rig.repo), task=TASK, intent=INTENT)
     rig.prompt()
     rig.patch()
     model = Model({"free_form": {"checks": [CHECK]}})

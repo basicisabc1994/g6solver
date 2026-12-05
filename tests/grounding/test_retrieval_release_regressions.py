@@ -27,11 +27,13 @@ def test_supplied_text_keeps_an_explicit_host_caller():
 
     fake = FakeLLM(default='{"value":["0"]}')
     sources = (cloud.Source.text("fixture:passages", "texts", "Dogs bark. Felines nap."),)
-    with cloud.request_sources(sources), semantic.request(llm=fake) as scope:
+    # LEAD NOTE (rc040 tipfix): b0882e00 (Lane C review 4, closed by design) decides a text's origin at its read,
+    # by file identity, so text supplied without a folder stays on its keyword ranking even with a declared
+    # source and an explicit caller; the caller is never asked.
+    with cloud.request_sources(sources), semantic.request(llm=fake):
         hits = TextRetriever([("dogs", "Dogs bark."), ("cats", "Felines nap.")]).search("felines")
-        assert scope.mechanisms[-1]["by"] == "model"
-    assert [hit.source for hit in hits] == ["dogs"]
-    assert len(fake.calls) == 1
+    assert [hit.source for hit in hits] == ["cats"]
+    assert fake.calls == []
 
 
 def test_grounding_invoke_does_not_ask_the_fresh_persons_model(monkeypatch):
