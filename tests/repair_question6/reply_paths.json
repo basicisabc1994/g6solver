@@ -1346,14 +1346,17 @@
       "if one.get('check')",
       "if 'card' in assessment",
       "if references",
-      "if assessment.get('explanations')",
       "if 'card' in reply",
       "if saved",
       "if probes is not None",
-      "if len(json.dumps(shown, ensure_ascii=False)) - kept <= BUDGET"
+      "if len(json.dumps(shown, ensure_ascii=False)) - kept <= BUDGET",
+      "if assessment.get('explanations')",
+      "if len(json.dumps(candidate, ensure_ascii=False)) - kept <= BUDGET",
+      "if len(json.dumps(shown, ensure_ascii=False)) - kept > BUDGET"
     ],
     "compact": [
       "reply",
+      "candidate",
       "shown"
     ],
     "compact.short": [

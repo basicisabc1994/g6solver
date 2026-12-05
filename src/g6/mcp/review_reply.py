@@ -198,9 +198,7 @@ def compact(reply: dict, job_id: str, saved: str | None) -> dict:
                            "next_actions": short([*actions[:items - 1], *references, *actions[items - 1:]]
                                if references else actions,
                                "assessment.next_actions"),
-                           "unknowns": short(assessment.get("unknowns") or [], "assessment.unknowns"),
-                           **({"explanations": short(assessment["explanations"], "assessment.explanations")}
-                              if assessment.get("explanations") else {})},
+                           "unknowns": short(assessment.get("unknowns") or [], "assessment.unknowns")},
             "merge": short(reply.get("merge"), "merge"),
             **({"card": reply["card"]} if "card" in reply else {}),
             "job_id": job_id,
@@ -223,6 +221,23 @@ def compact(reply: dict, job_id: str, saved: str | None) -> dict:
         kept = len(json.dumps(report, ensure_ascii=False)) + len(json.dumps(integrity, ensure_ascii=False))
         if len(json.dumps(shown, ensure_ascii=False)) - kept <= BUDGET:
             break
+    # Readings get only the space the ordinary reply leaves. They cannot make an existing reason,
+    # warning or other evidence shorter, even when many predictions were supplied.
+    if assessment.get("explanations"):
+        for items, chars in SHORTENINGS:
+            cut = set(shown["full_assessment"]["shortened"])
+            readings = _shorten(assessment["explanations"], items, chars, "assessment.explanations", cut)
+            candidate = {**shown, "assessment": {**shown["assessment"], "explanations": readings},
+                         "full_assessment": {**shown["full_assessment"], "shortened": sorted(cut)}}
+            if len(json.dumps(candidate, ensure_ascii=False)) - kept <= BUDGET:
+                return candidate
+        shown["full_assessment"]["shortened"] = sorted(
+            {*shown["full_assessment"]["shortened"], "assessment.explanations"})
+        if len(json.dumps(shown, ensure_ascii=False)) - kept > BUDGET:
+            # Make room for the omission notice in boilerplate, never in the review's evidence.
+            cut = set(shown["full_assessment"]["shortened"])
+            shown["full_assessment"]["holds"] = _shorten(HOLDS, 2, 120, "full_assessment.holds", cut)
+            shown["full_assessment"]["shortened"] = sorted(cut)
     return shown
 
 
