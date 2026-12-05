@@ -33,7 +33,7 @@ def _call(fn, *args, **kwargs) -> dict:
 
 def _owner_decision(fn, *args, short_transaction=True, **kwargs):
     """Capture the result before the short owner transaction's cleanup can fail."""
-    from g6.distill.ledger import PartialAuthorityWrite, failure_writer
+    from g6.distill.ledger import CommittedStepsRefusal, PartialAuthorityWrite, failure_writer
 
     class Refused(Exception):
         pass
@@ -51,6 +51,16 @@ def _owner_decision(fn, *args, short_transaction=True, **kwargs):
                 raise Refused
     except Refused:
         pass
+    except CommittedStepsRefusal as error:
+        # review-dfufu3r4#2: the activation committed and a later step failed with its write rolled back. The method
+        # changed by this request, so the person is answered with its decision and the steps it recorded.
+        if result is None:
+            result = error.decision
+        if not error.publication_committed or result is None:
+            raise
+        cleanup = {'publication_committed': True, 'durable_state': error.durable_state,
+                   'committed_steps': [{'kind': kind, 'id': ident} for kind, ident in error.committed_steps],
+                   'cleanup_note': 'Decision committed; a later step of this request failed and was rolled back.'}
     except PartialAuthorityWrite as error:
         if result is None:
             result = error.decision
