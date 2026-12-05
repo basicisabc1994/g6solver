@@ -767,6 +767,7 @@
       "patch_report._investigator_text(text, reading)"
     ],
     "_assess.environmental/branches": [
+      "if trusted",
       "if raised"
     ],
     "_failure_excerpt/branches": [

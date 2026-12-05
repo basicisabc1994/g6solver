@@ -1397,7 +1397,9 @@ def _assess(root, change, stated, ids, stated_ids, norm, before, artifact, task,
     def environmental(ran: dict) -> None:
         from g6.harness import environment_failure
 
-        for node in sorted(environment_failure.checks(repo_tests.read_report(ran))):
+        # Review 4 F4: a run G6 does not believe names no environment cause and gives no recovery advice.
+        trusted = ran.get("verdict") not in UNTRUSTED
+        for node in sorted(environment_failure.checks(repo_tests.read_report(ran)) if trusted else ()):
             raised = _failure_excerpt(ran, node)
             reason("evidence", "environment", f"{shown(node)}: {environment_failure.DETAIL}"
                    + (f"; it raised: {raised}" if raised else ""))
