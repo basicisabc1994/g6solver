@@ -3,7 +3,9 @@
 
 It takes no repository and reads none: its reply is built from the client's own arguments and G6's built-in text
 (the corpus shipped with G6), so its declaration is ``client_request`` and ``g6_operational`` and a client that has
-granted nothing gets it. Nothing runs.
+granted nothing gets it. Nothing runs. With ``rerank="model"`` the person's model may reorder the offered candidates
+(``g6.core.selector``, stage 3a): only where that send and the reply carrying it would both be admitted, else the
+lexical order stands and ``mechanisms`` says why.
 """
 from __future__ import annotations
 
@@ -15,7 +17,7 @@ def register(server: Any) -> None:
     from g6.core.consent_declarations import TOOLS
 
     def g6_select(task: str, phase: str = "", last_outcome: str = "", considering: list | dict | str = "",
-                  limit: int = 5, rerank: str = "lexical") -> dict:
+                  limit: int = 5, rerank: str = "auto") -> dict:
         """What to do next with G6. Give your task, the phase you are in (plan, implement, verify, diagnose or stuck),
         and last_outcome: a refusal's text or G6_E_* code, or an outcome such as defect_detected, from your last G6
         call. Optional considering, a list or one entry: calls or hypotheses you are weighing, as tool or component.op
@@ -28,8 +30,12 @@ def register(server: Any) -> None:
         withheld reply to g6_cloud_grant (the person answers in their dialog; never grant for them), a sensitive
         refusal to the person to decide themselves, an input refusal to g6_describe. Whether an op is allowed here, a
         grant exists or a model is configured is unknown until a call observes it: pass that refusal back. Ranking is
-        fixed rules over G6's own text; selection calls no model. Mechanisms reports the stages that ran. Rerank is lexical
-        ("colbert" is answered lexically). No proposed call runs; qualified-draft. You choose the checked call."""
+        fixed rules over G6's own text. rerank="model" asks the person's model, once, to reorder the offered checked
+        candidates by meaning (it sees the task, phase, outcome code and G6's text, never a repository; it can only
+        reorder); with no model, consent withheld or a failed reply the lexical order stands, and model_rerank in
+        mechanisms says which. rerank="auto" (default) stays lexical for now; "lexical" never asks; "colbert" is
+        answered lexically. Mechanisms reports the stages that ran. No proposed call runs; qualified-draft. You choose
+        the checked call."""
         from g6.core.selector import select
 
         return select(task, phase, last_outcome, considering, limit, rerank, request_id=uuid.uuid4().hex[:12],

@@ -194,9 +194,10 @@ def test_selector_safety_suggestions_only_add():
     assert floor["completion_state"] == result["completion_state"]
 
 
-def test_selector_metadata_reports_no_model():
+def test_selector_metadata_reports_an_optional_model():
+    # 0.5.0 (selection by meaning): rerank="model" may ask the person's model; every other mode asks none.
     from g6.mcp.corpus_build import TOOL_DATA
-    assert TOOL_DATA["g6_select"]["model"] == "none"
+    assert TOOL_DATA["g6_select"]["model"] == "optional"
 
 
 def test_asks_uses_punctuation_with_an_explicit_caller_too():

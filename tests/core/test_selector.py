@@ -478,7 +478,7 @@ def test_a_considering_within_the_bounds_is_still_read() -> None:
     assert reply["ok"] is True and reply["considering"][-1]["validated"] is True
 
 
-@pytest.mark.parametrize("bad", [{"phase": "later"}, {"rerank": "model"}, {"task": "  "}])
+@pytest.mark.parametrize("bad", [{"phase": "later"}, {"rerank": "unsupported"}, {"rerank": 1}, {"task": "  "}])
 def test_an_input_outside_its_values_is_refused(bad: dict) -> None:
     arguments = {"task": "review my patch", **bad}
     reply = selector.select(**arguments)

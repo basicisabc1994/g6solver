@@ -86,6 +86,13 @@ def source_sites(extra=()):
 
 # A new source builder must get a planted case and an explicit review here.
 SOURCE_SITES = {
+    # 0.5.0 selection by meaning: g6_select's rerank="model" declares client_request for its one guarded send
+    # (model_json) and reads, before sending, the admission that send and the reply carrying it would get
+    # (_admitted: the same model_sources and carried origins admission computes; it records nothing).
+    # Planted in tests/core/test_select_by_meaning.py: the calling host's model with and without the person's
+    # model_inputs grant over MCP, and a client whose provider is not the model's (no source, no refused provider).
+    'g6.core.semantic_proposals.model_json',
+    'g6.core.semantic_proposals._admitted',
     'g6.harness.completion_hook._again',
     'g6.harness.completion_hook._record',
     'g6.harness.completion_hook._task',
