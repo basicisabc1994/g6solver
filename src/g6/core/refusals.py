@@ -386,7 +386,7 @@ LAYERS: dict[str, tuple[str, ...]] = {
     "G6_E_BLOCKED": ("none", "_agentic bundles core mcp",
         "Read the warning card: it says why and what can be done. Tell the person."),
     "G6_E_BOOKKEEPING_PROBLEM": ("none", "bundles"),
-    "G6_E_BUDGET_EXHAUSTED": ("person", "_agentic",
+    "G6_E_BUDGET_EXHAUSTED": ("person", "_agentic harness",
         "The override's budget (model calls, characters or seconds) is spent: tell the person; the original refusal "
         "stands."),
     "G6_E_BUILD_BACKEND": ("none", "code"),
@@ -420,6 +420,8 @@ LAYERS: dict[str, tuple[str, ...]] = {
     "G6_E_COMPOSITION_EMPTY": ("input", "core"),
     "G6_E_CONTRACT_UNKNOWN_FAILURE_MODE": ("none", "core"),
     "G6_E_CONTRACT_UNKNOWN_VALIDATION_GATE": ("none", "core"),
+    "G6_E_COUNTER_SCOPE_ORDER": ("none", "harness",
+        "G6 cannot reset counters across a live foreign scope. Tell the person; the scope order must be repaired."),
     "G6_E_DEFECT_NOT_REPRODUCED": ("none", "harness",
         "The loop stopped on a defect the reviewer named and no test could show. Show the reply's report to the person "
         "as it is."),
@@ -447,6 +449,8 @@ LAYERS: dict[str, tuple[str, ...]] = {
         "The copy G6 runs the tests in held something it cannot run with (a cache or an input it does not take). Show "
         "the reply's report to the person as it is."),
     "G6_E_FOCUS_NOT_FOUND": ("none", "bundles"),
+    "G6_E_FOLLOW_UP_PLACEMENT": ("none", "harness",
+        "G6 withheld a follow-up whose proposed check placement was refused. Tell the person; no check ran."),
     "G6_E_GIT_COMMAND_FAILED": ("none", "mcp", "git failed on the repository: tell the person what the refusal says."),
     "G6_E_GIT_REPO_DIRTY": ("person", "mcp",
         "The repository has changes that are not committed, and a mission starts on a clean one: ask the person "
@@ -521,6 +525,11 @@ LAYERS: dict[str, tuple[str, ...]] = {
     "G6_E_KNOWLEDGE_SUPERSEDED": ("none", "_context_engine"),
     "G6_E_KNOWLEDGE_TOP_K": ("none", "knowledge"),
     "G6_E_KNOWLEDGE_UNSUPPORTED": ("person", "_context_engine"),
+    "G6_E_LEARNING_HISTORY": ("none", "mcp"),
+    "G6_E_LEARNING_HISTORY_PARTIAL_ERASE": ("person", "mcp",
+        "The local history was erased but its disclosure marker remains. Tell the person; execution receipts remain."),
+    "G6_E_LEARNING_HISTORY_REFUSED": ("person", "mcp",
+        "G6 could not safely read or forget the local history. Nothing was erased; tell the person why."),
     "G6_E_LIBRARY_CATALOGUE": ("none", "workspace"),
     "G6_E_LIBRARY_CORRUPT": ("none", "workspace"),
     "G6_E_LIBRARY_EXTRA_VALUE": ("person", "workspace"),
@@ -666,7 +675,7 @@ LAYERS: dict[str, tuple[str, ...]] = {
     "G6_E_NO_CHANGE": ("none", "bundles"),
     "G6_E_NO_CLEAN_REVIEW": ("none", "harness",
         "The loop stopped with no clean review. Show the reply's report to the person as it is."),
-    "G6_E_NO_MODEL": ("tool:g6_select", "core", "no_model"),
+    "G6_E_NO_MODEL": ("tool:g6_select", "agents core", "no_model"),
     "G6_E_NO_PYTHON_CHANGED": ("tool:g6_review_until_clean", "harness",
         "No Python file changed against the base, so nothing was tested and no loop began: make the change, or name "
         "the right base, then call again."),
@@ -691,7 +700,7 @@ LAYERS: dict[str, tuple[str, ...]] = {
     "G6_E_OPERATOR_SELF_REPORTED": ("none", "operator"),
     "G6_E_OPERATOR_STOP": ("none", "operator"),
     "G6_E_OPERATOR_TASK": ("none", "operator"),
-    "G6_E_OUTSIDE_PROGRAM_MISSING": ("person", "core media"),
+    "G6_E_OUTSIDE_PROGRAM_MISSING": ("person", "cli core media"),
     "G6_E_OUTSIDE_SERVICE_FAILED": ("person", "core"),
     "G6_E_OUTSIDE_SERVICE_NOT_LOCAL": ("person", "core"),
     "G6_E_OUTSIDE_SERVICE_STATUS": ("person", "core"),

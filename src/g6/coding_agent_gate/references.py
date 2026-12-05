@@ -5,10 +5,9 @@ from __future__ import annotations
 import ntpath
 import re
 import shlex
-from contextlib import redirect_stderr, redirect_stdout
-from io import StringIO
 from pathlib import Path
 
+from g6 import _streams
 from g6.coding_agent_gate.evidence import Evidence
 
 _TEST_FILE = re.compile(r"\.(?:py|pyw|js|jsx|ts|tsx|mjs|cjs|go|rs|rb|java|cs)$", re.IGNORECASE)
@@ -112,7 +111,7 @@ def _classified(command: str) -> tuple[list[str], list[str]]:
     reference. The gate's existing unchecked-reference finding requires revision;
     independent policy and shortcut findings still keep their own severity.
     """
-    with StringIO() as output, redirect_stdout(output), redirect_stderr(output):
+    with _streams.Buffer() as output, _streams.routing_owner() as routing, routing.stdout(output), routing.stderr(output):
         try:
             return _classify(command)
         except (Exception, SystemExit):

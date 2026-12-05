@@ -2048,6 +2048,10 @@ PATH_PLACES = {
     ('harness/protected_inventory.py', 'resolve_destination'): (NOT_IMPORT, 1, 'a tool destination made relative to the '
                                                                                'installation root when absolute; never an import path'),
     ('harness/investigator.py', 'test_path'): (NOT_IMPORT, 1, "a probe's relative test file path, refused when absolute"),
+    ('harness/investigator.py', '_masking_root_components'): (NOT_IMPORT, 1, 'root spellings used to mask private '
+                                                                          'paths; never a child import path'),
+    ('harness/investigator.py', '_exact_public_text'): (NOT_IMPORT, 2, 'absolute spellings of masking roots in public '
+                                                                   'text; never a child import path'),
     ('workforce/verify.py', 'test_selection'): (NOT_IMPORT, 2, 'reject absolute candidate names while deriving static import roots; no child import path or interpreter is built'),
 }
 #: Each place that builds a G6 child's import path or names its interpreter, which decides by the rule.
