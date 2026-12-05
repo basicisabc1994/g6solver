@@ -24,6 +24,7 @@ REBOUND = {"review", run.EVERY_ROUTE}
 # The semantic guidance amendment retired the list this release amendment froze.
 SEMANTIC = HERE / "amendments" / "2026-11-29" / "routing_semantic_select_rebind.json"
 CONSENT_DISCOVER = HERE / "amendments/2026-12-05/routing_consent_discover_rebind.json"
+EVERY_ROUTE_REBIND = HERE / "amendments/2026-12-05/routing_every_route_rebind.json"
 REPAIR = HERE / "amendments" / "2026-11-30" / "routing_semantic_select_repair1.json"
 
 
@@ -37,7 +38,9 @@ def test_the_rebind_is_recorded_before_any_arm_with_its_reason():
     assert later["pins"] == repair["previous_pins"]
     rebind = freeze.read(CONSENT_DISCOVER)
     assert repair["pins"] == rebind["previous_pins"]
-    assert rebind["pins"] == freeze.read(run.PINS)
+    latest = freeze.read(EVERY_ROUTE_REBIND)
+    assert rebind["pins"] == latest["previous_pins"]
+    assert latest["pins"] == freeze.read(run.PINS)
     assert later["pins"]["bars_digest"] == record["pins"]["bars_digest"]
     previous = freeze.read(HERE / later["retired"]["tasks.json"])
     assert previous["digest"] == freeze.digest(previous["retired"]) == record["pins"]["tasks_digest"]
@@ -70,6 +73,7 @@ def test_only_the_review_and_every_route_digests_are_rebound_as_they_stand_and_n
     before = freeze.read(HERE / record["retired"]["tasks.json"])["retired"]
     assert freeze.digest(now) == record["pins"]["tasks_digest"]
     assert now["routes"] == {**run.route_digests(),
+                             **{route: row["before"] for route, row in freeze.read(EVERY_ROUTE_REBIND)["routes"].items()},
                              **{route: row["before"] for route, row in freeze.read(CONSENT_DISCOVER)["routes"].items()},
                              "select": freeze.read(SEMANTIC)["routes"]["select"]["before"]}
     assert set(record["routes"]) == REBOUND
