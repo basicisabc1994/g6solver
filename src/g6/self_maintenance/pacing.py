@@ -22,6 +22,7 @@ from __future__ import annotations
 from g6.core.decoder_limits import json_value as _decode_json
 
 import math
+import uuid
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
@@ -166,6 +167,9 @@ class AccountReading:
         ``str`` (``exact_text``). Nothing of a caller's object is kept. One that does not convert, for any reason, loses the
         whole reading, as a reply that wrong says nothing of the rest: it is unread, and admits nothing. Its message names
         what was given by its type, and never renders it."""
+        # Private construction identity: equal-valued snapshots from different captures cannot lend each other order.
+        # It is not a dataclass/reply field; reconstructed readings conservatively need their own announcement.
+        object.__setattr__(self, "_capture_id", uuid.uuid4().hex)
         why = ""
         for name in ("limited_until", "read_at", "resets_at", "ended_at"):
             given = getattr(self, name)
@@ -186,6 +190,13 @@ class AccountReading:
         for name, value in (("used", 0.0), ("estimated", True), ("limited_until", None), ("read_at", None),
                             ("resets_at", None), ("ended_at", None), ("unread", f"the account's reading does not read: {why}")):
             object.__setattr__(self, name, value)
+
+    def _capture_key(self) -> str:
+        """This snapshot's identity, including its exact figure, time and reset; no time means no capture authority."""
+        if self.unread or self.read_at is None:
+            return ""
+        reset = self.resets_at.isoformat() if self.resets_at is not None else ""
+        return f"{self._capture_id}:{self.used.hex()}:{self.read_at.isoformat()}:{reset}"
 
 
 def standing(reading: AccountReading | None, now: datetime, week_end: datetime | None = None) -> AccountReading | None:
@@ -256,13 +267,15 @@ class BudgetMeter:
         """``read_account(provider, now)``: what the account says at ``now``, or ``None``.
 
         How a reading flows, once. It is *taken* by whoever reads the account: the loop's reader in its refresh, which tells
-        the store when (``tell``) before the reading is anyone's to use, or a caller's own callback at the moment it is
-        asked. It is *given* to the meter in one place, ``_account``, which tells the store too, so a reading from a
-        callback is recorded as it arrives. A *decision* (``_look``) is given one reading, and nothing in that look or in
+        the store when (``tell``) before the reading is anyone's to use. It is *given* to the meter in one place,
+        ``_account``, which tells the store too, so a callback's reading is recorded as it arrives. A *decision* (``_look``)
+        is given one reading, and nothing in that look or in
         the reservation that follows asks for another: the store's recorded times are read after the decision, so they
         hold the time of the very reading it used. A *stamp* written outside a look asks once first (``_hear``). And a
-        charge counts on top of a reading unless it was settled strictly before the reading's time (``_used``). A reader
-        that can be bound (``bind_meter``) is bound here, so it tells this meter's store and goes by this meter's rule for
+        charge counts on top of a reading unless it was settled strictly before a reading whose capture the store heard
+        when it was taken (``_used``). A callback's timestamp alone cannot establish that order after a clock
+        rollback on another meter. A reader that can be bound (``bind_meter``) is bound here, so it tells this meter's
+        store and goes by this meter's rule for
         whether a figure still stands (``stands``)."""
         self.windows = windows_by_provider(windows)
         self.scope = store.for_owner(OWNER)
@@ -274,8 +287,12 @@ class BudgetMeter:
             bind = getattr(read_account, "bind_meter", None)
         except Exception:  # noqa: BLE001 - a reader that cannot say whether it binds is one that does not
             bind = None
-        if callable(bind):
-            bind(self)
+        self._binding = True
+        try:
+            if callable(bind):
+                bind(self)
+        finally:
+            self._binding = False
 
     def reading(self, provider: str, now: datetime) -> Admission:
         """Where this provider's week stands; ``admitted`` is left false, since nothing was asked for."""
@@ -285,12 +302,14 @@ class BudgetMeter:
             return Admission("", 0, 0.0, 0.0, 0.0, False, reason=f"a provider is named by text, not a {kind_of(provider)}")
         return self._look(name, now)[0]
 
-    def _account(self, provider: str, now: datetime) -> AccountReading | None:
+    def _account(self, provider: str, now: datetime, *, record: bool = True) -> AccountReading | None:
         """The one reader of what ``read_account`` hands back, for every use of it: an ``AccountReading`` of that very class,
         or ``None`` for no reading. Anything else it gives, and any failure of its own, is an unread reading. This is where
-        a reading reaches the meter, whoever made it and whether or not it names a reset, so the store is told here when it
-        was taken (``tell``), if its reader has not told it already. A reading dated where no stamp could follow it is
-        unread: the store refuses the time, and nothing is reserved on it."""
+        a reading reaches the meter, whoever made it and whether or not it names a reset, so the store records its time
+        before any later charge. A callback reading needs its reader to have called ``tell`` when taken to establish
+        order for earlier charges, even if dated now. A reading dated where no stamp could follow it is
+        unread: the store refuses the time, and nothing is reserved on it. ``record=False`` is ``tell`` asking which
+        snapshot a caller is announcing: that announcement records it, so this does not."""
         now = utc(now)
         if self._read_account is None:
             return None
@@ -302,19 +321,35 @@ class BudgetMeter:
             return None
         if type(given) is not AccountReading:
             return AccountReading(unread=f"what reads the account gave a {kind_of(given)}, not a reading")
+        if not record:
+            return given
         try:
-            self.tell(provider, given.read_at)
+            self.tell(provider, given.read_at, received_at=now, reading=given)
         except ValueError:                 # no moment is left after it (``OwnerScope.keep_reading``)
             return AccountReading(unread="its reading is dated at a time no settlement could be stamped after")
         return given
 
-    def tell(self, provider: str, read_at: datetime | None) -> None:
-        """Tell the store when a reading of the provider's account was taken: the one way a reading's time reaches it
-        (``OwnerScope.keep_reading``). A reader bound to this meter calls it as it takes a reading, before the reading is
-        anyone's to use, so another meter or process on the same store stamps after it from that moment; ``_account`` calls
-        it for every reading the meter is given, which is when a reading from a caller's own callback is taken."""
-        read_at = utc(read_at)
-        self.scope.keep_reading(provider, read_at)
+    def tell(self, provider: str, read_at: datetime | None, *, received_at: datetime | None = None,
+             reading: AccountReading | None = None, settlement_position: int | None = None) -> None:
+        """Tell the store when a reading of the provider's account is taken (``OwnerScope.keep_reading``), the one way its
+        time reaches the store. A reader bound to this meter calls it as it takes a reading, before the reading is
+        anyone's to use, so another meter or process on the same store stamps after it from that moment. This meter can
+        then use that durable evidence to place earlier charges inside the figure, including after a restart.
+        ``_account`` supplies ``received_at`` for callback delivery: a reading first learned from a delayed callback
+        cannot establish that order, even at clock catch-up, so its charges stay on top. First delivery fixes the
+        provenance in the store; replay cannot promote an unordered reading. Times announced while a reader is binding
+        may also belong to cached readings. A real refresh supplies its pre-fetch settlement position and exact snapshot.
+        A timestamp-only caller announces its currently held callback snapshot; a bare time establishes only a floor."""
+        read_at, received_at = utc(read_at), utc(received_at)
+        provider = exact_text(provider)
+        captured = received_at is None and not self._binding
+        if captured and reading is None and settlement_position is None:
+            settlement_position = self.scope.settlement_position(provider)
+        if captured and reading is None and read_at is not None:
+            reading = self._account(provider, read_at, record=False)   # the snapshot this caller holds, through the one reader
+        key = reading._capture_key() if type(reading) is AccountReading and reading.read_at == read_at else ""
+        self.scope.keep_reading(provider, read_at, captured=captured, reading_key=key,
+                                settlement_position=settlement_position)
 
     def _hear(self, provider: str, now: datetime) -> None:
         """What the store asks before it stamps a settlement (``OwnerScope.ask_reader``): the reading the account's reader
@@ -415,7 +450,11 @@ class BudgetMeter:
         except ValueError as exc:
             held, refused = [], refused or (f"an amount of {provider}'s in operator.db cannot be read ({exc}), so nothing "
                                             "more is reserved on it until a person looks")
-        used, above = _used(held, account)
+        timed = account
+        if account is not None and not self.scope.reading_captured(provider, account.read_at,
+                                                                   reading_key=account._capture_key()):
+            timed = replace(account, read_at=None)   # an unseen cached time cannot order another meter's settlement
+        used, above = _used(held, timed)
         reported = account.limited_until if account is not None else None
         wait = max((at for at in (reported, utc(self._limits.get(provider))) if at is not None), default=None)
         limited = wait is not None and now < wait

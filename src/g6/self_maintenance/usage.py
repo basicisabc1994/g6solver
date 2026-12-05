@@ -1623,13 +1623,14 @@ class AccountReader:
             if not self._told(provider, held):
                 self.readings[provider] = AccountReading(unread="its reading could not be recorded in the store")
 
-    def _told(self, provider: str, reading: AccountReading) -> bool:
+    def _told(self, provider: str, reading: AccountReading, position: int | None = None) -> bool:
         """Tell the store of the meter this reads for when ``reading`` was taken (``BudgetMeter.tell``), and say whether it
-        took it. With no meter there is no store to tell, and no admission to guard."""
+        took it. With no meter there is no store to tell, and no admission to guard. ``position``: the settlement position
+        this very fetch took before asking the account, or ``None`` (no capture order)."""
         if self._meter is None:
             return True
         try:
-            self._meter.tell(provider, reading.read_at)
+            self._meter.tell(provider, reading.read_at, reading=reading, settlement_position=position)
         except Exception:  # noqa: BLE001 - whatever stopped it, the store does not know of this reading
             return False
         return True
@@ -1654,7 +1655,10 @@ class AccountReader:
             return
         self._asked = now
         for provider in set(self.windows) & set(self.ask):
+            meter, position = self._meter, None   # this fetch's own barrier: never one another fetch took meanwhile
             try:
+                if meter is not None:
+                    position = meter.scope.settlement_position(provider)
                 answer = self.ask[provider]()
                 found = limits_reading({} if answer is None else answer, self.windows[provider], now)
             except (OSError, UsageUnavailable) as exc:
@@ -1669,11 +1673,15 @@ class AccountReader:
             known = self.readings.get(provider)
             if found.estimated and known is not None and not known.estimated and self._stands(provider, known, now) is known:
                 limits = (at for at in (known.limited_until, found.limited_until) if at is not None)   # no week in it
-                self.readings[provider] = replace(known, limited_until=max(limits, default=None))
+                kept = replace(known, limited_until=max(limits, default=None))
+                object.__setattr__(kept, "_capture_id", known._capture_id)   # the same snapshot: only its limit moved
+                self.readings[provider] = kept
                 self._no_reading(provider, now, "its reply gave no week")
                 continue
             taken = replace(found, read_at=now)
-            if not self._told(provider, taken):          # the store first: nobody holds a reading it does not know of
+            if self._meter is not meter:               # bound to another store meanwhile: its barrier says nothing there
+                position = None
+            if not self._told(provider, taken, position):   # the store first: nobody holds a reading it does not know of
                 self._no_reading(provider, now, "its reading could not be recorded in the store")
                 continue
             self.readings[provider] = taken
