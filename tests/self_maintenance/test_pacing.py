@@ -52,6 +52,14 @@ def _day(day: int) -> datetime:
     return START + timedelta(days=day - 1, hours=1)
 
 
+def _taken(meter: BudgetMeter, readings: list, reading: AccountReading, provider: str = "claude") -> None:
+    """A caller's own reader takes ``reading`` and says so as it takes it (``meter.tell``). Changed on purpose (loop-stop
+    limits, wksfu4#2): only an announced capture may hold charges settled before its time; a callback's reading heard of
+    only when it is delivered stays additive, as a delayed delivery cannot show its order (tests/limits)."""
+    readings[0] = reading
+    meter.tell(provider, reading.read_at)
+
+
 def _meter(allowance: float = 1000, *, read_account=None, reserve_share: float = 0.2) -> BudgetMeter:
     window = ProviderWindow("claude", allowance, START, reserve_share=reserve_share)
     return BudgetMeter((window,), store=OperatorStore(":memory:", clock=_Clock()), read_account=read_account)
@@ -130,7 +138,7 @@ def test_the_ledger_is_never_read_below_what_the_loop_itself_committed():
     readings = [None]                                            # the reading is taken an hour after the settlement
     meter = _meter(read_account=lambda provider, start: readings[0])
     _settle_at(meter, meter.reserve("claude", _day(3), 300), 300, _day(3))
-    readings[0] = AccountReading(used=10, read_at=_day(3) + timedelta(hours=1))
+    _taken(meter, readings, AccountReading(used=10, read_at=_day(3) + timedelta(hours=1)))
     assert meter.reading("claude", _day(3) + timedelta(hours=1)).used == 300
 
 
@@ -242,7 +250,7 @@ def test_7_a_charge_can_already_be_in_the_accounts_figure_so_it_does_not_add():
     readings = [None]
     meter = _meter(read_account=lambda provider, start: readings[0])
     _settle_at(meter, meter.reserve("claude", _day(3), 200), 100, _day(3))   # settled before it was read: the 350 may include it
-    readings[0] = AccountReading(used=350, read_at=_day(3) + timedelta(hours=1))
+    _taken(meter, readings, AccountReading(used=350, read_at=_day(3) + timedelta(hours=1)))
     assert meter.reading("claude", _day(3) + timedelta(hours=1)).used == 350
 
 
@@ -270,7 +278,7 @@ def test_7_the_estimate_flag_follows_whichever_figure_was_used():
     readings = [None]
     quiet = _meter(read_account=lambda provider, start: readings[0])
     _settle_at(quiet, quiet.reserve("claude", _day(3), 100), 100, _day(3))
-    readings[0] = AccountReading(used=10, estimated=True, read_at=_day(3) + timedelta(hours=1))
+    _taken(quiet, readings, AccountReading(used=10, estimated=True, read_at=_day(3) + timedelta(hours=1)))
     assert not quiet.reading("claude", _day(3) + timedelta(hours=1)).estimated
 
 # Finding 8: the ceiling is checked in the transaction that reserves --------------------------------------------------------
@@ -356,7 +364,7 @@ def test_a_charge_before_a_dated_reading_may_be_in_it_so_it_does_not_add():
     readings = [None]
     meter = _meter(read_account=lambda provider, start: readings[0])
     _settle_at(meter, meter.reserve("claude", _day(3), 200), 100, _day(3))
-    readings[0] = AccountReading(used=350, read_at=_day(3) + timedelta(hours=1))
+    _taken(meter, readings, AccountReading(used=350, read_at=_day(3) + timedelta(hours=1)))
     assert meter.reading("claude", _day(3) + timedelta(hours=1)).used == 350
 
 
@@ -366,7 +374,7 @@ def test_a_fresh_reading_takes_over_from_what_was_added_to_the_last():
     meter.reading("claude", _day(3))
     _settle_at(meter, meter.reserve("claude", _day(3), 100), 100, _day(3))
     assert meter.reading("claude", _day(3)).used == 450
-    readings[0] = AccountReading(used=470, read_at=_day(3) + timedelta(hours=1))
+    _taken(meter, readings, AccountReading(used=470, read_at=_day(3) + timedelta(hours=1)))
     assert meter.reading("claude", _day(3) + timedelta(hours=1)).used == 470
 
 
@@ -418,7 +426,7 @@ def test_a_charge_settled_in_the_instant_a_reading_was_taken_goes_on_top_of_it()
     _settle_at(meter, meter.reserve("claude", _day(3) - timedelta(minutes=5), 200), 200, _day(3))
     readings[0] = AccountReading(used=300, read_at=_day(3))
     assert meter.reading("claude", _day(3)).used == 500
-    readings[0] = AccountReading(used=300, read_at=_day(3) + timedelta(microseconds=1))
+    _taken(meter, readings, AccountReading(used=300, read_at=_day(3) + timedelta(microseconds=1)))
     assert meter.reading("claude", _day(3) + timedelta(microseconds=1)).used == 300
 
 
@@ -760,7 +768,7 @@ def test_a_reading_dated_in_any_zone_is_compared_as_an_instant():
     assert meter.reading("claude", _day(3)).used == 500
     readings[0] = AccountReading(used=300, read_at=_day(3).astimezone(BRISBANE))          # the charge's own instant: on top
     assert meter.reading("claude", _day(3)).used == 500
-    readings[0] = AccountReading(used=300, read_at=(_day(3) + timedelta(microseconds=1)).astimezone(BRISBANE))
+    _taken(meter, readings, AccountReading(used=300, read_at=(_day(3) + timedelta(microseconds=1)).astimezone(BRISBANE)))
     assert meter.reading("claude", _day(3) + timedelta(microseconds=1)).used == 300      # settled strictly before it
 
 
@@ -851,7 +859,9 @@ def test_an_old_charge_is_dated_a_second_after_the_ledger_wrote_it(tmp_path):
     try:
         later = now + timedelta(seconds=30)
         assert BudgetMeter((window,), store=store).reading("codex", later).used == 200     # read into its span before any
-        after = BudgetMeter((window,), store=store, read_account=lambda *_: AccountReading(used=500, read_at=later))  # reading
+        taken = AccountReading(used=500, read_at=later)                                                      # reading
+        after = BudgetMeter((window,), store=store, read_account=lambda *_: taken)
+        after.tell("codex", later)   # changed on purpose (wksfu4#2): one snapshot, announced as taken, may hold the 200
         assert after.reading("codex", later).used == 500
         before = BudgetMeter((window,), store=store,
                              read_account=lambda *_: AccountReading(used=500, read_at=now - timedelta(minutes=1)))
@@ -1331,8 +1341,8 @@ def test_older_cached_reading_cannot_undo_newer_provider_grid(tmp_path):
         clock[0] += timedelta(minutes=1)
         new_reset = old_reset - timedelta(days=1)
         new_reader = AccountReader((window,), ask={"codex": lambda: reply(90, new_reset)})
-        new_reader.refresh(clock[0])
         authoritative = BudgetMeter((window,), store=second, read_account=new_reader)
+        new_reader.refresh(clock[0])   # changed on purpose (wksfu4#2): read for its meter, so its capture is announced
         assert authoritative.reading("codex", clock[0]).used == 90
         assert authoritative.scope.week_grid("codex") == new_reset
         clock[0] += timedelta(minutes=1)

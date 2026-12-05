@@ -112,7 +112,8 @@ None. Each must-close finding on code that ships was closed before the tag:
 - `review-frzfu4#2`: A later pass that sent nothing can record an earlier refusal again and pause the loop again (a
   false pause). (repair landed, not re-checked)
 - `review-frzfu4#3`: If writing a provider-limit note fails with an unexpected error, the limit is lost and one more
-  request is sent into it. (repair landed, not re-checked)
+  request is sent into it. (closed as shown to hold by the lead's outside run, 2026-12-02;
+  lane: `tests/limits/test_loop_stop.py::test_provider_limit_precedes_its_optional_note`)
 - `review-frzfu4#4`: An interrupt that lands while a pause is written on a failing tick can leave neither a pause nor
   a stop on disk (narrowed race). (repair landed, not re-checked)
 - `review-frzfu4#5`: A file swapped for a folder between two reads is left out of the frozen-file listing, with no
@@ -124,7 +125,8 @@ None. Each must-close finding on code that ships was closed before the tag:
 - `review-refufu2r3#2`: Private-copy cleanup checks a folder's identity and then deletes by name, so a folder swapped
   in between by a program running as the same user is deleted.
 - `review-refufu2r4#2`: A reply whose outcome is unknown is recorded as a classifier refusal and pauses the loop; the
-  same inputs are later described as refused. (repair landed, not re-checked)
+  same inputs are later described as refused. (closed as shown to hold by the lead's outside run, 2026-12-02;
+  lane: `tests/limits/test_loop_stop.py::test_unknown_outcome_has_its_own_latch_record_and_replay_words`)
 - `review-refufu2r4#3`: The test guarding admission outside the lock names two facts and would not notice a third
   fact read outside the lock. (repair landed, not re-checked)
 - `review-wksfu2#3`: An error raised while a usage callback's exception is rendered escapes the unread-account
@@ -133,13 +135,23 @@ None. Each must-close finding on code that ships was closed before the tag:
 - `review-wksfu2#9`: A process exception that cannot be rendered escapes the refusal reader as a RuntimeError.
 - `review-wksfu2#12`: An error rendering a reservation callback escapes budget-refusal handling as a RuntimeError.
 - `review-wksfu4#2`: A charge that another meter on the same file settles after a reading was taken is counted
-  inside that reading (110 of 100); it needs a second process or meter. (repair landed, not re-checked)
+  inside that reading (110 of 100); it needs a second process or meter. (closed in 0.5.0 draft, 2026-12-06, review
+  pending: a charge counts inside a reading only when the reading's capture was announced as it was taken (the loop's
+  account reader does so; a caller's own reader calls `meter.tell`), bound to that one snapshot and to the settlement
+  position its own fetch took before asking the account. Review 3's three candidates reproduced and are fixed: a figure
+  kept through a reply with no week keeps its snapshot; overlapping fetches each keep their own position; two openers
+  of an older table both migrate it. A callback's reading heard of only as it is delivered stays additive, high, never
+  low. Lanes: `tests/limits/test_loop_stop.py::test_capture_belongs_to_one_snapshot`,
+  `test_capture_requires_an_unchanged_settlement_position`, `test_a_retained_exact_figure_keeps_its_capture`,
+  `test_each_fetch_announces_with_its_own_settlement_position`,
+  `test_two_openers_of_an_old_provenance_table_both_migrate`)
 - `review-wksfu4#3`: The meter and the reader decide separately whether a figure with no reset time still stands, so
   the meter can refuse until a re-read the reader never makes. (repair landed, not re-checked)
 - `review-wksfu4#4`: Amounts that overflow the exact sum raise OverflowError on every later reservation and reading,
   and the append-only ledger never clears it. (repair landed, not re-checked)
 - `review-wksfu4#5`: One reservation reads the account twice, decides on the first reading and records the second.
-  (repair landed, not re-checked)
+  (closed as shown to hold by the lead's outside run, 2026-12-02;
+  lane: `tests/limits/test_loop_stop.py::test_one_reservation_decides_on_the_reading_it_records`)
 - `review-wksfu4#6`: A reading stamped at the largest representable time makes every later look at that provider
   raise. (repair landed, not re-checked)
 - `review-lr4#1`: A wrapped strategy's measured winner is counted as not kept, so the diagnosis can name tuning as
@@ -148,14 +160,18 @@ None. Each must-close finding on code that ships was closed before the tag:
 - `review-lr4#3`: Generated strategies with the same name overwrite each other's counts.
 - `review-lr4#4`: A refused later proposal hides the count of a valid earlier proposal.
 - `review-maskfu2r1#4`: In the meta-harness coding check, a folder whose name ends in a dot, beside one without
-  the dot, can make the mutation check read the wrong file version. (repair landed, not re-checked)
+  the dot, can make the mutation check read the wrong file version. (closed as shown to hold by the lead's outside run, 2026-12-02;
+  lane: `tests/limits/test_loop_stop.py::test_mutation_check_reads_only_the_listed_file`)
 - `limit-record-tuple`: A test-run record handed to the reviewer loop in memory with a tuple where JSON has a list
   reads as valid; records that arrive as JSON cannot carry one.
 
 ## Stopping and starting the loop (6)
 
 - `review-cfufu2r1#1`: A stop reason that cannot be written can abort every stop write and leave the start live.
-  (repair landed, not re-checked)
+  (closed as shown to hold by the lead's outside run, 2026-12-02, and through the MCP tools in 0.5.0 draft,
+  2026-12-06: a stop made while a start's dialog is open, or while the start holds its locks, stands and starts
+  nothing; lanes: `tests/limits/test_loop_stop.py::test_stop_reason_cannot_keep_an_approved_start_live`,
+  `tests/limits/test_loop_stop_mcp.py`)
 - `review-stopfu4#2`: Printing a stop reason the terminal cannot show can replace the stop code with CANNOT_OPEN;
   the run still ends.
 - `review-stopfu4#3`: Refusing a start with an invalid name changes the records and revokes an existing start.
@@ -214,7 +230,8 @@ None. Each must-close finding on code that ships was closed before the tag:
 - `review-allow1#6`: Under PowerShell, the renderer's own exit code is replaced by 1.
 - `review-allow2#2`: A renderer exit code of 2^31 or more is reported as 4294967295.
 - `review-allow2#3`: After the clock is set back, a reading dated ahead outranks every current observation, and a
-  later figure is discarded. (repair landed, not re-checked)
+  later figure is discarded. (closed as shown to hold by the lead's outside run, 2026-12-02;
+  lane: `tests/limits/test_loop_stop.py::test_future_allowance_does_not_outrank_a_current_observation`)
 - `review-allow2#4`: An interpreter in a folder whose name has a typographic quote passes the preview, but the
   installed PowerShell command does not parse and the renderer never starts. (repair landed, not re-checked)
 - `review-allow2#5`: With the interpreter removed, the PowerShell form exits 0 with nothing rendered. (repair landed,
@@ -399,7 +416,7 @@ except `review-split3#pbr` and the three `review-mvp-s14` lines is (repair lande
 - `review-entfu4#3`: Output written below Python during `g6 invoke` (direct writes to the console, C extensions,
   child processes) is not captured.
 
-## Paths and storage (9)
+## Paths and storage (10)
 
 - `review-stid2#1`: A declared root's own name is not checked; it is taken as the person's declaration.
 - `review-stid2#4`: A path through an alias above the root is refused, never admitted.
@@ -414,6 +431,10 @@ except `review-split3#pbr` and the three `review-mvp-s14` lines is (repair lande
   built on.
 - `review-hafx4#2`: A file whose name starts with `COM0` or `LPT0` (such as `COM0.py`) is refused as a Windows device
   name, although Windows and Linux can both hold such a file (a false refusal). (fix needs a certificate-bound file)
+- `limit-store-journal-switch`: Two programs that open, at the same moment, a store file not yet in WAL mode (one G6
+  did not make: G6 makes every store in WAL mode) can have the second refused with "database is locked" while the
+  first switches the file's journal; opening again succeeds. Found by review 3 of the loop-stop limits. (fix needs a
+  certificate-bound file)
 
 ## Component door, composition and the cognitive bridge (22)
 
