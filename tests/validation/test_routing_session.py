@@ -178,6 +178,10 @@ def _grant(path: Path, out: Path, client: str = "codex") -> None:
 @pytest.fixture()
 def ready(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     """A cut-down development list, a G6 home of the test's own with every grant the run lists, nothing stopped."""
+    from g6.core import keys
+
+    # LEAD NOTE (2026-12-05): the session gate (12a2e7b0) needs the key file to name the client under trial
+    monkeypatch.setattr(keys, "read", lambda: {"G6_LLM_PROVIDER": "codex"})
     monkeypatch.setenv("G6_HOME", str(tmp_path / "home"))
     monkeypatch.delenv("G6_STOP", raising=False)
     monkeypatch.delenv("G6_DISABLE_LLM", raising=False)
@@ -190,6 +194,28 @@ def _env(argv: list[str], name: str = "g6") -> dict[str, str]:
     """The environment a Codex session's server ``name`` is given, read from the client's command line."""
     lead = f"mcp_servers.{name}.env."
     return {arg[len(lead):].split("=", 1)[0]: json.loads(arg.split("=", 1)[1]) for arg in argv if arg.startswith(lead)}
+
+
+@pytest.mark.parametrize("client", ["codex", "claude_code"])
+def test_every_cloud_grant_without_a_key_file_choice_starts_no_session(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, client: str) -> None:
+    from g6.core import keys
+
+    monkeypatch.setenv("G6_HOME", str(tmp_path / "home"))
+    monkeypatch.delenv("G6_STOP", raising=False)
+    monkeypatch.delenv("G6_DISABLE_LLM", raising=False)
+    monkeypatch.setattr(keys, "read", lambda: {})
+    path, out = _few(tmp_path), tmp_path / "out"
+    _grant(path, out, client)
+    stand_in = StandIn()
+
+    done = run.run(path, out, client=client, cohort="development", runner=stand_in)
+
+    assert stand_in.started == 0
+    assert len(done) == len(KEPT)
+    assert {(row.state, row.code) for row in done} == {("refused", "G6_E_NO_MODEL")}
+    kept = run.read_transcripts(out, client, "development")
+    assert [row.to_json() for row in kept] == [row.to_json() for row in done]
 
 
 @pytest.mark.parametrize("fault", [RuntimeError("the runner broke"), OSError("the disk is full"), ValueError("odd"),
