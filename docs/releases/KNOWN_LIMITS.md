@@ -46,21 +46,32 @@ None. Each must-close finding on code that ships was closed before the tag:
 - `platform-python`: Patch review and the completion loop test Python repositories with pytest only.
 - `platform-windows-ci`: Hosted Windows CI runners cannot create the AppContainer patch review needs, so the
   patch-review smoke test is skipped on Windows CI. Windows patch review was exercised on a local machine only.
-- `platform-windows-git`: On Windows, tests that run git fail inside G6's sandbox. The sandbox cannot read the
-  folders above the temporary folder, and git checks every folder from the drive down. `g6 doctor` warns of this and
+- `platform-windows-git`: On Windows, tests that run git can fail inside G6's sandbox when it cannot read the
+  folders above the temporary folder; git checks every folder from the drive down. `g6 doctor` warns of this and
   prints a one-time grant for each such folder, which the person runs (read-attributes only: no files, no listing,
-  nothing inherited below the folder); G6 never runs it. Until the person runs it, such a failure is still reported as
-  `defect_detected`, and the reply quotes the failure's own line (masked, at most 300 characters) so the cause can be
-  seen. A separate outcome for failures of the computer rather than the patch is planned for 0.3.1.
+  nothing inherited below the folder); G6 never runs it. A missing git or refused `git init` matching a separate
+  G6-owned control in the same confinement is now `insufficient_evidence`, reason `environment`: the computer stopped
+  the check, not the patch; run `g6 doctor`, then retry. A failure's text alone, an unrelated assertion, an ambiguous
+  error, or a control that passes or cannot finish does not establish this diagnosis. Other defects still win.
+  The failure's own line stays quoted as data (masked, at most 300 characters).
 - `platform-trusted-host`: Local settings assume a trusted host. An agent with the account's unrestricted shell can
   change G6's settings, state and hooks.
 
-## Patch review and behaviour checks (19)
+## Patch review and behaviour checks (20)
 
 - After exact masking, a field is withheld whole for (a) drive roots; (b) two or more separators followed by a non-separator, non-space character only at field start or after whitespace, one of `,;:([{<"'=|`, or `file:` (never after a letter, digit, `.`, `_` or `-`, and excluding non-file URL schemes); (c) residual `file:` text except prefixes before `[LOCAL PATH]` containing only separators (`/`, `\`, `%2f`, `%5c`, any case) and optionally `localhost` (any case) followed by separators, including when exact masking consumes the slash after `//localhost`; and (d) single-separator rooted paths whose first k components, compared case-folded on raw and decoded views, equal the first k components of a masking root after its drive or UNC anchor, where k = min(2, number of the root's components). The exact masking pass allows 128 * (n + 1) charged units for a field of length n. Exhausting that allowance replaces the whole field with WITHHELD_FIELD, even when no residual rooted path is present.
-- `limit-environmental-failure`: A stated check that fails for a reason of the computer, not of the patch (such as git
-  that cannot run inside the sandbox), is reported as `defect_detected`. The reply quotes the failure's own line as
-  data, and no outcome is decided from it. A separate outcome is planned for 0.3.1.
+- `limit-environmental-failure`: G6 now classifies a runner-start missing-file or permission error it catches itself,
+  and a missing git or refused `git init` reproduced by its own control inside the same confinement, as evidence
+  missing (`insufficient_evidence`, reason `environment`): the computer stopped the check, not the patch; run
+  `g6 doctor`, then retry. No fifth outcome was added. Other defects and integrity findings keep their precedence;
+  default preservation is not established by an environmental failure. Failure text alone, assertions, arbitrary
+  sandbox errors inside tests, other git operations, unknown causes and unfinished controls keep today's behaviour.
+  The failure's own line stays quoted as data (masked, at most 300 characters).
+- `limit-environment-same-process`: G6's observation that a git launch failed is made inside the test process, so test
+  or conftest code there can imitate it (by replacing subprocess internals, or by rewriting the run's own report file).
+  G6 still blames the computer only when its separate control, in the same confinement, also finds git missing or
+  `git init` refused. The result is then `insufficient_evidence`, reason `environment`, never a pass. When git is
+  unavailable in that confinement, a defect can be reported as an environment failure instead of `defect_detected`.
 - `review-efu4#3`: A baseline run of the original code with no record of what it loaded can still establish a
   regression, so a defect can be claimed without that evidence (a false alarm, not a false pass).
 - `review-maskfu2r1#3`: On Windows, a new file whose name holds two or more characters outside the Basic

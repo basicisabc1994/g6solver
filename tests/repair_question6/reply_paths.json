@@ -45,7 +45,7 @@
       "mask_paths(scrub(' '.join(verification_search._failure(ran, check).split())))[:MAX_FAILURE_EXCERPT]"
     ],
     "_confined/branches": [
-      "if 'isolation' in ran and (not isolation.get('backend'))",
+      "if 'isolation' in ran and (not isolation.get('backend')) and (not environment_failure.checks(repo_tests.read_report(ran)))",
       "raise _Refused(ISOLATION_UNAVAILABLE, f\"G6 assesses a patch only from test runs inside an operating-system boundary, and none confined this one ({isolation.get('why') or 'no backend'}), so its results are not used. {BOUNDARY_HELP} Run g6 doctor: it says what this computer needs.\")"
     ],
     "_confined": [
@@ -206,6 +206,7 @@
       "if run == 'timed_out'",
       "if said",
       "if run in repo_tests.RAN or run == 'no_tests_collected'",
+      "if run not in UNTRUSTED and environment_failure.stopped(report, check)",
       "if not report.valid or (bodies and (not report.loading_known)) or report.collection_errors_for(check) or (verdict in repo_tests.RAN and report.body_result(check) != verdict)"
     ],
     "_verdicts": [
@@ -214,6 +215,7 @@
     "_record/branches": [
       "if sources is not None",
       "if sources is not None or report.phases",
+      "if environment_failure.checks(report)",
       "if ran.get('loaded_complete') is False"
     ],
     "_record": [
@@ -225,12 +227,14 @@
       "if req.kind == 'preserve'",
       "if not checks",
       "if failing",
+      "if any((c.get('environment') for c in checks))",
       "if unrun and missing and any((c['verdict'] == 'collection_error' for c in checks))",
       "if unrun"
     ],
     "_requirement": [
       "{**out, 'status': NOT_ESTABLISHED, 'reason': 'no check was stated for this requirement', 'suggested_test': f'{test}: {req.text}'}",
       "{**out, 'status': FAILED, 'reason': 'failed on its stated checks: ' + ', '.join(failing)}",
+      "{**out, 'status': NOT_ESTABLISHED, 'reason': DETAIL, 'suggested_test': 'run g6 doctor, then retry the same stated checks'}",
       "{**out, 'status': NOT_ESTABLISHED, 'reason': 'stated checks did not run to a pass: ' + ', '.join(unrun), 'suggested_test': f\"check that {', '.join(missing)}, which the patch imports, is the package you intend and exists under that name, before installing anything; or add {test}: {req.text}\"}",
       "{**out, 'status': NOT_ESTABLISHED, 'reason': 'stated checks did not run to a pass: ' + ', '.join(unrun), 'suggested_test': f'make those checks run here, or add {test}: {req.text}'}",
       "{**out, 'status': PASSED_ON_CHECKS, 'reason': 'passed on its stated checks: ' + ', '.join((c['id'] for c in checks))}"
@@ -454,6 +458,7 @@
       "if second['verdict'] in UNTRUSTED",
       "if second['verdict'] == repo_tests.RUN_INCONSISTENT",
       "if second['verdict'] == repo_tests.CRASHED",
+      "if any((v.get('environment') for v in _verdicts([rel], second).values()))",
       "if unusable(2, second)",
       "if second['verdict'] in (repo_tests.FAILED, 'collection_error')",
       "if second['verdict'] not in repo_tests.RAN",
@@ -659,6 +664,7 @@
       "if any((r['stage'] in ('integrity', 'tier_1', 'tier_2') for r in reasons))",
       "if _left(deadline) < 1",
       "if getattr(change, 'repo', None) is not None",
+      "if environmental is not None",
       "if 'isolation' in ran",
       "if elsewhere",
       "if ran.get('verdict') not in _READABLE_AT_BASE",
@@ -684,6 +690,8 @@
       "if out.get('baseline_withheld')",
       "if withheld == 'no_result' and out.get('baseline') in repo_tests.RAN",
       "if out['baseline'] == repo_tests.FAILED",
+      "if _verdicts([rel], out)[rel].get('environment')",
+      "if raised",
       "if out.get('verdict') == repo_tests.FAILED",
       "if out.get('baseline') == 'passed' and out.get('patched') in (repo_tests.FAILED, 'collection_error')",
       "if out.get('verdict') == 'passed'",
@@ -739,6 +747,7 @@
       "if codes & DEFECT_CODES",
       "if 'evidence' in stages",
       "if first_action and outcome == INSUFFICIENT",
+      "if 'environment' in codes",
       "if unknowns",
       "if run.get('provenance') == 'library'",
       "if investigation",
@@ -756,6 +765,12 @@
     ],
     "_reply.investigator_detail": [
       "patch_report._investigator_text(text, reading)"
+    ],
+    "_assess.environmental/branches": [
+      "if raised"
+    ],
+    "_failure_excerpt/branches": [
+      "if control.get('scope') in ('baseline', 'patch')"
     ]
   },
   "src/g6/harness/patch_report.py": {
@@ -859,7 +874,7 @@
       "[[item[0] + ' Not labelled by you.', *item[1:]] if item else [] for item in items]"
     ],
     "_missing": [
-      "[[f\"- {code(item.get('requirement', ''), 40)} {code(item.get('text', ''), 80)}: {code(_words(str(item.get('reason', ''))), 120)}; to settle it: {code(item.get('settle_by', ''), 140)}\" + _issuer(assessment, item.get('requirement'))] for item in (assessment.get('completion') or {}).get('not_established', [])]"
+      "environment + [[f\"- {code(item.get('requirement', ''), 40)} {code(item.get('text', ''), 80)}: {code(_words(str(item.get('reason', ''))), 120)}; to settle it: {code(item.get('settle_by', ''), 140)}\" + _issuer(assessment, item.get('requirement'))] for item in (assessment.get('completion') or {}).get('not_established', [])]"
     ],
     "_shown/branches": [
       "if req.get('status') == 'passed_on_stated_checks' and req.get('investigation_lift')",
@@ -1178,13 +1193,15 @@
       "if known",
       "if known",
       "if known",
+      "if any((r.get('code') == 'environment' for r in assessment.get('reasons', [])))",
       "if reproduced",
       "if known and runs"
     ],
     "card": [
-      "{'checked': {'runs': runs, 'by': by, 'artifact': one.get('artifact_sha256', ''), 'base': base, 'record_status': status, 'unchecked': bool(unchecked_reason), 'reason': reason, 'model_relation': model_relation(data.get('agent', ''), data.get('reviewer', '')), 'model_calls': data.get('model_calls') if known else None}, 'caught': {'reproduced': reproduced, 'integrity': data.get('integrity_reasons') if known else None, 'unconfirmed': data.get('unconfirmed') if known else None}, 'repaired': repaired, 'open': open_count, 'labels': labels, 'unlabelled_open': unlabelled, 'identities_incomplete': bool(known and check_counts['identities_incomplete']), 'left_by_agent': data.get('left_by_agent', 0) if known else None, 'agent_reason': loop.get('left', '') if known and data.get('left_by_agent') else '', 'not_checked': {'not_established': data.get('not_established') if known else None, 'skipped': data.get('checks_skipped') if known else None, 'standing': list(assessment.get('not_checked') or [])}, 'needs_you': {'merge': True, 'questions': data.get('questions') if known else None, 'unknowns': data.get('unknowns') if known else None, 'open_findings': open_count}, 'ending': data.get('ending') or ('open' if reproduced else 'clean' if known and runs else 'untested'), 'justification': [{'event_id': e['event_id'], 'kind': e['kind'], 'sha256': evidence.digest(e)} for e in events]}"
+      "{'checked': {'runs': runs, 'by': by, 'artifact': one.get('artifact_sha256', ''), 'base': base, 'record_status': status, 'unchecked': bool(unchecked_reason), 'reason': reason, 'model_relation': model_relation(data.get('agent', ''), data.get('reviewer', '')), 'model_calls': data.get('model_calls') if known else None}, 'caught': {'reproduced': reproduced, 'integrity': data.get('integrity_reasons') if known else None, 'unconfirmed': data.get('unconfirmed') if known else None}, 'repaired': repaired, 'open': open_count, 'labels': labels, 'unlabelled_open': unlabelled, 'identities_incomplete': bool(known and check_counts['identities_incomplete']), 'left_by_agent': data.get('left_by_agent', 0) if known else None, 'agent_reason': loop.get('left', '') if known and data.get('left_by_agent') else '', 'not_checked': {'not_established': data.get('not_established') if known else None, 'skipped': data.get('checks_skipped') if known else None, 'standing': list(assessment.get('not_checked') or [])}, 'needs_you': {'merge': True, 'questions': data.get('questions') if known else None, 'unknowns': data.get('unknowns') if known else None, 'open_findings': open_count, **({'environment': True} if any((r.get('code') == 'environment' for r in assessment.get('reasons', []))) else {})}, 'ending': data.get('ending') or ('open' if reproduced else 'clean' if known and runs else 'untested'), 'justification': [{'event_id': e['event_id'], 'kind': e['kind'], 'sha256': evidence.digest(e)} for e in events]}"
     ],
     "card_lines/branches": [
+      "if value.get('needs_you', {}).get('environment')",
       "if checked.get('unchecked')",
       "if value.get('identities_incomplete')",
       "if checked.get('reason')",
@@ -1203,9 +1220,9 @@
       "if value.get('unlabelled_open', bool(value['open']))"
     ],
     "card_lines": [
-      "['- **Checked:** nothing this turn. ' + checked['reason'] + (' Check identities are incomplete; omitted findings remain unresolved.' if value.get('identities_incomplete') else '')]",
-      "['- **Checked:** ' + ('nothing this turn. ' if checked.get('unchecked') else 'not recorded. ') + checked['reason'], '- **Caught:** not recorded.', '- **Repaired:** not observed. Open: not recorded. Left by the agent: not recorded.', '- **Not checked:** no event counts available; the standing list below.', '- **Needs you:** merging. ' + note]",
-      "[f\"- **Checked:** {named or 'no test run recorded'}, on patch {code(checked['artifact'][:12])} against base {code(checked['base'][:12])}.{model}\", f\"- **Caught:** {count(caught['reproduced'])} reproduced findings (tests failed on the patch); {count(caught['integrity'])} signs of weakened tests; {count(caught['unconfirmed'])} unconfirmed.\", f\"- **Repaired:** {repaired}. Open: {count(value['open'])}. Left by the agent: {count(value['left_by_agent'])}.\" + (' Check identities are incomplete; open counts are lower bounds and omitted findings remain unresolved.' if value.get('identities_incomplete') else '') + (f\" Its reason: {code(value['agent_reason'])}.\" if value['agent_reason'] else '') + (' ' + ' '.join((f\"Person label by {code(label['by'])}: {code(label['note'])} (event {code(label['event_id'])}).\" for label in value.get('labels') or [])) if value.get('labels') else '') + (' Not labelled by you.' if value.get('unlabelled_open', bool(value['open'])) else ''), f\"- **Not checked:** {count(missing['not_established'])} requirements not established; {count(missing['skipped'])} runs skipped; the standing list below.\", f\"- **Needs you:** merging; {count(needs['questions'])} questions; {count(needs['unknowns'])} unknowns. Record events: {cited}.\"]"
+      "['- **Checked:** nothing this turn. ' + checked['reason'] + environment + (' Check identities are incomplete; omitted findings remain unresolved.' if value.get('identities_incomplete') else '')]",
+      "['- **Checked:** ' + ('nothing this turn. ' if checked.get('unchecked') else 'not recorded. ') + checked['reason'], '- **Caught:** not recorded.', '- **Repaired:** not observed. Open: not recorded. Left by the agent: not recorded.', '- **Not checked:** no event counts available; the standing list below.', '- **Needs you:** merging. ' + note + environment]",
+      "[f\"- **Checked:** {named or 'no test run recorded'}, on patch {code(checked['artifact'][:12])} against base {code(checked['base'][:12])}.{model}\", f\"- **Caught:** {count(caught['reproduced'])} reproduced findings (tests failed on the patch); {count(caught['integrity'])} signs of weakened tests; {count(caught['unconfirmed'])} unconfirmed.\", f\"- **Repaired:** {repaired}. Open: {count(value['open'])}. Left by the agent: {count(value['left_by_agent'])}.\" + (' Check identities are incomplete; open counts are lower bounds and omitted findings remain unresolved.' if value.get('identities_incomplete') else '') + (f\" Its reason: {code(value['agent_reason'])}.\" if value['agent_reason'] else '') + (' ' + ' '.join((f\"Person label by {code(label['by'])}: {code(label['note'])} (event {code(label['event_id'])}).\" for label in value.get('labels') or [])) if value.get('labels') else '') + (' Not labelled by you.' if value.get('unlabelled_open', bool(value['open'])) else ''), f\"- **Not checked:** {count(missing['not_established'])} requirements not established; {count(missing['skipped'])} runs skipped; the standing list below.\", f\"- **Needs you:** merging; {count(needs['questions'])} questions; {count(needs['unknowns'])} unknowns. Record events: {cited}.\" + environment]"
     ],
     "card_lines.count": [
       "'not recorded' if number is None else str(number)"
