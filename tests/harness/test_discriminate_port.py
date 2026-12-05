@@ -112,9 +112,10 @@ def test_dd2_predictions_leave_the_entire_assessment_and_check_records_unchanged
     from g6.harness import patch_review
     from tests.harness.test_discriminate import _restored_race
 
-    repo_args, race, _, _, _, _ = _restored_race(monkeypatch, bind=mode != "binding-refused")
+    repo_args, race, executions, _, _, _ = _restored_race(monkeypatch, bind=mode != "binding-refused")
     monkeypatch.setattr(repo_tests, "collect", lambda *a, **kw: {"status": "uncertain", "reason": "synthetic"})
     monkeypatch.setattr(patch_review.time, "monotonic", lambda: 1.0)
+    monkeypatch.setattr(vs, "_clock", lambda: 1.0)
     if mode == "capture-refused":
         def refused(*args, **kwargs):
             raise repo_tests.RepoRefused("G6_E_INPUT_VALIDATION", "synthetic capture refusal")
@@ -123,7 +124,12 @@ def test_dd2_predictions_leave_the_entire_assessment_and_check_records_unchanged
     plain_args = copy.deepcopy(repo_args)
     del plain_args["proposed_checks"][0]["explanations"]
     plain = patch_review.review_patch(**plain_args)
+    expected_runs = 0 if mode == "copy-race" else 1
+    assert len(executions) == expected_runs
     predicted = patch_review.review_patch(**repo_args)
+    assert len(executions) == 2 * expected_runs
+    if mode == "clean":
+        assert predicted["assessment"]["explanations"][0]["observed"] == "not_refuted"
     predicted_assessment = copy.deepcopy(predicted["assessment"])
     predicted_assessment.pop("explanations")
     assert predicted_assessment == plain["assessment"]
