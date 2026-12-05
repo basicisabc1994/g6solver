@@ -116,8 +116,8 @@ For another client, register `g6-mcp` and give it `G6_MCP_SENSITIVE=patch_review
 thirteen `metaharness_*` tools for [tuning](#tune-g6-to-your-workflow); four sharing tools,
 `g6_cloud_grant`, `g6_cloud_revoke`, `g6_cloud_grants` and `g6_disclosures` ([cloud sharing consent](#cloud-sharing-consent));
 eleven `g6_knowledge_*` tools for the Context Engine, which searches the person's own folders on their machine;
-and five tools for [the workflow record](#the-workflow-record), `g6_workflow_export`, `g6_workflow_correct`,
-`g6_workflow_delete`, `g6_suggestion_decide` and `g6_feedback`.
+and six tools for [the workflow record](#the-workflow-record), `g6_workflow_export`, `g6_workflow_correct`,
+`g6_workflow_delete`, `g6_suggestion_decide`, `g6_feedback` and `g6_record`.
 `g6_learning_history` reads local check-result metadata and offers forgetting through the client's dialog.
 Twelve distillation routes record failures (`g6_failure_record`), manage training-only synthesis jobs
 (`g6_distill_start`, `g6_distill_job`), inspect the library and request decisions (`g6_library`,
@@ -275,6 +275,10 @@ on by default; the person turns it off with `G6_WORKFLOW_RECORD=off` where the s
 source, `workflow:<the repository's identifier>`, which a grant for the repository does not cover.
 
 - `g6_workflow_export(repo)` writes `inspection.json` for the person to open; the reply never repeats the file.
+- `g6_record(repo, days, write)` reads back what G6 recorded over the last `days` days (1 to 180): counts of observed
+  events, reproduced findings with the person's labels, and each event's id and SHA-256, the same ones the card at
+  "done" cites. With `write` true it first refreshes `RECORD.md` and `inspection.json`. Without the person's grant for
+  the workflow source the reply is withheld.
 - `g6_workflow_correct(repo)` applies the `corrections.json` the person wrote beside it; no argument carries a correction.
 - `g6_workflow_delete(repo, scope, task, run)` deletes a run, a task or the project's record after the person confirms in
   the client's dialog.

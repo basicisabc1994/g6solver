@@ -117,7 +117,7 @@ def test_mcp_server_exposes_only_the_discovery_surface() -> None:
                           "g6_knowledge_job", "g6_knowledge_count", "g6_knowledge_paths",   # the Context Engine (``g6.mcp.knowledge``)
                           # the workflow record of G6 0.3's design section 17 (``g6.mcp.workflow``)
                           "g6_workflow_export", "g6_workflow_correct", "g6_workflow_delete", "g6_suggestion_decide",
-                          "g6_feedback",
+                          "g6_feedback", "g6_record",   # g6_record: 0.5.0, consent declaration issued with it
                           "g6_select",   # the staged selector (``g6.mcp.selector``, plan revision 8 phase B)
                           "g6_agentic_run",   # the agentic override kernel v1 (``g6.mcp.agentic``)
                           # Distillation, library decisions, self-model and bounded research (``g6.mcp.distill``).

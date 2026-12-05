@@ -80,6 +80,7 @@
     "mcp:g6/g6_mission_status": {"agent_facing": true, "route": "mission", "since": "0.3.0"},
     "mcp:g6/g6_mission_submit": {"agent_facing": true, "route": "mission", "since": "0.3.0"},
     "mcp:g6/g6_premortem": {"agent_facing": true, "route": "mission", "since": "0.3.0"},
+    "mcp:g6/g6_record": {"agent_facing": true, "route": "workflow", "since": "0.4.0"},
     "mcp:g6/g6_research_digest": {"agent_facing": true, "route": "learn", "since": "0.3.0"},
     "mcp:g6/g6_research_start": {"agent_facing": true, "route": "learn", "since": "0.3.0"},
     "mcp:g6/g6_research_status": {"agent_facing": true, "route": "learn", "since": "0.3.0"},

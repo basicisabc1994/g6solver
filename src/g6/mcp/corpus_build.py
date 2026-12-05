@@ -236,6 +236,10 @@ TOOL_DATA: dict[str, dict[str, Any]] = {
     "g6_workflow_export": _tool(
         "look at what G6 recorded about its own review work", "the record written to a file the person opens",
         "task text or code: none is recorded", ("diagnose",)),
+    "g6_record": _tool(
+        "show the person what G6 recorded about its own review work, with the event ids the card cites",
+        "the recorded counts, findings and events read back", "that the work is right: only what G6 observed",
+        ("diagnose", "verify")),
     "g6_workflow_correct": _tool(
         "correct G6's record of its review work", "a correction file the person edits", "the person decides",
         ("diagnose",)),
