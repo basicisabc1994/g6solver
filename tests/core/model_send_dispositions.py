@@ -11,7 +11,7 @@ REVIEWED_TRANSPORT_BODIES = {
     ('_allowance/statusline.py', 'run_wrapper'): '3427de9c6b22ef00e40c80212b9247a8a07d7e8eea1a02932b19aa2833d97a4f',
     ('algebra/runner.py', '_execute'): 'dec3d97c26e4f3b54b8fd9bc4189946435d4a1862d52b1a624a6af5e2ab0fd5f',
     ('cegis/runner.py', 'SubprocessRunner._call'): '23e1bff30965d35b158d8dcedef1c22c34d0e8f0dffb8e30ee069ad54799ab32',
-    ('cli/setup.py', 'register_clients'): '09e79b8ecffbd2af845d7c5aaff70321f89da40e8f2f0c23633973d70eb5bc2f',
+    ('cli/setup.py', 'register_clients'): '1a18d06482cf6701ed629d2240e5f1df6d64c564f788b4abea27e9230eae08ce',
     ('core/component_certificate.py', 'signed_review'): 'e6d2115d7a4d7f0b868adb65274de07918d856c2a4450b9f4a8cdfbfc0000bad',
     ('core/component_process.py', 'run_contained'): '6e9138858256fb4d32e4270ddeb34d40bd84c486361ca53af0d659185c846aaa',
     ('core/confine.py', '_Bubblewrap._features'): 'febe95fd06a83558dd6ec2c6a43b87f71bee74798041cf7b1a6b3cb0abdda1b3',
