@@ -110,7 +110,7 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from types import SimpleNamespace
-from typing import Callable, Literal
+from typing import Any, Callable, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, ValidationError
 
@@ -118,7 +118,7 @@ from g6.core import component_process
 from g6.core.ledger import digest
 from g6.core.errors import ISOLATION_UNAVAILABLE
 from g6.core.git_name import shown
-from g6.harness import verification_controller
+from g6.harness import discriminate, verification_controller
 from g6.harness.patch_review import (
     NORMATIVE,
     NOT_ESTABLISHED,
@@ -283,11 +283,18 @@ _clock = time.monotonic
 RESERVED_SUFFIX = ".symbolic"
 
 
-def reserved_id(ident: object) -> bool:
-    return isinstance(ident, str) and ident.lower().endswith(RESERVED_SUFFIX)
+GENERATED_PREFIX = "g6p-"
 
 
-RESERVED_ID = f"ids ending in {RESERVED_SUFFIX} are G6's own, for the re-runs of what Z3 finds"
+def reserved_id(ident: object, *, generated: bool = False) -> bool:
+    if not isinstance(ident, str):
+        return False
+    lowered = ident.lower()
+    return lowered.endswith(RESERVED_SUFFIX) or (not generated and lowered.startswith(GENERATED_PREFIX))
+
+
+RESERVED_ID = (f"ids ending in {RESERVED_SUFFIX} or beginning with {GENERATED_PREFIX} are G6's own, for the re-runs "
+               "of what Z3 finds and the checks G6's proposer adds")
 
 
 class ProposedCheck(BaseModel):
@@ -299,6 +306,8 @@ class ProposedCheck(BaseModel):
     file: str = Field(min_length=1, max_length=300)
     source: str = Field(min_length=1)
     test: str = Field(default="", max_length=300)
+    # Predictions are request-local advice, never a new persisted check-record field.
+    explanations: Any = Field(default=None, exclude=True)
     #: The template instance a compiled check came from (``Origin.instance``), set only by G6's own code and never
     #: read from a request, so learning keeps it with the check it retains.
     _instance: dict | None = PrivateAttr(default=None)
@@ -336,7 +345,7 @@ def _source_problem(source: str) -> str:
             if size > MAX_SOURCE_BYTES else "")
 
 
-def proposed_checks(value, requirement_ids) -> list[ProposedCheck]:
+def proposed_checks(value, requirement_ids, *, generated: bool = False) -> list[ProposedCheck]:
     """``value`` as the review's proposed checks, or a ``ValueError`` that names the check and what is wrong. Each
     names a requirement of the review (``requirement_ids``: the normative ones) and declares an intent."""
     if not isinstance(value, (list, tuple)):
@@ -352,7 +361,7 @@ def proposed_checks(value, requirement_ids) -> list[ProposedCheck]:
         if item.get("intent") not in ("preserve", "change"):
             raise ValueError(f"{where}: intent must be preserve (behaviour the patch must keep) or change (behaviour "
                              "the patch must bring); a check that declares neither is not run")
-        if reserved_id(name):
+        if reserved_id(name, generated=generated):
             raise ValueError(f"{where}: {RESERVED_ID}")
         try:
             one = ProposedCheck.model_validate(item)
@@ -362,10 +371,17 @@ def proposed_checks(value, requirement_ids) -> list[ProposedCheck]:
         # A proposal is always its Python text, including when a Python caller supplies a compiler-owned str subclass.
         one = one.model_copy(update={"source": str.__str__(one.source)})
         problem = _file_problem(one.file) or _source_problem(one.source) or (
+            "source is still the template's placeholder: write the test's text"
+            if discriminate.placeholder(one.source) else "") or (
             "test must name a test inside the file as pytest does: test_x, TestX::test_x or test_x[case]"
             if one.test and not _NODE.fullmatch(one.test) else "")
         if problem:
             raise ValueError(f"{where}: {problem}")
+        if one.explanations is not None:
+            try:
+                one = one.model_copy(update={"explanations": discriminate.explanations(one.explanations, one.intent)})
+            except ValueError as exc:
+                raise ValueError(f"{where}: {exc}") from None
         if one.requirement_id not in requirement_ids:
             raise ValueError(f"{where}: requirement_id {one.requirement_id!r} names no requirement this review assesses")
         found.append(one)
@@ -454,6 +470,7 @@ class ExecutionSnapshot(dict):
         super().__init__(sparse)
         self._execution = _canonical({"version": "execution-artifact.v1", "artifact_digest": digest(sparse),
                                       "files": files})
+        self._complete = all(sparse.get(rel) == value for rel, value in files.items())
 
     @property
     def execution(self) -> dict:
@@ -462,28 +479,107 @@ class ExecutionSnapshot(dict):
         except (RecursionError, MemoryError):
             raise json.JSONDecodeError("a JSON record exceeds decoder limits", "", 0) from None
 
+#: Why bytes are not bound: the full manifest disagrees with the reviewed snapshot, or the tree moved while it was read.
+NOT_BOUND = ("G6_E_EXECUTION_ARTIFACT_UNAVAILABLE: the files read for the execution record are not the reviewed "
+             "snapshot's ({what}), so no execution record is bound")
+
+
 def bind_execution(change: repo_tests.Change, sparse: dict[str, str], *, deadline: float) -> ExecutionSnapshot:
-    """Capture raw bytes before any review execution. Git-normalised blob bytes are never substituted for them."""
-    return ExecutionSnapshot(sparse, _copy_manifest(change, deadline=deadline))
+    """Capture raw bytes before any review execution. Git-normalised blob bytes are never substituted for them.
+
+    The full manifest is bound to the reviewed snapshot ``sparse`` only when it holds the snapshot's file set: each
+    file the snapshot read (a SHA-256) is in the manifest with that digest, each the snapshot found absent ("") is
+    absent from it, and no file the snapshot could not read ("unreadable") is bound; and the tree, read again once the
+    manifest is read, is still ``sparse``. Otherwise it raises ``OSError`` (``NOT_BOUND``) and nothing is bound (the
+    reviews of wire-diagnose, 4, and wire-diagnose-fu, 1: bytes changed, or a file removed, while the manifest was
+    read and restored before the snapshots are never taken as the reviewed artifact). The real capture also holds
+    an independent whole-tree raw-byte baseline in ``state``. Every baseline entry must agree, including tracked
+    dependencies absent from the sparse snapshot. A sparse-only capture can bind its reviewed entries, but cannot
+    authorize execution attribution for extra files without their reviewed digests (``_copy_manifest``).
+    Authority is decided from the capture and from names only, never by a later look at the file system (the review
+    of wire-diagnose-fu, 2): a reviewed file in the manifest is bound only by its digest, which nothing later excuses;
+    one absent from it is excused only when its
+    name is one the copy always leaves out (``_named_out``: a cache folder, say). No kind of entry the snapshot records
+    is skipped (the review of wire-diagnose-fu, 3): git's own state (``repo_tests._HEAD``, ``_INDEX``, ``_MARKS``) is
+    bound by the capture's own reading of it; a folder git does not look into (``repo_tests._SUBMODULE``), whose files
+    neither the manifest nor the copy holds, and any other NUL-prefixed kind, is refused."""
+    state: dict[str, str] = {}
+    files = _copy_manifest(change, deadline=deadline, state=state)
+
+    def agrees(rel: str, value: str) -> bool:
+        if rel.startswith("\0"):
+            return rel in state and state[rel] == value
+        if rel in files:
+            return bool(re.fullmatch("[0-9a-f]{64}", value)) and files[rel] == value
+        return value == "" or _named_out(rel)
+
+    reviewed = {**state, **sparse}
+    differs = sorted({rel for baseline in (state, sparse) for rel, value in baseline.items()
+                      if not agrees(rel, value)
+                      and not (value == "unreadable" and sparse.get(rel) == "" and rel not in files)})
+    if differs:
+        raise OSError(NOT_BOUND.format(what="a reviewed entry is missing, unreadable or differs: "
+                                            + ", ".join(_entry(rel) for rel in differs[:5])))
+    if repo_tests._moved(sparse, repo_tests.snapshot(change.repo)):
+        raise OSError(NOT_BOUND.format(what="the tree changed while they were read"))
+    bound = ExecutionSnapshot(sparse, files)
+    bound._complete = all(reviewed.get(rel) == value for rel, value in files.items())
+    return bound
+
+def _entry(rel: str) -> str:
+    """A reviewed snapshot's entry as text: git's own state by its name, a folder git does not look into as ``_moved``
+    names it, any other NUL-prefixed kind as such, and a file by the one rule (``shown``)."""
+    if rel.startswith(repo_tests._SUBMODULE):
+        return repo_tests.SAID["submodule_name"].format(path=repo_tests.shown_name(rel[len(repo_tests._SUBMODULE):]))
+    state = {repo_tests._HEAD: "HEAD", repo_tests._INDEX: "the index", repo_tests._MARKS: "git's marks"}
+    return state.get(rel) or ("an entry of a kind the binding does not hold" if rel.startswith("\0") else shown(rel))
+
+
+def _named_out(rel: str) -> bool:
+    """Whether the copy leaves ``rel`` out by its name alone (``repo_tests._SKIPPED``: a cache folder, an environment,
+    a secret's file), read from the path's parts and never from the file system."""
+    return any(repo_tests._SKIPPED("", [part]) for part in PurePosixPath(repo_tests._in(rel)).parts)
+
+
+def _left_out(root: Path, rel: str) -> bool:
+    """Whether the manifest's own read leaves ``rel`` out as the copy does (``repo_tests._copy_ignored``, applied to
+    each folder on its path, where git looks: ``_on_disk``): part of that one capture, never a later look."""
+    parts = PurePosixPath(repo_tests._in(rel)).parts
+    return any(part in repo_tests._copy_ignored(str(root.joinpath(*parts[:i])), [part]) for i, part in enumerate(parts))
+
 
 def _copy_manifest(change: repo_tests.Change, *, deadline: float,
-                   artefact: dict[str, str] | None = None) -> dict[str, str]:
+                   artefact: dict[str, str] | None = None, state: dict[str, str] | None = None) -> dict[str, str]:
     if artefact is not None:
-        if not isinstance(artefact, ExecutionSnapshot) or artefact.execution["artifact_digest"] != digest(artefact):
+        if (not isinstance(artefact, ExecutionSnapshot) or not artefact._complete
+                or artefact.execution["artifact_digest"] != digest(artefact)):
             raise OSError("G6_E_EXECUTION_ARTIFACT_UNAVAILABLE: no execution-artifact.v1 captured before execution")
         return artefact.execution["files"]
     root, top = change.repo, change.repo.resolve()
     stage = repo_tests._git(root, "ls-files", "--stage", "-z")
+    if state is not None:
+        # git's own state as this one capture reads it, keyed and hashed as ``repo_tests.snapshot`` records it
+        marks = repo_tests._git(root, "ls-files", "-v", "-z")
+        head = repo_tests._git(root, "rev-parse", "--verify", "-q", "HEAD", ok=(0, 1))
+        state.update({repo_tests._HEAD: hashlib.sha256(head).hexdigest(),
+                      repo_tests._INDEX: hashlib.sha256(stage).hexdigest(),
+                      repo_tests._MARKS: hashlib.sha256(marks).hexdigest()})
     if repo_tests._gitlinks(root, stage) or any(one.startswith("120000 ") for one in repo_tests._paths(stage)):
         raise OSError("G6_E_EXECUTION_ARTIFACT_UNAVAILABLE: links need a materialised-byte adapter")
     known = repo_tests._paths(repo_tests._git(root, "ls-files", "-co", "--exclude-standard", "-z"))
     generated, _ = repo_tests._generated_files(root, base=change.base_commit, deadline=deadline)
+    if state is not None:
+        # Independently read the full loadable file set before the manifest, using the same raw-byte and cap rules.
+        # A tracked name absent from this baseline is unknown, not an excused absence; sparse reviewed deletions
+        # override it in bind_execution. Neither read substitutes normalized Git blob bytes.
+        names = sorted(rel for rel in set(known) | set(generated) if not _named_out(rel))
+        repo_tests._copy_caps(len(names), 0, deadline)
+        baseline = _copy_manifest(change, deadline=deadline)
+        state.update({rel: baseline.get(rel, "unreadable") for rel in names})
     found = {}
     size = 0
     for rel in sorted(set(known) | set(generated)):
-        parts = PurePosixPath(repo_tests._in(rel)).parts     # the folders looked at, where git looks (``_on_disk``)
-        if any(part in repo_tests._copy_ignored(str(root.joinpath(*parts[:i])), [part])
-               for i, part in enumerate(parts)):
+        if _left_out(root, rel):
             continue
         # the one disk rule, as the copy reads the tree (``repository_copy``): a name the system reads as another
         # file's has no path, so the copy holds no file under it and none is recorded under it here
@@ -515,8 +611,12 @@ def _copy_differs(copy: Path, artefact: dict[str, str], placed: str) -> bool:
 
 def _run_check(change: repo_tests.Change, placed: str, source: str, node: str, *, at_base: bool,
                timeout_s: int, roots: tuple[str, ...] = (), artefact: dict[str, str] | None = None,
-               deadline: float | None = None) -> dict:
-    """Ordinary proposed tests retain their executor; confirmed checks and probes use G6's observation runner."""
+               deadline: float | None = None, attribution_only: bool = False) -> dict:
+    """Ordinary proposed tests retain their executor; confirmed checks and probes use G6's observation runner.
+
+    ``attribution_only`` permits an unbound ordinary run when capture was unavailable. Once captured, a copy
+    that differs from the bound bytes is refused, independently of whether the caller supplied predictions.
+    """
     from contextlib import nullcontext
     from g6.harness import behaviour_runner
 
@@ -532,16 +632,39 @@ def _run_check(change: repo_tests.Change, placed: str, source: str, node: str, *
     refused = {"verdict": "not_run", "said": NOT_THE_ARTEFACT, NOT_THE_ARTEFACT_KEY: True}
     try:
         report: dict = {}
-        expected = (_copy_manifest(change, deadline=deadline, artefact=artefact)
-                    if artefact is not None and (owned or isinstance(artefact, ExecutionSnapshot)) else None)
-        if artefact is not None and repo_tests._moved(artefact, repo_tests.snapshot(change.repo)):
+        try:
+            expected = (_copy_manifest(change, deadline=deadline, artefact=artefact)
+                        if artefact is not None and (owned or isinstance(artefact, ExecutionSnapshot)) else None)
+        except (component_process.ExecutionInterrupted, component_process.ContainmentFailure):
+            raise
+        except (OSError, ValueError, repo_tests.RepoRefused):
+            if not attribution_only:
+                raise
+            expected = None
+        if (not attribution_only and artefact is not None
+                and repo_tests._moved(artefact, repo_tests.snapshot(change.repo))):
             return refused
         with repo_tests.repository_copy(change.repo, deadline=deadline, before=overlay, report=report,
                                         base=change.base_commit) as copy:
-            copied = repo_tests._copy_snapshot(copy, deadline=deadline) if expected is not None else {}
-            if artefact is not None and (repo_tests._moved(artefact, repo_tests.snapshot(change.repo))
-                                         or (not _same_copy(copied, expected, "" if owned else placed)
-                                             if expected is not None else _copy_differs(copy, artefact, placed))):
+            attributable = False
+            if attribution_only:
+                try:
+                    copied = repo_tests._copy_snapshot(copy, deadline=deadline) if expected is not None else {}
+                    if expected is not None and not _same_copy(copied, expected, placed):
+                        return refused
+                    attributable = (expected is not None and _same_copy(copied, expected, placed)
+                                    and copied.get(placed) == hashlib.sha256(source.encode("utf-8")).hexdigest()
+                                    and not repo_tests._moved(artefact, repo_tests.snapshot(change.repo)))
+                except (component_process.ExecutionInterrupted, component_process.ContainmentFailure):
+                    raise
+                except (OSError, ValueError, repo_tests.RepoRefused):
+                    copied = {}  # Readings lose attribution; the ordinary executor and its result are unchanged.
+            else:
+                copied = repo_tests._copy_snapshot(copy, deadline=deadline) if expected is not None else {}
+            if not attribution_only and artefact is not None and (
+                    repo_tests._moved(artefact, repo_tests.snapshot(change.repo))
+                    or (not _same_copy(copied, expected, "" if owned else placed)
+                        if expected is not None else _copy_differs(copy, artefact, placed))):
                 return refused
             revision = (repo_tests._base_revision(change, copy, deadline, keep=frozenset({placed}),
                         materialised=report.get("links_materialised")) if at_base else nullcontext())
@@ -556,12 +679,15 @@ def _run_check(change: repo_tests.Change, placed: str, source: str, node: str, *
                                           python=repo_tests.interpreter(change.repo), scratch_dir=copy.parent,
                                           deadline=deadline, require_isolation=True, links=report, receipt=True,
                                           _receipt_repository=change.repo)
-            if expected is not None and ran.get("source_before") and ran["source_before"] != digest(copied):
+            if (not attribution_only and expected is not None and ran.get("source_before")
+                    and ran["source_before"] != digest(copied)):
                 return refused
-            if expected is not None and not ran.get('source_before') and ran.get('verdict') in {'passed', 'failed'}:
+            if (not attribution_only and expected is not None and not ran.get('source_before')
+                    and ran.get('verdict') in {'passed', 'failed'}):
                 return {'verdict': 'not_run', 'said': 'G6_E_EXECUTION_ARTIFACT_UNAVAILABLE: '
                         'the run did not record its starting bytes'}
-            if expected is not None:
+            if expected is not None and (not attribution_only or
+                                        attributable and ran.get('source_before') == digest(copied)):
                 ran['execution_artifact'] = {'version': 'execution-run.v1', 'artifact_digest': digest(artefact),
                     'base_commit': change.base_commit if at_base else '', 'files': copied}
             if owned:
@@ -812,6 +938,8 @@ class Search:
     # Private Python execution records, deliberately excluded from completion's wire fields.
     outcomes: list[tuple] = field(default_factory=list)
     notes: list[dict] = field(default_factory=list)
+    # Bind a reading to its check object, never to the caller's chosen id.
+    checked: list[tuple[ProposedCheck, dict]] = field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -868,8 +996,9 @@ def _activity(one: ProposedCheck, placed: str, origin: Origin = FREE_FORM) -> di
 def not_run(checks: list[ProposedCheck], placed: dict[str, str], why: str,
             origins: dict[str, Origin] | None = None) -> Search:
     """The stage, not run: every check listed as skipped, with why."""
-    return Search(activities=[{**_activity(one, placed[one.id], _origin(one, origins)),
-                               "result": "skipped", "reason": why} for one in checks])
+    listed = [(one, {**_activity(one, placed[one.id], _origin(one, origins)),
+                     "result": "skipped", "reason": why}) for one in checks]
+    return Search(activities=[activity for _, activity in listed], checked=listed)
 
 
 def _summary(found: dict) -> dict:
@@ -924,11 +1053,20 @@ def search(change: repo_tests.Change, checks: list[ProposedCheck], placed: dict[
             reuse_held = reuse_held or learning_reason()
             if reuse_held:
                 return None
+        # A free-form check runs on the bound bytes only to attribute a reading (``attribution_only``); its
+        # ordinary run and result stay as they were when nothing was bound.
+        attributing = (before is not None and not origin.template and not origin.note_only
+                       and isinstance(before, ExecutionSnapshot))
+        bound = before is not None and (origin.template == 'differential.v1' or origin.note_only or attributing)
         ran = _run_check(change, activity["placed"], one.source, node, at_base=at_base,
                          timeout_s=(max(0.001, min(attempt_s, deadline - _clock())) if origin.note_only
                                     else min(attempt_s, _bound(deadline - _clock()))), **rooted,
-                         **({'artefact': before} if before is not None and
-                            (origin.template == 'differential.v1' or origin.note_only) else {}))
+                         **({'artefact': before, **({'attribution_only': True} if attributing else {})}
+                            if bound else {}))
+        if attributing and 'g6_observation' not in ran:
+            record = ran.pop('execution_artifact', None)
+            if record and not at_base:
+                activity.execution_artifacts.append(record)
         run_seconds.append(float(ran.get("seconds") or 0.0))
         observed(ran)
         observed_runs[at_base] = ran
@@ -953,6 +1091,7 @@ def search(change: repo_tests.Change, checks: list[ProposedCheck], placed: dict[
             activity["note_only"] = True
             activity.probe_runs = []
         done.activities.append(activity)
+        done.checked.append((one, activity))
         if budget_exhausted or deadline - _clock() < 2 * MIN_RUN_S:
             budget_exhausted = True
             reason = (f"{reuse_held} {exhausted_reason}"
@@ -1044,6 +1183,16 @@ def search(change: repo_tests.Change, checks: list[ProposedCheck], placed: dict[
             # Skips and propagated stops still report the time of every run that returned.
             activity["seconds"] = round(sum(run_seconds), 3)
     return done
+
+
+def attributed(activity: dict, artifact: str) -> bool:
+    """Whether a check's run on the patch is shown to be on the reviewed bytes: the run's own record of the copy it ran
+    in (``_run_check``'s ``execution_artifact``, made only when the copy's files were the bytes bound before anything
+    ran and the run began on that copy) names the reviewed artifact's digest. No record, or another digest, is False:
+    attribution is shown, never assumed (the review of wire-diagnose, 3)."""
+    runs = getattr(activity, "execution_artifacts", None) or []
+    return bool(runs) and all(isinstance(run, dict) and run.get("artifact_digest") == artifact
+                              and not run.get("base_commit") for run in runs)
 
 
 #: Pool compatibility's guard (``patch_review._loaded_elsewhere``), as a check's run reads it.

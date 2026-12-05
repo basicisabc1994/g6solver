@@ -64,15 +64,23 @@ def review(repo: str | os.PathLike, **kwargs: Any) -> dict:
                                           f"processes ended, so nothing from it is used: {exc}"), code=INTERRUPTED)
 
 
+def _saved_bytes(reply: dict) -> bytes:
+    """One durable representation for the review and its sidecar digests; readings remain request-local."""
+    assessment = reply.get("assessment")
+    if isinstance(assessment, dict) and "explanations" in assessment:
+        reply = {**reply, "assessment": {key: value for key, value in assessment.items() if key != "explanations"}}
+    return json.dumps(reply, ensure_ascii=False, indent=1, default=str).encode("utf-8")
+
+
 def save(reply: dict, job_id: str) -> str | None:
-    """The whole reply as JSON, in a new file ``reviews/<job_id>.json`` under G6's state folder, readable by its owner
+    """The reply, excluding request-local readings, as JSON in ``reviews/<job_id>.json``, readable by its owner
     only; its path, or ``None`` when it could not be written."""
     from g6.core.storage import state_path
 
     try:
         path = state_path("reviews", f"{job_id}.json")
         path.parent.mkdir(parents=True, exist_ok=True)
-        data = json.dumps(reply, ensure_ascii=False, indent=1, default=str).encode("utf-8")
+        data = _saved_bytes(reply)
         with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as out:
             out.write(data)
             out.flush()
@@ -96,7 +104,7 @@ def record(job_id: str, reply: dict, sources: Any) -> None:
     from g6.core.storage import state_path
 
     try:
-        data = json.dumps(reply, ensure_ascii=False, indent=1, default=str).encode("utf-8")
+        data = _saved_bytes(reply)
         entry = {"version": SOURCES, "reply_sha256": hashlib.sha256(data).hexdigest(),
                  "sources": [{"source": s.source_id, "item": s.item_id, "content": s.content_sha256,
                               "recorded": s.recorded} for s in sources]}
@@ -190,7 +198,9 @@ def compact(reply: dict, job_id: str, saved: str | None) -> dict:
                            "next_actions": short([*actions[:items - 1], *references, *actions[items - 1:]]
                                if references else actions,
                                "assessment.next_actions"),
-                           "unknowns": short(assessment.get("unknowns") or [], "assessment.unknowns")},
+                           "unknowns": short(assessment.get("unknowns") or [], "assessment.unknowns"),
+                           **({"explanations": short(assessment["explanations"], "assessment.explanations")}
+                              if assessment.get("explanations") else {})},
             "merge": short(reply.get("merge"), "merge"),
             **({"card": reply["card"]} if "card" in reply else {}),
             "job_id": job_id,

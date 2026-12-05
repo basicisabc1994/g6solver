@@ -295,6 +295,10 @@
       "if proposed",
       "except ValueError",
       "raise _Refused('G6_E_INPUT_VALIDATION', str(exc))",
+      "if not isinstance(before, verification_search.ExecutionSnapshot)",
+      "except LETS_THROUGH",
+      "raise *",
+      "except (OSError, repo_tests.CopyNotRun, repo_tests.RepoRefused)",
       "if reuse_checks",
       "if intent is not None and type(intent) is ProposalIntent",
       "if confirmed is not None and confirmed.expectations",
@@ -559,6 +563,8 @@
       "if mf is not None",
       "if investigation",
       "if confirmed is not None",
+      "if any((one.explanations for one in proposed))",
+      "if search is not None",
       "if reuse_checks"
     ],
     "_assess.reason/branches": [
@@ -1291,6 +1297,12 @@
       "if exc.stopped",
       "except component_process.ContainmentFailure"
     ],
+    "_saved_bytes/branches": [
+      "if isinstance(assessment, dict) and 'explanations' in assessment"
+    ],
+    "_saved_bytes": [
+      "json.dumps(reply, ensure_ascii=False, indent=1, default=str).encode('utf-8')"
+    ],
     "save/branches": [
       "except (OSError, ValueError, TypeError)"
     ],
@@ -1334,6 +1346,7 @@
       "if one.get('check')",
       "if 'card' in assessment",
       "if references",
+      "if assessment.get('explanations')",
       "if 'card' in reply",
       "if saved",
       "if probes is not None",

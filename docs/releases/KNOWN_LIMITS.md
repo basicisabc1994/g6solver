@@ -531,7 +531,8 @@ These findings belong to features that are not in 0.3.0. They ship with those fe
 - **A model by default through the person's own sign-in (1, must-close):** `review-mdr3#sdk-retries`.
 - **No open findings listed:** `g6_record`, the tool that reads back the record of what G6 checked, evidence custody,
   the tests a change touches with the ones not reached named, LangExtract grounding, clarity reports, intent
-  candidates, typed test-output parsers, unknown costs in graph reasoning, and discriminating diagnosis.
+  candidates, typed test-output parsers, and unknown costs in graph reasoning.
+- **Discriminating diagnosis:** A tracked file outside the change that is edited before both of G6's capture reads and restored before its closing snapshot is not seen; a diagnosis reading may then be decided on those bytes. Readings are advisory; the assessment outcome is unaffected.
 
 ## Appendix B: code left out of 0.3.0
 
