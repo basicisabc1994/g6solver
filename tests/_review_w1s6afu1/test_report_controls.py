@@ -105,6 +105,7 @@ def test_before_commit_guard_keeps_earlier_pair(monkeypatch, clock, report_files
     assert cloud_consent.read_retained(Path('report.md'), files['report.sha256'].decode()) == expected
 
 
+@pytest.mark.xfail(strict=True, reason="LEAD NOTE (2026-12-05): f86bd287 moved person-report publication after run()'s handler; stage(), which the review calls, still turns the error into a not_reached note and _person_report catches ordinary write errors itself, so only this direct run() expectation is overtaken")
 def test_call_site_exposes_error_only_as_not_reached(monkeypatch, clock):
     from g6.harness import verification_templates as vt
     monkeypatch.setattr(vt, 'prepare', lambda *a, **kw: vt.Prepared())

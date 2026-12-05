@@ -287,7 +287,9 @@ def test_nothing_approved_is_blocked_with_how_to_turn_it_on(rig, monkeypatch):
     assert "THE REVIEW" in got["report"]
     # The setting is no longer named to the agent: commit 0b400900, lead ruling 2026-11-21 (rc-wrp).
     assert "G6_LOOP_CRITIC" not in got["report"] and "a setting named in G6's documentation" in got["report"]
-    assert "to turn on the review-until-clean loop" in got["report"]
+    # LEAD NOTE (2026-12-05): bc07b0fe (wave 2) made the default reviewer run after the person's one source grant,
+    # so how to turn it on is now that grant, not a critic setting.
+    assert "g6_cloud_grant in the client's dialog" in got["report"]
     enveloped(got)
 
 
