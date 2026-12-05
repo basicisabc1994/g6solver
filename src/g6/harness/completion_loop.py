@@ -1580,9 +1580,18 @@ def _final_review(root: Path, task: str, base: str, session: Path | None = None,
         requirements = [{"id": REQUIREMENT, "text": task[:20_000], "checks": []}]
     probes = ({"session_folder": session} if session is not None
               and model_free_probes.enabled() else {})
+    recipient = consent.destination(caller)
+    capture = cloud.calling_capture()
+    # Even a model-free review returns to its calling client; do not put an
+    # unshared optional proposal into that report's provenance or text.
+    provider = recipient.provider
+    if recipient.local:
+        provider = capture.client[0] if capture is not None else ""
+    premortem_omitted: list[dict] = []
+    intent = premortem_store.load(root, task, provider=provider, disclosures=premortem_omitted)
     with session_frame.reviewing("stop"):
         reply = behaviour.reviewed(review_patch, str(root), task,
-            requirements=requirements, base=base, intent=premortem_store.load(root, task), reuse_checks=True,
+            requirements=requirements, base=base, intent=intent, reuse_checks=True,
             timeout_s=max(1, int(deadline - _clock() - reserve)), llm=caller,
             search={"propose": not bool(why), "test_adequacy": True},
             **({"investigation": investigation} if investigation is not None else {}), **probes)
@@ -1590,6 +1599,9 @@ def _final_review(root: Path, task: str, base: str, session: Path | None = None,
     if assessment:
         original_report = assessment.get("report") or patch_report.safe_render(assessment)
         completion = assessment.setdefault("completion", {})
+        if premortem_omitted:
+            completion["premortem_omitted"] = premortem_omitted
+            original_report += "\n\n" + "\n".join(one["message"] for one in premortem_omitted)
         if investigated is not None:
             completion["investigated"] = investigated["report"].model_dump(mode="json")
         activities = completion.setdefault("activities", [])

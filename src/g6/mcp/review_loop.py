@@ -141,6 +141,9 @@ def _step(repo: str, task: str, session: str, base: str = "HEAD", reason: str = 
             run_id=folder.name, degradation_reason=card[0][:300])}
     if code and state.get("requests_sent"):     # a review refused after a request went out: never "not sent"
         result["requests_sent"] = state["requests_sent"]
+    omitted = ((state.get("final_assessment") or {}).get("completion") or {}).get("premortem_omitted")
+    if omitted:
+        result["egress_notice"] = [*result.get("egress_notice", []), *omitted]
     from g6.core.cloud_consent import bind_output
     return bind_output(result, loop.source_refs(state))
 
