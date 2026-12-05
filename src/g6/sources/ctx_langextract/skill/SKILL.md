@@ -13,6 +13,12 @@ Through G6, LangExtract-style extraction uses the person's Claude Code or Codex 
 with no API key. The bundled `langextract-usage` skill is Google's guide to the `langextract` library itself;
 its provider and API-key instructions describe that library.
 
+Grounding resolves this component's `grounding_backend` through the registry. It uses the same
+span checks for advisory `supports`, `contradicts` and `unrelated` readings. Optional `g6[langextract]`
+uses an explicit G6 provider and the existing consent rules; the model never chooses a provider or changes
+lexical grounding status. Missing optional library is reported and this component's windowed backend can run.
+An import failure inside the installed library is reported without switching backends.
+
 ## When to use it
 
 - Pulling fields out of a contract, an invoice, an email or a report, where each value must be traceable to its
