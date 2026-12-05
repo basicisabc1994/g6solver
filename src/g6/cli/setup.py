@@ -328,6 +328,65 @@ def _agents_update(data: bytes | None, block: str) -> bytes:
     return data[:begins[0][0]] + written + data[ends[0][1]:]
 
 
+def _keep_windows_rules(source, destination) -> None:
+    """On Windows, give ``destination`` the hidden attribute and the owner, group and access list of ``source``, then
+    read them back: ``OSError`` when they cannot be given exactly, so the caller replaces nothing (review-ent2#6).
+    Elsewhere nothing is done. Audit rules, integrity labels, other attributes and data streams are not copied."""
+    if os.name != "nt":
+        return
+    import ctypes
+    import stat
+    from ctypes import wintypes
+
+    advapi = ctypes.WinDLL("advapi32", use_last_error=True)
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    advapi.GetFileSecurityW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, ctypes.c_void_p, wintypes.DWORD,
+                                        ctypes.POINTER(wintypes.DWORD)]
+    advapi.SetFileSecurityW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, ctypes.c_void_p]
+    advapi.GetSecurityDescriptorControl.argtypes = [ctypes.c_void_p, ctypes.POINTER(wintypes.WORD),
+                                                    ctypes.POINTER(wintypes.DWORD)]
+    advapi.ConvertSecurityDescriptorToStringSecurityDescriptorW.argtypes = [
+        ctypes.c_void_p, wintypes.DWORD, wintypes.DWORD, ctypes.POINTER(wintypes.LPWSTR), ctypes.c_void_p]
+    kernel.LocalFree.argtypes = [ctypes.c_void_p]
+    kernel.SetFileAttributesW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD]
+    info = 0x1 | 0x2 | 0x4                  # owner, group and access list
+
+    def failed():
+        raise ctypes.WinError(ctypes.get_last_error())
+
+    def read(path):
+        needed = wintypes.DWORD()
+        advapi.GetFileSecurityW(str(path), info, None, 0, ctypes.byref(needed))
+        rules = ctypes.create_string_buffer(needed.value or 1)
+        if not advapi.GetFileSecurityW(str(path), info, rules, len(rules), ctypes.byref(needed)):
+            failed()
+        return rules
+
+    def text(rules):
+        written = wintypes.LPWSTR()
+        if not advapi.ConvertSecurityDescriptorToStringSecurityDescriptorW(rules, 1, info, ctypes.byref(written),
+                                                                            None):
+            failed()
+        try:
+            return written.value
+        finally:
+            kernel.LocalFree(written)
+
+    if os.stat(source).st_file_attributes & stat.FILE_ATTRIBUTE_HIDDEN:
+        attributes = os.stat(destination).st_file_attributes | stat.FILE_ATTRIBUTE_HIDDEN
+        if not kernel.SetFileAttributesW(str(destination), attributes):
+            failed()
+    rules = read(source)
+    control, revision = wintypes.WORD(), wintypes.DWORD()
+    if not advapi.GetSecurityDescriptorControl(rules, ctypes.byref(control), ctypes.byref(revision)):
+        failed()
+    protection = 0x80000000 if control.value & 0x1000 else 0x20000000   # (un)protected access list, as the file's
+    if not advapi.SetFileSecurityW(str(destination), info | protection, rules):
+        failed()
+    if text(read(destination)) != text(rules):
+        raise PermissionError("the new file's access rules differ from the file's")
+
+
 def _remove(name: str, say: Say, identity: tuple[int, int] | None = None) -> None:
     """Unlink the temporary name, never raising; chmod only the recorded, single-link plain file before unlinking.
     A replaced name or unknown identity gets only an unlink attempt, and is named to the person when it stays.
@@ -375,8 +434,9 @@ def codex_agents(ask: Ask, say: Say) -> None:
     those checks passes, and is removed (made writable only when its identity still matches) or named to the person.
     What remains: a change that lands between that last check and the rename is lost or overwritten, a window of one
     rename, since no lock is
-    taken on the person's file. The file's mode is copied; Windows attributes (hidden, say), ACLs and NTFS alternate
-    data streams are not kept, as the new file replaces the old one."""
+    taken on the person's file. The file's mode is copied, and on Windows its owner, group, access list and hidden
+    attribute (``_keep_windows_rules``; when they cannot be given exactly, nothing is replaced); other Windows
+    attributes and NTFS alternate data streams are not kept, as the new file replaces the old one."""
     import tempfile
     from pathlib import Path
     from g6.mcp.instructions import agents_block
@@ -403,8 +463,9 @@ def codex_agents(ask: Ask, say: Say) -> None:
     say(f"G6 can tell Codex when to call it with this block in {target}; the rest of the file stays as it is:\n\n"
         f"{block}\n")
     try:
-        reply = ask(f"Write this block to {target}? Replacing the file does not keep Windows attributes, access rules "
-                    "or extra NTFS data streams attached to it. [y/N] ")
+        reply = ask(f"Write this block to {target}? Replacing the file keeps its permission bits and, on Windows, "
+                    "its access rules and hidden attribute, not its other Windows attributes or extra NTFS data "
+                    "streams. [y/N] ")
     except (EOFError, OSError):
         reply = ""
     if reply.strip().lower() not in ("y", "yes"):
@@ -425,6 +486,12 @@ def codex_agents(ask: Ask, say: Say) -> None:
         if seen is not None:
             import shutil
             shutil.copymode(target, name)
+            try:
+                _keep_windows_rules(target, name)
+            except OSError as exc:
+                by_hand(f"its access rules or hidden attribute could not be given to the new file "
+                        f"({type(exc).__name__}), and G6 does not replace it with a file less protected")
+                return
         if _read(target) != seen:           # the last check, just before the replace
             by_hand(changed)
             return

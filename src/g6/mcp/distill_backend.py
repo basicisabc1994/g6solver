@@ -105,14 +105,31 @@ def _derived(family, source_id):
 
 
 def _put_once(record):
+    """Record ``record`` unless it is already stored; True when this call wrote it."""
     store = Stores().for_model(type(record))
     try:
         old = store.get(record.content_id)
     except KeyError:
         store.put(record)
-    else:
-        if old != record:
-            raise ValueError('persisted record differs from its identity')
+        return True
+    if old != record:
+        raise ValueError('persisted record differs from its identity')
+    return False
+
+
+def _named_steps(error, steps):
+    """review-dfufu3r4#4: a job that recorded rows and then failed names them, never "before any state change".
+    A refusal that renders itself keeps its own steps after the job's; any other error becomes the committed-steps
+    refusal (its failed write was rolled back by its own transaction)."""
+    from g6.distill.ledger import CommittedStepsRefusal, PartialAuthorityWrite
+    if not steps:
+        return error
+    if isinstance(error, (CommittedStepsRefusal, PartialAuthorityWrite)):
+        error.committed_steps = [*steps, *error.committed_steps]
+        return error
+    refusal = CommittedStepsRefusal()
+    refusal.committed_steps = list(steps)
+    return refusal
 
 
 class Service:
@@ -243,7 +260,18 @@ class Service:
         synth = self.synthesizer
         if self.jobs is None:
             return refused('G6_E_JOB_HOST_REQUIRED', 'Host job store required; no work started.')
+        steps = []   # rows this job recorded, in order: named in its reply if a later step fails
+
         def run():
+            try:
+                return work()
+            except Exception as error:
+                named = _named_steps(error, steps)
+                if named is error:
+                    raise
+                raise named from error
+
+        def work():
             from g6.distill.held_out import oracle
             from g6.distill.synthesis import propose_concept
             from g6.workforce.repo_tests import RepoRefused
@@ -276,7 +304,9 @@ class Service:
                                            'reason': 'unit held out: never training data'})
                             continue
                         training = _derived(family, failure.record_id) or _labelled(failure, case, result)
-                        _put_once(training)
+                        wrote = _put_once(training)
+                    if wrote:
+                        steps.append(('training record', training.content_id))
                     row['training_record_id'] = training.record_id
                     failures.append(training)
                 labels.append(row)
@@ -312,10 +342,12 @@ class Service:
             concept = concepts[-1] if concepts else propose_concept(cases, synthesizer=synth)
             if isinstance(concept, dict):
                 return {**concept, 'labels': labels, 'duplicates': duplicates, 'skipped': skipped}
-            _put_once(concept)
+            if _put_once(concept):
+                steps.append(('concept', concept.content_id))
             result = synth.synthesise(concept, cases)
             if result.reuses:
                 from g6.core.ledger import ChainLedger, LedgerError
+                reused = []
                 with failure_writer():
                     try:
                         journal = ChainLedger(state_path('distill', 'reuse_ledger.jsonl'))
@@ -323,11 +355,15 @@ class Service:
                             body = reuse.model_dump(mode='json')
                             if not any(row['id'] == digest(body) for row in journal.entries()):
                                 journal.append('reuse', digest(body), body)
+                                reused.append(('reuse', digest(body)))
                     except (RecursionError, MemoryError) as exc:   # a home ledger line past the decoder
                         raise LedgerError("a ledger line exceeds the JSON decoder's limits") from exc
+                steps.extend(reused)
             for candidate in result.candidates:
-                _put_once(candidate.contract)
-                _put_once(candidate)
+                if _put_once(candidate.contract):
+                    steps.append(('method contract', candidate.contract.content_id))
+                if _put_once(candidate):
+                    steps.append(('candidate', candidate.content_id))
             # Admission is a distinct host operation; never invent a registration.
             from g6.distill.acceptance_gate import AcceptanceDecision, decide_batch
             from g6.distill.library import Library

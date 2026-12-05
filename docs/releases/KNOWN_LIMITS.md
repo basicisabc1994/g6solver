@@ -385,7 +385,9 @@ except `review-split3#pbr` and the three `review-mvp-s14` lines is (repair lande
 ## Setup and first-use hints (8)
 
 - `review-ent1#11`: There is no first-call hint outside a git repository that has a commit.
-- `review-ent2#6`: Accepting the `AGENTS.md` rewrite loses the file's hidden attribute and access control list.
+- `review-ent2#6` (closed in 0.5.0): Accepting the `AGENTS.md` rewrite lost the file's hidden attribute and access
+  control list. On Windows setup now gives the new file the old one's owner, group, access list and hidden
+  attribute and reads them back, or leaves the file as it was and says why (`tests/limits/test_setup_distill.py`).
 - `review-ent4#3`: Accepting the `AGENTS.md` rewrite does not keep NTFS alternate data streams, mode or other
   attributes.
 - `review-ent4#1d`: A valid G6 block after a code fence G6 cannot read for certain is refused, never rewritten.
@@ -460,12 +462,14 @@ except `review-split3#pbr` and the three `review-mvp-s14` lines is (repair lande
 
 - `review-dfufu3r4#1`: After an interrupted restore, the reply can say recovery completed while G6's intent file is
   still on disk, so the next request is refused until it is cleared.
-- `review-dfufu3r4#2`: A restore whose activation was already recorded can be answered as blocked, with no decision
-  shown, when a later read fails.
+- `review-dfufu3r4#2` (closed in 0.5.0): A restore whose activation was already recorded could be answered as
+  blocked, with no decision shown, when a later read failed. It now answers with its decision, `committed_steps`
+  and `publication_committed` (`tests/limits/test_setup_distill.py`).
 - `review-dfufu3r4#3`: A request that finishes an earlier deferred close and then cannot tidy up says its undo is
   incomplete about a refusal row that was already published.
-- `review-dfufu3r4#4`: On the server's job path, a distillation that recorded its concept and then had a later write
-  refused still says it was blocked before any state change.
+- `review-dfufu3r4#4` (closed in 0.5.0): On the server's job path, a distillation that recorded its concept and then
+  had a later write refused said it was blocked before any state change. It now names the rows it recorded in
+  `committed_steps` (`tests/limits/test_setup_distill.py`).
 - `review-dfufu3r4#5`: When no file can be written at all (a full disk), G6 cannot record a deferred close, and the
   reply still says recovery completed.
 - `review-dfufu3r4#6`: After the first deferred close in a G6 home, every request opens the acceptance journal; while
