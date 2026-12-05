@@ -180,9 +180,30 @@ def invoke_reply(component: str, op: str, params_json: str = "{}", *, registry: 
     allow = allowed_sensitive() if allow_sensitive is None else allow_sensitive
     from g6.core.registry import ComponentRegistry, get_registry
     target = registry if registry is not None else get_registry()
-    reply = invoke_checked(component, op, params, allow=allow, registry=target, request_id=request_id,
-                          how_to_allow="This op is sensitive. The person must allow it themselves. "
-                                       "Tell the person and stop.")
+    # Keep the certificate-bound registry and block intact. Only the built-in
+    # grounding producer gets the advisory reply adapter; custom registries do not.
+    from contextlib import nullcontext
+    from g6.core import semantic
+    from g6.grounding.grounding_block import GroundingBlock
+    grounding = (type(target) is ComponentRegistry and component == "grounding" and
+                 component in target.names() and target.refs[component].module == "g6.grounding" and
+                 target.get_class(component) is GroundingBlock)
+    from copy import deepcopy
+    original_params = deepcopy(params) if grounding else None
+    with semantic.request(llm=None) if grounding else nullcontext():
+        reply = invoke_checked(component, op, params, allow=allow, registry=target, request_id=request_id,
+                              how_to_allow="This op is sensitive. The person must allow it themselves. "
+                                           "Tell the person and stop.")
+    if (grounding and isinstance(reply.get("result"), dict) and reply["result"].get("op") == op and
+            op in ("check_claim", "check_claims", "coverage")):
+        from g6.grounding.advisory import GroundingInput, add_model_readings
+
+        # Only a host-supplied reading caller may spend. Reuse its budget and
+        # consent scope; an implicit request remains lexical even when the
+        # person configured a default provider for other components.
+        data = GroundingInput.model_validate({**original_params, "op": op})
+        with semantic.use_request():
+            add_model_readings(reply["result"], data)
     if op == "help" and reply.get("ok"):
         from g6.core.agent_guidance import help_for_agent
 
