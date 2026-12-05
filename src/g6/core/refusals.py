@@ -700,7 +700,7 @@ LAYERS: dict[str, tuple[str, ...]] = {
     "G6_E_OPERATOR_SELF_REPORTED": ("none", "operator"),
     "G6_E_OPERATOR_STOP": ("none", "operator"),
     "G6_E_OPERATOR_TASK": ("none", "operator"),
-    "G6_E_OUTSIDE_PROGRAM_MISSING": ("person", "cli core media"),
+    "G6_E_OUTSIDE_PROGRAM_MISSING": ("person", "core media"),
     "G6_E_OUTSIDE_SERVICE_FAILED": ("person", "core"),
     "G6_E_OUTSIDE_SERVICE_NOT_LOCAL": ("person", "core"),
     "G6_E_OUTSIDE_SERVICE_STATUS": ("person", "core"),

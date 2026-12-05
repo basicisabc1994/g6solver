@@ -144,12 +144,13 @@ def _model(env: dict[str, str], keys: dict[str, str]) -> Check:
         return Check("AI model", "ok", "Model calls disabled by G6_DISABLE_LLM", guidance)
     if provider == "auto":
         from g6.core import host_models
+        from g6.core.outside import OUTSIDE_PROGRAM_MISSING
         available = []
         for host in HOST_PROVIDERS:
             try:
                 host_models.CALLERS[host]().locate()
             except LLMError as exc:
-                if not str(exc).startswith("G6_E_OUTSIDE_PROGRAM_MISSING"):
+                if not str(exc).startswith(OUTSIDE_PROGRAM_MISSING):
                     return Check("AI model", "fail", f"{host} availability check failed: {exc}", guidance)
                 continue
             available.append(host)
