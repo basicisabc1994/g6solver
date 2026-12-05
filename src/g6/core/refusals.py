@@ -30,6 +30,10 @@ repair block read only the corpus and this module.
 from __future__ import annotations
 
 import ast
+import re
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -842,3 +846,161 @@ LAYERS: dict[str, tuple[str, ...]] = {
     "G6_E_STDIN_HANDOFF": ("none", "mcp"),
     "G6_E_SYNTH_TRAINING_ONLY": ("input", "mcp"),
 }
+
+
+# Shared readers of a refusal's code and missing fields: a declared field first; where none is declared, the code that
+# leads the refusal's own words (G6's producers write it there), never a code found elsewhere in the words.
+#: The word a text starts with: ``[WORD]``, or ``WORD`` ended by ``:``, whitespace or the end of the text.
+_LEAD = re.compile(r"\[(\w+)\]|(\w+)(?=[:\s]|\Z)")
+
+
+def _g6_code(value: object) -> bool:
+    from g6.invariants import ERROR_CODE_PATTERN     # G6's own rule for a code: its envelope checker's
+
+    return isinstance(value, str) and "\n" not in value and ERROR_CODE_PATTERN.match(value) is not None
+
+
+def leading_code(text: object) -> str | None:
+    """The G6 code at the very start of ``text`` (optionally inside ``[...]``), or None."""
+    found = _LEAD.match(text) if isinstance(text, str) else None
+    word = (found[1] or found[2]) if found else None
+    return word if _g6_code(word) else None
+
+
+def code_of(value: object) -> str:
+    """The code of a refusal: a reply's card, its top-level ``code``, or its ``error`` mapping (a holder whose code is not
+    a G6 code is skipped), then the code leading its ``error`` text; an exception's declared ``.code``, then the code
+    leading its text. ``"unknown"`` when there is none."""
+    if isinstance(value, Mapping):
+        for holder in (value.get("warning_card"), value, value.get("error")):
+            if isinstance(holder, Mapping) and _g6_code(holder.get("code")):
+                return holder["code"]
+        return leading_code(value.get("error")) or "unknown"
+    declared = getattr(value, "code", None)
+    if _g6_code(declared):
+        return declared
+    return (leading_code(str(value)) if isinstance(value, BaseException) else None) or "unknown"
+
+
+def refusal_code(reply: object) -> str:
+    """The code of a refused reply (one that carries an ``error``), or ``""`` for a reply that was not refused or names
+    no code."""
+    if not isinstance(reply, Mapping) or not reply.get("error"):
+        return ""
+    code = code_of(reply)
+    return "" if code == "unknown" else code
+
+
+def missing_of(value: object) -> tuple[str, ...] | None:
+    """Declared missing input fields, in order. ``None`` when nothing is declared (the key is absent), so a reader can
+    fall back to its own grammar; ``()`` for a declaration that is malformed."""
+    if isinstance(value, Mapping):
+        if "missing" not in value:
+            return None
+        missing = value["missing"]
+    elif hasattr(value, "missing"):
+        missing = value.missing
+    else:
+        return None
+    if not isinstance(missing, (list, tuple)) or not all(isinstance(f, str) and f for f in missing):
+        return ()
+    return tuple(dict.fromkeys(missing))
+
+
+class ConsentWatch:
+    """Whether a model call was refused for consent, and whether anything was sent, as two questions.
+
+    :meth:`refused` recognises the refusal from typed signals only, whatever was counted: the consent guard told this
+    watch, or a consent code is the error's own (declared, or leading its words), or that of an error it was raised from
+    or within, or of an error it carries as structured data (``failures``: ``(name, error)`` pairs, the fallback
+    caller's per-caller errors). A summary's joined text is never re-parsed: a provider's words inside it cannot name a
+    refusal. The count decides only the wording: :meth:`withheld` is the refusal when no request at all was counted in
+    the watch's scope (nothing left the machine), and ``""`` once any request was counted, whatever order they came in."""
+
+    def __init__(self, codes: tuple[str, ...]) -> None:
+        self.codes, self.told = codes, []
+        self.counted: Callable[[], int] = lambda: 0
+
+    def tell(self, error: BaseException) -> None:
+        self.told.append(error)
+
+    def mark(self) -> int:
+        """Where the latch stands now, for :meth:`told_since`."""
+        return len(self.told)
+
+    def told_since(self, mark: int) -> BaseException | None:
+        """The latest consent refusal the guard told of after ``mark``, or None: the typed signal a caller reads after
+        each round of model calls, whatever the round returned."""
+        return next((told for told in reversed(self.told[mark:]) if code_of(told) in self.codes), None)
+
+    def refused(self, error: BaseException) -> str:
+        """The consent code that refused the call, or ``""``; it never depends on what was counted."""
+        for told in reversed(self.told):
+            if (code := code_of(told)) in self.codes:
+                return code
+        seen: set[int] = set()
+        pending: list[BaseException] = [error]
+        while pending:          # the error, what it was raised from or within, and the errors it carries as data
+            failed = pending.pop()
+            if id(failed) in seen:
+                continue
+            seen.add(id(failed))
+            if (code := code_of(failed)) in self.codes:
+                return code
+            carried = getattr(failed, "failures", None)
+            if isinstance(carried, (list, tuple)):
+                pending += [one[1] for one in carried
+                            if isinstance(one, tuple) and len(one) == 2 and isinstance(one[1], BaseException)]
+            pending += [one for one in (failed.__cause__, failed.__context__) if one is not None]
+        return ""
+
+    def withheld(self, error: BaseException) -> str:
+        """The consent code, only when nothing left the machine: :meth:`refused` and no request counted in the scope.
+        ``""`` otherwise (sent, or not known to be withheld)."""
+        return self.refused(error) if self.counted() == 0 else ""
+
+
+@contextmanager
+def watching_consent(*codes: str) -> Iterator[ConsentWatch]:
+    """A :class:`ConsentWatch` over the calls made inside: the consent guard's latch and an observer-bearing count."""
+    from g6.core import cloud_consent
+    from g6.core.model_calls import counting
+
+    watch = ConsentWatch(codes or (cloud_consent.REQUIRED, cloud_consent.STATE_UNAVAILABLE))
+    token = _WATCHES.set((*_WATCHES.get(), watch))
+    try:
+        with cloud_consent.telling_refusals(watch.tell), counting(before_call=_observe) as counted:
+            watch.counted = counted
+            yield watch
+    finally:
+        _WATCHES.reset(token)
+
+
+_WATCHES: ContextVar[tuple[ConsentWatch, ...]] = ContextVar("g6_consent_watches", default=())
+
+
+def current_watch() -> ConsentWatch | None:
+    """The innermost :class:`ConsentWatch` this context runs inside, or None."""
+    watches = _WATCHES.get()
+    return watches[-1] if watches else None
+
+
+def _observe() -> None:
+    """An observer that only makes the count follow the call into the threads and pool tasks it starts."""
+
+
+class RefusalDetail(str):
+    """A refusal's human message with typed metadata, preserved by legacy string fields.
+
+    New envelopes should copy code/missing explicitly. Rendering the message or
+    casting it to str intentionally discards metadata; readers never recover it.
+    """
+
+    def __new__(cls, message: str, *, code: str = "unknown", missing: tuple[str, ...] = ()):
+        if not isinstance(code, str) or (code != "unknown" and not _g6_code(code)):
+            raise ValueError("a refusal needs a declared G6 code or unknown")
+        if not isinstance(missing, tuple) or not all(isinstance(field, str) and field for field in missing):
+            raise ValueError("missing must be a tuple of field names")
+        value = super().__new__(cls, message)
+        value.code, value.missing = code, tuple(dict.fromkeys(missing))
+        return value
