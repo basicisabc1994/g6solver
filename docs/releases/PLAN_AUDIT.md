@@ -5,7 +5,7 @@ amendment of the current plan (revision 3) and each phase of the verification se
 checked against the code, the tests and the continuous-integration runs, not taken from other documents. It is updated
 at each step, and a row changes only with new evidence.
 
-**Status:** Early alpha. Individual capabilities have been tested; general application-level improvements have not yet been established.
+**Status:** Beta. Individual capabilities have been tested; general application-level improvements have not yet been established.
 
 - **Audited commit:** `a2df4fd` (branch `claude/step2`), on 28 October 2026. Later commits are named only where a row
   says so. The Step 2 rows (S2-12 onward, and the fix-pass table) were checked again on 29 October 2026 against the

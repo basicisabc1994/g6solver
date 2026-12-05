@@ -1,8 +1,16 @@
 # G6
 
-G6 is an open-source library of AI components for reasoning, evidence, checks and action control. You can
-combine components into an application, propose changes and test them against fixed checks. Evaluation and
-activation stay outside the candidate's writable scope. Measure the result on your own application.
+Now your AI agents can check their own work with checks from outside the agent. G6 is an open-source
+failure-engineering framework for Claude Code and Codex. Before your agent says a Python change is done, G6 runs
+your tests on it inside an operating-system boundary and, if you allow it, asks a reviewer from the other model
+family to reproduce what it suspects. A defect counts only when it reproduces as a failing test, and it goes back to
+your agent to fix. Completion rests on that evidence, not on the agent's own report.
+
+G6 improves itself under the same rule. It proposes changes to its own harness, tests each one against the current
+version on held-out tasks, keeps a change only when it clearly wins, and changes nothing until you approve. Whether
+such changes improve results in general is not yet established; measure them on your own work. Underneath is a
+library of components for reasoning, evidence, checks and action control that you can combine into your own
+applications.
 
 **Beta. Individual capabilities have been tested; general application-level improvements have not yet been established.**
 

@@ -1,6 +1,6 @@
 # G6 improves itself: the self-improvement loop (design)
 
-**Status:** Early alpha. Individual capabilities have been tested; general application-level improvements have not yet been established.
+**Status:** Beta. Individual capabilities have been tested; general application-level improvements have not yet been established.
 
 - **Written:** 2026-10-29, from a design conversation with the owner, who approved it ("happy with design, proceed").
 - **Scope:** the long-term programme beside G6's north star. It never delays the first launch: launch work keeps
@@ -565,7 +565,7 @@ the certificates stay as they are.
 
 ## 11. P2-shadow, as built (2026-10-31)
 
-Early alpha. Individual capabilities have been tested; general application-level improvements have not yet been
+Beta. Individual capabilities have been tested; general application-level improvements have not yet been
 established.
 
 The owner added on 2026-10-31: the loop should work towards improvements with no intervention from them, on any
