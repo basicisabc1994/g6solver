@@ -218,6 +218,11 @@ SOURCE_SITES = {
     # (a reformulation by a model the sources are not shared with is refused).
     'g6._context_engine._planner.run',
     'g6._context_engine._relations.extract',
+    # CER-1/CER-3 repair: importing consent for the write lock and late-use grant check brings usable's existing
+    # sources parameter under this inventory. It only narrows registration ids; it builds no consent source.
+    # Planted cases: tests/knowledge/test_engine_scope.py::test_caller_can_only_narrow and
+    # tests/knowledge/test_engine_context.py::test_withheld_sources_are_absent_from_the_pack.
+    'g6._context_engine._registry.ProjectStore.usable',
     'g6._context_engine._scope.access',
     'g6._context_engine._support.support_for',
     'g6.mcp.knowledge._declined',

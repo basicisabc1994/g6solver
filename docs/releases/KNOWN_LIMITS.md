@@ -241,42 +241,94 @@ None. Each must-close finding on code that ships was closed before the tag:
 
 ## Context Engine, `g6_knowledge_*` (27)
 
-All but the last are (repair landed, not re-checked).
+All but the last are (repair landed, not re-checked), except the 14 rows marked Closed: the 0.5.0 Context Engine
+lane re-checked those with a test on the 0.4.0 tip, and closed the late-withdrawal and incomplete-search classes
+its third review left unrun.
 
 - `review-s12a#5`: An interrupted complete deletion can never finish: deleted text stays in the index and nothing
   more can be added.
 - `review-s12a#6`: A snapshot of an expired source can still be reconstructed.
+  Closed: an expired source's snapshot is unavailable; the unexpired control reconstructs exactly. Pin
+  `tests/limits/test_context_engine.py::test_s12a_6_snapshot_honours_expiry`.
 - `review-s12a#7`: A credential folder (`.git`, `.ssh`, `.claude`, `.aws`, `.g6`, `.codex`), or a folder inside one,
   named as the folder to add is walked and hashed.
+  Closed: a credential folder, or a folder inside one, is refused before anything under it is read. Pin
+  `tests/limits/test_context_engine.py::test_s12a_7_credential_root_is_never_read`.
 - `review-s12a#8`: Passages the caller may not use can fill the candidate window, so a usable source's matches come
   back as none.
+  Closed: revoked or ungranted sources cannot fill the window, and a source withdrawn while a search runs is searched
+  again without it, so it neither orders nor counts the rest. Pins
+  `tests/limits/test_context_engine.py::test_s12a_8_hidden_sources_do_not_fill_the_window`,
+  `tests/limits/test_context_engine_050.py::test_p5_withdrawn_source_does_not_order_or_count_visible_passages`.
 - `review-s12a#9`: A file that became an offline placeholder after indexing is opened again by search and fetch.
 - `review-s12a#10`: A commit refused with "nothing was indexed" leaves staged passages and audit copies behind.
+  Closed: a refused commit removes its staging, audit copies and listing, or queues them for checked removal. Pin
+  `tests/limits/test_context_engine.py::test_s12a_10_refused_commit_removes_staging_and_audit_copies`.
 - `review-s12a#11`: A snapshot stops reconstructing exactly after two unrelated publications.
+  Closed: a snapshot keeps its rendering inputs through unrelated publications and rebuilds exactly. Pin
+  `tests/limits/test_context_engine.py::test_s12a_11_snapshot_rebuilds_exactly_after_membership_pruning`.
 - `review-s12a#12`: Engine errors other than G6's refusals (a non-Unicode file name, a full disk) reach the client as
   "Invalid tool call" with no G6 error code.
 - `review-s12a#13`: Listings from declined or uncommitted previews are never removed, and survive complete deletion.
+  Closed: a declined preview and a complete deletion remove the folder's listings. Pins
+  `tests/limits/test_context_engine.py::test_s12a_13_declined_preview_removes_listing` (over MCP),
+  `tests/limits/test_context_engine.py::test_s12a_13_s12b_6_complete_deletion_removes_all_listings`.
 - `review-s12a#14`: Built-in ignored folders are matched case-sensitively, so `NODE_MODULES` is walked.
 - `review-s12b#6`: A complete deletion gives its receipt while a saved context, a preview listing or a job record can
   still hold the source's text or file names.
+  Closed: the receipt follows removal of saved contexts (recorded or not), listings and job records of unread names.
+  Pins `tests/limits/test_context_engine.py::test_s12b_6_deletion_finds_unrecorded_contexts`,
+  `tests/limits/test_context_engine.py::test_s12b_6_deletion_removes_job_unread_names`.
 - `review-s12b#7`: A failed refresh leaves the audit copy it wrote; a refused commit leaves a listing it could not
   remove.
+  Closed: a failed refresh removes only the audit copies it wrote; a refused listing goes through durable removal. Pins
+  `tests/limits/test_context_engine.py::test_s12b_7_failed_refresh_removes_only_its_new_audit_copies`,
+  `tests/limits/test_context_engine.py::test_s12b_7_refused_listing_uses_durable_removal`.
 - `review-s12b#8`: A complete deletion can remove the index of a generation published meanwhile, so later searches
   answer empty; a refresh can publish over a source added while it ran.
 - `review-s12b#9`: A refresh checks permission once, so a source revoked during it is indexed afterwards, and one
   completely deleted during it can reappear.
+  Closed: a refresh asks again (registration and sharing) before each read, guards every write after it, and asks once
+  more inside publication's transaction; a refused refresh keeps the earlier generation. Pins
+  `tests/limits/test_context_engine.py::test_s12b_9_refresh_stop_between_reads_and_before_publication`,
+  `tests/limits/test_context_engine.py::test_cer1_c1_publication_transaction`,
+  `tests/limits/test_context_engine.py::test_cer1_c2_refresh_sharing_withdrawal`. Known limit (D1, still true): a
+  source read already past its check when the person withdraws finishes; its result is refused after the read and never
+  published (`tests/_review_limce3/test_known_limit.py`).
 - `review-s12b#10`: The graph build checks permission on one path of several.
+  Closed: the graph build asks before every read and filters inside the graph and dependency transaction, with the
+  destination's sharing when an MCP tool builds it; a traversal opens no further file once its source is withdrawn.
+  Pins `tests/limits/test_context_engine.py::test_s12b_10_s12c_8_graph_checks_each_read_and_storage`,
+  `tests/limits/test_context_engine.py::test_cer1_c6_graph_transaction`,
+  `tests/limits/test_context_engine_050.py::test_p4_traversal_reads_no_file_after_withdrawal`.
 - `review-s12b#11`: A search reply with no passage is bound to no source, so its counts and change denials for a
   shared source leave with no disclosure row.
+  Closed: search, context, plan, passage and paths replies carry the producing call's own sources to MCP egress, so an
+  empty reply's counts and denials are a logged disclosure, and a withdrawal after the search is refused there;
+  in-process, such a withdrawal leaves no count, denial or earlier graph path of the source. Pins
+  `tests/limits/test_context_engine.py::test_s12b_11_empty_search_discloses_counts_and_denials`,
+  `tests/limits/test_context_engine.py::test_cer2_c3_empty_search_binding`,
+  `tests/limits/test_context_engine_050.py::test_p1_p2_final_use_rechecks_counts_and_denials`,
+  `tests/limits/test_context_engine_050.py::test_p3_planner_rechecks_earlier_graph_paths`.
 - `review-s12b#12`: Changed passages can fill a small result window, so an intact note is never returned while the
   backend reports an answer.
+  Closed: lexical search refills past the changed candidates until it finds enough intact matches or stops progressing;
+  any route whose window still holds denied hits reports partial, and a planned search over such a route answers a need
+  unknown, never missing. Pins
+  `tests/limits/test_context_engine.py::test_s12b_12_changed_candidates_do_not_hide_intact_match`,
+  `tests/limits/test_context_engine.py::test_cer4_c7_search_beyond_round_budget`,
+  `tests/limits/test_context_engine_050.py::test_p6_over_mcp_an_incomplete_search_never_says_missing`.
 - `review-s12c#5`: A saved pack that holds some but not all passages of a file is refused at once (false refusal).
 - `review-s12c#6`: A pack can return a changed file's old text as intact (no MCP tool reads a pack; in-process callers
   only).
 - `review-s12c#7`: An empty list of retrieval routes asks no backend and returns an empty result, read as no match.
 - `review-s12c#8`: The graph build re-reads files of an expired source and keeps their file and heading names; search
   does not return them.
+  Closed: an expired source contributes no graph read, node or edge. Pin
+  `tests/limits/test_context_engine.py::test_s12b_10_s12c_8_graph_checks_each_read_and_storage`.
 - `review-s12c#10`: A grant that names one passage gives its authority to every passage of that file version.
+  Closed: a normative grant gives authority to the one passage it names. Pin
+  `tests/limits/test_context_engine.py::test_s12c_10_authority_belongs_to_one_passage`.
 - `review-s12c#14`: The test inventory of time-checked reads misses four functions that return source content.
 - `review-s12c#15`: A negative `top_k` returns hits instead of being refused.
 - `review-s12c#17`: A lexical backend that returned nothing cancels the fallback's vote (not reachable until the

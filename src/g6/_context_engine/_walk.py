@@ -19,6 +19,7 @@ import hashlib
 import os
 import re
 import stat
+from collections.abc import Callable
 from pathlib import Path
 from typing import Literal
 
@@ -186,9 +187,10 @@ def _is_link(found: os.stat_result) -> bool:
 
 
 def walk(binding: Binding, root: Path, *, max_files: int = MAX_FILES,
-         max_file_bytes: int = MAX_FILE_BYTES) -> Walked:
+         max_file_bytes: int = MAX_FILE_BYTES, before_read: Callable[[], None] | None = None) -> Walked:
     """The files under ``root`` that may be indexed and the ones that may not; see the module docstring.
-    :class:`ScopeDenied` when ``root`` is not a folder inside a permitted root."""
+    :class:`ScopeDenied` when ``root`` is not a folder inside a permitted root. ``before_read`` lets a refresh
+    check the source again before each file is opened; a refusal from it ends the walk."""
     if named_under_refused(binding, root):   # by name alone, before anything at or under the path is looked at
         raise ScopeDenied(NOT_INDEXABLE)
     real = inside(binding, root)
@@ -252,6 +254,8 @@ def walk(binding: Binding, root: Path, *, max_files: int = MAX_FILES,
             elif len(files) >= max_files:
                 excluded.append(Excluded(relative=relative, why="over_file_limit"))
             else:
+                if before_read is not None:
+                    before_read()
                 try:
                     data = read_file(path, max_file_bytes, found)
                 except OSError:
