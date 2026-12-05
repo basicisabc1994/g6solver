@@ -336,7 +336,9 @@ def _metaharness_tools(server: Any, surface: Any, context_type: Any) -> None:
                         proposed_checks: list[dict] | None = None, template_instances: list[dict] | None = None,
                         search: dict | None = None, import_roots: list[str] | None = None) -> dict:
         """Assess the working tree's Python patch against base on stated requirements [{id, text, checks: [pytest
-        node ids]}] plus extra tests, in confined runs. import_roots (at most 8 folders inside the repository, such as
+        node ids]}] plus extra tests, in confined runs. With requirements omitted and no intent, G6 reads candidate
+        behaviours as g6_premortem does and runs their checks as proposals only, shown in assessment.standard; none
+        passes or states a requirement (an explicit [] skips this). import_roots (at most 8 folders inside the repository, such as
         "lib") go first on the import path of every run. Optional intent, an intent contract {goal, success_criteria,
         non_goals, failure_criteria, assumptions}: each success criterion becomes a stated requirement, and each
         non-goal or failure criterion a stated obligation to keep behaviour, not established until a requirement
@@ -424,7 +426,7 @@ def _metaharness_tools(server: Any, surface: Any, context_type: Any) -> None:
         # what the person confirmed for this task (g6_confirm_behaviour), read from G6's store, never an argument, and
         # read when the review executes, so an answer given while it waits is the one enforced
         return jobs.start(lambda: behaviour.reviewed(
-            review, repo, task, requirements=requirements or [], tests=tests or [], claim=claim, sources=sources,
+            review, repo, task, requirements=requirements, tests=tests or [], claim=claim, sources=sources,
             base=base, expected_artifact_digest=expected_artifact_digest, timeout_s=timeout_s, intent=intent,
             proposed_checks=proposed_checks, template_instances=template_instances, search=search,
             import_roots=import_roots or []), compact=workflow.finishing(finish, repo, task, intent))
@@ -611,12 +613,17 @@ def _metaharness_tools(server: Any, surface: Any, context_type: Any) -> None:
         return mh.rollback(workflow, version, answer=consent.answer, binding=binding)
 
     def g6_premortem(repo: str, task: str, intent: dict | None = None) -> dict:
-        """Before the work: what done would mean and how the task can fail, with no model call and nothing run, from
-        the task, an optional intent contract ({goal, success_criteria, non_goals, failure_criteria, assumptions}) and
-        the repository's file names. It returns the intent contract; a proposed standard, each requirement with the
-        test file it names as its stated check, or marked not_established; the competing failure hypotheses, each with
-        what would test it, ranked by nothing; and the open questions it found, three at the most: one question per
-        task is the default for what you put to the person. It is a proposal: nothing is frozen or confirmed here."""
+        """Before the work: what done would mean and how the task can fail, with nothing run, from the task, an
+        optional intent contract ({goal, success_criteria, non_goals, failure_criteria, assumptions}) and the
+        repository's files read as text. It returns the intent contract; a proposed standard, each requirement with the
+        test file it names as its stated check, or marked not_established, then candidate behaviours (status
+        candidate, each with its origin: task_text, repository_test or model_proposal; its mapped tests or missing;
+        and a cheapest_check call) from the task's own Python, the repository's tests read statically and, only where
+        the person shared this input with that provider, G6's default model (model_calls counts what was sent); the
+        competing failure hypotheses, each with what would test it, ranked by nothing; question, one input with
+        competing outcomes to put to the person through g6_confirm_behaviour (its candidate field is that tool's
+        candidates entry); and the open questions it found, three at the most. It is a proposal: nothing is frozen or
+        confirmed here, and only the person's answer turns a candidate into a stated case."""
         from g6.mcp import mission
         return mission.premortem(repo, task, intent)
 

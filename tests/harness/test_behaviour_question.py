@@ -139,23 +139,29 @@ def test_verification_search_s_question_ranking_alone_does_not_fit_and_orders_th
     assert ["D2" in f.to_dict()["evidence"][0] for f in found] == [True, False]
 
 
-def test_g6_premortem_and_the_intent_engine_give_no_concrete_candidate(tmp_path):
-    """Reuse checked first (the brief): with no model, the intent engine's contract for a task is the task itself as
-    its goal, with no success criterion, and g6_premortem's questions are free text with no scenario or outcomes. So
-    neither gives a candidate (a call and two competing outcomes), and as a citation the goal is the whole task, which
-    is what ``differential_candidates`` falls back to when no sentence names the function."""
+def test_g6_premortem_proposes_a_candidate_without_authority_until_person_confirmation(tmp_path, monkeypatch):
+    """A task-only intent has no stated checks; the premortem adds candidates (0.3.0 deferral 6b), never the person's
+    confirmation. With no repository function named, no concrete question is asked, and as a citation the goal is the
+    whole task, which is what ``differential_candidates`` falls back to when no sentence names the function."""
     import subprocess
 
+    from g6.core import semantic
     from g6.intent_engine import IntentElicitor
     from g6.mcp import mission
 
+    monkeypatch.setenv("G6_HOME", str(tmp_path / "home"))
     session = IntentElicitor().elicit(TASK)
     assert session.contract.goal == TASK and session.contract.success_criteria == []
     for args in (("init", "-q"), ("-c", "user.name=T", "-c", "user.email=t@example.invalid", "commit", "-q",
                                   "--allow-empty", "-m", "base")):
         subprocess.run(["git", *args], cwd=tmp_path, check=True, capture_output=True)
-    found = mission.premortem(str(tmp_path), TASK)
-    assert found["standard"] == [] and all(isinstance(q, str) for q in found["questions"])
+    with semantic.request(llm=None):
+        found = mission.premortem(str(tmp_path), TASK)
+    assert found["standard"] and all(isinstance(q, str) for q in found["questions"])
+    assert all(c["status"] == "candidate" and c["origin"] == "task_text" for c in found["standard"])
+    assert all("confirmed_by" not in c and "expectation_id" not in c for c in found["standard"])
+    assert found["intent_standard"] == [] and found["question"] is None
+    assert found["completion_state"] == "qualified-draft"
     assert not any("A negative price is refused." in q for q in found["questions"])   # nothing it asks cites the task
     assert bq._citation("Fix it.", "shop.prices.total") == "Fix it."
 
