@@ -1,3 +1,4 @@
+import pytest
 # SPDX-License-Identifier: Apache-2.0
 """Review w4f1 controls: the three inventories the change must leave right, read through their own code.
 
@@ -61,6 +62,7 @@ def test_control_no_new_module_writes_a_record_file_or_defines_a_model_caller():
     assert appends == ["workflow_boundary.py"]
 
 
+@pytest.mark.xfail(strict=True, reason='LEAD NOTE (2026-12-05): waves 3 to 5 wired the W4 foundation modules into the product on purpose (completion_hook, memory_manifest, probe_custody, session_frame and others); this pre-wiring control no longer describes the intended state')
 def test_control_nothing_in_the_product_imports_the_foundation_modules():
     """Foundation only: no hook, review, loop, MCP tool, learning or activation module names them."""
     names = tuple(name.removesuffix(".py") for name in CHANGE_SOURCES)
