@@ -19,6 +19,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from g6.core.ai_block import AIBlock
 from g6.core.maturity import component_maturity
 from g6.core.result import Result
+from g6.graph_reasoning.costs import MAX_PATHS, cost
 from g6.graph_reasoning.language import MAX_TEXT
 from g6.graph_reasoning.ops import DEFAULT_TIME_LIMIT_S, check_model, explain, query, reason
 
@@ -37,6 +38,10 @@ _OPS: dict[str, str] = {
                "the facts, or why it stayed unknown",
     "check": "check(program, graph, facts): the parse, interval, arity, safety and stratification report, and whether "
              "PyReason could cross-check the model, with nothing evaluated",
+    "cost": "cost(graph={nodes, edges}, costs=[{edge: [from, to], cost: number or null}], paths=[[node, ...]], start, "
+            "goal, limit): each path's total and the cheapest route from start to goal, in exact sums; "
+            "an edge with no cost given or null is unknown, never zero, so a total through it is unknown with its "
+            "known lower bound, and a limit is decided only where that bound already exceeds it",
 }
 
 
@@ -45,7 +50,7 @@ class GraphReasoningInput(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    op: Literal["reason", "query", "explain", "check", "ops", "help"] = "help"
+    op: Literal["reason", "query", "explain", "check", "cost", "ops", "help"] = "help"
     program: str = Field("", max_length=2 * MAX_TEXT)
     graph: dict[str, list[Any]] = Field(default_factory=dict, max_length=2)
     facts: list[dict[str, Any]] = Field(default_factory=list, max_length=STRUCTURAL_LIMIT)
@@ -53,6 +58,11 @@ class GraphReasoningInput(BaseModel):
     labels: list[str] = Field(default_factory=list, max_length=STRUCTURAL_LIMIT)
     engine: Literal["auto", "pyreason", "python"] = "auto"
     time_limit: float = Field(DEFAULT_TIME_LIMIT_S, gt=0, allow_inf_nan=False)
+    costs: list[dict[str, Any]] = Field(default_factory=list, max_length=STRUCTURAL_LIMIT)
+    paths: list[list[str]] = Field(default_factory=list, max_length=MAX_PATHS)
+    start: str = Field("", max_length=STRUCTURAL_LIMIT)
+    goal: str = Field("", max_length=STRUCTURAL_LIMIT)
+    limit: float | None = Field(None, allow_inf_nan=False)
     request_id: str = Field("", max_length=100)
     run_id: str = Field("", max_length=100)
 
@@ -67,6 +77,8 @@ _RUN: dict[str, Callable[[GraphReasoningInput], Any]] = {
     "query": lambda d: query(d.program, d.atom, **_common(d)),
     "explain": lambda d: explain(d.program, d.atom, **_common(d)),
     "check": lambda d: check_model(d.program, graph=d.graph, facts=d.facts, request_id=d.request_id, run_id=d.run_id),
+    "cost": lambda d: cost(graph=d.graph, costs=d.costs, paths=d.paths, start=d.start, goal=d.goal,
+                           limit=d.limit, request_id=d.request_id, run_id=d.run_id),
 }
 
 

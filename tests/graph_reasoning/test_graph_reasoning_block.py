@@ -17,7 +17,7 @@ from g6.core import discovery
 from g6.core.maturity import maturity_reason
 from g6.core.registry import get_registry
 from g6.graph_reasoning import pyreason_engine
-from g6.graph_reasoning.envelope import CONFLICT, NOT_EVALUATED, ONE_ENGINE, PARSE_ERROR
+from g6.graph_reasoning.envelope import CONFLICT, COSTS_KNOWN, NOT_EVALUATED, ONE_ENGINE, PARSE_ERROR
 from g6.graph_reasoning.graph_reasoning_block import GraphReasoningBlock
 from g6.invariants import check_envelope
 from g6.mcp import invoke_reply
@@ -30,7 +30,10 @@ CALLS: dict[str, dict] = {
     "query": {"program": SOCIAL, "atom": "popular(alice)"},
     "explain": {"program": SOCIAL, "atom": "popular(alice)"},
     "check": {"program": SOCIAL, "facts": [{"label": "popular", "node": "eve", "bound": [0, 0.2]}]},
+    "cost": {"graph": {"nodes": ["a", "b"], "edges": [["a", "b"]]}, "costs": [{"edge": ["a", "b"], "cost": 2}],
+             "paths": [["a", "b"]]},
 }
+CARDS = {"check": NOT_EVALUATED, "cost": COSTS_KNOWN}
 
 
 @pytest.fixture(autouse=True)
@@ -64,10 +67,10 @@ def test_every_op_answers_through_g6_invoke_inside_the_envelope(op: str) -> None
     assert check_envelope(result) == [] and (result["component"], result["op"]) == ("graph_reasoning", op)
     assert result["completion_state"] == reply["completion_state"] == "qualified-draft", (result["code"],
                                                                                           result["reason"])
-    expected = NOT_EVALUATED if op == "check" else ONE_ENGINE
+    expected = CARDS.get(op, ONE_ENGINE)
     assert reply["warning_card"]["code"] == result["warning_card"]["code"] == expected
     assert (result["request_id"], result["run_id"]) == ("req-1", "run-1")
-    if op != "check":
+    if op not in CARDS:
         assert result["check"]["passed"] is True and result["evidence"][0]["check"]["passed"] is True
 
 
