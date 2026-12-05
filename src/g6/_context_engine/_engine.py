@@ -469,6 +469,22 @@ def _source(member: Member, passage: Passage) -> cloud_consent.Source:
     return cloud_consent.Source(consent_scope(member.registration_id), passage.id, sha256_hex(passage.text))
 
 
+class _Origins(tuple):
+    """Passage refs with the producer's non-passage origins; metadata stays off the wire."""
+
+    def __new__(cls, refs=(), origins=()):
+        value = super().__new__(cls, refs)
+        value.origins = frozenset(origins)
+        return value
+
+
+def _incomplete(report: BackendReport) -> BackendReport:
+    if report.state not in ("answered", "empty"):
+        return report
+    return report.model_copy(update={"state": "partial", "reason": (
+        "some candidates could not be used; deeper matches may remain unsearched")})
+
+
 def _visible_denied(acc: Access, denied: Sequence[Denied]) -> list[Denied]:
     """The denials this destination may be told: for a non-local one, only those of sources granted to it."""
     return [d for d in denied if acc.local or (d.registration_id and _granted(acc, d.registration_id))]
@@ -529,9 +545,11 @@ def _fused(acc: Access, request: SearchRequest, *, clock: Clock, budget_tokens: 
         return store, acc, None, None, {}, {}
     at = clock()
     readable, withheld, denied = scope_of(store, acc, at)   # before anything is retrieved
+    origins = {*readable, *(d.registration_id for d in denied)}
     registrations = {r.id: r for r in store.registrations()}
     documents: dict[str, Document | None] = {}
-    for attempt in range(ROUNDS):
+    attempt = 0
+    while True:
         left_out: list[str] = []   # matches in files already observed changed: denied, and told as denied
         results = _route_hits(store, request, generation, readable, left_out, local=acc.local)
         if attempt == 0:
@@ -560,6 +578,9 @@ def _fused(acc: Access, request: SearchRequest, *, clock: Clock, budget_tokens: 
         # fills the window with usable passages, so denied ones never keep an intact match out of the results
         if len(usable) >= request.top_k or not observed:
             break
+        # Each retry has tombstoned another file of this pinned generation. Keep filling the window until
+        # enough intact matches are found or a query makes no further progress, including beyond ROUNDS.
+        attempt += 1
     # a backend's record points at a passage and is never the evidence: every route's hit of an id is compared with
     # the file's text, and a record that differs is not used (the file itself is intact, so it is not denied)
     compared = []
@@ -575,6 +596,9 @@ def _fused(acc: Access, request: SearchRequest, *, clock: Clock, budget_tokens: 
     denied.extend(late)
     for gone in late:
         usable.pop(gone.passage_id, None)
+    # Every ready route has the same rule: a window still occupied by denied hits cannot claim exhaustion.
+    results = [(_incomplete(report) if any(h.passage.id not in usable for h in hits) else report, hits, number)
+               for report, hits, number in results]
     sources: dict[str, cloud_consent.Source] = {}
 
     def render(hit: Any, rank: int, contributions: tuple[Contribution, ...]) -> PassageItem | None:
@@ -593,7 +617,7 @@ def _fused(acc: Access, request: SearchRequest, *, clock: Clock, budget_tokens: 
     meta = {"withheld": tuple({"source": rid, "provider": acc.destination} for rid in sorted(withheld)),
             "denied": list(dict.fromkeys(_visible_denied(acc, denied))),
             "revisions": {rid: registrations[rid].authorisation_revision for rid in sorted(shown)},
-            "members": usable}
+            "members": usable, "origins": origins}
     return store, acc, generation, fused, sources, meta
 
 
@@ -606,7 +630,7 @@ def search(acc: Access, request: SearchRequest, *, clock: Clock = _utc) -> tuple
     if generation is None:
         report = BackendReport(backend="sqlite", route="exact", state="unavailable",
                                reason="not_published: nothing is indexed for this project yet")
-        return SearchResponse(request=request, generation=None, backends=(report,)), ()
+        return SearchResponse(request=request, generation=None, backends=(report,)), _Origins()
     # the last check, immediately before the reply is built: a revoke or an expiry that arrived meanwhile is honoured
     _, late = store.use(acc, [i.passage_id for i in fused.items], at=clock(), generation=generation.number)
     gone = {d.passage_id for d in late}
@@ -619,7 +643,8 @@ def search(acc: Access, request: SearchRequest, *, clock: Clock = _utc) -> tuple
     if fused.refused:
         payload["refused"] = fused.refused
     denied = tuple(dict.fromkeys([*meta["denied"], *_visible_denied(acc, late)]))
-    response = SearchResponse(request=request, generation=generation.number, backends=fused.backends,
+    response = SearchResponse(request=request, generation=generation.number,
+                              backends=tuple(_incomplete(b) for b in fused.backends) if late else fused.backends,
                               authorisation_revisions={r: v for r, v in meta["revisions"].items()
                                                        if r in {i.source for i in items}},
                               payload=payload, withheld=meta["withheld"], denied=denied)
@@ -628,7 +653,8 @@ def search(acc: Access, request: SearchRequest, *, clock: Clock = _utc) -> tuple
     kept_as = _snapshots.write(store, response, meta["members"])   # only for sources that retain audit copies
     if kept_as:
         response = response.model_copy(update={"snapshot": kept_as})
-    return response, tuple(sources[i.passage_id] for i in items)
+    return response, _Origins((sources[i.passage_id] for i in items),
+                              {*meta["origins"], *(d.registration_id for d in denied if d.registration_id)})
 
 
 def context(acc: Access, task: str, *, budget_tokens: int = 4000, routes: Sequence[str] | None = None,
@@ -643,7 +669,7 @@ def context(acc: Access, task: str, *, budget_tokens: int = 4000, routes: Sequen
         return {"pack": "", "generation": None, "items": [], "tokens": 0, "omitted": 0, "refused": "",
                 "backends": [{"backend": "sqlite", "route": "exact", "state": "unavailable",
                               "reason": "not_published: nothing is indexed for this project yet"}],
-                "withheld": [], "denied": []}, ()
+                "withheld": [], "denied": []}, _Origins()
     _, late = store.use(acc, [i.passage_id for i in fused.items], at=clock(), generation=generation.number)
     gone = {d.passage_id for d in late}
     items = [i for i in fused.items if i.passage_id not in gone]
@@ -653,7 +679,7 @@ def context(acc: Access, task: str, *, budget_tokens: int = 4000, routes: Sequen
     body = {"task_sha256": sha256_hex(task), "generation": generation.number, "budget_tokens": budget_tokens,
             "items": [i.model_dump(mode="json") for i in items], "tokens": sum(tokens_of(i) for i in items),
             "omitted": fused.omitted + len(fused.items) - len(items), "refused": fused.refused,
-            "backends": [b.model_dump() for b in fused.backends],
+            "backends": [(_incomplete(b) if late else b).model_dump() for b in fused.backends],
             "groups": [list(g) for g in fused.groups if all(p in shown for p in g)],
             "cautions": [c for c in fused.cautions if all(p in shown for p in c["passages"])]}
     ident = "pack-" + sha256_hex(json.dumps(body, sort_keys=True, default=str))[:32] if items else ""
@@ -668,7 +694,8 @@ def context(acc: Access, task: str, *, budget_tokens: int = 4000, routes: Sequen
                                    generation=generation.number))
     denied = list(dict.fromkeys([*meta["denied"], *_visible_denied(acc, late)]))
     return ({"pack": ident, **body, "withheld": list(meta["withheld"]), "denied": [d.model_dump() for d in denied]},
-            tuple(sources[i.passage_id] for i in items))
+            _Origins((sources[i.passage_id] for i in items),
+                     {*meta["origins"], *(d.registration_id for d in denied if d.registration_id)}))
 
 
 def pack(acc: Access, pack_id: str, *, clock: Clock = _utc) -> tuple[dict[str, Any], tuple[cloud_consent.Source, ...]]:
@@ -688,8 +715,15 @@ def pack(acc: Access, pack_id: str, *, clock: Clock = _utc) -> tuple[dict[str, A
     ids = [i["passage_id"] for i in saved["items"]]
     members, denied = store.use(acc, ids, at=at)
     by_passage = {pid: m for m in members for pid in m.passage_ids}
-    ungranted = sorted({m.registration_id for m in members if not _granted(acc, m.registration_id)})
-    reasons = {d.why for d in (*invalid, *denied)} | ({"not_shared"} if ungranted else set())
+    ungranted = {m.registration_id for m in members if not _granted(acc, m.registration_id)}
+
+    def reasons_for(denials: Sequence[Denied]) -> set[str]:
+        # use withholds unshared members; a saved pack keeps its existing not_shared reply and source list.
+        ungranted.update(d.registration_id for d in denials
+                         if d.why == "unknown" and d.registration_id and not _granted(acc, d.registration_id))
+        return {d.why for d in denials if d.registration_id not in ungranted} | ({"not_shared"} if ungranted else set())
+
+    reasons = {d.why for d in invalid} | reasons_for(denied)
     if not reasons and not set(ids) <= set(by_passage):   # a pack holds passages of a file, not necessarily all of them
         reasons.add("unknown")
     read_again: list[tuple[dict[str, Any], Member, Passage]] = []
@@ -706,10 +740,10 @@ def pack(acc: Access, pack_id: str, *, clock: Clock = _utc) -> tuple[dict[str, A
                 break
             read_again.append((kept, member, passage))
     if not reasons:   # a revoke or an expiry that arrived while the files were read
-        reasons |= {d.why for d in store.use(acc, ids, at=clock())[1]}
+        reasons |= reasons_for(store.use(acc, ids, at=clock())[1])
     if reasons:
         return {"pack": pack_id, "state": "denied", "why": sorted(reasons), "items": [],
-                "withheld": [{"source": r, "provider": acc.destination} for r in ungranted] if not acc.local else []}, ()
+                "withheld": [{"source": r, "provider": acc.destination} for r in sorted(ungranted)] if not acc.local else []}, ()
     items = [_item(passage, member, kept["rank"], tuple(Contribution(**c) for c in kept["contributions"]))
              .model_dump(mode="json") for kept, member, passage in read_again]
     return {"pack": pack_id, "state": "usable", "generation": saved["generation"], "items": items,
@@ -733,22 +767,29 @@ def fetch(acc: Access, passage_id: str, *, raw: bool = False, clock: Clock = _ut
         if not shown:   # a destination that may not be told why learns only that the id is not usable here
             why = "not_published" if store.published() is None else "unknown"
             shown = [Denied(passage_id=passage_id, registration_id="", why=why)]
-        return {"passage": None, "withheld": [], "denied": [d.model_dump() for d in shown]}, ()
+        return {"passage": None, "withheld": [], "denied": [d.model_dump() for d in shown]}, _Origins(
+            (), (d.registration_id for d in shown if d.registration_id))
     member = members[0]
     registration = next(r for r in store.registrations() if r.id == member.registration_id)
     passage = reread_passage(acc.binding, registration, member, passage_id, {})
     if passage is None:
         store.changed(member.registration_id, member.uri)
-        return {"passage": None, "withheld": [], "denied": [
-            {"passage_id": passage_id, "registration_id": member.registration_id, "why": "changed"}]}, ()
+        shown = _visible_denied(acc, [Denied(passage_id=passage_id, registration_id=member.registration_id,
+                                            why="changed")])
+        if not shown:
+            shown = [Denied(passage_id=passage_id, registration_id="", why="unknown")]
+        return {"passage": None, "withheld": [], "denied": [d.model_dump() for d in shown]}, _Origins(
+            (), (d.registration_id for d in shown if d.registration_id))
     checkpoint("fetch:checked")
     _, late = store.use(acc, [passage_id], at=clock())
     if late:
-        return {"passage": None, "withheld": [], "denied": [d.model_dump() for d in _visible_denied(acc, late)]}, ()
+        shown = _visible_denied(acc, late) or [Denied(passage_id=passage_id, registration_id="", why="unknown")]
+        return {"passage": None, "withheld": [], "denied": [d.model_dump() for d in shown]}, _Origins(
+            (), (d.registration_id for d in shown if d.registration_id))
     item = _item(passage, member, 1, ()).model_dump()
     if raw:
         item["text"] = passage.text
-    return {"passage": item, "withheld": [], "denied": []}, (_source(member, passage),)
+    return {"passage": item, "withheld": [], "denied": []}, _Origins((_source(member, passage),))
 
 
 def _revoke_sharing(registration_id: str, *, notes: list[str] | None = None) -> list[str]:

@@ -201,10 +201,12 @@ def run(acc: Access, query: str, needs: Sequence[str], *, limits: Limits = DEFAU
     started = time.monotonic()
     store = ProjectStore(acc.binding)
     features = _floor_features_of(query)
+    origins: set[str] = set()
     if features.is_relation_question:
-        _graph.ensure(store)   # derived on this machine from the indexed files; what a traversal returns is scoped
+        origins.update(_graph.ensure(store, acc=acc))
     generation = store.published()
     readable = engine.scope_of(store, acc, clock())[0] if generation is not None else []   # scope first
+    origins.update(readable)
     routes = _dispatch.routes_for(store, readable, local=acc.local)   # which routes are ready, inside that scope
     chosen, rule = plan(features, routes)
     reasons = {route.name: why for route, why in routes}
@@ -229,6 +231,7 @@ def run(acc: Access, query: str, needs: Sequence[str], *, limits: Limits = DEFAU
             stop = "budget"
         else:
             found, path_sources = _graph.traverse(acc, _PATH.search(query).group(0), "imports", clock=clock)
+            origins.update(getattr(path_sources, "origins", ()))
             searches += 1
             paths = found.payload["paths"]
             stop = "no_new_passage"
@@ -237,6 +240,7 @@ def run(acc: Access, query: str, needs: Sequence[str], *, limits: Limits = DEFAU
             stop = "budget"
             break
         response, refs = engine.search(acc, SearchRequest(**asked), clock=clock)
+        origins.update(getattr(refs, "origins", ()))
         searches += len(asked["routes"])
         fresh = [i for i in response.payload["items"] if i["passage_id"] not in items]
         for item, ref in zip(response.payload["items"], refs, strict=True):
@@ -326,7 +330,8 @@ def run(acc: Access, query: str, needs: Sequence[str], *, limits: Limits = DEFAU
                     "alternatives": list(alternatives), "expected": event.expected, "limits": limits.model_dump(),
                     "actual_rung": event.actual_rung, "contributions": event.contributions, "costs": event.costs,
                     "stop_reason": stop})
-    return response, event, (*(sources[i["passage_id"]] for i in kept), *(path_sources if paths else ()))
+    return response, event, engine._Origins(
+        (*(sources[i["passage_id"]] for i in kept), *(path_sources if paths else ())), origins)
 
 
 __all__ = ["COVERAGE", "EXPECTED", "LOG", "PASSAGE_ROUTES", "DecisionEvent", "Features", "Limits", "Need",

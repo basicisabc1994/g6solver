@@ -75,17 +75,19 @@ def commit_of(binding, root: Path) -> str:
 
 
 def _compare(store: ProjectStore, acc: Access, registration: Registration,
-             members: list[Member]) -> tuple[dict[str, Any], Reread]:
+             members: list[Member], *, clock: engine.Clock = engine._utc) -> tuple[dict[str, Any], Reread]:
     """What a re-walk of ``registration`` shows against its membership."""
     at = now()
+    _stopped(store, acc, [registration], clock)
     try:
         root = inside(acc.binding, registration.root)
-        walked = walk(acc.binding, root)
+        walked = walk(acc.binding, root, before_read=lambda: _stopped(store, acc, [registration], clock))
     except ScopeDenied:
         gone = {m.uri: m for m in members}
         return ({"root": None, "unchanged": [], "changed": [], "removed": list(gone.values()), "added": []},
                 Reread(registration_id=registration.id, at=at, basis="file_hash", removed=len(gone),
                        failed=(Excluded(relative=".", why="outside_root"),)))
+    _stopped(store, acc, [registration], clock)
     listed = {f.relative: f for f in walked.files}
     known = {m.relative: m for m in members}
     unchanged = [m for rel, m in known.items() if rel in listed and listed[rel].sha256 == m.file_sha256]
@@ -125,12 +127,13 @@ def refresh(acc: Access, registration_id: str | None = None, *, clock: engine.Cl
     receipts: dict[str, Reread] = {}
     for registration in registrations:
         own = [m for m in members if m.registration_id == registration.id]
-        found[registration.id], receipts[registration.id] = _compare(store, acc, registration, own)
+        found[registration.id], receipts[registration.id] = _compare(store, acc, registration, own, clock=clock)
     # (2) deny every changed or removed file's old passages before anything else happens
     for registration in registrations:
         seen = found[registration.id]
         for member in [m for m, _ in seen["changed"]] + seen["removed"]:
-            store.changed(registration.id, member.uri)
+            with store._checked(lambda: _stopped(store, acc, [registration], clock), sharing=not acc.local):
+                store.changed(registration.id, member.uri)
     engine.checkpoint("refresh:tombstoned")
     touched = any(found[r.id]["changed"] or found[r.id]["removed"] for r in registrations)
     summary = [{"source": r.id, **receipts[r.id].model_dump(exclude={"registration_id", "failed"}),
@@ -139,8 +142,10 @@ def refresh(acc: Access, registration_id: str | None = None, *, clock: engine.Cl
                for r in registrations]
     stale = engine._still_changed(store, current.number)
     if not touched and not any(m.registration_id in scoped and (m.registration_id, m.uri) in stale for m in members):
-        for receipt in receipts.values():
-            store.reread(receipt, current.number)
+        with store._checked(lambda: _stopped(store, acc, registrations, clock), sharing=not acc.local):
+            for receipt in receipts.values():
+                _stopped(store, acc, registrations, clock)
+                store.reread(receipt, current.number)
         return {"state": "unchanged", "generation": current.number if scoped else None, "sources": summary,
                 "out_of_scope": sorted(withheld)}
     try:
@@ -149,42 +154,47 @@ def refresh(acc: Access, registration_id: str | None = None, *, clock: engine.Cl
         code = getattr(exc, "code", type(exc).__name__)
         if code == SUPERSEDED and _attempt < 2:
             return refresh(acc, registration_id, clock=clock, _attempt=_attempt + 1)
-        return {"state": "unavailable", "generation": current.number, "sources": summary, "out_of_scope": sorted(withheld),
+        return {"state": "unavailable", "generation": current.number, "sources": [], "out_of_scope": sorted(withheld),
                 "reason": f"the refresh did not publish ({code}); the changed files' passages stay denied and the "
                           "rest is served from the previous generation. Run the refresh again."}
-    for receipt in receipts.values():
-        store.reread(receipt, generation)
+    with store._checked(lambda: _stopped(store, acc, registrations, clock), sharing=not acc.local):
+        for receipt in receipts.values():
+            _stopped(store, acc, registrations, clock)
+            store.reread(receipt, generation)
     return {"state": "published", "generation": generation, "sources": summary, "out_of_scope": sorted(withheld)}
 
 
 def _publish(store: ProjectStore, acc: Access, previous: int, members: list[Member],
              found: dict[str, dict[str, Any]], registrations: list[Registration], clock: engine.Clock) -> int:
-    staged = store.stage({"sqlite": True})
+    with store._checked(lambda: _stopped(store, acc, registrations, clock), sharing=not acc.local):
+        staged = store.stage({"sqlite": True})
     kept: list[tuple[str, str]] = []   # the audit copies this run wrote
     try:
-        return _stage_and_publish(store, staged, previous, members, found, registrations, clock, kept)
+        return _stage_and_publish(store, acc, staged, previous, members, found, registrations, clock, kept)
     except Exception:
         store.abandon(staged.number)   # nothing of a refresh that did not publish stays on disk
         store.unretain(kept)
         raise
 
 
-def _stopped(store: ProjectStore, registrations: list[Registration], clock: engine.Clock) -> None:
-    """A stop stops: a source that was revoked, deleted or expired while it was being refreshed ends the refresh
+def _stopped(store: ProjectStore, acc: Access, registrations: list[Registration], clock: engine.Clock) -> None:
+    """A stop stops: revocation, deletion, expiry or sharing withdrawal ends the refresh
     before anything more of it is read or published (the changed files stay denied; run the refresh again)."""
-    if any(may_use(store.registration(r.id), clock()) for r in registrations):
-        raise Refused(REFRESH_FAILED, "a source may no longer be used (it was revoked, deleted or expired while it "
+    if any(may_use(store.registration(r.id), clock()) or not engine.shared_with(acc, r.id)
+           for r in registrations):
+        raise Refused(REFRESH_FAILED, "a source may no longer be used (it was revoked, deleted, expired or unshared while it "
                                       "was refreshed); nothing read after that is published")
 
 
-def _stage_and_publish(store: ProjectStore, staged: Any, previous: int, members: list[Member],
+def _stage_and_publish(store: ProjectStore, acc: Access, staged: Any, previous: int, members: list[Member],
                        found: dict[str, dict[str, Any]], registrations: list[Registration], clock: engine.Clock,
                        retained: list[tuple[str, str]]) -> int:
     path = store.index_path("sqlite", staged.number)
     before = store.index_path("sqlite", previous)
-    if before.exists():
-        shutil.copyfile(before, path)
-    index = engine._lexical(store, staged.number)
+    with store._checked(lambda: _stopped(store, acc, registrations, clock), sharing=not acc.local):
+        if before.exists():
+            shutil.copyfile(before, path)
+        index = engine._lexical(store, staged.number)
     active = {r.id for r in store.registrations() if is_kept(r)}
     refreshed = {r.id for r in registrations}
     kept: list[Member] = []
@@ -210,29 +220,34 @@ def _stage_and_publish(store: ProjectStore, staged: Any, previous: int, members:
             drop.extend(member.passage_ids)
             additions.append((registration, member, entry))
     for ident in drop:
-        store.receipt(Receipt(generation=staged.number, backend="sqlite", item=ident, action="remove",
-                              state="pending", attempts=1))
+        with store._checked(lambda: _stopped(store, acc, registrations, clock), sharing=not acc.local):
+            store.receipt(Receipt(generation=staged.number, backend="sqlite", item=ident, action="remove",
+                                  state="pending", attempts=1))
     engine.checkpoint("refresh:pending")
     if drop:
-        index.remove(drop)
+        with store._checked(lambda: _stopped(store, acc, registrations, clock), sharing=not acc.local):
+            index.remove(drop)
     new_members: list[Member] = []
     for registration, member, entry in additions:
-        _stopped(store, [registration], clock)   # asked again before every file that is read
+        _stopped(store, acc, [registration], clock)   # asked again before every file that is read
         root = found[registration.id]["root"]
         try:
             data = read_file(contained(root, entry.relative, refuse_links=True), MAX_FILE_BYTES)
         except (OSError, PathRefused):
             raise Refused(REFRESH_FAILED, "a file could not be read again") from None
+        _stopped(store, acc, [registration], clock)   # the read itself may have been followed by a stop
         if sha256_hex(data) != entry.sha256:
             raise Refused(REFRESH_FAILED, "a file changed again while it was refreshed")
         uri = source_uri(registration.id, entry.relative)
         document, converter, notes = engine._document(data, uri, entry.media_type)
         passages, more = engine._passages(document) if document is not None else ([], ())
         for passage in passages:
-            store.receipt(Receipt(generation=staged.number, backend="sqlite", item=passage.id, action="add",
-                                  state="pending", attempts=1))
+            with store._checked(lambda: _stopped(store, acc, [registration], clock), sharing=not acc.local):
+                store.receipt(Receipt(generation=staged.number, backend="sqlite", item=passage.id, action="add",
+                                      state="pending", attempts=1))
         for start in range(0, len(passages), engine.BATCH):
-            index.add(passages[start:start + engine.BATCH])
+            with store._checked(lambda: _stopped(store, acc, [registration], clock), sharing=not acc.local):
+                index.add(passages[start:start + engine.BATCH])
         new_members.append(Member(
             registration_id=registration.id, generation=staged.number, uri=uri, relative=entry.relative,
             file_sha256=entry.sha256, size=entry.size, document_sha256=document.sha256 if document else "",
@@ -242,21 +257,28 @@ def _stage_and_publish(store: ProjectStore, staged: Any, previous: int, members:
             new = not store.has_retained(sha256_hex(data), registration.id)
             if new:
                 retained.append((sha256_hex(data), registration.id))   # recorded before it is written
-            store.retain(data, registration.id)
-    _stopped(store, registrations, clock)   # and once more before what was read is recorded for publication
-    store.receipts_to(staged.number, "acknowledged")
+            with store._checked(lambda: _stopped(store, acc, [registration], clock), sharing=not acc.local):
+                store.retain(data, registration.id)
+    _stopped(store, acc, registrations, clock)   # and once more before what was read is recorded for publication
+    with store._checked(lambda: _stopped(store, acc, registrations, clock), sharing=not acc.local):
+        store.receipts_to(staged.number, "acknowledged")
     engine.checkpoint("refresh:acknowledged")
     everything = [*kept, *new_members]
     listed = {pid for m in everything for pid in m.passage_ids}
     extra = sorted(index.held_ids() - listed)   # whatever an interrupted earlier step left in the copied index
     if extra:
-        index.remove(extra)
-    store.record(staged.number, everything)
+        with store._checked(lambda: _stopped(store, acc, registrations, clock), sharing=not acc.local):
+            index.remove(extra)
+    with store._checked(lambda: _stopped(store, acc, registrations, clock), sharing=not acc.local):
+        store.record(staged.number, everything)
     written = len({pid for m in everything for pid in m.passage_ids})
     held = index.status()["passages"] if path.exists() else 0
-    store.receipts_to(staged.number, "read_back" if held == written else "failed")
+    with store._checked(lambda: _stopped(store, acc, registrations, clock), sharing=not acc.local):
+        store.receipts_to(staged.number, "read_back" if held == written else "failed")
     engine.checkpoint("refresh:read_back")
-    return store.publish(staged.number, {"sqlite": {"written": written, "read_back": held}}, after=previous).number
+    _stopped(store, acc, registrations, clock)   # the final checkpoint may have stopped a source
+    return store.publish(staged.number, {"sqlite": {"written": written, "read_back": held}}, after=previous,
+                         check=lambda: _stopped(store, acc, registrations, clock), sharing=not acc.local).number
 
 
 __all__ = ["REFRESH_FAILED", "Reread", "commit_of", "refresh"]
