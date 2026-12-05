@@ -8,12 +8,15 @@ def test_repair1_rebinds_only_select_and_retains_every_task_and_bar():
     previous = freeze.read(HERE / 'amendments/2026-11-29/routing_semantic_select_rebind.json')
     assert record['date'] == '2026-11-30' and 'calls no model' in record['reason']
     assert record['previous_pins'] == previous['pins']
-    assert record['pins'] == freeze.read(run.PINS)
+    rebind = freeze.read(HERE / 'amendments/2026-12-05/routing_consent_discover_rebind.json')
+    assert record['pins'] == rebind['previous_pins']
+    assert rebind['pins'] == freeze.read(run.PINS)
     assert record['pins']['bars_digest'] == previous['pins']['bars_digest']
     before = freeze.read(HERE / record['retired']['tasks.json'])
     assert before['digest'] == freeze.digest(before['retired']) == previous['pins']['tasks_digest']
     assert freeze.read(HERE / record['retired']['frozen.json'])['retired'] == previous['pins']
-    after = freeze.bound(run.TASKS, record['pins']['tasks_digest'])
+    after = freeze.read(HERE / rebind['retired']['tasks.json'])['retired']
+    assert freeze.digest(after) == record['pins']['tasks_digest']
     assert set(record['routes']) == {'select'}
     assert record['routes']['select'] == {'before': before['retired']['routes']['select'],
                                           'after': run.route_digests()['select']}

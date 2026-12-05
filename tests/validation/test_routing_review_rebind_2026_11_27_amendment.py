@@ -31,10 +31,13 @@ RELEASE = HERE / "amendments" / "2026-11-27" / "routing_release_skill_rebind.jso
 
 # Later semantic guidance changes only select; historical amendments bind its earlier digest.
 SEMANTIC = HERE / "amendments" / "2026-11-29" / "routing_semantic_select_rebind.json"
+CONSENT_DISCOVER = HERE / "amendments/2026-12-05/routing_consent_discover_rebind.json"
 
 
 def _before_semantic() -> dict:
-    return {**run.route_digests(), "select": freeze.read(SEMANTIC)["routes"]["select"]["before"]}
+    return {**run.route_digests(),
+            **{route: row["before"] for route, row in freeze.read(CONSENT_DISCOVER)["routes"].items()},
+            "select": freeze.read(SEMANTIC)["routes"]["select"]["before"]}
 
 
 def test_the_rebind_is_recorded_before_any_arm_with_its_reason():
