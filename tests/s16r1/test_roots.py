@@ -89,7 +89,9 @@ SOURCE_SITES = {
     'g6.harness.completion_hook._again',
     'g6.harness.completion_hook._record',
     'g6.harness.completion_hook._task',
-    'g6.harness.completion_hook.on_prompt',
+    # The joined-task retained write moved under the prompt lock, without changing its custody.
+    # Planted case: tests/harness/test_hook_frame.py (prompt dispatch and frame binding).
+    'g6.harness.completion_hook._prompt_dispatch',
     'g6.agents._runtime.consent.process_admission',
     'g6.core.consent_callers._Consent.complete',
     'g6.core.consent_callers._Consent.complete_with_images',
@@ -185,6 +187,10 @@ SOURCE_SITES = {
     'g6.core.consent_callers.sdk_send',
     'g6.core.consent_callers._sdk_call',
     'g6.core.cloud_consent',
+    # _basis builds only the empty review-purpose lookup used by the existing grant rule;
+    # it creates no content source and grants nothing. tests/e2e/test_stop_hook_investigator.py
+    # challenges the review-purpose scope and a missing or declined review grant.
+    'g6.core.cloud_consent._basis',
     'g6.core.cloud_consent.boundary_sources',
     'g6.core.cloud_consent.bind_output',
     'g6.core.cloud_consent.output_sources',
@@ -253,6 +259,25 @@ SOURCE_SITES = {
     # W1a (R-X1, D-12): probe custody's one publication writes each retained file through
     # cloud_consent.write_retained; it builds no consent source and sends nothing.
     'g6.harness.probe_custody._publish',
+    # Retained hook task text keeps review-task:<repository>; ordinary MCP text keeps
+    # its exact input digest. No grant is inferred here. Planted: test_stop_hook_investigator.py.
+    'g6.harness.completion_defaults.task_source',
+    # Tool-less investigation declares repository, task and constructed model inputs,
+    # retaining enclosing origins. Planted: tests/harness/test_investigator.py and
+    # test_investigator_repair1.py::test_f02_claude_declares_repository_origin_and_keeps_enclosing_sources.
+    'g6.harness.investigator.CompletionSession.run',
+    # The exact-task proposal store retains the writer's sources, verifies the saved
+    # bytes before recording them, and records UNKNOWN on damage; it confers no grant.
+    # Planted: tests/harness/test_premortem_wiring.py::test_store_is_exact_task_and_damaged_bytes_are_not_admitted.
+    # Optional review input is selected against its recipient's existing rule before
+    # recording its sources; tests/core/test_premortem_consent.py challenges omission,
+    # inclusion, enclosing custody and revocation at the eventual send.
+    'g6.harness.premortem_store.load',
+    'g6.harness.premortem_store.save',
+    # Metadata (including store location and counts) has completion_history custody;
+    # registration also applies the issued request/repository declaration.
+    # Planted: tests/core/test_learning_history_consent.py (granted and revoked repository).
+    'g6.mcp.learning_history._reply',
 }
 
 
