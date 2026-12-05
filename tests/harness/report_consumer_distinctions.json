@@ -161,6 +161,7 @@
     "harness/completion_loop.py": {
       "_read": [
         "failure_messages",
+        "failure_records",
         "isolation",
         "os_errors",
         "said",
@@ -797,6 +798,14 @@
       ],
       "type": "[<class 'str'>]",
       "constraint": "exact text names"
+    },
+    "failure_records": {
+      "meaning": "one typed record per failed report, read from the exception object: phase, kind, module, file, test origin",
+      "consumers": [
+        "harness/completion_loop.py:_read"
+      ],
+      "type": "{<class 'str'>: [{'when': <class 'str'>, 'kind': <class 'str'>, 'module': <class 'str'>, 'file': <class 'str'>, 'assertion_from_test': <class 'bool'>}]}",
+      "constraint": "four identity fields and optional test origin"
     },
     "probe_observations": {
       "meaning": "bounded producer-owned G6 payload; consumers do not parse captured output",
