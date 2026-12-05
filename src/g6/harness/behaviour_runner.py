@@ -375,6 +375,19 @@ write(b"G6R1\n" + pack(">I", len(payload)) + payload)
 sink.close()
 '''
 
+# review-tmfu3r2#9: G6's own refusal of sourceless bytecode must never read as the code's own ImportError. There is
+# no child-local flag repository code could clear or set: the child ends at once, before any handler can publish a
+# frame. The parent treats every nonzero exit as unavailable; 86 names this harness termination in its controls.
+# Ordinary portable reproductions keep the bootstrap they had, so their template identity is unchanged.
+# Limit: the bootstrap shares one interpreter with repository code, so in-process hooks installed before the load
+# (a trace or profile hook, a replaced default) are not authenticated against it.
+_PORTABLE_BOOTSTRAP = BOOTSTRAP
+BOOTSTRAP = BOOTSTRAP.replace(
+    'def _no_sourceless(self, fullname):\n'
+    '    raise ImportError("G6_E_OBSERVATION_UNAVAILABLE: sourceless bytecode is outside the execution manifest")',
+    'def _no_sourceless(self, fullname, _exit=os._exit):\n'
+    '    _exit(86)', 1)
+
 
 def frame(value: dict) -> bytes:
     payload = json.dumps(value, sort_keys=True, allow_nan=False).encode("utf-8")
@@ -569,10 +582,10 @@ def request(data: dict) -> dict:
 
 
 def example_text(slot: str) -> str:
-    """Portable examples use the same fresh interpreter and comparison as product enforcement.
+    """Portable examples use a fresh interpreter, the ordinary template's original bootstrap and the host comparison.
 
     Pytest is only a convenience for displaying a reproduction. Product evidence comes from ``run`` and its
-    host-owned result channel, never from collection, plugins or the wrapper's pytest status.
+    host-owned result channel and terminal refusal, never from collection, plugins or the wrapper's pytest status.
     """
     helpers = "\n\n".join(inspect.getsource(one) for one in (
         _unique, _encoded, _fingerprint, _valid_encoding, _matches_encoding, read_frame, finish,
@@ -580,7 +593,7 @@ def example_text(slot: str) -> str:
     return ("import hashlib, json, struct, subprocess, tempfile, sys, os\nfrom pathlib import Path\n"
             "TEMPLATE = 'example.v1'\nBINDINGS = " + slot
             + "\nMAGIC = b'G6R1\\n'\nMAX_FRAME = 1048576\nBOOTSTRAP = "
-            + ascii(confine.CHILD_PRELUDE + BOOTSTRAP) + "\n" + helpers + '''
+            + ascii(confine.CHILD_PRELUDE + _PORTABLE_BOOTSTRAP) + "\n" + helpers + '''
 def _check_example():
     data = located(Path.cwd(), BINDINGS)
     with tempfile.TemporaryDirectory() as own:
