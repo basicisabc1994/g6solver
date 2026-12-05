@@ -52,7 +52,8 @@ def test_a_per_file_failure_replays_only_the_file_that_owns_it(monkeypatch):
 
 
 def test_renderer_derives_the_complete_selection_ledger(monkeypatch):
-    got = review._reply(SimpleNamespace(files=(), base_commit="a" * 40), [], [], [], [],
+    # LEAD NOTE (2026-12-05): the review's follow-up (716a4b2f) reads change.repo
+    got = review._reply(SimpleNamespace(files=(), base_commit="a" * 40, repo=Path.cwd()), [], [], [], [],
                         [{"tier": 2, "check": "test_one.py", "reason": "time budget"}], [], {}, {}, [],
                         "a" * 64, "", {}, review.time.monotonic())
     assessment = got["assessment"]

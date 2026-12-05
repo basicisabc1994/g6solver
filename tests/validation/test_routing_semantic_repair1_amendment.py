@@ -10,7 +10,9 @@ def test_repair1_rebinds_only_select_and_retains_every_task_and_bar():
     assert record['previous_pins'] == previous['pins']
     rebind = freeze.read(HERE / 'amendments/2026-12-05/routing_consent_discover_rebind.json')
     assert record['pins'] == rebind['previous_pins']
-    assert rebind['pins'] == freeze.read(run.PINS)
+    latest = freeze.read(HERE / 'amendments/2026-12-05/routing_every_route_rebind.json')
+    assert rebind['pins'] == latest['previous_pins']
+    assert latest['pins'] == freeze.read(run.PINS)
     assert record['pins']['bars_digest'] == previous['pins']['bars_digest']
     before = freeze.read(HERE / record['retired']['tasks.json'])
     assert before['digest'] == freeze.digest(before['retired']) == previous['pins']['tasks_digest']
