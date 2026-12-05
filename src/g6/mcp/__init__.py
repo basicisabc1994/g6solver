@@ -42,6 +42,9 @@ Twelve distillation routes (``g6.mcp.distill``): ``g6_failure_record`` records f
 read measured state and predict without granting authority; ``g6_extend`` records capability requests;
 ``g6_research_start``, ``g6_research_stop``, ``g6_research_status`` and ``g6_research_digest`` control
 bounded host research. Research needs owner authority and trusted host capabilities.
+A client lists each tool with a short description; the server's instructions name the tool families, and
+``g6_describe`` of a family gives its members with call templates, of a tool its full description
+(``g6.mcp.families``).
 Install
 with ``pip install "g6[mcp] @ git+https://github.com/basicisabc1994/g6solver"`` and register with ``claude mcp add g6 -- g6-mcp`` (or, for Codex,
 ``codex mcp add g6 -- g6-mcp``). There is no account, key or network service.
@@ -297,10 +300,18 @@ def build_server(surface: Any = None) -> Any:
         """Rank components for a task description; empty list means nothing matched."""
         return discovery.find(query, limit, names=shown_components())
 
+    registered: dict[str, Any] = {}      # this server's tools as registered, filled once the last one is
+
     @server.tool()
     def g6_describe(component: str) -> dict:
         """Maturity, ops and declared dependencies of one component, and, once the person shares host_configuration,
-        this computer's facts about it: which of its sensitive ops this server allows, which extras are installed."""
+        this computer's facts about it: which of its sensitive ops this server allows, which extras are installed.
+        A family name (the server's instructions list them) gives its members, one line each with a call template;
+        a tool name gives that tool's full description, which the tool listing shortens."""
+        from g6.mcp.families import describe
+        guidance = describe(component, registered)   # G6's own built-in text only, before the catalogue gate
+        if guidance is not None:
+            return guidance
         hidden = unshipped_reply(component)     # a name G6 did not ship, before the person shares component_catalogue
         if hidden is not None:
             return hidden
@@ -337,6 +348,8 @@ def build_server(surface: Any = None) -> Any:
     selector.register(server)            # g6_select: the staged selector over G6's own corpus; reads no repository
     from g6.mcp import workflow
     workflow.register(server, Context)   # after the consent egress above: it stays the last thing to touch a reply
+    from g6.mcp import families
+    families.install(server, registered)  # the listing's short descriptions; touches no reply
     return server
 
 

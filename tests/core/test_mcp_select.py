@@ -45,7 +45,7 @@ def test_a_refusal_passed_back_reroutes_over_mcp(tmp_path: Path, monkeypatch: py
     assert len(reply["candidates"]) <= 3
 
 
-def test_its_reply_is_the_selectors_own(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_its_reply_is_the_selectors_own_plus_a_family_line(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from g6.core import selector
 
     monkeypatch.setenv("G6_HOME", str(tmp_path / "fresh-home"))
@@ -54,7 +54,13 @@ def test_its_reply_is_the_selectors_own(tmp_path: Path, monkeypatch: pytest.Monk
     direct = selector.select(**arguments)
     for reply in (over_mcp, direct):
         reply.pop("request_id"), reply.pop("run_id")
-    assert over_mcp == direct and over_mcp["candidates"]
+    # 0.5.0 families: each candidate gains ``families`` and nothing else changes (rank, fields, envelope)
+    assert len(over_mcp["candidates"]) == len(direct["candidates"]) > 0
+    for actual, expected in zip(over_mcp["candidates"], direct["candidates"], strict=True):
+        assert {key: value for key, value in actual.items() if key != "families"} == expected
+        assert len(actual["families"]) == 1 and ": " in actual["families"][0]
+    assert {k: v for k, v in over_mcp.items() if k != "candidates"} == {
+        k: v for k, v in direct.items() if k != "candidates"}
 
 
 @pytest.mark.parametrize("considering", [
