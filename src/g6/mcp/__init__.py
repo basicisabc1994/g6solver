@@ -32,7 +32,8 @@ dialog, on their machine, and return cited, re-read passages only from sources s
 Three workflow-record tools (``g6_workflow_export``, ``g6_workflow_correct``, ``g6_workflow_delete``) let the person look at,
 correct and delete what G6 recorded about its own review work, through files they open and the client's own dialog;
 ``g6_suggestion_decide`` asks the person to adopt, dismiss or reopen one suggestion G6 showed, and takes no decision
-itself; ``g6_feedback`` keeps feedback the person volunteers and, only if they opted in, may ask them one question a
+itself; ``g6_record`` reads back the record's counts, findings and events by the event ids the card at done cites;
+``g6_feedback`` keeps feedback the person volunteers and, only if they opted in, may ask them one question a
 week in the client's dialog (``g6.mcp.workflow``).
 ``g6_learning_history`` reads local check-result metadata and offers forgetting through the client's dialog.
 Twelve distillation routes (``g6.mcp.distill``): ``g6_failure_record`` records field failures;

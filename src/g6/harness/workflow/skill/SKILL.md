@@ -35,6 +35,8 @@ G6 itself cost on the task.
 ## The tools
 
 - `g6_workflow_export`: call it when the person asks what G6 recorded. It writes `inspection.json` and says where.
+- `g6_record`: call it when the person asks what G6 checked and what it found. It reads back the recorded counts,
+  findings and events, each with the event id the card at done cites; `write` true also refreshes `RECORD.md`.
 - `g6_workflow_correct`: call it after the person says they wrote `corrections.json`. It takes no correction from you.
 - `g6_workflow_delete`: call it when the person asks to delete a run, a task or the project's record. They confirm
   in their client's dialog.
