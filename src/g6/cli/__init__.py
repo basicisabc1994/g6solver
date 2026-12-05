@@ -67,24 +67,39 @@ def _superpowers_plugin(home: Path) -> bool:
 
 
 def _skills(args: argparse.Namespace) -> int:
-    import shutil
+    from g6.skills.install import KEPT, NOT_INSTALLED, install_files, recover_installs, source_files, with_records
 
+    if args.skills_cmd == "install":
+        dest = (Path.home() if args.user else Path.cwd()) / f".{args.client}" / "skills"
+        try:
+            recover_installs(dest, children=True)
+        except OSError as exc:
+            print(f"G6_SKILL_INSTALL_FAILED: {exc}", file=sys.stderr)
+            return 1
     from g6.core import skills
 
-    components = {c: skills.skill_name(c) for c in skills.components_with_skills()}
-    vendored = skills.vendored()
+    try:
+        components = {c: skills.skill_name(c) for c in skills.components_with_skills()}
+        vendored = skills.vendored()
+    except OSError as exc:
+        print(f"G6_SKILL_INSTALL_FAILED: {exc}", file=sys.stderr)
+        return 1
     if args.skills_cmd == "list":
         print(f"{skills.GUIDE:36} which G6 step fits each point of an agent's work (installed by default)")
         for component, name in components.items():
             print(f"{name:36} the {component} component's own skill")
         for name in vendored:
-            print(f"{name:36} superpowers, for a coding agent's lifecycle (--with-superpowers)")
+            source = vendored[name].parent.name
+            detail = ("superpowers, for a coding agent's lifecycle (--with-superpowers)" if source == "superpowers"
+                      else f"{source}, bundled skill")
+            print(f"{name:36} {detail}")
         return 0
 
     sources = {skills.GUIDE: skills.guide_dir(), **{name: skills.skill_dir(c) for c, name in components.items()},
                **vendored}
     if args.all:
-        wanted = [skills.GUIDE, *components.values()]
+        wanted = [skills.GUIDE, *components.values(),
+                  *(n for n, folder in vendored.items() if folder.parent != skills.vendor_dir())]
     elif args.names:
         unknown = [n for n in args.names if n not in components and n not in sources]
         if unknown:
@@ -97,19 +112,36 @@ def _skills(args: argparse.Namespace) -> int:
         if _superpowers_plugin(Path.home()):
             print("The superpowers plugin is installed, so its skills are not copied a second time.")
         else:
-            wanted += [n for n in vendored if n not in wanted]
+            wanted += [n for n in skills.vendored("superpowers") if n not in wanted]
 
     dest = (Path.home() if args.user else Path.cwd()) / f".{args.client}" / "skills"
+    failed = False
     for name in wanted:
         target = dest / name
-        if target.exists() and not args.force:
-            print(f"{name}: already in {dest}, left as is (--force replaces it)")
+        try:
+            files = source_files(sources[name])
+            if name in vendored:
+                files = with_records(files, vendored[name].parent)
+            identity = (f"vendor/{vendored[name].parent.name}/{name}" if name in vendored else f"g6/{name}")
+            code = install_files(files, target, skill_id=identity)
+        except OSError as exc:
+            print(f"{name}: G6_SKILL_INSTALL_FAILED: {exc}", file=sys.stderr)
+            failed = True
             continue
-        if target.exists():
-            shutil.rmtree(target)
-        shutil.copytree(sources[name], target, ignore=shutil.ignore_patterns("__pycache__"))
-        print(f"{name}: installed in {target}")
-    return 0
+        first = code.split(": ", 1)[0]
+        if first == NOT_INSTALLED:
+            print(f"{name}: {code}: nothing was installed; an earlier attempt's cleanup has not finished. "
+                  f"Close any program that holds files under {target.parent} open, then run the command again.",
+                  file=sys.stderr)
+            failed = True
+            continue
+        detail = "left as is; personal or edited skill" if first == KEPT else f"installed in {target}"
+        print(f"{name}: {code}: {detail}")
+        if first == KEPT:
+            flags = (" --user" if args.user else "") + (f" --client {args.client}" if args.client != "claude" else "")
+            print(f"{name}: not refreshed: {target} is not a copy G6 installed, or it was changed since. "
+                  f"To get this version's copy, move or remove that folder, then run: g6 skills install {name}{flags}")
+    return 1 if failed else 0
 
 
 def _doctor_report(args: argparse.Namespace) -> int:
@@ -187,12 +219,14 @@ def _parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
     sk_sub.add_parser("list", help="list the skills G6 ships")
     si = sk_sub.add_parser("install", help="copy skills into ./.claude/skills (with no names: the using-g6 skill)")
     si.add_argument("names", nargs="*", help="using-g6, a component (e.g. coding_agent_gate) or a skill name")
-    si.add_argument("--all", action="store_true", help="the using-g6 skill and every component's skill")
+    si.add_argument("--all", action="store_true", help="the guide, component skills and other bundles; "
+                    "Superpowers uses --with-superpowers")
     si.add_argument("--with-superpowers", action="store_true",
                     help="also the superpowers skills for a coding agent (skipped if the superpowers plugin is there)")
     si.add_argument("--user", action="store_true", help="into ~/.claude/skills, for every project")
     si.add_argument("--client", choices=("claude", "codex"), default="claude", help="client skill directory")
-    si.add_argument("--force", action="store_true", help="replace a skill folder that is already there")
+    si.add_argument("--force", action="store_true", help="accepted for older scripts and changes nothing: "
+                    "an unchanged G6 install is always refreshed, a personal or edited skill is always kept")
     return ap.parse_args(argv)
 
 

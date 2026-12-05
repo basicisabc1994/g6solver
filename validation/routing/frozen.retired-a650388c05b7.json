@@ -1,0 +1,8 @@
+{
+  "retired": {
+    "bars_digest": "9ece1f1270b5c92be487a94db62aff4f8a7a01958b343a856d6080547620f043",
+    "tasks_digest": "9c55124f9341cc305e2b601305db9b34d0461891470786445b5fba8b090fa15b"
+  },
+  "reason": "Semantic-seam merge: the selector tool description now declares optional consented meaning reads and its deterministic fallback. Reviewed development select tasks still require the same stuck-phase call, absent-tool recovery, and no call for a trivial edit. Rebind only select; retain every task, budget, expected call, completion rule, other route pin and bar. No model session was run by this builder.",
+  "digest": "a650388c05b7b305b628d8f99fe877941041446c93aa53c4cd1055f1d9d523ab"
+}

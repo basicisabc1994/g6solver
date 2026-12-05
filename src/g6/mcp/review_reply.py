@@ -32,7 +32,8 @@ INTERRUPTED = "G6_E_PATCH_REVIEW_INTERRUPTED"
 #: The envelope's fields the compact reply carries as they are.
 ENVELOPE = ("ok", "completion_state", "reliability_label", "request_id", "run_id", "artifact_digest")
 #: The fields of each evidence item it keeps.
-EVIDENCE = ("source", "summary", "authority", "artifact_digest", "base_commit", "scope")
+EVIDENCE = ("source", "summary", "authority", "artifact_digest", "base_commit", "scope",
+            "kind", "provider", "reason", "available_hosts", "status")
 #: The version of the record of a saved review's sources (``reviews/<job id>.sources.json``).
 SOURCES = "review-sources.v1"
 HOLDS = ("every field of the review: each requirement's status, assessment.completion (what was demonstrated, what is "
@@ -47,8 +48,11 @@ def review(repo: str | os.PathLike, **kwargs: Any) -> dict:
     from g6.core.stop import STOPPED
     from g6.harness.patch_review import review_patch
 
+    from g6.harness import session_frame
+
     try:
-        return review_patch(repo, **kwargs)
+        with session_frame.reviewing("mcp"):
+            return review_patch(repo, **kwargs)
     except component_process.ExecutionInterrupted as exc:
         if exc.stopped:
             return refused_send(blocked_reply(f"[{STOPPED}] the patch review was stopped before it finished: {exc}"),
@@ -167,6 +171,12 @@ def compact(reply: dict, job_id: str, saved: str | None) -> dict:
     integrity = [r for r in reasons if r.get("stage") == "integrity"]
     others = [r for r in reasons if r.get("stage") != "integrity"]
     how = f'metaharness_job(job_id="{job_id}", detail="full")'
+    actions = assessment.get("next_actions") or []
+    references = [{"action": "Inspect the full follow-up call before running it.",
+                   "tool": "g6_review_patch", "requirement": one.get("requirement", ""),
+                   "follow_up_index": index,
+                   **({"check": one["check"]} if one.get("check") else {})}
+                  for index, one in enumerate(assessment.get("completion", {}).get("follow_up") or [])]
     for items, chars in SHORTENINGS:
         cut: set[str] = set()
 
@@ -177,7 +187,9 @@ def compact(reply: dict, job_id: str, saved: str | None) -> dict:
             "assessment": {"report": report, "outcome": assessment.get("outcome"),
                            **({"card": assessment["card"]} if "card" in assessment else {}),
                            "reasons": [*integrity, *short(others, "assessment.reasons")],
-                           "next_actions": short(assessment.get("next_actions") or [], "assessment.next_actions"),
+                           "next_actions": short([*actions[:items - 1], *references, *actions[items - 1:]]
+                               if references else actions,
+                               "assessment.next_actions"),
                            "unknowns": short(assessment.get("unknowns") or [], "assessment.unknowns")},
             "merge": short(reply.get("merge"), "merge"),
             **({"card": reply["card"]} if "card" in reply else {}),
@@ -193,6 +205,10 @@ def compact(reply: dict, job_id: str, saved: str | None) -> dict:
             "warning_card": short(reply.get("warning_card"), "warning_card"),
             "evidence": short(evidence, "evidence"),
         }
+        probes = assessment.get("completion", {}).get("probe_notes")
+        if probes is not None:
+            shown["assessment"]["completion"] = {"probe_notes": {
+                "count": probes.get("count", 0), "held_for_person": probes.get("held_for_person", True)}}
         shown["full_assessment"]["shortened"] = sorted(cut)
         kept = len(json.dumps(report, ensure_ascii=False)) + len(json.dumps(integrity, ensure_ascii=False))
         if len(json.dumps(shown, ensure_ascii=False)) - kept <= BUDGET:

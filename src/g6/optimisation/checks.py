@@ -94,7 +94,8 @@ def _each(count: int, noun: str, plural: str = "") -> list[str]:
 
 # --- linear and integer programmes -------------------------------------------------------------------------------------
 
-def _feasibility(problem: LinearProblem, values: dict[str, float]) -> list[str]:
+def _feasibility(problem: LinearProblem, values: dict[str, float],
+                 checked: list[str]) -> list[str]:
     failures = []
     for name, var in problem.variables.items():
         x = values.get(name)
@@ -107,11 +108,14 @@ def _feasibility(problem: LinearProblem, values: dict[str, float]) -> list[str]:
             failures.append(f"{name!r} = {x:g} is above its ub {var.ub:g}")
         if var.integer and abs(x - round(x)) > INTEGRALITY_TOL:
             failures.append(f"{name!r} = {x:g} is not an integer")
+    integers = " and integer where declared" if any(v.integer for v in problem.variables.values()) else ""
+    checked.extend(f"{line} within its bounds{integers}" for line in _each(len(problem.variables), "variable"))
     if failures:
         return failures
     for i, row in enumerate(problem.constraints):
         parts = [a * values[n] for n, a in row.terms.items()]
         activity = math.fsum(parts)
+        checked.append(problem.label(i))
         tol = FEASIBILITY_TOL * _scaled(math.fsum(abs(p) for p in parts), row.lb, row.ub)
         if row.lb is not None and activity < row.lb - tol:
             failures.append(f"{problem.label(i)} comes to {activity:g}, below its lb {row.lb:g}")
@@ -128,10 +132,13 @@ def _objective_failures(recomputed: float, reported: float | None) -> list[str]:
     return []
 
 
-def _bound_failures(maximise: bool, objective: float | None, bound: float | None) -> list[str]:
+def _bound_failures(maximise: bool, objective: float | None, bound: float | None,
+                    checked: list[str] | None = None) -> list[str]:
     if objective is None or bound is None or not math.isfinite(bound):
         return []
     slack = OPTIMALITY_TOL * _scaled(objective)
+    if checked is not None:
+        checked.append("the bound on the right side of the answer")
     if maximise and bound < objective - slack:
         return [f"the solver's bound {bound:g} is below its own answer {objective:g}, impossible when maximising"]
     if not maximise and bound > objective + slack:
@@ -139,27 +146,24 @@ def _bound_failures(maximise: bool, objective: float | None, bound: float | None
     return []
 
 
-def _linear_checked(problem: LinearProblem, objective: bool = True) -> list[str]:
-    integers = " and integer where declared" if any(v.integer for v in problem.variables.values()) else ""
-    found = [f"{line} within its bounds{integers}" for line in _each(len(problem.variables), "variable")]
-    return found + _each(len(problem.constraints), "constraint") + (["the objective recomputed"] if objective else [])
-
-
 def check_feasible(problem: LinearProblem, values: dict[str, float]) -> Check:
     """``values`` meets every bound and constraint of ``problem`` (no objective)."""
-    return _done(_linear_checked(problem, objective=False), _feasibility(problem, values), tolerance=FEASIBILITY_TOL)
+    checked: list[str] = []
+    failures = _feasibility(problem, values, checked)
+    return _done(checked, failures, tolerance=FEASIBILITY_TOL)
 
 
 def check_mip(problem: LinearProblem, values: dict[str, float], objective: float | None,
               bound: float | None = None) -> Check:
     """Feasibility (integrality included), the objective recomputed, and the bound on the right side of it."""
-    failures = _feasibility(problem, values)
+    checked: list[str] = []
+    failures = _feasibility(problem, values, checked)
     recomputed = None
     if not failures:
         recomputed = math.fsum(a * values[n] for n, a in problem.objective.items())
+        checked.append("the objective recomputed")
         failures += _objective_failures(recomputed, objective)
-        failures += _bound_failures(problem.maximise, objective, bound)
-    checked = _linear_checked(problem) + (["the bound on the right side of the answer"] if bound is not None else [])
+        failures += _bound_failures(problem.maximise, objective, bound, checked)
     return _done(checked, failures, tolerance=FEASIBILITY_TOL, recomputed_objective=recomputed)
 
 
@@ -172,12 +176,14 @@ def check_lp(problem: LinearProblem, values: dict[str, float], objective: float 
     upper bound; and then the dual objective ``sum(y_i * bound_i) + sum(d_j * bound_j)`` is a lower bound on every
     feasible point, so a primal objective equal to it is optimal.
     """
-    failures = _feasibility(problem, values)
+    checked: list[str] = []
+    failures = _feasibility(problem, values, checked)
     if len(duals) != len(problem.constraints):
         failures.append(f"{len(duals)} duals for {len(problem.constraints)} constraints")
     recomputed = dual_objective = None
     if not failures:
         recomputed = math.fsum(a * values[n] for n, a in problem.objective.items())
+        checked.append("the objective recomputed")
         failures += _objective_failures(recomputed, objective)
     if not failures:
         sign = -1.0 if problem.maximise else 1.0
@@ -191,6 +197,7 @@ def check_lp(problem: LinearProblem, values: dict[str, float], objective: float 
         for n, given in (reduced_costs or {}).items():
             if n in d and abs(sign * given - d[n]) > zero:
                 failures.append(f"the solver's reduced cost for {n!r} ({given:g}) is not c - A^T y ({sign * d[n]:g})")
+        checked.append("the reduced costs recomputed as c - A^T y")
         parts: list[float] = []
         pressing = [(problem.label(i), yi, row.lb, row.ub) for i, (yi, row) in enumerate(zip(y, problem.constraints))]
         pressing += [(f"variable {n!r}", d[n], var.lb, var.ub) for n, var in problem.variables.items()]
@@ -207,6 +214,7 @@ def check_lp(problem: LinearProblem, values: dict[str, float], objective: float 
                                     "an upper bound it does not have")
                 else:
                     parts.append(value * ub)
+        checked.append("dual feasibility")
         if not failures:
             dual = math.fsum(parts)
             gap = sign * recomputed - dual
@@ -214,8 +222,7 @@ def check_lp(problem: LinearProblem, values: dict[str, float], objective: float 
             if abs(gap) > OPTIMALITY_TOL * _scaled(recomputed, dual, math.fsum(abs(p) for p in parts)):
                 failures.append(f"duality gap {abs(gap):g}: the duals bound the optimum at {dual_objective:g}, not "
                                 f"{recomputed:g}")
-    checked = _linear_checked(problem) + ["the reduced costs recomputed as c - A^T y", "dual feasibility",
-                                          "no duality gap"]
+            checked.append("no duality gap")
     return _done(checked, failures, tolerance=FEASIBILITY_TOL, certificate="duals", recomputed_objective=recomputed,
                  dual_objective=dual_objective)
 
@@ -238,13 +245,17 @@ def check_infeasible(problem: LinearProblem, values: dict[str, float], objective
     """``problem`` has no feasible point: the least-violation programme's optimum, certified by its duals, exceeds what
     the feasibility tolerance would forgive on every constraint together."""
     inner = check_lp(elastic(problem), values, objective, duals)
+    checked: list[str] = []
+    if "no duality gap" in inner.checked:
+        checked.append("the least-violation programme's optimum, bounded from below by its duals")
     least = inner.details.get("dual_objective")
     forgiven = FEASIBILITY_TOL * math.fsum(_scaled(row.lb, row.ub) for row in problem.constraints)
     failures = list(inner.failures)
-    if not failures and not (least is not None and least > forgiven):
-        failures.append(f"the least total violation is {least:g}, within the tolerance, so the constraints can be met")
-    return _done(["the least-violation programme's optimum, bounded from below by its duals", "a total violation "
-                  "above the tolerance"], failures, tolerance=FEASIBILITY_TOL, certificate="elastic_duals",
+    if not failures:
+        checked.append("a total violation above the tolerance")
+        if not (least is not None and least > forgiven):
+            failures.append(f"the least total violation is {least:g}, within the tolerance, so the constraints can be met")
+    return _done(checked, failures, tolerance=FEASIBILITY_TOL, certificate="elastic_duals",
                  least_violation=least)
 
 
@@ -262,29 +273,36 @@ def check_ray(problem: LinearProblem, direction: dict[str, float]) -> Check:
     """``direction`` keeps every bound and constraint of ``problem`` however far one moves along it, and improves the
     objective."""
     failures = []
+    checked: list[str] = []
     for name, var in problem.variables.items():
         d = direction.get(name, 0.0)
         if var.lb is not None and d < -FEASIBILITY_TOL:
             failures.append(f"the ray lowers {name!r} ({d:g}) past its lb {var.lb:g}")
         if var.ub is not None and d > FEASIBILITY_TOL:
             failures.append(f"the ray raises {name!r} ({d:g}) past its ub {var.ub:g}")
+    checked.append("the ray keeps every bound")
     for i, row in enumerate(problem.constraints):
         change = math.fsum(a * direction.get(n, 0.0) for n, a in row.terms.items())
         if row.lb is not None and change < -FEASIBILITY_TOL:
             failures.append(f"the ray takes {problem.label(i)} below its lb")
         if row.ub is not None and change > FEASIBILITY_TOL:
             failures.append(f"the ray takes {problem.label(i)} above its ub")
+    checked.append("the ray keeps every constraint")
     gain = math.fsum(a * direction.get(n, 0.0) for n, a in problem.objective.items())
     if (gain if problem.maximise else -gain) <= OPTIMALITY_TOL:
         failures.append(f"the ray does not improve the objective (it changes it by {gain:g} a step)")
-    return _done(["the ray keeps every bound", "the ray keeps every constraint", "the ray improves the objective"],
-                 failures, tolerance=FEASIBILITY_TOL, certificate="ray", gain_per_step=gain)
+    checked.append("the ray improves the objective")
+    return _done(checked, failures, tolerance=FEASIBILITY_TOL, certificate="ray", gain_per_step=gain)
 
 
 def check_unbounded(problem: LinearProblem, point: dict[str, float], direction: dict[str, float]) -> Check:
     """``problem`` is unbounded: ``point`` is feasible and ``direction`` is an improving ray from it."""
-    feasible, ray = check_feasible(problem, point), check_ray(problem, direction)
-    return _done(["a feasible point", *ray.checked], [*feasible.failures, *ray.failures], tolerance=FEASIBILITY_TOL,
+    feasible = check_feasible(problem, point)
+    checked = []
+    checked.append("a feasible point")
+    ray = check_ray(problem, direction)
+    checked.extend(ray.checked)
+    return _done(checked, [*feasible.failures, *ray.failures], tolerance=FEASIBILITY_TOL,
                  certificate="ray", gain_per_step=ray.details["gain_per_step"])
 
 
@@ -304,30 +322,33 @@ def check_cp(problem: CpProblem, values: dict[str, int], objective: float | None
             failures.append(f"variable {name!r} has no integer value ({x!r})")
         elif not math.ceil(var.lb) <= x <= math.floor(var.ub):
             failures.append(f"{name!r} = {int(x)} is outside [{var.lb:g}, {var.ub:g}]")
+    checked = []
+    checked.extend(f"{line} an integer within its bounds" for line in _each(len(problem.variables), "variable"))
     recomputed = None
     if not failures:
         ints = {n: int(x) for n, x in values.items()}
         for i, row in enumerate(problem.constraints):
             activity = sum(int(a) * ints[n] for n, a in row.terms.items())
+            checked.append(problem.label(i))
             if (row.lb is not None and activity < row.lb) or (row.ub is not None and activity > row.ub):
                 failures.append(f"{problem.label(i)} comes to {activity}, outside [{row.lb}, {row.ub}]")
         for group in problem.all_different:
             taken = [ints[n] for n in group]
             if len(set(taken)) != len(taken):
                 failures.append(f"all_different {group} has repeated values {taken}")
+        checked.extend(_each(len(problem.all_different), "all-different group"))
         if problem.objective:
             recomputed = sum(int(a) * ints[n] for n, a in problem.objective.items())
+            checked.append("the objective recomputed")
             failures += _objective_failures(recomputed, objective)
-            failures += _bound_failures(problem.maximise, objective, bound)
-    checked = [f"{line} an integer within its bounds" for line in _each(len(problem.variables), "variable")]
-    checked += _each(len(problem.constraints), "constraint") + _each(len(problem.all_different), "all-different group")
-    checked += ["the objective recomputed", "the bound on the right side of the answer"] if problem.objective else []
+            failures += _bound_failures(problem.maximise, objective, bound, checked)
     return _done(checked, failures, tolerance=0.0, recomputed_objective=recomputed)
 
 
 def check_knapsack(problem: KnapsackProblem, chosen: list[int], value: int) -> Check:
     """The chosen items fit every capacity, and their value recomputes."""
     failures = []
+    checked: list[str] = []
     if len(set(chosen)) != len(chosen) or any(not 0 <= i < len(problem.values) for i in chosen):
         failures.append(f"the chosen items {chosen} repeat an item or name one that does not exist")
     loads = []
@@ -337,19 +358,22 @@ def check_knapsack(problem: KnapsackProblem, chosen: list[int], value: int) -> C
             loads.append(load)
             if load > capacity:
                 failures.append(f"weight dimension {d} carries {load}, over its capacity {capacity}")
+        checked.extend(_each(len(loads), "capacity", "capacities"))
         total = sum(problem.values[i] for i in chosen)
+        checked.append("the value recomputed")
         if total != value:
             failures.append(f"the value recomputes to {total}, not the reported {value}")
-    return _done([*_each(len(problem.capacities), "capacity", "capacities"), "the value recomputed"], failures,
-                 tolerance=0.0, loads=loads)
+    return _done(checked, failures, tolerance=0.0, loads=loads)
 
 
 def check_job_shop(problem: JobShopProblem, starts: list[list[int]], makespan: int, bound: float | None = None) -> Check:
     """Each job's tasks in order, no machine running two tasks at once, the makespan recomputed, and the bound at or
     below it."""
     failures = []
+    checked: list[str] = []
     if [len(job) for job in starts] != [len(job) for job in problem.jobs]:
-        return _done(["the schedule's shape"], ["the schedule does not give one start per task"], tolerance=0.0)
+        checked.append("the schedule's shape")
+        return _done(checked, ["the schedule does not give one start per task"], tolerance=0.0)
     busy: dict[str, list[tuple[int, int, str]]] = defaultdict(list)
     end = 0
     for j, (job, times) in enumerate(zip(problem.jobs, starts)):
@@ -364,16 +388,18 @@ def check_job_shop(problem: JobShopProblem, starts: list[list[int]], makespan: i
             end = max(end, ready)
             if task.duration:
                 busy[task.machine].append((int(start), ready, f"job {j} task {t}"))
+    checked.append("each job's tasks in order")
     for machine, slots in busy.items():
         slots.sort()
         for (_, first_end, first), (second_start, _, second) in zip(slots, slots[1:]):
             if second_start < first_end:
                 failures.append(f"machine {machine!r} runs {first} and {second} at once")
+    checked.append("no machine running two tasks at once")
     if end != makespan:
         failures.append(f"the makespan recomputes to {end}, not the reported {makespan}")
+    checked.append("the makespan recomputed")
     failures += _bound_failures(False, makespan, bound)
-    return _done(["each job's tasks in order", "no machine running two tasks at once", "the makespan recomputed"],
-                 failures, tolerance=0.0, recomputed_makespan=end)
+    return _done(checked, failures, tolerance=0.0, recomputed_makespan=end)
 
 
 # --- networks ----------------------------------------------------------------------------------------------------------
@@ -405,6 +431,7 @@ def check_assignment(problem: AssignmentProblem, pairs: list[tuple[int, int]], c
     recomputed, and its optimality from the residual network of the matching having no negative cycle."""
     rows, cols = len(problem.costs), len(problem.costs[0])
     failures = []
+    checked: list[str] = []
     pairs = [(int(i), int(j)) for i, j in pairs]
     if any(not (0 <= i < rows and 0 <= j < cols) for i, j in pairs):
         failures.append(f"the pairs {pairs} name a row or column that does not exist")
@@ -414,8 +441,10 @@ def check_assignment(problem: AssignmentProblem, pairs: list[tuple[int, int]], c
         failures.append(f"{len(pairs)} pairs, not the {min(rows, cols)} that cover the shorter side")
     elif any(problem.costs[i][j] is None for i, j in pairs):
         failures.append("a pair that is not allowed is used")
+    checked.append("no row or column assigned twice, only allowed pairs")
     if not failures:
         total = sum(problem.costs[i][j] for i, j in pairs)
+        checked.append("the cost recomputed")
         if total != cost:
             failures.append(f"the cost recomputes to {total}, not the reported {cost}")
         used, rows_used, cols_used = set(pairs), {i for i, _ in pairs}, {j for _, j in pairs}
@@ -425,12 +454,13 @@ def check_assignment(problem: AssignmentProblem, pairs: list[tuple[int, int]], c
         arcs += [(("col", j), "sink", 1, 0, int(j in cols_used)) for j in range(cols)]
         if _negative_cycle(arcs):
             failures.append("a cheaper assignment exists: the residual network has a negative cycle")
-    return _done(["no row or column assigned twice, only allowed pairs", "the cost recomputed",
-                  "no negative cycle in the residual network"], failures, tolerance=0.0,
+        checked.append("no negative cycle in the residual network")
+    return _done(checked, failures, tolerance=0.0,
                  certificate="no_negative_cycle")
 
 
-def _balance(problem: MaxFlowProblem | MinCostFlowProblem, flows: list[int]) -> tuple[list[str], dict[str, int]]:
+def _balance(problem: MaxFlowProblem | MinCostFlowProblem, flows: list[int],
+             checked: list[str]) -> tuple[list[str], dict[str, int]]:
     failures = []
     if len(flows) != len(problem.arcs):
         return [f"{len(flows)} flows for {len(problem.arcs)} arcs"], {}
@@ -441,45 +471,52 @@ def _balance(problem: MaxFlowProblem | MinCostFlowProblem, flows: list[int]) -> 
             continue
         net[arc.tail] -= int(flow)
         net[arc.head] += int(flow)
+    checked.append("each arc's flow within its capacity")
     return failures, net
 
 
 def check_max_flow(problem: MaxFlowProblem, flows: list[int], value: int, source_side: list[str]) -> Check:
     """Capacities and conservation kept, ``value`` leaving the source and reaching the sink, and the cut
     ``source_side`` (with the source, without the sink) of exactly that capacity, which proves no flow is larger."""
-    failures, net = _balance(problem, flows)
+    checked: list[str] = []
+    failures, net = _balance(problem, flows, checked)
     if not failures:
         for node in problem.nodes:
             want = -value if node == problem.source else value if node == problem.sink else 0
             if net[node] != want:
                 failures.append(f"node {node!r} takes in {net[node]} net, not {want}")
+        checked.append("conservation at every node")
+        checked.append("the flow's value")
     side = set(source_side)
     cut = sum(arc.capacity for arc in problem.arcs if arc.tail in side and arc.head not in side)
     if problem.source not in side or problem.sink in side:
         failures.append("the cut must hold the source and not the sink")
     elif cut != value:
         failures.append(f"the cut has capacity {cut}, not the flow's {value}, so it does not prove the flow maximal")
-    return _done(["each arc's flow within its capacity", "conservation at every node", "the flow's value",
-                  "a cut whose capacity equals the flow"], failures, tolerance=0.0, certificate="min_cut",
+    checked.append("a cut whose capacity equals the flow")
+    return _done(checked, failures, tolerance=0.0, certificate="min_cut",
                  cut_capacity=cut)
 
 
 def check_min_cost_flow(problem: MinCostFlowProblem, flows: list[int], cost: int) -> Check:
     """Capacities kept, every node's supply or demand met exactly, the cost recomputed, and optimality from the
     residual network having no negative cycle."""
-    failures, net = _balance(problem, flows)
+    checked: list[str] = []
+    failures, net = _balance(problem, flows, checked)
     if not failures:
         for node in problem.nodes:
             want = -problem.supplies.get(node, 0)
             if net[node] != want:
                 failures.append(f"node {node!r} takes in {net[node]} net, not {want}")
+        checked.append("every supply and demand met")
         total = sum(arc.cost * int(flow) for arc, flow in zip(problem.arcs, flows))
+        checked.append("the cost recomputed")
         if total != cost:
             failures.append(f"the cost recomputes to {total}, not the reported {cost}")
         if _negative_cycle([(a.tail, a.head, a.capacity, a.cost, int(f)) for a, f in zip(problem.arcs, flows)]):
             failures.append("a cheaper flow exists: the residual network has a negative cycle")
-    return _done(["each arc's flow within its capacity", "every supply and demand met", "the cost recomputed",
-                  "no negative cycle in the residual network"], failures, tolerance=0.0,
+        checked.append("no negative cycle in the residual network")
+    return _done(checked, failures, tolerance=0.0,
                  certificate="no_negative_cycle")
 
 
@@ -488,8 +525,10 @@ def check_routes(problem: RoutingProblem, routes: list[list[int]], distance: int
     the earliest arrival at each node within its window (waiting allowed), and the distance recomputed. The details
     carry each route's distance, load and earliest arrivals."""
     n, depot = len(problem.distances), problem.depot
+    checked: list[str] = []
     if len(routes) != problem.vehicles:
-        return _done(["one route per vehicle"], [f"{len(routes)} routes for {problem.vehicles} vehicles"],
+        checked.append("one route per vehicle")
+        return _done(checked, [f"{len(routes)} routes for {problem.vehicles} vehicles"],
                      tolerance=0.0)
     failures = []
     seen: dict[int, int] = defaultdict(int)
@@ -511,6 +550,8 @@ def check_routes(problem: RoutingProblem, routes: list[list[int]], distance: int
             loads.append(load)
             if load > problem.capacities[v]:
                 failures.append(f"route {v} carries {load}, over vehicle {v}'s capacity {problem.capacities[v]}")
+            if len(loads) == len(routes):
+                checked.append("each vehicle's load within its capacity")
         if problem.time_windows is not None:
             clock = problem.time_windows[depot][0]
             times = [clock]
@@ -521,15 +562,17 @@ def check_routes(problem: RoutingProblem, routes: list[list[int]], distance: int
                     failures.append(f"route {v} reaches node {b} at {clock} at the earliest, after its window closes "
                                     f"at {problem.time_windows[b][1]}")
             arrivals.append(times)
+            if len(arrivals) == len(routes):
+                checked.append("the earliest arrival at each node within its window")
+    checked.append("one route per vehicle from and back to the depot")
     for node in range(n):
         if node != depot and seen.get(node, 0) != 1:
             failures.append(f"node {node} is visited {seen.get(node, 0)} times, not once")
-    if not failures and sum(lengths) != distance:
-        failures.append(f"the distance recomputes to {sum(lengths)}, not the reported {distance}")
-    checked = ["one route per vehicle from and back to the depot", "every node visited exactly once",
-               "the distance recomputed"]
-    checked += ["each vehicle's load within its capacity"] if problem.demands is not None else []
-    checked += ["the earliest arrival at each node within its window"] if problem.time_windows is not None else []
+    checked.append("every node visited exactly once")
+    if not failures:
+        checked.append("the distance recomputed")
+        if sum(lengths) != distance:
+            failures.append(f"the distance recomputes to {sum(lengths)}, not the reported {distance}")
     return _done(checked, failures, tolerance=0.0, distances=lengths, loads=loads, arrivals=arrivals)
 
 

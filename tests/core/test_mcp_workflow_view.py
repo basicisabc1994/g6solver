@@ -189,8 +189,18 @@ def test_the_stop_hook_shows_the_report_first_and_the_block_only_with_the_grant(
     said = _stop_hook(repo, tmp_path, monkeypatch, stop)["systemMessage"]
     assert said.startswith(REPORT + "\n\n" + view.HEADING) and "G6's own cost on this task" in said
     project, task = adapters.identities(repo, TASK_TEXT)
-    kinds = [e.kind for e in rec.ProjectRecord(project).events(task=task)]
-    assert kinds == ["run_started", "loop_ended", "report_returned"]             # the same stop, replayed: once
+    events = rec.ProjectRecord(project).events(task=task)
+    # LEAD NOTE 2026-12-02 (ruling W4B-1, w_specs/W5.md:27-28,50,54-55; W4.md:30): the coding session's own run opens
+    # once (no prompt came first) and each hook entry records hook_observed and an entry pair; the loop's run still
+    # once. Two runs started in one instant may be listed in either order, so each run's sequence is compared.
+    runs = {}
+    for e in events:
+        runs.setdefault(e.run, []).append(e.kind)
+    # LEAD NOTE 2026-12-02 (ruling W4R1-6, W4.md:28): each Stop with no bound prompt also records an after
+    # protected_snapshot (no invented before, no session_open), once per Stop, after its entry pair.
+    assert sorted(runs.values()) == sorted([
+        ["run_started", "loop_ended", "report_returned"],                       # the same stop, replayed: once
+        ["run_started"] + ["hook_observed", "entry_started", "entry_finished", "protected_snapshot"] * 2])
     # a turn handed back to the agent, and a stop with no report, carry no block
     assert _stop_hook(repo, tmp_path, monkeypatch, loop.Step(loop.CONTINUE, text="repair this")) == {
         "decision": "block", "reason": "repair this"}

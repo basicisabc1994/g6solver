@@ -12,9 +12,16 @@ plus each file git's assume-unchanged or skip-worktree mark
 hides from its diff whose text differs from the base's (``_held``; one so marked that is not in the working tree is
 listed apart, ``Change.unseen``, never read as unchanged); each changed test file's text at the base and now, both read
 with the same line endings, and the test files moved since the base; the changed source files and the changed lines in
-each (``changed_lines``); and the tests the change touches (``derive_tests``: its changed test files, then every test
-file that names a changed module, ``verify.run_set``'s rule, at most ``MAX_DERIVED``). Git is asked with the owner's
+each (``changed_lines``); and the tests the change touches (``derive_tests``: its changed test files, then every
+``test_*.py`` file whose static imports reach a changed module, then stem matches, with a named safety ceiling).
+Selection stops between files when its caller's clock expires; oversized and OS-unreadable files are named, not read,
+and give no import edge from their own text and no stem match in it. Tests which import or name them are still
+selected. Each file is capped at 1,000,000 bytes before its read. Source is decoded as
+Python decodes it (a byte order mark or an encoding cookie, else UTF-8); a file that cannot be decoded or parsed is
+named too. Pytest's other default name, *_test.py, is not selected. Git is asked with the owner's
 diff settings that would change the answer turned off, and paths read literally.
+
+A copied run's receipt has an empty ``base_commit``; it binds the copy through ``source_before``.
 
 How it runs (``run``), and what that does and does not protect:
 
@@ -97,10 +104,10 @@ from g6.workforce import receipt_store, verify
 
 DEFAULT_TIMEOUT_S = 300
 MAX_TIMEOUT_S = 1800
-#: The most test files "the tests the change touches" may be; more are counted and said, never run silently.
-MAX_DERIVED = 25
-#: The most modules a run lists as loaded from outside the tree it tested (``shadowed``), and the most bytes of that
-#: list G6 reads; past either, the list is incomplete and says so.
+#: A process safety ceiling, not the review's execution budget. Every excess path is retained and reported.
+MAX_DERIVED = 10_000
+#: The most modules in each inside/outside loading inventory, and the most bytes of their combined record G6 reads;
+#: past either, loading is incomplete and says so (``shadowed``, ``changed_loaded``).
 LOADED_LIMIT = 10_000
 LOADED_BYTES = 16 * 1024 * 1024
 #: The changed-lines mutation check: at most this many changed source files, within this many seconds in all.
@@ -383,6 +390,17 @@ REPORT_FIELDS = {
                                       and not PurePosixPath(name).is_absolute() and ".." not in PurePosixPath(name).parts
                                       for name in names)),
 }
+REPORT_FIELDS["subtests"] = ReportField(
+    {str: {"passed": int, "failed": int, "skipped": int, "messages": str, "xfailed": int}}, {},
+    "subtest counts and bounded failure text by parent identity", "complete nonnegative counts; parent phases stay separate",
+    predicate=lambda value: all({"passed", "failed", "skipped", "messages"} <= set(item)
+        <= {"passed", "failed", "skipped", "messages", "xfailed"}
+        and all(type(item[key]) is int and 0 <= item[key] <= sys.maxsize for key in ("passed", "failed", "skipped"))
+        and type(item["messages"]) is str
+        and ("xfailed" not in item or type(item["xfailed"]) is int and 0 <= item["xfailed"] <= item["skipped"])
+        and sum(item[key] for key in ("passed", "failed", "skipped")) > 0
+        and len(item["messages"]) <= 2000 and (not item["messages"] or item["failed"] > 0)
+        for item in value.values()))
 for _name in ("passed", "failed", "not_passed", "total", "deselected"):
     REPORT_FIELDS[_name] = ReportField(int, int(_name in ("passed", "total")), "runner tally",
                                       "machine count; phase and annotation bounds, aggregate total, omitted count",
@@ -400,14 +418,14 @@ for _name in ("seconds",):
     REPORT_FIELDS[_name] = ReportField(float, 0.0, "elapsed time", "finite and nonnegative",
                                       predicate=lambda value: math.isfinite(value) and value >= 0)
 for _name in ("python", "interpreter_source", "command", "source_before", "receipt", "receipt_withheld",
-              "receipt_error", "baseline", "patched"):
+              "receipt_error", "baseline", "patched", "baseline_withheld"):
     REPORT_FIELDS[_name] = ReportField(str, "", "execution or receipt annotation", "text only")
 for _name in ("changed", "os_errors", "import_path", "env_set_by_g6", "ignored_loadable"):
     REPORT_FIELDS[_name] = ReportField([str], [], "execution identity listing", "text members; os_errors annotate recorded failures")
 REPORT_FIELDS["changed"] = ReportField([str], [], "files that changed under the run",
                                        "text members; named only beside the verdict that says files changed")
-for _name in ("failure_messages", "messages", "repo_env", "loaded_outside", "submodules_not_hashed", "links_left_out",
-              "links_materialised", "generated_copied", "generated_left_out", "ignored_inputs"):
+for _name in ("failure_messages", "messages", "repo_env", "loaded_outside", "loaded_inside", "submodules_not_hashed", "links_left_out",
+              "links_materialised", "generated_copied", "generated_left_out", "ignored_inputs", "check_digests"):
     REPORT_FIELDS[_name] = ReportField({str: str}, {}, "execution annotation by identity", "text keys and values")
 REPORT_FIELDS["isolation"] = ReportField(_ISOLATION, {"backend": "recorded"}, "execution boundary",
                                         "known typed fields, backend required", required_members=("backend",))
@@ -440,11 +458,11 @@ REPORT_FIELDS["execution_limit"] = ReportField(str, "", "what the observation ru
 OBSERVATION_FIELDS = {"verdict": True, "said": True, "g6_observation": True, "source_before": True, "seconds": True,
                       "output": False, "isolation": False, "execution_limit": False, "python": False,
                       "interpreter_source": False, "import_path": False, "own_config": False, "command": False,
-                      "bootstrap_sha256": False, "execution_artifact": False}
+                      "bootstrap_sha256": False, "execution_artifact": False, "receipt": False}
 OBSERVATION_ONLY = frozenset({"g6_observation", "bootstrap_sha256", "execution_artifact", "execution_limit"})
 
 REPORT_LISTINGS = {"test_outcomes": dict, "failed_ids": list, "setup_errors": dict,
-                   "omitted_ids": list, "collected_ids": list, "not_found_ids": list}
+                   "omitted_ids": list, "collected_ids": list, "not_found_ids": list, "subtests": dict}
 REPORT_PHASES = ("setup", "call", "teardown")
 REPORT_OUTCOMES = frozenset({"passed", "failed", "skipped"})
 REPORT_VERDICTS = frozenset({*RAN, CHANGED, RUN_INCONSISTENT, CRASHED, "timed_out", "collection_error",
@@ -489,6 +507,10 @@ class PhaseRecord(Mapping):
     """An immutable ordered phase record; unknown records never have a body result."""
     entries: tuple[tuple[str, str], ...]
     valid: bool
+    failed_subtests: bool = False
+    passed_subtests: int = 0
+    skipped_subtests: int = 0
+    xfailed_subtests: int = 0
 
     def __getitem__(self, key):
         return dict(self.entries)[key]
@@ -500,15 +522,22 @@ class PhaseRecord(Mapping):
         return len(self.entries)
 
     def body(self) -> str:
+        """Failed subtests win; otherwise keep the parent's non-pass. A passing parent
+        becomes skipped for any xfailed subtest, or skipped subtests with none passed.
+        Readers and progress tallies use this same disposition.
+        """
         if not self.valid:
             return "error" if "failed" in self.values() else "not_run"
+        if self.failed_subtests:
+            return "failed"
         # A failed call is a positive body match, including an independently
         # failed teardown. A fixture failure alone is never a body failure.
         if self.get("setup") == "passed" and self.get("call") == "failed":
             return "failed"
         if "failed" in self.values():
             return "error"
-        return "skipped" if "skipped" in self.values() else "passed"
+        return "skipped" if ("skipped" in self.values() or self.xfailed_subtests
+                             or (self.skipped_subtests and not self.passed_subtests)) else "passed"
 
 
 def read_phases(raw: object) -> PhaseRecord:
@@ -581,6 +610,13 @@ class RunReport:
         """Whether the producer recorded any identity in this requested scope."""
         return type(check) is str and any(report_covers(check, node) for node in self.nodes)
 
+    def dispositions(self) -> dict[str, dict[str, str]]:
+        """Receipt-owned phase facts for every collected node, including phases that never ran."""
+        if not self.valid:
+            return {}
+        return {node: {phase: self.phases.get(self.full(node), {}).get(phase, 'not_run')
+                       for phase in REPORT_PHASES} for node in self.data.get('collected_ids', ())}
+
     def wire(self) -> dict:
         """A fresh wire representation for the producer's result builder."""
         def thaw(value):
@@ -630,9 +666,16 @@ def read_report(raw: object) -> RunReport:
     phases_raw = value.get("test_outcomes")
     phase_items = {node: item for node, item in phases_raw.copy().items() if type(node) is str} if type(phases_raw) is dict else {}
     phases = {node: read_phases(item) for node, item in phase_items.items()}
+    subtests = value.get("subtests", {}) if typed else {}
+    subtest_failures = {node for node, item in subtests.items() if item["failed"]}
+    phases = {node: PhaseRecord(record.entries, record.valid, node in subtest_failures,
+                               passed_subtests=subtests.get(node, {}).get("passed", 0),
+                               skipped_subtests=subtests.get(node, {}).get("skipped", 0),
+                               xfailed_subtests=subtests.get(node, {}).get("xfailed", 0))
+              for node, record in phases.items()}
     failed, setup = set(listings["failed_ids"]), set(listings["setup_errors"])
     omitted, collected = set(listings["omitted_ids"]), set(listings["collected_ids"])
-    phase_failures = {node for node, record in phases.items() if "failed" in record.values()}
+    phase_failures = {node for node, record in phases.items() if "failed" in record.values()} | subtest_failures
     # A session that stopped while collecting started no test: what pytest had collected by then has no phases and was
     # not left out either. That is the producer's own shape for it (``_Counted``: collection_finish lists the items,
     # sessionfinish marks the stop), the one in which a collected test is neither run nor omitted. It establishes
@@ -645,6 +688,7 @@ def read_report(raw: object) -> RunReport:
                   and not (failed & setup) and failed | setup == phase_failures
                   and all(phases[node].get("setup") == "failed" for node in setup if node in phases)
                   and setup <= set(phases)
+                  and set(subtests) <= set(phases)
                   and all(len(ids) == len(set(ids)) for ids in listings.values())
                   and all(record.valid for record in phases.values()))
     verdict = value.get("verdict") if type(value.get("verdict")) is str else ""
@@ -687,7 +731,7 @@ def read_report(raw: object) -> RunReport:
     if value.get("collection_stopped") is True:
         consistent &= bool(collection_failures or listings["not_found_ids"]) and verdict != PASSED
     passes = sum(record.body() == PASSED for record in phases.values())
-    skips = sum("skipped" in record.values() for record in phases.values())
+    skips = sum(record.body() == "skipped" for record in phases.values())
     # Process summaries may withhold a result, but cannot contradict a positive
     # disposition. Progress uses the explicit non-final diagnostic below.
     if verdict == FAILED:
@@ -709,6 +753,7 @@ def read_report(raw: object) -> RunReport:
     # tallies; exact identity counts above come from the producer's own lists.
     max_passes = sum(record.get("call") == PASSED for record in phases.values())
     max_failures = sum(outcome == FAILED for record in phases.values() for outcome in record.values())
+    max_failures += sum(phases[node].get("call") != FAILED for node in subtest_failures if node in phases)
     max_failures += len(collection_failures)
     bounds = {"passed": (int(bool(passes) and not any_failure and verdict in RAN), max_passes),
               "failed": (int(any_failure), max_failures),
@@ -1390,18 +1435,133 @@ def changed_lines(change: Change, rel: str) -> set[int]:
     return found
 
 
+class TestSelection(list[str]):
+    """A list-compatible selection; the second derive_tests result remains an integer for old callers.
+
+    All reasons, ceiling omissions, completion state and unread-file notes stay attached to the list.
+    """
+
+    def __init__(self, reasons: dict[str, list[dict]], limit: int):
+        ordered = list(reasons)
+        super().__init__(ordered[:max(0, limit)])
+        self.reasons = reasons
+        self.unreached = ordered[max(0, limit):]
+        self.limit = max(0, limit)
+
+
 def derive_tests(change: Change, limit: int = MAX_DERIVED, *,
-                 read_file: Callable[[Path], str] | None = None) -> tuple[list[str], int]:
-    """The tests the change touches: its changed test files first, then every test file that names a changed module
-    (``verify.run_set``'s rule over the files git knows: tracked, and untracked but not ignored), each present now, at
-    most ``limit``; and how many more there were."""
-    known = (_paths(_git(change.repo, "ls-files", "-z"))
-             + _paths(_git(change.repo, "ls-files", "--others", "--exclude-standard", "-z")))
-    options = {"read_file": read_file} if read_file is not None else {}
-    found = [rel for rel in verify.run_set(change.repo, list(change.files), candidates=known, **options)
-             if (path := _disk(change.repo, rel)) is not None and path.is_file()]
-    ordered = [rel for rel in found if rel in change.files] + [rel for rel in found if rel not in change.files]
-    return ordered[:limit], max(0, len(ordered) - limit)
+                 read_file: Callable[[Path], str] | None = None,
+                 roots: tuple[str, ...] = (), time_up: Callable[[], bool] | None = None) -> tuple[list[str], int]:
+    """Changed tests, import closure by distance, then stem matches, each present and git-visible.
+
+    ``limit`` is a high safety ceiling; time, not file count, budgets execution. The list
+    carries ``reasons`` and ``unreached`` names while the legacy (list, int) return is kept.
+    ``completed`` is false after a clock interruption; no partial selection is returned.
+    ``not_read`` names size, OS read, decoding and parse omissions; other reader refusals still propagate.
+    """
+    completed = not (time_up and time_up())
+    known = ((_paths(_git(change.repo, "ls-files", "-z"))
+              + _paths(_git(change.repo, "ls-files", "--others", "--exclude-standard", "-z"))) if completed else [])
+    safe = {}
+    not_read = {}
+    for rel in sorted(set(known) | set(change.files)) if completed else ():
+        if time_up and time_up():
+            completed = False
+            break
+        if not (rel.endswith(".py") or is_test_file(rel)):
+            continue
+        try:
+            path = _disk(change.repo, rel)
+            if path is not None and path.is_file() and not links_outside(change.repo, rel):
+                safe[rel] = path
+        except OSError as exc:
+            not_read[rel] = f"could not read ({type(exc).__name__})"
+    # Reuse the admitted disk paths for metadata and the caller's one read of each file.
+    reasons = (verify.test_selection(change.repo, list(change.files), candidates=list(safe), roots=roots,
+                                     read_file=read_file, time_up=time_up, not_read=not_read, candidate_paths=safe)
+               if completed else None)
+    completed = reasons is not None
+    if not completed:
+        reasons = {}
+        not_read = {}
+    selected = TestSelection({rel: why for rel, why in reasons.items() if rel in safe}, limit)
+    selected.completed = completed
+    selected.not_read = not_read
+    return selected, len(selected.unreached)
+
+
+def selection_notes(tests: list[str]) -> list[str]:
+    """Every ceiling omission by name; also declare the static resolver's blind spots."""
+    return ["Selection uses static Python imports and stem matches; dynamic imports, plugins and importlib are "
+            "not seen. Only files named test_*.py are selected; pytest's other default name, *_test.py, is not. "
+            f"Safety ceiling: {getattr(tests, 'limit', MAX_DERIVED)} files, to bound process overhead.",
+            *(f"{shown(rel)}: not run (safety ceiling {tests.limit} files; bounds execution overhead)"
+                          for rel in getattr(tests, "unreached", ())),
+            *(f"{shown(rel)}: {why}" for rel, why in getattr(tests, "not_read", {}).items())]
+
+
+def selection_rule(tests: list[str], rel: str) -> str:
+    """Compact readable reasons for one file, including import path length."""
+    return ", ".join(item["rule"] + (f" distance {item['distance']}" if item["rule"] == "imports" else "")
+                     for item in getattr(tests, "reasons", {}).get(rel, [{"rule": "named"}]))
+
+
+def changed_loaded(sources: tuple[str, ...] | list[str], ran: dict) -> list[str] | None:
+    """Changed source paths loaded inside this run, or None without complete inside telemetry.
+
+    A session-end module inventory observes imports, not line coverage or child processes.
+    """
+    report = read_report(ran)
+    inside = report.data.get("loaded_inside")
+    if not report.valid or report.data.get("loaded_complete") is not True or not isinstance(inside, Mapping):
+        return None
+    loaded = {os.path.normcase(path) for path in inside.values() if isinstance(path, str)}
+    return sorted(rel for rel in sources if os.path.normcase(_in(rel)) in loaded)
+
+
+def changed_modules(change: Change) -> tuple[str, ...]:
+    """Audit production changes when present; test-only changes audit the edited tests.
+
+    Loading an edited test itself must not hide its failure to import changed production code.
+    """
+    sources = getattr(change, "sources", None)
+    if sources is None:   # no authoritative source inventory: nothing can be attributed to the change
+        return ()
+    return sources or tuple(change.after)
+
+
+def tests_change(change: Change, ran: dict) -> bool:
+    """Whether authoritative test execution observed a changed module."""
+    sources = changed_modules(change)
+    return bool(changed_loaded(sources, ran)) and established(ran, sources=sources).of() in RAN
+
+
+def run_selection(change: Change, tests: list[str], *, deadline: float, execute: Callable) -> Iterable[tuple[str, dict]]:
+    """Run one file at a time in selection order, sharing the caller's existing deadline.
+
+    Individual processes let loading evidence belong to one selected file. Every unrun
+    file yields a named diagnostic, even after the budget expires.
+    """
+    for rel in tests:
+        remaining = deadline - time.monotonic()
+        ran = (_not_run_report("time budget") if remaining < 1 else
+               execute([rel], timeout_s=max(1, min(MAX_TIMEOUT_S, int(remaining)))))
+        yield rel, ran
+
+
+def selection_audit(change: Change, runs: Mapping[str, dict]) -> list[str]:
+    """Named omissions and no-load results; none of these files counts as testing the change."""
+    reports = {rel: read_report(value) for rel, value in runs.items()}
+    loaded = {rel: changed_loaded(changed_modules(change), value) for rel, value in runs.items()}
+    # Collection failures were attempted; their base comparisons decide regression, not the omission audit.
+    attempted = {*RAN, "collection_error"}
+    missing = [rel for rel, report in reports.items() if report.verdict in attempted and loaded[rel] == []]
+    unknown = [rel for rel, report in reports.items() if report.verdict in attempted and loaded[rel] is None]
+    return ([f"{len(missing)} selected files did not load the changed code: " + ", ".join(shown(rel) for rel in missing)]
+            if missing else []) + [f"{shown(rel)}: changed-code loading unknown; not counted" for rel in unknown] + [
+                (f"{shown(rel)}: unfinished; no result (time budget)" if report.verdict == "timed_out" and report.started else
+                 f"{shown(rel)}: not run ({'time budget' if report.verdict == 'timed_out' else report.said or report.verdict})")
+                for rel, report in reports.items() if report.verdict not in attempted]
 
 
 #: The most of one untracked file ``diff_text`` reads.
@@ -2039,9 +2199,9 @@ _RETURN_HEAD, _RETURN_TAIL = 2048, 6144
 #: capture, its default, into "sys" before
 #: capturing starts: "fd" opens the null device for standard input, which a Windows AppContainer may be refused
 #: (``truth.CAPTURE``); a capture the repository's own options chose otherwise (``-s``) stays. A third, as the
-#: session ends, writes each module the pytest process has loaded from outside the tree under test (the working
-#: folder; an environment inside it, below ``site-packages`` or ``dist-packages``, is outside) and outside the standard
-#: library, name to file, at most ``LOADED_LIMIT`` of them (``shadowed``): read from each module's own dictionary,
+#: session ends, writes the modules loaded inside the tree as repository-relative paths, and outside the tree under
+#: test (the working folder; an environment inside it, below ``site-packages`` or ``dist-packages``, is outside) and
+#: outside the standard library, name to file, at most ``LOADED_LIMIT`` in each inventory: read from each module's dictionary,
 #: never through its attributes (a lazily loaded module would load), and any error makes the list incomplete, never the
 #: run fail. Modules of a subprocess or a forked child are not seen. Written for Python 3.8 and later.
 _BOOT = r'''
@@ -2115,6 +2275,7 @@ class _Counted:
         self.test_outcomes, self.collected_ids, self.omitted_ids = {}, set(), set()
         self.rootdir = ""
         self.messages = {}
+        self.subtests = {}
         self.os_errors = set()
         self.missing_modules, self.not_found_ids = set(), set()
         self.session = None
@@ -2157,6 +2318,23 @@ class _Counted:
         elif report.failed:
             self.messages[report.nodeid] = str(report.longrepr)[-2000:]
     def pytest_runtest_logreport(self, report):
+        context = getattr(report, "context", None)
+        subtest = (type(report).__name__ == "SubtestReport" or
+                   hasattr(context, "msg") or hasattr(context, "kwargs"))
+        if subtest:
+            counts = self.subtests.setdefault(report.nodeid, {"passed": 0, "failed": 0, "skipped": 0, "messages": "", "xfailed": 0})
+            counts[report.outcome] = counts.get(report.outcome, 0) + 1
+            if report.outcome == "skipped" and hasattr(report, "wasxfail"):
+                counts["xfailed"] += 1
+            if report.failed:
+                crash = getattr(report.longrepr, "reprcrash", None)
+                message = str(getattr(crash, "message", "") or report.longrepr)[-2000:]
+                counts["messages"] = (counts["messages"] + "\n" + message).strip()[-2000:]
+                self.messages.setdefault(report.nodeid, message)
+                if report.nodeid not in self.failed and report.nodeid not in self.setup_errors:
+                    self.failed.append(report.nodeid)
+            self.write()
+            return
         phases = self.test_outcomes.setdefault(report.nodeid, {})
         phases[report.when] = report.outcome if report.when not in phases else None
         if report.when in ("setup", "teardown"):
@@ -2176,15 +2354,18 @@ class _Counted:
         self.write()
     def write(self):
         if self.collected is not None:
+            payload = {"collected": self.collected, "deselected": self.deselected, "started": len(self.started),
+                       "finished": len(self.finished), "failed_ids": self.failed,
+                       "setup_errors": self.setup_errors, "test_outcomes": self.test_outcomes,
+                       "collected_ids": sorted(self.collected_ids), "omitted_ids": sorted(self.omitted_ids),
+                       "rootdir": self.rootdir, "messages": self.messages,
+                       "os_errors": sorted(self.os_errors), "missing_modules": sorted(self.missing_modules),
+                       "not_found_ids": sorted(self.not_found_ids),
+                       "collection_stopped": self.collection_stopped}
+            if self.subtests:
+                payload["subtests"] = self.subtests
             with open(counted, "w", encoding="utf-8") as handle:
-                json.dump({"collected": self.collected, "deselected": self.deselected, "started": len(self.started),
-                           "finished": len(self.finished), "failed_ids": self.failed,
-                           "setup_errors": self.setup_errors, "test_outcomes": self.test_outcomes,
-                           "collected_ids": sorted(self.collected_ids), "omitted_ids": sorted(self.omitted_ids),
-                           "rootdir": self.rootdir, "messages": self.messages,
-                           "os_errors": sorted(self.os_errors), "missing_modules": sorted(self.missing_modules),
-                           "not_found_ids": sorted(self.not_found_ids),
-                           "collection_stopped": self.collection_stopped}, handle)
+                json.dump(payload, handle)
 class _Capture:
     @pytest.hookimpl(hookwrapper=True, tryfirst=True)
     def pytest_load_initial_conftests(self, early_config):
@@ -2193,7 +2374,7 @@ class _Capture:
         yield
 class _Loaded:
     def pytest_sessionfinish(self, session):
-        found, complete = {}, True
+        found, inside, complete = {}, {}, True
         try:
             import sysconfig
             def real(path):
@@ -2216,7 +2397,13 @@ class _Loaded:
                     if not isinstance(path, str) or not path:
                         continue
                     here = real(path)
-                    if within(here, tree) or within(here, std):
+                    if within(here, tree):
+                        if len(inside) >= limit:
+                            complete = False
+                            break
+                        inside[name] = os.path.relpath(here, tree).replace(os.sep, "/")
+                        continue
+                    if within(here, std):
                         continue
                     if len(found) >= limit:
                         complete = False
@@ -2228,7 +2415,7 @@ class _Loaded:
             complete = False
         try:
             with open(loaded, "w", encoding="utf-8") as handle:
-                json.dump({"modules": found, "complete": complete}, handle)
+                json.dump({"modules": found, "inside": inside, "complete": complete}, handle)
         except Exception:
             pass
 sys.exit(pytest.main(args, plugins=[_Counted(), _Capture(), _Loaded()]))
@@ -2920,6 +3107,11 @@ def _progress(counts: dict[str, int], counted: Path) -> dict:
     # dispositions without pretending the process has already failed.
     report = read_report({**raw, "verdict": "incomplete", "said": "", "output": ""} if type(raw) is dict else raw)
     found = report.wire()
+    # JUnit attaches a subtest's skip to the parent's testcase, even when its
+    # own phases passed. Keep that parent's disposition in the run's tallies.
+    subtest_skips = min(counts.get("skipped", 0), sum(
+        item["skipped"] > 0 and report.phases[report.full(node)].body() == PASSED
+        for node, item in found.get("subtests", {}).items())) if report.valid else 0
     counters = ("collected", "deselected", "started", "finished")
     complete = report.valid and all(type(found.get(key)) is int for key in counters)
     expected = found["collected"] - found["deselected"] if complete else None
@@ -2927,6 +3119,7 @@ def _progress(counts: dict[str, int], counted: Path) -> dict:
     return {**counts, "expected": expected, "finished": finished,
             "deselected": found.get("deselected", 0),
             "test_outcomes": found.get("test_outcomes") if complete or report.started else None,
+            "subtests": found.get("subtests", {}),
             "collected_ids": found.get("collected_ids", sorted(report.nodes)),
             "omitted_ids": found.get("omitted_ids", []),
             "failed_ids": found.get("failed_ids", []), "setup_errors": found.get("setup_errors", {}),
@@ -2934,7 +3127,8 @@ def _progress(counts: dict[str, int], counted: Path) -> dict:
             "os_errors": found.get("os_errors", []),
             "missing_modules": found.get("missing_modules", []), "not_found_ids": found.get("not_found_ids", []),
             "collection_stopped": found.get("collection_stopped"),
-            "passed": max(0, counts.get("passed", 0) - max(0, started - finished))}
+            "skipped": max(0, counts.get("skipped", 0) - subtest_skips),
+            "passed": max(0, counts.get("passed", 0) + subtest_skips - max(0, started - finished))}
 
 
 def _loaded(path: Path) -> tuple[dict[str, str], bool]:
@@ -2947,6 +3141,20 @@ def _loaded(path: Path) -> tuple[dict[str, str], bool]:
         return {str(name): str(file) for name, file in found["modules"].items()}, found["complete"] is True
     except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError, MemoryError):
         return {}, False
+
+
+def _loaded_inside(path: Path) -> dict[str, str] | None:
+    """The same bounded inventory's repository-relative paths, absent on older runners."""
+    try:
+        if path.stat().st_size > LOADED_BYTES:
+            return None
+        found = _decode_json(path.read_text(encoding="utf-8"))
+        inside = found.get("inside")
+        if found.get("complete") is True and _report_type(inside, {str: str}):
+            return inside
+    except (OSError, ValueError, TypeError, AttributeError, RecursionError, MemoryError):
+        pass
+    return None
 
 
 def shadowed(sources: tuple[str, ...] | list[str], ran: dict) -> dict[str, dict[str, str]] | None:
@@ -3060,11 +3268,13 @@ def _said(verdict: str, *, seconds: int, python: str, output: str = "") -> str:
     return SAID[verdict]
 
 
-def _not_run_report(said: str, *, baseline: str | None = None, patched: str | None = None) -> dict:
+def _not_run_report(said: str, *, baseline: str | None = None, patched: str | None = None,
+                    baseline_withheld: str = "") -> dict:
     """Replay never started: no root, output or test dispositions were observed.
 
     Write every required field explicitly. An absent field remains a schema
-    error in a reader; it is never filled in there.
+    error in a reader; it is never filled in there. ``baseline_withheld``: a base result that establishes nothing,
+    by its ``NO_AUTHORITY`` state (or ``no_result`` when no test result was established).
     """
     found = {"verdict": "not_run", "said": said, "output": "", "rootdir": "", "test_outcomes": None,
              "failed_ids": [], "setup_errors": {}, "collected_ids": [], "omitted_ids": []}
@@ -3072,6 +3282,8 @@ def _not_run_report(said: str, *, baseline: str | None = None, patched: str | No
         found["baseline"] = baseline
     if patched is not None:
         found["patched"] = patched
+    if baseline_withheld:
+        found["baseline_withheld"] = baseline_withheld
     return found
 
 
@@ -3487,7 +3699,7 @@ def _run(repo: Path, tests: list[str], *, roots: tuple[str, ...], timeout_s: int
          mutant: tuple[str, str] | None = None, copied: bool = False, python: str = "",
          scratch_dir: Path | None = None, deadline: float | None = None, receipt: bool = False,
          require_isolation: bool = False, links: dict | None = None, observation: dict | None = None,
-         collect_only: bool = False) -> dict:
+         collect_only: bool = False, _receipt_repository: Path | None = None) -> dict:
     """The shared execution path; only old-test replay uses a copy without git metadata. ``require_isolation``: a run
     no backend confines is refused (``G6_E_ISOLATION_UNAVAILABLE``) before it starts, even where the person allowed
     unconfined runs (verification search's proposed checks). ``links``: what the copy (``repository_copy``'s
@@ -3518,13 +3730,24 @@ def _run(repo: Path, tests: list[str], *, roots: tuple[str, ...], timeout_s: int
     person = {name: value for name, value in _repo_env().items() if not _runner_name(name)}
     set_by_g6 = [] if HYPOTHESIS_STORAGE in person else [HYPOTHESIS_STORAGE]
     seen: list = [{}, False]   # the modules the run loaded from outside the tree, and whether that list is whole
+    inside_loaded: list = [None]
     whose = ("setting" if python == _chosen_python() else
              "repository" if any(Path(python).is_relative_to(repo / folder) for folder in (".venv", "venv")) else "g6")
     untracked = [] if copied else _untracked(repo)
     take_snapshot = (lambda: _copy_snapshot(repo, deadline=deadline)) if copied else (lambda: snapshot(repo, untracked))
     before, started = take_snapshot(), time.monotonic()
     began = datetime.now(timezone.utc).isoformat(timespec="milliseconds")
-    head = _git(repo, "rev-parse", "--verify", "-q", "HEAD", ok=(0, 1)).decode().strip() if receipt else ""
+    head = (_git(repo, "rev-parse", "--verify", "-q", "HEAD", ok=(0, 1)).decode().strip()
+            if receipt and not copied else "")
+    receipt_repository = receipt_store.repository_id(_receipt_repository or repo) if receipt else ''
+    # Bind the exact test bytes before execution, including unchanged tracked tests absent from sparse snapshots.
+    check_digests = {}
+    for node in ids:
+        relative = node.partition('::')[0]
+        path = _disk(repo, relative)
+        if (path is not None and not path.is_symlink() and path.resolve().is_relative_to(repo.resolve())
+                and path.is_file()):
+            check_digests[relative] = hashlib.sha256(path.read_bytes()).hexdigest()
     command = f"pytest {len(ids)} test id(s) in place"
     isolation = confine_summary([])
     own_config: list[str] = []   # the arguments of the empty configuration G6 names when the repository has none
@@ -3537,13 +3760,15 @@ def _run(repo: Path, tests: list[str], *, roots: tuple[str, ...], timeout_s: int
                 "failed": failed, "not_passed": int(tally.get("skipped", 0)), "total": passed + failed,
                 "deselected": int(tally.get("deselected", 0)),
                 "test_outcomes": tally.get("test_outcomes"), "collected_ids": tally.get("collected_ids", []),
+                "subtests": tally.get("subtests", {}),
                 "omitted_ids": tally.get("omitted_ids", []),
                 "changed": list(moved), "output": output, "seconds": round(time.monotonic() - started, 3),
                 "python": python, "interpreter_source": whose, "command": command, "isolation": isolation,
                 "failed_ids": list(tally.get("failed_ids", [])), "setup_errors": tally.get("setup_errors", {}),
                 "degraded": verdict not in RAN or ("expected" in tally and
                     (tally["expected"] is None or tally["expected"] != tally.get("finished"))), "receipt": "",
-                "source_before": ledger.digest(before), "rootdir": _root(repo, tally.get("rootdir") or ""),
+                "source_before": ledger.digest(before), "check_digests": dict(check_digests),
+                "rootdir": _root(repo, tally.get("rootdir") or ""),
                 "failure_messages": tally.get("failure_messages") or {},
                 "os_errors": list(tally.get("os_errors") or []),
                 "missing_modules": list(tally.get("missing_modules") or []),
@@ -3628,6 +3853,7 @@ def _run(repo: Path, tests: list[str], *, roots: tuple[str, ...], timeout_s: int
                                        evidence=collection_evidence, python=python) if collect_only else None)
         progress = _progress(counts or {}, counted)
         seen[:] = _loaded(own / "loaded.json")
+        inside_loaded[0] = _loaded_inside(own / "loaded.json")
         if counts is not None:
             counts = progress
     try:
@@ -3653,6 +3879,8 @@ def _run(repo: Path, tests: list[str], *, roots: tuple[str, ...], timeout_s: int
     found = {**result(verdict, progress, output, moved),
              "completed": code in (0, 5) and progress.get("expected") is not None
              and progress["expected"] == progress.get("finished")}
+    if inside_loaded[0] is not None:
+        found["loaded_inside"] = inside_loaded[0]
     if verdict == FAILED and isolation.get("backend") and "PermissionError" in output:
         found["said"] = SAID["confined_write"]   # the operating system refused a test something an owner's run allows
     unhashed = {_recorded(rel): why
@@ -3664,7 +3892,7 @@ def _run(repo: Path, tests: list[str], *, roots: tuple[str, ...], timeout_s: int
         return found
     if receipt and isolation.get("backend"):   # only a run G6 confined and watched start is given a receipt
         try:
-            scan = ignored_inputs(repo)
+            scan = Ignored((), {}, True) if copied else ignored_inputs(repo)
         except RepoRefused:   # git could not list them: nothing says the digest covers what the run loaded
             scan = Ignored((), {}, False)
         found["ignored_inputs"] = {_recorded(rel): sha for rel, sha in scan.other.items()}
@@ -3678,7 +3906,8 @@ def _run(repo: Path, tests: list[str], *, roots: tuple[str, ...], timeout_s: int
             return found
         # review M1: receipts are reusable evidence, so none vouches for a run that loaded the tree's own modules from
         # elsewhere (an installed copy), or that cannot say what it loaded
-        elsewhere = shadowed([rel for rel in _paths(_git(repo, "ls-files", "-co", "--exclude-standard", "-z"))
+        paths = list(before) if copied else _paths(_git(repo, "ls-files", "-co", "--exclude-standard", "-z"))
+        elsewhere = shadowed([rel for rel in paths
                               if rel.endswith(".py")], found)
         if elsewhere is None or elsewhere:
             found["receipt_withheld"] = (SAID["loaded_unknown_withheld"] if elsewhere is None else
@@ -3687,14 +3916,32 @@ def _run(repo: Path, tests: list[str], *, roots: tuple[str, ...], timeout_s: int
                                              for where in list(elsewhere.values())[:5])))
             return found
         try:
-            found["receipt"] = receipt_store._record(receipt_store._body(
+            body = receipt_store._body(
                 started_at=began, finished_at=datetime.now(timezone.utc).isoformat(timespec="milliseconds"),
                 before=before, after=after, base_commit=head, python=python, requested=ids, found=found,
-                ignored=scan.other))
+                ignored=scan.other)
+            found["receipt"] = receipt_store._record(body, learning=_learning_binding(
+                found, ids, repository=receipt_repository, check_digests=check_digests))
         except (OSError, ValueError) as exc:
             found["receipt_error"] = (f"the test receipt could not be recorded ({type(exc).__name__}); if the store is "
                                       f"unreadable, move it aside ({receipt_store.RECOVERY})")
     return found
+
+
+def _learning_binding(found: dict, ids: list[str], *, repository: str, check_digests: dict[str, str]) -> dict:
+    """What a receipt binds for outcome learning only (``receipt_store._record``'s ``learning``): the repository
+    identity, the check bytes, and each requested id's result as the live reader (``verification_search.reading``)
+    gives it, with its ``collection`` qualifier, so learning never reads the run a second way and
+    ``verification_search.evidence_class`` decides from the whole reading. ``test_outcomes`` belongs in the receipt
+    body only; the sidecar writer excludes it."""
+    from g6.harness.verification_search import reading
+
+    readings = {node: reading(found, node) for node in ids}
+    return {'repository_id': repository, 'check_digests': check_digests,
+            'test_outcomes': read_report(found).dispositions(),
+            'probe_observations': read_report(found).wire().get('probe_observations'),
+            'readings': {node: {'result': found['result'], 'collection': found.get('collection') is True}
+                         for node, found in readings.items()}}
 
 
 #: Git-ignored files that can change a run (review I2): runner configuration, start-up and path files.
@@ -4400,11 +4647,13 @@ def _copy_snapshot(repo: Path, *, deadline: float | None = None) -> dict[str, st
 
 @contextmanager
 def _base_revision(change: Change, copy: Path, deadline: float, keep: frozenset[str] = frozenset(),
-                   materialised: dict[str, str] | None = None):
+                   materialised: dict[str, str] | None = None, *, restore_to: Path | None = None):
     """Temporarily restore all base-revision differences in the bounded replay copy, except the files and folders
     ``keep`` names, which stay as the copy has them. A changed link (at the base or in the copy), or a change at a
     link the copy holds as its target's copy (``materialised``: the copy's ``links_materialised``), or below its
-    target, cannot be put back as it was: ``CopyNotRun`` (``OLD_BASELINE_NOT_RUN``)."""
+    target, cannot be put back as it was: ``CopyNotRun`` (``OLD_BASELINE_NOT_RUN``).
+    ``restore_to``, when given, is a caller-owned fresh folder for the saved patch bytes; the copy then keeps its
+    base revision on exit. Otherwise restoration is to the copy, as before."""
     from contextlib import ExitStack
 
     diffed, others = _private(change.repo, change.base_commit,   # never the repository's index (the review of VS-4)
@@ -4437,10 +4686,17 @@ def _base_revision(change: Change, copy: Path, deadline: float, keep: frozenset[
             count += 1
             size += len(current) if current is not None else 0
             _copy_caps(count, size, deadline)
+            saved = target
+            if restore_to is not None:
+                saved = (_disk(restore_to, rel) if isinstance(rel, GitName)
+                         else restore_to / inside(restore_to, rel, "file"))
+                if saved is None or not _within(restore_to.resolve(), saved.resolve()):
+                    raise CopyNotRun(OLD_BASELINE_NOT_RUN)
+                saved.parent.mkdir(parents=True, exist_ok=True)
             if current is None:
-                restore.callback(target.unlink, missing_ok=True)
+                restore.callback(saved.unlink, missing_ok=True)
             else:
-                restore.callback(target.write_bytes, current)
+                restore.callback(saved.write_bytes, current)
             if rel in base:
                 mode, kind, oid, length = base[rel]
                 if kind != "blob" or mode not in ("100644", "100755"):
@@ -4457,7 +4713,7 @@ def _base_revision(change: Change, copy: Path, deadline: float, keep: frozenset[
 
 
 def run_before(change: Change, *, roots: tuple[str, ...] = (), timeout_s: int = DEFAULT_TIMEOUT_S,
-               network: bool = False, require_isolation: bool = False) -> dict[str, dict]:
+               network: bool = False, require_isolation: bool = False, observer: Callable | None = None) -> dict[str, dict]:
     """Execute the old changed/deleted tests against copied current code, never overwrite the caller's tests.
 
     Same file/time caps as the main run. All old files are restored together for cross-file imports; each file gets
@@ -4467,10 +4723,26 @@ def run_before(change: Change, *, roots: tuple[str, ...] = (), timeout_s: int = 
     ``change.before`` that ``change.renamed`` moved there runs at its old path at the base commit, where the new one
     is absent, and its tests are matched across the move (review I6). ``require_isolation``: a run no backend would
     confine is refused before it starts, and that refusal is raised, not returned (``run``).
+    ``observer`` optionally captures identity before each actual side's run and takes
+    its raw result before comparison can discard it. Observer failures are nonfatal.
     """
     bound = max(1, min(int(timeout_s), MAX_TIMEOUT_S))
     started, results = time.monotonic(), {}
     old_path = {new: old for old, new in change.renamed.items()}
+
+    def observed_run(copy, ids, side, **kwargs):
+        notify = None
+        try:
+            notify = observer(copy, ids, side=side) if observer is not None else None
+        except Exception:
+            pass  # Optional session recording cannot affect replay.
+        ran = _run(copy, ids, **kwargs)
+        try:
+            if notify is not None:
+                notify(ran)
+        except Exception:
+            pass
+        return ran
 
     def moved(outcomes: dict | None, old: str, new: str) -> set[str]:
         """The test ids of a base run at ``old``, as they read at ``new``."""
@@ -4489,22 +4761,26 @@ def run_before(change: Change, *, roots: tuple[str, ...] = (), timeout_s: int = 
             with repository_copy(change.repo, deadline=started + bound, before=change.before, report=report,
                                  base=change.base_commit) as copy:
                 with _base_revision(change, copy, started + bound, materialised=report.get("links_materialised")):
-                    baseline = _run(copy, [old_path.get(rel, rel)], roots=roots, timeout_s=bound, network=network,
-                                    copied=True, python=interpreter(change.repo), scratch_dir=copy.parent,
-                                    deadline=started + bound, links=report, require_isolation=require_isolation)
+                    baseline = observed_run(copy, [old_path.get(rel, rel)], "base", roots=roots,
+                                            timeout_s=bound, network=network, copied=True,
+                                            python=interpreter(change.repo), scratch_dir=copy.parent,
+                                            deadline=started + bound, links=report, require_isolation=require_isolation)
                 base_report = read_report(baseline)
                 baseline = base_report.wire()
+                base_reading = established(base_report, sources=getattr(change, "sources", None))
                 # the baseline counts only as the one statement gives it: a pass of the base commit's own code
-                if (established(base_report, sources=getattr(change, "sources", None)).of() != PASSED
+                if (base_reading.of() != PASSED
                         or baseline.get("not_passed") or baseline.get("deselected") or not base_report.phases):
                     reason = baseline.get("said") or "; ".join(baseline.get("setup_errors", {}).values())
-                    results[rel] = _not_run_report(reason or OLD_BASELINE_NOT_RUN, baseline=baseline["verdict"])
+                    whose = base_reading.withheld or ("no_result" if base_reading.of() == "unknown" else "")
+                    results[rel] = _not_run_report(reason or OLD_BASELINE_NOT_RUN, baseline=baseline["verdict"],
+                                                   baseline_withheld=whose)
                     continue
                 remaining = bound - (time.monotonic() - started)
                 if remaining < 1:
                     results[rel] = _not_run_report(SAID["timed_out"].format(seconds=bound))
                     continue
-                results[rel] = _run(copy, [rel], roots=roots, timeout_s=int(remaining), network=network,
+                results[rel] = observed_run(copy, [rel], "patch", roots=roots, timeout_s=int(remaining), network=network,
                                     copied=True, python=interpreter(change.repo), scratch_dir=copy.parent,
                                     deadline=started + bound, links=report, require_isolation=require_isolation)
                 patch_report = read_report(results[rel])
@@ -4524,16 +4800,18 @@ def run_before(change: Change, *, roots: tuple[str, ...] = (), timeout_s: int = 
 
 
 # COPY: reason for old tests omitted by the replay's file cap (A1 amendment B).
-OLD_TEST_LIMIT = "the limit of {n} old test file(s) was reached"
+OLD_TEST_LIMIT = "the safety ceiling of {n} old test files was reached (bounds execution overhead)"
 
 
 def run_at_base(change: Change, tests: list[str], *, roots: tuple[str, ...] = (), timeout_s: int = DEFAULT_TIMEOUT_S,
-                network: bool = False, overlay: dict[str, str] | None = None, require_isolation: bool = False) -> dict:
+                network: bool = False, overlay: dict[str, str] | None = None, require_isolation: bool = False,
+                receipt: bool = False) -> dict:
     """``tests`` (files, folders or ``file::test`` ids) as they are now, run against the base commit's code: in a copy
     (``repository_copy``, with its caps), every file the change touched is put back as it was at the base commit
     (``_base_revision``) except the files and folders ``tests`` name, which keep their text now. A check that passes
-    here does not need the patch to pass (review I8). The repository itself is never written, and the run gets no
-    receipt (it is not the artifact under review). An explicit ``not_run`` report when the copy or the run
+    here does not need the patch to pass (review I8). The repository itself is never written. With ``receipt=True``
+    the copied run gets its own digest-bound receipt for outcome learning, never one for the original artifact.
+    An explicit ``not_run`` report when the copy or the run
     could not be made. ``overlay`` ({path: text}) adds files to the copy only, as ``repository_copy``'s ``before``
     does; ``require_isolation`` refuses a run no backend confines (``_run``), and that refusal is raised, not returned."""
     bound = max(1, min(int(timeout_s), MAX_TIMEOUT_S))
@@ -4546,7 +4824,8 @@ def run_at_base(change: Change, tests: list[str], *, roots: tuple[str, ...] = ()
             with _base_revision(change, copy, deadline, keep=keep, materialised=report.get("links_materialised")):
                 return _run(copy, tests, roots=roots, timeout_s=bound, network=network, copied=True,
                             python=interpreter(change.repo), scratch_dir=copy.parent, deadline=deadline,
-                            require_isolation=require_isolation, links=report)
+                            require_isolation=require_isolation, links=report, receipt=receipt,
+                            _receipt_repository=change.repo)
     except (component_process.ExecutionInterrupted, component_process.ContainmentFailure):
         raise
     except (OSError, RepoRefused, CopyNotRun) as exc:

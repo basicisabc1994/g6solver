@@ -108,39 +108,62 @@ def _keys() -> Check:
 
 
 def _host_model(provider: str, keys: dict[str, str]) -> Check:
-    """Claude Code or Codex, signed in as the person, as G6's model: found where (nothing is run), or how to install
-    it; and ignored when only the environment names it."""
+    """Explicit host availability only; no launch or sign-in check."""
     from g6.core import host_models
-    from g6.core.keys import path
     from g6.core.llm import LLMError
 
     caller = host_models.CALLERS[provider]
     program = caller.program
-    if (keys.get("G6_LLM_PROVIDER") or "").strip().lower() != provider:
-        return Check("AI model", "warn", f"G6_LLM_PROVIDER={provider} is set only in the environment, so G6 ignores it "
-                                         "and calls no model: an environment is not your approval",
-                     f"To use your {program.name} sign-in as G6's model, add the line G6_LLM_PROVIDER={provider} to "
-                     f"{path()}.")
     try:
         where = caller().locate()
     except LLMError:
         return Check("AI model", "fail", f"{provider} selected, but {program.name} is not found (no "
                                          f"{program.command} on PATH, and {program.env} names none)", program.install)
     shell = f"; {host_models.CODEX_SHELL_NOTE}" if provider == "codex" else ""
-    return Check("AI model", "ok", f"{provider} selected: {program.name} at {where}, signed in as you; not contacted "
-                                   f"by doctor{shell}")
+    return Check("AI model", "ok", f"{provider} selected: {program.name} at {where}; uses your local session when "
+                                   f"signed in as you; not contacted by doctor; sign-in was not checked{shell}",
+                 "Key-file G6_LLM_PROVIDER=none opts out; a different provider asks first.")
 
 
 def _model(env: dict[str, str], keys: dict[str, str]) -> Check:
     from g6.core.keys import path
-    from g6.core.llm import HOST_PROVIDERS, PROVIDER_KEYS
+    from g6.core.llm import HOST_PROVIDERS, PROVIDER_KEYS, LLMError, model_calls_disabled
 
-    provider = (env.get("G6_LLM_PROVIDER") or "none").strip().lower()
+    provider = (env.get("G6_LLM_PROVIDER") or keys.get("G6_LLM_PROVIDER") or "auto").strip().lower()
+    if (keys.get("G6_LLM_PROVIDER") or "").strip().lower() == "none":
+        provider = "none"
+    if provider == "auto":
+        provider = (keys.get("G6_LLM_PROVIDER") or "auto").strip().lower()
+    guidance = ("Key-file G6_LLM_PROVIDER=none opts out; a different provider asks first. "
+                "The default covers tool-less completions; tool sessions need an explicit key-file provider. "
+                "The default uses ordinary program lookup; G6_CLAUDE or G6_CODEX needs the matching key-file provider line. "
+                "G6_DISABLE_LLM in the key file or environment stops model calls. "
+                "Optional: add G6_LLM_PROVIDER=claude_code (your Claude Code sign-in), codex, ollama (free, local), "
+                f"or anthropic/openai/openrouter with its key, to {path()}.")
+    if model_calls_disabled(env, filed=keys):
+        return Check("AI model", "ok", "Model calls disabled by G6_DISABLE_LLM", guidance)
+    if provider == "auto":
+        from g6.core import host_models
+        available = []
+        for host in HOST_PROVIDERS:
+            try:
+                host_models.CALLERS[host]().locate()
+            except LLMError as exc:
+                if not str(exc).startswith("G6_E_OUTSIDE_PROGRAM_MISSING"):
+                    return Check("AI model", "fail", f"{host} availability check failed: {exc}", guidance)
+                continue
+            available.append(host)
+        return Check("AI model", "ok", "no provider named: G6 will use the calling client's sign-in. "
+                     "G6 uses the calling Claude Code / Codex sign-in by default; installed hosts: "
+                     + (", ".join(available) or "none; plain code only")
+                     + ". Selection is per call; sign-in was not checked.", guidance)
     if provider == "none":
-        return Check("AI model", "ok", "none configured — everything that needs no model works",
-                     f"Optional: add G6_LLM_PROVIDER=claude_code (your Claude Code sign-in), codex, ollama (free, "
-                     f"local), or anthropic/openai/openrouter with its key, to {path()}.")
+        return Check("AI model", "ok", "Key-file opt-out: plain code only", guidance)
     if provider in HOST_PROVIDERS:
+        if (keys.get("G6_LLM_PROVIDER") or "").strip().lower() != provider:
+            return Check("AI model", "warn", f"{provider} named only in the environment is ignored as approval; "
+                         "model calls fail and no default is used while that setting remains.",
+                         f"To choose this host explicitly, put G6_LLM_PROVIDER={provider} in {path()}. " + guidance)
         return _host_model(provider, keys)
     if provider == "ollama":
         return Check("AI model", "ok", f"Ollama at {env.get('OLLAMA_BASE_URL') or 'http://localhost:11434'} "
@@ -274,6 +297,47 @@ def _names() -> Check:
     return Check("component names", "ok", "no two components share a name")
 
 
+def _codex_hook() -> Check:
+    """Inspect only the adapter's hook file; installation does not establish trust."""
+    from g6.cli.hook_install import _receipt, contains, installed, peek, RejectedKeys
+    from g6.core.storage import state_path
+    from g6.harness import codex_hooks as adapter
+
+    target = adapter.hook_path()
+    level = "ok"
+    for record in (lambda: _receipt(target), lambda: state_path("setup", "codex.json")):
+        try:
+            if record().exists():
+                level = "warn"
+        except (ValueError, OSError):
+            pass
+    try:
+        found = installed(peek(target), adapter.configuration())
+    except RejectedKeys as exc:
+        state = "are installed but the" if contains(exc.value, adapter.configuration()) else "are not installed; the"
+        return Check("Codex hooks", level, f"[{adapter.CONFIG_ERROR}] G6's Codex hooks {state} file holds {exc}",
+                     "Review hooks.json yourself. " + adapter.TRUST)
+    except (OSError, ValueError, RecursionError):
+        return Check("Codex hooks", level, f"[{adapter.CONFIG_ERROR}] hook file is unreadable or malformed; left untouched",
+                     "Review hooks.json yourself. " + adapter.TRUST)
+    return Check("Codex hooks", level, "G6's Codex hooks are installed; trust has not been checked" if found else
+                 "G6's Codex hooks are not installed", adapter.TRUST if found else
+                 "Run g6 setup --client codex to see and choose G6's hook commands. " + adapter.TRUST)
+
+
+def _patch_review(setting: str | None = None) -> Check:
+    """The allowance in this process, without reading any client's registration files."""
+    from g6.core.door import allowed_sensitive, is_allowed
+
+    allowed = is_allowed("patch_review", "review", allowed_sensitive(setting))
+    setting = os.environ.get("G6_MCP_SENSITIVE", "") if setting is None else setting
+    return Check("patch review", "ok" if allowed or not setting.strip() else "warn",
+                 f"patch_review.review is {'' if allowed else 'not '}allowed in this G6 process",
+                 "It runs the repository's tests, confined. Client registrations keep their own allowances; "
+                 "run g6 setup --client codex or --client claude to register review, or add --refuse-patch-review "
+                 "to decline its default allowance.")
+
+
 def run_checks(env: dict[str, str] | None = None) -> list[Check]:
     """Every check; ``env`` replaces the environment for the settings (keys are read only from the key file)."""
     from g6.core import keys
@@ -282,7 +346,8 @@ def run_checks(env: dict[str, str] | None = None) -> list[Check]:
     settings = {**filed, **(os.environ if env is None else env)}
     git = _confined_git()
     return [_python(), _package(), _home(), _sqlite(), *_extras(), _keys(), _model(settings, filed), _isolation(),
-            *([git] if git else []), *_components(), _names()]
+            *([git] if git else []), *_components(), _names(), _codex_hook(),
+            _patch_review((os.environ if env is None else env).get("G6_MCP_SENSITIVE", ""))]
 
 
 def report(checks: list[Check]) -> dict[str, Any]:
@@ -293,7 +358,8 @@ def report(checks: list[Check]) -> dict[str, Any]:
 
 def render(checks: list[Check]) -> str:
     mark = {"ok": "[ok]  ", "warn": "[warn]", "fail": "[FAIL]"}
-    lines = [f"{mark[c.status]} {c.name}: {c.detail}" + (f"\n         fix: {c.fix}" if c.fix and c.status != "ok" else "")
+    lines = [f"{mark[c.status]} {c.name}: {c.detail}" + (f"\n         fix: {c.fix}" if c.fix and
+             (c.status != "ok" or c.name == "patch review") else "")
              for c in checks]
     status = report(checks)["status"]
     lines.append({"ok": "G6 is ready.", "warn": "G6 works; see the warnings above for optional extras.",

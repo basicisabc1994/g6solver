@@ -28,6 +28,10 @@ class Declaration:
     def sources(self, arguments=None, *, payload=''):
         arguments = arguments or {}
         capture = cloud.current_capture()
+        # Wire arguments exist even when the request has no recognised client.
+        # A child may find its request's snapshot, but never cross a new client.
+        while capture is not None and capture.client_arguments is None and capture.client is None:
+            capture = capture.parent
         refs = []
         for kind in self.classes:
             if kind == 'g6_operational':
@@ -42,6 +46,8 @@ class Declaration:
                 repo = arguments.get('repo')
                 try:
                     source = cloud.repository_source(repo) if repo else 'repositories'
+                    if repo:
+                        cloud.client_repository(repo)
                 except (ValueError, OSError):
                     # Validation belongs to the tool. An invalid client path
                     # must not replace its earlier refusal with a consent error.
@@ -90,6 +96,7 @@ TOOLS = {
     'g6_review_until_clean': contract('client_request', 'client_repository', 'source:host_configuration',
                                      'source:completion_history'),
     'g6_premortem': contract('client_request', 'client_repository'),
+    'g6_learning_history': contract('client_request', 'client_repository', 'source:completion_history'),
     'g6_select': contract('client_request', 'g6_operational'),
     'g6_mission_create': contract('client_request', 'client_repository', 'source:missions'),
     'g6_mission_submit': contract('client_request', 'client_repository', 'source:missions', 'source:host_configuration'),
@@ -153,6 +160,7 @@ TOOL_ARGUMENTS = {
                                  'repo tests sources base search import_roots proposed_checks template_instances'),
     'g6_review_until_clean': _arguments('task reason', 'repo session base'),
     'g6_premortem': _arguments('task intent', 'repo'),
+    'g6_learning_history': _arguments('action', 'repo'),
     'g6_select': _arguments('task phase last_outcome considering limit rerank'),
     'g6_mission_create': _arguments('objective function budget_cents risk', 'repo module helpers'),
     'g6_mission_clarify': _arguments('replay_semantics', 'mission_id'),
@@ -251,6 +259,7 @@ MODELS = {name: MODEL_INPUTS for name in (
 
 
 def model_sources():
+    # Every guarded send retains the generic scope beside its constructed origins.
     return cloud.boundary_sources(MODEL_INPUTS.sources(), carried=cloud.prompt_sources())
 
 

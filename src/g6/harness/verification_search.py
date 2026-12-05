@@ -81,8 +81,9 @@ behaviours, at most ``MAX_QUESTIONS``.
 ``completion`` builds ``assessment.completion`` for every reply, from what ran only: the requirements demonstrated on
 their stated checks with the receipts, those not established with the activity that would settle them, the defects
 reproduced kept apart by authority, each preservation obligation and what was checked for it, test adequacy, the open
-questions, and every activity with its result, seconds and model calls (none). With no proposed checks, no template
-instance and no search setting, nothing of part 2 or 3 runs but that report, and every decided field is as before.
+questions, and every activity with its result, seconds and model calls. With no proposed checks, no template
+instance and no proposer (``search`` without ``propose``, or no model available), nothing of part 2, 3 or 5 runs but
+that report, and every decided field is as before.
 
 Part 3. Template instances (``g6.harness.verification_templates``) compile to checks this executor runs exactly as it
 runs a proposed check; each carries its ``Origin`` (the template, and how its activity, reasons and reproduction say
@@ -101,6 +102,7 @@ from g6.core.decoder_limits import json_value as _decode_json
 
 import hashlib
 import json
+import math
 import os
 import re
 import shlex
@@ -110,7 +112,7 @@ from pathlib import Path, PurePosixPath
 from types import SimpleNamespace
 from typing import Callable, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, ValidationError
 
 from g6.core import component_process
 from g6.core.ledger import digest
@@ -253,7 +255,7 @@ def stopped(exc: BaseException) -> str:
 def stopped_unknowns(activities) -> list[str]:
     """An unknown for each activity that stopped on an error in G6's own work (``STOPPED``)."""
     return [STOPPED.format(what=a["stopped"], error=a["reason"]) for a in activities
-            if a.get("result") == "error" and a.get("stopped")]
+            if a.get("result") == "error" and a.get("stopped") and not a.get("note_only")]
 
 
 HOW = ("copy the tree without its .git folder (the working tree under review, or the base commit's tree to see the "
@@ -297,6 +299,12 @@ class ProposedCheck(BaseModel):
     file: str = Field(min_length=1, max_length=300)
     source: str = Field(min_length=1)
     test: str = Field(default="", max_length=300)
+    #: The template instance a compiled check came from (``Origin.instance``), set only by G6's own code and never
+    #: read from a request, so learning keeps it with the check it retains.
+    _instance: dict | None = PrivateAttr(default=None)
+    #: How its Origin judges it when that is not ``classify``'s way (``judge``, ``keep_observations``, ``patch_only``),
+    #: described so learning can restore it or, when it cannot, never runs the retained check as evidence.
+    _judging: dict | None = PrivateAttr(default=None)
 
 
 def _file_problem(file: str) -> str:
@@ -380,6 +388,8 @@ def placement(check: ProposedCheck) -> str:
 def placements(root: Path, checks: list[ProposedCheck]) -> dict[str, str]:
     """Each check's place in the copies (``placement``), by id, or a ``ValueError``: a folder on the way is a link or a
     file in the repository, or the folder G6 would make already exists there."""
+    if len({one.id for one in checks}) != len(checks):
+        raise ValueError("proposed and retained check ids must be unique")
     found: dict[str, str] = {}
     for one in checks:
         placed = placement(one)
@@ -504,7 +514,8 @@ def _copy_differs(copy: Path, artefact: dict[str, str], placed: str) -> bool:
 
 
 def _run_check(change: repo_tests.Change, placed: str, source: str, node: str, *, at_base: bool,
-               timeout_s: int, roots: tuple[str, ...] = (), artefact: dict[str, str] | None = None) -> dict:
+               timeout_s: int, roots: tuple[str, ...] = (), artefact: dict[str, str] | None = None,
+               deadline: float | None = None) -> dict:
     """Ordinary proposed tests retain their executor; confirmed checks and probes use G6's observation runner."""
     from contextlib import nullcontext
     from g6.harness import behaviour_runner
@@ -512,10 +523,12 @@ def _run_check(change: repo_tests.Change, placed: str, source: str, node: str, *
     generated = source.observation if type(source) is behaviour_runner.ExecutableSource else None
     owned = generated is not None
     overlay = {} if owned else {placed: source}
-    if at_base and not owned:
+    if at_base and not owned and deadline is None:
         return repo_tests.run_at_base(change, [node], roots=roots, timeout_s=timeout_s, overlay=overlay,
-                                     require_isolation=True)
-    deadline = time.monotonic() + timeout_s
+                                     require_isolation=True, receipt=True)
+    deadline = min(time.monotonic() + timeout_s, deadline if deadline is not None else math.inf)
+    if time.monotonic() >= deadline:
+        return {"verdict": "not_run", "said": "no time left for this check"}
     refused = {"verdict": "not_run", "said": NOT_THE_ARTEFACT, NOT_THE_ARTEFACT_KEY: True}
     try:
         report: dict = {}
@@ -541,7 +554,8 @@ def _run_check(change: repo_tests.Change, placed: str, source: str, node: str, *
                 else:
                     ran = repo_tests._run(copy, [node], roots=roots, timeout_s=timeout_s, network=False, copied=True,
                                           python=repo_tests.interpreter(change.repo), scratch_dir=copy.parent,
-                                          deadline=deadline, require_isolation=True, links=report)
+                                          deadline=deadline, require_isolation=True, links=report, receipt=True,
+                                          _receipt_repository=change.repo)
             if expected is not None and ran.get("source_before") and ran["source_before"] != digest(copied):
                 return refused
             if expected is not None and not ran.get('source_before') and ran.get('verdict') in {'passed', 'failed'}:
@@ -550,6 +564,15 @@ def _run_check(change: repo_tests.Change, placed: str, source: str, node: str, *
             if expected is not None:
                 ran['execution_artifact'] = {'version': 'execution-run.v1', 'artifact_digest': digest(artefact),
                     'base_commit': change.base_commit if at_base else '', 'files': copied}
+            if owned:
+                from g6.workforce import receipt_store
+
+                try:
+                    ran['receipt'] = receipt_store._record_observation(change.repo, node, source, ran)
+                except (component_process.ExecutionInterrupted, component_process.ContainmentFailure):
+                    raise
+                except (OSError, ValueError):
+                    pass   # no receipt means no admitted learning; the observation's existing authority is unchanged
             return ran
     except (component_process.ExecutionInterrupted, component_process.ContainmentFailure):
         raise
@@ -668,6 +691,25 @@ def reading(ran: dict, node: str) -> dict:
     return error(f"its tests did not run to a pass or a fail ({verdict})")
 
 
+#: What one run's reading is evidence of (``evidence_class``).
+DEFECT, PASS = "defect", "pass"
+
+
+def evidence_class(found: dict) -> str:
+    """What one run's reading (``reading``, or one rebuilt from a receipt) is evidence of, the one rule every learning
+    and reproduction consumer reads it by: ``defect`` (its check failed in a run whose verdict is failed), ``pass``
+    (it passed in a run whose verdict is passed) or ``check_error``. A check whose own file was not collected
+    (``collection``), whatever the run's verdict, and any error, a probe's included, is ``check_error``: the cause can
+    be an import or a module this environment lacks, so it is never defect evidence (lead ruling, 2026-11-21). The
+    live search's classification (``classify``) is not this rule."""
+    result, verdict = found.get("result"), found.get("verdict")
+    if result == "passed" and verdict == repo_tests.PASSED:
+        return PASS
+    if result == "failed" and verdict == repo_tests.FAILED and found.get("collection") is not True:
+        return DEFECT
+    return CHECK_ERROR
+
+
 def _canonical(value) -> str:
     return json.dumps(value, sort_keys=True)
 
@@ -767,6 +809,9 @@ class Search:
     next_actions: list[str] = field(default_factory=list)
     defects: list[dict] = field(default_factory=list)
     questions: list[dict] = field(default_factory=list)
+    # Private Python execution records, deliberately excluded from completion's wire fields.
+    outcomes: list[tuple] = field(default_factory=list)
+    notes: list[dict] = field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -789,11 +834,26 @@ class Origin:
     keep_observations: bool = False
     patch_only: bool = False
     judge: Callable[[str, dict, dict | None], dict] | None = None
+    #: The template instance a compiled check came from, in its request form (``{template, requirement_id, intent,
+    #: bindings}``): a finding's replay names it, so the replay compiles and judges it as the template does.
+    instance: dict | None = None
+    #: Retention binds the record G6 restored, including its source bytes; an id grants no origin.
+    retained_check: ProposedCheck | None = None
+    retained_digest: str = ""
+    note_only: bool = False
 
 
 FREE_FORM = Origin()
 #: Why a patch-only check has no run at the base commit.
 PATCH_ONLY = "an instance whose intent is change is replayed on the patch only"
+
+
+def _origin(one: ProposedCheck, origins: dict[str, Origin] | None) -> Origin:
+    origin = (origins or {}).get(one.id, FREE_FORM)
+    if origin.label == 'retained' and (one is not origin.retained_check or
+                                      digest(one.model_dump()) != origin.retained_digest):
+        raise ValueError("a retained origin belongs only to its restored check record")
+    return origin
 
 
 def _activity(one: ProposedCheck, placed: str, origin: Origin = FREE_FORM) -> dict:
@@ -808,7 +868,7 @@ def _activity(one: ProposedCheck, placed: str, origin: Origin = FREE_FORM) -> di
 def not_run(checks: list[ProposedCheck], placed: dict[str, str], why: str,
             origins: dict[str, Origin] | None = None) -> Search:
     """The stage, not run: every check listed as skipped, with why."""
-    return Search(activities=[{**_activity(one, placed[one.id], (origins or {}).get(one.id, FREE_FORM)),
+    return Search(activities=[{**_activity(one, placed[one.id], _origin(one, origins)),
                                "result": "skipped", "reason": why} for one in checks])
 
 
@@ -824,7 +884,8 @@ def _bound(left: float) -> int:
 
 def search(change: repo_tests.Change, checks: list[ProposedCheck], placed: dict[str, str], *, deadline: float,
            artifact: str, origins: dict[str, Origin] | None = None, roots: tuple[str, ...] = (),
-           select: bool = False, before: dict[str, str] | None = None) -> Search:
+           select: bool = False, before: dict[str, str] | None = None,
+           attempts: Callable[[], bool] | None = None, attempt_s: float = RUN_S) -> Search:
     """Run each proposed check on the patch and at the base commit (``_run_check``, with the review's import
     ``roots``), classify it, and say what it found; the stage stops when the review's deadline would be passed.
     ``origins``: the checks G6 compiled from template instances, by id (the others are free-form proposals).
@@ -832,18 +893,49 @@ def search(change: repo_tests.Change, checks: list[ProposedCheck], placed: dict[
     ``select``: run the checks in the experiment selector's order (``verification_controller.order_checks``) instead
     of the order given. It is off by default, ``search_config`` has no key for it and no review sets it: Gate C (V11)
     must show the selector helps before any caller does."""
+    if len({one.id for one in checks}) != len(checks):
+        raise ValueError("proposed and retained check ids must be unique")
+    admitted_origins = {one.id: _origin(one, origins) for one in checks}
     done = Search()
-    stopped = False
+    # Execution records remain private to this invocation, never filled from tool arguments.
+    observed_runs = {}
+    budget_exhausted = False
+    exhausted_reason = OUT_OF_TIME
+    reuse_held = ''
     rooted = {"roots": tuple(roots)} if roots else {}
     if select:
         checks = verification_controller.order_checks(
-            checks, patch_only=lambda ident: (origins or {}).get(ident, FREE_FORM).patch_only)
+            checks, patch_only=lambda ident: admitted_origins[ident].patch_only)
 
-    def read(at_base: bool) -> dict:
+    def read(at_base: bool) -> dict | None:
+        nonlocal budget_exhausted, exhausted_reason, reuse_held
+        from g6.harness.session_frame import check_observer
+
+        kind = ("retained" if origin.label == "retained" else "formal_replay" if origin.keep_observations
+                else "template" if origin.template else "suite")
+        observed = check_observer(change.repo, [node], side="base" if at_base else "patch", kind=kind,
+                                  check_sha256=_sha(one.source))
+        if attempts is not None and not attempts():
+            budget_exhausted, exhausted_reason = True, "budget"
+            return None
+        if origin.label == 'retained':
+            from g6.harness.outcome_history import learning_reason
+
+            reuse_held = reuse_held or learning_reason()
+            if reuse_held:
+                return None
         ran = _run_check(change, activity["placed"], one.source, node, at_base=at_base,
-                         timeout_s=_bound(deadline - _clock()), **rooted,
-                         **({'artefact': before} if before is not None and origin.template == 'differential.v1' else {}))
+                         timeout_s=(max(0.001, min(attempt_s, deadline - _clock())) if origin.note_only
+                                    else min(attempt_s, _bound(deadline - _clock()))), **rooted,
+                         **({'artefact': before} if before is not None and
+                            (origin.template == 'differential.v1' or origin.note_only) else {}))
+        run_seconds.append(float(ran.get("seconds") or 0.0))
+        observed(ran)
+        observed_runs[at_base] = ran
+        if origin.note_only:
+            activity.probe_runs.append({"on": "base" if at_base else "patch", "raw": ran})
         found = _guarded(change, ran, reading(ran, node))
+        run_seconds[-1] = float(found.get("seconds", run_seconds[-1]))
         if origin.template == "differential.v1":   # the binding as the run's reading read it from its record
             activity.owned_runs.append(found.get("owned_probe") is True and bool(found.get('execution_artifact')))
             if found.get('execution_artifact'):
@@ -853,34 +945,76 @@ def search(change: repo_tests.Change, checks: list[ProposedCheck], placed: dict[
         return found
 
     for one in checks:
-        origin = (origins or {}).get(one.id, FREE_FORM)
+        observed_runs.clear()
+        run_seconds = []
+        origin = admitted_origins[one.id]
         activity = _activity(one, placed[one.id], origin)
+        if origin.note_only:
+            activity["note_only"] = True
+            activity.probe_runs = []
         done.activities.append(activity)
-        if stopped or deadline - _clock() < 2 * MIN_RUN_S:
-            stopped = True
-            activity.update(result="skipped", reason=OUT_OF_TIME)
+        if budget_exhausted or deadline - _clock() < 2 * MIN_RUN_S:
+            budget_exhausted = True
+            reason = (f"{reuse_held} {exhausted_reason}"
+                      if origin.label == 'retained' and reuse_held else exhausted_reason)
+            activity.update(result="skipped", reason=reason)
             continue
         node = activity["node"]
         try:   # what G6's own reading of the runs raises is this check's error, never the review's (review I2)
+            # a retained check is run at the base first, unless its own judging has no base run (patch_only)
+            retained_base = read(at_base=True) if origin.label == 'retained' and not origin.patch_only else None
+            if origin.label == 'retained' and reuse_held:
+                activity.update(result='skipped', reason=reuse_held)
+                continue
+            if retained_base is not None:
+                activity['runs'].append({'on': 'base commit', **_summary(retained_base)})
+                if deadline - _clock() < MIN_RUN_S:
+                    activity.update(result='skipped', reason=OUT_OF_TIME, seconds=retained_base.get('seconds', 0))
+                    continue
             on_patch = read(at_base=False)
+            if on_patch is None:
+                if origin.label == 'retained' and reuse_held:
+                    activity.update(result="skipped", reason=reuse_held)
+                else:
+                    budget_exhausted = True
+                    activity.update(result="skipped", reason="budget")
+                continue
             activity["runs"].append({"on": "patch", **_summary(on_patch)})
+            if retained_base is not None and retained_base.get('collection') and on_patch.get('collection'):
+                # One the base cannot collect still runs on the patch (a check of an API the change adds); one
+                # neither tree can collect no longer applies.
+                activity.update(result='stale', reason='retained check no longer imports or applies at the base '
+                                'or on the patch', seconds=round(sum(run.get('seconds', 0.0)
+                                                                     for run in activity['runs']), 3))
+                continue
             at_base, skip = None, ""
-            if origin.patch_only:
+            if retained_base is not None:
+                at_base = retained_base
+            elif origin.patch_only:
                 skip = PATCH_ONLY
             elif deadline - _clock() < MIN_RUN_S:   # a patch run that errored is run at the base too (B2)
                 skip = OUT_OF_TIME
             else:
                 at_base = read(at_base=True)
-                activity["runs"].append({"on": "base commit", **_summary(at_base)})
+                if at_base is None:
+                    budget_exhausted, skip = True, "budget"
+                else:
+                    activity["runs"].append({"on": "base commit", **_summary(at_base)})
             if skip:
                 activity["runs"].append({"on": "base commit", "result": "skipped", "reason": skip})
             verdict = origin.judge(one.intent, on_patch, at_base) if origin.judge else classify(one.intent, on_patch,
                                                                                                  at_base)
             if verdict.get("differences") and not origin.judge:   # review I6: the base commit observed again
                 again = read(at_base=True) if deadline - _clock() >= MIN_RUN_S else None
+                repeat_held = reuse_held if origin.label == 'retained' else ''
                 activity["runs"].append({"on": "base commit, again", **(_summary(again) if again else {
-                    "result": "skipped", "reason": OUT_OF_TIME})})
-                verdict = _stable(verdict, at_base, again)
+                    "result": "skipped", "reason": repeat_held or (exhausted_reason if budget_exhausted else OUT_OF_TIME)})})
+                if again is None and repeat_held:
+                    verdict = {"result": "skipped", "reason": repeat_held,
+                               "detail": NOT_REPEATED.format(why=repeat_held)}
+                else:
+                    verdict = _stable(verdict, at_base, {"result": "skipped", "detail": "budget"}
+                                      if again is None and exhausted_reason == "budget" else again)
             if skip == OUT_OF_TIME and verdict["result"] == CHECK_ERROR and on_patch["result"] != "error":
                 # only where the base run would have decided the result
                 verdict = {"result": CHECK_ERROR, "detail": f"its run at the base commit was not started: {OUT_OF_TIME}"}
@@ -892,10 +1026,23 @@ def search(change: repo_tests.Change, checks: list[ProposedCheck], placed: dict[
             activity.update(verdict)
             activity["seconds"] = round(sum(run.get("seconds", 0.0) for run in activity["runs"]), 3)
             _found(done, one, activity, on_patch, at_base, verdict, artifact, change.base_commit, origin)
+            done.outcomes.append((one, node, observed_runs.get(False, {}), observed_runs.get(True),
+                                  verdict['result'], 'retained' if origin.label == 'retained' else
+                                  'template' if origin.template else origin.label,
+                                  origin.refuted_by_difference))
         except (component_process.ExecutionInterrupted, component_process.ContainmentFailure, repo_tests.RepoRefused):
             raise   # an operator stop, unconfirmed cleanup or a refusal (no boundary) still reaches the door
         except Exception as exc:
+            if not origin.note_only:
+                # 070c9285's local `stopped` boolean raised here. Preserve that stage output for ordinary checks.
+                raise TypeError("'bool' object is not callable") from exc
             activity.update(result="error", reason=stopped(exc), stopped=f"the check {one.id}")
+            if origin.note_only:
+                done.notes.append({"check": one.id, "template": origin.template, "result": "error",
+                                   "detail": activity["reason"]})
+        finally:
+            # Skips and propagated stops still report the time of every run that returned.
+            activity["seconds"] = round(sum(run_seconds), 3)
     return done
 
 
@@ -928,6 +1075,15 @@ def _found(done: Search, one: ProposedCheck, activity: dict, on_patch: dict, at_
            artifact: str, base_commit: str, origin: Origin = FREE_FORM) -> None:
     """A finding's reason, reproduction and next action; a question for a check that fails at the base commit too or a
     probe whose observations differ."""
+    if origin.note_only:
+        node = activity["node"]
+        done.notes.append({"check": one.id, "template": origin.template, **verdict,
+                           "patch": on_patch, "base": at_base,
+                           "reproduction": {**reproduce(node, on_patch),
+                               "at_base_command": reproduce(node, at_base or {})["command"],
+                               "node": node, "artifact_digest": artifact, "base_commit": base_commit,
+                               "approximate": origin.template == "differential.v1"}})
+        return
     result, about = verdict["result"], f"{one.id} ({origin.label} for {one.requirement_id}, intent {one.intent})"
     if result in REASONS:
         node = activity["node"]
@@ -951,8 +1107,9 @@ def _found(done: Search, one: ProposedCheck, activity: dict, on_patch: dict, at_
                                               f"{said} is in assessment.completion"))
         done.defects.append({"check": one.id, "requirement": one.requirement_id, "provenance": PROPOSED,
                              "result": result, "code": REASONS[result], "detail": verdict["detail"],
-                             "reproduction": reproduction,
-                             **({"template": origin.template} if origin.template else {})})
+                             "reproduction": reproduction, "evidence_class": evidence_class(on_patch),
+                             **({"template": origin.template} if origin.template else {}),
+                             **({"template_instance": origin.instance} if origin.instance else {})})
         done.next_actions.append(
             f"{about}: {result.replace('_', ' ')}, not confirmed. To reproduce it, copy the tree without its .git "
             f"folder, write the check's text (sha256 {activity['sha256']}) to {activity['placed']}, and run "
@@ -1002,7 +1159,7 @@ def annotate(evaluated: list[dict], done: Search) -> None:
     """Each requirement a proposed check names gets the checks and their results, and how many did not refute it.
     Its status is left as its stated checks made it."""
     for req in evaluated:
-        mine = [a for a in done.activities if a["requirement"] == req["id"]]
+        mine = [a for a in done.activities if a["requirement"] == req["id"] and not a.get("note_only")]
         if not mine:
             continue
         req["proposed_checks"] = [{"id": a["check"], "intent": a["intent"], "result": a["result"]} for a in mine]
@@ -1017,8 +1174,9 @@ def annotate(evaluated: list[dict], done: Search) -> None:
 #: What ``search`` may set, and each setting's default: template instances run (``templates``; false runs free-form
 #: checks only), and test adequacy is measured (``test_adequacy``, off unless asked: it adds mutation runs).
 SEARCH_SETTINGS = {"templates": True, "test_adequacy": False}
-#: The proposer's settings (``g6.harness.verification_proposer``): whether G6 asks a model for checks (``propose``, off
-#: unless asked), which configuration (``proposer``: ``templates_first``, or ``free_form`` alone), the model-call cap,
+#: The proposer's settings (``g6.harness.verification_proposer``): whether G6 asks a model for checks (``propose``,
+#: off unless asked in an explicit ``search``; with no ``search`` the review turns it on when a model is available),
+#: which configuration (``proposer``: ``templates_first``, or ``free_form`` alone), the model-call cap,
 #: one call's limits on its request (characters) and its reply (tokens), and how much of the repository the context
 #: holds (characters). Each limit is a whole number within ``PROPOSER_LIMITS``.
 PROPOSER_FREE_FORM, PROPOSER_TEMPLATES_FIRST = "free_form", "templates_first"
@@ -1211,7 +1369,7 @@ _DERIVED_RUN = "tests that touch the changed modules"
 
 def completion(evaluated: list[dict], receipts: list[dict], runs: list[dict], skipped: list[dict], defects: list[dict],
                done: Search | None, *, artifact: str, base_commit: str, templates=None,
-               adequacy: tuple[list[dict], list[dict]] | None = None, stopped=(), proposals=None) -> dict:
+               adequacy: tuple[list[dict], list[dict]] | None = None, stopped=(), proposals=None, investigation=()) -> dict:
     """``assessment.completion``, from what ran only (the module's rules). ``templates``: the review's prepared
     template instances (``verification_templates.Prepared``); ``adequacy``: test adequacy and its mutation runs;
     ``stopped``: each search stage that stopped on an error in G6's own work (``STOPPED``); ``proposals``: what the
@@ -1237,11 +1395,25 @@ def completion(evaluated: list[dict], receipts: list[dict], runs: list[dict], sk
                                                                                           else "derived"),
                        **({"contract_provenance": found["contract_provenance"]} if "contract_provenance" in found
                           else {}),
-                       "requirements": [req["id"] for req in evaluated
-                                        if any(c["id"] == found["node"] for c in req["checks"])],
+                       "requirements": ([found["requirement"]] if found.get("provenance") == "investigator" else
+                                        [req["id"] for req in evaluated
+                                         if any(c["id"] == found["node"] for c in req["checks"])]),
                        "code": found["code"], "detail": found["detail"], "reproduction": reproduction})
-    proposed = done.activities if done else []
+    proposed = [a for a in done.activities if not a.get("note_only")] if done else []
     structural = list(templates.structural) if templates is not None else []
+    held_structural = [s for s in structural if s["activity"].get("note_only")]
+    structural = [s for s in structural if not s["activity"].get("note_only")]
+    held_activities = [a for a in [*(done.activities if done else []),
+        *(templates.activities if templates is not None else [])] if a.get("note_only")]
+    held_notes = list(done.notes if done else [])
+    held_skips = [{"check": a["check"], "reason": a.get("reason", "not compared")} for a in held_activities
+                  if a["result"] in ("error", "skipped", "refused")]
+    probe_notes = {}
+    if held_structural or held_notes or held_skips:
+        from g6.harness import model_free_probes
+
+        held_notes.extend(model_free_probes.structural_note(s) for s in held_structural)
+        probe_notes = {"probe_notes": model_free_probes.ProbeNotes(held_notes, held_skips)}
     unconfirmed = [{"check": s["id"], "requirement": s["requirement"], "provenance": s["contract_provenance"],
                     "result": s["verdict"], "code": REASONS[COUNTEREXAMPLE], "detail": s["detail"],
                     "reproduction": {**s["reproduction"], "artifact_digest": artifact, "base_commit": base_commit}}
@@ -1266,7 +1438,8 @@ def completion(evaluated: list[dict], receipts: list[dict], runs: list[dict], sk
                       "provenance": s["contract_provenance"], "check": s["id"], "requirement": s["requirement"],
                       "result": s["activity"]["result"]} for s in structural]
     status = {req["id"]: req["status"] for req in evaluated}
-    questions = sorted([*(done.questions if done else []), *(proposals.questions if proposals else [])],
+    questions = sorted([*(done.questions if done else []), *(proposals.questions if proposals else []),
+                        *(r for r in investigation if r["disposition"] == "question")],
                        # open obligations first, then behaviour to keep (safety); a run's question before a scenario
                        key=lambda q: (status.get(q["requirement"]) == PASSED_ON_CHECKS, q["intent"] != "preserve",
                                       q.get("result") == "scenario"))
@@ -1276,10 +1449,15 @@ def completion(evaluated: list[dict], receipts: list[dict], runs: list[dict], sk
     activities += [{"activity": "check run", "tier": s["tier"], "what": s["check"], "result": "skipped",
                     "reason": s["reason"], "seconds": 0.0, "model_calls": 0} for s in skipped]
     measured, mutations = adequacy or ([], [])
+    # Learning replay metadata stays in Search, outside the released reply schema.
+    findings = [{key: value for key, value in finding.items()
+                 if key not in {"evidence_class", "template_instance"}} for finding in done.defects] if done else []
     return {"demonstrated": demonstrated, "not_established": not_established,
             "defects_reproduced": {"stated_and_repository_checks": stated,
-                                   "proposed_checks": [*(done.defects if done else []), *unconfirmed]},
+                                   "proposed_checks": [*findings, *unconfirmed]},
             "preservation": preservation, "test_adequacy": list(measured), "open_questions": questions[:MAX_QUESTIONS],
             "activities": [*activities, *(proposals.activities if proposals else []), *proposed,
-                           *(templates.activities if templates is not None else []), *mutations, *stopped],
-            **({"model_exchanges": list(proposals.exchanges)} if proposals else {})}
+                           *((a for a in templates.activities if not a.get("note_only")) if templates is not None else ()),
+                           *mutations, *stopped],
+            **probe_notes,
+            **({"model_exchanges": list(proposals.exchanges)} if proposals and proposals.built else {})}

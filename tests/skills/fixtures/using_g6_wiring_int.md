@@ -60,8 +60,9 @@ For a Python task, work in this order (each step in full: `references/lifecycle.
    Add optional inputs (`intent`, `template_instances`, `proposed_checks`) only in the shapes the tool's description
    gives; a refused call names the field to fix. If host permission `patch_review.review` is missing, tell the person
    and stop; never change permissions yourself. Show the reply's `assessment["report"]` verbatim.
-   To have the model the person configured for G6 propose more checks, add `search: {"propose": true}`: what it
-   proposes runs as your proposed checks do, never passes a requirement, and gives at most insufficient evidence.
+   With `search` absent, an available model configured for G6 proposes checks, templates first. `G6_DISABLE_LLM`
+   disables this default. Explicit `search` needs `search: {"propose": true}` to propose; `{"propose": false}` opts out.
+   What it proposes runs as your proposed checks do, never passes a requirement, and gives at most insufficient evidence.
 6. **Repair.** Fix what G6 reproduced, add each reproduction as a stated check, and review again. Stop after 3
    rounds, when a round changes nothing, or when the report says only the person can decide.
 7. **Honesty.** Never call a patch `verified`, and never merge for the person. The result rests on your own tests:

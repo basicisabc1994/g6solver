@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import math
 from datetime import timedelta
+from time import monotonic
 from typing import Any
 
 from g6.optimisation import checks
@@ -163,7 +164,9 @@ def _integer(problem: LinearProblem, seconds: float) -> dict[str, Any]:
     status = raw["status"]
     if status == "INFEASIBLE":
         return out | {"code": INFEASIBLE, "reason": "SCIP reports that no point meets every constraint (its proof, "
-                                                    "which G6 does not re-check)"}
+                                                    "which G6 does not re-check). The clash is not named for MIP "
+                                                    "in this version; use solve_cp for integer models with finite "
+                                                    "bounds and integer coefficients to name clashing rules."}
     if status == "UNBOUNDED":
         return out | {"code": UNBOUNDED, "reason": "SCIP reports that the objective improves without end (its "
                                                    "proof, which G6 does not re-check)"}
@@ -181,8 +184,12 @@ def _integer(problem: LinearProblem, seconds: float) -> dict[str, Any]:
                   "check": check}
 
 
-def _cp_sat(problem: CpProblem, seconds: float) -> dict[str, Any]:
+def _cp_sat(problem: CpProblem, seconds: float, *, assumptions: bool = False,
+            deadline: float | None = None) -> dict[str, Any]:
     """One CP-SAT solve: the status, the values, the objective and the bound."""
+    started = monotonic()
+    if deadline is None:
+        deadline = started + seconds
     cp_model = ortools("ortools.sat.python.cp_model")
     model = cp_model.CpModel()
     var = {name: model.new_int_var(math.ceil(v.lb), math.floor(v.ub), name) for name, v in problem.variables.items()}
@@ -191,41 +198,140 @@ def _cp_sat(problem: CpProblem, seconds: float) -> dict[str, Any]:
         names = list(terms)
         return cp_model.LinearExpr.weighted_sum([var[n] for n in names], [int(terms[n]) for n in names])
 
-    for row in problem.constraints:
+    literals = {}
+    for i, row in enumerate(problem.constraints):
+        guard = model.new_bool_var(f"rule_{i}") if assumptions else None
+        if guard is not None:
+            model.add_assumption(guard)
+            literals[guard.index] = i
         expression = linear(row.terms)
         if row.lb is not None:
-            model.add(expression >= math.ceil(row.lb))
+            lower = model.add(expression >= math.ceil(row.lb))
+            if guard is not None:
+                lower.only_enforce_if(guard)
         if row.ub is not None:
-            model.add(expression <= math.floor(row.ub))
+            upper = model.add(expression <= math.floor(row.ub))
+            if guard is not None:
+                upper.only_enforce_if(guard)
     for group in problem.all_different:
         model.add_all_different([var[n] for n in group])
     if problem.objective:
         (model.maximize if problem.maximise else model.minimize)(linear(problem.objective))
     solver = cp_model.CpSolver()
-    solver.parameters.max_time_in_seconds = seconds
+    remaining = deadline - monotonic()
+    if remaining <= 0:
+        return {"status": "UNKNOWN", "limit": "TIME", "solver_ran": False}
+    solver.parameters.max_time_in_seconds = remaining
+    if assumptions:
+        solver.parameters.num_search_workers = 1
     status = solver.solve(model)
-    raw: dict[str, Any] = {"status": solver.status_name(status)}
+    raw: dict[str, Any] = {"status": solver.status_name(status), "solver_ran": True}
     if status in (cp_model.OPTIMAL, cp_model.FEASIBLE):
         raw["values"] = {name: int(solver.value(v)) for name, v in var.items()}
         if problem.objective:
             raw |= {"objective": float(solver.objective_value), "bound": float(solver.best_objective_bound)}
     elif status == cp_model.MODEL_INVALID:
         raw["detail"] = model.validate()
+    elif status == cp_model.INFEASIBLE and assumptions:
+        raw["core"] = [literals[index] for index in solver.sufficient_assumptions_for_infeasibility()]
     return raw
 
 
+def _cp_infeasibility(problem: CpProblem, deadline: float) -> dict[str, Any]:
+    """A sufficient core, then fresh satisfaction solves of only that set and each single removal.
+
+    All-different cannot be guarded in CP-SAT. Keep its groups during extraction, explicitly report all of them
+    alongside the extracted rows, and include them in every subsequent check. Objectives never enter these solves.
+    These are solver checks, not independent proof certificates or the pure-Python assignment checker.
+    """
+    explanation: dict[str, Any] = {
+        "constraints": [], "core_status": "NOT_RUN", "subset_status": "NOT_RUN", "subset_infeasible": False,
+        "removals": [], "minimal": False, "unfinished": [], "time_limit_reached": False,
+    }
+
+    def solve(subset: CpProblem, *, assumptions: bool = False) -> dict[str, Any]:
+        remaining = deadline - monotonic()
+        if remaining <= 0:
+            explanation["time_limit_reached"] = True
+            return {"status": "NOT_RUN"}
+        raw = _cp_sat(subset, remaining, assumptions=assumptions, deadline=deadline)
+        if raw["status"] == "UNKNOWN":
+            explanation["time_limit_reached"] = True
+        return raw
+
+    satisfaction = problem.model_copy(update={"objective": {}})
+    core = solve(satisfaction, assumptions=True)
+    explanation["core_status"] = core["status"]
+    if core["status"] != "INFEASIBLE" or "core" not in core:
+        explanation["unfinished"] = ["assumption core extraction", "fresh subset infeasibility check",
+                                     "all single-removal checks"]
+        return explanation
+    members = [{"kind": "constraint", "index": i, "name": problem.constraints[i].name or f"constraint[{i}]"}
+               for i in core["core"]]
+    members += [{"kind": "all_different", "index": i, "name": f"all_different[{i}]"}
+                for i in range(len(problem.all_different))]
+    explanation["constraints"] = members
+
+    def subset(items: list[dict[str, Any]]) -> CpProblem:
+        return satisfaction.model_copy(update={
+            "constraints": [problem.constraints[m["index"]] for m in items if m["kind"] == "constraint"],
+            "all_different": [problem.all_different[m["index"]] for m in items if m["kind"] == "all_different"],
+        })
+
+    checked = solve(subset(members))
+    explanation["subset_status"] = checked["status"]
+    explanation["subset_infeasible"] = checked["status"] == "INFEASIBLE"
+    if not explanation["subset_infeasible"]:
+        explanation["unfinished"] = ["fresh subset infeasibility check", "all single-removal checks"]
+        return explanation
+    for i, member in enumerate(members):
+        trial = solve(subset(members[:i] + members[i + 1:]))
+        if trial["status"] == "NOT_RUN":
+            explanation["unfinished"].extend(f"removal of {m['name']}" for m in members[i:])
+            break
+        explanation["removals"].append({"constraint": member, "status": trial["status"]})
+        if trial["status"] not in ("OPTIMAL", "FEASIBLE", "INFEASIBLE"):
+            explanation["unfinished"].append(f"removal of {member['name']} ({trial['status']})")
+    explanation["minimal"] = (len(explanation["removals"]) == len(members)
+                              and all(r["status"] in ("OPTIMAL", "FEASIBLE") for r in explanation["removals"]))
+    return explanation
+
+
+def _cp_conflict_reason(explanation: dict[str, Any]) -> str:
+    reason = "CP-SAT reports INFEASIBLE (the solver's own proof, which G6 does not independently re-derive). "
+    names = ", ".join(m["name"] for m in explanation["constraints"])
+    if explanation["subset_infeasible"]:
+        reason += f"These rules cannot all hold together: {names}; relax one. "
+        reason += "(a) A fresh solve of this set alone with variable bounds was INFEASIBLE. "
+    else:
+        reason += f"Candidate clashing rules: {names or 'not yet named'}. "
+        reason += "(a) This set alone with variable bounds was not shown infeasible by a fresh solve "
+        reason += f"({explanation['subset_status']}). "
+    if explanation["minimal"]:
+        reason += "(b) minimal: removing each member made the set feasible in a fresh solve within the time limit."
+    else:
+        reason += "(b) not shown minimal: not every single removal was shown feasible within the time limit."
+    if explanation["unfinished"]:
+        why = "time limit reached; " if explanation["time_limit_reached"] else ""
+        reason += f" Explanation partial: {why}unfinished: {', '.join(explanation['unfinished'])}."
+    return reason
+
+
 def _constraint(problem: CpProblem, seconds: float) -> dict[str, Any]:
+    deadline = monotonic() + seconds
     summary = _sized(problem, seconds) | {"all_different": len(problem.all_different)}
     at_most(sum(len(g) for g in problem.all_different), MAX_VARIABLES, "variables across all_different groups")
     for name, v in problem.variables.items():
         if math.ceil(v.lb) > math.floor(v.ub):
             raise Refusal(INFEASIBLE, f"no integer lies within the bounds of {name!r} ([{v.lb:g}, {v.ub:g}])")
-    raw = _cp_sat(problem, seconds)
-    out: dict[str, Any] = {"engine_version": version(), "status": raw["status"], "problem": summary}
+    raw = _cp_sat(problem, max(0.0, deadline - monotonic()), deadline=deadline)
+    out: dict[str, Any] = {"engine_version": version(), "status": raw["status"], "problem": summary,
+                           "external_solver_ran": raw["solver_ran"]}
     status = raw["status"]
     if status == "INFEASIBLE":
-        return out | {"code": INFEASIBLE, "reason": "CP-SAT proved that no assignment meets every constraint (its "
-                                                    "proof, which G6 does not re-check)"}
+        explanation = _cp_infeasibility(problem, deadline)
+        return out | {"code": INFEASIBLE, "reason": _cp_conflict_reason(explanation),
+                      "certificate": {"infeasibility": explanation}}
     if status == "MODEL_INVALID":
         return out | {"code": MODEL_INVALID, "reason": f"CP-SAT rejected the model: {raw.get('detail', '')}"}
     if "values" not in raw:

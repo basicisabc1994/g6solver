@@ -133,6 +133,7 @@ OWN = "the report's own text"
 MEMBERSHIP = "membership in a collection of values, never a search inside text"
 #: Every search the report makes, and what it searches: none is over the issuer's text or a check's.
 PLACES: dict[tuple[str, str], tuple[str, str]] = {
+    ("_inert", "_INERT.match"): ("search", "a new caller value's own characters, to decide whether it is plain words or must be fenced; nothing is read for meaning"),
     ("_issuer", "key in held"): ("membership", "the frozenset of the issuer's codes, one table row's code at a time"),
     ("_words", "text.replace"): ("search", "G6's own wording of a run or a skip, its tier names put plainly"),
     ("code", "re.findall"): ("search", "runs of backticks in the value, to fence it; nothing is read for meaning"),

@@ -1,5 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Escalate-only interpretation; a model can propose questions, never answer them."""
+"""Escalate-only interpretation; g6_premortem uses its deterministic questions with no model.
+
+An optional model can propose questions to Python callers, never answer them.
+"""
 from __future__ import annotations
 
 import json

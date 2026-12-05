@@ -335,11 +335,26 @@ def _interval(k, n):
 
 
 def _active(entries):
-    return [e for e in entries if e.authority in {"A1", "A2"} and e.status in {"probation", "admitted", "demoted"}]
+    return [e for e in entries if e.purpose == 'verifier' and e.authority in {"A1", "A2"}
+            and e.status in {"probation", "admitted", "demoted"}]
+
+
+def _require_verifier(candidate):
+    if candidate.form == 'replay_only':
+        raise ValueError('replay_only selects reruns; it is never a verifier')
+
+
+def _require_verifier_entry(entry):
+    if entry.purpose == 'replay_selection':
+        raise ValueError('replay_selection cannot enter the verifier gate')
+    return entry
 
 
 def _candidate(entry):
-    return Stores().for_model(VerifierCandidate).get(entry.candidate_id)
+    _require_verifier_entry(entry)
+    candidate = Stores().for_model(VerifierCandidate).get(entry.candidate_id)
+    _require_verifier(candidate)
+    return candidate
 
 
 class _MethodRunUnavailable(ValueError):
@@ -359,6 +374,7 @@ def _run(candidate, case, entries, stack=frozenset()):
     if type(candidate) is not VerifierCandidate:
         raise ValueError('typed candidate required')
     candidate = VerifierCandidate.model_validate_json(canonical(candidate.model_dump(mode='json')))
+    _require_verifier(candidate)
     entries = [LibraryEntry.model_validate_json(canonical(entry.model_dump(mode='json'))) for entry in entries]
     if any(not isinstance(getattr(case, key, None), str) for key in ('before_tests', 'after_tests')):
         # The parent already refused a known inactive candidate. Retain that
@@ -377,6 +393,7 @@ def _run(candidate, case, entries, stack=frozenset()):
 
 
 def _guard_dependencies(candidate, entries, stack=frozenset()):
+    _require_verifier(candidate)
     if candidate.candidate_id in stack or len(stack) >= 16:
         raise ValueError('cyclic or over-deep method dependency')
     memo = run_memo()
@@ -403,6 +420,7 @@ def _execute(candidate, case, entries, stack=frozenset()):
 
     Raw comparisons never recurse into dependencies' inactive comparisons.
     """
+    _require_verifier(candidate)
     if candidate.candidate_id in stack or len(stack) >= 16:
         raise ValueError("cyclic method dependency")
     stack = stack | {candidate.candidate_id}
@@ -419,6 +437,7 @@ def _execute(candidate, case, entries, stack=frozenset()):
 
 
 def _execute_uncached(candidate, case, entries, stack):
+    _require_verifier(candidate)
     contract = candidate.contract
     if contract.applies_when or contract.probes:
         # Feature predicate aggregation/probe receipts have no registered semantics
@@ -882,6 +901,7 @@ def _snapshot(library, entry_id):
 
 
 def _persist(candidate, answer, evidence, own, frozen, data, library, *, snapshot):
+    _require_verifier(candidate)
     if any(e.candidate_id == candidate.candidate_id and e.status in {"probation", "admitted", "held"}
            for e in snapshot):
         raise ValueError("candidate already active")
@@ -925,6 +945,7 @@ def _persist(candidate, answer, evidence, own, frozen, data, library, *, snapsho
 
 
 def _activate(candidate, answer, evidence, own, frozen, certificate, previous, now):
+    _require_verifier(candidate)
     entry = LibraryEntry(candidate_id=candidate.candidate_id, contract_sha256=candidate.contract.content_id,
         concept_id=candidate.concept_id, family=candidate.contract.family,
         version=max((e.version for e in previous), default=0) + 1, parents=candidate.lineage,
@@ -958,6 +979,7 @@ def restore(entry_id: str, library: Library, registration: str) -> AcceptanceDec
     """Person-authorized restore path; still requires fresh independent admission."""
     try:
         _registration(registration)
+        _require_verifier_entry(_snapshot(library, entry_id))
     except ValueError as error:
         return AcceptanceDecision('block', (str(error),))
     entry = _snapshot(library, entry_id)
@@ -1008,6 +1030,7 @@ def _method_identity(candidate, stack=()):
     detector's bindings; aliases of the same oracle have the same identity.
     Parent entry names likewise resolve to their executable content.
     """
+    _require_verifier(candidate)
     if candidate.candidate_id in stack or len(stack) >= 16:
         raise ValueError('inactive method identity has a cyclic or over-deep dependency')
     stack = (*stack, candidate.candidate_id)
@@ -1224,6 +1247,9 @@ def _decide_batch(candidates, library, registration, *, restoring=''):
             return tuple(AcceptanceDecision("block", ("invalid candidate identity or contract",)) for _ in originals)
         if not candidates or len({c.candidate_id for c in candidates}) != len(candidates):
             raise ValueError("nonempty batch of distinct candidates required")
+        if any(c.form == 'replay_only' for c in candidates):
+            return tuple(AcceptanceDecision('block', ('replay_only cannot enter verifier admission',), c.candidate_id)
+                         for c in candidates)
         try:
             _registration(registration)
             if type(library) is not Library:
@@ -1430,6 +1456,7 @@ def recheck(entry_id: str, library: Library, registration: str) -> AcceptanceDec
     """Withdraw on reproduced regression drift, weekly overruns or observed defeaters."""
     try:
         _registration(registration)
+        _require_verifier_entry(_snapshot(library, entry_id))
         _entry_inputs(library, entry_id)
         with _writer():
             snapshot = status_snapshot()
@@ -1546,6 +1573,7 @@ def promote(entry_id: str, library: Library, registration: str) -> AcceptanceDec
     """A1 -> A2 only after held-out precision, independent field labels and regression."""
     try:
         _registration(registration)
+        _require_verifier_entry(_snapshot(library, entry_id))
         _entry_inputs(library, entry_id)
         with _writer():
             snapshot = status_snapshot()

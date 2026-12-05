@@ -45,7 +45,8 @@ def replies(**extra) -> dict[str, dict]:
     real, got = trial.review_patch, []
 
     def recorded(*args, **kwargs):
-        reply = real(*args, **kwargs, **extra)
+        # R-F5: each case overrides the trial settings.
+        reply = real(*args, **{**kwargs, **extra})
         got.append(reply)
         return reply
 

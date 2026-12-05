@@ -1,17 +1,20 @@
 # G6
 
-**Build agents from parts you can check.** G6 is an open-source library of AI components for reasoning,
-evidence, checks and action control. Its north star is **AI for AI**: agents construct applications,
-propose redesigns and test hypotheses against frozen checks, with evaluation and activation outside the candidate's
-writable scope. Components and workflow tools are available today; benefits for a particular application require testing.
+G6 is an open-source library of AI components for reasoning, evidence, checks and action control. You can
+combine components into an application, propose changes and test them against fixed checks. Evaluation and
+activation stay outside the candidate's writable scope. Measure the result on your own application.
 
 **Beta. Individual capabilities have been tested; general application-level improvements have not yet been established.**
 
-The first use is a check on a coding agent's work. Before your agent (Claude Code or Codex) says a Python change is
-done, it calls `g6_review_patch`: G6 runs the tests that check each requirement inside an operating-system boundary,
-looks for signs that the tests were weakened, and returns a report your agent shows you as it is. Your agent fixes
-what G6 reproduces and asks again. Merging stays your decision. Patch review makes no model call unless the caller
-turns one on.
+Before your agent (Claude Code or Codex) says a Python change is done, it calls `g6_review_patch`. G6 runs the
+stated tests inside an operating-system boundary, looks for weakened tests and reports what ran and what remains
+unknown. Your agent repairs what G6 reproduces and reviews again. Merging stays your decision.
+
+With an installed sign-in, a review with no `search` setting also asks a model to propose checks. These never pass
+a requirement. `search: {"propose": false}` turns the proposer off for that call. At Stop, G6 requests test adequacy,
+tries retained checks and runs model-free repository-literal probes. After your repository review grant, it can
+also run a tool-less investigator and critic from the other model family. Its report distinguishes reproductions,
+questions and static leads. No investigator probe class is admitted to block in 0.4.0.
 
 Results of G6's checks and work tools returned over G6's MCP server carry one of three labels, and G6 never upgrades a label it did not earn.
 These replies carry `completion_state`; discovery replies such as `g6_components` and `g6_find` do not.
@@ -41,22 +44,30 @@ These replies carry `completion_state`; discovery replies such as `g6_components
   check afterwards is caught. The hash covers the source only, not values the check reads from outside it, and the
   check runs in the same process as the work: it catches mistakes, not code written to defeat it.
 - **Results are published, misses included,** on the [Research](site/docs/research.md) page, as a worked example.
-- **Local-first and open.** No telemetry and no server of ours. Data goes only to the model you choose, and to a
-  cloud model only with your grant ([consent](#use-it)).
+- **Local-first and open.** No telemetry and no server of ours. Tool-less completions use your calling host by default;
+  cloud sharing follows the current-request own-provider exemption or your grant ([consent](#use-it)).
 - **Small parts.** 40 components in the core harness, each usable on its own, extensions that join the library one at
   a time, and 11 bundles that package them for one problem each (intended as worked examples/illustrations not capabilities).
-## Design guarantees, and what they depend on
+## How the checks and limits work
 
-G6's design follows the arguments in the [essays](https://g6solver.com/essays/). The guarantees they give are
-conditional: each holds only while its condition holds. None of them is a measured improvement for your application.
+The [essays](https://g6solver.com/essays/) describe the design. What a check establishes depends on its inputs and
+scope. You still need to measure whether the application helps with your task.
 
-| Design guarantee (essay) | How G6 applies it | Over MCP | It holds only if |
-|---|---|---|---|
-| A checker kept separate from the generator catches the work that fails its rules, whatever produced the work ([hallucination](https://g6solver.com/essays/hallucination-is-design/), [map and territory](https://g6solver.com/essays/map-is-not-territory/)) | A label needs a check the producer did not write. Patch review runs the tests instead of reading the agent's account | `g6_review_patch` (allowed by `g6 setup`) | the check is correct and covers the property that matters. A checker built on the same kind of model as the generator shares its blind spots |
-| Self-modification is safe when it happens in a layer that can be inspected, reversed and bounded, and that cannot edit its own checks ([self-improvement](https://g6solver.com/essays/self-improvement-safety/), [antifragility](https://g6solver.com/essays/antifragile-ai/)) | A change to G6's own behaviour passes a held-out gate and can be rolled back. The loop cannot edit its gates, judges, held-out data or frozen files | `metaharness_propose`, `metaharness_evaluate`, `metaharness_approve` (asks you) and `metaharness_rollback` | the gate's tests and invariants are specified correctly and kept isolated. A regression they do not test for gets through |
-| Learning kept outside a model's weights cannot overwrite what the model already knows ([learning without forgetting](https://g6solver.com/essays/learning-without-forgetting/)) | G6 learns as checks, profiles and library entries. A LoRA adapter is a separate file: the base model's files are compared before and after training, and any change refuses the result | `g6_failure_record` and `g6_distill_start`; LoRA training is Python-only | the base weights stay frozen, and what is added is reviewed and can be removed |
-| Where a known algorithm or solver exists, running it beats a model's approximation, and some algorithms carry bounds of their own ([algorithms](https://g6solver.com/essays/algorithms-missing-intelligence/), [formal verification](https://g6solver.com/essays/formal-verification-safety-net/)) | G6 hands a formal statement to a solver (SMT, model checking, operations research) instead of asking a model to guess the answer | `g6_invoke` on `formal`, `optimisation` and `model_checking`. TLA+, Prolog, Lean and synthesis ops are sensitive and run only once you allow them. When an op refuses at a limit it declares, see [the agentic override](#how-an-agent-uses-g6-and-the-agentic-override) | the problem has a formal statement and the statement is right. The model's own part is still judged only by tests and evaluation |
-| A limit enforced outside the model holds whatever the model intends ([alignment](https://g6solver.com/essays/alignment-is-engineering/), [move fast and break things](https://g6solver.com/essays/move-fast-break-things/)) | Sensitive operations need your permission, untrusted code runs inside an operating-system boundary, and a cloud model gets data only with your grant | Enforced on every MCP call; grants go through `g6_cloud_grant` | the boundary is present (`g6 doctor` says whether it is). Code running in G6's own process is outside it |
+- **Separate checking.** Patch review runs tests instead of relying on the agent's account. A useful check must
+  state the property you care about; an incorrect check can support an incorrect answer. A model-written check
+  stays a proposal until G6's authority rules admit it.
+- **Changes to the harness.** `metaharness_propose` and `metaharness_evaluate` propose and test a change;
+  `metaharness_approve` asks you, and `metaharness_rollback` can withdraw it. The loop cannot edit its gates,
+  judges, held-out data or frozen files. A regression outside those tests can still get through.
+- **Learning.** G6 retains checks, profiles and library entries outside a model's weights. You can inspect or
+  withdraw learned checking methods. At Stop, G6 can reuse receipt-backed checks; `g6_learning_history` lists
+  the local history and asks you in the client's dialog before forgetting it. Execution receipts remain.
+- **Solvers.** `g6_invoke` exposes formal methods, optimisation and model checking. The answer depends on your
+  formal statement matching the problem. Some operations need your explicit allowance; a solver answer does
+  not check the model's own reasoning about how to use it.
+- **Runtime limits.** Sensitive operations need permission, untrusted code needs the operating-system boundary,
+  and model sends need the calling-client basis or your grant. `g6 doctor` reports whether the boundary is
+  available. Code in G6's own process and programs running as your user remain outside that separation.
 
 ### Why this needs an architecture: metacognition, not a bigger model
 
@@ -75,7 +86,7 @@ A language model is a stochastic generator, and it cannot supply reliable monito
 - Under a formal definition, hallucination cannot be fully removed (Xu et al., 2024). Training and evaluation that
   reward guessing over admitting uncertainty encourage it (Kalai et al., 2025).
 
-So an LLM alone cannot guarantee accurate self-assessment or prevent its own overclaims. The monitor and the control
+An LLM alone does not establish the accuracy of its self-assessment. The monitor and the control
 have to sit outside the generator. That is G6's architecture:
 - **Monitoring:** checks the producer did not write, run inside an operating-system boundary, with a record of what
   was observed. It never relies on the model's account of its own work.
@@ -105,7 +116,7 @@ References:
 Two different things are easy to confuse here.
 
 - **Your agent drives G6.** This is how G6 is used. Over MCP, your agent:
-  - calls G6's tools (70 after `g6 setup`);
+  - calls G6's tools (71 after `g6 setup`);
   - builds each next call from G6's own replies: the server's instructions, the call templates `g6_select` returns,
     and the `repair` step a refusal carries;
   - stops and tells you whenever a reply says only you can decide.
@@ -122,7 +133,7 @@ Two different things are easy to confuse here.
   The answer is `qualified-draft` at best, is shown beside the original, and never counts as evidence. `g6_select`
   routes the agent there after such a refusal. Today one part opts in: synthesis's float-grid hole.
 
-**Why the override is narrow, by design.** G6's guarantees come from keeping the checker apart from what produced the
+**Why the override is narrow.** G6 keeps the checker apart from what produced the
 work. A model filling in part of a component sits inside that component. So:
 - only a pure-computation part with its own validator may opt in;
 - trust doors, permissions and the protected set can never be overridden;
@@ -134,7 +145,7 @@ validator can still judge the result.
 If your client lists only a few G6 tools, its registration predates this version: run `g6 setup` again from this
 checkout (remove the old `g6` entry first) and restart the client.
 
-**What decides how much G6 helps you.** The guarantees above shape how G6 is built; they do not set how much it helps
+**What decides how much G6 helps you.** The checks above shape how G6 is built; they do not set how much it helps
 in your application. That depends heavily on what you give it: the quality of your data, of your requirements and
 of the tests that state them. It also depends on the guidance a person gives: which checks matter, where the limits
 sit, and what to approve. With weak tests or vague requirements, G6 checks the wrong thing correctly. Measure G6 on
@@ -193,31 +204,19 @@ G6 adapts at three levels, and each level is reachable over MCP:
 - **The mechanics work, as tested.** CI runs a whole first session over MCP from a client that has granted nothing
   (`tests/e2e/test_fresh_journey.py`), and a smoke test of the installed server on Linux and Windows. Both pass on
   the release.
-- **Gains have been observed, including on coding tasks, but none is confirmed yet.**
-  - **Coding.** In a study of 20 bugs from real repositories, each run twice:
-    - with G6's review-and-repair loop, Claude Code's fix passed the maintainers' own tests in 26 of 40 runs;
-    - on its own, it passed in 23 of 40;
-    - on the 3 bugs where the two arms differed, G6's arm was the one that passed every time.
+- **The observations are limited.** The meta-harness's first study approved one change that raised held-out
+  success on one dataset of four from 10 of 60 to 42 of 60. Pooled over all four, the result is inconclusive.
+  In an earlier worked example in October 2026, on ten recent bugs, G6 reproduced no defect and six patches failed the
+  maintainers' tests. A round with a model proposing checks also reproduced none.
+  [All ten runs](https://github.com/basicisabc1994/g6solver/blob/main/validation/worked_examples/RESULTS.md)
+  and the published studies, misses included, are on the [Research](site/docs/research.md) page.
 
-    The sample is too small to confirm that difference (exact paired test, p = 0.125). That study's records are
-    not yet on the Research page. The coding study registered there is a separate study that has not run yet.
-  - **The meta-harness.** In its first study, the gate approved one change, which raised held-out success on one
-    dataset of four from 10 of 60 to 42 of 60. Pooled over all four, the result is inconclusive.
-  - **An earlier worked example.** In October 2026, before the review-and-repair loop, we gave Claude Code ten
-    recent, real bugs with G6 over MCP. G6 reproduced no defect, and six of the ten patches failed the maintainers'
-    tests; a second round with G6's own model proposing checks found none either.
-    [All ten runs](https://github.com/basicisabc1994/g6solver/blob/main/validation/worked_examples/RESULTS.md).
-  - **Everything published,** misses included, is on the [Research](site/docs/research.md) page.
-
-  So it would be wrong to say G6 does not help. The gains point the same way, but they have not yet been confirmed
-  at a pre-registered bar.
 - **What the gains depend on.** They depend on the quality of the data, the requirements and the tests G6 is given.
   They also depend on a person checking the results, or on a benchmark whose answers people have checked. G6 checks
   what it is given; it cannot make up for weak tests or a requirement nobody stated.
 - **Why an AI evaluating G6 cannot settle this on its own.** G6 was built with Claude Code and Codex, and models from
   the same families design and run its studies. A model judging a system built by its own kind is the circularity G6
-  exists to break: by G6's own rule, a check the producer wrote is not independent evidence. Claude Code on its own
-  cannot show that G6 does better. Valid evidence needs three things:
+  addresses: by G6's own rule, a check the producer wrote is not independent evidence. Valid evidence needs three things:
   - ground truth that people wrote, such as maintainers' own bug fixes and their tests;
   - an instrument that has been seen to fail a planted wrong answer;
   - a person who checks the results.
@@ -303,7 +302,7 @@ Not a programmer? Ready-made **bundles** (double-click apps) are described in th
 
 ## Use it
 
-**From a coding agent (MCP), the main surface:** after `g6 setup`, the agent gets 70 tools.
+**From a coding agent (MCP), the main surface:** after `g6 setup`, the agent gets 71 tools.
 
 - Discovery and composition: `g6_help`, `g6_find`, `g6_components`, `g6_describe`, `g6_invoke`, `g6_compose`; `g6_agentic_run` lets a model stand in for a declared part after a declared limit or computation failure, or replace a successful answer when the caller names a part. Remote admission records provider consent; local admission records local model; process callers record allowed in code; refusal records refused by the consent check. The reply names the model and keeps the original answer beside it.
 - Patch review and missions: `g6_review_patch`, `g6_review_until_clean`, `g6_premortem`, `g6_mission_*` (six).
@@ -325,15 +324,56 @@ Not a programmer? Ready-made **bundles** (double-click apps) are described in th
 Long runs return job IDs; poll `metaharness_job`. A tool that runs code or starts the loop needs a permission given
 with `g6 setup --allow` (the loop's: `metaharness.improve`). [AGENT_GUIDE.md](AGENT_GUIDE.md) is written for the agent.
 
-**Consent.** No user data reaches a cloud model unless the person granted it, per source and per provider, in the
-client's own dialog (`g6_cloud_grant`); without a grant the work stays local or the result is withheld. One check
-covers G6's own model calls, `g6_invoke` and `g6 invoke`, the Python API `g6.invoke`, the cognitive bridge and the
-loop's Claude Code and Codex sessions.
+**Consent.** Tool-less model sends to the calling MCP client's own Claude Code or Codex provider need no dialog for
+the current request, repositories inside the client's declared workspace roots, the generic model-input scope,
+and G6 operational data. These sends
+are disclosed in the log. Other sources, including agent environments, knowledge and retained records, need a grant.
+A recorded revoke or decline still wins. Other recipients, unknown clients and Python calls need the
+person's source/provider grant in the client's dialog (`g6_cloud_grant`); without it, work stays local or the result
+is withheld. Tool replies still require a grant or the current request's exact supplied bytes. The same admission
+check covers model calls, tool replies, the Python API, the cognitive bridge and host sessions.
 
-Most checks need no model. The few steps that do use the model you set in your key file, `~/.g6/.env`, whose values
-are local preferences under a trusted host: for example the line `G6_LLM_PROVIDER=claude_code` (your own Claude Code
-sign-in), `G6_LLM_PROVIDER=codex` (your Codex sign-in), `G6_LLM_PROVIDER=ollama` (a model on your computer), or a
-provider and its key. With none set, those steps say so and your agent can do them itself.
+G6 uses the calling Claude Code / Codex sign-in by default when installed. It resolves the host for each call,
+preferring the calling client, then the other installed host. With neither installed it uses plain code; steps
+that need a model say so. Put `G6_LLM_PROVIDER=none` in your key file to opt out; environment settings cannot undo it.
+`G6_DISABLE_LLM` in either the key file or environment stops model calls, even if the other sets an empty value.
+The default covers tool-less completions. Scouts, tool sessions and agent runners need their host provider named
+explicitly by the key file's `G6_LLM_PROVIDER` line, as well as any required source grants.
+An explicit provider line keeps your choice, such as `claude_code`, `codex`, `ollama` or a provider with its key.
+An environment-only host choice makes model calls fail without a default; explicit paid-provider settings retain their validation and need
+keys from the key file. A different provider asks first.
+Same-provider sends are logged with their basis; a recorded revoke or decline still wins. The MCP client name is
+self-declared, and this policy assumes same-user processes. Installation alone does not establish a working sign-in.
+
+**0.4.0 defaults.** Key-file controls belong in G6's key file; environment controls belong where you start
+G6's server or hooks. These defaults describe what is requested, not a promise that every stage can run.
+
+| Default | Control |
+|---|---|
+| Calling-host tool-less model | Key file: `G6_LLM_PROVIDER=none`; `G6_DISABLE_LLM` in the key file or environment stops model calls |
+| Proposer when a model is available | Call: `search={"propose": false}` |
+| Preservation requirement when none is supplied | Environment: `G6_DEFAULT_REQUIREMENT=off`; `G6_W1_REVIEW=off` also disables it |
+| Other-family investigator and critic after your grant | Key file: `G6_LOOP_CRITIC=off` |
+| Reproduced defects return to the agent at Stop, within its repair limit | Key file: `G6_LOOP_BLOCK=off` |
+| Test adequacy at Stop, report only | Stop supplies `search.test_adequacy=true`; no dedicated Stop switch |
+| Outcome retention and up to five retained checks at Stop | Environment: `G6_LEARNING=off`; installation protection can hold learning |
+| Fixed session summary, at most 600 characters | Key file: `G6_HINTS=off` suppresses prompts; environment: `G6_WORKFLOW_RECORD=off` suppresses prompts and blocking Stops |
+| Workflow record | Environment: `G6_WORKFLOW_RECORD=off` |
+| Protected installation observations | Environment: `G6_PROTECTED_MONITOR=off` |
+| Probe source custody when its conditions hold | Environment: `G6_PROBE_CUSTODY=off` |
+| Model-free repository-literal probes | Environment: `G6_W1_MODEL_FREE_PROBES=off` or `G6_W1_REVIEW=off`; call: `search.templates=false` |
+| Setup allows patch review | Setup: `--refuse-patch-review` |
+
+For the other-family Stop review, `g6_cloud_grant` asks you once for `review:<repository hash>` and the other
+sign-in provider, `openai:codex` or `anthropic:claude_code`. The dialog covers repository files, current and future
+task text and G6-built review inputs. A decline withdraws earlier grants to that provider. This does not enrol
+scouts; they still need the host named explicitly in the key file.
+
+`g6_learning_history` lists counts and learning controls without check source. Forgetting asks you in the client's
+dialog and refuses if the store changed; execution receipts remain. An ordinary MCP patch review does not opt into
+retained checks automatically. Bound reviews record byte-exact quote checks and shared-budget readings, with slow
+fallback when cell inputs are absent. Stages do not yet draw on that budget. Advisory calls in
+`assessment.completion.follow_up` and compact `next_actions` grant no permission and change no outcome.
 
 **From the command line:**
 
@@ -388,9 +428,9 @@ separate account to enforce that separation.
 
 The public `v0.1.0` tag is immutable. [The launch release notes](docs/releases/launch.md) say what ships, what does
 not, and its limits; [the v0.1.1 release gates](docs/releases/v0.1.1.md) list the checks required before
-recommending a new release. 0.3.0 is the first beta, installed from this repository (nothing on PyPI):
-[its release notes](docs/releases/v0.3.0.md) and [known limits](docs/releases/KNOWN_LIMITS.md). macOS is out of
-scope for 0.3.0.
+recommending a new release. 0.4.0 is the second beta, installed from this repository (nothing on PyPI):
+[its release notes](docs/releases/v0.4.0.md) and [known limits](docs/releases/v0.4.0-known-limits.md).
+Patch review and the completion loop refuse on macOS.
 
 ## What is in it
 
@@ -441,8 +481,8 @@ scope for 0.3.0.
 | G6 helps independent coding agents on held-out tasks | `aspirational`: protocol published, not run |
 | Meta-harness: tune G6 to your own recurring work (`g6.metaharness`) | `implemented`. The studies run with it are on the [Research](site/docs/research.md) page, as a worked example |
 | Completion loop (`g6_review_until_clean`) | `implemented`. Measured on seven training bugs only |
-| Stop hook in Claude Code's plugin: a model-free patch review by default, with the end-of-task card | `implemented`. Not yet measured |
-| Consent before any cloud model (`g6_cloud_*`) | `implemented`, `g6.invoke` included. Not yet measured in a real client's dialog |
+| Stop review: repository tests, retained checks and default model-free probes; other-family investigation and review after your grant | `implemented`. Not yet measured |
+| Cloud sharing admission (`g6_cloud_*`) | `implemented`, `g6.invoke` included; calling-client exemption and source/provider grants, with revocation and disclosure. Not yet measured in a real client's dialog |
 | Self-improvement loop (`g6_improve_*`) | `implemented`. Not yet measured: an unattended week, adoption |
 | Allowances; behaviour questions | `implemented`. Not yet measured against real provider windows, or with real people |
 | Context Engine (`g6_knowledge_*`) | `implemented`, search by words. Retrieval quality not yet measured |
@@ -452,9 +492,8 @@ scope for 0.3.0.
 | Research runner (`g6_research_*`) | `wired-but-inert`: off until research authority is turned on and a host runner is attached |
 | G6 maintains its own repository through its self-improvement loop | `aspirational`: the loop runs but pushes nothing; opening pull requests is designed |
 
-Until a pre-registered study says otherwise, treat G6 as careful engineering, not as a proven uplift. The studies run
-so far, including how G6 with its default settings compares with one direct model call, are on the
-[Research](site/docs/research.md) page, as a worked example.
+Application-level improvements remain unestablished. The published studies and their limits are on the
+[Research](site/docs/research.md) page.
 
 ## Develop
 

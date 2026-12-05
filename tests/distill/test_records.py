@@ -56,9 +56,17 @@ def bodies():
             (r.FailureMode, mode), (r.Rectification, rect)]
 
 
-@pytest.mark.parametrize("index", range(8))
+def bodies_with_replay():
+    # R-X2: preserve bodies() exactly for its existing consent fingerprint.
+    replay = dict(schema='replay_method_v1', scope_id=D, outcome_row_digests=[D], check_sha256=D,
+                  judge_descriptor_digest=D, symbol_key_digests=[], consistency_receipt_digests=[],
+                  parent_manifest_digests=[], created_at='2026-11-30')
+    return bodies() + [(r.ReplayMethodManifest, replay)]
+
+
+@pytest.mark.parametrize("index", range(9))
 def test_round_trip_digest_and_unknown_fields(index):
-    cls, body = bodies()[index]
+    cls, body = bodies_with_replay()[index]
     value = cls(**body)
     assert value.content_id == digest(body)
     assert cls(**dict(reversed(list(body.items())))).content_id == value.content_id

@@ -11,6 +11,7 @@ import json
 import shutil
 import time
 import uuid
+from contextlib import nullcontext
 from pathlib import Path
 
 from g6.core import confine
@@ -218,6 +219,90 @@ def _observe(repo, module, function, inputs, scratch, timeout: float | None = No
     except (ValueError, OSError, RecursionError, MemoryError):
         return None, receipt
     return (values if isinstance(values, list) and len(values) == len(inputs) else None), receipt
+
+
+def review_change(change, *, deadline: float) -> dict:
+    """Advisory old-vs-new observations for a patch review, using the bench's runner and synthesis limits.
+
+    These inputs come from numeric comparisons in changed functions, not a task oracle. A difference is disclosed
+    and decides nothing. Unsupported signatures, deletions, added functions and exhausted time are named explicitly.
+    The review's safe repository copier supplies each side; no git checkout or authority from a mission is used.
+    """
+    from g6.workforce import repo_tests
+    from g6.harness.change_map import MAX_FILE_CHARS
+
+    result = {"status": "not_run", "reason": "no changed function could be compared", "functions": []}
+    try:
+        if time.monotonic() >= deadline:
+            result["reason"] = "the review deadline was spent before old-vs-new comparison"
+            return result
+        for module in change.sources:
+            if time.monotonic() >= deadline:
+                result["reason"] = "the review deadline was spent while reading changed functions"
+                return result
+            texts = [change.before.get(module, ""), change.after.get(module, "")]
+            if any(len(text) > MAX_FILE_CHARS for text in texts):
+                result["reason"] = "a changed source exceeds the static analysis character limit"
+                return result
+            old, new = (_functions(ast.parse(text).body) for text in texts)
+            for name in sorted(old.keys() | new.keys()):
+                before, after = old.get(name), new.get(name)
+                if before is not None and after is not None and ast.dump(before) == ast.dump(after):
+                    continue
+                if len(result["functions"]) >= MAX_FUNCTIONS:
+                    result["reason"] = f"old-vs-new compares at most {MAX_FUNCTIONS} changed functions"
+                    return result
+                inputs = _inputs(before, after) if "." not in name else []
+                result["functions"].append({"module": str(module), "function": name, "inputs": inputs,
+                    "status": "not_run", "reason": "no supported numeric comparison inputs or function signature"})
+        if not any(item["inputs"] for item in result["functions"]):
+            return result
+        patch = repo_tests.diff_text(change)
+        with confine.run_folder(prefix="g6_review_differential_") as directory:
+            scratch = Path(directory)
+            for item in result["functions"]:
+                if not item["inputs"]:
+                    continue
+                observations = []
+                for side in ("baseline", "candidate"):
+                    left = deadline - time.monotonic()
+                    if left <= 0:
+                        item["reason"] = "the review deadline was spent before both sides ran"
+                        break
+                    with repo_tests.repository_copy(change.repo, deadline=deadline,
+                                                    base=change.base_commit) as copy:
+                        with (repo_tests._base_revision(change, copy, deadline) if side == "baseline"
+                              else nullcontext()):
+                            left = deadline - time.monotonic()
+                            if left <= 0:
+                                item["reason"] = "the review deadline was spent copying the repository"
+                                break
+                            values, item[side] = _observe(copy, item["module"], item["function"], item["inputs"],
+                                                         scratch, timeout=min(truth.TIMEOUT_S, left))
+                            if values is None:
+                                item[side]["reason"] = truth.LAST_RUN.get("refused") or (
+                                    "observation timed out" if truth.LAST_RUN.get("timed_out") else
+                                    f"observation returned no usable values (started={item[side].get('started')}, "
+                                    f"exit={item[side].get('returncode')})")
+                    observations.append(values)
+                if len(observations) != 2 or any(values is None for values in observations):
+                    if len(observations) == 2:
+                        item["reason"] = "; ".join(f"{side}: {item[side]['reason']}" for side in
+                                                   ("baseline", "candidate") if item[side].get("reason"))
+                    continue
+                item.update(status="same" if observations[0] == observations[1] else "changed", reason="",
+                            baseline_outputs=observations[0], candidate_outputs=observations[1])
+        if repo_tests.diff_text(repo_tests.change(change.repo, change.base)) != patch:
+            return {"status": "not_run", "reason": CHANGED, "functions": []}
+        measured = [item for item in result["functions"] if item["status"] in ("same", "changed")]
+        if measured:
+            result.update(status="observed", reason="" if len(measured) == len(result["functions"]) else
+                          "some changed functions could not be compared; each is named below")
+    except (ContainmentFailure, ExecutionInterrupted):
+        raise
+    except Exception as exc:
+        result["reason"] = f"old-vs-new could not complete ({type(exc).__name__}): {' '.join(str(exc).split())[:300]}"
+    return result
 
 
 def run(params: dict, *, venture: str | None) -> dict:

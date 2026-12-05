@@ -89,7 +89,7 @@ TOOL_DATA: dict[str, dict[str, Any]] = {
     "g6_select": _tool(
         "what to do next, which G6 step fits now, after a refusal or when stuck",
         "a short ranked list of checked next calls with their templates, and a reroute after a refusal",
-        "nothing ran; the ranking is fixed rules over G6's own text, a proposal for you to choose from",
+        "no proposed call ran; fixed rules, a proposal for you to choose from",
         PHASES),
     "g6_help": _tool(
         "how to use G6 from an agent; start here",
@@ -141,6 +141,10 @@ TOOL_DATA: dict[str, dict[str, Any]] = {
         "before the work: what done would mean, how the task can fail, open questions, ambiguous requirements",
         "an intent contract, a proposed standard of done and competing failure hypotheses, with no model call",
         "a proposal: nothing is frozen, confirmed or checked", ("plan", "stuck", "diagnose")),
+    "g6_learning_history": _tool(
+        "inspect counts of G6's local check history for a repository, or request forgetting it",
+        "local outcome counts and learning controls; deletion only after the client's dialog accepts",
+        "check source, erased execution receipts or permission to learn. " + _PERSON, ("verify", "diagnose")),
     "g6_confirm_behaviour": _tool(
         "the task does not decide a behaviour: ask the person one question about the unclear, ambiguous case",
         "the person's confirmed answer, enforced on each later review of the task",
@@ -570,6 +574,7 @@ def _components_and_ops() -> tuple[dict[str, Any], list[dict[str, Any]]]:
     from g6.core.consent_declarations import TOOLS
     from g6.core.failure_modes import FailureModeRegistry
     from g6.core.registry import get_registry
+    from g6.core.skills import skill_examples, skill_text
     from g6.mcp.registrations import component_ops
     from g6.skills import routing
 
@@ -607,6 +612,7 @@ def _components_and_ops() -> tuple[dict[str, Any], list[dict[str, Any]]]:
                       "outside": outside, "extras": extras},
         }
         lines = _help_lines(registry, name)
+        examples = dict(skill_examples(skill_text(name) or "")) if name == "optimisation" else {}
         for op in listed:
             if f"op:{name}/{op}" in manifest.entries and not manifest.entries[f"op:{name}/{op}"].agent_facing:
                 continue                                    # exempt from agent use
@@ -615,6 +621,8 @@ def _components_and_ops() -> tuple[dict[str, Any], list[dict[str, Any]]]:
             required |= {k for k, f in fields.items() if f.is_required() and k not in ("op", "operation")}
             params = {k: _placeholder(k, _annotation_kind(fields[k].annotation) if k in fields else "string")
                       for k in sorted(required)}
+            if op in examples:
+                params = examples[op]
             params, issues = _door_check(instance, name, op, params, fields)
             why = _not_run(module, op, name, confined)
             if issues or why:

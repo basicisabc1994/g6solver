@@ -1,6 +1,6 @@
 {
   "format": "g6.routing/1",
-  "release": "0.3.0",
+  "release": "0.4.0",
   "routes": {
     "abstraction": {"anchor": "**abstraction.**", "detail": ["skills/using-g6/references/abstraction.md"]},
     "compose": {"anchor": "**compose.**", "detail": ["skills/using-g6/references/compose.md"]},
@@ -70,6 +70,7 @@
     "mcp:g6/g6_knowledge_revoke": {"agent_facing": true, "route": "context", "since": "0.3.0"},
     "mcp:g6/g6_knowledge_search": {"agent_facing": true, "route": "context", "since": "0.3.0"},
     "mcp:g6/g6_knowledge_sources": {"agent_facing": true, "route": "context", "since": "0.3.0"},
+    "mcp:g6/g6_learning_history": {"agent_facing": true, "route": "review", "since": "0.4.0"},
     "mcp:g6/g6_library": {"agent_facing": true, "route": "learn", "since": "0.3.0"},
     "mcp:g6/g6_library_decide": {"agent_facing": true, "route": "learn", "since": "0.3.0"},
     "mcp:g6/g6_mission_certificate": {"agent_facing": true, "route": "mission", "since": "0.3.0"},

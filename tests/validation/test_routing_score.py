@@ -319,8 +319,10 @@ def test_run_refuses_without_consent(tmp_path: Path, monkeypatch: pytest.MonkeyP
 
 def test_run_with_every_grant_starts_one_session_per_task_and_records_what_it_saw(
         tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    from g6.core import cloud_consent as cloud
+    from g6.core import cloud_consent as cloud, keys
 
+    # LEAD NOTE (2026-12-05): the session gate (12a2e7b0) needs the key file to name the client under trial
+    monkeypatch.setattr(keys, "read", lambda: {"G6_LLM_PROVIDER": "claude_code"})
     monkeypatch.setenv("G6_HOME", str(tmp_path / "home"))
     out = tmp_path / "out"
     for row in run.sources(run.load_tasks(), out, "claude_code", "development"):
