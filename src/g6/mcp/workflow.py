@@ -27,7 +27,8 @@ from g6.harness.workflow import adapters, lifecycle, policy, view
 from g6.harness.workflow.record import ProjectRecord, RecordOff, RecordUnreadable, now, project_id, workflow_source
 
 CODE = "G6_E_WORKFLOW_RECORD"
-TOOLS = ("g6_workflow_export", "g6_workflow_correct", "g6_workflow_delete", "g6_suggestion_decide", "g6_feedback")
+TOOLS = ("g6_workflow_export", "g6_workflow_correct", "g6_workflow_delete", "g6_suggestion_decide", "g6_feedback",
+         "g6_record")
 #: The lifecycle tools act on the record itself, so their calls are not recorded in it.
 LIFECYCLE = TOOLS[:3]
 #: Said with a withheld reply. Fixed words: no path, no project id, nothing from the record.
@@ -470,6 +471,78 @@ def export(repo: str) -> dict:
         "Tell the person where the files are. Do not read them back to them.")
 
 
+#: The most events one g6_record reply lists, newest first; the counts cover every event in the window.
+RECORD_EVENTS = 200
+#: g6_record's fixed words. Counts of observed events only: no rate, no counterfactual, no claim the work is right.
+RECORD_WORDS = {
+    "read": "What G6 recorded about its own review work in this repository over the last {days} days: {events} "
+            "events, {reproduced} reproduced findings (tests that failed), {repaired} repaired in a later recorded "
+            "review, {open} open. Each event is listed with its event id and SHA-256, the same ones the card at done "
+            "cites.",
+    "empty": "G6 recorded no events in this repository over the last {days} days. Nothing here establishes that "
+             "work was checked.",
+    "next": "Show the person the counts and the event ids as recorded. A reproduced finding is a test that failed, "
+            "not a ruling on the patch, until the person labels it. Work outside G6 is not in the record.",
+    "written": " RECORD.md and inspection.json were refreshed for the person to open.",
+}
+
+
+def _window(days: int) -> str:
+    from datetime import UTC, datetime, timedelta
+
+    from g6.harness.workflow.record import format_time
+
+    return format_time(datetime.now(UTC) - timedelta(days=days))
+
+
+def _row(event) -> dict:
+    from g6.core.ledger import digest
+
+    return {"event_id": event.event_id, "kind": event.kind, "at": event.at, "task": event.task, "run": event.run,
+            "provenance": event.provenance, "artifact_sha256": event.artifact_sha256,
+            "sha256": digest(event.to_body()), "data": event.to_body()["data"]}
+
+
+def record(repo: str, days: int = 30, write: bool = False) -> dict:
+    """Read back this project's recorded events from the last ``days`` days; with ``write``, refresh RECORD.md first."""
+    project = _project(repo)
+    if project is None or type(days) is not int or not 1 <= days <= policy.RETENTION_DAYS["events"] \
+            or type(write) is not bool:
+        return _refused("repo must be the full path of the repository's folder, and days a whole number from 1 to "
+                        f"{policy.RETENTION_DAYS['events']}")
+    from g6.harness.workflow import record_md
+
+    record_file = ""
+    try:
+        if write:
+            lifecycle.expire(project)
+            path = lifecycle.export(project, self_lines=_self_changes(repo))
+            adapters.observe_project(repo, "inspection", cloud.sha256(str(path) + now()), at=now())
+            record_file = str(path.with_name(policy.RECORD_MD))
+        held = ProjectRecord(project)
+        since = _window(days)
+        retained = held.events()
+        notes = [note for task in {e.task for e in retained} for note in held.annotations(task)]
+    except RecordUnreadable as exc:
+        return _unreadable(project, exc)
+    except OSError:
+        return _reply(project, "record", {"status": "incomplete"},
+                      "A file of the record is open or in use elsewhere; it could not be read now.", "Ask again in a moment.")
+    rows = [e for e in retained if e.at >= since]
+    shown = {e.event_id for e in rows}
+    rows += [n for n in notes if n.at >= since or n.data.get("target") in shown]
+    rows.sort(key=lambda e: e.at)
+    counts = record_md.counts(rows)
+    on, why = policy.enabled()
+    result = {"status": "read", "days": days, "since": since, "recording": on, **({"recording_note": why} if why else {}),
+              "counts": counts, "findings": list(reversed(record_md.findings(rows))),
+              "events": [_row(e) for e in reversed(rows[-RECORD_EVENTS:])],
+              "events_omitted": max(0, len(rows) - RECORD_EVENTS),
+              "policy_version": policy.POLICY_VERSION, **({"record_file": record_file} if record_file else {})}
+    summary = (RECORD_WORDS["read"].format(days=days, **counts) if rows else RECORD_WORDS["empty"].format(days=days))
+    return _reply(project, "record", result, summary + (RECORD_WORDS["written"] if write else ""), RECORD_WORDS["next"])
+
+
 def correct(repo: str) -> dict:
     project = _project(repo)
     if project is None:
@@ -763,13 +836,27 @@ def register(server: Any, context_type: Any) -> None:
         changes nothing in a review. repo: the repository's folder, a full path; task: the task's text."""
         return await feedback(repo, task, ctx, text=volunteered)
 
+    def g6_record(repo: str, days: int = 30, write: bool = False) -> dict:
+        """Read back what G6 recorded about its own review work in this repository over the last ``days`` days (1
+        to 180): counts of observed events, the reproduced findings (tests that failed) with whether a later recorded
+        review repaired them and the person's labels on them, what was not checked, and each event with its event id
+        and SHA-256: the same ones the card at done cites, so any card line can be traced to its record. Codes,
+        counts, times and digests only; no task text or code. Read-only: with write true it first refreshes
+        RECORD.md and inspection.json in the project's local workflow folder, as g6_workflow_export does. Without the
+        person's grant for the workflow source the reply is withheld. Runs no model and no code. repo: the
+        repository's folder, a full path."""
+        return record(repo, days=days, write=write)
+
     g6_workflow_delete.__annotations__["ctx"] = g6_suggestion_decide.__annotations__["ctx"] = context_type
     g6_feedback.__annotations__["ctx"] = context_type
-    for tool in (g6_workflow_export, g6_workflow_correct, g6_workflow_delete, g6_suggestion_decide, g6_feedback):
+    for tool in (g6_workflow_export, g6_workflow_correct, g6_workflow_delete, g6_suggestion_decide, g6_feedback,
+                 g6_record):
+        if tool.__name__ not in DECLARED:      # g6_record until its consent declaration is issued
+            continue
         tool._g6_declaration = DECLARED[tool.__name__]
         server.tool()(tool)
     install(server)
 
 
-__all__ = ["CODE", "FILES", "HELP", "TOOLS", "correct", "decide", "delete", "export", "feedback", "finishing", "install",
-           "register", "stepped"]
+__all__ = ["CODE", "FILES", "HELP", "RECORD_WORDS", "TOOLS", "correct", "decide", "delete", "export", "feedback",
+           "finishing", "install", "record", "register", "stepped"]

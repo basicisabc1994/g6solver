@@ -54,6 +54,31 @@ def counts(events: Iterable[Event]) -> dict:
             "unchecked_reasons": dict(Counter(e.data.get("reason", "check_not_recorded") for e in unchecked.values()))}
 
 
+REPAIRED, OPEN = "repaired in a recorded review", "open at the stop"
+
+
+def findings(events: Iterable[Event]) -> list[dict]:
+    """Each event that reproduced a finding, oldest first: its id, time, task, whether a later recorded review repaired
+    it, and the person's labels on it. RECORD.md and ``g6_record`` both show these."""
+    rows = list(events)
+    out = []
+    for e in rows:
+        if e.kind not in ("loop_ended", "review_finished") or not e.data.get("reproduced"):
+            continue
+        relevant = [row for row in rows if row.run == e.run] if e.kind == "loop_ended" else [
+            row for row in rows if row.kind == "review_finished"]
+        state = evidence.check_state(relevant)
+        failed = state["reproduced"] if e.kind == "loop_ended" else {
+            (e.task, check) for check in e.data.get("failed_sha256") or []}
+        repaired = (bool(failed) and failed <= state["repaired"] and not failed & state["open"]
+                    and not evidence.check_counts(relevant)["identities_incomplete"])
+        labels = evidence.finding_labels(rows, [e.event_id, *[row.event_id for row in relevant
+                                                          if e.kind == "loop_ended" and row.data.get("failed_sha256")]])
+        out.append({"event_id": e.event_id, "kind": e.kind, "at": e.at, "task": e.task,
+                    "state": REPAIRED if repaired else OPEN, "labels": labels})
+    return out
+
+
 def self_changes(lineage: Mapping | None, stats: Mapping, *, source: str = "", library=()) -> list[str]:
     """Four read-only statements; missing baselines and paired measurements stay explicit."""
     from g6.harness.patch_report import code
@@ -104,27 +129,18 @@ def render(events: Iterable[Event], *, recording: bool = True, self_lines: list[
     if not rows:
         lines.append("- No recorded events. Nothing here establishes that work was checked.")
     lines += ["", "## Findings (newest first)"]
-    findings = [e for e in rows if e.kind in ("loop_ended", "review_finished") and e.data.get("reproduced")]
-    for e in reversed(findings[-10:]):
-        relevant = [row for row in rows if row.run == e.run] if e.kind == "loop_ended" else [
-            row for row in rows if row.kind == "review_finished"]
-        state = evidence.check_state(relevant)
-        failed = state["reproduced"] if e.kind == "loop_ended" else {
-            (e.task, check) for check in e.data.get("failed_sha256") or []}
-        repaired = (bool(failed) and failed <= state["repaired"] and not failed & state["open"]
-                    and not evidence.check_counts(relevant)["identities_incomplete"])
-        labels = evidence.finding_labels(rows, [e.event_id, *[row.event_id for row in relevant
-                                                          if e.kind == "loop_ended" and row.data.get("failed_sha256")]])
-        state = "repaired in a recorded review" if repaired else "open at the stop"
-        if labels:
+    found = findings(rows)
+    for one in reversed(found[-10:]):
+        state = one["state"]
+        if one["labels"]:
             state += ". " + " ".join(f"Person label by {code(label['by'])}: {code(label['note'])} "
-                                     f"(event {code(label['event_id'])})" for label in labels)
-        elif not repaired:
+                                     f"(event {code(label['event_id'])})" for label in one["labels"])
+        elif state != REPAIRED:
             state += ". Not labelled by you"
-        lines.append(f"- {code(e.at)}, task {code(e.task[:12])}: {state}; details no longer kept. "
-                     f"Event {code(e.event_id)}.")
-    if len(findings) > 10:
-        lines.append(f"- {len(findings) - 10} more finding events in inspection.json.")
+        lines.append(f"- {code(one['at'])}, task {code(one['task'][:12])}: {state}; details no longer kept. "
+                     f"Event {code(one['event_id'])}.")
+    if len(found) > 10:
+        lines.append(f"- {len(found) - 10} more finding events in inspection.json.")
     lines += ["", "## Not checked, most often",
               f"- {c['not_established']} requirements not established across recorded reviews; {c['skipped']} runs skipped."]
     lines += [f"- {code(reason)}: {count} unchecked turns." for reason, count in sorted(c["unchecked_reasons"].items())[:6]]
