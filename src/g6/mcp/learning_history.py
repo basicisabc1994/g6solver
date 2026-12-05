@@ -77,5 +77,8 @@ async def g6_learning_history(repo: str, ctx, action: str = "list") -> dict:
 
 
 def register(server, context_type):
+    from g6.core.consent_declarations import TOOLS
+
     g6_learning_history.__annotations__["ctx"] = context_type
+    g6_learning_history._g6_declaration = TOOLS["g6_learning_history"]
     server.tool()(g6_learning_history)

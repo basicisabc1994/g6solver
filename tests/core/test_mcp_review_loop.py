@@ -80,7 +80,7 @@ class Rig:
         return subprocess.run(["git", "-C", str(self.repo), "-c", "user.name=t", "-c", "user.email=t@example.invalid", *args],
                               check=True, capture_output=True, text=True).stdout.strip()
 
-    def _run_check(self, change, placed, source, node, *, at_base, timeout_s, roots=()):
+    def _run_check(self, change, placed, source, node, *, at_base, timeout_s, roots=(), deadline=None):
         from tests.conftest import recorded_synthetic_check
         got = "failed" if self.failing else "passed"
         observed = f"{placed}::test_critic"
@@ -287,7 +287,9 @@ def test_nothing_approved_is_blocked_with_how_to_turn_it_on(rig, monkeypatch):
     assert "THE REVIEW" in got["report"]
     # The setting is no longer named to the agent: commit 0b400900, lead ruling 2026-11-21 (rc-wrp).
     assert "G6_LOOP_CRITIC" not in got["report"] and "a setting named in G6's documentation" in got["report"]
-    assert "to turn on the review-until-clean loop" in got["report"]
+    # LEAD NOTE (2026-12-05): bc07b0fe (wave 2) made the default reviewer run after the person's one source grant,
+    # so how to turn it on is now that grant, not a critic setting.
+    assert "g6_cloud_grant in the client's dialog" in got["report"]
     enveloped(got)
 
 

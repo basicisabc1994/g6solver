@@ -245,7 +245,8 @@ def test_every_physical_model_send_reaches_the_one_gate():
         ('core/confine.py', '_Bubblewrap.start'): (1, 'generic Linux containment spawn, not model selection'),
         ('core/confine.py', '_Bubblewrap._features'): (1, 'bubblewrap --help capability inspection'),
         ('core/confine.py', '_Bubblewrap._probe'): (1, 'bubblewrap containment self-test'),
-        ('cli/setup.py', 'register_clients'): (1, 'claude/codex mcp add registration, no completion prompt'),
+        ('cli/setup.py', 'register_clients'): (2, 'claude/codex mcp add registration and Codex mcp get g6 '
+                                                'existence check after a failed add; neither sends a completion prompt'),
         ('self_maintenance/usage.py', '_ran'): (1, 'allowance/status observation protocol, no model prompt'),
         ('_allowance/statusline.py', 'observe_in_worker.hand_over'): (1, 'local Python allowance observer'),
         ('_allowance/statusline.py', 'run_wrapper'): (1, 'person-configured status renderer, no model request'),
