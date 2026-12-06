@@ -716,8 +716,8 @@ def resolve_callable(tree: Tree, dotted: str, side: str) -> Target:
     owner = resolve(tree, ".".join(parts[:-1]), side)
     where = f"{'.'.join(parts[:-1])} {WHERE[side]}"
     if not isinstance(owner.node, ast.ClassDef):
-        raise Inapplicable(f"{dotted}: {where} is not a class statement of its module (G6 follows no import or "
-                           "assignment to a class)")
+        raise Inapplicable(f"{dotted}: no module {'.'.join(parts[:-1])}, and {where} is not a class statement of its "
+                           "module (G6 follows no import or assignment to a class)")
     if owner.node.decorator_list or owner.node.keywords:
         raise Inapplicable(f"{dotted}: {where} is a decorated class or one with a metaclass, whose methods G6 cannot "
                            "read from the class body")

@@ -332,10 +332,9 @@ def load(spec):
     where = os.path.realpath(getattr(found, "__file__", ""))
     if os.path.normcase(where) != os.path.normcase(wanted):
         raise RuntimeError("G6_E_OBSERVATION_UNAVAILABLE: entry point resolved outside its copied file")
-    if kind != "module":
+    if kind in ("method", "classmethod", "staticmethod"):
         return bind_member(found, spec, data.get("receiver"))
-    value = getattr(found, attribute)
-    return lambda: value
+    return getattr(found, attribute)
 # Evict the resolved module and its parents, including any same-named standard-library cache entry. The encoder,
 # writer and import machinery above are already held by the bootstrap.
 module = data["function"][1]
@@ -383,12 +382,15 @@ def resolved():
         alive.append(error)
         found[key] = None if error is None else identity(error)
     return found
-binder = load(data["function"])
+function = load(data["function"])
+# A method's binder gives what each call is made on, outside the call's own outcome: a receiver the class cannot build
+# refuses the whole observation.
+binder = function if data["function"][0] in ("method", "classmethod", "staticmethod") else None
 errors, outcomes, alive = {}, [], []
 for call in data["calls"]:
     args, kwargs = copy.deepcopy(call["args"]), copy.deepcopy(call.get("kwargs", {}))
-    # Outside the call's own outcome: a receiver the class cannot build refuses the whole observation.
-    function = binder()
+    if binder is not None:
+        function = binder()
     try:
         result = function(*args, **kwargs)
     except BaseException as exc:
