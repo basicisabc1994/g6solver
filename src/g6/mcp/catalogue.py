@@ -102,7 +102,8 @@ def _needs(field: str, rows: object) -> list[dict]:
         if isinstance(row, dict):
             out.append({k: row[k] for k in NEED_FIELDS[field] if k in row})
             if field == "outside":
-                out[-1]["command"] = _program(row.get("command"))
+                declared = row.get("catalogue_command")      # shown only when it passes the same rule
+                out[-1]["command"] = _program(declared if isinstance(declared, str) else row.get("command"))
     return out
 
 

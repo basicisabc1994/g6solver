@@ -44,6 +44,10 @@ import typing
 from pathlib import Path
 from typing import Any
 
+from returns.result import Success
+
+from g6.core.effects import effects_of
+from g6.core.refusals import missing_of
 from g6.invariants import ERROR_CODE_PATTERN
 from g6.skills.corpus import COSTS, FORMAT, PATH, PHASES
 
@@ -404,7 +408,7 @@ def _routes(tools: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 def _help_lines(registry: Any, name: str) -> list[str]:
     result = registry.invoke(name, "help")
-    value = result.unwrap() if result.__class__.__name__ == "Success" else {}
+    value = result.unwrap() if isinstance(result, Success) else {}
     said = value.get("help") if isinstance(value, dict) else None
     if isinstance(said, dict):
         return [f"{key}: {text}" for key, text in said.items()]
@@ -481,12 +485,16 @@ RUN_AT_BUILD = frozenset({
     "decision_making", "design_governance", "epistemic_integrity", "graph_reasoning", "knowledge_chunker"})
 
 
-def _fill(said: str, params: dict[str, Any], fields: dict[str, Any]) -> list[str]:
-    """The fields the agent must supply: those a refusal names (as a word, or a plural field by its singular), else
-    the template's own placeholders."""
-    named = sorted(f for f in fields if f not in ("op", "operation") and (
-        re.search(rf"\b{re.escape(f)}\b", said)
-        or (len(f) > 3 and f.endswith("s") and re.search(rf"\b{re.escape(f[:-1])}\b", said))))
+def _fill(said: str, params: dict[str, Any], fields: dict[str, Any],
+          declared: tuple[str, ...] | None = None) -> list[str]:
+    """The fields the agent must supply: those the refusal declares ``missing``; where it declares none, those it names
+    (as a word, or a plural field by its singular); else the template's own placeholders."""
+    if declared is not None:
+        named = sorted(f for f in declared if f in fields and f not in ("op", "operation"))
+    else:
+        named = sorted(f for f in fields if f not in ("op", "operation") and (
+            re.search(rf"\b{re.escape(f)}\b", said)
+            or (len(f) > 3 and f.endswith("s") and re.search(rf"\b{re.escape(f[:-1])}\b", said))))
     return named or sorted(params)
 
 
@@ -544,7 +552,7 @@ def _run_as_given(name: str, op: str, params: dict[str, Any],
         return True, [], []
     card = ran.get("warning_card") or {}
     said = " ".join(str(card.get(k, "")) for k in ("message", "why")) + " " + str(ran.get("error", ""))
-    fill = _fill(said, params, fields)
+    fill = _fill(said, params, fields, missing_of(ran))
     code = card.get("code", "") if ERROR_CODE_PATTERN.match(str(card.get("code", ""))) else "G6_E_BLOCKED"
     what = f"fill {', '.join(fill)} with your own values" if fill else "fill the fields the op needs"
     return False, [f"[{code}] {name}.{op}: the op refuses this template as given; {what} "
@@ -647,6 +655,7 @@ def _components_and_ops() -> tuple[dict[str, Any], list[dict[str, Any]]]:
                     if op in sensitive else ""),
                 "sensitive": op in sensitive, "cost": cost, "phases": phases,
                 "validated": validated, "issues": issues, "fill": fill,
+                **({"effects": list(effects)} if (effects := effects_of(module, op)) != ("unknown",) else {}),
             })
     return components, ops
 
