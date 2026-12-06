@@ -292,6 +292,9 @@ def test_off_switch_preserves_every_legacy_reply_field(recorded, monkeypatch, se
         activity["evidence_status"] = "observed_by_g6"
     expected["assessment"]["evidence_status"] = "observed_by_g6"
     expected["assessment"]["completion"]["follow_up"] = []
+    # PROPOSED LEAD NOTE 2026-12-06: 63c7bd43 adds the additive scope.selection_audit (the selection audit's lines with
+    # their kinds; empty here: nothing was selected and the audit's stand-in returns none); added here, not in it.
+    expected["assessment"]["scope"]["selection_audit"] = []
     got = patch_review.review_patch(root, task="Keep existing behavior", requirements=[],
                                     search={"propose": False})
     del got["assessment"]["scope"]["seconds"]
