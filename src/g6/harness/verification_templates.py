@@ -1377,6 +1377,16 @@ def _fail(failures, raised):
         pytest.fail("\\n".join([summary] + raised[:5]))
 """
 
+#: Lead ruling R2: an ordinary differential check loads its entry point as the 0.4.0 text did; the method dispatch is
+#: only in the text a method-bound instance compiles from.
+_ORDINARY_DIFFERENTIAL = _DIFFERENTIAL.replace(
+    '        spec = BINDINGS["function"]\n'
+    '        function = _load(spec) if spec[0] == "module" else bind_member(\n'
+    '            importlib.import_module(spec[1]), spec, BINDINGS.get("receiver"))()\n',
+    '        function = _load(BINDINGS["function"])\n', 1)
+assert _ORDINARY_DIFFERENTIAL != _DIFFERENTIAL
+
+
 def _text(ident: str, body: str) -> str:
     """A template's fixed text: the header, its id, the shared helpers, the slot for the bindings, and its body."""
     header, common = _LEGACY_HEADER, _LEGACY_COMMON
@@ -1396,7 +1406,9 @@ def compile_text(definition: TemplateDefinition, data: dict) -> str:
     literal = ascii(data)
     if ast.literal_eval(literal) != data:
         raise ValueError("the bindings do not read back as the same literal")
-    return definition.text.replace(SLOT, literal)
+    function = data.get("function")
+    method = type(function) is list and function[:1] != [] and function[0] in METHOD_KINDS
+    return (definition.method_text if method and definition.method_text else definition.text).replace(SLOT, literal)
 
 
 # --- the registry ---------------------------------------------------------------------------------------------------------
@@ -1417,6 +1429,9 @@ class TemplateDefinition:
     #: Whether its check is compiled from what a model checker finds (``g6.harness.verification_formal``), not from the
     #: instance's bindings alone.
     formal: bool = False
+    #: The fixed text a method-bound instance compiles from (``compile_text``), with the method binder and its dispatch;
+    #: "" where the template binds no method. Never part of an ordinary instance's text or identity (lead ruling R2).
+    method_text: str = ""
 
     @property
     def text_sha256(self) -> str:
@@ -1432,7 +1447,7 @@ TEMPLATES: dict[str, TemplateDefinition] = {definition.id: definition for defini
         (_CALLED, "a result is compared as JSON writes it (so 2 and 2.0 differ, and a tuple reads as a list); a "
                   "result JSON cannot write matches no stated result",
          "an error matches when the exception raised is an instance of the type named"),
-        _example, example_text(SLOT)),
+        _example, example_text(SLOT), method_text=example_text(SLOT, method=True)),
     TemplateDefinition(
         "relation.v1", REQUIREMENT_SATISFACTION,
         "a metamorphic relation holds on the caller's inputs: round trip, idempotence, invariance under a named "
@@ -1466,7 +1481,8 @@ TEMPLATES: dict[str, TemplateDefinition] = {definition.id: definition for defini
          "runs is unstable, and never a difference",
          "a difference is a counterexample when the instance's intent is preserve, and a question when it is change; "
          "a difference Z3 finds at a value the caller did not declare is a question"),
-        _differential, _text("differential.v1", "\n\n" + inspect.getsource(bind_member) + _DIFFERENTIAL)),
+        _differential, _text("differential.v1", _ORDINARY_DIFFERENTIAL),
+        method_text=_text("differential.v1", "\n\n" + inspect.getsource(bind_member) + _DIFFERENTIAL)),
     TemplateDefinition(
         "forbidden_dependency.v1", SAFETY_STRUCTURAL, "the patch adds no import that breaks a declared layer rule",
         ForbiddenBindings,

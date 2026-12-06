@@ -418,7 +418,23 @@ sink.close()
 # Ordinary portable reproductions keep the bootstrap they had, so their template identity is unchanged.
 # Limit: the bootstrap shares one interpreter with repository code, so in-process hooks installed before the load
 # (a trace or profile hook, a replaced default) are not authenticated against it.
+# Lead ruling R2 (2026-12-06): the method binder and its dispatch are in a portable bootstrap of their own that only a
+# method-bound instance compiles from; an ordinary instance's portable bootstrap is the 0.4.0 one, byte for byte, so a
+# check identity stored under 0.4.0 still matches. The runtime child (BOOTSTRAP below) still calls every kind: it is
+# part of no stored check identity. Each part left out does nothing for an ordinary entry point.
+_METHOD_PORTABLE_BOOTSTRAP = BOOTSTRAP
 _PORTABLE_BOOTSTRAP = BOOTSTRAP
+for _method_only, _ordinary in (
+        (inspect.getsource(bind_member) + '\n', ''),
+        ("spec[0] in ('module', 'method', 'classmethod', 'staticmethod')", "spec[0] == 'module'"),
+        ('    if kind in ("method", "classmethod", "staticmethod"):\n'
+         '        return bind_member(found, spec, data.get("receiver"))\n', ''),
+        ("# A method's binder gives what each call is made on, outside the call's own outcome: a receiver the class "
+         "cannot build\n# refuses the whole observation.\n"
+         'binder = function if data["function"][0] in ("method", "classmethod", "staticmethod") else None\n', ''),
+        ('    if binder is not None:\n        function = binder()\n', '')):
+    assert _PORTABLE_BOOTSTRAP.count(_method_only) == 1, _method_only
+    _PORTABLE_BOOTSTRAP = _PORTABLE_BOOTSTRAP.replace(_method_only, _ordinary)
 BOOTSTRAP = BOOTSTRAP.replace(
     'def _no_sourceless(self, fullname):\n'
     '    raise ImportError("G6_E_OBSERVATION_UNAVAILABLE: sourceless bytecode is outside the execution manifest")',
@@ -619,8 +635,10 @@ def request(data: dict) -> dict:
             **({'receiver': data['receiver']} if 'receiver' in data else {})}
 
 
-def example_text(slot: str) -> str:
+def example_text(slot: str, *, method: bool = False) -> str:
     """Portable examples use a fresh interpreter, the ordinary template's original bootstrap and the host comparison.
+    ``method``: the text a method-bound instance compiles from, with the method binder and its dispatch (lead ruling
+    R2); an ordinary instance's text is the 0.4.0 one, byte for byte.
 
     Pytest is only a convenience for displaying a reproduction. Product evidence comes from ``run`` and its
     host-owned result channel and terminal refusal, never from collection, plugins or the wrapper's pytest status.
@@ -628,10 +646,17 @@ def example_text(slot: str) -> str:
     helpers = "\n\n".join(inspect.getsource(one) for one in (
         _unique, _encoded, _fingerprint, _valid_encoding, _matches_encoding, read_frame, finish,
         _import_roots, located, request))
+    if not method:   # the two method-only parts of the helpers, as the 0.4.0 text had them
+        for method_only, ordinary in (
+                ("spec[0] in ('module', 'method', 'classmethod', 'staticmethod')", "spec[0] == 'module'"),
+                (",\n            **({'receiver': data['receiver']} if 'receiver' in data else {})}", "}")):
+            assert helpers.count(method_only) == 1, method_only
+            helpers = helpers.replace(method_only, ordinary)
     return ("import hashlib, json, struct, subprocess, tempfile, sys, os\nfrom pathlib import Path\n"
             "TEMPLATE = 'example.v1'\nBINDINGS = " + slot
             + "\nMAGIC = b'G6R1\\n'\nMAX_FRAME = 1048576\nBOOTSTRAP = "
-            + ascii(confine.CHILD_PRELUDE + _PORTABLE_BOOTSTRAP) + "\n" + helpers + '''
+            + ascii(confine.CHILD_PRELUDE + (_METHOD_PORTABLE_BOOTSTRAP if method else _PORTABLE_BOOTSTRAP))
+            + "\n" + helpers + '''
 def _check_example():
     data = located(Path.cwd(), BINDINGS)
     with tempfile.TemporaryDirectory() as own:
