@@ -183,6 +183,10 @@ ALREADY_READ = ("G6's completion loop did not run: the patch has not changed sin
                 "review was spent on it.")
 ALREADY_ENDED = ("G6's completion loop did not run: it has already ended for this task, and its report stands. Your next "
                  "prompt starts a new loop.")
+#: The state key that names the patch (its digest) the loop's model-free review read while no operating-system boundary
+#: could confine tests. A later call that finds the boundary back for that same patch reviews it again, once
+#: (``_unconfined_again``). A state without it, 0.4.0's among them, answers as it did.
+UNCONFINED_READ = "reviewed_unconfined"
 TOO_LONG = (f"the task and the patch are past the {MAX_PACK_CHARS:,} characters a review can read whole, so no reviewer was "
             "asked")
 #: A clean reply from a reviewer that was not sent every line of the task and the patch: no clean review. Under the 200
@@ -2001,6 +2005,23 @@ def _advance(repo: str | Path, task: str, base: str, session: Path, scout: Host 
             _SOURCE_STATE.reset(token)
 
 
+def _unconfined_again(repo: str | Path, base: str, state: dict) -> bool:
+    """Whether an ended loop's model-free review read its patch with no operating-system boundary (``UNCONFINED_READ``),
+    before any reviewer round started, and a boundary is now there for that same patch: then the loop reads it again,
+    once (limit-stop-rereview-after-boundary). Any other ended loop, and a state with no such key, ends as it did. A
+    repository that can no longer be read leaves the loop ended; a stop and an unconfirmed cleanup are raised."""
+    read = state.get(UNCONFINED_READ)
+    if not read or "started" in state:
+        return False
+    try:
+        root = repo_tests.checked_repo(repo)
+        return read == digest(repo_tests.diff_text(repo_tests.change(root, base))) and not proposer.boundary(root)
+    except (component_process.ExecutionInterrupted, component_process.ContainmentFailure):
+        raise
+    except (OSError, ValueError):     # a RepoRefused is a ValueError
+        return False
+
+
 def _advance_inner(repo: str | Path, task: str, base: str, session: Path, scout: Host | None, critic: LLMCaller | None,
              said: str, answered: bool, agent: str) -> Step:
     """One step, with the session held: the state is read here, so a step sees what the one before it wrote."""
@@ -2021,12 +2042,16 @@ def _advance_inner(repo: str | Path, task: str, base: str, session: Path, scout:
         newly_shared = (cloud.calling_capture() is not None and not state.get("reviews")
                         and not state.get("critic") and critic_host() is not None)
         spent = state.get("check_repairs", 0) + sum(one.get("tree") is not None for one in state.get("rounds", []))
-        if not newly_shared or spent >= MAX_REPAIRS:
+        if not newly_shared and spent < MAX_REPAIRS and _unconfined_again(repo, base, state):
+            for key in ("done", "reviewed", "stop", UNCONFINED_READ):    # read it again, now confined: once
+                state.pop(key, None)
+        elif not newly_shared or spent >= MAX_REPAIRS:
             return Step(STOP, code=state.get("code", ""), note=ALREADY_ENDED, ending=state.get("ending", ""))
-        state["check_repairs"] = spent
-        state["scout_rounds"] = state.pop("rounds", [])
-        for key in ("done", "reviewed", "stop", "started"):
-            state.pop(key, None)
+        else:
+            state["check_repairs"] = spent
+            state["scout_rounds"] = state.pop("rounds", [])
+            for key in ("done", "reviewed", "stop", "started"):
+                state.pop(key, None)
     state["agent"] = agent or state.get("agent", "")
     root = repo_tests.checked_repo(repo)
     change = repo_tests.change(root, base)
@@ -2051,7 +2076,9 @@ def _advance_inner(repo: str | Path, task: str, base: str, session: Path, scout:
         return (_review_end(root, task, base, session, state, WITHDRAWN) if state.get("reviews") else
                 Step(STOP, code=NO_PYTHON, note=NOTHING_CHANGED, ending="untested"))
     if state.get("reviewed") and "started" not in state and state["reviewed"] == digest(repo_tests.diff_text(change)):
-        return Step(STOP, note=ALREADY_READ)
+        if not _unconfined_again(repo, base, state):
+            return Step(STOP, note=ALREADY_READ)
+        state.pop(UNCONFINED_READ)       # a hook cut short after an unconfined read: read it again, now confined: once
     if not task.strip():
         return refused(NO_TASK, "G6_E_INPUT_VALIDATION", UNASKED)
     why = proposer.boundary(root)
@@ -2065,8 +2092,9 @@ def _advance_inner(repo: str | Path, task: str, base: str, session: Path, scout:
         seconds = _clock() - started
         report += (f"\n\nThe model-free patch review ran in {seconds:.1f} seconds (limit {REVIEW_S} seconds).\n"
                    + NO_BOUNDARY.format(why=why))
-        state["reviewed"] = reviewed
+        state["reviewed"] = state[UNCONFINED_READ] = reviewed
         return refused(report, ISOLATION_UNAVAILABLE, UNCONFINED, reason=NO_BOUNDARY.format(why=why))
+    state.pop(UNCONFINED_READ, None)     # from here the patch is read with the boundary
     scouts_selected = _scouts_chosen()
     critic = critic or (None if scouts_selected else critic_host())
     reviewing = critic is not None and not scouts_selected

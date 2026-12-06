@@ -177,11 +177,16 @@ None. Each must-close finding on code that ships was closed before the tag:
   be stopped over MCP. Write its `STOP` file locally instead.
 - `rc030-mustclose#stop-rereview`: Once the Stop hook's default model-free review has checked a patch, adding the
   reviewer line to the key file does not review that same patch again; the reviewer loop starts with the next change.
-- `limit-stop-rereview-after-boundary`: Where no operating-system boundary can confine tests, the Stop hook's
-  review still records the patch it read (src/g6/harness/completion_loop.py:2068). If the boundary returns in the
-  same session, the next Stop on that unchanged patch answers that a review of this session already read it
-  (:2053), so it is not reviewed again; a review starts with the next change. Checked in the code; no run with a
-  boundary lost and regained was made.
+- `limit-stop-rereview-after-boundary`: Closed in 0.5.0: a patch the Stop hook's model-free review read while no
+  operating-system boundary could confine tests is reviewed again, once, when a later Stop finds the boundary back
+  and the patch unchanged. The loop's state names that read (`reviewed_unconfined`); a state 0.4.0 wrote has no
+  such name and answers as before, and so do a boundary still missing, a changed patch and a patch first read with
+  a boundary. Checked through the Stop hook with a stand-in boundary: before the fix a later Stop of the same turn
+  answered that the loop had already ended, and one after a hook cut short in the loop's last step that a review
+  had already read the patch; a Stop after a new prompt already reviewed it again. Pinned by
+  `tests/harness/test_stop_rereview_after_boundary.py::test_a_patch_read_without_a_boundary_is_reviewed_again_once_when_the_boundary_returns` and
+  `tests/harness/test_stop_rereview_after_boundary.py::test_a_hook_cut_short_after_an_unconfined_read_reviews_the_patch_again_once_the_boundary_returns`.
+  No run with a real boundary lost and regained was made.
 
 ## Consent and cloud model calls (10)
 
