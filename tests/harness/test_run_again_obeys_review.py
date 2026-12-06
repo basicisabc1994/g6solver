@@ -330,8 +330,6 @@ OPEN: dict[tuple[str, str], str] = {
     # git rev-parse through adapters.identities -> repo_tests.checked_repo) and turn_close (the hook's changed-file
     # count, repo_tests.change), and a signal raised in them is raised again by the work's own next checkpoint (an
     # expired allowance stays expired, an unconfirmed cleanup is kept on an enclosing window, a stop is read again).
-    # review_evidence.preservation_source is NOT listed: it swallows the stop and the containment failure that
-    # repo_tests.within raises again for the Door, in review work; a product gap.
     ("model_free_probes.py", "_record_quotes"): (
         "PROPOSED 2026-12-06: f86bd287 an optional quote observation's allowance check: a stop is raised again and a "
         "containment failure is not caught (LETS_THROUGH first around the write); an expired allowance ends the "

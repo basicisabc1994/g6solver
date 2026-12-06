@@ -6,8 +6,10 @@ import hashlib
 import os
 import time
 
+from g6.core import component_process
 from g6.workforce import repo_tests
 
+LETS_THROUGH = (component_process.ExecutionInterrupted, component_process.ContainmentFailure)
 PRESERVE_ID = "g6-default-preserve"
 PRESERVE_TEXT = "The unchanged baseline checks selected for the changed Python modules still pass."
 MAX_TEST_BYTES = 1_000_000
@@ -44,6 +46,8 @@ def preservation_source(change, rel, *, deadline, authored) -> str:
 
     try:
         return repo_tests.within(max(0.0, deadline - time.monotonic()), read) or ""
+    except LETS_THROUGH:
+        raise
     except (OSError, ValueError, repo_tests.RepoRefused):
         return ""
 
