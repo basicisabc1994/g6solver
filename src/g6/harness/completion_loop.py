@@ -1547,7 +1547,7 @@ def _final_review(root: Path, task: str, base: str, session: Path | None = None,
     from g6.harness import premortem_store
     from g6.harness.review_evidence import default_preservation_enabled
     from g6.core.component_process import ContainmentFailure, ExecutionInterrupted
-    from g6.mcp import behaviour
+    from g6.mcp import review_standard
     from g6.workforce import patch_checks
 
     investigated = (_ensure_investigation(repo_tests.change(root, base), task, boundary_reason=boundary_reason)
@@ -1590,7 +1590,7 @@ def _final_review(root: Path, task: str, base: str, session: Path | None = None,
     premortem_omitted: list[dict] = []
     intent = premortem_store.load(root, task, provider=provider, disclosures=premortem_omitted)
     with session_frame.reviewing("stop"):
-        reply = behaviour.reviewed(review_patch, str(root), task,
+        reply = review_standard.reviewed(review_patch, str(root), task,
             requirements=requirements, base=base, intent=intent, reuse_checks=True,
             timeout_s=max(1, int(deadline - _clock() - reserve)), llm=caller,
             search={"propose": not bool(why), "test_adequacy": True},

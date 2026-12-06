@@ -147,6 +147,24 @@ def test_a_default_stop_reviews_each_patch_once(repo, no_model, reviewed, monkey
     assert no_model == []
 
 
+def test_the_stop_review_runs_the_functions_the_behaviour_tool_names(repo, no_model, reviewed, monkeypatch, capsys):
+    """limit-import-contract-stop-review (closed in 0.5.0): the Stop hook's review runs ``reviewed`` from
+    ``g6.mcp.review_standard``, which ``g6.mcp.behaviour`` names as its own, so the hook needs no import of the
+    behaviour tool's module (which reaches the consent dialog and, through it, the meta-harness)."""
+    from g6.mcp import behaviour, review_standard
+
+    for name in ("reviewed", "enforced", "identity_of", "bound"):
+        assert getattr(behaviour, name) is getattr(review_standard, name), name
+    real, seen = review_standard.reviewed, []
+    monkeypatch.setattr(review_standard, "reviewed", lambda *a, **k: seen.append(a[1:3]) or real(*a, **k))
+    hooked(monkeypatch, capsys, "prompt", prompt(repo))
+    edit(repo)
+    code, out, _ = hooked(monkeypatch, capsys, "stop", stop(repo))
+    assert code == 0 and json.loads(out)["systemMessage"].startswith(REPORT)
+    assert seen == [(str(repo.resolve()), "fix the parser")] and len(reviewed) == 1
+    assert no_model == []
+
+
 @pytest.mark.parametrize("line", ["", "G6_LLM_PROVIDER=openai\n", "G6_LOOP_MODE=scouts\n"])
 def test_an_agents_environment_or_another_provider_approves_no_model(repo, no_model, reviewed, monkeypatch, capsys,
                                                                      line):

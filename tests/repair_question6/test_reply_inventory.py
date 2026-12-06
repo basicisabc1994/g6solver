@@ -11,7 +11,7 @@ import pytest
 
 from g6.core import component_process
 from g6.harness import patch_report, patch_review, standard_publication
-from g6.mcp import behaviour, review_reply
+from g6.mcp import behaviour, review_reply, review_standard
 from tests.repair_question5 import renderer_68ca0eb
 from tests.repair_question5.test_rendering_differential import _without_card, strings
 from tests.repair_question6 import review_entry_68ca0eb, reviewed_68ca0eb, tool_68ca0eb, transport_68ca0eb
@@ -141,7 +141,9 @@ def test_every_review_return_keeps_historical_text(monkeypatch, text, branch):
 @pytest.mark.parametrize('text', TEXTS)
 @pytest.mark.parametrize('branch', ['unreadable', 'superseded', 'normal', 'unbound'])
 def test_queued_review_branches_keep_historical_text(monkeypatch, text, branch):
-    monkeypatch.setattr(behaviour, 'identity_of', lambda *a: None)
+    # behaviour.reviewed is review_standard.reviewed (since 0.5.0), which looks its helpers up there: the stand-ins
+    # and the frozen copy's names are that module's
+    monkeypatch.setattr(review_standard, 'identity_of', lambda *a: None)
     def enforced(*a):
         if branch == 'unreadable':
             raise behaviour.qs.StoreUnreadable(Path('store.json'), text)
@@ -150,11 +152,11 @@ def test_queued_review_branches_keep_historical_text(monkeypatch, text, branch):
             exc.args = (text,)
             raise exc
         return None
-    monkeypatch.setattr(behaviour, 'enforced', enforced)
+    monkeypatch.setattr(review_standard, 'enforced', enforced)
     def review(*a, **k):
         return {'assessment': {'report': text}} if branch == 'normal' else {'error': text}
     same(behaviour.reviewed(review, 'unused', 'task'),
-         frozen(reviewed_68ca0eb.reviewed, behaviour)(review, 'unused', 'task'))
+         frozen(reviewed_68ca0eb.reviewed, review_standard)(review, 'unused', 'task'))
 
 
 @pytest.mark.parametrize('text', TEXTS)

@@ -18,7 +18,9 @@ so the person can answer when the tool is called again. With no candidate the qu
 ``enforced`` is what ``g6_review_patch`` reads: the standard of the expectations the person confirmed for the task, or
 None when G6 asked nothing about it; a store it cannot read refuses the review rather than enforcing nothing.
 ``reviewed`` runs a queued review with the standard read when the review executes, never when it was queued, so an
-answer given while it waited is the one enforced; and it binds the reply G6 saves to the task (``task_identity``). A
+answer given while it waited is the one enforced; and it binds the reply G6 saves to the task (``task_identity``).
+Both, with ``identity_of`` and ``bound``, live in ``g6.mcp.review_standard``, which never reaches ``g6.mcp.consent``,
+so the completion loop's Stop review imports that module and not this one; this module names them as its own. A
 saved review gives candidates only when it is bound to this task and repository and its artefact digest is the digest
 of the tree the question is asked about.
 """
@@ -35,6 +37,7 @@ from g6.core.ledger import digest
 from g6.core.storage import state_path
 from g6.harness import behaviour_question as bq
 from g6.harness import question_store as qs
+from g6.mcp.review_standard import bound, enforced, identity_of, reviewed
 from g6.workforce import repo_tests
 
 WHO = "g6_confirm_behaviour"
@@ -63,25 +66,6 @@ _JOB = re.compile(r"[0-9a-f]{32}\Z")
 
 #: The refusal of a saved review that is not about the task, repository and tree the question is asked about.
 NOT_THIS_REVIEW = "G6_E_QUESTION_REVIEW_NOT_BOUND"
-
-
-def bound(reply: Any, identity: str | None) -> Any:
-    """Hold task custody outside the reply's fields; save publishes it in an independent record."""
-    from g6.mcp.review_binding import BoundReply
-
-    if identity is None or not isinstance(reply, dict) or not isinstance(reply.get("assessment"), dict):
-        return reply
-    return BoundReply(reply, identity)
-
-
-def identity_of(repo: str, task: str) -> str | None:
-    """The task's identity (``question_store.task_identity``), or None for a task or repository the review refuses."""
-    if not isinstance(task, str) or not task.strip():
-        return None
-    try:
-        return qs.task_identity(repo_tests.checked_repo(repo), task)
-    except (repo_tests.RepoRefused, OSError, ValueError):
-        return None
 
 
 def _shared(read: tuple) -> None:
@@ -371,50 +355,6 @@ async def confirm(ctx: Any, repo: str, task: str, candidates: Any = None, review
         return _reply(PENDING, reading.why, state=state, asked=asked, plan=plan, reading=reading)
     status = CONFIRMED if reading.confirms else NOT_CONFIRMED
     return _reply(status, reading.why, state=state, asked=asked, plan=plan, reading=reading, seconds=seconds)
-
-
-def enforced(repo: str, task: str) -> Any:
-    """The standard ``g6_review_patch`` enforces for this task: None when G6 asked nothing about it (or the
-    repository or task is one the review itself refuses); ``StoreUnreadable`` when its store cannot be read."""
-    if not isinstance(task, str) or not task.strip():
-        return None
-    try:
-        root = repo_tests.checked_repo(repo)
-    except (repo_tests.RepoRefused, OSError, ValueError):
-        return None
-    store = qs.TaskQuestions(qs.task_identity(root, task))
-    if not store.exists():
-        return None
-    standard = store.state().standard()
-    return standard if standard.expectations else None
-
-
-def reviewed(review: Any, repo: str, task: str, **kwargs: Any) -> Any:
-    """A queued ``g6_review_patch``, as its job runs it: the standard the person confirmed for the task read now, when
-    the review executes (``enforced``), so an answer given while it waited is the one enforced; a store G6 cannot read
-    refuses the review. The reply is bound to the task (``bound``)."""
-    from g6.harness import standard_publication
-
-    try:
-        confirmed = enforced(repo, task)
-        from g6.harness.confirmed_expectation import ExpectationStandard
-
-        identity = identity_of(repo, task)
-        # Even an unconfirmed or absent store has an admitted empty standard. Re-read it under the same guard
-        # used for confirmed publication; damage or an intervening answer refuses every successful branch.
-        store = qs.TaskQuestions(identity) if identity is not None else None
-        admitted = confirmed if confirmed is not None else ExpectationStandard()
-        from contextlib import nullcontext
-
-        guard = store.counting if store is not None else lambda _standard: nullcontext()
-        with standard_publication.observing(guard):
-            reply = review(repo, task=task, **({"confirmed": confirmed} if confirmed is not None else {}), **kwargs)
-        with guard(admitted):
-            return bound(reply, identity)
-    except qs.StoreUnreadable as exc:
-        return blocked_reply(str(exc))
-    except standard_publication.StandardSuperseded as exc:
-        return blocked_reply(str(exc))
 
 
 __all__ = ["CODES", "CONFIRMED", "HELD", "IDENTITY", "NOT_CONFIRMED", "NOT_THIS_REVIEW", "PENDING", "SPENT", "WHO",
