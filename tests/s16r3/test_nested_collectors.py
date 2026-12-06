@@ -64,7 +64,9 @@ def test_every_nested_entry_preserves_outer_origins(origin, entry, tmp_path, mon
                     jobs.close()
         elif entry == 'advance':
             monkeypatch.setattr(loop, '_load', lambda *a: {})
-            monkeypatch.setattr(loop, '_advance_inner', lambda *a: send())
+            # PROPOSED LEAD NOTE 2026-12-06: bc07b0fe passes _advance_inner's Step to completion_defaults.stop_policy,
+            # which reads step.action; the fake now returns a Step whose text is the send's answer.
+            monkeypatch.setattr(loop, '_advance_inner', lambda *a: loop.Step(loop.CONTINUE, send()))
             def invoke():
                 return loop._advance(tmp_path, 'task', 'HEAD', tmp_path, None, None, '', False, '')
         elif entry == 'prepare':
@@ -142,7 +144,11 @@ def test_code_derived_collector_entry_inventory():
     root = Path(cloud.__file__).resolve().parents[1]
     found = {path.relative_to(root).as_posix(): sites for path in root.rglob('*.py')
              if (sites := collector_sites(path.read_text(encoding='utf-8')))}
+    # PROPOSED LEAD NOTE 2026-12-06: bc07b0fe adds completion_defaults.client_scope, the Stop hook's own calling-client
+    # collector (its checked repository and task); a child collector unions with every ancestor, as entry 'collector'
+    # above shows. The lead decides whether it needs its own entry case.
     assert found == {'harness/completion_loop.py': {'prepare', '_advance'},
+                     'harness/completion_defaults.py': {'client_scope'},
                      'mcp/cloud_consent.py': {'install.ConsentEgress.on_call_tool'},
                      'metaharness/jobs.py': {'Jobs._run'}}
     assert collector_sites('def missed():\n    with alias.collect_sources():\n        pass\n') == {'missed'}

@@ -44,9 +44,13 @@ def test_observed_reply_keeps_all_base_fields_after_checked_additive_attribution
     namespace['uuid'] = patch_review.uuid
     run = patch_review._record(1, 'stated checks and extra tests', ['test_sum.py::test_sum'],
                                {'verdict': 'passed', 'passed': 1})
-    args = (SimpleNamespace(base_commit='base', files=[]), [], [], [], [run], [], [], {}, {}, [],
+    # PROPOSED LEAD NOTE 2026-12-06: 716a4b2f the reply builds additive follow-up calls from change.repo
+    # (completion.follow_up, empty here); the base reply predates them, so the fake change names a repo and the
+    # comparison sets the empty list aside, as attributed() does for the other additive leaves.
+    args = (SimpleNamespace(base_commit='base', files=[], repo='repo'), [], [], [], [run], [], [], {}, {}, [],
             'artifact', 'sum', {}, 9)
     actual = patch_review._reply(*copy.deepcopy(args))
+    assert actual['assessment']['completion'].pop('follow_up') == []
     with monkeypatch.context() as old:
         old.setattr(patch_report, 'safe_render', renderer['safe_render'])
         expected = namespace['_reply'](*copy.deepcopy(args))

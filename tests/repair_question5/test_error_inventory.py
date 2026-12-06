@@ -19,6 +19,10 @@ def test_executor_error_is_never_evidence_of_changed_bytes(tmp_path, monkeypatch
     root = repo(tmp_path)
     assert ask(root, dialog=Dialog({'choice': 'B', 'name': 'Maintainer'}))['status'] == 'confirmed'
     stated(monkeypatch)
+    # PROPOSED LEAD NOTE 2026-12-06: f86bd287 turned the model-free probes on by default; where their 2-second
+    # derivation finishes (CI runners) their runs read the copy manifest too and shift `runs`, so the planted error
+    # lands on a probe run instead of the confirmed case's. This test is about the confirmed case, so the probes are off.
+    monkeypatch.setenv('G6_W1_MODEL_FREE_PROBES', 'off')
     monkeypatch.setattr(confine, 'interpreter_paths', lambda python: ())
     monkeypatch.setattr(confine, 'plan', lambda spec, python: confine.Plan('test-boundary', '', spec))
     def broken(*args, **kwargs):

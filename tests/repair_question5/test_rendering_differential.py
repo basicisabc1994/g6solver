@@ -43,6 +43,14 @@ def _without_card(report):
 def test_every_reply_and_report_text_field_matches_frozen_renderer(tmp_path, monkeypatch, text):
     root = repo(tmp_path)
     stated(monkeypatch)
+    # PROPOSED LEAD NOTE 2026-12-06: as in repair_question6's full-reply test (its LEAD NOTEs of 2026-12-04, W5-1 and
+    # W5-2), the frozen renderer predates 0.4.0's additive review parts, so they are off here: the model-free probes
+    # (f86bd287), the advisory follow-up builder (716a4b2f, whose calls add "Cheapest next call" report lines) and the
+    # proposer default (PR #30, whose skip is listed under "Tested"). The selected-test ledger (a25c1c6a) is asserted,
+    # then set aside below.
+    from g6.harness import resolution
+    monkeypatch.setenv('G6_W1_MODEL_FREE_PROBES', 'off')
+    monkeypatch.setattr(resolution, 'build', lambda *a, **k: [])
     original = patch_review._reply
     captured = []
     def capture(*args, **kwargs):
@@ -50,7 +58,7 @@ def test_every_reply_and_report_text_field_matches_frozen_renderer(tmp_path, mon
         return original(*args, **kwargs)
     monkeypatch.setattr(patch_review, '_reply', capture)
     reply = patch_review.review_patch(root, task=TASK, requirements=[
-        *REQUIREMENTS, {'id': 'R2', 'text': text, 'checks': []}])
+        *REQUIREMENTS, {'id': 'R2', 'text': text, 'checks': []}], search={"propose": False})
     assert 'confirmed_expectations' not in reply['assessment']
     args, kwargs = captured[-1]
     bound = inspect.signature(original).bind(*args, **kwargs)
@@ -73,6 +81,11 @@ def test_every_reply_and_report_text_field_matches_frozen_renderer(tmp_path, mon
     monkeypatch.setattr(patch_review, '_one_line', old_guidance._one_line)
     monkeypatch.setattr(patch_report, 'render', old_report.render)
     frozen = original(*args, **kwargs)
+    selected = ("\n\nSelected tests (static imports; dynamic imports, plugins and importlib are not seen; "
+                "safety ceiling 10000 files to bound process overhead):\n"
+                "- `test_calc.py (imports distance 1, names)`")
+    assert reply['assessment']['report'].endswith(selected)
+    reply['assessment']['report'] = reply['assessment']['report'].removesuffix(selected)
     reply['assessment']['report'] = _without_card(reply['assessment']['report'])
     assert dict(strings(reply)) == dict(strings(frozen))
 
