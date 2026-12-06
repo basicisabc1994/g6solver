@@ -330,18 +330,26 @@ review replies stays off unless the person names a level in `G6_WORKFLOW_VIEW` o
   runs.
 - `review-lcfu2r4#R4-2`: Deleting a project whose pre-upgrade record holds only receipts removes that folder, yet the
   reply says `removed: 0` and "Nothing was deleted." It says less was deleted, never more.
-- `limit-session-observation-signals`: The session record treats any failure of an observation as missing data
-  (b868fca2, 46c2178f, e4dc0454), and four of its handlers can catch an operator stop or a failed process cleanup
-  raised inside the observation itself (src/g6/harness/session_frame.py): `bound` (:281) and `bind` (:345), which
-  each run one git command, `rev-parse --show-toplevel`, for the repository's top folder; `turn_close` (:587), whose
-  changed-file count from the Stop hook (src/g6/harness/completion_hook.py:468) lists the change with several git
-  commands; and the allowance probe `_observation_allowed` (:64). Each git command runs in its own process window.
-  Checked in the code: the work's next checkpoint raises the signal again, because a stop is read again from its
-  control, an expired allowance stays expired, and a failed cleanup stays on its window, is copied to an enclosing
-  window when there is one, and is raised by that window's next checkpoint. Not checked: whether the hook and MCP
-  callers of `bind`, `bound` and `turn_close` run inside such an enclosing window (without one, a failed cleanup in
-  their git commands is kept nowhere), a stop control that could not be read once and then reads again, and any
-  end-to-end run. A hardening review is planned for 0.5.0.
+- `limit-session-observation-signals`: Narrowed in 0.5.0. The session record treats any failure of an observation
+  as missing data (b868fca2, 46c2178f, e4dc0454). Of its four handlers that can catch an operator stop or a failed
+  process cleanup raised inside the observation itself (src/g6/harness/session_frame.py), `bind`, which runs one git
+  command, `rev-parse --show-toplevel`, for the repository's top folder, now lets both through, and the Stop hook
+  ends on them as it ends on its own work's: one line naming the signal, exit 1, and no review run after a cleanup
+  G6 could not confirm. Pinned by
+  `tests/harness/test_session_observation_signals.py::test_the_stop_hook_ends_on_a_signal_raised_while_it_binds_its_record` and
+  `tests/harness/test_session_observation_signals.py::test_bind_lets_a_stop_and_a_containment_failure_through`.
+  Still open, each for a reason read from the code and pinned in the same file: the prompt and tool hooks catch
+  what `bind` lets through where they start their observer, as a prompt's task is written after it; `bound`, whose
+  one caller is the MCP observer, which runs before the tool and outside it, so a signal let through would end the
+  call in FastMCP's own error, not G6's refusal code, and the tool would not run; `turn_close`, which runs after the
+  Stop's reply is made (its changed-file count from the Stop hook lists the change with several git commands), so a
+  raise would replace the report; and the allowance probe `_observation_allowed`, whose callers are optional
+  observations that read a signal as missing data again, while inside a window the work's next checkpoint raises
+  it again. Checked in the code: the hooks and the MCP observer run outside any process window, so no stop control
+  reaches `bind`, `bound` or `turn_close`, and a failed cleanup in the git commands of `bound` and `turn_close` is
+  kept nowhere; the review's own windows have no stop control. Checked by a test: a stop control that could not be
+  read once and then reads again is lost by the probe. Not checked: observations inside work run through the
+  workforce Door, whose window polls a stop control, and any end-to-end run.
 
 ## Tool routing, the skill and the routing instrument (27)
 

@@ -269,6 +269,11 @@ def _context(found: str, task: str, *, starting=True) -> dict:
 
 
 def _frame(event: dict, asked: dict, *, client="claude", phase="repair"):
+    """The session's record frame, or None. An operator stop or an unconfirmed process cleanup that ``bind`` lets through
+    is raised: the Stop hook ends on it as on its own work's, and the prompt and tool hooks catch it where they start their
+    observer (``_hook_entry``, ``_accepted_prompt``), as a prompt's task is written after that."""
+    from g6.core import component_process
+
     try:
         from g6.harness import session_frame as frames
         from g6.harness.workflow import policy
@@ -281,6 +286,8 @@ def _frame(event: dict, asked: dict, *, client="claude", phase="repair"):
         return frames.bind(event["session_id"], asked["repo"], asked["task"], asked["base"],
                            client="claude_code" if client == "claude" else client, phase=phase,
                            attachments=frames.INSTALL_ATTACHMENTS)
+    except (component_process.ExecutionInterrupted, component_process.ContainmentFailure):
+        raise
     except Exception:
         return None
 
