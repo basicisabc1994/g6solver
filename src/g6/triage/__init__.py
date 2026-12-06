@@ -73,9 +73,14 @@ class Triage:
         return self.posture != "auto_heal"
 
 
-def _category_of(error_type: str) -> str:
-    name = error_type.strip().rsplit(".", 1)[-1]
-    cls = getattr(builtins, name, None)
+def _category_of(error_type: object) -> str:
+    """A class or an exception by its identity; a name (a traceback's class name) by its built-in class."""
+    if isinstance(error_type, BaseException):
+        cls = type(error_type)
+    elif isinstance(error_type, type):
+        cls = error_type
+    else:
+        cls = getattr(builtins, str(error_type).strip().rsplit(".", 1)[-1], None)
     if not (isinstance(cls, type) and issubclass(cls, BaseException)):
         return "unknown"
     for base, category in _BASES:
@@ -92,10 +97,12 @@ def clamp(baseline: str, candidate: str) -> str:
     return max(baseline, candidate, key=POSTURES.index)
 
 
-def classify(error_type: str, message: str = "", traceback: str = "", *, safety_approved: bool | None = None) -> Triage:
-    """The category, a hint, and the posture; ``safety_approved=False`` (a safety check refused the fix) escalates."""
+def classify(error_type: object, message: str = "", traceback: str = "", *, safety_approved: bool | None = None) -> Triage:
+    """The category, a hint, and the posture; ``safety_approved=False`` (a safety check refused the fix) escalates.
+    ``error_type`` may be the exception itself: then its own words feed the message hints too, beside ``message``."""
     category, reasons, posture = _category_of(error_type), [], "auto_heal"
-    hinted = [c for pattern, c in _MESSAGE_HINTS if pattern.search(message)]
+    said = "\n".join(text for text in (message, str(error_type) if isinstance(error_type, BaseException) else "") if text)
+    hinted = [c for pattern, c in _MESSAGE_HINTS if pattern.search(said)]
     if category == "unknown":
         reasons.append("unknown_exception_class")
         posture = clamp(posture, "review")
