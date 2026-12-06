@@ -64,7 +64,7 @@ import time
 import uuid
 from collections.abc import Callable, Iterable, Mapping
 from contextlib import contextmanager
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -200,6 +200,8 @@ _TREE = re.compile(r"/opt/we/(?:hidden\d*_)?tree\.json")
 _PROBES = re.compile(r"/opt/we/(?:probes|hidden\d*)")
 #: Where ``verification_search`` places a check in its copy: left out of a case's name, as it says nothing of the case.
 _PLACE = re.compile(r"^.*?g6_check_[0-9a-f]{12}/")
+#: Eligible real failure types (``repo_tests._Counted.record``); assertion evidence also requires test origin.
+_ASSERTION_KINDS = ("AssertionError", "Failed")
 #: A scout's session: what it is asked, where it starts, the one folder it may write to, and its time.
 Host = Callable[[str, Path, Path, float], str]
 _SOURCE_STATE: contextvars.ContextVar[cloud.Capture | None] = contextvars.ContextVar('g6_completion_sources', default=None)
@@ -295,6 +297,8 @@ class ProbeRun:
     texts: dict[str, str]
     tail: str = ""
     boundary: str = ""     # what confined it, as the run says
+    kinds: dict[str, str] = field(default_factory=dict)   # each failed case's first failure kind (``failure_records``)
+    assertions: dict[str, bool] = field(default_factory=dict)   # all failed phases have typed test-origin evidence
 
     @property
     def ran(self) -> int:
@@ -540,7 +544,7 @@ def _read(change: repo_tests.Change, runs: Iterable[dict]) -> ProbeRun:
     finish, or tested code from outside its copy, leaves the set unusable."""
     code: int | None = 0
     origins = []
-    results, texts, tail, boundary = {}, {}, [], ""
+    results, texts, kinds, assertions, tail, boundary = {}, {}, {}, {}, [], ""
     for ran in runs:
         body, refs, _ = cloud.freeze_output(ran)
         origins.extend(refs or (cloud.UNKNOWN,))
@@ -568,12 +572,30 @@ def _read(change: repo_tests.Change, runs: Iterable[dict]) -> ProbeRun:
             tail.append(f"{verdict}: {repo_tests.NO_AUTHORITY[report.withheld[0]]}")
         full, refused = report.full, {report.full(n) for n in ran.get("os_errors", ())}
         for named, phases in report.phases.items():
-            results[_PLACE.sub("", named)] = "unknown" if named in refused else _outcome(phases)
+            key = _PLACE.sub("", named)
+            kinds.pop(key, None)
+            assertions.pop(key, None)
+            results[key] = "unknown" if named in refused else _outcome(phases)
         if report.collection_errors:
             code = None
             results.update({_PLACE.sub("", node): "unknown" for node in report.collection_errors})
         texts.update({_PLACE.sub("", full(named)): text for named, text in (ran.get("failure_messages") or {}).items()})
-    return cloud.bind_output(ProbeRun(code, results, texts, "\n".join(tail), boundary),
+        # the typed records of the validated report (``report.wire()`` above), never the run's printed words
+        for named, found in (ran.get("failure_records") or {}).items():
+            # A valid report holds one record per failed phase. The case is an assertion only when every failed
+            # phase's record is one: a crash in any phase (a teardown's beside a call's assertion) is the case's kind,
+            # never hidden by the phase that failed first.
+            failed = [when for when in ("setup", "call", "teardown")
+                      if report.phases.get(full(named), {}).get(when) == "failed"]
+            assertions[_PLACE.sub("", full(named))] = bool(failed) and all(
+                any(record["when"] == when and record["kind"] in _ASSERTION_KINDS
+                    and record.get("assertion_from_test") is True for record in found) for when in failed)
+            failed += ["collect"]
+            found_kinds = [record["kind"] for when in failed for record in found if record["when"] == when]
+            kind = next((k for k in found_kinds if k not in _ASSERTION_KINDS), found_kinds[0] if found_kinds else None)
+            if kind is not None:
+                kinds[_PLACE.sub("", full(named))] = kind
+    return cloud.bind_output(ProbeRun(code, results, texts, "\n".join(tail), boundary, kinds, assertions),
                              cloud.boundary_sources(carried=origins))
 
 
@@ -616,7 +638,9 @@ def _gate(tree: Path, got: ProbeRun) -> list[str]:
     def cases(test: str) -> list[str]:
         return [v for k, v in got.results.items() if k.rsplit("::", 1)[-1].split("[")[0] == test]
 
-    crashed = sum(v == "error" or (v == "failed" and not re.match(r"assert|AssertionError|Failed", got.texts.get(k, "")))
+    # A failure is an assertion only by its typed record (``ProbeRun.assertions``), never by its message's words; a
+    # missing record or origin field (a report from an older bootstrap) establishes no assertion.
+    crashed = sum(v == "error" or (v == "failed" and not got.assertions.get(k, False))
                   for k, v in got.results.items())
     return scout_gate(tree.read_text(encoding="utf-8", errors="replace") if tree.is_file() else "",
                       exit_code=2 if got.exit is None else got.exit, collected=len(cases("test_cross")), broken=crashed,

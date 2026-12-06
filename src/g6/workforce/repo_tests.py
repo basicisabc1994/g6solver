@@ -100,6 +100,7 @@ from g6.core.errors import ISOLATION_UNAVAILABLE
 # A path git names is a ``GitName``, put into text only by ``shown_name`` (re-exported here, where it always was)
 from g6.core.git_name import _ESCAPED, _UNESCAPED, GitName, GitNameAsText, _octal, shown, shown_name, unquoted_name  # noqa: F401
 from g6.core.outside import find_program
+from g6.core.xml import read_xml
 from g6.workforce import receipt_store, verify
 
 DEFAULT_TIMEOUT_S = 300
@@ -387,6 +388,12 @@ REPORT_FIELDS = {
                                    for phases in nodes.values() for phase, reading in phases.items())),
     "environment_control": ReportField({str: str}, {}, "G6's independent environmental control",
                                         "runner_start OS error or same-confinement git control; never pytest text"),
+    "failure_records": ReportField(
+        {str: [{"when": str, "kind": str, "module": str, "file": str, "assertion_from_test": bool}]}, {},
+        "one typed record per failed report, from the exception object", "four identity fields and optional test origin",
+        predicate=lambda value: all(set(record) in ({"when", "kind", "module", "file"},
+                                                   {"when", "kind", "module", "file", "assertion_from_test"})
+                                    for records in value.values() for record in records)),
     "probe_observations": ReportField((list, str, type(None)), None, "G6 probe payload or its read error",
                                       "bounded exact JSON input/output pairs, or an error or no payload",
                                       predicate=_payload_shape),
@@ -652,6 +659,24 @@ class RunReport:
         return found
 
 
+def _records_on_failures(records: object, phases: Mapping[str, PhaseRecord], collection_failures: set[str]) -> bool:
+    """Whether every typed failure record (``failure_records``) stands on a failure: a test's on a phase its outcomes
+    record as failed, a collection error's (``collect``) on a collection failure the report lists (a failure message
+    for a node that ran no phase). A record on a phase that passed (or a phase never recorded), or a collection error's
+    with no such failure, makes the whole report unknown, never a reading of that test."""
+    if records is None:
+        return True   # absent
+    if not REPORT_FIELDS["failure_records"].accepts(records):
+        return False  # malformed: the report is unreadable, and no member of it is used as a key
+    # pytest hands one failed report per phase to the hook, so a phase has at most one record: a second one, of
+    # whatever kind, is not the producer's and could hide a crash behind an assertion
+    if any(len(found) != len({record["when"] for record in found}) for found in records.values()):
+        return False
+    return all((record["when"] == "collect" and node in collection_failures)
+               or (node in phases and phases[node].get(record["when"]) == "failed")
+               for node, found in records.items() for record in found)
+
+
 def read_report(raw: object) -> RunReport:
     """The only raw per-test report reader: one failure makes the whole unknown."""
     if type(raw) is RunReport:
@@ -732,6 +757,7 @@ def read_report(raw: object) -> RunReport:
             consistent &= type(value[name]) is int and value[name] == count
     messages = set(value.get("failure_messages", {})) | set(value.get("messages", {})) if typed else set()
     collection_failures = messages - set(phases)
+    consistent &= _records_on_failures(value.get("failure_records"), phases, collection_failures)
     consistent &= not (collection_failures & collected) and not ((messages & set(phases)) - phase_failures)
     consistent &= not any(parent == "" or report_covers(parent, node)
                           for parent in collection_failures for node in collected)
@@ -2205,7 +2231,9 @@ _RETURN_HEAD, _RETURN_TAIL = 2048, 6144
 #: exit code 0 is not read as a pass (review I3), and the message of each failure, a collection's included, in full
 #: (``failure_messages``: pytest's summary line is cut to the terminal's width); and each test or file whose failure was
 #: an operating-system error, or was raised from or during one (``os_errors``: read from the exception objects, their
-#: ``__cause__`` and ``__context__``, never from text the code printed; reviewer B's B2). Another turns pytest's "fd"
+#: ``__cause__`` and ``__context__``, never from text the code printed; reviewer B's B2); and for each failed report one
+#: typed record read from the exception object pytest hands it (``failure_records``: the phase, the kind, the module an
+#: import error names, the file a syntax error names or else the innermost frame's file). Another turns pytest's "fd"
 #: capture, its default, into "sys" before
 #: capturing starts: "fd" opens the null device for standard input, which a Windows AppContainer may be refused
 #: (``truth.CAPTURE``); a capture the repository's own options chose otherwise (``-s``) stays. A third, as the
@@ -2342,8 +2370,135 @@ class _Counted:
             setattr(self, name, callback)
         for name in names:
             setattr(self, name, copy(records[name]))
+        self.records = {}
     def pytest_sessionstart(self, session):
         self.session = session
+    @staticmethod
+    def _assertion_helpers():
+        # Snapshot actual helper code before repository tests run. Names and paths supplied by a frame do not
+        # make it a pytest/unittest helper. Keep code objects alive and compare by identity, not code equality.
+        import importlib, sys, types, unittest, pytest
+        modules = [importlib.import_module(pytest.fail.__module__),
+                   importlib.import_module(pytest.raises.__module__), unittest.case, unittest.util]
+        # Some pytest versions re-export raises while its context manager lives in the other assertion module.
+        modules += [sys.modules[name] for name in ("_pytest.raises", "_pytest.python_api") if name in sys.modules]
+        codes, seen = [], set()
+        def code(value):
+            if id(value) not in seen:
+                seen.add(id(value))
+                codes.append(value)
+                for child in value.co_consts:
+                    if type(child) is types.CodeType:
+                        code(child)
+        def visit(value, namespace):
+            if type(value) in (staticmethod, classmethod):
+                visit(value.__func__, namespace)
+            elif type(value) is property:
+                for child in (value.fget, value.fset, value.fdel):
+                    visit(child, namespace)
+            elif type(value) is types.FunctionType and value.__globals__ is namespace:
+                code(value.__code__)
+            elif issubclass(type(value), type) and vars(value).get("__module__") == namespace["__name__"]:
+                if id(value) not in seen:
+                    seen.add(id(value))
+                    for child in vars(value).values():
+                        visit(child, namespace)
+        for module in modules:
+            namespace = vars(module)
+            for value in namespace.values():
+                visit(value, namespace)
+            # A callable wrapper may retain the actual raising function only in its instance dictionary.
+            for entry in (pytest.fail, pytest.raises):
+                for value in getattr(entry, "__dict__", {}).values():
+                    visit(value, namespace)
+        # Older raises context managers delegate message matching to this assertion method outside those modules.
+        code(pytest.ExceptionInfo.match.__code__)
+        return tuple(codes)
+    @staticmethod
+    def _test_origin(node, error, helpers):
+        import os
+        def canonical(path):
+            return os.path.normcase(os.path.realpath(path))
+        def inside(path, top):
+            try:
+                return os.path.commonpath((path, top)) == top
+            except ValueError:  # paths on different drives have no common root
+                return False
+        test_file = getattr(node, "path", None)
+        if test_file is None:
+            return False
+        test_file = canonical(test_file)
+        root = getattr(getattr(node, "config", None), "rootpath", None)
+        root = canonical(root) if root is not None else None
+        test_tree, conftests = None, set()
+        if root is not None and inside(test_file, root):
+            # Only a test-only subtree containing this collected file owns sibling helpers. A root-level test
+            # does not turn the repository into test code. Resolving paths also excludes helpers linked out.
+            relative = os.path.relpath(test_file, root).split(os.sep)
+            for index, part in enumerate(relative[:-1]):
+                if part in ("test", "tests"):
+                    test_tree = os.path.join(root, *relative[:index + 1])
+                    break
+            parent = os.path.dirname(test_file)
+            while inside(parent, root):
+                conftests.add(os.path.join(parent, "conftest.py"))
+                if parent == root:
+                    break
+                parent = os.path.dirname(parent)
+        started = False
+        frame = getattr(error, "__traceback__", None)
+        while frame is not None:
+            actual = frame.tb_frame.f_code
+            filename = canonical(actual.co_filename)
+            installed = bool({"site-packages", "dist-packages"} & set(filename.split(os.sep)))
+            owned = (filename == test_file or filename in conftests or
+                     (test_tree is not None and inside(filename, test_tree) and not installed))
+            if owned:
+                started = True
+            elif started:
+                # No later test callback can erase an implementation frame. Installed assertion helpers may
+                # live in a virtual environment inside the repository; its implementation files may not.
+                if root is not None and inside(filename, root) and not installed:
+                    return False
+                if not any(actual is helper for helper in helpers):
+                    return False
+            frame = frame.tb_next
+        return started
+    @staticmethod
+    def record(node, report, error, _assertion=__import__("builtins").AssertionError,
+               _failed=__import__("pytest").fail.Exception, _helpers=_assertion_helpers.__func__()):
+        # Every class question here is asked of the object's real type and its real MRO (``issubclass`` on
+        # ``type(...)``), never through ``isinstance``, which an exception's overridable ``__class__`` answers.
+        def real(value, classes):
+            classes = tuple(c for c in (classes if type(classes) is tuple else (classes,)) if isinstance(c, type))
+            return bool(classes) and issubclass(type(value), classes)
+        # pytest wraps a test module's import or syntax error in its own CollectError and prints only that cause
+        shown = error
+        if real(error, getattr(node, "CollectError", ())):
+            shown = error.__cause__ if real(error.__cause__, (ImportError, SyntaxError)) else None
+        module = shown.name if real(shown, ImportError) and type(shown.name) is str else ""
+        if real(shown, SyntaxError):
+            place = shown.filename if type(shown.filename) is str else ""
+        else:
+            frame = getattr(shown, "__traceback__", None)
+            while frame is not None and frame.tb_next is not None:
+                frame = frame.tb_next
+            place = frame.tb_frame.f_code.co_filename if frame is not None else ""
+        # The two assertion kinds go by the real type, never the class's name: pytest's own fail exception is read
+        # from the running pytest. Any other class that shares one of their names is named in full, so it never
+        # reads as an assertion.
+        kind = type(error).__name__
+        if real(error, _assertion):
+            kind = "AssertionError"
+        elif real(error, _failed):
+            kind = "Failed"
+        elif kind in ("AssertionError", "Failed"):
+            kind = f"{type(error).__module__}.{type(error).__qualname__}"
+        # An assertion needs an entirely test-owned path from the test entry to the raise. Capture the real
+        # types and standard helper code at recorder definition, before repository tests can replace them.
+        from_test = kind in ("AssertionError", "Failed") and _Counted._test_origin(node, error, _helpers)
+        return {"when": str(getattr(report, "when", "")), "kind": kind, "module": module, "file": place,
+                "assertion_from_test": from_test}
     def pytest_exception_interact(self, node, call, report):
         exception = getattr(getattr(call, "excinfo", None), "value", None)
         diagnosis = self.git_error(exception, report.nodeid)
@@ -2358,11 +2513,19 @@ class _Counted:
             self.unbound_git_errors.add(report.nodeid)
             self.git_errors.pop(report.nodeid, None)
         error, seen = getattr(getattr(call, "excinfo", None), "value", None), set()
+        # A subtest's failure is its parent's subtest count (``subtests``), not a phase of its own: it gets no record,
+        # which would otherwise stand on a phase that passed (or repeat one) and make the whole report unknown.
+        context = getattr(report, "context", None)
+        subtest = (type(report).__name__ == "SubtestReport" or
+                   hasattr(context, "msg") or hasattr(context, "kwargs"))
+        if error is not None and getattr(report, "failed", False) and not subtest:
+            self.records.setdefault(report.nodeid, []).append(self.record(node, report, error))
         while error is not None and id(error) not in seen:
             seen.add(id(error))
-            if isinstance(error, ModuleNotFoundError) and type(error.name) is str:
+            # by the real type, as ``record`` reads it: an overridden ``__class__`` names no missing module
+            if issubclass(type(error), ModuleNotFoundError) and type(error.name) is str:
                 self.missing_modules.add(error.name)
-            if isinstance(error, OSError):
+            if issubclass(type(error), OSError):
                 self.os_errors.add(report.nodeid)
                 break
             error = error.__cause__ or error.__context__
@@ -2490,7 +2653,8 @@ class _Counted:
                        "environment_observations": records["environment_observations"],
                        "os_errors": sorted(self.os_errors), "missing_modules": sorted(self.missing_modules),
                        "not_found_ids": sorted(self.not_found_ids),
-                       "collection_stopped": self.collection_stopped}
+                       "collection_stopped": self.collection_stopped,
+                       "failure_records": self.records}
             if self.subtests:
                 payload["subtests"] = self.subtests
             if records["git_errors"]:
@@ -3044,22 +3208,109 @@ def _blame(problem: ElementTree.Element, repo: Path, roots: tuple[Path, ...], *,
     return "inside" if _file_here(places[-1].group(1) or places[-1].group(2), repo) else "outside"
 
 
-def _counts(report: Path, repo: Path, roots: tuple[Path, ...]) -> dict[str, int] | None:
+def _failure_records(counted: Path) -> dict[str, list[dict[str, str]]]:
+    """The bootstrap's typed failure records (``_Counted.record``), by node id; {} when its file is missing, cannot be
+    read or does not hold them in their declared type."""
+    try:
+        raw = json.loads(counted.read_text(encoding="utf-8"), object_pairs_hook=_report_object)
+    except (OSError, ValueError, RecursionError, MemoryError):
+        return {}
+    records = raw.get("failure_records") if type(raw) is dict else None
+    return records if REPORT_FIELDS["failure_records"].accepts(records) else {}
+
+
+def _placed(record: dict[str, str], repo: Path, roots: tuple[Path, ...]) -> str:
+    """``_blame``'s answer for one failed report, read from its typed record (``_Counted.record``) in place of the
+    report's text: the module an import error names decides first; a failure in a test that ran is "inside"; a
+    collection error is placed by the file the record names, and is "" when it names none."""
+    if record["module"]:
+        return "inside" if _module_here(record["module"], roots) else "outside"
+    if record["when"] != "collect":
+        return "inside"
+    if not record["file"]:
+        return ""
+    return "inside" if _file_here(record["file"], repo) else "outside"
+
+
+def _junit_case(node: str) -> tuple[str, str]:
+    """The testcase pytest's JUnit report writes for node id ``node`` (its ``mangle_test_address``): the file's path
+    dotted, less ``.py``, then the classes, as ``classname``; the last name, its parameters kept whole, as ``name``.
+    Two node ids can share one (``a/b.py::t`` and ``a.b.py::t``): their records are then read together."""
+    path, bracket, params = node.partition("[")
+    names = path.split("::")
+    names[0] = re.sub(r"\.py$", "", names[0].replace("/", "."))
+    names[-1] += bracket + params
+    return ".".join(names[:-1]), names[-1]
+
+
+def _junit_prefix(keys: Iterable[tuple[str, str]], cases: Iterable[tuple[str, str]]) -> str | None:
+    """The prefix the run's ``--junit-prefix`` put before every testcase's classname, read from the report itself: the
+    one prefix (none, "", among them) that puts every record's testcase in the report, the candidates being none and
+    each part before ``.classname`` (or the whole classname of a collection error's testcase, whose own is empty).
+    ``None`` when the prefix is unknown: no candidate fits, or more than one does (``ci/test_a.py`` beside
+    ``test_a.py`` under prefix ``ci``), and then no record binds to any testcase."""
+    keys, cases = set(keys), set(cases)
+    found = {""}
+    for cls, name in keys:
+        found |= {case_cls if not cls else case_cls[:-len(cls) - 1] for case_cls, case_name in cases
+                  if case_name == name and (not cls or case_cls.endswith("." + cls))}
+    fits = [prefix for prefix in sorted(found)
+            if {((f"{prefix}.{cls}" if cls else prefix) if prefix else cls, name) for cls, name in keys} <= cases]
+    return fits[0] if len(fits) == 1 else None
+
+
+#: The phase of one ``<failure>`` or ``<error>`` pytest's JUnit writer puts in a testcase (``LogXML``): a call's failure
+#: is a ``failure``; a set-up's or tear-down's error names its phase first; a collection error is marked as one.
+def _junit_phase(problem: ElementTree.Element) -> str:
+    message = problem.get("message") or ""
+    if problem.tag == "failure":
+        return "call"
+    if message == "collection failure":
+        return "collect"
+    for phase in ("setup", "teardown"):
+        if message.startswith(f"failed on {phase} with "):
+            return phase
+    return ""
+
+
+#: JUnit-sized limits on pytest's report (``_counts``): far above a large suite's report (150,000 tests write about
+#: 7 MB and 300,000 elements; a failure's text is not cut), so no suite that passed is made impossible to pass, and
+#: still a bound on what one run can make G6 hold.
+JUNIT_BYTES = 1024 * 1024 * 1024
+JUNIT_ELEMENTS = 10_000_000
+
+
+def _counts(report: Path, repo: Path, roots: tuple[Path, ...],
+            records: dict[str, list[dict[str, str]]] | None = None) -> dict[str, int] | None:
     """pytest's own tallies from its JUnit report, or None when it wrote none that can be read. One outcome per test
     (its ``<testcase>`` elements, by class and name: pytest writes a second one for a test that failed and then
     errored in its teardown): a failure, else an error, else a skip, else a pass (review I1; a test interrupted before
     its result also has one, with nothing in it: ``run`` takes those off the passes). Also: ``collection``, the
     collection errors, and ``placed``, those whose module or file was read; ``outside``, the failed tests whose every
-    failure and error comes from outside the repository (``_blame``)."""
+    failure and error comes from outside the repository. Where those come from is read from the bootstrap's typed
+    failure records (``records``: ``_placed``), each counted against the testcase its node id is written as
+    (``_junit_case``, behind the run's own ``--junit-prefix``: ``_junit_prefix``), so both sides count in the report's
+    identity space. A record places only the failure or error of its own phase (``_junit_phase``); every other one
+    (a run whose record holds none, a prefix the report leaves unknown, a phase pytest failed without an exception,
+    such as a strict XPASS) is read from the report's text by ``_blame``, as before the records, so an unknown
+    placement is never weaker than that reading and an own failure in any phase keeps the testcase inside. The report
+    is read with no document type (so no entity is ever expanded) and within ``JUNIT_BYTES`` and ``JUNIT_ELEMENTS``;
+    past them, or unparseable, its tallies are unread (None: never a pass)."""
     try:
-        root = ElementTree.parse(report).getroot()
-    except (OSError, ElementTree.ParseError):
+        root = read_xml(report, limit=JUNIT_BYTES, elements=JUNIT_ELEMENTS)
+    except (OSError, ValueError):
         return None
     tests: dict[tuple[str, str], list[ElementTree.Element]] = {}
     for case in root.iter("testcase"):
         tests.setdefault((case.get("classname") or "", case.get("name") or ""), []).extend(case)
     total = dict.fromkeys(("tests", "passed", "failures", "errors", "skipped", "collection", "placed", "outside"), 0)
-    for children in tests.values():
+    keys = {node: _junit_case(node) for node in records or {}}
+    prefix = _junit_prefix(keys.values(), tests)
+    reached: dict[tuple[str, str], list[dict[str, str]]] = {}
+    for node, (cls, name) in keys.items() if prefix is not None else ():
+        key = ((f"{prefix}.{cls}" if cls else prefix) if prefix else cls, name)
+        reached.setdefault(key, []).extend(records[node])
+    for case, children in tests.items():
         failures = [child for child in children if child.tag == "failure"]
         errors = [child for child in children if child.tag == "error"]
         skipped = [child for child in children if child.tag == "skipped"]
@@ -3070,8 +3321,13 @@ def _counts(report: Path, repo: Path, roots: tuple[Path, ...]) -> dict[str, int]
             total["skipped" if skipped else "passed"] += 1
             continue
         total["failures" if failures else "errors"] += 1
-        blames = {_blame(problem, repo, roots, collection=collection) for problem in failures + errors}
         total["collection"] += collection
+        blames = set()
+        for problem in failures + errors:
+            phase = _junit_phase(problem)
+            own = [record for record in reached.get(case, ()) if phase and record["when"] == phase]
+            blames |= ({_placed(record, repo, roots) for record in own} if own
+                       else {_blame(problem, repo, roots, collection=collection)})
         total["placed"] += collection and "" not in blames
         total["outside"] += blames == {"outside"}
     return total
@@ -3269,6 +3525,7 @@ def _progress(counts: dict[str, int], counted: Path) -> dict:
             "os_errors": found.get("os_errors", []),
             "missing_modules": found.get("missing_modules", []), "not_found_ids": found.get("not_found_ids", []),
             "collection_stopped": found.get("collection_stopped"),
+            "failure_records": found.get("failure_records", {}),
             "skipped": max(0, counts.get("skipped", 0) - subtest_skips),
             "passed": max(0, counts.get("passed", 0) + subtest_skips - max(0, started - finished))}
 
@@ -3916,6 +4173,7 @@ def _run(repo: Path, tests: list[str], *, roots: tuple[str, ...], timeout_s: int
                    if "environment_observations" in tally else {}),
                 "os_errors": list(tally.get("os_errors") or []),
                 "missing_modules": list(tally.get("missing_modules") or []),
+                "failure_records": tally.get("failure_records") or {},
                 "not_found_ids": list(tally.get("not_found_ids") or []),
                 "probe_observations": probe_observations(output),
                 "collection_stopped": tally.get("collection_stopped"),
@@ -3994,7 +4252,8 @@ def _run(repo: Path, tests: list[str], *, roots: tuple[str, ...], timeout_s: int
             return {**found, "said": SAID["could_not_start"].format(error=type(exc).__name__),
                     "environment_checks": ids if control else [], "environment_control": control}
         else:
-            output, counts = _output(log), _counts(report, repo, tuple(Path(entry) for entry in entries))
+            output, counts = _output(log), _counts(report, repo, tuple(Path(entry) for entry in entries),
+                                                    _failure_records(counted))
             progress = _progress(counts or {}, counted)
             hints = environment_failure.candidates(progress.get("failure_messages") or {}) if not collect_only else {}
             observed = progress.pop("git_errors", {}) if not collect_only else {}
