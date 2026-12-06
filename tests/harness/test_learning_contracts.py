@@ -28,12 +28,15 @@ def _lead_learning_allowed(monkeypatch):
     from g6.harness import outcome_history
     monkeypatch.setattr(outcome_history, "learning_reason", lambda: "")
 
-def test_resolution_serializes_compiler_source_without_custody():
+def test_resolution_serializes_compiler_source_without_custody(tmp_path):
     source = ExecutableSource('def test_edge(): pass\n', {'kind': 'example'})
+    # PROPOSED LEAD NOTE 2026-12-06: f0fa29c8 validates a follow-up's proposed check and its placement before
+    # suggesting the call, so the reproduction names the file it ran (as a real one does) and the repository is a
+    # folder of the test's own, as in tests/harness/test_resolution_wiring.py.
     assessment = {'requirements': [], 'completion': {'defects_reproduced': {'proposed_checks': [
         {'result': 'counterexample', 'requirement': 'R', 'check': 'edge', 'evidence_class': 'defect',
-         'reproduction': {'text': source}}]}}}
-    got = resolution.build(assessment, repo='fixture', task='keep behavior')
+         'reproduction': {'text': source, 'node': 'tests/test_edge.py::test_edge'}}]}}}
+    got = resolution.build(assessment, repo=str(tmp_path), task='keep behavior')
     text = got[0]['cheapest_check']['arguments']['proposed_checks'][0]['source']
     assert type(text) is str and text == source
     assert assessment['completion']['defects_reproduced']['proposed_checks'][0]['reproduction']['text'] is source

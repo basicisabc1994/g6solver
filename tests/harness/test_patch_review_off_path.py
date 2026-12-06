@@ -65,7 +65,16 @@ def _golden() -> dict:
                          ids=["as-the-trial-calls", "intent-none", "proposed-checks-none", "proposed-checks-empty",
                               "template-instances-none", "template-instances-empty", "search-none", "propose-false"])
 def test_with_search_off_and_no_intent_every_decided_field_is_unchanged(bwrap_backend, extra):
-    assert replies(**extra) == _golden()
+    # PROPOSED LEAD NOTE 2026-12-06: a25c1c6a ("record selection rules", bounded by 43192948) lists the touched-test
+    # selection rules ("Selection uses static Python imports and stem matches; ...") as one unknown in every review that
+    # selects tests; the golden predates it. Explained here, not absorbed: the golden file is unchanged, and each case
+    # that reaches selection (all but the refused stale artifact) expects that one unknown more (seen in a bubblewrap
+    # run on Linux, with the model-free probes on and off alike).
+    expected = _golden()
+    for name, found in expected.items():
+        if name != "stale-artifact":
+            found["unknowns"] += 1
+    assert replies(**extra) == expected
 
 
 def test_the_golden_file_records_the_trials_expected_outcomes():

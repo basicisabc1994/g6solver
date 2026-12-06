@@ -28,7 +28,7 @@ def _static():
 
 
 @pytest.mark.parametrize("kind", ["static", "test", "mixed", "empty"])
-def test_internal_observations_keep_their_attribution_and_actual_reproduction(kind):
+def test_internal_observations_keep_their_attribution_and_actual_reproduction(kind, tmp_path):
     static = _static() if kind in {"static", "mixed"} else None
     runs = [_record(1, "stated checks and extra tests", ["tests/test_sum.py::test_sum"],
                     {"verdict": "failed", "failed": 1})] if kind in {"test", "mixed"} else []
@@ -38,8 +38,11 @@ def test_internal_observations_keep_their_attribution_and_actual_reproduction(ki
         defects.append({"code": "check_failed", "node": "tests/test_sum.py::test_sum", "detail": "sum failed"})
     prepared = Prepared(structural=[static], activities=[static["activity"]]) if static else None
     reasons = [{"stage": "tier_1", "code": one["code"], "detail": one["detail"]} for one in defects]
+    # PROPOSED LEAD NOTE 2026-12-06: 716a4b2f builds every reply's follow-up calls from change.repo
+    # (resolution.build), so the stand-in change names a repository folder of its own.
     assessment = _reply(
-        SimpleNamespace(base_commit="base", files=["shop/core.py"]), [], reasons, [], runs, [], [], {}, {}, [],
+        SimpleNamespace(base_commit="base", files=["shop/core.py"], repo=tmp_path), [], reasons, [], runs, [], [],
+        {}, {}, [],
         "artifact", "", {}, time.monotonic(), defects=defects, prepared=prepared,
     )["assessment"]
     assert assessment["evidence_status"] == ("asserted" if kind == "empty" else "observed_by_g6")

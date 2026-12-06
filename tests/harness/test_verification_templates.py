@@ -39,6 +39,17 @@ from g6.workforce import mutation_check, repo_tests
 
 pytestmark = pytest.mark.usefixtures("declared_mcp_grants")
 
+
+@pytest.fixture(autouse=True)
+def _model_free_probes_off(monkeypatch):
+    # PROPOSED LEAD NOTE 2026-12-06: f86bd287 turns G6's own model-free probes on by default; they derive their own
+    # differential.v1 instance and run it through the compiled-check runner these tests record, wherever the machine
+    # derives it inside its 2-second bound (CI does; a loaded machine times out). These tests are about the caller's
+    # templates, so the probes are held with the explicit off, as test_model_free_review.py's historical comparison is
+    # (W5-1); tests/harness/test_model_free_*.py cover the probes.
+    monkeypatch.setenv("G6_W1_MODEL_FREE_PROBES", "off")
+
+
 TEMPLATE_IDS = ("example.v1", "relation.v1", "access_rule.v1", "differential.v1", "forbidden_dependency.v1")
 
 # --- development fixtures: five kinds of application, each with a base commit and a patch that plants a defect --------
