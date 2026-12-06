@@ -38,7 +38,7 @@ def test_internal_observations_keep_their_attribution_and_actual_reproduction(ki
         defects.append({"code": "check_failed", "node": "tests/test_sum.py::test_sum", "detail": "sum failed"})
     prepared = Prepared(structural=[static], activities=[static["activity"]]) if static else None
     reasons = [{"stage": "tier_1", "code": one["code"], "detail": one["detail"]} for one in defects]
-    # PROPOSED LEAD NOTE 2026-12-06: 716a4b2f builds every reply's follow-up calls from change.repo
+    # LEAD NOTE 2026-12-06: 716a4b2f builds every reply's follow-up calls from change.repo
     # (resolution.build), so the stand-in change names a repository folder of its own.
     assessment = _reply(
         SimpleNamespace(base_commit="base", files=["shop/core.py"], repo=tmp_path), [], reasons, [], runs, [], [],

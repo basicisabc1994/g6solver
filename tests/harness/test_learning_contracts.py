@@ -30,7 +30,7 @@ def _lead_learning_allowed(monkeypatch):
 
 def test_resolution_serializes_compiler_source_without_custody(tmp_path):
     source = ExecutableSource('def test_edge(): pass\n', {'kind': 'example'})
-    # PROPOSED LEAD NOTE 2026-12-06: f0fa29c8 validates a follow-up's proposed check and its placement before
+    # LEAD NOTE 2026-12-06: f0fa29c8 validates a follow-up's proposed check and its placement before
     # suggesting the call, so the reproduction names the file it ran (as a real one does) and the repository is a
     # folder of the test's own, as in tests/harness/test_resolution_wiring.py.
     assessment = {'requirements': [], 'completion': {'defects_reproduced': {'proposed_checks': [

@@ -150,7 +150,7 @@ def test_review_forwards_host_session_inside_opt_in_guard(monkeypatch, enabled):
     monkeypatch.delenv("G6_W1_REVIEW", raising=False)
     function = next(n for n in ast.parse(inspect.getsource(patch_review)).body
                     if isinstance(n, ast.FunctionDef) and n.name == "_assess")
-    # PROPOSED LEAD NOTE 2026-12-06: cc88b5f2 sizes the stage's room by the retained checks too and builds the reply,
+    # LEAD NOTE 2026-12-06: cc88b5f2 sizes the stage's room by the retained checks too and builds the reply,
     # which reads the stage's notes, in one statement; the seam is the stage's guard, so the reply statement is left out.
     body = [n for n in function.body if any(
         isinstance(child, ast.Name) and child.id in {"mf", "model_free_probes"} or

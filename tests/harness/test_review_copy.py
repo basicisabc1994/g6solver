@@ -33,7 +33,7 @@ from tests.workforce.test_repo_tests import git, make_repo
 
 @pytest.fixture
 def rig(source_rig, monkeypatch):  # noqa: F811 - the fixture it builds on
-    # PROPOSED LEAD NOTE 2026-12-06: 50c392ae passes boundary_reason= to completion_loop._final_review, and 6f5fe381
+    # LEAD NOTE 2026-12-06: 50c392ae passes boundary_reason= to completion_loop._final_review, and 6f5fe381
     # passes session= whenever the probes are enabled, which f86bd287 makes the default; the source rig's stand-in
     # takes positional arguments only, so it takes both here.
     monkeypatch.setattr(loop, "_final_review", lambda *args, **kwargs: "Recorded final assessment.")

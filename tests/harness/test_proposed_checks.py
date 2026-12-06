@@ -32,7 +32,7 @@ pytestmark = pytest.mark.usefixtures("declared_mcp_grants")
 
 @pytest.fixture(autouse=True)
 def _model_free_probes_off(monkeypatch):
-    # PROPOSED LEAD NOTE 2026-12-06: f86bd287 turns G6's own model-free probes on by default; they add their notes to
+    # LEAD NOTE 2026-12-06: f86bd287 turns G6's own model-free probes on by default; they add their notes to
     # the completion (probe_notes) and, wherever the machine derives them inside their 2-second bound (CI does), their
     # own compiled runs. These tests are about the caller's proposed checks, so the probes are held with the explicit
     # off, as test_model_free_review.py's historical comparison is (W5-1); tests/harness/test_model_free_*.py cover them.
@@ -46,7 +46,7 @@ INCOMPLETE = "def add(a, b):\n    return a + b if a > 0 else a - b\n\n\ndef mul(
 TESTS = "from calc import add\n\n\ndef test_add():\n    assert add(2, 3) == 5\n"
 ADD = "test_calc.py::test_add"
 R1 = [{"id": "R1", "text": "add returns the sum of two integers", "checks": [ADD]}]
-# PROPOSED LEAD NOTE 2026-12-06: 716a4b2f adds the advisory follow-up calls to every assessment's completion.
+# LEAD NOTE 2026-12-06: 716a4b2f adds the advisory follow-up calls to every assessment's completion.
 COMPLETION = {"demonstrated", "not_established", "defects_reproduced", "preservation", "test_adequacy",
               "open_questions", "activities", "neighbourhood", "follow_up"}
 

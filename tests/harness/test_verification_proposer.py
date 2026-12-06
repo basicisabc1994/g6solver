@@ -29,7 +29,7 @@ pytestmark = pytest.mark.usefixtures("declared_mcp_grants")
 
 @pytest.fixture(autouse=True)
 def _model_free_probes_off(monkeypatch):
-    # PROPOSED LEAD NOTE 2026-12-06: f86bd287 turns G6's own model-free probes on by default; they derive their own
+    # LEAD NOTE 2026-12-06: f86bd287 turns G6's own model-free probes on by default; they derive their own
     # differential.v1 instance and run it through the compiled-check runner these tests record, wherever the machine
     # derives it inside its 2-second bound (CI does; a loaded machine times out). These tests are about the proposer's
     # checks, so the probes are held with the explicit off, as test_model_free_review.py's historical comparison is

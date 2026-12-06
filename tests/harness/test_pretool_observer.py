@@ -103,7 +103,7 @@ def counted_inventory(wired, monkeypatch, tool_inventory_store):
         return inventory
 
     monkeypatch.setattr(protection, "compose_protected_set", compose)
-    # PROPOSED LEAD NOTE 2026-12-06: bc07b0fe adds the one-time review-consent notice to the first prompt's reply when
+    # LEAD NOTE 2026-12-06: bc07b0fe adds the one-time review-consent notice to the first prompt's reply when
     # model calls are on (as on CI, where G6_DISABLE_LLM is unset); these tests are about the tool observer, so the
     # notice is stood in for, as the wired fixture stands in for the older task hint (completion_hook._hint).
     from g6.harness import completion_defaults
@@ -151,7 +151,7 @@ def test_typed_tools_compose_once_per_session(counted_inventory, monkeypatch, pr
     again = sf.Frame(frame.boundary, frame.repo, frame.task, protection_root=frame.protection_root, attachments=())
     monkeypatch.setattr(sf, "bind", lambda *args, **kwargs: again)
     if prompt_first == "after":
-        # PROPOSED LEAD NOTE 2026-12-06: cc88b5f2 delivers the fixed session summary at a prompt once the session's
+        # LEAD NOTE 2026-12-06: cc88b5f2 delivers the fixed session summary at a prompt once the session's
         # record holds observations (here the six typed tool events above); this test is about the inventory memo,
         # so the summary is stood in for.
         monkeypatch.setattr(hook, "_session_summary", lambda *args: "")

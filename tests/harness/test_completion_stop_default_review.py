@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """The owner's ruling (2026-12-03): with no model available, the Stop hook still runs G6's
 patch review (``completion_loop._final_review``) of the change and shows its report, with how long it took and
-how to turn the reviewer loop on. This unavailable-model route never sends or blocks the turn. These go through the real hook process
+how to turn the reviewer loop on. This unavailable-model route never sends; it holds the turn only for a reproduced
+regression (bc07b0fe). These go through the real hook process
 entry (``completion_hook.main``) on a real repository; tests/harness/test_stop_default_review.py (stop-exact-review
 38628f4c, ported as it is) holds the same at ``advance``.
 

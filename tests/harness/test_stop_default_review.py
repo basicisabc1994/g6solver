@@ -46,7 +46,7 @@ def default_stop(tmp_path, monkeypatch):
 
 def test_default_stop_reviews_task_without_any_model_and_reports_seconds(default_stop, monkeypatch):
     world = default_stop
-    # PROPOSED LEAD NOTE 2026-12-06: c68ec2f0 starts the step's loop allowance at entry (one more read, first), and
+    # LEAD NOTE 2026-12-06: c68ec2f0 starts the step's loop allowance at entry (one more read, first), and
     # 8d32469e converts the loop's absolute ends to time.monotonic (_monotonic_end), each conversion reading the loop
     # clock again. As 8d32469e's lead note (ruling T1 of follow-up review 3) does for the other single-fake-clock tests,
     # this fake clock stands for both clocks, so the conversion is the identity here.
@@ -64,7 +64,7 @@ def test_default_stop_reviews_task_without_any_model_and_reports_seconds(default
                                # default preservation.
                                "requirements": [],
                                "search": {"propose": False, "test_adequacy": True},
-                               # PROPOSED LEAD NOTE 2026-12-06: 0bd3bc22 sends the saved premortem (none here) and
+                               # LEAD NOTE 2026-12-06: 0bd3bc22 sends the saved premortem (none here) and
                                # receipt-backed check reuse from the Stop path; 2a0d73ab sends the session folder to the
                                # model-free probes, which f86bd287 turns on by default.
                                "intent": None, "reuse_checks": True, "session_folder": world.session}
@@ -77,7 +77,7 @@ def test_default_stop_reviews_task_without_any_model_and_reports_seconds(default
     state = loop._load(world.session)
     assert state["reviewed"] == digest(world.patch)
     assert loop.read_report(world.session, state) == step.note
-    # PROPOSED LEAD NOTE 2026-12-06: c68ec2f0 reads the loop clock at every step's entry, also in a step that only
+    # LEAD NOTE 2026-12-06: c68ec2f0 reads the loop clock at every step's entry, also in a step that only
     # finds the patch already read; that step's clock is held at the first step's end.
     monkeypatch.setattr(loop, "_clock", lambda: 12.5)
     loop.advance(world.repo, "Keep value equal to one", world.base, world.session)
