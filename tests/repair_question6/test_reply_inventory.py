@@ -63,7 +63,9 @@ def test_every_return_path_is_named_and_an_unnamed_branch_fails():
     root = Path(__file__).resolve().parents[2]
     inventory = json.loads(Path(__file__).with_name('reply_paths.json').read_text(encoding='utf-8'))
     for path, expected in inventory.items():
-        only = ({'reviewed', 'bound'} if path.endswith('/behaviour.py') else
+        # PROPOSED LEAD NOTE 2026-12-06: 340653ba reviewed and bound moved, unchanged, from mcp/behaviour.py to
+        # mcp/review_standard.py (limit-import-contract-stop-review); reply_paths.json keys their paths there
+        only = ({'reviewed', 'bound'} if path.endswith('/review_standard.py') else
                 {'g6_review_patch'} if path.endswith('/__init__.py') else None)
         source = (root / path).read_text(encoding='utf-8')
         assert_inventory(source, expected, only)

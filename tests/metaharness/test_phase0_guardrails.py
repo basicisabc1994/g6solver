@@ -84,8 +84,8 @@ def test_the_layer_contract_names_every_package_but_mcp_and_the_meta_harness() -
         "g6.distill.meta.policy_gate -> g6.metaharness.schema",
         "g6.distill.meta.policy_gate -> g6.metaharness.select",
         "g6.distill.meta.policy_gate -> g6.metaharness.tick_rca",
-        # the Stop review's edge (since 50c392ae; limit-import-contract-stop-review, its fix planned for 0.5.0)
-        "g6.harness.completion_loop -> g6.mcp.behaviour",
+        # PROPOSED LEAD NOTE 2026-12-06: 340653ba the Stop review's edge g6.harness.completion_loop -> g6.mcp.behaviour
+        # left with limit-import-contract-stop-review (it imports g6.mcp.review_standard, which never reaches consent)
         "g6.harness.library_review_gate -> g6.distill.acceptance_gate",
     ]
     assert "g6.metaharness" in _contracts()["core is the kernel: it imports no component"]["forbidden_modules"]
