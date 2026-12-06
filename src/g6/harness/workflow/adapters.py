@@ -28,6 +28,7 @@ from typing import Any
 
 from g6.core.cloud_consent import sha256
 from g6.core.ledger import digest
+from g6.core.refusals import refusal_code
 from g6.harness import question_store as qs
 from g6.harness.workflow import policy
 from g6.harness.workflow.record import Event, ProjectRecord, Ref, event_id, now, project_id, workflow_source
@@ -147,13 +148,13 @@ def observe_review(repo: str | os.PathLike, task: str, job_id: str, reply: Any, 
     scope = (assessment or {}).get("scope") if isinstance((assessment or {}).get("scope"), dict) else {}
     run = _Run(repo, task, "review_job", job_id, at=started_at, base=scope.get("base_commit") or "")
     search = scope.get("search") if isinstance(scope.get("search"), dict) else {}
-    refused = _CODE.match(str(reply.get("error") or ""))
+    refused = refusal_code(reply) or None     # declared, or leading its error: never read from inside the words
     ref = _saved_ref(job_id, saved) if assessment else None
     reasons = [r for r in (assessment or {}).get("reasons") or [] if isinstance(r, dict)]
     data = {"client": client or _CLIENT.get() or None,
             "outcome": str((assessment or {}).get("outcome") or "")[:80] or None,
             "state": str(reply.get("completion_state") or "")[:40] or None,
-            "refusal_code": refused[1] if refused else None,
+            "refusal_code": refused,
             "review_seconds": _number(scope.get("seconds")), "model_calls": _number(search.get("model_calls")),
             "integrity_reasons": sum(r.get("stage") == "integrity" for r in reasons),
             "requirements_failed": sum(isinstance(r, dict) and r.get("status") == "failed"
@@ -241,8 +242,13 @@ def observe_loop(repo: str | os.PathLike, task: str, session: Path, state: Mappi
             final = review_data(state["final_assessment"])
             extra.update({k: final[k] for k in ("requirements", "not_established", "checks_skipped", "questions", "unknowns",
                                                "integrity_reasons", "unconfirmed")})
+        from g6.harness.completion_records import requests_sent
+
+        # the loop's own count of requests that went out before a refused review, where it kept one (a typed int)
+        sent = requests_sent(state)
         run.write("loop_ended", native, at=at, artifact=last or "",
-                  data={"ending": ending or None, "code": code or None, "reviews": len(reviews), **extra})
+                  data={"ending": ending or None, "code": code or None, "reviews": len(reviews), **extra,
+                        **({"requests_sent": sent} if sent is not None else {})})
         if _HOOK.get() and not evidence.checked(run.record.events(task=run.task, run=run.run)):
             reason = code or ("review_not_run" if reviews else "no_review")
             run.write("turn_unchecked", reason, at=at, data={"reason": reason, "client": _CLIENT.get()})

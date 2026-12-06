@@ -18,6 +18,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
 from g6.core.cloud_consent import sha256
+from g6.core.refusals import refusal_code
 from g6.harness.workflow.record import Event, Ref
 
 OBSTACLE_KINDS = ("failing_accepted_check", "integrity_block", "pending_question", "refused_run", "review_unsent")
@@ -82,6 +83,12 @@ def stated_outcome(intent: Mapping | None, confirmed: Sequence, task: str) -> Ou
     return None
 
 
+def sent_any(count: object) -> bool:
+    """Whether a recorded request count says a request went out: a count present, an int and above zero. The completion
+    loop keeps one only then (after a review refused part way), so a run with none counted none."""
+    return type(count) is int and count > 0
+
+
 def _review_ref(assessment: Mapping, job_id: str) -> Ref:
     return Ref("review", job_id or "review", sha256(str(assessment.get("report", ""))))
 
@@ -106,9 +113,9 @@ def obstacles(assessment: Mapping | None, loop: Mapping | None, events: Sequence
                                       "this patch", ref, requirement=str(req.get("id", ""))[:200]))
     if isinstance(loop, Mapping) and loop.get("ending") == "untested":
         error = str(loop.get("error") or "")
-        code = error[1:error.index("]")] if error.startswith("[G6_E_") and "]" in error else ""
+        code = refusal_code(loop)     # declared, or leading its error: never read from inside the words
         ref = Ref("report", str(loop.get("run_id") or "loop")[:64], sha256(str(loop.get("report", "")) + error))
-        if code == CONSENT_REQUIRED:
+        if code == CONSENT_REQUIRED and not sent_any(loop.get("requests_sent")):    # refused after a send: not unsent
             found.append(Obstacle("review_unsent", "this loop's review of this patch", ref))
         elif code:
             found.append(Obstacle("refused_run", f"this loop's run ({code})", ref))
@@ -146,5 +153,5 @@ def next_check(found: Sequence[Obstacle], assessment: Mapping | None) -> dict | 
     return None
 
 
-__all__ = ["ACCEPTED", "OBSTACLE_KINDS", "Obstacle", "Outcome", "WORDS", "cut", "next_check", "obstacles",
+__all__ = ["ACCEPTED", "OBSTACLE_KINDS", "Obstacle", "Outcome", "WORDS", "cut", "next_check", "obstacles", "sent_any",
            "stated_outcome"]

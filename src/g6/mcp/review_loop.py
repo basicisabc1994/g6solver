@@ -15,14 +15,12 @@ wait, for the person's answer.
 """
 from __future__ import annotations
 
-from g6.core.decoder_limits import json_value as _decode_json
-
 import json
 import uuid
 from pathlib import Path
 from typing import Any
 
-from g6.invariants import ERROR_CODE_PATTERN
+from g6.core.refusals import code_of, refusal_code
 
 #: The card a step carries: the stable code of a result that is a draft, whatever the loop found.
 CODE = "G6_E_REVIEW_UNTIL_CLEAN"
@@ -34,6 +32,8 @@ NOTHING = ("No Python changed against the base commit, so nothing was tested and
            "session has changed Python.")
 CHANGED = ("The code has changed since this session's loop ended, so the report below is of an earlier patch and nothing in "
            "this call tested the code as it stands. Name a new session to review it.")
+#: What an agent does when a session's retained record cannot be read (a reply's ``recovery``).
+NEW_SESSION = "Call g6_review_until_clean with a new session to review the patch."
 
 
 def _asked(repo: str, task: str, base: str, session: Path) -> dict:
@@ -42,14 +42,14 @@ def _asked(repo: str, task: str, base: str, session: Path) -> dict:
     reply would be about what the first asked. A later base is not compared: it may be HEAD, which the agent's commits move."""
     from g6.workforce import repo_tests
     from g6.core import cloud_consent as cloud
+    from g6.harness import completion_records as records
 
     root, known = repo_tests.checked_repo(repo), session / "task.json"
     if known.is_file():
         try:
             expected = (session / 'task.sha256').read_text(encoding='ascii')
-            asked = _decode_json(cloud.read_retained(known, expected))
-            if not isinstance(asked, dict) or set(asked) != {'repo', 'task', 'base'}:
-                raise ValueError('malformed retained task')
+            # its own three fields, each a string, no key given twice (``completion_records.read_task``)
+            asked = records.read_task(cloud.read_retained(known, expected), exact=True)
         except (OSError, TypeError, ValueError, RecursionError, MemoryError):
             cloud.record_sources((cloud.UNKNOWN,))
             raise repo_tests.RepoRefused(cloud.REQUIRED, cloud.WITHHELD) from None
@@ -101,6 +101,9 @@ def _step(repo: str, task: str, session: str, base: str = "HEAD", reason: str = 
     text = done.text or loop.read_report(folder, state)
     card_report = text
     code, ending, why, note = done.code, done.ending, state.get("stop") or text or NOTHING, done.note
+    unreadable = not loop.records.readable(state)
+    if unreadable:     # a record G6 cannot read is no review, whatever the step said: never clean, never repeated
+        code, ending = code or loop.NO_CLEAN_REVIEW, "untested"
     if note == loop.ALREADY_ENDED:     # a repeat ran nothing: its report is of the patch as the session's loop ended
         reviews = state.get("reviews") or []    # a stop with a code keeps it, as it says why the session's loop ended
         ended = state.get("ended_patch") or (reviews[-1]["patch"] if reviews else "")    # a session ended before it was kept
@@ -108,6 +111,8 @@ def _step(repo: str, task: str, session: str, base: str = "HEAD", reason: str = 
             text, code, ending, why, note = f"{CHANGED}\n\n{text}", code or loop.NO_CLEAN_REVIEW, "untested", CHANGED, CHANGED
     said = {"action": done.action, "text": text} if done.action == loop.CONTINUE else {
         "action": done.action, "report": text, "ending": ending, **({"note": note} if note else {})}
+    if unreadable:
+        said["recovery"] = NEW_SESSION
     if done.action == loop.STOP:
         from g6.harness import patch_report
         from g6.harness.workflow import evidence as workflow_evidence
@@ -139,8 +144,9 @@ def _step(repo: str, task: str, session: str, base: str = "HEAD", reason: str = 
         result = {"ok": True, **said, **envelope_fields(
             reliability_label="qualified-draft", warning_card=warning_card(CODE, *card), evidence=evidence, request_id=request_id,
             run_id=folder.name, degradation_reason=card[0][:300])}
-    if code and state.get("requests_sent"):     # a review refused after a request went out: never "not sent"
-        result["requests_sent"] = state["requests_sent"]
+    sent = loop.records.requests_sent(state)    # the run's own count, typed: None where it kept none
+    if code and sent:     # a review refused after a request went out: never "not sent"
+        result["requests_sent"] = sent
     omitted = ((state.get("final_assessment") or {}).get("completion") or {}).get("premortem_omitted")
     if omitted:
         result["egress_notice"] = [*result.get("egress_notice", []), *omitted]
@@ -165,19 +171,21 @@ def step(repo: str, task: str, session: str, base: str = "HEAD", reason: str = "
     from g6.core.cloud_consent import REQUIRED, current_capture, input_source
     capture = current_capture()
     if capture is not None:
+        # the reply's own code (its card), never words found in its error; "not sent" only with nothing sent (efa43a2a)
         capture.review_unsent = (result.get('ending') == 'untested' and not result.get('requests_sent') and
-            str(result.get('error', '')).startswith(f'[{REQUIRED}]'))     # "not sent" only with nothing sent (efa43a2a)
+                                 code_of(result) == REQUIRED)
     from g6.core.external_data import detached
     result, refs, _ = detached(result)
     body = json.dumps(result, separators=(',', ':'), allow_nan=False)
-    metadata = {key: result[key] for key in ('action', 'ending', 'request_id', 'run_id') if key in result}
+    # requests_sent and recovery go with the rest: a withheld reply rebuilt from this metadata must not read as unsent, and
+    # still says what to do with a record G6 cannot read (G6's own words, never the record's)
+    metadata = {key: result[key] for key in ('action', 'ending', 'request_id', 'run_id', 'requests_sent', 'recovery')
+                if key in result}
     metadata.update(has_report='report' in result, has_text='text' in result)
     if capture is not None and capture.review_unsent and capture.refused_provider:
         metadata['review_provider'] = capture.refused_provider
-    said = str(result.get('error', ''))
-    word = said[1:said.find(']')] if said.startswith('[') and ']' in said else ''
-    if ERROR_CODE_PATTERN.match(word):
-        metadata['error_code'] = word
+    if code := refusal_code(result):     # declared on the reply, or leading its error: never read from inside the words
+        metadata['error_code'] = code
     return bind_output(result, (Source.text(repository_source(repo), "completion-report", body),
                                 Source.text(input_source(task), "task", task), *(refs or ()),
                                 *(capture.sources if capture is not None else ())),
