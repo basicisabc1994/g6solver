@@ -164,7 +164,7 @@ None. Each must-close finding on code that ships was closed before the tag:
   g6.mcp.consent is imported inside confirm, which the Stop review never calls. The fix, moving those four functions to
   a module that never reaches g6.mcp.consent, is planned for 0.5.0.
 
-## Stopping and starting the loop (6)
+## Stopping and starting the loop (7)
 
 - `review-cfufu2r1#1`: A stop reason that cannot be written can abort every stop write and leave the start live.
   (repair landed, not re-checked)
@@ -177,6 +177,11 @@ None. Each must-close finding on code that ships was closed before the tag:
   be stopped over MCP. Write its `STOP` file locally instead.
 - `rc030-mustclose#stop-rereview`: Once the Stop hook's default model-free review has checked a patch, adding the
   reviewer line to the key file does not review that same patch again; the reviewer loop starts with the next change.
+- `limit-stop-rereview-after-boundary`: Where no operating-system boundary can confine tests, the Stop hook's
+  review still records the patch it read (src/g6/harness/completion_loop.py:2068). If the boundary returns in the
+  same session, the next Stop on that unchanged patch answers that a review of this session already read it
+  (:2053), so it is not reviewed again; a review starts with the next change. Checked in the code; no run with a
+  boundary lost and regained was made.
 
 ## Consent and cloud model calls (10)
 
