@@ -102,13 +102,12 @@ def _step(repo: str, task: str, session: str, base: str = "HEAD", reason: str = 
     evidence = _evidence(state, asked["base"])
     text = done.text or loop.read_report(folder, state)
     card_report = text
-    code, ending, why, note = done.code, done.ending, state.get("stop") or text or NOTHING, done.note
-    if note == loop.ALREADY_ENDED:     # a repeat ran nothing: its report is of the patch as the session's loop ended
-        reviews = state.get("reviews") or []    # a stop with a code keeps it, as it says why the session's loop ended
-        ended = state.get("ended_patch") or (reviews[-1]["patch"] if reviews else "")    # a session ended before it was kept
-        if ended and loop._patch_now(Path(asked["repo"]), asked["base"]) != ended:
-            text = loop._repeat_report(f"{CHANGED}\n\n{text}")
-            code, ending, why, note = code or loop.NO_CLEAN_REVIEW, "untested", CHANGED, CHANGED
+    checked = loop.post_reply_identity(asked['repo'], asked['base'], state,
+        loop.Step(done.action, text, done.code, done.note, done.ending))
+    text = checked.text
+    code, ending, why, note = checked.code, checked.ending, state.get("stop") or text or NOTHING, checked.note
+    if note == CHANGED:
+        why = CHANGED
     if note == loop.ALREADY_ENDED:
         note = "Repeated completion report. " + note
     said = {"action": done.action, "text": text} if done.action == loop.CONTINUE else {

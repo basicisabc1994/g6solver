@@ -70,6 +70,34 @@ def read(session: Path) -> dict | None:
     return payload
 
 
+def attempted(session: Path, record: dict) -> bool:
+    """An optional attempt receipt counts only for this checked completion."""
+    expected = dict(digest=record['digest'], binding=record['completion']['binding'], delivery_attempted=True)
+    try:
+        envelope = json_value((session / 'finish_attempt.json').read_bytes())
+        payload = envelope['payload']
+        return (envelope['sha256'] == cloud.sha256(canonical(payload))
+                and payload == expected and payload['delivery_attempted'] is True)
+    except (OSError, TypeError, ValueError, KeyError, RecursionError, MemoryError):
+        return False
+
+
+def mark_attempt(session: Path, record: dict) -> None:
+    """Fallback when a reader holds finish.json; never write through an alias."""
+    payload = dict(digest=record['digest'], binding=record['completion']['binding'], delivery_attempted=True)
+    replace_bytes(session / 'finish_attempt.json',
+                  canonical(dict(payload=payload, sha256=cloud.sha256(canonical(payload)))))
+
+
+def clear_attempt(session: Path) -> None:
+    try:
+        (session / 'finish_attempt.json').unlink(missing_ok=True)
+    except OSError:
+        # A stale receipt cannot match a different completion. A delivered
+        # record remains authoritative if a reader prevents receipt cleanup.
+        pass
+
+
 def publish(session: Path, payload: dict, *, alternate: dict | None = None, unchanged=None) -> dict:
     """Prepare complete candidates before the last identity observation."""
     target = session / 'finish.json'

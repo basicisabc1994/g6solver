@@ -1368,11 +1368,13 @@ def _ack_finish(session: Path, step: Step) -> None:
         except OSError:
             # Delivery is at-least-once. An open Windows reader can prevent this
             # advisory acknowledgement; the already prepared reply still goes out.
-            pass
+            return
+    if record is not None and record['delivered']:
+        completion_record.clear_attempt(session)
 
 
-def _attempt_finish(session: Path, step: Step, binding: dict, *, recovered: str = '') -> Step:
-    """Mark before handing a report to a surface; an uncertain recovery repeats conservatively."""
+def _attempt_finish(session: Path, step: Step, binding: dict) -> Step:
+    """Only a durable mark from an earlier attempt makes this delivery a repeat."""
     record = _finish_record(session)
     if (record is None or record['completion']['binding'] != binding
             or step.action != STOP):
@@ -1381,16 +1383,21 @@ def _attempt_finish(session: Path, step: Step, binding: dict, *, recovered: str 
     if not report:
         return step
     repeated = (record['delivered'] or record.get('delivery_attempted', False)
-                or record['digest'] == recovered or step.note == ALREADY_ENDED)
+                or completion_record.attempted(session, record))
     if not record.get('delivery_attempted'):
         record['delivery_attempted'] = True
         try:
             completion_record.publish(session, record)
         except OSError:
-            # No durable mark can distinguish the next retry from a first
-            # delivery. A recovered undelivered record is always a possible repeat.
-            repeated = True
+            try:
+                completion_record.mark_attempt(session, record)
+            except OSError:
+                # Still deliver. If both writes fail, a later retry may also be
+                # unmarked. This delivery's own marker never labels it a repeat.
+                pass
     if not repeated:
+        if step.note == ALREADY_ENDED:
+            return Step(step.action, step.text, step.code, '', step.ending)
         return step
     if step.note == CHANGED:
         return Step(step.action, _repeat_report(step.text), step.code, step.note, step.ending)
@@ -1411,8 +1418,20 @@ def _ended_reply(session: Path, state: dict, code: str, ending: str) -> Step:
         saved = record['completion']
         report = saved['report']
         if saved['patch'] and saved['patch'] != _patch_now(Path(saved['binding']['repo']), saved['binding']['base']):
-            return Step(STOP, _repeat_report(f"{CHANGED}\n\n{report}"), code or NO_CLEAN_REVIEW, CHANGED, 'untested')
+            return Step(STOP, f"{CHANGED}\n\n{report}", code or NO_CLEAN_REVIEW, CHANGED, 'untested')
     return Step(STOP, report, code, ALREADY_ENDED, ending)
+
+
+def post_reply_identity(repo: str | Path, base: str, state: dict, step: Step) -> Step:
+    """Both delivery surfaces recheck an ended reply after advance returns."""
+    if step.action != STOP or step.note != ALREADY_ENDED or state.get('binding_refused'):
+        return step
+    reviews = state.get('reviews') or []
+    ended = state.get('ended_patch') or (reviews[-1]['patch'] if reviews else '')
+    if ended and _patch_now(Path(repo), base) != ended:
+        return Step(STOP, _repeat_report(f"{CHANGED}\n\n{step.text}"),
+                    step.code or NO_CLEAN_REVIEW, CHANGED, 'untested')
+    return step
 
 
 def _publish_finish(session: Path, state: dict, report: str, code: str = "", ending: str = "", *, patch: str = "",
@@ -1451,6 +1470,7 @@ def _publish_finish(session: Path, state: dict, report: str, code: str = "", end
         def unchanged():
             return patch == _patch_now(Path(binding['repo']), binding['base'])
     record = completion_record.publish(session, record, alternate=alternate, unchanged=unchanged)
+    completion_record.clear_attempt(session)
     return record
 
 
@@ -2140,14 +2160,12 @@ def _advance(repo: str | Path, task: str, base: str, session: Path, scout: Host 
                 try:
                     from g6.harness.completion_defaults import stop_policy
 
-                    prior = _finish_record(session)
-                    recovered = prior['digest'] if prior is not None and not prior['delivered'] else ''
                     step = _advance_inner(repo, task, base, session, scout, critic, said, answered, agent)
                     if step.note == CHANGED:
                         # Never apply current-task repair policy to earlier evidence.
                         record = _finish_record(session)
                         if record is not None and record['completion']['binding'] == _task_binding(repo, task, base):
-                            step = _attempt_finish(session, step, _task_binding(repo, task, base), recovered=recovered)
+                            step = _attempt_finish(session, step, _task_binding(repo, task, base))
                             _ack_finish(session, step)
                         return step
                     record = _finish_record(session)
@@ -2157,7 +2175,7 @@ def _advance(repo: str | Path, task: str, base: str, session: Path, scout: Host 
                                       and _load(session).get('finish_digest') == record['digest'])
                     if not replayed_policy and not earlier_result:
                         step = stop_policy(session, step, said=said)
-                    step = _attempt_finish(session, step, _task_binding(repo, task, base), recovered=recovered)
+                    step = _attempt_finish(session, step, _task_binding(repo, task, base))
                     _ack_finish(session, step)
                     return step
                 finally:
@@ -2207,6 +2225,9 @@ def _advance_inner(repo: str | Path, task: str, base: str, session: Path, scout:
         reply = Step(**record['reply'])
         if saved['patch'] and saved['patch'] != _patch_now(Path(repo), base):
             return Step(STOP, f"{CHANGED}\n\n{saved['report']}", saved['code'], CHANGED, 'untested')
+        if reply.note == CHANGED:
+            # The saved alternate described a past comparison, not this delivery.
+            return Step(STOP, saved['report'], saved['code'], ending=saved['ending'])
         return reply
     if (record is not None and record['delivered'] and not answered and not said.strip()
             and state.get('finish_digest') == record['digest'] and not state.get('done')

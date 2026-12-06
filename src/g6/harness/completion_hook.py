@@ -174,8 +174,8 @@ def _again(event: dict, asked: dict, ended: dict, task: str) -> bool:
     return True
 
 
-def _resume_prompt_handoff(event: dict, session: Path, task: str) -> tuple[dict, str] | None:
-    """A retry can find the prior report even if the task switch's checksum was lost."""
+def _resume_prompt_handoff(event: dict, session: Path, task: str) -> tuple[dict, dict] | None:
+    """Recover the checked route, leaving report delivery until after the current run is inspected."""
     from g6.harness import completion_loop as loop
 
     path = session / 'prompt_handoff.json'
@@ -196,7 +196,7 @@ def _resume_prompt_handoff(event: dict, session: Path, task: str) -> tuple[dict,
         cloud.record_sources((cloud.UNKNOWN,))
         raise ValueError(f'{cloud.REQUIRED}: {cloud.WITHHELD}') from None
     here = _here(event['cwd'])
-    if here is None or handoff['incoming'] != loop._task_binding(here[0], task, here[1]):
+    if here is None:
         return None
     try:
         asked = _task(session)
@@ -204,18 +204,29 @@ def _resume_prompt_handoff(event: dict, session: Path, task: str) -> tuple[dict,
         asked = None  # Only the checked handoff may recover an interrupted switch.
     if asked is not None and asked not in (previous, fresh):
         return None
+    if asked != fresh and handoff['incoming'] != loop._task_binding(here[0], task, here[1]):
+        return None
     prior_run = current(event['session_id'], previous)
     binding = loop._task_binding(previous['repo'], previous['task'], previous['base'])
     state = loop._load(prior_run, binding=binding)
     record = loop._finish_record(prior_run)
     if state.get('binding_refused') or record is None or record['completion']['binding'] != binding:
         raise ValueError(f'{cloud.REQUIRED}: {cloud.WITHHELD}')
-    loop._attempt_finish(prior_run, loop.Step(loop.STOP, record['completion']['report']), binding,
-                         recovered=record['digest'])
     if asked != fresh:
         completion_record.write_retained(session / 'task.json', json.dumps(fresh).encode('utf-8'))
-    # Retain the route after returning too: returning cannot establish receipt.
-    return fresh, "Previous task's report:\n\n" + loop._repeat_report(record['completion']['report'])
+    return fresh, previous
+
+
+def _prompt_finish_report(run: Path, asked: dict) -> str:
+    """Deliver a bound finish using the same durable attempt rule as Stop and MCP."""
+    from g6.harness import completion_loop as loop
+
+    binding = loop._task_binding(asked['repo'], asked['task'], asked['base'])
+    record = loop._finish_record(run)
+    if record is None or record['completion']['binding'] != binding:
+        raise ValueError(f'{cloud.REQUIRED}: {cloud.WITHHELD}')
+    step = loop._attempt_finish(run, loop.Step(loop.STOP, record['completion']['report']), binding)
+    return loop._repeat_report(step.text) if step.note == loop.ALREADY_ENDED else step.text
 
 
 def _moved(event: dict, asked: dict) -> bool:
@@ -439,13 +450,24 @@ def _prompt_dispatch(event, session, task, known, observed, entry, *, client):
     prior_report = ''
     with _one_prompt(session):
         resumed = _resume_prompt_handoff(event, session, task)
-        if resumed is not None:
-            asked, prior_report = resumed
-            frame = entry.enter_context(_hook_entry(event, asked, "prompt", client=client))
-            with _accepted_prompt(event, asked, frame, client=client):
-                return _context(prior_report, task, starting=False)
+
+        def context(found, *, starting=False):
+            # Inspect/deliver the current run before an interrupted earlier handoff.
+            # Keep the route if context construction fails; consume only on return.
+            earlier = ''
+            if resumed is not None:
+                previous = resumed[1]
+                earlier = _prompt_finish_report(current(event['session_id'], previous), previous)
+                if loop._task_binding(previous['repo'], previous['task'], previous['base']) != (
+                        loop._task_binding(asked['repo'], asked['task'], asked['base'])):
+                    earlier = "Previous task's report:\n\n" + earlier
+            result = _context('\n\n'.join(part for part in (found, earlier) if part), task, starting=starting)
+            if resumed is not None or armed:
+                (session / 'prompt_handoff.json').unlink(missing_ok=True)
+            return result
+
         existing = known.exists()
-        asked = _task(session) if existing else None
+        asked = resumed[0] if resumed is not None else _task(session) if existing else None
         # Read dispatch state first; a separate, optional observer reread cannot consume it.
         frame = entry.enter_context(_hook_entry(event, None if existing else observed, "prompt", client=client))
         if existing:
@@ -454,44 +476,36 @@ def _prompt_dispatch(event, session, task, known, observed, entry, *, client):
             state = loop._load(run, binding=loop._task_binding(asked['repo'], asked['task'], asked['base']))
             if state.get('binding_refused'):
                 with _accepted_prompt(event, asked, frame, client=client):
-                    return _context("", task, starting=False)
+                    return context('')
             idle = "started" not in state and (run / TURN_ENDED).exists() and _moved(event, asked)
             record = loop._finish_record(run)
             if record is not None:
                 if record['completion']['binding'] != loop._task_binding(asked['repo'], asked['task'], asked['base']):
                     with _accepted_prompt(event, asked, frame, client=client):
-                        return _context('', task, starting=False)
+                        return context('')
                 here = _here(event['cwd'])
                 incoming = loop._task_binding(here[0], task, here[1]) if here is not None else None
                 if incoming is None or incoming == record['completion']['binding']:
                     # An ACK cannot prove receipt. Same-binding retries retain
                     # the run, even after a crash following the ACK write.
                     with _accepted_prompt(event, asked, frame, client=client):
-                        return _context(loop._repeat_report(record['completion']['report']), task, starting=False)
-                loop._attempt_finish(run, loop.Step(loop.STOP, record['completion']['report']),
-                                     record['completion']['binding'], recovered=record['digest'])
-                prior_report = "Previous task's report:\n\n" + loop._repeat_report(record['completion']['report'])
+                        return context(_prompt_finish_report(run, asked))
+                prior_report = "Previous task's report:\n\n" + _prompt_finish_report(run, asked)
             if state.get("done") or record is not None or idle:
                 armed = _again(event, asked, state, task)
-            elif "started" not in state:
+            elif "started" not in state and resumed is None:
                 asked = {**asked, "task": _joined(asked['task'], task)}
                 completion_record.write_retained(known, json.dumps(asked).encode('utf-8'))
             if not armed:
                 with _accepted_prompt(event, asked, frame, client=client):
-                    return _context(prior_report, task, starting=False)
+                    return context(prior_report)
+            # Complete and consume the new handoff while still holding the prompt
+            # lock, so another prompt cannot replace the route before it is consumed.
+            asked = _task(session)
+            with _accepted_prompt(event, asked, frame, client=client):
+                return context(prior_report, starting=True)
         else:
             asked = _record(session, event["cwd"], task)
-    if armed:
-        from g6.harness.workflow import policy
-
-        observed = None
-        if policy.enabled()[0]:
-            try:
-                observed = _task(session)
-            except Exception:
-                pass
-        with _accepted_prompt(event, observed, frame, client=client):
-            return _context(prior_report, task)  # a new loop's scouts do not run (``_again``)
     if asked is None:
         return {}
     from g6.harness import completion_loop as loop
@@ -566,6 +580,9 @@ def _stop_bound(event: dict, asked: dict, run: Path, *, provider: str) -> dict:
 
     with adapters.hook_observation(), client_scope(provider, asked["repo"], asked["task"], _said(event)):
         step = loop.advance(asked["repo"], asked["task"], asked["base"], run, said=_said(event), agent=_model(event))
+        if step.note == loop.ALREADY_ENDED:
+            step = loop.post_reply_identity(asked['repo'], asked['base'],
+                loop._load(run, binding=loop._task_binding(asked['repo'], asked['task'], asked['base'])), step)
         notice = consent_notice() if step.action == loop.STOP and (run / "state.json").is_file() else ""
         # A turn where no loop ran keeps its one line; only news that review is now off (a "no", a suspension, an
         # override) is still told there. The standing invitation belongs with a review's report.
