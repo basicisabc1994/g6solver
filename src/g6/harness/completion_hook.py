@@ -151,7 +151,8 @@ def _again(event: dict, asked: dict, ended: dict, task: str) -> bool:
              "run": asked.get("run", 0) + 1}
     run = current(session_id, fresh)
     run.mkdir(parents=True, exist_ok=True, mode=0o700)
-    read = {"reviewed": read_last} if same and read_last and not ended.get("code") else {}
+    read = ({"reviewed": read_last} if same and read_last and not ended.get("code")
+            and not ended.get("pending_finish") else {})
     from g6.harness import completion_loop as loop
     from g6.harness.completion_defaults import task_source
     refs = cloud.boundary_sources(carried=(*loop.source_refs(ended),
@@ -390,7 +391,7 @@ def _prompt_dispatch(event, session, task, known, observed, entry, *, client):
             run = current(event["session_id"], asked)
             state = loop._load(run)
             idle = "started" not in state and (run / TURN_ENDED).exists() and _moved(event, asked)
-            if state.get("done") or idle:
+            if state.get("done") or state.get("pending_finish") or idle:
                 armed = _again(event, asked, state, task)
             elif "started" not in state:
                 asked = {**asked, "task": _joined(asked['task'], task)}
@@ -493,7 +494,7 @@ def _stop_bound(event: dict, asked: dict, run: Path, *, provider: str) -> dict:
             notice = ""
     from g6.harness.workflow import policy as workflow_policy
 
-    unchecked = step.action == loop.STOP and not step.text
+    unchecked = step.action == loop.STOP and (not step.text or step.note == loop.CHANGED)
     if workflow_policy.enabled()[0]:    # the workflow record of this step, only while the record is on
         if unchecked:
             from g6.harness.workflow.record import now
@@ -518,7 +519,7 @@ def _stop_bound(event: dict, asked: dict, run: Path, *, provider: str) -> dict:
     said = step.text or step.note
     if said and notice:
         said += "\n\n" + notice
-    if step.text and workflow_policy.enabled()[0]:    # after the whole report: the optional view of the task
+    if step.text and not unchecked and workflow_policy.enabled()[0]:    # the optional view of the reviewed task
         from g6.harness.workflow import view
 
         said = view.appended(asked["repo"], asked["task"], said, provider=provider, loop={

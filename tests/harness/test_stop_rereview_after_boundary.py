@@ -262,3 +262,31 @@ def test_after_a_new_prompt_the_patch_is_reviewed_as_before(repo, no_model, boun
     code, said = hooked(monkeypatch, capsys, "stop", stop(repo))
     assert (code, said) == (0, {"systemMessage": loop.ALREADY_READ}) and len(reviewed) == 2
     assert no_model == []
+
+
+@pytest.mark.usefixtures("unrecorded")
+@pytest.mark.parametrize("new_file", [False, True], ids=["edit", "new-file"])
+def test_patch_moving_during_retry_review_leaves_the_original_retry_available(
+        repo, no_model, boundary, reviewed, monkeypatch, capsys, new_file):
+    first_stop_without_a_boundary(repo, boundary, reviewed, monkeypatch, capsys)
+    run = hook.current("s1", hook._task(hook.folder("s1")))
+    before = loop._load(run)
+    report = loop.read_report(run, before)
+    boundary.why = ""
+    final_review = loop._final_review
+
+    def changed_after_read(*args, **kwargs):
+        result = final_review(*args, **kwargs)
+        if new_file:
+            (repo / 'pkg' / 'extra.py').write_text('value = 999\n', encoding='utf-8')
+        else:
+            edit(repo, 'def value():\n    return 999\n')
+        return result
+
+    monkeypatch.setattr(loop, '_final_review', changed_after_read)
+    asked = hook._task(hook.folder('s1'))
+    got = loop.advance(repo, asked['task'], asked['base'], run)
+    assert got.code == loop.NO_CLEAN_REVIEW and loop.CHANGED in got.text
+    assert loop._load(run) == before
+    assert loop.read_report(run, before) == report
+    assert len(reviewed) == 2 and no_model == []
