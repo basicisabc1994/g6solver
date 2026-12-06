@@ -154,6 +154,8 @@ def input_refusal(tool: str, fields, *, arguments=None, session=None, records=No
     from g6.mcp.repair import observe, observed
 
     reply = blocked_reply('[G6_E_INPUT_VALIDATION] Undeclared tool argument; use only the declared arguments.')
+    reply['code'] = 'G6_E_INPUT_VALIDATION'
+    reply['missing'] = sorted(fields)
     if records is None:
         reply = observe(tool, arguments, reply, session)
     else:

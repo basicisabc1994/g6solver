@@ -30,6 +30,8 @@ from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
+from returns.result import Success
+
 #: Environment variables the child may see (the interpreter needs these on Windows); nothing else is passed.
 _ENV_KEEP = ("SYSTEMROOT", "WINDIR", "TEMP", "TMP", "LANG", "LC_ALL")
 _CHILD = "import sys; sys.path.append({folder!r}); from g6._agentic._child import main; sys.exit(main())"
@@ -171,7 +173,7 @@ def serve(request: Mapping[str, Any]) -> dict[str, Any]:
         return {"ask": state["ask"]}
     if raised:
         return {"done": {"raised": raised}}
-    if outcome.__class__.__name__ == "Success":
+    if isinstance(outcome, Success):
         return {"done": {"ok": _json(outcome.unwrap())}}
     return {"done": {"failure": str(outcome.failure())[:2000]}}
 

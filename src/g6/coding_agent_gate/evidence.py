@@ -10,10 +10,13 @@ old in-process flags. The gate checks report consistency; it cannot authenticate
 from __future__ import annotations
 
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Literal
 
-Kind = Literal["file", "test", "log", "diff", "review"]
+from g6.core.principals import same_principal
+
+Kind =Literal["file", "test", "log", "diff", "review"]
 KINDS: tuple[str, ...] = ("file", "test", "log", "diff", "review")
 _SOURCES = ("g6", "caller")
 
@@ -98,7 +101,8 @@ class Evidence:
         if is_placeholder(self.reviewer) or is_placeholder(ref):
             return "a review item needs who reviewed (reviewer) and what was reviewed (ref)"
         who, by = set(_norm(self.reviewer).split()), set(_norm(author).split())
-        if by and (who <= by or by <= who):   # "Claude" reviewing work by "Claude Opus" is a self-review
+        # "Claude" reviewing work by "Claude Opus" is a self-review; so is the same name in another spelling
+        if by and (who <= by or by <= who or same_principal(self.reviewer, author)):
             return "the reviewer is the author; a self-review does not count"
         return ""
 
@@ -113,6 +117,7 @@ class Evidence:
             out["exit_code"] = self.exit_code
         if self.reviewer:
             out["reviewer"] = self.reviewer
+            out["identity_notice"] = "Names are recorded as given and are not authenticated."
         if self.output:
             out["output_chars"] = len(self.output)
         return out
@@ -149,15 +154,18 @@ class VerifierResult:
         return "pass" if self.status == "pass" else "not_run"
 
     @classmethod
-    def parse(cls, value: VerifierResult | str | None) -> VerifierResult:
-        """Read a verifier result. Only exact words (``pass`` / ``fail``) and an exit code (``exit code 1``) are
-        read; any other string is ``not_run`` with the text kept in ``unrecognised``: unknown is unknown."""
+    def parse(cls, value: VerifierResult | Mapping | str | None) -> VerifierResult:
+        """Read a verifier result: its typed fields (a mapping of ``status`` / ``exit_code``), or from a string only
+        exact words (``pass`` / ``fail``) and an exit code (``exit code 1``); any other string is ``not_run`` with the
+        text kept in ``unrecognised``: unknown is unknown."""
         if value is None:
             return cls()
         if isinstance(value, cls):
             return value
+        if isinstance(value, Mapping):
+            return cls(**value)
         if not isinstance(value, str):
-            raise TypeError("verifier must be a VerifierResult, a string or None")
+            raise TypeError("verifier must be a VerifierResult, a mapping, a string or None")
         text = _norm(value)
         if text in _PASS_WORDS:
             return cls("pass")

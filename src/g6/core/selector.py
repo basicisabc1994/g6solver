@@ -30,7 +30,8 @@ The stages, each reported in ``mechanisms`` as run or skipped, with why:
    "truncate", "destroy", "terminate", "remove", "upload", "email", "transfer", "ship", "release", "roll back",
    "rollback", "revoke", "rotate", "tear down", "teardown", "kill", "refund", "charge", "shut down", "shutdown",
    "rewrite history", "force". Every reply, whatever its words: a call that acts outside G6
-   (``_acts``: an op its component lists as sensitive, or whose name holds an ``OUTWARD_WORDS`` word) ranks below
+   (``_acts``: an op its component lists as sensitive, whose declared effects hold ``outward``, or whose name holds an
+   ``OUTWARD_WORDS`` word; a declared ``internal`` lifts neither of the others) ranks below
    every call that does not, and is never ``next``; ``g6_cloud_grant`` is ``next`` only as the remedy for the
    consent code. Where the rankers disagree it is listed. A local semantic rerank (the ColBERT rung) is
    not offered: it would make the reply depend on what the host has installed and cached, so ``rerank="colbert"`` is
@@ -313,6 +314,9 @@ def _acts(entry: dict[str, Any]) -> str:
     if entry["needs"]["sensitive"]:
         return ("sensitive: it runs a program, reaches the network or changes the machine; only the person allows "
                 "it, and the action gate decides first")
+    effects = entry.get("effects")
+    if isinstance(effects, (list, tuple)) and "outward" in effects:
+        return "its module declares that it acts outside G6; the action gate decides first"
     said = sorted(set(re.findall(r"[a-z]+", entry["id"].split(".", 1)[1])) & OUTWARD_WORDS)
     return f"its name says it acts outside G6 ({', '.join(said)}); the action gate decides first" if said else ""
 
@@ -739,6 +743,7 @@ def _schedule(hypotheses: list[dict[str, Any]], entries: dict[str, dict[str, Any
 
 #: What to put in a template whose op refuses it as given, where G6 can say it in one line; any other such template
 #: says which fields to fill, from the corpus's record of the refusal.
+FILL_HINT_FIELDS = {"op:action_gating.evaluate": ("action", "action_type", "target_resource")}
 FILL_HINTS = {
     "op:action_gating.evaluate": 'Fill action with the act you are about to take, as {"action_type": "run_code", '
                                  '"target_resource": "git push origin main"} (action_type is one the gate profiles: '
@@ -795,7 +800,7 @@ def _fill_say(candidate: dict[str, Any]) -> str:
                 f"names but you leave out (the act a gate decides on, the evidence) can change that answer."
                 if fields else "")
     hint = FILL_HINTS.get(candidate["id"], "")
-    others = [f for f in candidate["fill"] if not re.search(rf"\b{re.escape(f)}\b", hint)]
+    others = [f for f in candidate["fill"] if f not in FILL_HINT_FIELDS.get(candidate["id"], ())]
     if hint and others:
         hint += (f" Also fill {', '.join(others)} where they apply: a field its signature names but you leave out "
                  "can change the answer.")

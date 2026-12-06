@@ -407,16 +407,16 @@ def _error_text(reply: dict) -> str:
 
 
 def _declared(value: Any) -> str | None:
-    """A declared completion state in either vocabulary, read down-only (the product's own
-    middleware.usage reading): any blocked_* or a failure is a block, any verified_* is verified."""
+    """A declared completion state in either vocabulary, read down-only (the product's own middleware.usage reading):
+    any blocked_* or a failure is a block; a verified or qualified state only by its exact spelling."""
     if not isinstance(value, str):
         return None
     norm = value.strip().lower().replace("-", "_")
     if norm.startswith("blocked") or norm in {"failed", "error"}:
         return BLOCKED
-    if norm == "verified" or norm.startswith("verified_ready"):
+    if norm in {"verified", "verified_ready"}:
         return VERIFIED
-    if norm.startswith("qualified") or norm == "awaiting_cost_confirmation":
+    if norm in {"qualified", "qualified_draft", "awaiting_cost_confirmation"}:
         return QUALIFIED
     return None
 
@@ -501,7 +501,7 @@ _usage_max_parsed_result_chars = 256 * 1024
 
 def _usage_state(value: str) -> str:
     norm = value.strip().lower().replace("-", "_")
-    if norm == "verified" or norm.startswith("verified_ready"):
+    if norm in {"verified", "verified_ready"}:
         return "verified"
     if norm in _usage_QUALIFIED_STATES:
         return "qualified-draft"

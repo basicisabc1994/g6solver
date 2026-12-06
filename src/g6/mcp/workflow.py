@@ -24,6 +24,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from g6.core import cloud_consent as cloud
+from g6.core.refusals import refusal_code
 from g6.harness.workflow import adapters, lifecycle, policy, view
 from g6.harness.workflow.record import ProjectRecord, RecordOff, RecordUnreadable, now, project_id, workflow_source
 
@@ -296,8 +297,7 @@ class _Step:
         self.ending = str(result.get("ending") or "")
         self.text = result.get("report", "")
         self.note = ALREADY_ENDED if result.get("note") in (ALREADY_ENDED, CHANGED) else ""
-        found = adapters._CODE.match(str(result.get("error") or ""))
-        self.code = found[1] if found else ""
+        self.code = refusal_code(result)
 
 
 def install(server: Any) -> None:

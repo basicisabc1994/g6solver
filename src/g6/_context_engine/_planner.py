@@ -37,6 +37,7 @@ from pydantic import BaseModel, ConfigDict
 
 from g6.core import cloud_consent
 from g6.core.consent_callers import guard
+from g6.core.refusals import watching_consent
 from g6._context_engine import _engine as engine
 from g6._context_engine._envelope import MAX_TOP_K, PassageItem, SearchRequest, SearchResponse
 from g6._context_engine._fuse import tokens_of
@@ -260,13 +261,14 @@ def run(acc: Access, query: str, needs: Sequence[str], *, limits: Limits = DEFAU
             break
         open_needs = [n.text for n in declared if not _covered(n.text, list(items.values()))]
         scope.calls += 1  # charged before the attempt, including a failed send
+        watch = None
         try:   # the model's question depends on what was retrieved, so it is sent under those sources' consent
-            with cloud_consent.request_sources(tuple(sources.values())):
+            with watching_consent(cloud_consent.REQUIRED) as watch, cloud_consent.request_sources(tuple(sources.values())):
                 reply = guard(reformulate).complete(REFORMULATE, json.dumps({"query": query, "unmet_needs": open_needs}),
                                                     max_tokens=400)
                 scope.sends += 1
         except Exception as exc:  # noqa: BLE001 - the consent refusal is told apart by its code; anything else is raised on
-            if cloud_consent.REQUIRED not in str(exc):
+            if watch is None or not watch.withheld(exc):
                 raise
             stop = "refused"
             break

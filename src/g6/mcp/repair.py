@@ -43,6 +43,7 @@ import uuid
 import weakref
 from typing import Any, Callable
 
+from g6.core.refusals import missing_of
 from g6.core.repair_log import append as _log
 from g6.core.repair_log import repair_stats
 from g6.core.cloud_consent import _DECLINE_LOCK as _LOCK, _LOCAL_CONSENT as _LOCAL, unsaved_decline, unsaved_negative
@@ -186,12 +187,17 @@ def _entry(data: dict[str, Any], tool: str) -> dict[str, Any] | None:
 
 
 def _named(reply: dict[str, Any], schema: list[str]) -> list[str]:
-    """The fields of the tool's schema that the refusal's own words name (only schema names can come out)."""
+    """The fields of the tool's schema the refusal declares ``missing``; where it declares none, those its own words name
+    (only schema names can come out). A malformed declaration names none."""
     inner = _inner(reply)
-    card = inner.get("warning_card") if isinstance(inner.get("warning_card"), dict) else {}
-    said = " ".join(str(x) for x in (inner.get("error", ""), card.get("message", ""), card.get("why", ""))
-                    if isinstance(x, str))
-    words = set(_FIELD.findall(said.lower()))
+    declared = missing_of(inner)
+    if declared is not None:
+        words = set(declared)
+    else:
+        card = inner.get("warning_card") if isinstance(inner.get("warning_card"), dict) else {}
+        said = " ".join(str(x) for x in (inner.get("error", ""), card.get("message", ""), card.get("why", ""))
+                        if isinstance(x, str))
+        words = set(_FIELD.findall(said.lower()))
     return [field for field in schema if field in words]
 
 
