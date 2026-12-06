@@ -112,6 +112,7 @@ def world(tmp_path, monkeypatch):
         reply = hook.on_stop({**event, "hook_event_name": "Stop", "stop_hook_active": False},
                              client=client, provider=provider)
         saved = loop._load(hook.current(event["session_id"], hook._task(hook.folder(event["session_id"]))))
+        state.saved = saved
         return reply, saved["final_assessment"]
 
     state.run = run
@@ -149,7 +150,13 @@ def test_stop_investigates_with_other_family_and_shows_both_runs(world, client, 
     assert "## Investigated" in text and "base failed" in text and "patch failed" in text
     assert "python -m pytest tests/test_rule.py" in text
     assert "cannot browse the repository" in text
-    assert all(line in text for line in patch_report.card_lines(assessment["card"]))
+    # PROPOSED LEAD NOTE 2026-12-06: f7639fc9 (one card) a Stop whose loop reviewed shows the loop's card,
+    # card(assessment, loop), read from the loop's own record, in place of the review's; the saved assessment's card is
+    # the review's. 754ac765 never ran this confined case (Windows skips it), so the review's card was never compared.
+    shown = patch_report.card(assessment, {"workflow_evidence": world.saved["workflow_evidence"],
+                                           "left": world.saved.get("left", "")})
+    assert all(line in text for line in patch_report.card_lines(shown))
+    assert text.count("- **Checked:**") == 1
     assert reply.get("decision") != "block"  # default classes are not admitted
 
 

@@ -85,13 +85,25 @@ def run_of(kind, *, exit_code, results, texts=None, tail="the tail"):
 CASES = {"lost": ("passed", "failed"), "owed": ("failed", "failed"), "fixed": ("failed", "passed"),
          "kept": ("passed", "passed")}
 
+# PROPOSED LEAD NOTE 2026-12-06: bc07b0fe (wiring wave 2; owner ruling 2 of 2026-12-03, as the lead note in
+# tests/harness/test_completion_loop.py) a scout case counts only when it fails at parent and patch, a set with no usable
+# run on either side is named but sent back as no failure of the code, and each case shown names its reproduction.
 
-@pytest.mark.parametrize("sets", [
-    [("scout", 1, 1), ("held0", 1, 1)],
-    [("scout", 2, 1)],           # a set that no longer runs is reported, never clean
-    [("scout", None, 1)],
+
+def reproduced(l9_text: str) -> str:
+    """L9's text with the reproduction line the product adds after each case shown (bc07b0fe); each case's text here is
+    one line."""
+    return re.sub(r"^- (\w+):(\w+)\n(.*)$",
+                  lambda m: f"- {m[1]}:{m[2]}\n{m[3]}\nReproduce: run retained {m[1]} probe {m[2]} at parent and patch",
+                  l9_text, flags=re.M)
+
+
+@pytest.mark.parametrize("sets, failing", [
+    ([("scout", 1, 1), ("held0", 1, 1)], {"scout:owed", "held0:owed"}),
+    ([("scout", 2, 1)], set()),           # a set that no longer runs is reported, and is no failure of the code
+    ([("scout", None, 1)], set()),
 ])
-def test_the_failures_read_as_l9_reads_them(sets):
+def test_the_failures_read_as_l9_reads_them(sets, failing):
     def seen(kind):
         for label, now_exit, base_exit in sets:
             now = run_of(kind, exit_code=now_exit, results={k: v[1] for k, v in CASES.items()},
@@ -99,16 +111,27 @@ def test_the_failures_read_as_l9_reads_them(sets):
             base = run_of(kind, exit_code=base_exit, results={k: v[0] for k, v in CASES.items()})
             yield label, now, base
 
-    assert loop.failures_of(seen(loop.ProbeRun)) == we.failures_of(seen(we.ProbeRun))
+    got, text = loop.failures_of(seen(loop.ProbeRun))
+    l9_failing, l9_text = we.failures_of(seen(we.ProbeRun))
+    assert got == failing == {case for case in l9_failing if case.endswith(":owed")}
+    # L9's text less its part on cases that passed before the change (no longer sent back), each case with its reproduction
+    kept = [part for part in l9_text.split("\n\n") if not part.startswith("Passed before your change and fail now:")]
+    assert text == reproduced("\n\n".join(kept))
 
 
 def test_the_failures_past_the_cap_are_counted_as_l9_counts_them():
     results = {f"c{i}": "failed" for i in range(we.MAX_SHOWN + 3)}
 
-    def seen(kind):
-        return [("scout", run_of(kind, exit_code=1, results=results), None)]
+    def seen(kind, at_parent):   # the parent rule: each case fails at the parent too
+        return [("scout", run_of(kind, exit_code=1, results=results),
+                 run_of(kind, exit_code=1, results=results) if at_parent else None)]
 
-    assert loop.failures_of(seen(loop.ProbeRun)) == we.failures_of(seen(we.ProbeRun))
+    got, text = loop.failures_of(seen(loop.ProbeRun, True))
+    l9_failing, l9_text = we.failures_of(seen(we.ProbeRun, True))
+    assert got == l9_failing and len(got) == we.MAX_SHOWN + 3
+    assert text == reproduced(l9_text) and text.endswith("(and 3 more)")
+    # with no observation at the parent, nothing has authority, and the set is named
+    assert loop.failures_of(seen(loop.ProbeRun, False)) == (set(), "- the scout probes have no usable parent observation")
 
 
 CRITIC = {"rule": "the rule", "why": "the why", "test": "def test_x():\n    assert False"}
@@ -159,11 +182,18 @@ def defect(n: int) -> dict:
     return {"verdict": "defect", "rule": f"rule {n}", "why": f"reason {n}", "test": f"def test_{n}():\n    assert 0", "error": ""}
 
 
+#: What the product adds to K's note between the reviewer's words and the ask (bc07b0fe).
+REPRODUCE = ("\nReproduce: save the test above as test_g6_reproduction.py; "
+             "python -m pytest test_g6_reproduction.py at parent and patch.\n")
+
+
 def test_the_shipped_text_is_ks():
     shipped = loop.harness()
     assert shipped.critic_note == we.CRITIC_NOTE and shipped.review_ask == we.REVIEW_ASK
-    assert loop.review_note(FOUND, shipped) == we.CRITIC_NOTE.format(**FOUND) + we.REVIEW_ASK
-    assert we.convert_note("X1", FOUND) == we.CONVERT_ON_PATCH + loop.review_note(FOUND, shipped)
+    # PROPOSED LEAD NOTE 2026-12-06: bc07b0fe (wiring wave 2) the review note names how to reproduce the reviewer's test
+    # at parent and patch; the rest is K's text.
+    assert loop.review_note(FOUND, shipped) == we.CRITIC_NOTE.format(**FOUND) + REPRODUCE + we.REVIEW_ASK
+    assert we.convert_note("X1", FOUND) == we.CONVERT_ON_PATCH + loop.review_note(FOUND, shipped).replace(REPRODUCE, "")
 
 
 def test_each_reviews_test_has_ks_file_name():
@@ -245,7 +275,9 @@ def product(tmp_path: Path, monkeypatch, reviews: list[dict], sets: list, moves:
         if step.action == loop.STOP:
             break
         # what K sends; the product adds the cases the parent rule admits after it (38628f4c), which K has no part for
-        sent.append(step.text.split("\n\nOnly these cases are defects")[0])
+        # PROPOSED LEAD NOTE 2026-12-06: bc07b0fe (wiring wave 2) and the reproduction line inside the note, which K has
+        # no part for either.
+        sent.append(step.text.split("\n\nOnly these cases are defects")[0].replace(REPRODUCE, ""))
         if moves:
             (root / "mod.py").write_text(f"x = {repair + 3}\n", encoding="utf-8")
     state = json.loads((session / "state.json").read_text(encoding="utf-8"))

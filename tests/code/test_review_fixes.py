@@ -345,6 +345,12 @@ def test_patch_reads_confined_and_bounded(tmp_path, monkeypatch, kind, changed):
         assert out["completion_state"] == "qualified-draft", out
         assert "test_external.py: exceeds 1000000 bytes; not read" in out["selection_notes"]
         assert "test_external.py" not in out["tests_to_run"]
+    elif kind == "symlink" and not changed:
+        # PROPOSED LEAD NOTE 2026-12-06: 43192948 (bound touched-test selection) a derived test that links outside the
+        # repository is never read or selected (tests/harness/test_selection_repair1.py), so patch_check answers
+        # without it; the bound holds, as nothing outside the repository is opened (asserted below).
+        assert out["completion_state"] == "qualified-draft", out
+        assert "test_external.py" not in out["tests_to_run"]
     else:
         assert out["completion_state"] == "blocked-escalated"
         assert out["code"] in ("G6_E_CODE_OUTSIDE_ROOT", "G6_E_CODE_PATH_INVALID")

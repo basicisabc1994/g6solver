@@ -404,9 +404,15 @@ def test_a_fresh_person_s_journey_over_mcp(journey) -> None:
     assert observed, inspection
     assert TASK not in json.dumps(inspection) and BROKEN not in json.dumps(inspection)   # codes and digests only
 
-    # every dialog was a sharing question the person answered with their name; no model was asked
+    # every dialog was a sharing question the person answered with their name
     assert journey["dialogs"] and all("cannot be recalled" in d["message"] for d in journey["dialogs"])
-    assert journey["model_calls"] == []
+    # PROPOSED LEAD NOTE 2026-12-06: 490ad49f (a review runs the proposer and templates by default when a model is
+    # available) each confined review now asks the person's model for checks; only the proposer asks it, within its
+    # default cap per review, and its answers decide nothing (no state below is verified).
+    from g6.harness import verification_proposer, verification_search
+
+    assert all(system.startswith(verification_proposer._SYSTEM) for system, _ in journey["model_calls"])
+    assert len(journey["model_calls"]) <= 2 * verification_search.PROPOSER_SETTINGS["max_model_calls"]
     # every state any reply carried is one of the three (a running job's poll carries none), never the top one
     for tool, _, reply in journey["calls_1"] + journey["calls_2"]:
         assert reply.get("status") in ("pending", "running") or _states(reply), (tool, reply)

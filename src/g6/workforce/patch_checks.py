@@ -16,6 +16,7 @@ from pathlib import Path
 
 from g6.core import confine
 from g6.core.component_process import ContainmentFailure, ExecutionInterrupted
+from g6.core.git_name import shown
 from g6.workforce import truth
 from g6.workforce import bench
 
@@ -236,11 +237,15 @@ def review_change(change, *, deadline: float) -> dict:
         if time.monotonic() >= deadline:
             result["reason"] = "the review deadline was spent before old-vs-new comparison"
             return result
+        # ``change.before`` and ``change.after`` hold test files only; the changed sources are read here, as the
+        # change reads its test files (``related_texts``).
+        then, now = repo_tests.related_texts(change, change.sources) if change.sources else ({}, {})
+        modules = []   # each function's module as git named it, for the copy's file by the disk rule (``_in``)
         for module in change.sources:
             if time.monotonic() >= deadline:
                 result["reason"] = "the review deadline was spent while reading changed functions"
                 return result
-            texts = [change.before.get(module, ""), change.after.get(module, "")]
+            texts = [then.get(module, ""), now.get(module, "")]
             if any(len(text) > MAX_FILE_CHARS for text in texts):
                 result["reason"] = "a changed source exceeds the static analysis character limit"
                 return result
@@ -253,14 +258,15 @@ def review_change(change, *, deadline: float) -> dict:
                     result["reason"] = f"old-vs-new compares at most {MAX_FUNCTIONS} changed functions"
                     return result
                 inputs = _inputs(before, after) if "." not in name else []
-                result["functions"].append({"module": str(module), "function": name, "inputs": inputs,
+                result["functions"].append({"module": shown(module), "function": name, "inputs": inputs,
                     "status": "not_run", "reason": "no supported numeric comparison inputs or function signature"})
+                modules.append(module)
         if not any(item["inputs"] for item in result["functions"]):
             return result
         patch = repo_tests.diff_text(change)
         with confine.run_folder(prefix="g6_review_differential_") as directory:
             scratch = Path(directory)
-            for item in result["functions"]:
+            for item, module in zip(result["functions"], modules):
                 if not item["inputs"]:
                     continue
                 observations = []
@@ -277,8 +283,8 @@ def review_change(change, *, deadline: float) -> dict:
                             if left <= 0:
                                 item["reason"] = "the review deadline was spent copying the repository"
                                 break
-                            values, item[side] = _observe(copy, item["module"], item["function"], item["inputs"],
-                                                         scratch, timeout=min(truth.TIMEOUT_S, left))
+                            values, item[side] = _observe(copy, repo_tests._in(module), item["function"],
+                                                         item["inputs"], scratch, timeout=min(truth.TIMEOUT_S, left))
                             if values is None:
                                 item[side]["reason"] = truth.LAST_RUN.get("refused") or (
                                     "observation timed out" if truth.LAST_RUN.get("timed_out") else
