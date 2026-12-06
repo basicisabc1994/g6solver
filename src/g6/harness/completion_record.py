@@ -86,6 +86,11 @@ def publish(session: Path, payload: dict, *, alternate: dict | None = None, unch
                 os.fsync(out.fileno())
         choice = 0 if unchanged is None or unchanged() else 1
         os.replace(fresh[choice], target)
+        # An edit may land inside replace, after the last observation. Publish
+        # the already prepared earlier-patch result before returning any reply.
+        if unchanged is not None and choice == 0 and not unchanged():
+            choice = 1
+            os.replace(fresh[choice], target)
         return candidates[choice]
     finally:
         for path in fresh:

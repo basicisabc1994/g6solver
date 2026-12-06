@@ -130,7 +130,10 @@ def first_stop_without_a_boundary(repo, boundary, reviewed, monkeypatch, capsys)
 
 
 def ended() -> dict:
-    return {"systemMessage": loop.ALREADY_ENDED}
+    # LEAD NOTE 2026-12-07: delivery is at-least-once (lim-stop-fu ruling 1); an ended reply repeats the record's report.
+    run = hook.current("s1", hook._task(hook.folder("s1")))
+    record = loop._finish_record(run)
+    return {"systemMessage": "Repeated completion report:\n\n" + record['completion']['report']}
 
 
 @pytest.fixture

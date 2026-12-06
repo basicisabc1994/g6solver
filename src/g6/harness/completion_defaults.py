@@ -239,7 +239,7 @@ def stop_policy(run: Path, step, *, said: str):
     if not blocking_enabled():
         return loop.Step(loop.STOP, (step.text or step.note) +
                          f"\n\nBlocking is off ({BLOCK_LINE}=off in {keys.path()}).", ending=step.ending)
-    if step.action != loop.STOP:
+    if step.action != loop.STOP or step.note == loop.ALREADY_ENDED:
         return step
     state = loop._load(run)
     evidence = repair_evidence(state.get("final_assessment") or {})

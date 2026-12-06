@@ -6,8 +6,9 @@ project's folder off the import path, so nothing in it runs in G6's process.
 ``prompt``: what the person asks before the loop starts testing is the task, and HEAD at their first prompt the base commit,
 so a commit the agent makes later cannot move it. With ``G6_LOOP_SCOUTS=before_fix`` in the person's key file, the first
 prompt also runs the scouts (``completion_loop.prepare``) and gives the agent what they found as ``additionalContext``.
-Nothing heavy is imported until a hook has work to do. A prompt after a loop has ended arms a new one (``_again``), so one
-ended loop does not leave the rest of a session unreviewed. Its base is HEAD at that prompt, and it has a folder of its own
+Nothing heavy is imported until a hook has work to do. A prompt retry with the same repository/task/base repeats its finish
+record and keeps its run. A new task receives the previous task's report, then arms another loop (``_again``).
+Its base is HEAD at that prompt, and it has a folder of its own
 (``current``). A session's prompts take turns (``_one_prompt``). When a task starts (a session's first prompt, or one that
 arms a new loop) the agent is also told, after anything the scouts found, which G6 calls may fit the task and when to call
 G6 (``_hint``): at most 60 words, never the prompt's own, off where the person's key file says ``G6_HINTS=off``.
@@ -139,9 +140,9 @@ def _again(event: dict, asked: dict, ended: dict, task: str) -> bool:
     owes is tried first, and if the log keeps it out it stays owed: the new loop's calls reach it by its mark, as they no
     longer reach that loop's folder. Outside a repository nothing moves, and the stop says so. Whether it armed one."""
     session_id, session = event["session_id"], folder(event["session_id"])
-    if "row_due" in ended:
-        from g6.harness import completion_loop as loop
+    from g6.harness import completion_loop as loop
 
+    if "row_due" in ended:
         loop.settle()
     here = _here(event["cwd"])
     if here is None:
@@ -152,7 +153,6 @@ def _again(event: dict, asked: dict, ended: dict, task: str) -> bool:
              "run": asked.get("run", 0) + 1}
     run = current(session_id, fresh)
     run.mkdir(parents=True, exist_ok=True, mode=0o700)
-    from g6.harness import completion_loop as loop
     from g6.harness.completion_defaults import task_source
 
     record = loop._finish_record(current(session_id, asked))
@@ -384,6 +384,7 @@ def on_prompt(event: dict, *, client: str = "claude") -> dict:
 
 def _prompt_dispatch(event, session, task, known, observed, entry, *, client):
     armed = False
+    prior_report = ''
     with _one_prompt(session):
         existing = known.exists()
         asked = _task(session) if existing else None
@@ -392,17 +393,32 @@ def _prompt_dispatch(event, session, task, known, observed, entry, *, client):
         if existing:
             from g6.harness import completion_loop as loop
             run = current(event["session_id"], asked)
-            state = loop._load(run)
+            state = loop._load(run, binding=loop._task_binding(asked['repo'], asked['task'], asked['base']))
+            if state.get('binding_refused'):
+                with _accepted_prompt(event, asked, frame, client=client):
+                    return _context("", task, starting=False)
             idle = "started" not in state and (run / TURN_ENDED).exists() and _moved(event, asked)
             record = loop._finish_record(run)
-            if state.get("done") or (record is not None and not record['delivered']) or idle:
+            if record is not None:
+                if record['completion']['binding'] != loop._task_binding(asked['repo'], asked['task'], asked['base']):
+                    with _accepted_prompt(event, asked, frame, client=client):
+                        return _context('', task, starting=False)
+                here = _here(event['cwd'])
+                incoming = loop._task_binding(here[0], task, here[1]) if here is not None else None
+                if incoming is None or incoming == record['completion']['binding']:
+                    # An ACK cannot prove receipt. Same-binding retries retain
+                    # the run, even after a crash following the ACK write.
+                    with _accepted_prompt(event, asked, frame, client=client):
+                        return _context(loop._repeat_report(record['completion']['report']), task, starting=False)
+                prior_report = "Previous task's report:\n\n" + record['completion']['report']
+            if state.get("done") or record is not None or idle:
                 armed = _again(event, asked, state, task)
             elif "started" not in state:
                 asked = {**asked, "task": _joined(asked['task'], task)}
                 completion_record.write_retained(known, json.dumps(asked).encode('utf-8'))
             if not armed:
                 with _accepted_prompt(event, asked, frame, client=client):
-                    return _context("", task, starting=False)
+                    return _context(prior_report, task, starting=False)
         else:
             asked = _record(session, event["cwd"], task)
     if armed:
@@ -415,7 +431,7 @@ def _prompt_dispatch(event, session, task, known, observed, entry, *, client):
             except Exception:
                 pass
         with _accepted_prompt(event, observed, frame, client=client):
-            return _context("", task)  # a new loop's scouts do not run (``_again``)
+            return _context(prior_report, task)  # a new loop's scouts do not run (``_again``)
     if asked is None:
         return {}
     from g6.harness import completion_loop as loop
@@ -521,6 +537,8 @@ def _stop_bound(event: dict, asked: dict, run: Path, *, provider: str) -> dict:
     if step.note:      # no loop ran, so nothing but this tells the next prompt that a turn ended
         completion_record.replace_bytes(run / TURN_ENDED, b"")
     said = step.text or step.note
+    if step.text and step.note == loop.ALREADY_ENDED:
+        said = loop._repeat_report(step.text)
     if said and notice:
         said += "\n\n" + notice
     if step.text and not unchecked and workflow_policy.enabled()[0]:    # the optional view of the reviewed task

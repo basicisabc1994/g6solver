@@ -98,7 +98,7 @@ def _step(repo: str, task: str, session: str, base: str = "HEAD", reason: str = 
     if done.action == loop.WAIT:      # the step that is running owns the state, so nothing of it is read here
         return {**blocked_reply(f"[{done.code}] {done.text}", request_id=request_id), "run_id": folder.name,
                 "action": done.action}
-    state = loop._load(folder)
+    state = loop._load(folder, binding=loop._task_binding(asked['repo'], asked['task'], asked['base']))
     evidence = _evidence(state, asked["base"])
     text = done.text or loop.read_report(folder, state)
     card_report = text

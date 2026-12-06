@@ -181,8 +181,8 @@ NO_TASK = ("G6's completion loop did not run: it could not tell what you asked f
 NOTHING_CHANGED = "G6's completion loop did not run: no Python changed against the base commit, so nothing was tested."
 ALREADY_READ = ("G6's completion loop did not run: the patch has not changed since a review of this session read it, so no "
                 "review was spent on it.")
-ALREADY_ENDED = ("G6's completion loop did not run: it has already ended for this task, and its report stands. Your next "
-                 "prompt starts a new loop.")
+ALREADY_ENDED = ("G6's completion loop did not run: it has already ended for this task. This is a repeat of its report. "
+                 "Use a new session to review another task.")
 #: The state key that names the patch (its digest) the loop's model-free review read while no operating-system boundary
 #: could confine tests. A later call that finds the boundary back for that same patch reviews it again, once
 #: (``_unconfined_again``). A state without it, 0.4.0's among them, answers as it did.
@@ -1272,19 +1272,25 @@ def _finish_record(session: Path) -> dict | None:
         return None
 
 
-def _load(session: Path) -> dict:
+def _load(session: Path, *, binding: dict | None = None) -> dict:
     path = session / "state.json"
     record = _finish_record(session)
+    # Reject before loading either projection or recovery state. A surface must
+    # use this bound read before deriving evidence, policy or report fields.
+    if record is not None and binding is not None and record['completion']['binding'] != binding:
+        return {'binding_refused': True}
     if not path.is_file() and record is None and not (session / 'finish.json').exists():
         return {}
     try:
         state = _retained_state(path)
+        readable = True
     except (OSError, TypeError, ValueError, RecursionError, MemoryError):
+        readable = False
         state = {'done': True, 'code': cloud.REQUIRED, 'ending': 'untested', 'stop': cloud.WITHHELD,
                  'consent_sources': [asdict(cloud.UNKNOWN)]}
-    # Only an undelivered publication owns recovery. In particular a delivered
-    # result must never overwrite state reopened by repair policy.
-    if record is not None and not record['delivered']:
+    # A readable reopened projection remains authoritative after delivery. With
+    # no readable projection, even an acknowledged record must retain its report.
+    if record is not None and (not record['delivered'] or not readable):
         state = {**record['state'], 'finish_digest': record['digest']}
     cloud.record_sources(source_refs(state))
     return state
@@ -1292,6 +1298,8 @@ def _load(session: Path) -> dict:
 
 def read_report(session: Path, state: dict) -> str:
     """The record owns new reports; retain the legacy receipt path unchanged."""
+    if state.get('binding_refused'):
+        return ''
     if state.get('finish_digest'):
         record = _finish_record(session)
         if record is not None and record['digest'] == state['finish_digest']:
@@ -1355,7 +1363,26 @@ def _ack_finish(session: Path, step: Step) -> None:
     record = _finish_record(session)
     if record is not None and not record['delivered']:
         record.update(delivered=True, reply=asdict(step), policy_applied=True)
-        completion_record.publish(session, record)
+        try:
+            completion_record.publish(session, record)
+        except OSError:
+            # Delivery is at-least-once. An open Windows reader can prevent this
+            # advisory acknowledgement; the already prepared reply still goes out.
+            pass
+
+
+def _repeat_report(report: str) -> str:
+    return f"Repeated completion report:\n\n{report}"
+
+
+def _ended_reply(session: Path, state: dict, code: str, ending: str) -> Step:
+    """A delivery acknowledgement never suppresses an ended run's report."""
+    record = _finish_record(session)
+    report = ''
+    if record is not None and record['completion']['binding'] == state.get('task_binding'):
+        cloud.record_sources(source_refs(record['state']))
+        report = record['completion']['report']
+    return Step(STOP, report, code, ALREADY_ENDED, ending)
 
 
 def _publish_finish(session: Path, state: dict, report: str, code: str = "", ending: str = "", *, patch: str = "",
@@ -1382,7 +1409,7 @@ def _publish_finish(session: Path, state: dict, report: str, code: str = "", end
     alternate, unchanged = None, None
     if binding and patch:
         earlier = Step(STOP, f"{CHANGED}\n\n{report}", NO_CLEAN_REVIEW, CHANGED, "untested")
-        previous = _load(session)
+        previous = _load(session, binding=binding)
         # An existing ended run retains its boundary retry. A first finish of a
         # moving patch still ends; it cannot silently arm another review.
         snapshot = previous if previous.get('done') else {**completed, 'code': earlier.code, 'ending': earlier.ending}
@@ -2068,7 +2095,7 @@ def _advance(repo: str | Path, task: str, base: str, session: Path, scout: Host 
     from g6.harness.completion_defaults import task_source
 
     with cloud.collect_sources() as capture:
-        cloud.record_sources((*source_refs(_load(session)),
+        cloud.record_sources((*source_refs(_load(session, binding=_task_binding(repo, task, base))),
             cloud.Source.text(cloud.repository_source(repo), 'repository', str(Path(repo).resolve())),
             task_source(repo, task)))
         if said.strip():
@@ -2134,17 +2161,18 @@ def _advance_inner(repo: str | Path, task: str, base: str, session: Path, scout:
     ends = _clock() + STOP_S - REVIEW_S  # Investigation and preparation spend this step's loop allowance.
     if (slot := _STOP_INVESTIGATION.get()) is not None:
         slot["loop_ends"] = ends
-    state = _load(session)
+    binding = _task_binding(repo, task, base)
+    state = _load(session, binding=binding)
     record = _finish_record(session)
+    if state.get('binding_refused') or (record is not None and record['completion']['binding'] != binding):
+        return Step(STOP, code=NO_CLEAN_REVIEW, note=CHANGED, ending="untested",
+                    text="The saved report belongs to an earlier task. " + CHANGED)
     if record is not None and not record['delivered']:
         saved = record['completion']
-        if saved['binding'] != _task_binding(repo, task, base):
-            return Step(STOP, code=NO_CLEAN_REVIEW, note=CHANGED, ending="untested",
-                        text="The saved report belongs to an earlier task. " + CHANGED)
         _project_finish(session, record)
         reply = Step(**record['reply'])
         if saved['patch'] and saved['patch'] != _patch_now(Path(repo), base):
-            return Step(STOP, f"{CHANGED}\n\n{saved['report']}", saved['code'], CHANGED, saved['ending'])
+            return Step(STOP, f"{CHANGED}\n\n{saved['report']}", saved['code'], CHANGED, 'untested')
         return reply
     if (record is not None and record['delivered'] and not answered and not said.strip()
             and state.get('finish_digest') == record['digest'] and not state.get('done')
@@ -2152,7 +2180,7 @@ def _advance_inner(repo: str | Path, task: str, base: str, session: Path, scout:
             and record['completion']['binding'] == _task_binding(repo, task, base)
             and record['completion']['patch'] == _patch_now(Path(repo), base)):
         return Step(**record['reply'])
-    state['task_binding'] = _task_binding(repo, task, base)
+    state['task_binding'] = binding
     retained = record is not None and record['digest'] == state.get('finish_digest')
     ended_code = record['completion']['code'] if retained else state.get('code', '')
     ended_ending = record['completion']['ending'] if retained else state.get('ending', '')
@@ -2175,7 +2203,7 @@ def _advance_inner(repo: str | Path, task: str, base: str, session: Path, scout:
             for key in ("done", "reviewed", "stop", UNCONFINED_READ):    # read it again, now confined: once
                 state.pop(key, None)
         elif not newly_shared or spent >= MAX_REPAIRS:
-            return Step(STOP, code=ended_code, note=ALREADY_ENDED, ending=ended_ending)
+            return _ended_reply(session, state, ended_code, ended_ending)
         else:
             state["check_repairs"] = spent
             state["scout_rounds"] = state.pop("rounds", [])
@@ -2215,7 +2243,8 @@ def _advance_inner(repo: str | Path, task: str, base: str, session: Path, scout:
     # This probe can wait too. Move the retry's fresh identity read here, after the LAST boundary probe;
     # diff_text(change) alone would miss newly added files. A changed/unreadable patch leaves the saved run intact.
     if retry_read and retry_read != _patch_now(root, base):
-        return Step(STOP, code=ended_code, note=retry_note, ending=ended_ending)
+        return (_ended_reply(session, state, ended_code, ended_ending) if retry_note == ALREADY_ENDED else
+                Step(STOP, code=ended_code, note=retry_note, ending=ended_ending))
     if why:
         cloud.record_sources((cloud.Source.text('host:execution-boundary', 'diagnostic', why),))
         reviewed = _patch_now(root, base)
@@ -2239,7 +2268,8 @@ def _advance_inner(repo: str | Path, task: str, base: str, session: Path, scout:
         # Host selection may wait or observe the tree too. Admit nothing changed
         # since the checked retry, including newly created files.
         if retry_read and retry_read != _patch_now(root, base):
-            return Step(STOP, code=ended_code, note=retry_note, ending=ended_ending)
+            return (_ended_reply(session, state, ended_code, ended_ending) if retry_note == ALREADY_ENDED else
+                    Step(STOP, code=ended_code, note=retry_note, ending=ended_ending))
         if scout is None:
             # Keep this public hint independent of the private host path: this
             # run's retained sources also reach the critic after a later grant.
