@@ -356,11 +356,13 @@ def certificate(mission_id: str) -> dict:
 
 
 def premortem(repo: str, task: str, intent: dict | None = None) -> dict:
-    """Before the work, from what the caller gave and the repository's file names: no model, and nothing runs. The
-    intent contract, a proposed standard of done (a requirement that names one of the repository's test files has it
-    as its stated check; any other is not established), the competing ways the task can fail and at most three
-    questions. Retained for the exact task's Stop review as proposals only; nothing here is frozen.
-    Only a mission's confirmed standard or g6_confirm_behaviour gives expectations authority."""
+    """Before the work, from what the caller gave and the repository's files read as text: nothing runs. The intent
+    contract, a proposed standard of done (a requirement that names one of the repository's test files has it as its
+    stated check; any other is not established), candidate behaviours (``candidate_standard``: the task's own Python,
+    statically mapped tests and, where consent allows, the default model through the shared semantic reader), the
+    competing ways the task can fail and at most three questions. Retained for the exact task's Stop review as
+    proposals only; nothing here is frozen. Only a mission's confirmed standard or g6_confirm_behaviour gives
+    expectations authority."""
     if not task.strip():
         return blocked_reply("[G6_E_INPUT_VALIDATION] task must say what the change is for")
     try:
@@ -379,16 +381,32 @@ def premortem(repo: str, task: str, intent: dict | None = None) -> dict:
         listed = repo_tests._git(root, "ls-files", "-z").decode("utf-8", "replace").split("\0")
         tests = [rel for rel in listed if rel and repo_tests.is_test_related(rel)]
         mapped = verification_search.requirements_from_intent(session.contract, [])
-        standard = [{"id": found.id, "text": found.text, "kind": found.kind,
+        explicit = [{"id": found.id, "text": found.text, "kind": found.kind,
                      "checks": (named := [rel for rel in tests if rel in found.text]),
                      "status": "stated_checks" if named else "not_established"} for found in mapped.requirements]
-        questions = list(dict.fromkeys([*(q.question for q in session.questions),
-                                       *interpret(task, session.contract)["questions"]]))[:verification_search.MAX_QUESTIONS]
+        # Candidate behaviours (0.3.0 deferral 6b): from the task's own Python, the repository's tests read statically
+        # and the shared semantic reader, each with its origin. None is a requirement: only the caller states one, or
+        # the person confirms the one question through g6_confirm_behaviour, whose answer marks its candidate stated.
+        from g6.harness import candidate_standard
+        from g6.harness.question_store import StoreUnreadable
+        from g6.mcp import behaviour
+        try:
+            confirmed = behaviour.enforced(repo, task)
+        except StoreUnreadable as exc:   # as g6_review_patch refuses it: an unreadable answer is never "none given"
+            return blocked_reply(str(exc))
+        candidates = candidate_standard.with_confirmed(candidate_standard.build(root, task), confirmed)
+        question = candidates["question"]
+        generic = [*(q.question for q in session.questions), *interpret(task, session.contract)["questions"]]
+        # at most three questions in all; the behaviour question, which has competing outcomes, comes first
+        questions = list(dict.fromkeys([*([question["text"]] if question else []),
+                                        *generic]))[:verification_search.MAX_QUESTIONS]
         premortem_store.save(root, task, session.contract)
         shown = card(None, "G6_E_QUALIFIED_DRAFT", "g6_premortem: a proposal; nothing in it has been checked")
-        return {"ok": True, "intent": session.contract.model_dump(mode="json"), "standard": standard,
-                "hypotheses": checklist.hypotheses(), "questions": questions, "test_files": tests[:MAX_TEST_FILES],
-                "unknowns": mapped.unknowns, "model_calls": 0,
+        return {"ok": True, "intent": session.contract.model_dump(mode="json"),
+                "standard": [*explicit, *candidates["standard"]], "intent_standard": explicit,
+                "hypotheses": checklist.hypotheses(), "questions": questions, "question": question,
+                "test_files": tests[:MAX_TEST_FILES], "unknowns": [*mapped.unknowns, *candidates["unknowns"]],
+                "model_calls": candidates["model_calls"], "mechanisms": candidates["mechanisms"],
                 **door_envelope("qualified-draft", who="g6_premortem", warning_card=shown)}
 
     return _guarded(work)

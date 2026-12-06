@@ -60,6 +60,7 @@ _PURPOSES = {
     "g6_improve_demote": "Ask the person to restore the previous self-improvement generation.",
     "g6_agentic_run": "Run an operation and a confined model substitute for a declared part.",
     "g6_workflow_export": "Export the local review record for the person to inspect.",
+    "g6_record": "Read back the events G6 recorded about its review work in a repository.",
     "g6_workflow_delete": "Ask the person to delete part of the local review record.",
     "g6_suggestion_decide": "Ask the person to adopt, dismiss or reopen a review suggestion.",
 }

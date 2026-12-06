@@ -596,10 +596,12 @@ def _names(check: str, files: set[str]) -> bool:
 
 
 def _inputs(task, claim, tests, sources, timeout_s, requirements, intent=None, proposed_checks=None,
-            template_instances=None, search=None) -> tuple[list[Requirement], list, list, list, list, dict | None]:
+            template_instances=None, search=None, *,
+            candidate_ids=()) -> tuple[list[Requirement], list, list, list, list, dict | None]:
     """The requirements (with an intent's items mapped in), the intent's assumptions and its unknowns, the proposed
     checks, the template instances and the search configuration (None when no search setting or instance was given);
-    a refusal for any invalid input."""
+    a refusal for any invalid input. ``candidate_ids``: the candidate behaviours of a review given no requirements,
+    whose checks a caller may supply (a candidate's ``cheapest_check``); they stay proposals and pass nothing."""
     def bad(message: str) -> _Refused:
         return _Refused("G6_E_INPUT_VALIDATION", message)
 
@@ -643,7 +645,7 @@ def _inputs(task, claim, tests, sources, timeout_s, requirements, intent=None, p
     if len({r.id for r in stated}) != len(stated):
         raise bad("requirement ids must be unique")
     proposed = []
-    assessed = {req.id for req in stated if req.provenance in NORMATIVE}
+    assessed = {req.id for req in stated if req.provenance in NORMATIVE} | set(candidate_ids)
     if proposed_checks is not None and proposed_checks != []:
         from g6.harness import verification_search   # only for proposed checks
         try:
@@ -1013,7 +1015,8 @@ def _grounding(claim: str, sources: dict[str, str] | None) -> dict:
 
 
 @outcome_history.review_records()
-def review_patch(repo: str | Path, *, task: str, requirements: list[dict], tests: list[str] | tuple[str, ...] = (),
+def review_patch(repo: str | Path, *, task: str, requirements: list[dict] | None = None,
+                 tests: list[str] | tuple[str, ...] = (),
                  claim: str = "", sources: dict[str, str] | None = None, base: str = "HEAD",
                  expected_artifact_digest: str = "", timeout_s: int = 300, intent: dict | None = None,
                  proposed_checks: list[dict] | None = None, template_instances: list[dict] | None = None,
@@ -1057,6 +1060,10 @@ def review_patch(repo: str | Path, *, task: str, requirements: list[dict], tests
     probe never accuses: it stays a question (`insufficient_evidence`). Any error while checking counts as no match.
     `investigation` is internal wiring input and is never a tool argument.
     ``session_folder`` (Python only) is the host-owned completion-session folder for opt-in probe custody and reports.
+    Omitted ``requirements`` with no ``intent``: G6 reads candidate behaviours from the task, the repository's tests
+    and, where consent allows, a model (``g6.harness.candidate_standard``), runs their mapped and cheapest checks as
+    proposals only and shows them in ``assessment.standard``; none passes or states a requirement. An explicit empty
+    list keeps the empty-standard path.
     """
     started = time.monotonic()
     try:
@@ -1065,8 +1072,16 @@ def review_patch(repo: str | Path, *, task: str, requirements: list[dict], tests
             if type(confirmed) is not ExpectationStandard:
                 raise _Refused("G6_E_INPUT_VALIDATION", "confirmed is the standard of the expectations the person "
                                                         "confirmed (an ExpectationStandard)")
+        # No requirements and no intent: G6 reads candidate behaviours (``candidate_standard``) and runs their checks as
+        # proposals only. An explicit empty list keeps the established empty-standard path.
+        thin = requirements is None and intent is None
+        # Shapes first, with the ids the supplied checks name; membership is checked again after the reading.
+        provisional = {c.get('requirement_id') for group in (proposed_checks, template_instances)
+                       if isinstance(group, (list, tuple)) for c in group
+                       if isinstance(c, dict) and isinstance(c.get('requirement_id'), str)} if thin else ()
         stated, assumed, unmapped, proposed, instances, config = _inputs(
-            task, claim, tests, sources, timeout_s, requirements, intent, proposed_checks, template_instances, search)
+            task, claim, tests, sources, timeout_s, [] if requirements is None else requirements, intent,
+            proposed_checks, template_instances, search, candidate_ids=provisional)
         if intent is not None:
             from g6.harness.premortem_store import ProposalIntent
         from g6.harness import review_evidence
@@ -1092,6 +1107,35 @@ def review_patch(repo: str | Path, *, task: str, requirements: list[dict], tests
         if expected_artifact_digest and artifact != expected_artifact_digest:
             return blocked_reply("[G6_E_PATCH_STALE] working tree differs from the supplied artifact digest")
         change = repo_tests.change(root, base)
+        candidates, candidate_origins, candidate_skipped = None, {}, []
+        if thin:
+            from g6.harness import candidate_standard, verification_search
+            texts = candidate_standard.sources(root)
+            original = candidate_standard.baseline(root, change, texts)
+            with candidate_standard.reading_scope(llm):
+                candidates = candidate_standard.from_sources({**original, **texts}, task, repo=root,
+                                                             advertised=template_instances, confirmed=confirmed)
+            # the person's confirmed answer first: the check scheduled for a candidate is the one they confirmed
+            candidates = candidate_standard.with_confirmed(candidates, confirmed)
+            stated, assumed, unmapped, proposed, instances, config = _inputs(
+                task, claim, tests, sources, timeout_s, [], None, proposed_checks, template_instances, search,
+                candidate_ids=[c['id'] for c in candidates['standard']])
+            instances = [one.model_copy(update={'provenance': 'model_hypothesis'}) for one in instances]
+            generated, compiled, candidate_origins, candidate_skipped = candidate_standard.checks(
+                candidates, texts, before=original,
+                budget=verification_search.MAX_CHECKS - len(proposed) - len(instances))
+            # A candidate's checks are those its standard states, after the person's answer. A supplied check under
+            # one of their ids, or one that is the candidate's own by what it calls (``owns``), only advertised it.
+            own = {c.id for c in (*generated, *compiled)} | {one['check'] for one in candidate_skipped}
+            mine = {c.id: c for c in compiled}
+            replaced = [c for c in instances if c.id in own or candidate_standard.owns(candidates, c)]
+            candidate_skipped.extend(dict(activity='candidate check', check=c.id, origin='caller',
+                candidate_id=c.requirement_id, result='skipped', model_calls=0, seconds=0.0,
+                reason="the candidate's own check runs in its place, as its standard states it")
+                for c in replaced if c.id not in mine or c.bindings != mine[c.id].bindings)
+            proposed = [*(c for c in proposed if c.id not in own), *generated]
+            instances = [*(c for c in instances if all(c is not gone for gone in replaced)), *compiled]
+            config = config or verification_search.search_config(None)
         if (confirmed is not None and confirmed.expectations) or any(
                 one.template == 'differential.v1' for one in instances):
             from g6.harness import verification_search
@@ -1113,10 +1157,12 @@ def review_patch(repo: str | Path, *, task: str, requirements: list[dict], tests
         norm.update({raw: repo_tests.inside(root, raw, "test") for raw in tests})
         stated_ids = list(dict.fromkeys(norm[raw] for req in stated for raw in req.checks))
         ids = list(dict.fromkeys([*stated_ids, *(norm[raw] for raw in tests)]))
-        return _assess(root, change, stated, ids, stated_ids, norm, before, artifact, task, claim, sources,
+        reviewed = _assess(root, change, stated, ids, stated_ids, norm, before, artifact, task, claim, sources,
                        deadline=deadline, limit=limit, started=started, listed=listed, assumed=assumed,
                        unmapped=unmapped, proposed=proposed, placed=placed, instances=instances, config=config,
                        roots=roots, llm=llm, default_propose=search is None,
+                       **({'candidate_origins': candidate_origins, 'candidate_skipped': candidate_skipped,
+                           'candidate_calls': candidates['model_calls']} if thin else {}),
                        **({'reuse_checks': True} if reuse_checks else {}),
                        **({'proposal_requirements': [r for r in listed if r.id.startswith('intent.')]} if
                           intent is not None and type(intent) is ProposalIntent else {}),
@@ -1124,6 +1170,10 @@ def review_patch(repo: str | Path, *, task: str, requirements: list[dict], tests
                        else None, investigation=investigator_readings, default_preserve=default_preserve,
                        **({'session_folder': session_folder} if
                            model_free_probes.enabled(config) else {}))
+        if candidates is None:
+            return reviewed
+        from g6.harness import candidate_standard
+        return candidate_standard.annotate(reviewed, candidates, claim)
     except LETS_THROUGH:
         raise   # an operator stop, a spent allowance or unconfirmed process cleanup must reach the enclosing door
     except repo_tests.RepoRefused as exc:
@@ -1351,7 +1401,8 @@ def _change_map_text(root: Path, path: Path, limit: int) -> bytes | None:
 def _assess(root, change, stated, ids, stated_ids, norm, before, artifact, task, claim, sources, *, deadline, limit,
             started, listed=(), assumed=(), unmapped=(), proposed=(), placed=None, instances=(),
             config=None, roots=(), llm=None, confirmed=None, investigation=None, default_propose=False,
-            default_preserve=False, session_folder=None, reuse_checks=False, proposal_requirements=()) -> dict:
+            default_preserve=False, session_folder=None, reuse_checks=False, proposal_requirements=(),
+            candidate_origins=None, candidate_skipped=(), candidate_calls=0) -> dict:
     """``deadline``: when the checks stop; ``limit``: when the review ends, the closing steps (``_closing``) and the
     reply coming between the two."""
     reasons: list[dict] = []
@@ -1485,6 +1536,7 @@ def _assess(root, change, stated, ids, stated_ids, norm, before, artifact, task,
     # from the files, never imported; one the tree gives nothing to apply to is refused alone, and one G6's own
     # reading fails on is an activity's error (review I2).
     stopped: list[dict] = learning_stopped   # each search stage that stopped on an error in G6's own work
+    stopped.extend(candidate_skipped)   # candidate checks G6 left out, each with why (a review given no requirements)
     instances, proposed, placed = list(instances), list(proposed), dict(placed or {})
     prepared = None
     if instances:
@@ -1751,6 +1803,11 @@ def _assess(root, change, stated, ids, stated_ids, norm, before, artifact, task,
         from g6.harness import verification_search   # checks, each on the patch and at the base commit
         checks, where = [*compiled, *proposed], {**(prepared.placed if prepared else {}), **(placed or {})}
         origins = {**(prepared.origins if prepared is not None else {}), **(proposals.origins if proposals else {})}
+        for ident, origin in (candidate_origins or {}).items():   # a candidate's check says it is a candidate's
+            previous = origins.get(ident, verification_search.FREE_FORM)
+            origins[ident] = replace(previous, activity=origin.activity, proposed_by=origin.proposed_by,
+                                    label=origin.label, unconfirmed=origin.unconfirmed,
+                                    about={**previous.about, **origin.about})
         if any(r["stage"] == "integrity" for r in reasons):
             fresh = verification_search.not_run(checks, where, INTEGRITY_SKIP, origins)
         else:
@@ -1920,7 +1977,7 @@ def _assess(root, change, stated, ids, stated_ids, norm, before, artifact, task,
                                 SELF_CHECKED_ASK.format(ids=self_checked) if self_checked else ""),
                   prepared=prepared, adequacy=adequacy, config=config,
                   counts={"template_instances": len(instances), "proposed_checks": len(proposed),
-                          "model_calls": proposals.calls if proposals else 0}, roots=roots,
+                          "model_calls": (proposals.calls if proposals else 0) + candidate_calls}, roots=roots,
                   stopped=stopped, proposer=proposals, neighbourhood=neighbourhood,
                   probe_notes=model_free_probes.notes(mf) if mf is not None else None,
                   issuer_inputs={"check_sha": check_sha, "written": lambda check: written.get(check, True),
