@@ -92,6 +92,9 @@
         "said",
         "verdict"
       ],
+      "environmental": [
+        "verdict"
+      ],
       "infer": [
         "command",
         "degraded",
@@ -261,6 +264,9 @@
       "run_before": [
         "degraded",
         "deselected",
+        "environment_control",
+        "failure_messages",
+        "messages",
         "not_passed",
         "said",
         "setup_errors",
@@ -826,6 +832,34 @@
       ],
       "type": "[<class 'str'>]",
       "constraint": "exact text names"
+    },
+    "environment_checks": {
+      "meaning": "the checks G6's own environmental control names as stopped by the computer, not the patch",
+      "consumers": [
+        "harness/environment_failure.py:checks",
+        "harness/patch_review.py:_record"
+      ],
+      "type": "[<class 'str'>]",
+      "constraint": "producer only; never test output"
+    },
+    "environment_observations": {
+      "meaning": "per failed phase, whether the failure was an assertion and what G6's own git invocation returned",
+      "consumers": [
+        "harness/environment_failure.py:checks"
+      ],
+      "type": "{<class 'str'>: {<class 'str'>: {'assertion': <class 'bool'>, 'git_result': <class 'str'>}}}",
+      "constraint": "producer only; exception types and owned invocation results, never repository text"
+    },
+    "environment_control": {
+      "meaning": "G6's own control in the same confinement: its phase, result and scope, and the failure's masked line",
+      "consumers": [
+        "harness/environment_failure.py:checks",
+        "harness/patch_review.py:_failure_excerpt",
+        "harness/patch_review.py:_record",
+        "workforce/repo_tests.py:run_before"
+      ],
+      "type": "{<class 'str'>: <class 'str'>}",
+      "constraint": "runner_start OS error or same-confinement git control; never pytest text"
     },
     "failure_records": {
       "meaning": "one typed record per failed report, read from the exception object: phase, kind, module, file, test origin",
