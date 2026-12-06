@@ -263,7 +263,10 @@ def test_once_it_has_stopped_the_loop_is_done_for_the_session(world, monkeypatch
     calls = len(runs.calls)
     world.edit(FIXED + "# later\n")
     step = world.advance()
-    assert (step.action, step.text) == (loop.STOP, "")
+    # LEAD NOTE 2026-12-07: repair 2 ruling 3 (edited repeats disclose the earlier patch and keep its whole report)
+    assert (step.action, step.text) == (
+        loop.STOP, "Repeated completion report:\n\n" + loop.CHANGED + "\n\n"
+        + loop.read_report(world.session, world.state()))
     assert len(runs.calls) == calls
 
 
@@ -1135,7 +1138,10 @@ def test_once_it_has_stopped_the_review_loop_is_done_for_the_session(world, monk
     assert "THE REVIEW" in world.advance(critic=critic).text
     world.edit(FIXED + "# later\n")
     step = world.advance(critic=critic)
-    assert (step.action, step.text) == (loop.STOP, "") and len(critic.calls) == 1
+    # LEAD NOTE 2026-12-07: repair 2 ruling 3 (edited repeats disclose the earlier patch and keep its whole report)
+    assert (step.action, step.text) == (
+        loop.STOP, "Repeated completion report:\n\n" + loop.CHANGED + "\n\n"
+        + loop.read_report(world.session, world.state())) and len(critic.calls) == 1
 
 
 def test_the_report_leads_with_what_was_found_fixed_and_left_open(world, monkeypatch):
@@ -1351,7 +1357,9 @@ def test_a_call_after_the_end_keeps_the_code_of_the_stop_it_repeats(world, monke
     world.edit()
     assert world.advance(critic=critic).code == loop.NO_CLEAN_REVIEW
     again = world.advance(critic=critic)
-    assert (again.action, again.text, again.code) == (loop.STOP, "", loop.NO_CLEAN_REVIEW)      # a hook repeats nothing
+    # LEAD NOTE 2026-12-07: repair 2 ruling 4 (repeat delivery keeps the whole report and its stop code)
+    assert (again.action, again.text, again.code) == (
+        loop.STOP, loop.read_report(world.session, world.state()), loop.NO_CLEAN_REVIEW)
     assert len(critic.calls) == 1
 
 
@@ -1766,7 +1774,8 @@ def test_a_row_a_held_log_kept_out_is_written_by_the_sessions_next_call(world, m
         ended = world.advance(critic=critic, said="They misread the task.")
     assert ended.action == loop.STOP and "THE REVIEW" in ended.text and not rows(world)
     again = world.advance(critic=critic)
-    assert (again.action, again.text) == (loop.STOP, "") and len(critic.calls) == 1      # the run ended: this adds only its row
+    # LEAD NOTE 2026-12-07: repair 2 ruling 4 (settling the held row also repeats the whole report)
+    assert (again.action, again.text) == (loop.STOP, ended.text) and len(critic.calls) == 1
     [row] = rows(world)
     assert (row["session"], row["left"]) == (world.session.name, "They misread the task.")
     world.advance(critic=critic)
@@ -2469,7 +2478,10 @@ def test_a_stop_after_a_loop_ended_with_no_new_prompt_says_so(world, monkeypatch
     stopped(world)
     world.edit(FIXED + "# later\n")
     said = stopped(world)
-    assert "did not run" in said.get("systemMessage", "") and "\n" not in said["systemMessage"]
+    # LEAD NOTE 2026-12-07: repair 2 ruling 3 (Stop discloses the edit before the whole repeated report)
+    assert said.get("systemMessage", "").startswith(
+        "Repeated completion report:\n\n" + loop.CHANGED + "\n\n"
+        + loop._finish_record(hook.folder("s1"))["completion"]["report"])
     assert len(critic.calls) == 1
 
 

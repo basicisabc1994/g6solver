@@ -219,7 +219,16 @@ def test_a_changed_patch_is_not_this_re_review(repo, no_model, boundary, reviewe
     boundary.why = ""
     edit(repo, "def value():\n    return 3\n")
     code, said = hooked(monkeypatch, capsys, "stop", stop(repo))
-    assert (code, said) == (0, ended()) and len(reviewed) == 1           # as before: the next prompt starts a loop
+    # LEAD NOTE 2026-12-07: repair 2 ruling 3 (Stop discloses the edit before the whole repeated report)
+    assert (code, said) == (0, {"systemMessage": (
+        "Repeated completion report:\n\n" + loop.CHANGED + "\n\n"
+        + ended()["systemMessage"].removeprefix("Repeated completion report:\n\n")
+        + "\n\nIndependent review needs the person's one-time yes for openai:codex in this repository: "
+        + f'call g6_cloud_grant(source="review:{cloud.repository_source(repo).split(":", 1)[1]}", '
+        'provider="openai:codex") and let the person answer in the client\'s dialog. '
+        "One dialog covers this repository's files, each task's text (including future tasks), and the model "
+        "inputs G6 builds for reviews of this repository's changes. "
+        "Only the person answers; no terminal prompt or agent answer grants sharing.")}) and len(reviewed) == 1
     assert no_model == []
 
 
