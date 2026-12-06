@@ -57,6 +57,9 @@ from g6.workforce.api import (
     status,
     submit_patch,
 )
+# Evidence custody's host store, which ``g6.evidence.custody`` reaches at run time through the registry: evidence
+# declares no dependency on workforce (owner ruling 2026-11-27, a run-time seam in place of an import).
+from g6.workforce import custody_runs as custody_store  # noqa: F401
 
 # ``api.decide`` (a person decides a gate) is not re-exported: it would shadow the ``g6.workforce.decide`` module.
 
