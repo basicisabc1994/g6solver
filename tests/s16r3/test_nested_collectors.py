@@ -25,14 +25,14 @@ def grant(scope):
 
 
 @pytest.mark.parametrize('origin', ['revoked', 'unknown', 'granted'])
-@pytest.mark.parametrize('entry', ['collector', 'thread', 'job', 'prepare', 'advance', 'mcp'])
+@pytest.mark.parametrize('entry', ['collector', 'thread', 'job', 'prepare', 'advance', 'mcp', 'client_scope'])
 def test_every_nested_entry_preserves_outer_origins(origin, entry, tmp_path, monkeypatch):
     grant('model_inputs')
     grant('private')
     if origin == 'revoked':
         cloud.revoke('private', 'openai:api')
     refs = (cloud.UNKNOWN,) if origin == 'unknown' else (cloud.Source.text('private', 'passage', 'PRIVATE_OUTER'),)
-    if entry in ('advance', 'prepare'):
+    if entry in ('advance', 'prepare', 'client_scope'):
         for scope in (cloud.repository_source(tmp_path), cloud.input_source('task')):
             grant(scope)
     sent = []
@@ -85,6 +85,13 @@ def test_every_nested_entry_preserves_outer_origins(origin, entry, tmp_path, mon
             monkeypatch.setattr(loop, '_told', lambda *a: '')
             def invoke():
                 return loop.prepare(tmp_path, 'task', 'HEAD', tmp_path, scout=lambda *a: '')
+        elif entry == 'client_scope':
+            # The Stop hook's own calling-client collector (bc07b0fe), entered as the hook enters it: the calling
+            # client's checked repository and task, with a send made inside it.
+            from g6.harness.completion_defaults import client_scope
+            def invoke():
+                with client_scope('openai:codex', str(tmp_path), 'task'):
+                    return send()
         else:
             server = build_server()
             @server.tool()
