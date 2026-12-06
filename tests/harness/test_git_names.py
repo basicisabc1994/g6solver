@@ -880,7 +880,7 @@ ALLOWED = {
     "g6.harness.completion_loop: row + '\\n'": "investigator _seen inputs hold no GitName; str.split returns plain str",
     "g6.harness.completion_loop: Seen(rows, cuts, alike)":
         "investigator _seen inputs hold no GitName; str.split returns plain str",
-    # PROPOSED LEAD NOTE 2026-12-06: c68ec2f0 masks a probe's source before bounding it; the value is _seen(...).masked(),
+    # LEAD NOTE 2026-12-06: c68ec2f0 masks a probe's source before bounding it; the value is _seen(...).masked(),
     # plain str of the investigator's model-written probe text, so no name git listed reaches this cut
     "g6.harness.completion_loop: source[:7991] + '... [cut]'":
         "_reproduction_prefix: a probe's source as _seen masked it; investigator _seen inputs hold no GitName",

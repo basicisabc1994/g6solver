@@ -44,7 +44,7 @@ def test_unselected_exception_import_must_not_change_the_confirmed_fresh_call(tm
         log.write_bytes(child.stdout + child.stderr)
         return child.returncode
 
-    # PROPOSED LEAD NOTE 2026-12-06: f86bd287 turned the model-free probes on by default; where their 2-second
+    # LEAD NOTE 2026-12-06: f86bd287 turned the model-free probes on by default; where their 2-second
     # derivation finishes (CI runners) they add a patch and a base child (CI: [0, 0, 0, 0, 0]). This test counts the
     # confirmed case's children, so the probes are off here.
     monkeypatch.setenv('G6_W1_MODEL_FREE_PROBES', 'off')

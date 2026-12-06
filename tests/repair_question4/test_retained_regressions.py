@@ -20,7 +20,7 @@ from tests.harness.test_patch_report import repo as report_repo  # noqa: F401
     'test_a_confirmed_case_the_base_commit_already_has_is_enforced_and_not_counted',
 ])
 def test_retained_confirmed_enforcement(enforcement_repo, monkeypatch, name):  # noqa: F811
-    # PROPOSED LEAD NOTE 2026-12-06: f86bd287 turned the model-free probes on by default; where their 2-second
+    # LEAD NOTE 2026-12-06: f86bd287 turned the model-free probes on by default; where their 2-second
     # derivation finishes (CI runners) they run through the original tests' mocked executor before the confirmed case.
     # These retained regressions are about the confirmed case, so the probes are off here.
     monkeypatch.setenv('G6_W1_MODEL_FREE_PROBES', 'off')
@@ -34,7 +34,7 @@ def test_retained_substituted_copy(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize('statuses', [['passed', 'failed', 'passed'], ['passed', 'passed']])
 def test_retained_supported_replays(tmp_path, monkeypatch, statuses):
-    # PROPOSED LEAD NOTE 2026-12-06: f86bd287, as in test_retained_confirmed_enforcement above.
+    # LEAD NOTE 2026-12-06: f86bd287, as in test_retained_confirmed_enforcement above.
     monkeypatch.setenv('G6_W1_MODEL_FREE_PROBES', 'off')
     evidence.test_every_run_on_the_patch_reaches_the_outcome(
         tmp_path, monkeypatch, statuses, 'supported_within_scope')

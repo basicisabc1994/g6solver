@@ -24,7 +24,7 @@ def test_ticket_authority_survives_both_independent_orders(private_id, shared_id
     class Dialog:
         async def elicit_form(self, **kwargs):
             return SimpleNamespace(action='accept', content={'value': 'Person'})
-    # PROPOSED LEAD NOTE 2026-12-06: 3b8f13e1 a revoke withdraws every EARLIER grant for its provider (owner ruling
+    # LEAD NOTE 2026-12-06: 3b8f13e1 a revoke withdraws every EARLIER grant for its provider (owner ruling
     # N-4), so the revoke of `private` comes before the grant of `shared`, as 8f0d78b8 did in test_typed_identity.
     cloud.revoke('private', 'openai:codex')
     assert asyncio.run(request_grant(SimpleNamespace(session=Dialog(), request_id='grant'),

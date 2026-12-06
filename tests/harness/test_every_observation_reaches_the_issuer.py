@@ -219,7 +219,7 @@ RUN_SITES = {
     ("patch_review.py", "_at_base",
      "_execute_at_base(change, passing, timeout_s=max(1, _left(deadline)), **_rooted(roots))"): (
         "at the base commit, not on the patch: each check's negative control"),
-    # PROPOSED LEAD NOTE 2026-12-06: cc88b5f2 the replay runner now also hands each run to the session frame's
+    # LEAD NOTE 2026-12-06: cc88b5f2 the replay runner now also hands each run to the session frame's
     # check_observer (record review checks); the same run, still the runner of the replays above
     ("patch_review.py", "_execute", "repo_tests.run_before(replace(change, before=texts), roots=roots, "
                                     "timeout_s=timeout_s, require_isolation=True, observer=check_observer)"): (

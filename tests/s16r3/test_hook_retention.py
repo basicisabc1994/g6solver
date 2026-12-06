@@ -54,7 +54,7 @@ def test_every_literal_completion_file_producer_is_in_the_inventory():
                  and isinstance(node.value, str) and node.value in ('task.json', 'state.json', 'report.md')}
         if names:
             found[path.relative_to(root).as_posix()] = names
-    # PROPOSED LEAD NOTE 2026-12-06: bc07b0fe the Stop hook asks only whether the run's state.json exists before it adds
+    # LEAD NOTE 2026-12-06: bc07b0fe the Stop hook asks only whether the run's state.json exists before it adds
     # the consent notice (completion_hook.py `(run / "state.json").is_file()`); it reads and writes none of it.
     assert found == {'harness/completion_hook.py': {'task.json', 'state.json'},
                      'harness/completion_loop.py': {'state.json', 'report.md'},

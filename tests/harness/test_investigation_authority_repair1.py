@@ -176,7 +176,7 @@ def test_notes_determine_the_next_action(review_fixture, monkeypatch):
     monkeypatch.setattr(pr, "_gate", lambda *args, **kwargs: {"receipts": [{"receipt_status": "matched"}],
                                                             "findings": []})
     got = review_fixture(investigation=investigation(record(base="error")))["assessment"]
-    # PROPOSED LEAD NOTE 2026-12-06: a25c1c6a every review that selects tests first declares the static selection's
+    # LEAD NOTE 2026-12-06: a25c1c6a every review that selects tests first declares the static selection's
     # blind spots (repo_tests.selection_notes); the 0.4.0 merges joined it to this line, where it now stands first
     assert got["unknowns"] == [*repo_tests.selection_notes([]),
                                "example: base error; patch passed; unverified quotes or unavailable executed oracle/receipts"]

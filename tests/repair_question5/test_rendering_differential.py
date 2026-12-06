@@ -43,7 +43,7 @@ def _without_card(report):
 def test_every_reply_and_report_text_field_matches_frozen_renderer(tmp_path, monkeypatch, text):
     root = repo(tmp_path)
     stated(monkeypatch)
-    # PROPOSED LEAD NOTE 2026-12-06: as in repair_question6's full-reply test (its LEAD NOTEs of 2026-12-04, W5-1 and
+    # LEAD NOTE 2026-12-06: as in repair_question6's full-reply test (its LEAD NOTEs of 2026-12-04, W5-1 and
     # W5-2), the frozen renderer predates 0.4.0's additive review parts, so they are off here: the model-free probes
     # (f86bd287), the advisory follow-up builder (716a4b2f, whose calls add "Cheapest next call" report lines) and the
     # proposer default (PR #30, whose skip is listed under "Tested"). The selected-test ledger (a25c1c6a) is asserted,

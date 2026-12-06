@@ -9,7 +9,7 @@ from .helpers import REQUIREMENTS, TASK, repo, result, standard, stated
 def test_replay_that_did_not_run_downgrades_confirmed_enforcement(tmp_path, monkeypatch, replay):
     root = repo(tmp_path)
     stated(monkeypatch)
-    # PROPOSED LEAD NOTE 2026-12-06: f86bd287 turned the model-free probes on by default; where their 2-second
+    # LEAD NOTE 2026-12-06: f86bd287 turned the model-free probes on by default; where their 2-second
     # derivation finishes (CI runners) they run calc.add through the same mocked executor before the confirmed case,
     # taking these statuses. This test is about the confirmed case's runs, so the probes are off here.
     monkeypatch.setenv("G6_W1_MODEL_FREE_PROBES", "off")
