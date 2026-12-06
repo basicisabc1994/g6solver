@@ -78,7 +78,7 @@ from g6.core.model_calls import counting
 from g6.core import cloud_consent as cloud, consent_callers as consent
 from g6.core.consent_callers import provider_from_env
 from g6.core.storage import state_path
-from g6.harness import model_free_probes, patch_report, session_frame, verification_proposer
+from g6.harness import model_free_probes, patch_report, verification_proposer
 from g6.harness.completion_hook import CHILD
 from g6.harness import verification_proposer as proposer
 from g6.harness import verification_search as vs
@@ -1589,7 +1589,9 @@ def _final_review(root: Path, task: str, base: str, session: Path | None = None,
         provider = capture.client[0] if capture is not None else ""
     premortem_omitted: list[dict] = []
     intent = premortem_store.load(root, task, provider=provider, disclosures=premortem_omitted)
-    with session_frame.reviewing("stop"):
+    from g6.harness import control
+
+    with control.reviewing("stop", root, base, task):
         reply = behaviour.reviewed(review_patch, str(root), task,
             requirements=requirements, base=base, intent=intent, reuse_checks=True,
             timeout_s=max(1, int(deadline - _clock() - reserve)), llm=caller,
@@ -1625,7 +1627,10 @@ def _final_review(root: Path, task: str, base: str, session: Path | None = None,
                                     patch_checks.review_change(repo_tests.change(root, base),
                                                                deadline=_monotonic_end(deadline)))
         # Keep the existing report verbatim; these advisory sections belong only to the Stop review.
-        assessment["report"] = original_report + "\n" + "\n".join(patch_report._review_context(assessment))
+        assessment["report"] = original_report + "\n" + "\n".join(
+            [*patch_report._review_context(assessment), *control.lines(assessment)])
+        if not boundary_reason:      # W2 step 10: predictions first, then at most one confined base run
+            control.diagnosis(root, task, base, assessment, deadline=_monotonic_end(deadline))
     return _ReviewText(assessment.get("report") or ("The patch review gave no report: " + patch_report.code(
         (reply.get("warning_card") or {}).get("message", ""), 300)), assessment)
 
@@ -1958,9 +1963,15 @@ def advance(repo: str | Path, task: str, base: str, session: str | Path, *, scou
     session = Path(session)
     session.mkdir(parents=True, exist_ok=True, mode=0o700)
     settle()
+    from g6.harness import control
+
     try:
         with _held(session):
-            return _advance(repo, task, base, session, scout, critic, said, answered, agent)
+            # W2: the review this step runs reads what the agent said; an admitted ask or defer (none is admitted
+            # by default) may continue the stop once.
+            with control.stopping(session, said):
+                step = _advance(repo, task, base, session, scout, critic, said, answered, agent)
+            return control.stop_or_ask(session, step)
     except WorkspaceRefused:
         return Step(WAIT, ALREADY_RUNNING, BUSY)
 

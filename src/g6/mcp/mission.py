@@ -373,26 +373,38 @@ def premortem(repo: str, task: str, intent: dict | None = None) -> dict:
 
     def work() -> dict:
         from g6.harness import premortem_store
-        from g6.intent_engine.interpret import interpret
 
-        session = IntentElicitor().elicit(task, prior=given)
-        listed = repo_tests._git(root, "ls-files", "-z").decode("utf-8", "replace").split("\0")
-        tests = [rel for rel in listed if rel and repo_tests.is_test_related(rel)]
-        mapped = verification_search.requirements_from_intent(session.contract, [])
-        standard = [{"id": found.id, "text": found.text, "kind": found.kind,
-                     "checks": (named := [rel for rel in tests if rel in found.text]),
-                     "status": "stated_checks" if named else "not_established"} for found in mapped.requirements]
-        questions = list(dict.fromkeys([*(q.question for q in session.questions),
-                                       *interpret(task, session.contract)["questions"]]))[:verification_search.MAX_QUESTIONS]
-        premortem_store.save(root, task, session.contract)
+        found = premortem_body(root, task, given)
+        contract, mapped = found["contract"], found["mapped"]
+        premortem_store.save(root, task, contract)
         shown = card(None, "G6_E_QUALIFIED_DRAFT", "g6_premortem: a proposal; nothing in it has been checked")
-        return {"ok": True, "intent": session.contract.model_dump(mode="json"), "standard": standard,
-                "hypotheses": checklist.hypotheses(), "questions": questions, "test_files": tests[:MAX_TEST_FILES],
+        return {"ok": True, "intent": contract.model_dump(mode="json"), "standard": found["standard"],
+                "hypotheses": found["hypotheses"], "questions": found["questions"],
+                "test_files": found["tests"][:MAX_TEST_FILES],
                 "unknowns": mapped.unknowns, "model_calls": 0,
                 **door_envelope("qualified-draft", who="g6_premortem", warning_card=shown)}
 
     return _guarded(work)
 
 
-__all__ = ["asked", "certificate", "clarify", "confirm", "create", "execution", "finish", "premortem", "refused",
-           "register", "reply", "status", "submit"]
+def premortem_body(root: Path, task: str, given: Any = None) -> dict:
+    """The premortem's own work, shared by the tool and the prompt hook (``g6.harness.precoding``): no model, no
+    transport, no envelope, and nothing saved. ``contract``: the elicited intent contract; ``mapped``: its items as
+    requirements; ``standard``, ``questions``, ``tests`` and ``hypotheses`` as the tool's reply shows them."""
+    from g6.intent_engine.interpret import interpret
+
+    session = IntentElicitor().elicit(task, prior=given)
+    listed = repo_tests._git(root, "ls-files", "-z").decode("utf-8", "replace").split("\0")
+    tests = [rel for rel in listed if rel and repo_tests.is_test_related(rel)]
+    mapped = verification_search.requirements_from_intent(session.contract, [])
+    standard = [{"id": found.id, "text": found.text, "kind": found.kind,
+                 "checks": (named := [rel for rel in tests if rel in found.text]),
+                 "status": "stated_checks" if named else "not_established"} for found in mapped.requirements]
+    questions = list(dict.fromkeys([*(q.question for q in session.questions),
+                                   *interpret(task, session.contract)["questions"]]))[:verification_search.MAX_QUESTIONS]
+    return {"contract": session.contract, "mapped": mapped, "standard": standard, "questions": questions,
+            "tests": tests, "hypotheses": checklist.hypotheses()}
+
+
+__all__ = ["asked", "certificate", "clarify", "confirm", "create", "execution", "finish", "premortem",
+           "premortem_body", "refused", "register", "reply", "status", "submit"]

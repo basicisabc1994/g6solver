@@ -200,6 +200,46 @@ def advice(confidence, outside_scope, contradiction) -> dict:
                 extra_continuations=0)
 
 
+#: W2 step 12: how many times an admitted ask or defer may continue a stop to obtain what is missing.
+MAX_EXTRA_CONTINUATIONS = 1
+NEEDED = frozenset({"none", "scope", "expected_behavior", "execution", "environment", "approval", "unknown"})
+
+
+def decision(confidence, outside_scope, contradiction, *, admitted=False, transport=False, used=0,
+             continuable=False) -> dict:
+    """The threshold's decision. Not ``admitted`` (the default; no calibration artifact is shipped): exactly
+    ``advice``, uncalibrated, no continuation. ``admitted`` (the caller holds a passing admission for the class): where
+    the threshold is met, ``ask`` with a non-person ``transport`` mounted and ``defer`` without one, with one extra
+    continuation where the caller can continue (``continuable``) and none was ``used``; after that one,
+    ``cannot_complete``. Where it is not met, ``proceed``. Any argument that is not exactly what it should be
+    admits nothing."""
+    found = advice(confidence, outside_scope, contradiction)
+    if admitted is not True:
+        return found
+    if found["action"] != "slow":
+        return dict(found, action="proceed", calibrated=True, needed="none")
+    if type(used) is not int or used < 0 or used >= MAX_EXTRA_CONTINUATIONS:
+        return dict(found, action="cannot_complete", calibrated=True)
+    return dict(found, action="ask" if transport is True else "defer", calibrated=True,
+                extra_continuations=1 if continuable is True else 0)
+
+
+def write_decision(boundary, decided, *, competence_event, confidence_event=None, self_view_event=None,
+                   contradiction_event=None) -> WriteResult:
+    """``control_decision`` for ``decision``'s or ``advice``'s result; optional links are left out when not known."""
+    try:
+        data = {key: decided[key] for key in ("threshold", "action", "calibrated", "needed", "extra_continuations")}
+        data["competence_event"] = competence_event
+        for key, value in (("confidence_event", confidence_event), ("self_view_event", self_view_event),
+                           ("contradiction_event", contradiction_event),
+                           ("calibration_sha256", decided.get("calibration_sha256"))):
+            if accepts("H", value):
+                data[key] = value
+        return boundary.write("control_decision", data)
+    except Exception:
+        return WriteResult("missing", missing=("internal_error",))
+
+
 def write_competence(boundary, cell, registry) -> WriteResult:
     try:
         data = competence(cell, registry)

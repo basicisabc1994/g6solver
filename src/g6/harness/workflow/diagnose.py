@@ -296,8 +296,9 @@ def _latest_run(record: ProjectRecord, task: str) -> str | None:
     return max(runs, key=lambda e: e.at).run if runs else None
 
 
-def _write(record: ProjectRecord, task: str, kind: str, native: str, data: dict, at: str) -> bool:
-    run = _latest_run(record, task)
+def _write(record: ProjectRecord, task: str, kind: str, native: str, data: dict, at: str,
+           run: str | None = None) -> bool:
+    run = run or _latest_run(record, task)
     if run is None:
         return False
     return record.append(Event(project=record.project, task=task, run=run, kind=kind, at=at,
@@ -306,17 +307,20 @@ def _write(record: ProjectRecord, task: str, kind: str, native: str, data: dict,
                                data=data))
 
 
-def record_predictions(record: ProjectRecord, task: str, hypothesis: Hypothesis, *, at: str) -> bool:
+def record_predictions(record: ProjectRecord, task: str, hypothesis: Hypothesis, *, at: str,
+                       run: str | None = None) -> bool:
     """One ``prediction`` event per explanation, before the check runs: what each expects the check to show.
-    True when any was written now; a hypothesis already recorded writes nothing again."""
+    True when any was written now; a hypothesis already recorded writes nothing again. ``run``: the run that holds
+    them (a session's own run, so its self-view counts them); by default the task's latest review run."""
     wrote = [_write(record, task, "prediction", f"{hypothesis.id}:{one.id}",
                     {"hypothesis": hypothesis.id, "explanation": one.code, "rule": hypothesis.why_code,
-                     "observable": hypothesis.check["observable"], "expected": one.predicts}, at)
+                     "observable": hypothesis.check["observable"], "expected": one.predicts}, at, run)
              for one in hypothesis.explanations]
     return any(wrote)
 
 
-def reassess(record: ProjectRecord, task: str, hypothesis_id: str, later: Sequence[Event], *, at: str) -> str:
+def reassess(record: ProjectRecord, task: str, hypothesis_id: str, later: Sequence[Event], *, at: str,
+             run: str | None = None) -> str:
     """Read the later observation against the recorded predictions and record the result: ``retained`` when it is
     what the rule's own explanation predicted and not what the others did; ``revised`` when it contradicts that one
     and fits another; ``retired`` when it fits none; ``unresolved`` when there is no such observation, no recorded
@@ -339,7 +343,7 @@ def reassess(record: ProjectRecord, task: str, hypothesis_id: str, later: Sequen
         else:
             result = "retired"
     _write(record, task, "hypothesis_reassessed", f"{hypothesis_id}:{at}:{result}",
-           {"hypothesis": hypothesis_id, "result": result, **({"standing": standing} if standing else {})}, at)
+           {"hypothesis": hypothesis_id, "result": result, **({"standing": standing} if standing else {})}, at, run)
     return result
 
 
