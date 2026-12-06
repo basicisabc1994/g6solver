@@ -39,6 +39,12 @@ the base commit, and a set-up or teardown error is an unknown result, never a fa
 Nothing here reads a run's verdict any other way. And an observed failure always reaches the issuer (finding 2): a
 record the mapping refuses, a missing control among the reasons, still hands what it observed on as a caveat
 (``g6.evidence.mapping.caveat_of``), so a requirement with a failure G6 saw is never checked.
+
+Custody (``g6.evidence.custody``; known limit rc030-mustclose#B3 closed): each record names the run of G6's host store
+that observed it (the run's ``custody_receipt`` and the bytes it began on), and each control and passing reference names
+the run at the base commit. The mapping counts a record only when G6's own store holds that run for exactly its check,
+result, environment and bytes; a run, position or outcome handed in without one reads as caller-declared and supports
+nothing (``custody`` says which records are which).
 """
 from __future__ import annotations
 
@@ -55,7 +61,8 @@ from g6.evidence.certificate import (
     PredicateStatement,
     grounding,
 )
-from g6.evidence.mapping import SourceRecord, about, environment_sha256, id_of, issue_records
+from g6.evidence.custody import RunReference, resolve
+from g6.evidence.mapping import SourceRecord, about, environment_sha256, id_of, issue_records, observed_execution
 from g6.harness.patch_review import AT_BASE   # the review's run of the stated checks against the base commit's code
 from g6.harness.patch_review import at_base_observations, observation   # the one rule: a run read by phase
 
@@ -79,7 +86,8 @@ def observed_runs(observed: Sequence[Mapping[str, Any]] | None) -> list[dict]:
         parts = list(name) if isinstance(name, (list, tuple)) else [str(name)]
         verdicts = {str(check): str(said) for check, said in dict(one.get("verdicts") or {}).items()}
         if verdicts:
-            found.append({"run": parts, "verdicts": verdicts})
+            found.append({"run": parts, "verdicts": verdicts,
+                          **{key: one[key] for key in ("custody_receipt", "source_before") if key in one}})
     return found
 
 
@@ -105,6 +113,24 @@ def standard_sha256(evaluated: Sequence[Mapping[str, Any]]) -> str:
     return digest([{"id": req["id"], "text": req["text"], "kind": req.get("kind", "requirement"),
                     "provenance": req.get("provenance", "stated"), "checks": [c["id"] for c in req["checks"]]}
                    for req in evaluated])
+
+
+def _reference(run: Mapping[str, Any]) -> RunReference | None:
+    """The host-store run a review's run names (its ``custody_receipt`` and the bytes it began on), or None."""
+    receipt, artifact = run.get("custody_receipt"), run.get("source_before")
+    return RunReference(receipt, artifact) if type(receipt) is str and type(artifact) is str and receipt else None
+
+
+def _execution(rec: SourceRecord, run: Mapping[str, Any]) -> SourceRecord:
+    """``rec`` with the host reference of the run that observed it, and the environment that stored observation
+    names when it resolves (the review's own environment record otherwise, which then resolves nothing)."""
+    from dataclasses import replace
+
+    ref = _reference(run)
+    held = resolve(ref)
+    environment = held[0].get("environment_sha256") if held else None
+    return replace(rec, execution=ref, environment_sha256=environment if type(environment) is str
+                   else about(rec)[0].environment)
 
 
 def records_for(evaluated: Sequence[Mapping[str, Any]], runs: Sequence[Mapping[str, Any]], *, artifact: str,
@@ -145,24 +171,42 @@ def records_for(evaluated: Sequence[Mapping[str, Any]], runs: Sequence[Mapping[s
                          for rid in one["requirements"]
                          if kinds[rid] != "preserve" and at_base.get(check) == "failed" and sha)
         keeps = all(kinds[rid] == "preserve" for rid in one["requirements"]) and at_base.get(check) == "passed"
+        # custody: each record names the host-store run it observed; a control and a reference name the base run
+        base = next((run for run in runs if run.get("check") == AT_BASE), {})
+        first = next((run for run in runs if run.get("tier") == 1), {})
         common = dict(kind=one["provenance"], predicates=tuple(one["requirements"]), artefact_sha256=artifact,
                       producer=PATCH_AUTHOR, artefact_seq=ARTEFACT, standard_sha256=standard, check_id=check,
                       check_sha256=sha, author=PATCH_AUTHOR if mine else REPOSITORY,
                       frozen_seq=ARTEFACT if mine else FROZEN, environment_sha256=environment_digest,
                       scope=f"the tests {check} names, on the working tree under review", controls=controls,
-                      positive_seq=base_run if keeps else None)
-        records.append(SourceRecord(record_id=id_of("stated-run", check),
-                                    result=_RESULT.get(str(one["observed"]), "unknown"), seq=RECEIPT, **common))
+                      positive_seq=base_run if keeps else None, positive=_reference(base) if keeps else None,
+                      control_runs=tuple((control.control_id, ref) for control in controls
+                                         if (ref := _reference(base)) is not None))
+        records.append(_execution(SourceRecord(record_id=id_of("stated-run", check),
+                                               result=_RESULT.get(str(one["observed"]), "unknown"), seq=RECEIPT,
+                                               **common), first))
         if one["provenance"] != "stated":
             continue
         for at, run in enumerate(seen, start=RECEIPT + 1):   # each other run that observed it, in the order it ran
             if check in run["verdicts"]:
-                records.append(SourceRecord(record_id=id_of(*run["run"], check), seq=at,
-                                            result=_RESULT.get(run["verdicts"][check], "unknown"), **common))
+                records.append(_execution(SourceRecord(record_id=id_of(*run["run"], check), seq=at,
+                                                       result=_RESULT.get(run["verdicts"][check], "unknown"),
+                                                       **common), run))
         if check in again_verdicts:
-            records.append(SourceRecord(record_id=id_of("again", check), seq=again_at,
-                                        result=_RESULT.get(str(again_verdicts[check]), "unknown"), **common))
+            records.append(_execution(SourceRecord(record_id=id_of("again", check), seq=again_at,
+                                                   result=_RESULT.get(str(again_verdicts[check]), "unknown"),
+                                                   **common), again or {}))
     return facts, Artifact(artifact, PATCH_AUTHOR, ARTEFACT), records
+
+
+def custody(records: Sequence[SourceRecord]) -> list[dict]:
+    """Whose observation each record is: ``g6-observed`` when G6's host run store holds the run it names for exactly
+    its check, result, environment and bytes (``g6.evidence.mapping.observed_execution``), else ``caller-declared``
+    (no reference, or a forged, edited or other one), with the custody receipt it named."""
+    return [{"record": rec.record_id, "check": about(rec)[0].check_id,
+             "custody_receipt": rec.execution.receipt_id if type(rec.execution) is RunReference else "",
+             "evidence_basis": "g6-observed" if observed_execution(rec) is not None else "caller-declared"}
+            for rec in records]
 
 
 def _not_counted(req: Mapping[str, Any], at_base: Mapping[str, str], again: Mapping[str, Any],
@@ -279,6 +323,7 @@ def assess(evaluated: Sequence[Mapping[str, Any]], runs: Sequence[Mapping[str, A
         requirements.append(found)
     return {"authority": "g6.evidence.certificate", "state": certificate.state,
             "certificate": certificate.as_dict(), "requirements": requirements, "refused": refused,
+            "custody": custody(records),
             **({"observed": seen} if seen else {}), **({"again": again} if again else {}),
             **({"integrity": list(integrity)} if integrity else {})}
 
@@ -339,6 +384,8 @@ def confirmed_evidence(standard: Any, results: Sequence[Mapping[str, Any]], *, a
                       artefact_seq=ARTEFACT, standard_sha256=standard.sha256, check_id=ident,
                       check_sha256=one.check_sha256, author=one.answered_by, frozen_seq=FROZEN,
                       environment_sha256=environment_digest, controls=controls,
+                      control_runs=tuple((control.control_id, ref) for control in controls
+                                         if (ref := _reference(runs.get("base") or {})) is not None),
                       scope=f"the case the person confirmed ({one.scope}), on the working tree under review")
         for name, seq in (("patch", RECEIPT), ("again", CONFIRMED_AGAIN)):
             if name in runs:
@@ -348,8 +395,9 @@ def confirmed_evidence(standard: Any, results: Sequence[Mapping[str, Any]], *, a
                 if runs[name].get("result") in ("passed", "failed") and (
                         runs[name].get("result") != found.get("result")):
                     continue
-                records.append(SourceRecord(record_id=id_of("confirmed", name, ident), seq=seq,
-                                            result=_RESULT.get(str(runs[name].get("result")), "unknown"), **common))
+                records.append(_execution(SourceRecord(record_id=id_of("confirmed", name, ident), seq=seq,
+                                                       result=_RESULT.get(str(runs[name].get("result")), "unknown"),
+                                                       **common), runs[name]))
     if integrity:
         records = []
     try:
@@ -372,11 +420,11 @@ def confirmed_evidence(standard: Any, results: Sequence[Mapping[str, Any]], *, a
         expectations.append(item)
     return {"authority": "g6.evidence.certificate", "standard_sha256": standard.sha256,
             "standard_revision": standard.revision, "state": certificate.state,
-            "certificate": certificate.as_dict(), "expectations": expectations,
+            "certificate": certificate.as_dict(), "expectations": expectations, "custody": custody(records),
             "refused": [{"record": rid, "codes": [{"code": code, "missing": why} for code, why in found]}
                         for rid, found in issued.refused]}
 
 
 __all__ = ["ADVISORY", "ARTEFACT", "AT_BASE", "CONFIRMED_AGAIN", "CONFIRMED_BASE", "FROZEN", "INTEGRITY", "KEEPS",
            "NOT_IN_LEDGER", "PATCH_AUTHOR", "RECEIPT", "REPOSITORY", "UNKNOWN", "assess", "codes", "confirmed_evidence",
-           "observed_runs", "positions", "records_for", "standard_sha256"]
+           "custody", "observed_runs", "positions", "records_for", "standard_sha256"]

@@ -12,7 +12,8 @@ verification search's executor runs it confined, with no network, in a copy of t
 the base commit's code, then, when it passed on the patch and failed at the base commit, once more on the patch, so
 the issuer has a pass its control (the run at the base commit) came before (``requirement_evidence``'s rule for a
 stated check). A copy's run has no test receipt from the receipt store (only a run in place has one); the issuer's
-receipt binds the review's artefact digest.
+receipt binds the review's artefact digest. Each confined run that reached a result keeps a custody record in G6's host
+store (``g6.workforce.custody_runs.record_run``; its ``custody_receipt``), which the issuer's adapter resolves.
 
 New dialogs also hold an executable scenario separately from those historical records. Its exact program supplies
 the isolated child, and G6 compares the framed observation in its own process. Missing scenario records leave legacy
@@ -162,7 +163,27 @@ def run(root: Path, change: repo_tests.Change, standard: ExpectationStandard, *,
                                 timeout_s=vs._bound(deadline - vs._clock()), **rooted, **binding)
             if ran.get(vs.NOT_THE_ARTEFACT_KEY):   # the executor refused a copy that is not the tree under review
                 result["tree_changed"] = ran.get("said", vs.NOT_THE_ARTEFACT)
-            return normal_reading(vs._guarded(change, ran, vs.reading(ran, node)))
+            reading = normal_reading(vs._guarded(change, ran, vs.reading(ran, node)))
+            # evidence custody: only this host executor records what it observed; ingestion only resolves it
+            if (before is not None and not ran.get(vs.NOT_THE_ARTEFACT_KEY)
+                    and (ran.get("isolation") or {}).get("backend") and vs._to_a_result(reading)):
+                from g6.core.ledger import digest
+                from g6.workforce.custody_runs import record_run, run_environment
+
+                subject = ran.get("source_before") if at_base else artifact
+                if isinstance(subject, str) and subject:
+                    try:
+                        reading["custody_receipt"] = record_run(
+                            artifact=subject, environment_sha256=digest(run_environment(ran)),
+                            producer="g6.harness.confirmed_checks", isolation=ran.get("isolation"),
+                            checks={ident: {"sha256": one.check_sha256,
+                                            "result": "pass" if reading["result"] == PASSED else "fail"}})
+                        reading["source_before"] = subject
+                    except (component_process.ExecutionInterrupted, component_process.ContainmentFailure):
+                        raise
+                    except (OSError, ValueError):
+                        reading["custody_receipt"] = ""
+            return reading
 
         on_the_patch: list[dict] = []
         step = "patch"
