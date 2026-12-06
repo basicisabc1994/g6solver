@@ -25,20 +25,20 @@ The journey, as the release candidate ships it:
    reproduces it; where none can, it is refused with ``G6_E_ISOLATION_UNAVAILABLE`` and the reproduced-defect test
    skips, naming the backend (on CI's Linux jobs, with ``G6_EXPECT_BACKEND=bubblewrap``, it fails instead).
 5. A correct patch is ``qualified-draft`` at best, never ``verified``.
-7. ``g6_workflow_export`` reads back the session's recorded events once the person shares the record.
+7. ``g6_record`` reads back the session's recorded events once the person shares the record.
 
 Not in 0.3.0 (the release candidate lacks these, so the journey records them rather than asserting them):
 
 - The workflow record on by default (owner ruling 2026-11-25): it is off until the person sets
   ``G6_WORKFLOW_RECORD=on`` where the server is registered, so the person turns it on in this journey.
-- ``g6_record``: the record is read with ``g6_workflow_export``, which writes ``inspection.json`` for the person.
 - The end-user "done" card (checked / caught / not checked / needs you): the review's ``assessment.report`` (reproduced
   findings, not established, what the person decides) is the closest shipped form, and is what is checked here.
 - A sensitive-op refusal that tells the agent the person's exact step: the reply says the person decides and stops;
   the step itself (``g6 setup --allow <name>``) is only in the server's instructions.
 
 Product defect found (``test_the_record_s_withheld_reply_names_an_identifier_that_releases_it``, strict xfail): the
-withheld reply of ``g6_workflow_export`` names its workflow source only as an opaque ``source:<sha256>`` identifier.
+withheld reply of a workflow-record tool (``g6_record`` here; ``g6_workflow_export`` replies the same way) names its
+workflow source only as an opaque ``source:<sha256>`` identifier.
 Granting that identifier, as the reply's own repair template says, records a grant the person accepted in a dialog
 but does not release the reply, so an agent that follows the reply asks the person again and again. The record is
 reached here only through the sentence the reply carries (``workflow:`` and the repository's identifier, which an
@@ -268,8 +268,8 @@ async def _second_session(person: ScriptedPerson, repo: Path, seen: dict) -> dic
         job = await agent.call(call["tool"], call["arguments"])
         seen["fixed_job"] = job
         seen["fixed"] = await agent.finished(job)
-        # 7. the record of this work, read back
-        export = {"tool": "g6_workflow_export", "arguments": {"repo": str(repo)}}
+        # 7. the record of this work, read back with the read-back tool (g6_record, 0.5.0)
+        export = {"tool": "g6_record", "arguments": {"repo": str(repo)}}
         assert export["tool"] in await _tool_names(session)
         seen["export_by_reply"], seen["export_held"] = await agent.shared(export["tool"], export["arguments"], rounds=2)
         held = _withheld(seen["export_by_reply"])
@@ -393,16 +393,16 @@ def test_a_fresh_person_s_journey_over_mcp(journey) -> None:
                      "Not checked:", "## For you to decide"):
             assert part in assessment["report"], (part, assessment["report"])
 
-    # 7. the record of this session's review work, read back once the person shared it
+    # 7. the record of this session's review work, read back with g6_record once the person shared it
     export = journey["export"]
     assert export["ok"] is True and "cloud_consent_code" not in export, export
     result = export["result"]
-    assert result["status"] == "written" and result["recording"] is True and result["tasks"] >= 1, result
-    assert result["events"] >= 2 and result["runs"] >= 1, result
-    inspection = json.loads(Path(result["file"]).read_text(encoding="utf-8"))   # the person opens the file
-    observed = [row for task in inspection["tasks"] for run in task["runs"] for row in run["observed"]]
-    assert observed, inspection
-    assert TASK not in json.dumps(inspection) and BROKEN not in json.dumps(inspection)   # codes and digests only
+    assert result["status"] == "read" and result["recording"] is True, result
+    events = result["events"]
+    assert len({row["task"] for row in events}) >= 1 and len({row["run"] for row in events}) >= 1, result
+    assert len(events) >= 2 and result["counts"]["events"] >= 2, result
+    assert all(row["event_id"] and re.fullmatch("[0-9a-f]{64}", row["sha256"]) for row in events), events
+    assert TASK not in json.dumps(result) and BROKEN not in json.dumps(result)   # codes and digests only
 
     # every dialog was a sharing question the person answered with their name; no model was asked
     assert journey["dialogs"] and all("cannot be recalled" in d["message"] for d in journey["dialogs"])
@@ -441,7 +441,7 @@ def test_the_journey_s_review_reproduces_the_broken_requirement(journey) -> None
     assert command.startswith("python -m pytest ") and command.endswith(" test_calc.py::test_negative"), command
 
 
-@pytest.mark.xfail(strict=True, reason="product defect: g6_workflow_export's withheld reply names its workflow source "
+@pytest.mark.xfail(strict=True, reason="product defect: the workflow record's withheld reply names its workflow source "
                                        "only as an opaque source:<sha256>; granting that identifier, as the reply's "
                                        "repair template says, does not release the reply")
 def test_the_record_s_withheld_reply_names_an_identifier_that_releases_it(journey) -> None:
