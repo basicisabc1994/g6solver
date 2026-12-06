@@ -708,3 +708,15 @@ def test_round_summaries_come_through_a_narrow_seam(session):
     proposal, _ = harness._recorded("proposal", got.detail["proposal_digest"])
     assert len(proposal.source_run_ids) == 1
     assert "summary-mark" not in repr(typed(s, "candidate_proposed")[-1].data)   # a digest of them, never their text
+
+
+def test_round_summaries_read_w3b_review_memory_when_no_reader_is_given(session, monkeypatch):
+    # 0.5.0 integration: W3b built g6.harness.review_memory.round_summary, so W4c's seam reaches it with no reader given.
+    from g6.harness import review_memory
+
+    round = session.imp.round_id("round-1")
+    assert session.imp.round_summaries(round)[0] is True          # the real reader, on this test's own empty home
+    asked, row = [], {"round_id": round, "class_sha256": "b" * 64, "count": 2}
+    monkeypatch.setattr(review_memory, "round_summary", lambda given: asked.append(given) or [row, "not a mapping"])
+    assert session.imp.round_summaries(round) == (True, (row,))
+    assert asked == [round]
