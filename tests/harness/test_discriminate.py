@@ -194,7 +194,18 @@ def test_the_review_reads_the_observed_result_against_the_predictions(repo, monk
     del plain["proposed_checks"][0]["explanations"]
     without = review_patch(repo, task=TASK, **plain)
     got = review_patch(repo, task=TASK, **arguments)
-    assert len(plain_stage.calls) == 4
+    # LEAD NOTE 2026-12-07: the lim-imports merge brought 0.4.0's d186b22e (old-vs-new reads changed
+    # sources). Keep the review's model-free differential probes present: this shared Stage records their
+    # patch attempt too, once per review, before its SOURCE-only double rejects their generated source.
+    # They are advisory probe attempts, not extra executions of the discriminating check. Across the two
+    # reviews the caller's check still runs exactly once on the patch and once at the base in each review.
+    assert len(plain_stage.calls) == 6
+    caller_runs = [at_base for node, at_base, _ in plain_stage.calls
+                   if node.endswith("/test_g6_discriminate.py")]
+    probe_runs = [at_base for node, at_base, _ in plain_stage.calls
+                  if node.partition("::")[0].endswith("/test_g6_differential.py")]
+    assert caller_runs == [False, True, False, True]
+    assert probe_runs == [False, False]
     assert got["completion_state"] == "qualified-draft" and check_envelope(got) == []
     [read] = got["assessment"]["explanations"]
     assert read["check"] == "discriminate" and read["observed"] == observed and read["consistent_with"] == fits

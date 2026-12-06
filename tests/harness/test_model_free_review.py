@@ -491,4 +491,8 @@ def test_stage_off_is_identical_to_070c9285(repo, monkeypatch, mf):
     assert "probe_notes" not in actual["assessment"]["completion"]
     # W5-2 is additive even when probes are off; compare the historical fields.
     assert actual["assessment"]["completion"].pop("follow_up") == []
+    # PROPOSED LEAD NOTE 2026-12-06: 63c7bd43 the additive scope.selection_audit (the audit's lines with their kinds; the
+    # recorded runs give no loading record), pinned to its exact value and set aside, as W5-2's follow_up is above.
+    assert actual["assessment"]["scope"].pop("selection_audit") == [
+        {"kind": "loading_unknown", "line": "test_calc.py: changed-code loading unknown; not counted"}]
     assert _timeless(json.dumps(actual, sort_keys=True)) == _timeless(json.dumps(expected, sort_keys=True))

@@ -772,6 +772,7 @@
       "if 'environment' in codes",
       "if unknowns",
       "if run.get('provenance') == 'library'",
+      "if selection_audit is not None",
       "if investigation",
       "if neighbourhood is not None",
       "if investigation",
@@ -1037,6 +1038,7 @@
       "if assessment.get('confirmed_expectations')",
       "if one.get('check')",
       "if assessment.get('not_checked')",
+      "if audit is None",
       "if ledger"
     ],
     "render": [

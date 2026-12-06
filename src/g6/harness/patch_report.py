@@ -741,8 +741,12 @@ def render(assessment: dict) -> str:
     ledger = [run["selection_detail"] for run in scope.get("checks_run", ()) if run.get("selection_detail")]
     ledger += [f"{item['check']}: not run ({item['reason']})" for item in scope.get("checks_skipped", ())
                if item.get("tier") == 2 and item.get("check") != "tests that touch the changed modules"]
-    ledger += [text for text in assessment.get("unknowns", ())
-               if "selected files did not load" in text or "loading unknown; not counted" in text]
+    # The selection audit's loading lines, by their kind in the review's own field (0.5.0). A review saved without the
+    # field (0.4.0 and earlier) is read as it was then: its unknowns, by the audit's wording.
+    audit = scope.get("selection_audit")
+    ledger += ([text for text in assessment.get("unknowns", ())
+                if "selected files did not load" in text or "loading unknown; not counted" in text] if audit is None
+               else [one["line"] for one in audit if one.get("kind") in ("not_loaded", "loading_unknown")])
     if ledger:
         from g6.workforce.repo_tests import MAX_DERIVED
 

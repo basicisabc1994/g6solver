@@ -57,7 +57,7 @@ None. Each must-close finding on code that ships was closed before the tag:
 - `platform-trusted-host`: Local settings assume a trusted host. An agent with the account's unrestricted shell can
   change G6's settings, state and hooks.
 
-## Patch review and behaviour checks (20)
+## Patch review and behaviour checks (22)
 
 - After exact masking, a field is withheld whole for (a) drive roots; (b) two or more separators followed by a non-separator, non-space character only at field start or after whitespace, one of `,;:([{<"'=|`, or `file:` (never after a letter, digit, `.`, `_` or `-`, and excluding non-file URL schemes); (c) residual `file:` text except prefixes before `[LOCAL PATH]` containing only separators (`/`, `\`, `%2f`, `%5c`, any case) and optionally `localhost` (any case) followed by separators, including when exact masking consumes the slash after `//localhost`; and (d) single-separator rooted paths whose first k components, compared case-folded on raw and decoded views, equal the first k components of a masking root after its drive or UNC anchor, where k = min(2, number of the root's components). The exact masking pass allows 128 * (n + 1) charged units for a field of length n. Exhausting that allowance replaces the whole field with WITHHELD_FIELD, even when no residual rooted path is present.
 - `limit-environmental-failure`: G6 now classifies a runner-start missing-file or permission error it catches itself,
@@ -132,12 +132,17 @@ None. Each must-close finding on code that ships was closed before the tag:
   such as `G6P-check-1` stay legal, distinct ids. Pinned by
   `tests/limits/test_review_honesty.py::test_caller_proposer_id_refuses_before_repository_access` and
   `tests/_review_limhon2/test_namespace_candidates.py`.
-- `limit-report-selected-tests-by-text`: The patch report lists a review unknown under "Selected tests" when its
-  text contains "selected files did not load" or "loading unknown; not counted"
-  (src/g6/harness/patch_report.py:740-741). An unknown can hold a check id, so a check whose id holds those words is
-  listed there too: the unknown "extra test tests/test_a.py::test_x[selected files did not load] did not run to a
-  pass: failed" was. The search only chooses which lines the report shows, each inside a code span; no outcome, state
-  or decided field reads it. A structured field for the selection audit replaces the search in 0.5.0.
+- `limit-report-selected-tests-by-text`: Closed in 0.5.0: where the review adds the selection audit's lines to its
+  unknowns (they stay there), it also writes each line with its kind (`not_loaded`, `loading_unknown`, `no_result`)
+  into `assessment.scope.selection_audit`, and the patch report lists the two loading kinds under "Selected tests"
+  from that field, never by searching the unknowns' text. An unknown that holds a check id with the audit's words,
+  such as "extra test tests/test_a.py::test_x[selected files did not load] did not run to a pass: failed", is no
+  longer listed there. A review saved without the field, as 0.4.0 and earlier wrote it, renders as it did then: its
+  unknowns are still chosen by the audit's wording, so such a check id can still be listed in an old record's report.
+  Pinned by
+  `tests/harness/test_selected_tests_field.py::test_the_review_lists_its_audit_by_the_field_and_keeps_every_unknown`
+  and, over MCP,
+  `tests/harness/test_selected_tests_field.py::test_over_mcp_the_limit_s_example_is_not_listed_and_a_real_audit_line_is`.
 
 ## Completion loop and self-improvement loop (27)
 
