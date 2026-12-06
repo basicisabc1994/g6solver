@@ -330,8 +330,20 @@ def test_all_report_return_sites_use_an_exercised_builder():
     for name in ("run", "_run", "run_before", "run_at_base"):
         nested = [node for node in ast.walk(functions[name]) if isinstance(node, ast.FunctionDef)
                   and node is not functions[name]]
-        assert {node.name for node in nested} <= {"result", "moved"}
-        identity_returns = {id(node) for function in nested if function.name == "moved"
+        # PROPOSED LEAD NOTE 2026-12-06: cc88b5f2 run_before's observed_run calls the optional session observer around
+        # _run and hands back _run's own report; pinned here to one binding ``ran = _run(...)`` and one ``return ran``,
+        # so its return and the results[...] it fills are _run's, the builder this file executes.
+        assert {node.name for node in nested} <= {"result", "moved", "observed_run"}
+        through = [function for function in nested if function.name == "observed_run"]
+        for function in through:
+            binds = [node for node in ast.walk(function) if isinstance(node, ast.Name) and node.id == "ran"
+                     and isinstance(node.ctx, ast.Store)]
+            assigned = [node for node in ast.walk(function) if isinstance(node, ast.Assign)
+                        and [ast.unparse(target) for target in node.targets] == ["ran"]]
+            assert len(binds) == 1 and len(assigned) == 1 and isinstance(assigned[0].value, ast.Call)
+            assert ast.unparse(assigned[0].value.func) == "_run"
+            assert [ast.unparse(node.value) for node in ast.walk(function) if isinstance(node, ast.Return)] == ["ran"]
+        identity_returns = {id(node) for function in nested if function.name in ("moved", "observed_run")
                             for node in ast.walk(function) if isinstance(node, ast.Return)}
         for node in ast.walk(functions[name]):
             if isinstance(node, ast.Return) and id(node) not in identity_returns:
@@ -353,7 +365,8 @@ def test_all_report_return_sites_use_an_exercised_builder():
                 for target in node.targets:
                     if isinstance(target, ast.Subscript) and ast.unparse(target.value) == "results":
                         assert isinstance(node.value, ast.Call) and ast.unparse(node.value.func) in (
-                            "_run", "_not_run_report", "patch_report.wire"), ast.unparse(node)
+                            "_run", "_not_run_report", "patch_report.wire",
+                            *(function.name for function in through)), ast.unparse(node)
 
 
 @pytest.mark.parametrize("file,function,args", [
