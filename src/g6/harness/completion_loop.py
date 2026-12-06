@@ -1620,10 +1620,17 @@ def _final_review(root: Path, task: str, base: str, session: Path | None = None,
                         and a.get("result") in ("skipped", "failed", "error")]
                        or ([{"stage": "template proposals, scenarios and free-form checks", "reason": why}]
                            if why else [])}
-        completion["old_vs_new"] = ({"status": "not_run", "reason": NO_BOUNDARY.format(why=boundary_reason),
-                                     "functions": []} if boundary_reason else
-                                    patch_checks.review_change(repo_tests.change(root, base),
-                                                               deadline=_monotonic_end(deadline)))
+        if boundary_reason:
+            completion["old_vs_new"] = {"status": "not_run", "reason": NO_BOUNDARY.format(why=boundary_reason),
+                                        "functions": []}
+        else:
+            try:
+                changed = repo_tests.change(root, base)
+            except (OSError, ValueError) as exc:     # a RepoRefused is a ValueError: the advisory section is not run
+                completion["old_vs_new"] = {"status": "not_run", "functions": [], "reason":
+                    f"old-vs-new could not complete ({type(exc).__name__}): {' '.join(str(exc).split())[:300]}"}
+            else:
+                completion["old_vs_new"] = patch_checks.review_change(changed, deadline=_monotonic_end(deadline))
         # Keep the existing report verbatim; these advisory sections belong only to the Stop review.
         assessment["report"] = original_report + "\n" + "\n".join(patch_report._review_context(assessment))
     return _ReviewText(assessment.get("report") or ("The patch review gave no report: " + patch_report.code(
