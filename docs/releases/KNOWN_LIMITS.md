@@ -55,7 +55,7 @@ None. Each must-close finding on code that ships was closed before the tag:
 - `platform-trusted-host`: Local settings assume a trusted host. An agent with the account's unrestricted shell can
   change G6's settings, state and hooks.
 
-## Patch review and behaviour checks (19)
+## Patch review and behaviour checks (20)
 
 - After exact masking, a field is withheld whole for (a) drive roots; (b) two or more separators followed by a non-separator, non-space character only at field start or after whitespace, one of `,;:([{<"'=|`, or `file:` (never after a letter, digit, `.`, `_` or `-`, and excluding non-file URL schemes); (c) residual `file:` text except prefixes before `[LOCAL PATH]` containing only separators (`/`, `\`, `%2f`, `%5c`, any case) and optionally `localhost` (any case) followed by separators, including when exact masking consumes the slash after `//localhost`; and (d) single-separator rooted paths whose first k components, compared case-folded on raw and decoded views, equal the first k components of a masking root after its drive or UNC anchor, where k = min(2, number of the root's components). The exact masking pass allows 128 * (n + 1) charged units for a field of length n. Exhausting that allowance replaces the whole field with WITHHELD_FIELD, even when no residual rooted path is present.
 - `limit-environmental-failure`: A stated check that fails for a reason of the computer, not of the patch (such as git
@@ -104,6 +104,12 @@ None. Each must-close finding on code that ships was closed before the tag:
   them alone. Every such case gives a non-pass, and both come from the process under test.
 - `rc030-mustclose#B6`: A caller's proposed check may take an id in the `g6p-` namespace G6's own proposer uses, so
   the two can be attributed to each other. Proposed checks never pass a requirement.
+- `limit-report-selected-tests-by-text`: The patch report lists a review unknown under "Selected tests" when its
+  text contains "selected files did not load" or "loading unknown; not counted"
+  (src/g6/harness/patch_report.py:740-741). An unknown can hold a check id, so a check whose id holds those words is
+  listed there too: the unknown "extra test tests/test_a.py::test_x[selected files did not load] did not run to a
+  pass: failed" was. The search only chooses which lines the report shows, each inside a code span; no outcome, state
+  or decided field reads it. A structured field for the selection audit replaces the search in 0.5.0.
 
 ## Completion loop and self-improvement loop (26)
 
@@ -275,7 +281,7 @@ All but the last are (repair landed, not re-checked).
 - `review-rfu4#1`: A saved context pack nested deeper than the JSON decoder allows is not used, but the reply gives
   a plain decoding error instead of G6's usual refusal code.
 
-## Workflow record, on by default (18)
+## Workflow record, on by default (19)
 
 The record is on by default; `G6_WORKFLOW_RECORD=off`, set where the server is registered, turns it off. Its view in
 review replies stays off unless the person names a level in `G6_WORKFLOW_VIEW` or sets `G6_WORKFLOW_RECORD=on`.
@@ -314,6 +320,18 @@ review replies stays off unless the person names a level in `G6_WORKFLOW_VIEW` o
   runs.
 - `review-lcfu2r4#R4-2`: Deleting a project whose pre-upgrade record holds only receipts removes that folder, yet the
   reply says `removed: 0` and "Nothing was deleted." It says less was deleted, never more.
+- `limit-session-observation-signals`: The session record treats any failure of an observation as missing data
+  (b868fca2, 46c2178f, e4dc0454), and four of its handlers can catch an operator stop or a failed process cleanup
+  raised inside the observation itself (src/g6/harness/session_frame.py): `bound` (:281) and `bind` (:345), which
+  each run one git command, `rev-parse --show-toplevel`, for the repository's top folder; `turn_close` (:587), whose
+  changed-file count from the Stop hook (src/g6/harness/completion_hook.py:468) lists the change with several git
+  commands; and the allowance probe `_observation_allowed` (:64). Each git command runs in its own process window.
+  Checked in the code: the work's next checkpoint raises the signal again, because a stop is read again from its
+  control, an expired allowance stays expired, and a failed cleanup stays on its window, is copied to an enclosing
+  window when there is one, and is raised by that window's next checkpoint. Not checked: whether the hook and MCP
+  callers of `bind`, `bound` and `turn_close` run inside such an enclosing window (without one, a failed cleanup in
+  their git commands is kept nowhere), a stop control that could not be read once and then reads again, and any
+  end-to-end run. A hardening review is planned for 0.5.0.
 
 ## Tool routing, the skill and the routing instrument (27)
 

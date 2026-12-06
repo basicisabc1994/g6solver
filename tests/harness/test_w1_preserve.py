@@ -7,12 +7,14 @@ from __future__ import annotations
 
 import hashlib
 import json
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
-from g6.harness import change_map, completion_loop, library_review_gate, patch_review
+from g6.core.component_process import ContainmentFailure, ExecutionInterrupted
+from g6.harness import change_map, completion_loop, library_review_gate, patch_review, review_evidence
 from g6.harness.workflow import evidence
 from g6.workforce import repo_tests
 from tests.harness.test_patch_review import result
@@ -314,3 +316,34 @@ def test_disabled_default_keeps_stop_final_review_request(monkeypatch, setting):
     completion_loop._final_review(Path.cwd(), "Keep existing behavior", "HEAD")
     assert calls[0]["requirements"] == [{"id": completion_loop.REQUIREMENT,
                                           "text": "Keep existing behavior", "checks": []}]
+
+
+def _preservation_source_raising(monkeypatch, error):
+    """The preservation reader with its git listing (read inside ``repo_tests.within``) raising ``error``."""
+    def listed(*args, **kwargs):
+        raise error
+
+    monkeypatch.setattr(repo_tests, "_listed_at", listed)
+    change = SimpleNamespace(repo=Path.cwd(), base_commit="b" * 40)
+    return review_evidence.preservation_source(change, FILE, deadline=time.monotonic() + 30,
+                                               authored=lambda *args: False)
+
+
+@pytest.mark.parametrize("signal", [ExecutionInterrupted("the operator requested stop", stopped=True),
+                                    ContainmentFailure("cleanup of the owned process tree unconfirmed")],
+                         ids=["stop", "containment"])
+def test_the_preservation_reader_lets_a_stop_and_a_containment_failure_through(monkeypatch, signal):
+    """``repo_tests.within`` raises a stop and an unconfirmed cleanup again so they reach the review's door; the
+    preservation reader lets both through (its LETS_THROUGH, the review's own two) rather than reading them as no
+    preservation source."""
+    with pytest.raises(type(signal)) as raised:
+        _preservation_source_raising(monkeypatch, signal)
+    assert raised.value is signal
+    assert review_evidence.LETS_THROUGH == patch_review.LETS_THROUGH
+
+
+@pytest.mark.parametrize("error", [OSError("unreadable"), ValueError("malformed listing"),
+                                   repo_tests.RepoRefused("G6_E_GIT_COMMAND_FAILED", "git ls-tree failed")],
+                         ids=["oserror", "valueerror", "refused"])
+def test_an_ordinary_preservation_read_failure_still_binds_nothing(monkeypatch, error):
+    assert _preservation_source_raising(monkeypatch, error) == ""

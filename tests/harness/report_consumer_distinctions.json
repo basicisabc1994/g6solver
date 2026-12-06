@@ -125,7 +125,8 @@
         "verdict"
       ],
       "read": [
-        "output"
+        "output",
+        "seconds"
       ],
       "reading": [
         "bootstrap_sha256",
@@ -532,6 +533,7 @@
         "harness/patch_review.py:_run_again",
         "harness/verification_search.py:measure_adequacy",
         "harness/verification_search.py:reading",
+        "harness/verification_search.py:read",
         "bundles/agent_change.py:run",
         "workforce/bench.py:_in_place"
       ],
@@ -762,6 +764,14 @@
       "meaning": "the run's test receipt, or why it has none: the coding gate reads it",
       "consumers": [
         "producer progress/schema; not forwarded as a downstream decision"
+      ],
+      "type": "{<class 'str'>: <class 'str'>}",
+      "constraint": "text keys and values"
+    },
+    "check_digests": {
+      "meaning": "PROPOSED 2026-12-06: 30747e06 each selected test file's sha256, read in place before the run (repo_tests._run), by file; session_frame.check_observer records a check only when it matches the bytes it captured, preferring it to the receipt's copy; never a verdict",
+      "consumers": [
+        "harness/session_frame.py:check_observer"
       ],
       "type": "{<class 'str'>: <class 'str'>}",
       "constraint": "text keys and values"
