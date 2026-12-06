@@ -288,5 +288,11 @@ def test_premortem_tool_reply_is_unchanged_by_the_shared_body(repo):
     assert reply["ok"], reply
     assert reply["completion_state"] == "qualified-draft" and reply["model_calls"] == 0
     found = mission.premortem_body(Path(repo), TASK)
-    assert reply["standard"] == found["standard"] and reply["questions"] == found["questions"]
+    # PROPOSED LEAD NOTE 2026-12-06: 5b53f70a (intent lane) puts candidate behaviours after the intent's own items and
+    # the behaviour question first; the body's own part of the tool's reply is unchanged, and stated here exactly.
+    from g6.harness.verification_search import MAX_QUESTIONS
+
+    question = [reply["question"]["text"]] if reply["question"] else []
+    assert reply["intent_standard"] == found["standard"] == reply["standard"][:len(found["standard"])]
+    assert reply["questions"] == list(dict.fromkeys([*question, *found["questions"]]))[:MAX_QUESTIONS]
     assert reply["hypotheses"] == found["hypotheses"] and reply["intent"]["success_criteria"] == []
