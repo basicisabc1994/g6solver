@@ -2031,7 +2031,9 @@ def _advance_inner(repo: str | Path, task: str, base: str, session: Path, scout:
     root = repo_tests.checked_repo(repo)
     change = repo_tests.change(root, base)
 
-    def refused(text: str, code: str, cause: str, *, untested: bool = False) -> Step:
+    def refused(text: str, code: str, cause: str, *, untested: bool = False, reason: str = "") -> Step:
+        """``reason``, where given: what stopped a loop that reviewed, with ``text`` the patch review it stopped on, shown
+        whole below the reviews' report, as the "Stopped:" line cuts a reason at 140 characters."""
         state["stop"] = text
         _owe_row(task, base, session, state, _patch_now(root, base), cause)
         _write_row(session, state)
@@ -2039,9 +2041,11 @@ def _advance_inner(repo: str | Path, task: str, base: str, session: Path, scout:
         reviews = state.get("reviews") or []
         if not reviews or untested:
             return _finish(session, state, text, code, "untested", patch=now)
-        ending = _ending(text, reviews)      # what earlier rounds found stands: the refusal is why the loop stopped
+        ending = _ending(reason or text, reviews)  # what earlier rounds found stands: the refusal is why the loop stopped
         _record_report(root, task, base, session, state, Step(STOP, code=code, ending=ending), "")
-        return _finish(session, state, _reviews_report(state, text, code, ending, ""), code, ending, patch=now)
+        report = (_reviews_report(state, reason, code, ending, text) if reason else
+                  _reviews_report(state, text, code, ending, ""))
+        return _finish(session, state, report, code, ending, patch=now)
 
     if not change.sources:
         return (_review_end(root, task, base, session, state, WITHDRAWN) if state.get("reviews") else
@@ -2062,7 +2066,7 @@ def _advance_inner(repo: str | Path, task: str, base: str, session: Path, scout:
         report += (f"\n\nThe model-free patch review ran in {seconds:.1f} seconds (limit {REVIEW_S} seconds).\n"
                    + NO_BOUNDARY.format(why=why))
         state["reviewed"] = reviewed
-        return refused(report, ISOLATION_UNAVAILABLE, UNCONFINED)
+        return refused(report, ISOLATION_UNAVAILABLE, UNCONFINED, reason=NO_BOUNDARY.format(why=why))
     scouts_selected = _scouts_chosen()
     critic = critic or (None if scouts_selected else critic_host())
     reviewing = critic is not None and not scouts_selected

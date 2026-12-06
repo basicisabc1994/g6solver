@@ -189,7 +189,8 @@ def test_the_default_review_keeps_the_boundary_rule(repo, no_model, reviewed, mo
     assert no_model == []
 
 
-def test_the_real_model_free_review_calls_no_model_and_never_blocks(repo, no_model, monkeypatch, capsys):
+def test_the_real_model_free_review_calls_no_model_and_holds_a_reproduced_regression(repo, no_model, monkeypatch,
+                                                                                      capsys):
     """``patch_review.review_patch`` itself, where this machine has an operating-system boundary for it."""
     if why := proposer.boundary(repo):
         pytest.skip(f"no operating-system boundary here: {why}")
@@ -202,5 +203,9 @@ def test_the_real_model_free_review_calls_no_model_and_never_blocks(repo, no_mod
     edit(repo)
     code, out, _ = hooked(monkeypatch, capsys, "stop", stop(repo))
     said = json.loads(out)
-    assert code == 0 and set(said) == {"systemMessage"} and "patch review" in said["systemMessage"]
+    # LEAD NOTE 2026-12-06: bc07b0fe stop_policy gives a final model-free finding the model loop's repair budget, so
+    # the edit that breaks the repository's own test holds the turn with the reproduction instead of ending it.
+    assert code == 0 and set(said) == {"decision", "reason"} and said["decision"] == "block"
+    assert "G6 reproduced a defect. Repair it and review again." in said["reason"]
+    assert "tests/test_mod.py" in said["reason"]
     assert no_model == []
