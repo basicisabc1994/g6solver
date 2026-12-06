@@ -2312,7 +2312,7 @@ def _reply(change, evaluated, reasons, unknowns, runs, skipped, receipts, ran, g
     """The reply. ``first_action``: the next action that stands first for an insufficient-evidence outcome in place of
     the general one (the launch review's I6: a module the patch imports that is not installed here).
     ``selection_audit``: the selection audit's lines, each with its kind, for ``assessment.scope.selection_audit``
-    (0.5.0); ``None`` when not given, which the report reads as a review written before the field.
+    (0.5.0); when not given, the field is left out and the report reads the reply as one written before the field.
     ``issuer_inputs``: each stated check's SHA-256 and whether the patch wrote it, every other run that observed a
     stated check on the patch and the run again, for ``assessment.requirement_evidence``
     (``g6.harness.requirement_evidence``), the issuer's statement for each requirement beside the review's own reading."""
@@ -2392,12 +2392,14 @@ def _reply(change, evaluated, reasons, unknowns, runs, skipped, receipts, ran, g
         "specification_note": SPECIFICATION_NOTE, "proposals": proposals,
         "scope": {"artifact_digest": artifact, "base_commit": change.base_commit, "changed_files": list(change.files),
                   "environment": environment, "checks_run": runs, "checks_skipped": skipped, "receipts": receipts,
-                  "assumptions": assumptions, "selection_audit": selection_audit,
+                  "assumptions": assumptions,
                   # the search configuration (protocol item 1): what ran besides the stated checks,
                   # with the number of model calls
                   "search": {**verification_search.shown_config(config or verification_search.search_config(None)),
                              **{"template_instances": 0, "proposed_checks": 0, "model_calls": 0, **(counts or {})}},
-                  "import_roots": list(roots), "seconds": round(time.monotonic() - started, 3)},
+                  "import_roots": list(roots), "seconds": round(time.monotonic() - started, 3),
+                  # 0.5.0, additive: only when the review gave it, so a reply built without it is as it was
+                  **({"selection_audit": selection_audit} if selection_audit is not None else {})},
         "unknowns": unknowns, "next_actions": next_actions, "not_checked": list(NOT_CHECKED),
         "completion": verification_search.completion(evaluated, receipts, runs, skipped, list(defects), search,
                                                      artifact=artifact, base_commit=change.base_commit,

@@ -741,6 +741,7 @@
       "if first_action and outcome == INSUFFICIENT",
       "if unknowns",
       "if run.get('provenance') == 'library'",
+      "if selection_audit is not None",
       "if investigation",
       "if neighbourhood is not None",
       "if investigation",
