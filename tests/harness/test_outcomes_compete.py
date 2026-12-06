@@ -277,7 +277,7 @@ def test_the_form_and_the_report_show_a_call_and_an_outcome_in_the_one_encoding(
 
 SLICE = ("harness/behaviour_question.py", "harness/question_store.py", "mcp/behaviour.py", "harness/patch_report.py",
          "harness/confirmed_expectation.py",
-         # PROPOSED LEAD NOTE 2026-12-06: 340653ba enforced and reviewed moved from mcp/behaviour.py to
+         # LEAD NOTE 2026-12-06: 340653ba enforced and reviewed moved from mcp/behaviour.py to
          # mcp/review_standard.py (limit-import-contract-stop-review); the scan keeps reading them there
          "mcp/review_standard.py")
 #: The keys and attributes by which code reads an outcome or what the probe observed.

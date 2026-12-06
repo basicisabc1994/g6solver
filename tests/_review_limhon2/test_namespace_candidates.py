@@ -75,7 +75,7 @@ def test_legal_underlying_id_is_not_refused_by_display_hook(kind):
     assert one.id == "caller-safe"
 
 
-# PROPOSED LEAD NOTE 2026-12-06: diagnose merge, lead ruling R1: G6P-check-1 and g6P-check-1 moved to the refused
+# LEAD NOTE 2026-12-06: diagnose merge, lead ruling R1: G6P-check-1 and g6P-check-1 moved to the refused
 # cases of test_control_plain_reserved_ids_refuse (g6p- is reserved after case folding).
 @pytest.mark.parametrize("kind", ["proposed_checks", "template_instances"])
 @pytest.mark.parametrize("ident", ["caller-safe"])
@@ -103,7 +103,7 @@ def test_control_validator_decodes_underlying_reserved_id(kind, form):
     if kind == "proposed_checks":
         one = search.ProposedCheck.model_validate(proposal(ident))
     else:
-        # PROPOSED LEAD NOTE 2026-12-06: diagnose merge, lead ruling R1: template_instances itself refuses the decoded
+        # LEAD NOTE 2026-12-06: diagnose merge, lead ruling R1: template_instances itself refuses the decoded
         # g6p- id now, so the decoding is shown on G6's own path (_proposer=True), and the caller's path is refused.
         with pytest.raises(ValueError, match="g6p-"):
             templates.template_instances([template(ident)], {"R1"})

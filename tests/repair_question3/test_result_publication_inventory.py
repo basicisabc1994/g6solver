@@ -84,7 +84,7 @@ def test_confirmed_fixed_text_keeps_the_fresh_interpreter_digest():
 
 
 def test_every_review_branch_passes_one_publication_boundary():
-    # PROPOSED LEAD NOTE 2026-12-06: 340653ba behaviour.reviewed is defined in g6.mcp.review_standard
+    # LEAD NOTE 2026-12-06: 340653ba behaviour.reviewed is defined in g6.mcp.review_standard
     # (limit-import-contract-stop-review); the file read is the one that defines the name behaviour gives
     tree = ast.parse(Path(sys.modules[behaviour.reviewed.__module__].__file__).read_text(encoding="utf-8"))
     run = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "reviewed")

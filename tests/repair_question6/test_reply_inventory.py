@@ -63,7 +63,7 @@ def test_every_return_path_is_named_and_an_unnamed_branch_fails():
     root = Path(__file__).resolve().parents[2]
     inventory = json.loads(Path(__file__).with_name('reply_paths.json').read_text(encoding='utf-8'))
     for path, expected in inventory.items():
-        # PROPOSED LEAD NOTE 2026-12-06: 340653ba reviewed and bound moved, unchanged, from mcp/behaviour.py to
+        # LEAD NOTE 2026-12-06: 340653ba reviewed and bound moved, unchanged, from mcp/behaviour.py to
         # mcp/review_standard.py (limit-import-contract-stop-review); reply_paths.json keys their paths there
         only = ({'reviewed', 'bound'} if path.endswith('/review_standard.py') else
                 {'g6_review_patch'} if path.endswith('/__init__.py') else None)
@@ -219,7 +219,7 @@ def test_report_error_return_and_all_outcome_renderers(tmp_path, monkeypatch, te
         one.update(outcome=outcome, summary=text, unknowns=[text], next_actions=[text])
         # x-touched's complete named ledger now belongs to the renderer, derived from the fields too.
         rendered = patch_report.safe_render(one)
-        # PROPOSED LEAD NOTE 2026-12-06: 63c7bd43 the audit's loading line (the recorded run gives no loading record)
+        # LEAD NOTE 2026-12-06: 63c7bd43 the audit's loading line (the recorded run gives no loading record)
         # now comes from scope.selection_audit, which the planted unknowns no longer replace, so it stays listed.
         selected = ("\n\nSelected tests (static imports; dynamic imports, plugins and importlib are not seen; "
                     "safety ceiling 10000 files to bound process overhead):\n"
@@ -341,7 +341,7 @@ def test_full_reply_and_report_each_outcome_keep_every_text_leaf(tmp_path, monke
             historical.pop("task", None)  # W5-2: new builder input; the frozen producer has no advisory calls.
             # W5-1: explicitly off above, so no probe_notes go to the frozen producer.
             assert historical.pop("probe_notes", None) is None
-            # PROPOSED LEAD NOTE 2026-12-06: 63c7bd43 a new builder input (the selection audit with its kinds, for
+            # LEAD NOTE 2026-12-06: 63c7bd43 a new builder input (the selection audit with its kinds, for
             # the additive scope.selection_audit); the frozen producer has none. Its value is asserted below.
             audit = historical.pop("selection_audit")
             expected = frozen(review_entry_68ca0eb._reply, patch_review)(**historical)
@@ -349,11 +349,11 @@ def test_full_reply_and_report_each_outcome_keep_every_text_leaf(tmp_path, monke
         actual["assessment"]["completion"].pop("neighbourhood", None)
         assert actual["assessment"]["completion"].pop("follow_up") == []  # W5-2 additive field only.
         loading = "test_calc.py: changed-code loading unknown; not counted"   # the recorded run gives no loading record
-        # PROPOSED LEAD NOTE 2026-12-06: 63c7bd43 the additive field only, pinned to its exact value before the compare.
+        # LEAD NOTE 2026-12-06: 63c7bd43 the additive field only, pinned to its exact value before the compare.
         assert actual["assessment"]["scope"].pop("selection_audit") == audit == [
             {"kind": "loading_unknown", "line": loading}]
         # x-touched adds a complete, named ledger; assert it before comparing every historical text leaf.
-        # PROPOSED LEAD NOTE 2026-12-06: 63c7bd43 the audit's loading line now comes from scope.selection_audit, which
+        # LEAD NOTE 2026-12-06: 63c7bd43 the audit's loading line now comes from scope.selection_audit, which
         # the planted unknowns no longer replace, so it stays listed.
         selected = ("\n\nSelected tests (static imports; dynamic imports, plugins and importlib are not seen; "
                     "safety ceiling 10000 files to bound process overhead):\n"

@@ -673,7 +673,7 @@ ROOTS = ('g6.workforce.repo_tests', 'g6.workforce._collection_effects', 'g6.harn
          # executable_scenario), 018b67b (workflow.adapters)
          'g6.mcp.behaviour', 'g6.harness.confirmed_checks', 'g6.harness.behaviour_runner',
          'g6.harness.executable_scenario', 'g6.harness.workflow.adapters',
-         # PROPOSED LEAD NOTE 2026-12-06: 340653ba review_standard (identity_of and enforced, moved from behaviour:
+         # LEAD NOTE 2026-12-06: 340653ba review_standard (identity_of and enforced, moved from behaviour:
          # checked_repo and RepoRefused only; limit-import-contract-stop-review)
          'g6.mcp.review_standard',
          'g6.distill.acceptance_gate', 'g6.harness.library_review_gate',
