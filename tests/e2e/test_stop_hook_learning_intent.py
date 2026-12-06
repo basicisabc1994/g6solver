@@ -210,7 +210,11 @@ def test_retained_reproduction_runs_first_on_a_later_change_and_discloses_once(r
     rig.monkeypatch.setattr(proposer, "default_caller", lambda: model.llm)
     reply, assessment = rig.stop()
     assert searched and all(ident.startswith("retained-") for ident, _ in searched[0])
-    assert any(file == "test_fresh.py" for batch in searched[1:] for _, file in batch)
+    # PROPOSED LEAD NOTE 2026-12-06: 34390b25 (the proposer) G6 names and places every proposed check itself
+    # (test_g6_proposed_<n>.py, its id g6p-check-<n>), never under the file the model asked for; f19d45da's builder
+    # could not run this confined case, so the model's file name was never what the search saw.
+    assert any(ident.startswith("g6p-check-") and file.startswith("test_g6_proposed_")
+               for batch in searched[1:] for ident, file in batch)
     retained = [a for a in assessment["completion"]["activities"] if a.get("origin") == "retained"]
     assert retained and any(r["on"] == "patch" for r in retained[0]["runs"])
     assert "retained" in assessment["report"].lower()
@@ -257,10 +261,15 @@ def test_review_checks_reach_the_next_prompt_and_blocking_stop(summary_rig):
     assert checks, events
     assert any(e.kind == "hook_observed" and e.data["event"] == "stop" for e in events), events
     view = self_view.self_view(events, clock=lambda: 0.0)
-    assert set(view.not_observed) == set(self_view.INVENTORIES) - {"checks"}
+    # PROPOSED LEAD NOTE 2026-12-06: 2a0d73ab (open bound Stop and MCP review frames) the Stop's review frame records
+    # its competence (unknown, zero samples, without cell inputs) and the slow mode it chose, so control is observed.
+    assert any(e.kind == "mode_selected" for e in events), events
+    assert set(view.not_observed) == set(self_view.INVENTORIES) - {"checks", "control"}
     prompt_summary = self_view.summary(view)
     result = rig.prompt()
-    assert result.get("hookSpecificOutput", {}).get("additionalContext", "") == prompt_summary
+    # PROPOSED LEAD NOTE 2026-12-06: 9258b7af (the task-start hint) a prompt that starts a task carries the hint of
+    # which G6 calls may fit, then the session summary (completion_hook._context); f19d45da never ran this confined case.
+    assert result.get("hookSpecificOutput", {}).get("additionalContext", "") == hook._hint(TASK) + "\n\n" + prompt_summary
 
     # Confirm the actual current task through MCP, then let the real Stop policy block.
     task = hook._task(hook.folder(rig.event["session_id"]))["task"]
@@ -278,12 +287,16 @@ def test_review_checks_reach_the_next_prompt_and_blocking_stop(summary_rig):
                 "repo": str(rig.repo), "task": task, "candidates": [candidate]})
     confirmed = asyncio.run(confirm())
     assert (confirmed.data if isinstance(confirmed.data, dict) else confirmed.structured_content)["status"] == "confirmed"
+    # PROPOSED LEAD NOTE 2026-12-06: 5abdab33 (a new prompt arms a new loop) a Stop spends no review on a patch a review
+    # of this session already read (completion_loop.ALREADY_READ), so the agent changes the patch again before it.
+    (rig.repo / "words" / "__init__.py").write_text(PATCH + "\n# after the confirmation\n", encoding="utf-8")
     reply, assessment = rig.stop()
     assert any(r["code"] == "confirmed_expectation_failed" for r in assessment["reasons"]), assessment
     assert reply["decision"] == "block"
     events = session_events(rig)
     view = self_view.self_view(events, clock=lambda: 0.0)
-    assert set(view.not_observed) == set(self_view.INVENTORIES) - {"checks"}
+    # PROPOSED LEAD NOTE 2026-12-06: 2a0d73ab, as above: each Stop's review frame records its mode, so control is observed.
+    assert set(view.not_observed) == set(self_view.INVENTORIES) - {"checks", "control"}
     stop_summary = self_view.summary(view)
     assert reply["reason"].endswith(stop_summary)
     delivered = [e for e in events if e.kind == "self_view" and e.data["delivered"] != "none"]
