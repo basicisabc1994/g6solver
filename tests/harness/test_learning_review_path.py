@@ -79,7 +79,11 @@ def test_learning_changes_no_decided_field_of_the_review(work):
     work.allowed = False
     held = work.ask(proposed_checks=[KEPT])
     assert work.rows() == () and work.failures() == [] and rm.scope_id() == ""
-    assert {e.kind for e in work.events} <= {"check_recorded"}
+    # PROPOSED LEAD NOTE 2026-12-06: W2b merge (a511fdad) x W3b: a review with a session frame now writes W2b's
+    # per-review control record (control.py), learning held or not; those kinds are no learning intake or consolidation,
+    # so they are named here and every other kind stays refused.
+    assert {e.kind for e in work.events} <= {"check_recorded", "self_view", "confidence_assessed", "overclaim_observed",
+                                             "claim_fingerprint", "control_decision"}
     files = work.home_files()
 
     work.allowed = True
