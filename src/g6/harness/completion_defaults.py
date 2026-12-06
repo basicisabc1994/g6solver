@@ -99,9 +99,11 @@ def default_scout():
             if (not isinstance(name, str) or not re.fullmatch(r"test_[A-Za-z0-9_]+\.py", name)
                     or not isinstance(source, str)):
                 raise LLMError("G6 scout returned an invalid probe filename/source")
-        (where / "tree.json").write_text(json.dumps(data["tree"]), encoding="utf-8")
+        from g6.harness import completion_record
+
+        completion_record.replace_bytes(where / "tree.json", json.dumps(data["tree"]).encode("utf-8"))
         for name, source in probes.items():
-            (where / "probes" / name).write_text(source, encoding="utf-8")
+            completion_record.replace_bytes(where / "probes" / name, source.encode("utf-8"))
         return "probes generated without tools"
 
     return scout
@@ -253,8 +255,9 @@ def stop_policy(run: Path, step, *, said: str):
     # A repair of a model-free finding must get a new review, even after a clean critic.
     for key in ("done", "reviewed", "started"):
         state.pop(key, None)
-    loop._save(run, state)
-    return loop.Step(loop.CONTINUE, f"G6 reproduced a defect. Repair it and review again.\n\n{evidence}")
+    reply = loop.Step(loop.CONTINUE, f"G6 reproduced a defect. Repair it and review again.\n\n{evidence}")
+    loop._revise_finish(run, state, reply)
+    return reply
 
 
 def prompt_notice(session: Path, repo: str, task: str, client: str) -> str:
@@ -267,7 +270,9 @@ def prompt_notice(session: Path, repo: str, task: str, client: str) -> str:
         provider = {"claude": "anthropic:claude_code", "codex": "openai:codex"}.get(client, "cloud:unknown")
         with client_scope(provider, repo, task):
             text = consent_notice()
-        marker.touch()
+        from g6.harness import completion_record
+
+        completion_record.replace_bytes(marker, b"")
         return text
     except Exception:  # noqa: BLE001 - an optional hint must never hold the prompt
         return ""

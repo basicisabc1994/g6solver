@@ -60,7 +60,9 @@ def _asked(repo: str, task: str, base: str, session: Path) -> dict:
                                                                   "call's task as it was, or name a new session")
         return asked
     asked = {"repo": str(root), "task": task, "base": repo_tests.change(root, base).base_commit}
-    cloud.write_retained(known, json.dumps(asked).encode('utf-8'))
+    from g6.harness import completion_record
+
+    completion_record.write_retained(known, json.dumps(asked).encode('utf-8'))
     return asked
 
 

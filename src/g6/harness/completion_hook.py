@@ -46,6 +46,7 @@ from typing import Any
 
 from g6.core.storage import state_path
 from g6.core import cloud_consent as cloud
+from g6.harness import completion_record
 
 #: Set in a scout's session.
 CHILD = "G6_COMPLETION_LOOP_CHILD"
@@ -106,7 +107,7 @@ def _record(session: Path, cwd: str, task: str) -> dict | None:
         return None
     session.mkdir(parents=True, exist_ok=True, mode=0o700)
     asked = {"repo": str(here[0]), "task": task, "base": here[1]}
-    cloud.write_retained(session / 'task.json', json.dumps(asked).encode('utf-8'))
+    completion_record.write_retained(session / 'task.json', json.dumps(asked).encode('utf-8'))
     return asked
 
 
@@ -151,15 +152,17 @@ def _again(event: dict, asked: dict, ended: dict, task: str) -> bool:
              "run": asked.get("run", 0) + 1}
     run = current(session_id, fresh)
     run.mkdir(parents=True, exist_ok=True, mode=0o700)
-    read = ({"reviewed": read_last} if same and read_last and not ended.get("code")
-            and not ended.get("pending_finish") else {})
     from g6.harness import completion_loop as loop
     from g6.harness.completion_defaults import task_source
+
+    record = loop._finish_record(current(session_id, asked))
+    undelivered = record is not None and not record['delivered']
+    read = {"reviewed": read_last} if same and read_last and not ended.get("code") and not undelivered else {}
     refs = cloud.boundary_sources(carried=(*loop.source_refs(ended),
         task_source(repo, asked['task'], 'prior-task', review=True),
         task_source(repo, task, review=True)))
     loop._save(run, read, sources=refs)
-    cloud.write_retained(session / 'task.json', json.dumps(fresh).encode('utf-8'))
+    completion_record.write_retained(session / 'task.json', json.dumps(fresh).encode('utf-8'))
     return True
 
 
@@ -391,11 +394,12 @@ def _prompt_dispatch(event, session, task, known, observed, entry, *, client):
             run = current(event["session_id"], asked)
             state = loop._load(run)
             idle = "started" not in state and (run / TURN_ENDED).exists() and _moved(event, asked)
-            if state.get("done") or state.get("pending_finish") or idle:
+            record = loop._finish_record(run)
+            if state.get("done") or (record is not None and not record['delivered']) or idle:
                 armed = _again(event, asked, state, task)
             elif "started" not in state:
                 asked = {**asked, "task": _joined(asked['task'], task)}
-                cloud.write_retained(known, json.dumps(asked).encode('utf-8'))
+                completion_record.write_retained(known, json.dumps(asked).encode('utf-8'))
             if not armed:
                 with _accepted_prompt(event, asked, frame, client=client):
                     return _context("", task, starting=False)
@@ -515,7 +519,7 @@ def _stop_bound(event: dict, asked: dict, run: Path, *, provider: str) -> dict:
         said = "\n\n".join(part for part in (step.text, learning_text, _session_summary("stop", "stop_reason")) if part)
         return {"decision": "block", "reason": said}
     if step.note:      # no loop ran, so nothing but this tells the next prompt that a turn ended
-        (run / TURN_ENDED).touch()
+        completion_record.replace_bytes(run / TURN_ENDED, b"")
     said = step.text or step.note
     if said and notice:
         said += "\n\n" + notice
@@ -624,7 +628,7 @@ def _tool_bound(event: dict) -> dict:
         if code in codes:
             return {}
         seen.parent.mkdir(parents=True, exist_ok=True)
-        seen.write_text(json.dumps(sorted(codes | {code})), encoding="utf-8")
+        completion_record.replace_bytes(seen, json.dumps(sorted(codes | {code})).encode("utf-8"))
         return {"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": line}}
     except Exception:  # noqa: BLE001 - optional context must never fail a tool hook, including recursion errors
         return {}

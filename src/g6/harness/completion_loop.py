@@ -78,7 +78,7 @@ from g6.core.model_calls import counting
 from g6.core import cloud_consent as cloud, consent_callers as consent
 from g6.core.consent_callers import provider_from_env
 from g6.core.storage import state_path
-from g6.harness import model_free_probes, patch_report, session_frame, verification_proposer
+from g6.harness import completion_record, model_free_probes, patch_report, session_frame, verification_proposer
 from g6.harness.completion_hook import CHILD
 from g6.harness import verification_proposer as proposer
 from g6.harness import verification_search as vs
@@ -451,8 +451,8 @@ class ToolSession(consent.ConsentClaude):
         with cloud.admission("anthropic:claude_code", refs, cloud.sha256(prompt)), cloud.request_sources(refs):
             program = self.locate()
             with host_models._folders() as (_, files):
-                (files / "no_mcp_servers.json").write_text(host_models.NO_SERVERS, encoding="utf-8")
-                (files / "g6_settings.json").write_text(json.dumps(SCOUT_SETTINGS), encoding="utf-8")
+                completion_record.replace_bytes(files / "no_mcp_servers.json", host_models.NO_SERVERS.encode("utf-8"))
+                completion_record.replace_bytes(files / "g6_settings.json", json.dumps(SCOUT_SETTINGS).encode("utf-8"))
                 argv = [program, "-p", "--output-format", "json", "--tools", SCOUT_TOOLS, "--permission-mode", "acceptEdits",
                         "--add-dir", host_models._plain(where), "--strict-mcp-config",
                         "--mcp-config", host_models._plain(files / "no_mcp_servers.json"),
@@ -1047,7 +1047,7 @@ def run_critic(change: repo_tests.Change, task: str, caller: LLMCaller, system: 
         found = {**found, "verdict": "failed", "error": HIDDEN}
     if found["test"]:
         where.mkdir(parents=True, exist_ok=True)
-        (where / critic_file(n)).write_text(found["test"] + "\n", encoding="utf-8")
+        completion_record.replace_bytes(where / critic_file(n), (found["test"] + "\n").encode("utf-8"))
     notices = timeout_session.timeout_not_enforced if timeout_session is not None else []
     return {**found, "reviewer": _named(caller), "review_returned": returned, **({"masked": masked} if masked else {}),
             **({"timeout_not_enforced": notices} if notices else {})}
@@ -1125,7 +1125,7 @@ def review_round(change: repo_tests.Change, task: str, critic: LLMCaller, shippe
     read, kept, mine = repo_tests.diff_read(change), session / "rounds" / f"round-{n}.patch", critic_file(n)
     patch = read.text
     kept.parent.mkdir(parents=True, exist_ok=True)
-    kept.write_bytes(patch.encode("utf-8"))
+    completion_record.replace_bytes(kept, patch.encode("utf-8"))
     (where / mine).unlink(missing_ok=True)
     def critic_call(**kwargs):
         if _clock() >= deadline:
@@ -1264,45 +1264,41 @@ def _retained_state(path: Path) -> dict:
     return state
 
 
+def _finish_record(session: Path) -> dict | None:
+    try:
+        return completion_record.read(session)
+    except (OSError, TypeError, ValueError, KeyError, RecursionError, MemoryError):
+        cloud.record_sources((cloud.UNKNOWN,))
+        return None
+
+
 def _load(session: Path) -> dict:
-    path, recovery = session / "state.json", session / "pending_finish.json"
-    if not path.is_file() and not recovery.is_file():
+    path = session / "state.json"
+    record = _finish_record(session)
+    if not path.is_file() and record is None and not (session / 'finish.json').exists():
         return {}
     try:
         state = _retained_state(path)
     except (OSError, TypeError, ValueError, RecursionError, MemoryError):
-        # Neither content nor control fields from unbound state are reusable.
         state = {'done': True, 'code': cloud.REQUIRED, 'ending': 'untested', 'stop': cloud.WITHHELD,
                  'consent_sources': [asdict(cloud.UNKNOWN)]}
-    try:
-        saved = _retained_state(recovery)
-        pending = saved.get('pending_finish')
-        if pending:
-            if not isinstance(pending, dict) or not isinstance(pending.get('report'), str):
-                raise ValueError('malformed pending completion')
-            # Recovery can precede even the pending state publication. Ignore it
-            # only when checked completed state identifies this exact finish.
-            completed = (state.get('done') and not state.get('pending_finish')
-                         and state.get('report_sha256') == cloud.sha256(pending['report'].encode('utf-8'))
-                         and state.get('ended_patch') == pending.get('patch')
-                         and state.get('task_binding') == pending.get('binding')
-                         and state.get('code') == pending.get('code')
-                         and state.get('ending') == pending.get('ending'))
-            if completed:
-                try:
-                    cloud.read_retained(session / 'report.md', state['report_sha256'])
-                except (OSError, TypeError, ValueError):
-                    state = saved
-            else:
-                state = saved
-    except (OSError, TypeError, ValueError, KeyError, RecursionError, MemoryError):
-        pass
+    # Only an undelivered publication owns recovery. In particular a delivered
+    # result must never overwrite state reopened by repair policy.
+    if record is not None and not record['delivered']:
+        state = {**record['state'], 'finish_digest': record['digest']}
     cloud.record_sources(source_refs(state))
     return state
 
 
 def read_report(session: Path, state: dict) -> str:
-    """Read a completed report only against the digest in its checked state."""
+    """The record owns new reports; retain the legacy receipt path unchanged."""
+    if state.get('finish_digest'):
+        record = _finish_record(session)
+        if record is not None and record['digest'] == state['finish_digest']:
+            cloud.record_sources(source_refs(record['state']))
+            return record['completion']['report']
+        cloud.record_sources((cloud.UNKNOWN,))
+        return cloud.WITHHELD
     path = session / 'report.md'
     if not path.is_file() and not state.get('done'):
         return ''
@@ -1338,42 +1334,82 @@ def _save(session: Path, state: dict, *, sources=None) -> None:
     state['consent_sources'] = [asdict(source) for source in dict.fromkeys(refs)]
     session.mkdir(parents=True, exist_ok=True, mode=0o700)
     body = json.dumps(state).encode('utf-8')
-    if state.get('pending_finish'):
-        recovery = session / 'pending_finish.json'
-        try:
-            retained = _retained_state(recovery)
-        except (OSError, TypeError, ValueError, RecursionError, MemoryError):
-            retained = {}
-        # Replaying recovery must not tear its sole remaining checked copy.
-        if retained.get('pending_finish') != state['pending_finish']:
-            cloud.write_retained(recovery, body)
-    cloud.write_retained(session / 'state.json', body)
+    completion_record.write_retained(session / 'state.json', body)
+
+
+def _project_finish(session: Path, record: dict) -> None:
+    completion_record.replace_bytes(session / 'report.md', record['completion']['report'].encode('utf-8'))
+    _save(session, {**record['state'], 'finish_digest': record['digest']})
+
+
+def _revise_finish(session: Path, state: dict, step: Step) -> None:
+    """Commit repair policy and its reply before projecting reopened state."""
+    record = _finish_record(session)
+    if record is not None and record['digest'] == state.get('finish_digest'):
+        record.update(state=dict(state), reply=asdict(step), policy_applied=True, delivered=False)
+        completion_record.publish(session, record)
+    _save(session, state)
+
+
+def _ack_finish(session: Path, step: Step) -> None:
+    record = _finish_record(session)
+    if record is not None and not record['delivered']:
+        record.update(delivered=True, reply=asdict(step), policy_applied=True)
+        completion_record.publish(session, record)
+
+
+def _publish_finish(session: Path, state: dict, report: str, code: str = "", ending: str = "", *, patch: str = "",
+                    binding: dict | None = None) -> dict:
+    """One publication owns report, completion state, identity and delivery."""
+    session.mkdir(parents=True, exist_ok=True, mode=0o700)
+    binding = binding if binding is not None else state.get('task_binding')
+    capture = _SOURCE_STATE.get()
+    refs = tuple(capture.sources) if capture is not None else (*source_refs(state), cloud.UNKNOWN)
+    completed = {**state, 'done': True, 'code': code, 'ending': ending, 'ended_patch': patch,
+                 'report_sha256': cloud.sha256(report.encode('utf-8')),
+                 'consent_sources': [asdict(source) for source in dict.fromkeys(refs)]}
+    completed.pop('finish_digest', None)
+
+    def candidate(snapshot: dict, reply: Step, saved_code: str, saved_ending: str) -> dict:
+        completion = dict(report=report, code=saved_code, ending=saved_ending, patch=patch,
+                          binding=binding, state=snapshot)
+        identity = cloud.sha256(completion_record.canonical(completion))
+        return dict(completion=completion, digest=identity, state={**snapshot, 'finish_digest': identity},
+                    delivered=False, reply=asdict(reply), policy_applied=False)
+
+    reply = Step(STOP, report, code, ending=ending)
+    record = candidate(completed, reply, code, ending)
+    alternate, unchanged = None, None
+    if binding and patch:
+        earlier = Step(STOP, f"{CHANGED}\n\n{report}", NO_CLEAN_REVIEW, CHANGED, "untested")
+        previous = _load(session)
+        # An existing ended run retains its boundary retry. A first finish of a
+        # moving patch still ends; it cannot silently arm another review.
+        snapshot = previous if previous.get('done') else {**completed, 'code': earlier.code, 'ending': earlier.ending}
+        snapshot = {**snapshot, 'code': earlier.code, 'ending': earlier.ending,
+                    'ended_patch': patch, 'report_sha256': completed['report_sha256']}
+        if previous.get(UNCONFINED_READ):
+            snapshot = {**snapshot, UNCONFINED_READ: previous[UNCONFINED_READ]}
+        alternate = candidate(snapshot, earlier, earlier.code, earlier.ending)
+        def unchanged():
+            return patch == _patch_now(Path(binding['repo']), binding['base'])
+    record = completion_record.publish(session, record, alternate=alternate, unchanged=unchanged)
+    return record
 
 
 def _finish(session: Path, state: dict, report: str, code: str = "", ending: str = "", *, patch: str = "",
             binding: dict | None = None) -> Step:
-    """The end of the loop for this session: the report, which is kept beside the state, then the state that says so, with
-    the code and the ending a later call repeats, and ``patch``, the digest of the patch as the loop ended, which a repeat
-    compares with whatever ended it. A hook cut short between them ends the loop again, so no session ends with no report."""
-    session.mkdir(parents=True, exist_ok=True, mode=0o700)
-    state['pending_finish'] = dict(report=report, code=code, ending=ending, patch=patch,
-                                   binding=binding if binding is not None else state.get('task_binding'))
-    _save(session, state)
-    body = report.encode('utf-8')
-    (session / "report.md").write_bytes(body)
-    completed = {**state, 'done': True, 'code': code, 'ending': ending, 'ended_patch': patch,
-                 'report_sha256': cloud.sha256(body)}
-    completed.pop('pending_finish')
-    _save(session, completed)
+    record = _finish_record(session)
+    saved = record['completion'] if record is not None else {}
+    if (record is None or record['delivered'] or saved.get('report') != report or saved.get('patch') != patch
+            or saved.get('binding') != (binding if binding is not None else state.get('task_binding'))):
+        record = _publish_finish(session, state, report, code, ending, patch=patch, binding=binding)
+    _project_finish(session, record)
     state.clear()
-    state.update(completed)
-    # Both the completed state and its receipt are now published. A kill during
-    # cleanup is harmless: a checked completed state takes precedence on load.
-    (session / 'pending_finish.json').unlink(missing_ok=True)
-    (session / 'pending_finish.sha256').unlink(missing_ok=True)
+    state.update(record['state'])
     if state.get("visible"):
         shutil.rmtree(state["visible"], ignore_errors=True)
-    return Step(STOP, report, code, ending=ending)
+    return Step(**record['reply'])
 
 
 def _before_fix() -> bool:
@@ -2049,10 +2085,20 @@ def _advance(repo: str | Path, task: str, base: str, session: Path, scout: Host 
 
                     step = _advance_inner(repo, task, base, session, scout, critic, said, answered, agent)
                     if step.note == CHANGED:
-                        # Earlier-task/patch evidence cannot consume a current
-                        # repair or have its stale code erased by Stop policy.
+                        # Never apply current-task repair policy to earlier evidence.
+                        record = _finish_record(session)
+                        if record is not None and record['completion']['binding'] == _task_binding(repo, task, base):
+                            _ack_finish(session, step)
                         return step
-                    return stop_policy(session, step, said=said)
+                    record = _finish_record(session)
+                    replayed_policy = (record is not None and record['policy_applied']
+                                       and step == Step(**record['reply']))
+                    earlier_result = (record is not None and record['reply']['note'] == CHANGED
+                                      and _load(session).get('finish_digest') == record['digest'])
+                    if not replayed_policy and not earlier_result:
+                        step = stop_policy(session, step, said=said)
+                    _ack_finish(session, step)
+                    return step
                 finally:
                     _CONSENT.reset(latch)
         finally:
@@ -2089,18 +2135,27 @@ def _advance_inner(repo: str | Path, task: str, base: str, session: Path, scout:
     if (slot := _STOP_INVESTIGATION.get()) is not None:
         slot["loop_ends"] = ends
     state = _load(session)
-    if pending := state.get("pending_finish"):
-        # A retained report speaks only for its own task and patch. Missing legacy
-        # bindings fail closed too; do not relabel retained bytes as a new task.
-        if pending.get('binding') != _task_binding(repo, task, base):
+    record = _finish_record(session)
+    if record is not None and not record['delivered']:
+        saved = record['completion']
+        if saved['binding'] != _task_binding(repo, task, base):
             return Step(STOP, code=NO_CLEAN_REVIEW, note=CHANGED, ending="untested",
                         text="The saved report belongs to an earlier task. " + CHANGED)
-        matches = bool(pending.get('patch')) and pending['patch'] == _patch_now(Path(repo), base)
-        got = _finish(session, state, **pending)
-        if not matches or pending['patch'] != _patch_now(Path(repo), base):
-            return Step(STOP, f"{CHANGED}\n\n{got.text}", got.code or NO_CLEAN_REVIEW, CHANGED, "untested")
-        return got
+        _project_finish(session, record)
+        reply = Step(**record['reply'])
+        if saved['patch'] and saved['patch'] != _patch_now(Path(repo), base):
+            return Step(STOP, f"{CHANGED}\n\n{saved['report']}", saved['code'], CHANGED, saved['ending'])
+        return reply
+    if (record is not None and record['delivered'] and not answered and not said.strip()
+            and state.get('finish_digest') == record['digest'] and not state.get('done')
+            and record['reply']['action'] == CONTINUE
+            and record['completion']['binding'] == _task_binding(repo, task, base)
+            and record['completion']['patch'] == _patch_now(Path(repo), base)):
+        return Step(**record['reply'])
     state['task_binding'] = _task_binding(repo, task, base)
+    retained = record is not None and record['digest'] == state.get('finish_digest')
+    ended_code = record['completion']['code'] if retained else state.get('code', '')
+    ended_ending = record['completion']['ending'] if retained else state.get('ending', '')
     retry_read, retry_note = "", ALREADY_READ
     if patch_report.legacy_review_notes(state.get("reviews") or []):
         reason = state["stop"] = "saved reviewer failures lack parent observations; no checks ran in this call"
@@ -2120,7 +2175,7 @@ def _advance_inner(repo: str | Path, task: str, base: str, session: Path, scout:
             for key in ("done", "reviewed", "stop", UNCONFINED_READ):    # read it again, now confined: once
                 state.pop(key, None)
         elif not newly_shared or spent >= MAX_REPAIRS:
-            return Step(STOP, code=state.get("code", ""), note=ALREADY_ENDED, ending=state.get("ending", ""))
+            return Step(STOP, code=ended_code, note=ALREADY_ENDED, ending=ended_ending)
         else:
             state["check_repairs"] = spent
             state["scout_rounds"] = state.pop("rounds", [])
@@ -2130,13 +2185,13 @@ def _advance_inner(repo: str | Path, task: str, base: str, session: Path, scout:
     root = repo_tests.checked_repo(repo)
     change = repo_tests.change(root, base)
 
-    def refused(text: str, code: str, cause: str, *, untested: bool = False, reason: str = "") -> Step:
+    def refused(text: str, code: str, cause: str, *, untested: bool = False, reason: str = "", read_patch: str = "") -> Step:
         """``reason``, where given: what stopped a loop that reviewed, with ``text`` the patch review it stopped on, shown
         whole below the reviews' report, as the "Stopped:" line cuts a reason at 140 characters."""
         state["stop"] = text
         _owe_row(task, base, session, state, _patch_now(root, base), cause)
         _write_row(session, state)
-        now = _patch_now(root, base)    # the patch as the loop ends: read after the row's wait, as ``_review_end`` reads it
+        now = read_patch or _patch_now(root, base)
         reviews = state.get("reviews") or []
         if not reviews or untested:
             return _finish(session, state, text, code, "untested", patch=now)
@@ -2160,7 +2215,7 @@ def _advance_inner(repo: str | Path, task: str, base: str, session: Path, scout:
     # This probe can wait too. Move the retry's fresh identity read here, after the LAST boundary probe;
     # diff_text(change) alone would miss newly added files. A changed/unreadable patch leaves the saved run intact.
     if retry_read and retry_read != _patch_now(root, base):
-        return Step(STOP, code=state.get("code", ""), note=retry_note, ending=state.get("ending", ""))
+        return Step(STOP, code=ended_code, note=retry_note, ending=ended_ending)
     if why:
         cloud.record_sources((cloud.Source.text('host:execution-boundary', 'diagnostic', why),))
         reviewed = _patch_now(root, base)
@@ -2174,7 +2229,7 @@ def _advance_inner(repo: str | Path, task: str, base: str, session: Path, scout:
         report += (f"\n\nThe model-free patch review ran in {seconds:.1f} seconds (limit {REVIEW_S} seconds).\n"
                    + NO_BOUNDARY.format(why=why))
         state["reviewed"] = state[UNCONFINED_READ] = reviewed
-        return refused(report, ISOLATION_UNAVAILABLE, UNCONFINED, reason=NO_BOUNDARY.format(why=why))
+        return refused(report, ISOLATION_UNAVAILABLE, UNCONFINED, reason=NO_BOUNDARY.format(why=why), read_patch=reviewed)
     state.pop(UNCONFINED_READ, None)     # from here the patch is read with the boundary
     scouts_selected = _scouts_chosen()
     critic = critic or (None if scouts_selected else critic_host())
@@ -2184,7 +2239,7 @@ def _advance_inner(repo: str | Path, task: str, base: str, session: Path, scout:
         # Host selection may wait or observe the tree too. Admit nothing changed
         # since the checked retry, including newly created files.
         if retry_read and retry_read != _patch_now(root, base):
-            return Step(STOP, code=state.get("code", ""), note=retry_note, ending=state.get("ending", ""))
+            return Step(STOP, code=ended_code, note=retry_note, ending=ended_ending)
         if scout is None:
             # Keep this public hint independent of the private host path: this
             # run's retained sources also reach the critic after a later grant.
@@ -2203,12 +2258,12 @@ def _advance_inner(repo: str | Path, task: str, base: str, session: Path, scout:
                        "No reviewer loop ran; loop ending: untested.\n"
                        + (NOT_APPROVED if _scouts_chosen() else NOT_ON).format(path=path))
             state["reviewed"] = reviewed
-            # Consume the retry together with everything needed to deliver its report after hook death.
-            state["pending_finish"] = {"report": report, "code": "", "ending": "untested", "patch": reviewed,
-                                       "binding": state['task_binding']}
-            _save(session, state)
-            _finish(session, state, report, ending="untested", patch=reviewed)
-            return Step(STOP, note=report, ending="untested")
+            # Publish the result as soon as it is complete. _finish only projects
+            # this already atomic record; no early state save consumes the retry.
+            _publish_finish(session, state, report, ending="untested", patch=reviewed)
+            finished = _finish(session, state, report, ending="untested", patch=reviewed)
+            return (finished if finished.note == CHANGED else
+                    Step(STOP, code=finished.code, note=finished.text, ending=finished.ending))
         critic = critic or critic_host()
     shipped = harness()
     # At a Stop on a recognised client, probes require explicit provider enrolment;
@@ -2216,7 +2271,7 @@ def _advance_inner(repo: str | Path, task: str, base: str, session: Path, scout:
     if reviewing:
         scout = (scout or scout_host()) if cloud.calling_capture() is not None else None
     if retry_read and retry_read != _patch_now(root, base):
-        return Step(STOP, code=state.get("code", ""), note=retry_note, ending=state.get("ending", ""))
+        return Step(STOP, code=ended_code, note=retry_note, ending=ended_ending)
     if critic is not None:
         _ensure_investigation(change, task, caller=critic)
     state.setdefault("started", time.time())
