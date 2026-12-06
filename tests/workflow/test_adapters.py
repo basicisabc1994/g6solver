@@ -30,13 +30,19 @@ def _kinds(repo):
     return [e.kind for e in _events(repo)]
 
 
+def _returned(ending):
+    step = Step("stop", ending)
+    step.text = "synthetic returned report"
+    return step
+
+
 def test_loop_run_writes_start_rounds_end_and_report_returned_once(repo, tmp_path):
     session = tmp_path / "session-a"
     session.mkdir()
     assert adapters.observe_loop(repo, TASK_TEXT, session, loop_state(1), Step("continue"), at=at(0)) == ""
     assert adapters.observe_loop(repo, TASK_TEXT, session, loop_state(2), Step("continue"), at=at(30)) == ""
     done = loop_state(3, done=True, ending="fixed")
-    assert adapters.observe_loop(repo, TASK_TEXT, session, done, Step("stop", "fixed"), at=at(60)) == ""
+    assert adapters.observe_loop(repo, TASK_TEXT, session, done, _returned("fixed"), at=at(60)) == ""
     assert _kinds(repo) == ["run_started", "loop_round", "loop_round", "loop_round", "loop_ended", "report_returned"]
     events = _events(repo)
     assert [e.data["round"] for e in events if e.kind == "loop_round"] == [1, 2, 3]
@@ -46,7 +52,8 @@ def test_loop_run_writes_start_rounds_end_and_report_returned_once(repo, tmp_pat
     assert "test_a" not in json.dumps([e.to_body() for e in events])        # names are kept as digests only
     # The loop's end also carries the end-of-task card's observed counts (rc030-card); these two stay as they were.
     assert {key: events[-2].data[key] for key in ("ending", "reviews")} == {"ending": "fixed", "reviews": 3}
-    assert isinstance(events[-1].data["run_seconds"], float) and {e.provenance for e in events} == {"host_observed"}
+    assert "run_seconds" not in events[-1].data and events[-1].missing == ("run_seconds",)
+    assert {e.provenance for e in events} == {"host_observed"}
 
 
 def test_hook_killed_and_rerun_adds_no_duplicate_event(repo, tmp_path):
@@ -54,7 +61,7 @@ def test_hook_killed_and_rerun_adds_no_duplicate_event(repo, tmp_path):
     session.mkdir()
     done = loop_state(2, done=True, ending="clean")
     for _ in range(3):                                   # the same state, replayed as a killed hook's rerun would
-        assert adapters.observe_loop(repo, TASK_TEXT, session, done, Step("stop", "clean"), at=at(10)) == ""
+        assert adapters.observe_loop(repo, TASK_TEXT, session, done, _returned("clean"), at=at(10)) == ""
     assert _kinds(repo) == ["run_started", "loop_round", "loop_round", "loop_ended", "report_returned"]
     adapters.observe_loop(repo, TASK_TEXT, session, done, Step("wait"), at=at(20))      # a step that did nothing
     assert len(_events(repo)) == 5
@@ -69,7 +76,7 @@ def test_a_second_session_is_a_second_run_and_a_restart_is_marked(repo, tmp_path
     monkeypatch.setattr(adapters, "PROCESS", "another-process")       # the server restarted between two steps
     adapters._started.clear()
     done = loop_state(1, done=True, ending="clean")
-    adapters.observe_loop(repo, TASK_TEXT, tmp_path / "session-a", done, Step("stop", "clean"), at=at(50))
+    adapters.observe_loop(repo, TASK_TEXT, tmp_path / "session-a", done, _returned("clean"), at=at(50))
     run = [e for e in _events(repo) if e.kind == "run_resumed"]
     assert len(run) == 1
     returned = next(e for e in _events(repo) if e.kind == "report_returned")

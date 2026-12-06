@@ -302,25 +302,50 @@ class ProjectRecord:
         return found
 
     # -- reading ------------------------------------------------------------------------------------------------
-    def _read(self, chain: Chain) -> tuple[Event, ...]:
-        return tuple(Event.from_body(entry["body"]) for entry in chain.entries())
+    def _read(self, chain: Chain, *, retained: bool = False, now: datetime | None = None) -> tuple[Event, ...]:
+        events = tuple(Event.from_body(entry["body"]) for entry in chain.entries())
+        if not retained:
+            return events  # Internal run binding needs the original opening event, even in an active old file.
+        kind = "annotations" if chain.path.name == policy.ANNOTATIONS else "events"
+        moment = now or datetime.now(UTC)
+        return tuple(event for event in events if policy.retained(event.at, kind, now=moment))
 
-    def runs(self, task: str) -> tuple[str, ...]:
-        """The task's runs, oldest first."""
-        firsts = [(self._read(self.run_chain(task, run))[:1], run) for run in self._run_ids(task)]
-        return tuple(run for first, run in sorted(firsts, key=lambda pair: (pair[0][0].at if pair[0] else "", pair[1])))
+    def runs(self, task: str, *, now: datetime | None = None,
+             notes: tuple[Event, ...] | None = None) -> tuple[str, ...]:
+        """Retained runs and shells needed by retained annotations, oldest first.
+        A projection can supply its already-read notes, including none when annotation coverage is missing."""
+        moment = now or datetime.now(UTC)
+        notes = self.annotations(task, now=moment) if notes is None else notes
+        annotated = {note.run for note in notes}
+        firsts = []
+        known = set(self._run_ids(task))
+        for run in known:
+            held = self._read(self.run_chain(task, run))
+            if run in annotated or any(policy.retained(e.at, "events", now=moment) for e in held):
+                firsts.append((held[0].at if held else min(n.at for n in notes if n.run == run), run))
+        # Expiry may already have removed the whole run file; its correction still needs a shell.
+        firsts.extend((min(n.at for n in notes if n.run == run), run) for run in annotated - known)
+        return tuple(run for _, run in sorted(firsts))
 
-    def events(self, *, task: str | None = None, run: str | None = None) -> tuple[Event, ...]:
-        """Recorded run events, by run (oldest first) and then in the order written."""
+    def events(self, *, task: str | None = None, run: str | None = None,
+               now: datetime | None = None) -> tuple[Event, ...]:
+        """Recorded run events, by run (oldest first) and then in the order written.
+        Validate run chains independently of annotations; annotation damage cannot erase run measurements."""
         found: list[Event] = []
+        moment = now or datetime.now(UTC)
         for one in (task,) if task is not None else self.tasks():
-            for name in self.runs(one):
+            runs = []
+            for name in self._run_ids(one):
+                held = self._read(self.run_chain(one, name))
+                if held:
+                    runs.append((held[0].at, name, held))
+            for _, name, held in sorted(runs):
                 if run is None or name == run:
-                    found.extend(self._read(self.run_chain(one, name)))
+                    found.extend(e for e in held if policy.retained(e.at, "events", now=moment))
         return tuple(found)
 
-    def annotations(self, task: str) -> tuple[Event, ...]:
-        return self._read(self.annotation_chain(task))
+    def annotations(self, task: str, *, now: datetime | None = None) -> tuple[Event, ...]:
+        return self._read(self.annotation_chain(task), retained=True, now=now)
 
     # -- writing ------------------------------------------------------------------------------------------------
     def start_run(self, task: str, origin_kind: str, origin_id: str, *, baseline_sha256: str,

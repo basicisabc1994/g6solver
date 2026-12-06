@@ -239,7 +239,7 @@ def test_inspection_cleanup_failure_does_not_escape_after_corrections(monkeypatc
     root, applied, written = Path("unused"), [], []
     target = event("b" * 32, "loop_round", data={"round": 1})
     record = SimpleNamespace(root=root, project=PROJECT, events=lambda **kw: [target],
-                             annotations=lambda task: (),
+                             annotations=lambda task, **kw: (),  # ADAPTED: accept the projection's retention clock.
                              annotation_chain=lambda task: SimpleNamespace(path=root / "annotations.jsonl"),
                              annotate=lambda note: applied.append(note) or True)
     monkeypatch.setattr(lifecycle, "ProjectRecord", lambda project: record)

@@ -588,11 +588,12 @@ def deletion_disk(monkeypatch):
     other = event(other_run, "hook_observed", task=OTHER_TASK, data={**sample("hook_observed"), "seq": 1})
     rows = {str(run_file): own, str(other_file): other}
     def events(**kwargs):
+        kwargs.pop("now", None)  # ADAPTED: the read clock is not an Event identity filter.
         return [row for key, row in rows.items() if key in files
                 and all(getattr(row, key) == value for key, value in kwargs.items())]
     record = SimpleNamespace(project=PROJECT, root=root, events=events,
         tasks=lambda: tuple(task for task in (TASK, OTHER_TASK) if (root / "tasks" / task).is_dir()),
-        annotations=lambda task: (),
+        annotations=lambda task, **kw: (),  # ADAPTED: accept the projection's retention clock.
         annotation_chain=lambda task: SimpleNamespace(exists=lambda: False),
         run_chain=lambda task, run: SimpleNamespace(path=root / "tasks" / task / "runs" / (run + policy.RUN_SUFFIX),
             _ledger=lambda: (SimpleNamespace(entries=lambda: [
@@ -706,7 +707,7 @@ def test_fu1_inspection_only_bypasses_a_nonregular_receipt_lock(deletion_disk, m
         with lock(path):
             yield
     monkeypatch.setattr(lc, "_locked", locked)
-    d.record.runs = lambda task: (d.run,)
+    d.record.runs = lambda task, **kw: (d.run,)  # ADAPTED: accept the projection's retention clock.
     d.record.annotation_chain = lambda task: SimpleNamespace(path=d.root / "tasks" / task / policy.ANNOTATIONS)
     applied = []
     d.record.annotate = lambda note: applied.append(note) or True

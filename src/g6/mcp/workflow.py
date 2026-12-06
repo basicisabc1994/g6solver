@@ -20,6 +20,7 @@ from __future__ import annotations
 import json
 import time
 from contextlib import contextmanager
+from datetime import UTC, datetime
 from typing import Any
 
 from g6.core import cloud_consent as cloud
@@ -288,8 +289,13 @@ class _Step:
     """What a loop step's reply says of the step, for the adapter."""
 
     def __init__(self, result: dict) -> None:
+        from g6.harness.completion_loop import ALREADY_ENDED
+        from g6.mcp.review_loop import CHANGED
+
         self.action = str(result.get("action") or "")
         self.ending = str(result.get("ending") or "")
+        self.text = result.get("report", "")
+        self.note = ALREADY_ENDED if result.get("note") in (ALREADY_ENDED, CHANGED) else ""
         found = adapters._CODE.match(str(result.get("error") or ""))
         self.code = found[1] if found else ""
 
@@ -446,10 +452,9 @@ def export(repo: str) -> dict:
         return _refused("repo must be the full path of the repository's folder")
     try:
         lifecycle.expire(project)
-        path = lifecycle.export(project, self_lines=_self_changes(repo))
-        record = ProjectRecord(project)
-        tasks = record.tasks()
-        events = record.events()
+        moment = datetime.now(UTC)
+        summary = {}
+        path = lifecycle.export(project, now=moment, self_lines=_self_changes(repo), summary=summary)
     except RecordUnreadable as exc:
         return _unreadable(project, exc)
     except OSError:
@@ -457,16 +462,12 @@ def export(repo: str) -> dict:
                       "A file of the export is open or in use elsewhere; the inspection files could not be written now.",
                       "Ask again in a moment.")
     adapters.observe_project(repo, "inspection", cloud.sha256(str(path) + now()), at=now())
-    on, why = policy.enabled()
-    from g6.harness.workflow import record_md
-
     return _reply(project, "export", {
-        "status": "written", "file": str(path), "tasks": len(tasks), "runs": len({e.run for e in events}),
-        "record_file": str(path.with_name(policy.RECORD_MD)), "counts": record_md.counts(events) if on else {},
-        "events": len(events), "recording": on, **({"recording_note": why} if why else {}),
+        "status": "written", "file": str(path), **summary,
+        "record_file": str(path.with_name(policy.RECORD_MD)),
         "policy_version": policy.POLICY_VERSION, "expires_after_days": policy.RETENTION_DAYS["exports"]},
         "inspection.json and RECORD.md were written for the person to open. They describe G6's own review work. "
-        + ("No task text or code is in the event record." if on else
+        + ("No task text or code is in the event record." if summary.get("recording", policy.enabled()[0]) else
            "No record is kept. G6_WORKFLOW_RECORD=on where the server is registered turns it on."),
         "Tell the person where the files are. Do not read them back to them.")
 

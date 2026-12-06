@@ -104,12 +104,15 @@ class _Run:
         self.sources = (workflow_source(self.project),)
         self.run = self.record.start_run(self.task, kind, origin, baseline_sha256=self.baseline, at=at,
                                          extra={"process": PROCESS})
-        first = self.record.events(task=self.task, run=self.run)[0]
+        # Writers need the original opening binding even after its period hides it from readers.
+        held = self.record._read(self.record.run_chain(self.task, self.run))
+        first = held[0]
         if first.data.get("process") == PROCESS:
             _started.setdefault(self.run, time.monotonic())
         else:
             _started.pop(self.run, None)
-            self.write("run_resumed", PROCESS, at=at)
+            if kind != "loop_session" or not any(e.kind == "loop_ended" for e in held):
+                self.write("run_resumed", PROCESS, at=at)
 
     def seconds(self) -> float | None:
         """Since this process began the run; None when another process did."""
@@ -178,7 +181,10 @@ def observe_loop(repo: str | os.PathLike, task: str, session: Path, state: Mappi
                  base: str = "") -> str:
     """One step of a completion loop, from its saved state: the run, each review round once, and, when the loop has
     stopped, its end and the moment its report was returned. Replaying the same state adds nothing."""
-    if getattr(step, "action", "") == "wait":          # another step owns the state; this one did nothing
+    from g6.harness.completion_loop import ALREADY_ENDED
+
+    if getattr(step, "action", "") == "wait" or getattr(step, "note", "") == ALREADY_ENDED:
+        # A waiting step or an ended replay observes no new work or report.
         return ""
     run = _Run(repo, task, "loop_session", Path(session).name, at=at, base=base)
     from g6.harness.workflow import evidence
@@ -240,9 +246,11 @@ def observe_loop(repo: str | os.PathLike, task: str, session: Path, state: Mappi
         if _HOOK.get() and not evidence.checked(run.record.events(task=run.task, run=run.run)):
             reason = code or ("review_not_run" if reviews else "no_review")
             run.write("turn_unchecked", reason, at=at, data={"reason": reason, "client": _CLIENT.get()})
-        seconds = run.seconds()
-        run.write("report_returned", native, at=at, artifact=last or "", data={"run_seconds": seconds},
-                  refs=_report_ref(session), missing=() if seconds is not None else ("run_seconds",))
+        text = getattr(step, "text", "")
+        if isinstance(text, str) and text.strip():
+            # This adapter runs after a step: it never observed the beginning of the whole loop's span.
+            run.write("report_returned", sha256(text), at=at, artifact=last or "",
+                      refs=_report_ref(session), missing=("run_seconds",))
     return ""
 
 
@@ -314,9 +322,12 @@ def observe_task(repo: str | os.PathLike, task: str, kind: str, native: str, *, 
 @_never_fails
 def observe_project(repo: str | os.PathLike, kind: str, native: str, *, at: str, data: Mapping | None = None) -> str:
     """An inspection or a correction of the whole project record: counted once, against the project's most recent
-    run (it has no task of its own). With no run there is nothing to count it against, and nothing is written."""
+    run (it has no task of its own). A shell without its original opening binding receives no new observation.
+    With no bound run there is nothing to count it against, and nothing is written."""
     record = ProjectRecord(project_id(repo))
-    newest = max((e for e in record.events() if e.kind == "run_started"), key=lambda e: e.at, default=None)
+    openings = [first for task, run in dict.fromkeys((e.task, e.run) for e in record.events())
+                for first in record._read(record.run_chain(task, run))[:1]]
+    newest = max(openings, key=lambda e: e.at, default=None)
     if newest is None:
         return "no run to count it against"
     record.append(Event(project=record.project, task=newest.task, run=newest.run, kind=kind,
@@ -358,10 +369,10 @@ def question_events(project: str, task: str) -> tuple[Event, ...]:
     return tuple(found)
 
 
-def task_view(project: str, task: str) -> tuple[Event, ...]:
+def task_view(project: str, task: str, *, questions: bool = True) -> tuple[Event, ...]:
     """Everything G6 observed for the task: its recorded events and A's question events, oldest first. Empty when G6
     observed nothing, which is "unknown", never "nothing happened"."""
-    events = [*ProjectRecord(project).events(task=task), *question_events(project, task)]
+    events = [*ProjectRecord(project).events(task=task), *(question_events(project, task) if questions else ())]
     return tuple(sorted(events, key=lambda e: e.at))        # a stable sort: the written order within one second
 
 

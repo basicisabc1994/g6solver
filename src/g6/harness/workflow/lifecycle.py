@@ -82,7 +82,7 @@ def receipts(project: str) -> tuple[dict, ...]:
     if not all(isinstance(row, dict) and tuple(row) == policy.RECEIPT_FIELDS
                and type(row["removed"]) is int for row in rows):
         raise RecordUnreadable("its receipts hold something that is not a receipt")
-    return tuple(rows)
+    return tuple(row for row in rows if policy.retained(row.get("at"), "receipts"))
 
 
 def _write_receipts(record: ProjectRecord, rows: list[dict]) -> None:
@@ -898,10 +898,12 @@ def _shown(event: Event) -> dict:
     return {**body, "sha256": digest(body)}
 
 
-def export(project: str, *, now: datetime | None = None, self_lines: list[str] | None = None) -> Path:
+def export(project: str, *, now: datetime | None = None, self_lines: list[str] | None = None,
+           summary: dict | None = None) -> Path:
     """Write ``inspection.json`` in the project's folder (readable by its owner only, written whole and moved into
     place) and return where it is. It lists each task's runs in order, each run's recorded entries with their
-    provenance (host observations apart from corrections and derived entries), and repeated rounds as rework."""
+    provenance (host observations apart from corrections and derived entries), and repeated rounds as rework.
+    ``summary``, when supplied, receives counts from this snapshot only after both writes succeed."""
     record, moment = ProjectRecord(project), _now(now)
     admit(record.root / policy.INSPECTION)
     with nullcontext() if _receipt_lock_unopenable(record) else _locked(_receipt_path(record)):
@@ -910,13 +912,19 @@ def export(project: str, *, now: datetime | None = None, self_lines: list[str] |
             _drop_export(record)  # a failed rewrite must not leave an older readable summary beside a new inspection
         except OSError:
             pass  # Cleanup is housekeeping; the export can still replace the inspection files.
-        tasks = []
+        tasks, labels, retained, missing = [], [], [], []
         for task in _safe_tasks(record):
-            notes = record.annotations(task)
+            try:
+                notes, unread = record.annotations(task, now=moment), []
+            except RecordUnreadable:
+                notes, unread = (), ["annotations"]
+                missing.append("annotations")
+            labels.extend(notes)
             runs = []
-            for run in record.runs(task):
+            for run in record.runs(task, now=moment, notes=notes):
                 observed, rounds = [], 0
-                for event in record.events(task=task, run=run):
+                for event in record.events(task=task, run=run, now=moment):
+                    retained.append(event)
                     row = _shown(event)
                     if event.kind == "loop_round":
                         rounds += 1
@@ -928,7 +936,7 @@ def export(project: str, *, now: datetime | None = None, self_lines: list[str] |
                     observed.append(row)
                 runs.append({"run": run, "rounds": rounds, "rework_rounds": max(0, rounds - 1), "observed": observed,
                              "derived": [_shown(n) for n in notes if n.run == run]})
-            tasks.append({"task": task, "runs": runs})
+            tasks.append({"task": task, "runs": runs, **({"missing": unread} if unread else {})})
         body = {"schema": INSPECTION_SCHEMA, "policy_version": policy.POLICY_VERSION, "project": project,
                 "written_at": _stamp(moment),
                 "expires_at": _stamp(moment + timedelta(days=policy.RETENTION_DAYS["exports"])),
@@ -939,10 +947,15 @@ def export(project: str, *, now: datetime | None = None, self_lines: list[str] |
         write_whole(path, json.dumps(body, indent=1) + "\n")
         from g6.harness.workflow import record_md
 
-        retained = record.events()
-        labels = [label for task in {e.task for e in retained} for label in record.annotations(task)]
-        write_whole(record.root / policy.RECORD_MD, record_md.render([*retained, *labels], recording=policy.enabled()[0],
-                                                                   self_lines=self_lines))
+        on, why = policy.enabled()
+        text = record_md.render([*retained, *labels], recording=on, self_lines=self_lines)
+        if missing:
+            text += "\nAnnotations could not be read; recorded measurements above remain available.\n"
+        write_whole(record.root / policy.RECORD_MD, text)
+        if summary is not None:
+            summary.update(tasks=len(tasks), runs=sum(len(task["runs"]) for task in tasks), events=len(retained),
+                           counts=record_md.counts(retained) if on else {}, recording=on,
+                           **({"recording_note": why} if why else {}))
         return path
 
 
@@ -1021,7 +1034,7 @@ def _decision(record: ProjectRecord, row: dict, events: dict[str, Event], moment
 
     def write() -> bool:
         store = decisions.Decisions(record.project)
-        mine = [body for body in store.held(task=row["task"]) if body["intervention"] == row["intervention"]]
+        mine = [body for body in store._held(task=row["task"]) if body["intervention"] == row["intervention"]]
         if mine and (mine[-1]["decision"], mine[-1]["scope"]) == (row["decision"], scope):
             return False               # the same file applied again adds nothing
         store.record(row["intervention"], row["decision"], task=row["task"], scope=scope, by=row["by"],
@@ -1041,7 +1054,7 @@ def _feedback_choice(record: ProjectRecord, row: dict, events: dict[str, Event],
 
     def write() -> bool:
         store = FeedbackStore(record.project)
-        latest = next((e["body"]["choice"] for e in reversed(store.entries()) if e["kind"] == "opt"), "")
+        latest = next((e["body"]["choice"] for e in reversed(store._entries()) if e["kind"] == "opt"), "")
         if latest == row["choice"]:
             return False               # the same file applied again adds nothing
         store.opt(row["choice"], by=row["by"], at=_stamp(moment), via="corrections")
@@ -1077,6 +1090,39 @@ def _read_corrections(path: Path) -> tuple[list, list[str]]:
     return body["corrections"], []
 
 
+def _correction_checkpoint(record: ProjectRecord) -> tuple[Path, dict]:
+    """Digest-only replay history belongs to the person's corrections file, not to expiring effect stores.
+    An unfinished stage or invalid history cannot authorise another decision or feedback write."""
+    path = record.root / (policy.CORRECTIONS + policy.HEAD)
+    if plain(path.with_name(path.name + policy.PART)):
+        raise RecordUnreadable("a corrections replay checkpoint write is unfinished")
+    if not plain(path):
+        return path, {"schema": "workflow.corrections.applied.v1", "project": record.project, "files": {}}
+    try:
+        if path.stat().st_size > MAX_CORRECTIONS_BYTES:
+            raise ValueError
+        body = _decode_json(path.read_text(encoding="utf-8"))
+        valid = (isinstance(body, dict) and set(body) == {"schema", "project", "files"}
+                 and body["schema"] == "workflow.corrections.applied.v1" and body["project"] == record.project
+                 and isinstance(body["files"], dict) and all(
+                     isinstance(key, str) and _HEX64.fullmatch(key) and isinstance(rows, dict)
+                     and all(isinstance(number, str) and re.fullmatch(r"[1-9][0-9]*", number)
+                             and state in ("pending", "done") for number, state in rows.items())
+                     for key, rows in body["files"].items()))
+        if not valid:
+            raise ValueError
+    except (OSError, ValueError, RecursionError, MemoryError):
+        raise RecordUnreadable("its corrections replay checkpoint cannot be read") from None
+    return path, body
+
+
+def _save_correction_checkpoint(path: Path, body: dict) -> None:
+    text = json.dumps(body)
+    if len(text.encode("utf-8")) + 1 > MAX_CORRECTIONS_BYTES:
+        raise RecordUnreadable("its corrections replay checkpoint is full")
+    write_whole(path, text + "\n")
+
+
 def apply_corrections(project: str, *, now: datetime | None = None) -> dict:
     """Read the person's ``corrections.json`` and apply it, all of it or none of it. Applying the same file again
     adds nothing. The result counts and names problems by line or entry number, and never repeats the file."""
@@ -1108,10 +1154,23 @@ def apply_corrections(project: str, *, now: datetime | None = None) -> dict:
                     "problems": ["corrections.json is not a plain file; nothing was applied", *cleanup_problems]}
         rows, problems = _read_corrections(path)
         writes: list[Callable[[], bool]] = []
+        tracked = {str(number) for number, row in enumerate(rows, 1)
+                   if isinstance(row, dict) and row.get("action") in ("decision", "feedback")}
+        checkpoint, history, progress = None, None, {}
+        if not problems and tracked:
+            checkpoint, history = _correction_checkpoint(record)
+            if any(state == "pending" for entries in history["files"].values() for state in entries.values()):
+                return {"status": "refused", "applied": 0, "already": 0, "problems": [
+                    "A prior corrections write is unfinished; nothing was replayed. Inspect the record before "
+                    "applying another choice.", *cleanup_problems]}
+            progress = history["files"].setdefault(digest(rows), {})
         if not problems:
             events = {e.event_id: e for e in record.events()}
             for number, row in enumerate(rows, 1):
                 try:
+                    if str(number) in tracked and progress.get(str(number)) == "done":
+                        writes.append(lambda: False)
+                        continue
                     check = ACTIONS.get(row.get("action")) if isinstance(row, dict) and isinstance(
                         row.get("action"), str) else None
                     if check is None:
@@ -1127,9 +1186,21 @@ def apply_corrections(project: str, *, now: datetime | None = None) -> dict:
         done = []
         for number, write in enumerate(writes, 1):
             try:
+                key = str(number)
+                track = key in tracked and progress.get(key) != "done"
+                if track:
+                    # Persist intent before the effect. A crash on either side of the effect refuses replay;
+                    # acknowledging completion only after the effect prevents renewing an expired dismissal.
+                    progress[key] = "pending"
+                    _save_correction_checkpoint(checkpoint, history)
                 done.append(write())
+                if track:
+                    progress[key] = "done"
+                    _save_correction_checkpoint(checkpoint, history)
             except ValueError as bad:
                 problems.append(f"entry {number}: {bad}")
+                if track:
+                    break  # An uncertain choice stays pending; no later row may write past it.
         if any(done):
             drop_old_export()                                # what an earlier export showed has changed
     return {"status": "incomplete" if problems else "applied" if any(done) else "nothing",

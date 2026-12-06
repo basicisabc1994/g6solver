@@ -349,7 +349,7 @@ its third review left unrun.
 - `review-rfu4#1`: A saved context pack nested deeper than the JSON decoder allows is not used, but the reply gives
   a plain decoding error instead of G6's usual refusal code.
 
-## Workflow record, on by default (18)
+## Workflow record, on by default (20)
 
 The record is on by default; `G6_WORKFLOW_RECORD=off`, set where the server is registered, turns it off. Its view in
 review replies stays off unless the person names a level in `G6_WORKFLOW_VIEW` or sets `G6_WORKFLOW_RECORD=on`.
@@ -360,11 +360,38 @@ review replies stays off unless the person names a level in `G6_WORKFLOW_VIEW` o
 - `review-mvp-s17#3`: Feedback recorded by task alone cannot be deleted by task once its chain is unreadable.
 - `review-mvp-s17#4`: Receipt totals count files plus entries removed from files that remain, as the published policy
   says.
-- `review-s17a#3`: An entry past its retention period, in a file still in use, is still read.
-- `review-s17a#4`: A loop run's duration is clocked from the first step G6 saw, so a loop that stops in that step
-  records 0.0 seconds instead of "not measured".
-- `review-s17a#5`: G6's own cost reads 0 where nothing was observed.
-- `review-s17a#6`: The Stop hook's adapter records a report that was not returned, and adds one entry per turn end.
+- `review-s17a#3` (closed in 0.5.0): Event, annotation, receipt, feedback and decision readers, the card, the
+  inspection export, RECORD.md and the export reply skip entries past their period; a chained file in use stays
+  whole on disk under policy v6. Run identity uses checked internal opening bindings without publishing them;
+  fresh corrections keep their export shells. Damaged annotations never erase a valid run's measurements on the
+  card, the inspection export or RECORD.md: they are named as missing. Correction-file replays are idempotent
+  across processes and after whole-store expiry (a digest-only `corrections.json.head` checkpoint that lives and
+  is deleted with `corrections.json`), and an expired dismissal is never renewed. Pinned by
+  `tests/limits/test_workflow_record.py`, `test_workflow_record_repair2.py`, `test_workflow_annotation_damage.py`,
+  `test_workflow_correction_replay.py`, `test_workflow_export_snapshot.py` and, through `g6_workflow_export`,
+  `test_workflow_record_surfaces.py`.
+- `limit-workflow-export-snapshot` (WF1-C6): An export is a snapshot dated when it was made and keeps its own
+  30-day life, so it can show an event for up to 30 days after that event expires. A new export applies entry
+  retention when generated. The lead's strict xfail for C6 remains unchanged.
+- `limit-workflow-correction-checkpoint`: A decision or feedback correction whose write stopped part-way stays
+  pending in the replay checkpoint, and later decision or feedback corrections are refused until the project's
+  record is deleted; the checkpoint also refuses new choices once it reaches the corrections size cap. Both fail
+  closed: no choice is applied twice and no expired dismissal is renewed.
+- `review-s17a#4` (closed in 0.5.0): A loop span whose beginning G6 did not clock is recorded as missing, never as
+  0.0 seconds; a caller-measured review duration is kept. Pinned by
+  `tests/limits/test_workflow_record.py::test_unmeasured_first_step_and_later_steps_never_report_a_partial_span`
+  and, through the Stop hook, `tests/limits/test_workflow_record_surfaces.py`.
+- `review-s17a#5` (closed in 0.5.0): G6's own cost reads a real zero only for counters a recorded run observes;
+  without a recorded run, or without an observation channel (provider calls and retries, wall time, unclocked G6
+  time), the value is missing and named, never 0. A resumed or retained run without a measured span keeps the
+  wall total missing. Unmeasured costs read `not measured (<fields>)`; mixed costs keep `; not measured: <fields>`.
+  Pinned by `tests/limits/test_workflow_record.py::test_missing_counters_are_not_shown_as_zero` and its controls,
+  `test_workflow_resumed_wall.py` and `test_workflow_record_surfaces.py`.
+- `review-s17a#6` (closed in 0.5.0): A `report_returned` event is written once per report actually returned
+  (keyed by the report text's digest), never for a stop with no report; an ended session replayed by a later
+  Stop hook or MCP step adds no report and no resume. Pinned by
+  `tests/limits/test_workflow_record.py::test_real_mcp_loop_boundary_records_only_new_reports` and, through the
+  Stop hook, `tests/limits/test_workflow_record_surfaces.py`.
 - `review-s17a#7`: The admitted level in `decisions.json` is taken on the file's word; the running code uses its own
   constant, and a test pins the shipped file.
 - `review-s17a#8`: The slice gate reads a placeholder as an answer once another word stands beside it (repository
