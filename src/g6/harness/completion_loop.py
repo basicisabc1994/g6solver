@@ -1319,6 +1319,7 @@ def _finish(session: Path, state: dict, report: str, code: str = "", ending: str
     body = report.encode('utf-8')
     (session / "report.md").write_bytes(body)
     state.update(done=True, code=code, ending=ending, ended_patch=patch, report_sha256=cloud.sha256(body))
+    state.pop("pending_finish", None)
     _save(session, state)
     if state.get("visible"):
         shutil.rmtree(state["visible"], ignore_errors=True)
@@ -2009,16 +2010,14 @@ def _unconfined_again(repo: str | Path, base: str, state: dict) -> bool:
     """Whether an ended loop's model-free review read its patch with no operating-system boundary (``UNCONFINED_READ``),
     before any reviewer round started, and a boundary is now there for that same patch: then the loop reads it again,
     once (limit-stop-rereview-after-boundary). Any other ended loop, and a state with no such key, ends as it did. A
-    repository that can no longer be read leaves the loop ended; a stop and an unconfirmed cleanup are raised."""
+    repository that can no longer be read leaves the loop ended; a stop and an unconfirmed cleanup are raised. Admission
+    is provisional: the caller rechecks the identity after its last boundary probe, before spending this retry."""
     read = state.get(UNCONFINED_READ)
     if not read or "started" in state:
         return False
     try:
         root = repo_tests.checked_repo(repo)
-        if read != digest(repo_tests.diff_text(repo_tests.change(root, base))) or proposer.boundary(root):
-            return False
-        # The probe can wait while an editor changes tracked files or adds new ones.
-        return read == digest(repo_tests.diff_text(repo_tests.change(root, base)))
+        return read == digest(repo_tests.diff_text(repo_tests.change(root, base))) and not proposer.boundary(root)
     except (component_process.ExecutionInterrupted, component_process.ContainmentFailure):
         raise
     except (OSError, ValueError):     # a RepoRefused is a ValueError
@@ -2032,6 +2031,10 @@ def _advance_inner(repo: str | Path, task: str, base: str, session: Path, scout:
     if (slot := _STOP_INVESTIGATION.get()) is not None:
         slot["loop_ends"] = ends
     state = _load(session)
+    if pending := state.get("pending_finish"):
+        # A completed review already paid for this report. Finish delivery before considering another review.
+        return _finish(session, state, **pending)
+    retry_read, retry_note = "", ALREADY_READ
     if patch_report.legacy_review_notes(state.get("reviews") or []):
         reason = state["stop"] = "saved reviewer failures lack parent observations; no checks ran in this call"
         report = _reviews_report(state, reason, NO_CLEAN_REVIEW, "untested", "")
@@ -2046,6 +2049,7 @@ def _advance_inner(repo: str | Path, task: str, base: str, session: Path, scout:
                         and not state.get("critic") and critic_host() is not None)
         spent = state.get("check_repairs", 0) + sum(one.get("tree") is not None for one in state.get("rounds", []))
         if not newly_shared and spent < MAX_REPAIRS and _unconfined_again(repo, base, state):
+            retry_read, retry_note = state[UNCONFINED_READ], ALREADY_ENDED
             for key in ("done", "reviewed", "stop", UNCONFINED_READ):    # read it again, now confined: once
                 state.pop(key, None)
         elif not newly_shared or spent >= MAX_REPAIRS:
@@ -2081,10 +2085,15 @@ def _advance_inner(repo: str | Path, task: str, base: str, session: Path, scout:
     if state.get("reviewed") and "started" not in state and state["reviewed"] == digest(repo_tests.diff_text(change)):
         if not _unconfined_again(repo, base, state):
             return Step(STOP, note=ALREADY_READ)
+        retry_read = state[UNCONFINED_READ]
         state.pop(UNCONFINED_READ)       # a hook cut short after an unconfined read: read it again, now confined: once
     if not task.strip():
         return refused(NO_TASK, "G6_E_INPUT_VALIDATION", UNASKED)
     why = proposer.boundary(root)
+    # This probe can wait too. Move the retry's fresh identity read here, after the LAST boundary probe;
+    # diff_text(change) alone would miss newly added files. A changed/unreadable patch leaves the saved run intact.
+    if retry_read and retry_read != _patch_now(root, base):
+        return Step(STOP, code=state.get("code", ""), note=retry_note, ending=state.get("ending", ""))
     if why:
         cloud.record_sources((cloud.Source.text('host:execution-boundary', 'diagnostic', why),))
         reviewed = digest(repo_tests.diff_text(change))
@@ -2117,7 +2126,8 @@ def _advance_inner(repo: str | Path, task: str, base: str, session: Path, scout:
                        "No reviewer loop ran; loop ending: untested.\n"
                        + (NOT_APPROVED if _scouts_chosen() else NOT_ON).format(path=path))
             state["reviewed"] = reviewed
-            # Record the confined read without its retry marker before _finish can be interrupted.
+            # Consume the retry together with everything needed to deliver its report after hook death.
+            state["pending_finish"] = {"report": report, "code": "", "ending": "untested", "patch": reviewed}
             _save(session, state)
             _finish(session, state, report, ending="untested", patch=reviewed)
             return Step(STOP, note=report, ending="untested")
