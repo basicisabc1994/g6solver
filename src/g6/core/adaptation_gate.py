@@ -9,7 +9,8 @@ activates anything: a person still decides.
 
 Fixed on graduation (audit 037):
 
-- GATE-001: an automated reviewer name (``auto:``...) is refused, as the operator queue refuses it.
+- GATE-001: an automated reviewer name (``auto:``...) is refused, as the operator queue refuses it; a reviewer declared
+  as any kind other than a person is refused too (a declared kind only tightens).
 - GATE-002: a local validation is bound to the proposal's content digest, not only its id, so a proposal edited after it
   was validated is blocked.
 - GATE-003: the protected list now covers gates, judges, verifiers, invariants, approvals, ledgers, vaults, the stop,
@@ -28,6 +29,7 @@ from typing import Any
 
 from g6.core.external_data import exception_text
 from g6.core.ledger import digest
+from g6.core.principals import same_principal
 
 PROPOSAL_STATUSES = ("proposed", "local_validated", "shadow_approved", "rejected", "blocked")
 VERDICTS = ("pass", "fail", "unknown")
@@ -64,8 +66,11 @@ def _hex64(name: str, value: Any) -> str:
     return value
 
 
-def is_automated(name: str) -> bool:
-    return name.strip().lower().startswith("auto:")
+def is_automated(name: str, *, actor_kind: str = "unknown") -> bool:
+    """Whether ``name`` is one of G6's own actors: the ``auto:`` marker G6 gives them, or a declared kind other than a
+    person. A declared kind only adds a refusal: ``person`` never lifts the marker, and no declaration (``unknown``) reads
+    the name alone, as the base did. Names and kinds are recorded as given, not authenticated."""
+    return str(name).strip().casefold().startswith("auto:") or actor_kind not in ("unknown", "person")
 
 
 def protected_hits(paths: tuple[str, ...]) -> list[str]:
@@ -159,7 +164,7 @@ def validate_locally(proposal: AdaptationProposal, guard: Callable[[Any], bool],
     kinds = {c.kind for c in controls}
     if kinds != {"negative", "positive"}:
         reasons.append("needs at least one negative and one positive control")
-    if any(c.authored_by.strip().lower() == proposal.proposer.strip().lower() for c in controls):
+    if any(same_principal(c.authored_by, proposal.proposer) for c in controls):
         reasons.append("controls authored by the proposer are not independent")
     outcomes = []
     for control in controls:
@@ -207,7 +212,7 @@ class PromotionDecision:
 
 def decide_promotion(proposal: AdaptationProposal, validation: LocalValidation | None, *, policy_version: str,
                      reviewer: str, owner_confirmed: bool, regression: str, budget: str,
-                     security: str) -> PromotionDecision:
+                     security: str, reviewer_kind: str = "unknown") -> PromotionDecision:
     """The gate. Unknown blocks; a failure rejects; the most it grants is isolated shadow use."""
     _text("policy_version", policy_version)
     verdicts = {"regression": regression, "budget": budget, "security": security}
@@ -224,10 +229,12 @@ def decide_promotion(proposal: AdaptationProposal, validation: LocalValidation |
         blocked.append(f"touches what judges it: {', '.join(hits)}")
     if not reviewer.strip():
         blocked.append("no reviewer")
-    elif reviewer.strip().lower() == proposal.proposer.strip().lower():
+    elif same_principal(reviewer, proposal.proposer):
         blocked.append("the reviewer is the proposer")
     elif is_automated(reviewer):
         blocked.append("the reviewer is an automated name (auto:), not a person")
+    if reviewer.strip() and reviewer_kind not in ("unknown", "person"):
+        blocked.append(f"the reviewer is declared {reviewer_kind!r}, not a person")
     if owner_confirmed is not True:
         blocked.append("owner has not confirmed")
     if validation is None:

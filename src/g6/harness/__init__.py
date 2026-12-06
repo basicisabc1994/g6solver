@@ -111,9 +111,10 @@ def _caller_author(check: Check) -> str:
     """Who a check the caller supplied is recorded as written by: the author it names, never G6 (EVIDENCE-01). G6 runs
     the check but did not write it, nor the known-bad outputs its controls come from, so a claim of "g6" is the
     caller's."""
+    from g6.core.principals import same_principal
     from g6.evidence.certificate import G6
 
-    return "caller" if check.author.strip().lower() == G6 else check.author
+    return "caller" if same_principal(check.author, G6) else check.author
 
 
 def _result(value: Any) -> str:
