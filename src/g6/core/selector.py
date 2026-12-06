@@ -1167,6 +1167,48 @@ def rank_library_methods(variants, trials, context, *, admit_trial=None):
                            max_optional=min(10, max(0, len(variants) - 1)))
 
 
+#: The two review modes a routing policy orders, with the run cost each is charged at (its ceiling of runs).
+REVIEW_MODES = (("fast", 6.0), ("slow", 30.0))
+MODE_OBJECTIVE = "cost_subject_to_catch_and_acceptance"
+
+
+def mode_variants():
+    """The fast and the slow review as method variants (kind ``review_mode``): ranked from trials like any other
+    variant, never executed by the router."""
+    from g6.cognitive_bridge.metacognition import MethodVariant
+
+    return tuple(MethodVariant(name, "review_mode", "patch-review", "g6_review_patch", name, cost, kind="review_mode")
+                 for name, cost in REVIEW_MODES)
+
+
+def fit_mode_policy(trials, context, *, admit_trial=None, feature_sha256: str = "", version: int = 1):
+    """A frozen fast-or-slow policy fitted from paired mode trials, or None when no trial is admitted (cold).
+
+    The trials are authorized tuning executions of both modes with independent truth and their actual costs; only
+    the independent evaluator's ``admit_trial`` can credit one, and without it nothing is learned. Operational
+    counts of reproduced defects are a proxy and are not trials for this fit. What comes back is a PROPOSAL: data
+    (the order of the two modes, and the digests of the dataset, the candidates and the feature schema it was fitted
+    on), which the improvement gate admits between rounds or refuses. It calls no model and changes no review.
+    """
+    from g6.cognitive_bridge.metacognition import MetacognitiveMethodSelector
+    from g6.core.ledger import digest
+
+    variants = mode_variants()
+    selector = MetacognitiveMethodSelector(trials, admit_trial=admit_trial, exploration_weight=0.)
+    decision = selector.select(context, variants, required_methods=("review_mode",), max_optional=1)
+    ranked = [row for row in decision.ordered_variants if row["training_cases"]]
+    if not decision.admitted_trials or len(ranked) != len(variants):
+        return None   # a mode with no admitted paired trial is not compared: the router stays cold
+    admitted = sorted(trial.trial_id for trial in selector.trials)
+    policy = {"schema": "g6.mode_policy/1", "objective": MODE_OBJECTIVE, "version": version,
+              "order": [row["variant_id"] for row in ranked], "trials": len(admitted),
+              "dataset_sha256": digest(["g6.mode_policy.dataset.v1", admitted]),
+              "candidate_sha256": digest(["g6.mode_policy.candidates.v1",
+                                          [[v.id, v.definition_digest] for v in variants]]),
+              "feature_sha256": feature_sha256 or digest(["g6.mode_policy.features.unstated.v1"])}
+    return {**policy, "policy_sha256": digest(policy)}
+
+
 def hint(prompt: str) -> str:
     """The few words the prompt hook adds when a task starts (plan revision 8, A): the first two calls
     ``select(prompt, "plan")`` puts first (by its plan-phase rules and shared words), by name only (an op as

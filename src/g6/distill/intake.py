@@ -83,14 +83,17 @@ class FailureIntake:
 
     def _put(self, channel: str, payload: dict, context: EventContext, *, kind: str, source: str,
              case_ref: str | None = None, evidence: list[Evidence] | None = None,
-             observed_by: str = "self", split: str = "monitor", native_id=None) -> FailureRecord:
+             observed_by: str = "self", split: str = "monitor", native_id=None,
+             custody: dict | None = None) -> FailureRecord:
         context = EventContext.model_validate_json(context.model_dump_json())
         from .rectify_gate import Rectifier
         # Validate all logs before appending a source record.
         rectifier = Rectifier(self.stores)
         rectifier._logs()
         key = digest(dict(channel=channel, event_id=context.event_id if native_id is None else native_id))
-        fingerprint = digest(dict(payload=payload, context=context.model_dump(mode="json")))
+        # An execution's custody is its fingerprint: a retry at a later time, round or build is the same event.
+        stable = context.model_dump(mode="json", exclude={"g6_commit", "observed_at", "round"} if custody else set())
+        fingerprint = digest(dict(payload=payload, context=stable))
         records = self.failures.list()
         for old in records:
             if old.provenance.get("event_key") == key:
@@ -105,7 +108,8 @@ class FailureIntake:
             finding_class=context.finding_class, met_before=[], g6_commit=context.g6_commit,
             observed_at=context.observed_at,
             provenance=dict(event_key=key, event_fingerprint=fingerprint, channel=channel,
-                event_id=context.event_id, loop=context.loop, round=context.round, other=context.other))
+                event_id=context.event_id, loop=context.loop, round=context.round, other=context.other,
+                **({"custody": custody} if custody else {})))
         body = record.model_dump(mode="json", exclude={"record_id"})
         record = FailureRecord(**(body | {"met_before": earlier(records, record)}))
         self.failures.put(record)
@@ -173,3 +177,24 @@ class FailureIntake:
         return self._put(f"record:{row.source}", row.model_dump(mode="json"), context, kind=row.kind,
                          source=row.source, case_ref=row.case_ref, evidence=row.evidence,
                          observed_by=row.observed_by, split=row.split, native_id=row.record_id)
+
+    def execution(self, row: FailureRecord, context: EventContext) -> FailureRecord:
+        """Intake one authenticated execution outcome (``g6.harness.review_memory``), once per source event.
+
+        The replay key is the context's source event (the outcome row's digest), and the fingerprint is the row's
+        custody: its kind, case, evidence digests and ``provenance["custody"]``. A retry after a crash, at a later
+        time, round or build, returns the first record; the same event with other custody is refused as a
+        conflicting replay. The caller authenticates the row against its receipts before calling: this method reads
+        no receipt and grants no authority.
+        """
+        row = FailureRecord.model_validate_json(row.model_dump_json())
+        custody = row.provenance.get("custody")
+        if row.source != "outcome_history" or not isinstance(custody, dict) or not custody:
+            raise ValueError("an execution intake needs an outcome-history row and its custody")
+        if (row.family, row.finding_class) != (context.family, context.finding_class):
+            raise ValueError("existing failure and context disagree")
+        payload = dict(kind=row.kind, case_ref=row.case_ref, split=row.split, observed_by=row.observed_by,
+                       evidence=[item.model_dump(mode="json") for item in row.evidence], custody=custody)
+        return self._put("execution", payload, context, kind=row.kind, source=row.source, case_ref=row.case_ref,
+                         evidence=row.evidence, observed_by=row.observed_by, split=row.split,
+                         native_id=context.event_id, custody=custody)

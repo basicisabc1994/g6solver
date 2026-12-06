@@ -1660,3 +1660,147 @@ def _lower(entry_id, library, *, action, reason, person):
             return _record(AcceptanceDecision(action, (reason,), entry.candidate_id, entry_id=changed.entry_id))
     except (ValueError, KeyError) as error:
         return AcceptanceDecision("refuse", (str(error) if isinstance(error, ValueError) else "entry unavailable",))
+
+
+REPLAY_FAMILY = 'replay_selection'
+REPLAY_FALSIFIER = 'the retained check no longer reproduces under its original judge'
+REPLAY_VERSION = VERSION + '+replay-consistency-v1'
+
+
+@dataclass(frozen=True)
+class ReplaySelection:
+    """What the consistency adapter did: ``published`` (a new proposed A0 version), ``duplicate`` (the head already
+    says this) or ``held`` (nothing written; the old head is unchanged). ``previous`` is that old head, if any."""
+    status: str
+    reason: str
+    entry: LibraryEntry | None = None
+    previous: LibraryEntry | None = None
+    manifest_sha256: str = ''
+
+
+def _replay_heads(scope_id, check_sha256, judge_descriptor_digest):
+    """Every stored selection entry of one method (scope, check bytes, judge), oldest first, with its manifest."""
+    from .records import ReplayMethodManifest
+
+    stores = Stores()
+    manifests = {m.content_id: m for m in stores.for_model(ReplayMethodManifest).list()}
+    candidates = {c.candidate_id: c for c in stores.for_model(VerifierCandidate).list() if c.form == 'replay_only'}
+    found, live = [], 0
+    for entry in stores.for_model(LibraryEntry).list():
+        if entry.purpose != 'replay_selection':
+            continue
+        live += 1
+        manifest = manifests.get(candidates[entry.candidate_id].body)
+        if manifest is not None and (manifest.scope_id, manifest.check_sha256, manifest.judge_descriptor_digest) == (
+                scope_id, check_sha256, judge_descriptor_digest):
+            found.append((entry, manifest))
+    return found, live
+
+
+def publish_replay_selection(*, scope_id: str, rows, judge_descriptor_digest: str, failures, derivation_digest: str,
+                             created_at: str, learning_allowed) -> ReplaySelection:
+    """The consistency adapter for replay selection (W3 step 7). It publishes one ``replay_selection`` entry,
+    ``proposed`` at A0, for the outcome rows of ONE check, and only when every referenced replay still stands:
+
+    - ``learning_allowed`` is the session frame's protected permission and must return the literal ``True``, before
+      the transaction and again inside it;
+    - each row (at most five, one check) is a reproduction its own receipts admit again
+      (``outcome_history._admitted``, against the row's own repository identity), inside ``scope_id``;
+    - each failure named (one to five) is a stored execution-intake record of this check in this scope, on the
+      training split.
+
+    Anything else is ``held``: nothing is written and the old selection head stays the head. A selection chooses
+    which checks to rerun. It is never a verifier: it has no evidence or certificate, cannot enter ``_active``,
+    ``decide``, ``recheck``, ``promote`` or ``restore``, and a rerun check has only the authority its own class has.
+    The general gate, its registered held-out evidence and the person's approval are unchanged and not consulted
+    here. No model is called and no check runs: the receipts of replays that reviews already ran are the evidence.
+    """
+    from g6.harness import outcome_history
+    from g6.harness.memory_manifest import MAX_METHODS
+
+    from .records import (Concept, CostBound, FailureRecord, Prediction, ReplayMethodManifest, SynthesisedBy)
+
+    def held(why, previous=None, manifest=''):
+        return ReplaySelection('held', why, previous=previous, manifest_sha256=manifest)
+
+    try:
+        rows = list(rows)
+        if not callable(learning_allowed) or learning_allowed() is not True:
+            return held('learning is held')
+        if not 1 <= len(rows) <= 5 or any(not isinstance(row, dict) for row in rows):
+            return held('one to five outcome rows are required')
+        shas = {row.get('check', {}).get('sha256') for row in rows}
+        if len(shas) != 1:
+            return held('the rows are not of one check')
+        check_sha256 = shas.pop()
+        for row in rows:
+            if (row.get('classification') not in outcome_history.REPRODUCED
+                    or not outcome_history._admitted(row, row.get('repository_id'))):
+                return held('a consistency replay does not authenticate')
+            if (row.get('custody') or {}).get('scope_id') != scope_id:
+                return held('a row is outside this scope')
+        row_digests = [digest(row) for row in rows]
+        receipts = list(dict.fromkeys(row[key] for row in rows for key in ('receipt', 'base_receipt')
+                                      if isinstance(row.get(key), str) and re.fullmatch(r'[0-9a-f]{64}', row[key])))
+        symbols = list(dict.fromkeys(one['key'] for row in rows for one in (row['custody'].get('symbols') or [])
+                                     if isinstance(one, dict) and isinstance(one.get('key'), str)))[:50]
+        stores = Stores()
+        known = {f.record_id: f for f in stores.for_model(FailureRecord).list()}
+        failures = list(dict.fromkeys(failures))
+        def taken_in(ident):
+            record = known.get(ident)
+            custody = record.provenance.get('custody') if record is not None else None
+            return (record is not None and record.source == 'outcome_history' and record.split == 'training'
+                    and record.observed_by == 'independent' and isinstance(custody, dict)
+                    and custody.get('check_sha256') == check_sha256 and custody.get('scope_id') == scope_id)
+
+        if not 1 <= len(failures) <= 5 or not all(taken_in(ident) for ident in failures):
+            return held('a reproduction has no stored intake record')
+        heads, live = _replay_heads(scope_id, check_sha256, judge_descriptor_digest)
+        previous = heads[-1] if heads else None
+        if previous is not None and previous[1].outcome_row_digests == row_digests:
+            return ReplaySelection('duplicate', 'the selection head already names these replays', previous[0],
+                                   previous[0], previous[1].content_id)
+        if live >= MAX_METHODS:
+            return held('storage limit: the live replay methods are at their bound', previous and previous[0])
+        manifest = ReplayMethodManifest(
+            schema='replay_method_v1', scope_id=scope_id, outcome_row_digests=row_digests, check_sha256=check_sha256,
+            judge_descriptor_digest=judge_descriptor_digest, symbol_key_digests=symbols,
+            consistency_receipt_digests=receipts[:10],
+            parent_manifest_digests=[previous[1].content_id] if previous else [], created_at=created_at)
+        concept = Concept(
+            statement='A check G6 ran reproduced a defect here; rerun it when the code it exercises changes.',
+            family=REPLAY_FAMILY, from_failures=failures, observable_features=['probe_outcomes'],
+            falsifier=REPLAY_FALSIFIER, origin='rule_derived', derivation_digest=derivation_digest, worth=0.0,
+            prediction=Prediction(prediction_id='replay-' + check_sha256[:16], measure='replays_reproducing',
+                                  before=0.0, expected=1.0), status='proposed')
+        contract = MethodContract(
+            family=REPLAY_FAMILY, languages=['python'], frameworks=['pytest'], applies_when=[],
+            assumptions=['selects a rerun only; the rerun check is judged by its original judge'],
+            inputs=['probe_outcomes'], probes=[], verdict_kinds=['abstain'],
+            cost_bound=CostBound(wall_s=120.0, probe_runs=2, model_calls=0), escape_family='replay selection',
+            withdrawal_conditions=[REPLAY_FALSIFIER])
+        candidate = VerifierCandidate(
+            concept_id=concept.concept_id, form='replay_only', body=manifest.content_id, contract=contract,
+            lineage=[previous[0].entry_id] if previous else [],
+            synthesised_by=SynthesisedBy(kind='template', exchange_sha256=None),
+            training_case_ids=[known[ident].case_ref for ident in failures], authority='proposed', model_calls=0)
+        entry = LibraryEntry(
+            candidate_id=candidate.candidate_id, contract_sha256=contract.content_id, concept_id=concept.concept_id,
+            family=REPLAY_FAMILY, version=previous[0].version + 1 if previous else 1,
+            parents=[previous[0].entry_id] if previous else [],
+            purpose='replay_selection', status='proposed', authority='A0', regression_suite=[],
+            field=FieldEvidence(fired=0, confirmed=0, refuted=0, unlabelled=0, precision=None),
+            decided_by=DecidedBy(gate_version=REPLAY_VERSION, person=None), created_at=created_at,
+            changed_at=created_at, reason='consistency replays authenticated; selects reruns, grants no authority')
+        with failure_writer():
+            if learning_allowed() is not True:
+                return held('learning is held', previous and previous[0], manifest.content_id)
+            for value in (concept, contract, manifest, candidate, entry):
+                store = Stores().for_model(type(value))
+                if not any(old.content_id == value.content_id for old in store.list()):
+                    store.put(value)
+        return ReplaySelection('published', 'new' if previous is None else 'replay_pass', entry,
+                               previous[0] if previous else None, manifest.content_id)
+    except (ValueError, KeyError, TypeError, LedgerError) as error:
+        return held(str(error)[:200] if isinstance(error, ValueError) else 'replay selection unavailable')
