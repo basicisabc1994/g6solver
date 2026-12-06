@@ -22,6 +22,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from g6.core.discriminating_template import CHECK, FILL, REQUIREMENT as REQUIREMENT, SAY, TEMPLATE
+
 #: The classifications ``verification_search.classify`` gives a free-form proposed check of each intent.
 PREDICTABLE = {"preserve": ("counterexample", "fails_on_base_too", "not_refuted", "behaviour_changed"),
                "change": ("unconfirmed_failure", "not_refuted", "behaviour_changed")}
@@ -32,26 +34,6 @@ NOTE = ("Consistent with is not the cause: this is one run of a check the caller
         "stated may predict the same result. It changes no outcome and no requirement.")
 SHAPE = "explanations must be a list of 2 to 4 objects {id, said, predicts}"
 
-#: What ``g6_select`` offers to fill and run: one ``change`` check of what the task asks for the case the review
-#: reproduced, and two explanations that predict different results of it (``diagnose.WORDS``' own two for an
-#: accepted check that fails on the patch).
-REQUIREMENT = {"id": "diagnosis", "checks": [],
-               "text": "<what the task asks of the case the reproduced failure is about>"}
-CHECK = {"id": "discriminate", "requirement_id": "diagnosis", "intent": "change", "file": "tests/test_g6_discriminate.py",
-         "source": "<a pytest test of what the task asks for that case, written from the task and not from the patch>",
-         "test": "",
-         "explanations": [
-             {"id": "patch_wrong_for_case", "said": "the patch is wrong for this case",
-              "predicts": "unconfirmed_failure"},
-             {"id": "check_stale_or_wrong", "said": "the reproduced test expects behaviour the task changes, so the "
-                                                    "test is stale or wrong", "predicts": "not_refuted"}]}
-TEMPLATE = {"requirements": [REQUIREMENT], "proposed_checks": [CHECK]}
-FILL = ["repo", "task", "requirements.0.text", "proposed_checks.0.source"]
-SAY = ("Before repairing, tell the explanations apart: fill requirements.0.text with what the task asks of the case the "
-       "review reproduced, and proposed_checks.0.source with a pytest test of it written from the task, not the patch "
-       "(name your own stated requirement in requirement_id if you have one). Each explanation predicts a different "
-       "result of that check; restate them if you see others, each with a different predicts. G6 reads the result "
-       "against them in assessment.explanations: consistent with, never the cause.")
 
 
 def placeholder(text: str) -> bool:

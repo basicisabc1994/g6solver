@@ -139,7 +139,7 @@ None. Each must-close finding on code that ships was closed before the tag:
   pass: failed" was. The search only chooses which lines the report shows, each inside a code span; no outcome, state
   or decided field reads it. A structured field for the selection audit replaces the search in 0.5.0.
 
-## Completion loop and self-improvement loop (26)
+## Completion loop and self-improvement loop (27)
 
 - `review-l4#3`: Through the plain Codex caller, a Codex usage limit during confirmation ends as a failed case and
   can spend an evaluation. The loop's watched Codex reads the limit and waits.
@@ -206,6 +206,11 @@ None. Each must-close finding on code that ships was closed before the tag:
   `tests/metaharness/test_phase0_guardrails.py::test_the_stop_review_keeps_the_layer_with_no_exception_of_its_own`
   and, through the Stop hook,
   `tests/harness/test_completion_stop_default_review.py::test_the_stop_review_runs_the_functions_the_behaviour_tool_names`.
+- `limit-import-improvement`: The between-round improvement step (g6.harness.improvement, a draft in 0.5.0) imports
+  the meta-harness's API, schema, store and surface to read enrolment, the profile head and the judging digest and to
+  build its workflow objects. The import-layer contract names these four edges as exceptions. Moving them behind an
+  interface the meta-harness registers needs a stated result for a call made before that registration, so it is
+  planned rather than done.
 
 ## Stopping and starting the loop (7)
 

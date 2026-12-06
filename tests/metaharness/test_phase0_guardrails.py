@@ -74,6 +74,12 @@ def test_the_layer_contract_names_every_package_but_mcp_and_the_meta_harness() -
     # g6.distill sits above the layer beside g6.mcp, each of its edges into the meta-harness named (since 64c4db67)
     assert set(layer["source_modules"]) == packages - {"g6.mcp", "g6.metaharness", "g6.distill"}
     assert layer["ignore_imports"] == [
+        # LEAD NOTE 2026-12-07: the draft between-round improvement step's four edges are named, its move planned
+        # (limit-import-improvement in KNOWN_LIMITS.md).
+        "g6.harness.improvement -> g6.metaharness.api",
+        "g6.harness.improvement -> g6.metaharness.schema",
+        "g6.harness.improvement -> g6.metaharness.store",
+        "g6.harness.improvement -> g6.metaharness.surface",
         "g6.cli -> g6.metaharness.surface",
         "g6.distill.acceptance_gate -> g6.metaharness.gate",
         "g6.distill.acceptance_gate -> g6.metaharness.evaluate",
@@ -84,7 +90,7 @@ def test_the_layer_contract_names_every_package_but_mcp_and_the_meta_harness() -
         "g6.distill.meta.policy_gate -> g6.metaharness.schema",
         "g6.distill.meta.policy_gate -> g6.metaharness.select",
         "g6.distill.meta.policy_gate -> g6.metaharness.tick_rca",
-        # PROPOSED LEAD NOTE 2026-12-06: 340653ba the Stop review's edge g6.harness.completion_loop -> g6.mcp.behaviour
+        # LEAD NOTE 2026-12-06: 340653ba the Stop review's edge g6.harness.completion_loop -> g6.mcp.behaviour
         # left with limit-import-contract-stop-review (it imports g6.mcp.review_standard, which never reaches consent)
         "g6.harness.library_review_gate -> g6.distill.acceptance_gate",
     ]

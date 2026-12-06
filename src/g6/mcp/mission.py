@@ -16,6 +16,9 @@ thing the agent's tree cannot reach. So nothing here is a second bench or a seco
 far runs the frozen tests twice. ``insufficient_evidence`` blocks nothing, and the mission says it plainly.
 
 Every reply carries the library envelope. A mission's own ``verified`` is held at this door as at any other.
+
+``premortem_body`` lives in ``g6.harness.premortem`` and remains importable here; the prompt hook reads that pure
+body without importing this module's MCP behaviour and consent path.
 """
 from __future__ import annotations
 
@@ -35,11 +38,10 @@ from g6.core.ledger import digest
 from g6.core.refusals import code_of
 from g6.harness import verification_search
 from g6.harness.patch_review import DEFECT, INTEGRITY
-from g6.intent_engine import IntentElicitor
+from g6.harness.premortem import IntentElicitor as IntentElicitor, checklist as checklist, premortem_body
 from g6.invariants import ERROR_CODE_PATTERN
 from g6.mcp import review_reply
 from g6.mcp.consent_controls import host_controls, public_instructions
-from g6.reliability_pipeline import premortem as checklist
 from g6.workforce import acceptance, api, bench, coding, repo_tests
 
 #: What ``G6_MCP_SENSITIVE`` lists for the tools that run a repository's code: ``workforce.mission``, or ``workforce``.
@@ -454,27 +456,6 @@ def premortem(repo: str, task: str, intent: dict | None = None) -> dict:
                 **door_envelope("qualified-draft", who="g6_premortem", warning_card=shown)}
 
     return _guarded(work)
-
-
-def premortem_body(root: Path, task: str, given: Any = None) -> dict:
-    """The premortem's own work, shared by the tool and the prompt hook (``g6.harness.precoding``): no model, no
-    transport, no envelope, and nothing saved. ``contract``: the elicited intent contract; ``mapped``: its items as
-    requirements; ``standard`` (the intent's own items, the tool's ``intent_standard``), ``questions``, ``tests`` and
-    ``hypotheses``. The tool adds the candidate behaviours (``candidate_standard``) and puts its behaviour question
-    first; the prompt hook reads this body alone."""
-    from g6.intent_engine.interpret import interpret
-
-    session = IntentElicitor().elicit(task, prior=given)
-    listed = repo_tests._git(root, "ls-files", "-z").decode("utf-8", "replace").split("\0")
-    tests = [rel for rel in listed if rel and repo_tests.is_test_related(rel)]
-    mapped = verification_search.requirements_from_intent(session.contract, [])
-    standard = [{"id": found.id, "text": found.text, "kind": found.kind,
-                 "checks": (named := [rel for rel in tests if rel in found.text]),
-                 "status": "stated_checks" if named else "not_established"} for found in mapped.requirements]
-    questions = list(dict.fromkeys([*(q.question for q in session.questions),
-                                   *interpret(task, session.contract)["questions"]]))[:verification_search.MAX_QUESTIONS]
-    return {"contract": session.contract, "mapped": mapped, "standard": standard, "questions": questions,
-            "tests": tests, "hypotheses": checklist.hypotheses()}
 
 
 __all__ = ["asked", "certificate", "clarify", "confirm", "create", "execution", "finish", "premortem",

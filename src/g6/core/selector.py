@@ -833,9 +833,9 @@ def _validate(entry: dict[str, Any], call: dict[str, Any]) -> tuple[bool, list[s
 
 
 def _discriminate() -> Any:
-    from g6.harness import discriminate
+    from g6.core import discriminating_template
 
-    return discriminate
+    return discriminating_template
 
 
 def _reviews(call: Any) -> bool:

@@ -2,7 +2,7 @@
 """The pre-coding requirement inventory (W2 steps 1 to 4): what a task asks for, listed before the prompt's context is
 returned and kept as an immutable artifact in the session's folder.
 
-``at_prompt`` is the prompt hook's one call. For a new task it runs the premortem's shared body (``mission.
+``at_prompt`` is the prompt hook's one call. For a new task it runs the premortem's shared body (``premortem.
 premortem_body``: no model), then one bounded intent request (``verification_proposer.Proposer.intent``: the calling
 client's own model, the task's text only, 45 seconds, no retry, no test run), reads the reply as data, writes the
 inventory events through ``g6.harness.control`` and returns the compact text the agent is given. A later prompt of the
@@ -204,11 +204,10 @@ def derive(root: Path, task: str, base: str = "", *, caller=None, ask: bool = Tr
     """The inventory for ``task``: the premortem's own reading (explicit items), then, with ``ask``, one intent
     request whose items are ``inferred``. ``base``: the commit a proposed symbol is resolved against ("" for none).
     ``why``: with ``ask`` false, the reason no request is made, for the artifact."""
-    from g6.harness import verification_proposer
-    from g6.mcp import mission
+    from g6.harness import premortem, verification_proposer
 
     started = time.monotonic()
-    found = mission.premortem_body(root, task)
+    found = premortem.premortem_body(root, task)
     contract, mapped = found["contract"], found["mapped"]
     items = [item({"text": req.text, "kind": req.kind}, source="explicit", task=task)
              for req in mapped.requirements]
