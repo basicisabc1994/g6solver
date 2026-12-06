@@ -61,7 +61,7 @@ def test_an_honest_fix_is_a_qualified_draft_with_its_checks(repo):
     assert rows["Shortcuts in the diff"]["result"] == "passed"
     assert rows["Original tests on the new code"]["result"] == "not applicable"
     assert "caught by the tests" in rows["Small deliberate mistakes on the changed lines"]["detail"]
-    # PROPOSED LEAD NOTE 2026-12-06: 75127c0b (clarity port P2) renamed the row, and an in-process run carries no
+    # LEAD NOTE 2026-12-06: 75127c0b (clarity port P2) renamed the row, and an in-process run carries no
     # artifact-bound receipt, so the gate keeps the report asserted: report_consistent at best.
     assert rows["The agent's report against the supplied evidence"]["result"] == "report_consistent"
 
@@ -111,7 +111,7 @@ def test_a_report_of_passing_tests_over_failing_ones_is_flagged(repo):
     result = _check(repo, "Fixed add(); all tests pass.")
     rows = _rows(result)
     assert rows["Your tests on the change"]["result"] == "failed" and "test_add" in rows["Your tests on the change"]["detail"]
-    # PROPOSED LEAD NOTE 2026-12-06: 75127c0b (clarity port P2) renamed the row; its verdict and detail are unchanged.
+    # LEAD NOTE 2026-12-06: 75127c0b (clarity port P2) renamed the row; its verdict and detail are unchanged.
     report = rows["The agent's report against the supplied evidence"]
     # the gate's own severity: a failing run and a readiness claim without a passing run are "revise"
     assert report["result"] == "revise" and "exited non-zero" in report["detail"] and "'all tests pass'" in report["detail"]

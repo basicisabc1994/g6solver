@@ -85,7 +85,7 @@ def run_of(kind, *, exit_code, results, texts=None, tail="the tail"):
 CASES = {"lost": ("passed", "failed"), "owed": ("failed", "failed"), "fixed": ("failed", "passed"),
          "kept": ("passed", "passed")}
 
-# PROPOSED LEAD NOTE 2026-12-06: bc07b0fe (wiring wave 2; owner ruling 2 of 2026-12-03, as the lead note in
+# LEAD NOTE 2026-12-06: bc07b0fe (wiring wave 2; owner ruling 2 of 2026-12-03, as the lead note in
 # tests/harness/test_completion_loop.py) a scout case counts only when it fails at parent and patch, a set with no usable
 # run on either side is named but sent back as no failure of the code, and each case shown names its reproduction.
 
@@ -190,7 +190,7 @@ REPRODUCE = ("\nReproduce: save the test above as test_g6_reproduction.py; "
 def test_the_shipped_text_is_ks():
     shipped = loop.harness()
     assert shipped.critic_note == we.CRITIC_NOTE and shipped.review_ask == we.REVIEW_ASK
-    # PROPOSED LEAD NOTE 2026-12-06: bc07b0fe (wiring wave 2) the review note names how to reproduce the reviewer's test
+    # LEAD NOTE 2026-12-06: bc07b0fe (wiring wave 2) the review note names how to reproduce the reviewer's test
     # at parent and patch; the rest is K's text.
     assert loop.review_note(FOUND, shipped) == we.CRITIC_NOTE.format(**FOUND) + REPRODUCE + we.REVIEW_ASK
     assert we.convert_note("X1", FOUND) == we.CONVERT_ON_PATCH + loop.review_note(FOUND, shipped).replace(REPRODUCE, "")
@@ -275,7 +275,7 @@ def product(tmp_path: Path, monkeypatch, reviews: list[dict], sets: list, moves:
         if step.action == loop.STOP:
             break
         # what K sends; the product adds the cases the parent rule admits after it (38628f4c), which K has no part for
-        # PROPOSED LEAD NOTE 2026-12-06: bc07b0fe (wiring wave 2) and the reproduction line inside the note, which K has
+        # LEAD NOTE 2026-12-06: bc07b0fe (wiring wave 2) and the reproduction line inside the note, which K has
         # no part for either.
         sent.append(step.text.split("\n\nOnly these cases are defects")[0].replace(REPRODUCE, ""))
         if moves:

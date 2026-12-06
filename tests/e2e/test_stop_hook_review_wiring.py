@@ -94,7 +94,7 @@ def stopped(tmp_path, monkeypatch):
         monkeypatch.setattr(proposer, "default_caller", lambda: NoModel() if no_model else model.llm)
         reply = hook.on_stop({**event, "hook_event_name": "Stop", "stop_hook_active": False})
         state = json.loads((hook.folder("wiring") / "state.json").read_text(encoding="utf-8"))
-        # PROPOSED LEAD NOTE 2026-12-06: bc07b0fe (wiring wave 2; owner ruling 2 of 2026-12-03, "only a reproduced
+        # LEAD NOTE 2026-12-06: bc07b0fe (wiring wave 2; owner ruling 2 of 2026-12-03, "only a reproduced
         # defect blocks") a reproduced defect blocks the Stop with its reproduction (completion_defaults.stop_policy);
         # every other review only reports, as wave 1's did.
         if reply.get("decision") == "block":
@@ -115,7 +115,7 @@ def boundary(stopped):
 
 @pytest.mark.usefixtures("boundary")
 def test_proposed_rule_check_runs_on_both_sides_and_reports_reproduction(stopped, monkeypatch):
-    # PROPOSED LEAD NOTE 2026-12-06: bdd576d8 (ruling W1B-R; completion_loop._final_review) with default preservation
+    # LEAD NOTE 2026-12-06: bdd576d8 (ruling W1B-R; completion_loop._final_review) with default preservation
     # on, the Stop states no task requirement, so the scripted proposal binds to the default preservation requirement
     # review_patch adds; it still runs at the base and on the patch.
     from g6.harness.review_evidence import PRESERVE_ID
@@ -139,7 +139,7 @@ def test_proposed_rule_check_runs_on_both_sides_and_reports_reproduction(stopped
 @pytest.mark.usefixtures("boundary")
 def test_confirmed_expectation_is_a_defect_reason(stopped):
     text, _, state = stopped(confirmation=True)
-    # PROPOSED LEAD NOTE 2026-12-06: bc07b0fe the Stop now blocks on this defect; its reason names the failed
+    # LEAD NOTE 2026-12-06: bc07b0fe the Stop now blocks on this defect; its reason names the failed
     # expectation, and the outcome is the saved assessment's, not a word of the blocking reason.
     assert "confirmed_expectation_failed" in text and state["final_assessment"]["outcome"] == "defect_detected"
     assert state["final_assessment"]["confirmed_expectations"]

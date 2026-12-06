@@ -317,7 +317,7 @@ def test_reservation_updates_current_task_and_preserves_accounting_order(monkeyp
     monkeypatch.setattr(ss, "_locked", lambda path: nullcontext())
     monkeypatch.setattr(ss, "write_whole", lambda path, text: writes.append((path.name, json.loads(text))))
     assert ss.reserve_sequence(None, SESSION, OTHER_TASK, accounting=usage) == 4
-    # PROPOSED LEAD NOTE 2026-12-06: 5e855798 (W4R3-1) a reservation keeps the accepted current task; an accepted prompt
+    # LEAD NOTE 2026-12-06: 5e855798 (W4R3-1) a reservation keeps the accepted current task; an accepted prompt
     # binds it through bind_current_task, so the index is written with only next_seq moved, after the accounting.
     assert writes == [(SESSION + ".usage.json", usage),
                       (SESSION + ".json", {**state, "next_seq": 5})]

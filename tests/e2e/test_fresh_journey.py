@@ -406,7 +406,7 @@ def test_a_fresh_person_s_journey_over_mcp(journey) -> None:
 
     # every dialog was a sharing question the person answered with their name
     assert journey["dialogs"] and all("cannot be recalled" in d["message"] for d in journey["dialogs"])
-    # PROPOSED LEAD NOTE 2026-12-06: 490ad49f (a review runs the proposer and templates by default when a model is
+    # LEAD NOTE 2026-12-06: 490ad49f (a review runs the proposer and templates by default when a model is
     # available) each confined review now asks the person's model for checks; only the proposer asks it, within its
     # default cap per review, and its answers decide nothing (no state below is verified).
     from g6.harness import verification_proposer, verification_search
