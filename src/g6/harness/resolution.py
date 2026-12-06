@@ -6,7 +6,10 @@ import copy
 import hashlib
 from pathlib import Path
 
+from g6.core.component_process import ContainmentFailure, ExecutionInterrupted
 from g6.harness import verification_search as vs
+
+LETS_THROUGH = (ExecutionInterrupted, ContainmentFailure)
 
 
 def build(assessment: dict, *, repo: str, task: str, _execution_findings=None) -> list[dict]:
@@ -29,6 +32,8 @@ def build(assessment: dict, *, repo: str, task: str, _execution_findings=None) -
             proposed = vs.proposed_checks(call['arguments'].get('proposed_checks', []),
                                           {r['id'] for r in call['arguments']['requirements']})
             vs.placements(Path(repo), proposed)
+        except LETS_THROUGH:
+            raise
         except (ValueError, OSError):
             assessment.setdefault('completion', {}).setdefault('follow_up_notes', []).append({
                 'reason': 'G6_E_FOLLOW_UP_PLACEMENT',

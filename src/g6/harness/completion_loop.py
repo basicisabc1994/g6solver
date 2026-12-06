@@ -700,9 +700,9 @@ def _scout(change: repo_tests.Change, task: str, text: str, where: Path, host: H
             "left_out": "" if usable else failed or "it exercised nothing on the base commit"}
 
 
-def _issue(task: str, proof: str) -> str:
+def _issue(task: str, proof: str, *, prefix: str = "") -> str:
     """The pack's first part: the token a reply must quote, then the task."""
-    return f"issue.txt:\n{proof}\n\n{task}"
+    return f"{prefix}issue.txt:\n{proof}\n\n{task}"
 
 
 def _head(patch: str, task: str, proof: str) -> str:
@@ -734,7 +734,8 @@ def _sent_head(patch: str, task: str, token: str) -> str:
     """The start of the pack as it is sent, what a review must read whole: the issue, the task in it as ``_seen`` masks it,
     alone (G6's own lines, the token a reply must quote among them, are put around it after), then ``patch``, the patch as
     ``_shown`` masks it."""
-    return _reproduction_prefix(masked=True) + f"{_issue(_seen(task).masked(), token)}\n\ncandidate.patch:\n{patch}"
+    prefix = _reproduction_prefix(masked=True)
+    return f"{_issue(_seen(task).masked(), token, prefix=prefix)}\n\ncandidate.patch:\n{patch}"
 
 
 #: The unchanged lines the reviewer's copy of a patch shows on each side of a change: as many as git's diff shows by default.

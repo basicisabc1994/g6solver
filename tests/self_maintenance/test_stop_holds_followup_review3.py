@@ -5,6 +5,8 @@ an inventory built from the code: where a row ends, how caller text becomes byte
 of what caused it, and the stop as one handler. Nothing starts a process or a model: FakeLLM answers the real loop's ticks."""
 from __future__ import annotations
 
+from tests.host_guard import host_models, restore_host_guard
+
 import ast
 import contextlib
 import inspect
@@ -735,8 +737,11 @@ def test_a_tick_cut_off_at_a_model_call_ends_the_start_for_good(looped, monkeypa
         monkeypatch.setattr(CycleLog, "stop", _no_row)
     got = looped.loop.tick()
     monkeypatch.undo()
+    restore_host_guard(monkeypatch)
     assert _code(got) == STOP_UNREADABLE and len(seen) == 3
     (looped.root / STOPS_FILE).rmdir()
+    assert host_models.find_program("claude") is None
+    assert host_models.find_program("codex") is None
     assert _refused_again(looped.root, looped.settings) == STOPPED
 
 
@@ -746,7 +751,10 @@ def test_a_runner_step_that_meets_an_unreadable_stop_ends_the_start_for_good(loo
     monkeypatch.setattr(CycleLog, "stop", _no_row)
     assert run.step() is None
     monkeypatch.undo()
+    restore_host_guard(monkeypatch)
     (looped.root / STOP_FILE).rmdir()
+    assert host_models.find_program("claude") is None
+    assert host_models.find_program("codex") is None
     assert _refused_again(looped.root, looped.settings) == STOPPED
 
 
@@ -814,6 +822,9 @@ def test_a_loop_check_that_cannot_be_made_never_keeps_the_stop_from_its_writes(a
     monkeypatch.setattr(Path, method, cannot)
     reply = improve.stop(str(active.root), "stop all the same")
     monkeypatch.undo()
+    restore_host_guard(monkeypatch)
+    assert host_models.find_program("claude") is None
+    assert host_models.find_program("codex") is None
     assert _code(reply) == improve.STOP_ASKED and stop_in_force(active.root).code == STOPPED
 
 

@@ -329,6 +329,14 @@ def scan(root: Path) -> dict[tuple[str, str], set[str]]:
 #: Every function the scan finds, classified. A row of the matrix (``ROWS``) for each that states something of a run;
 #: for the others, why what they read states nothing.
 CLASSIFIED = {
+    ("harness/patch_review.py", "_failure_excerpt"): "words: reads the validated environmental control's failure "
+        "excerpt for display, with masking and a cap; decides no result",
+    ("harness/patch_review.py", "environmental"): "words: recovery advice only for the independent control's "
+        "validated stopped checks; decides no pass, failure or requirement",
+    ("harness/control.py", "base_runner"): "advisory diagnosis: reads one confined base control with read_report; "
+        "returns passes/fails/unknown for predictions only, never requirement support",
+    ("harness/control.py", "read_state"): "not a run report: typed check_recorded events, already written through "
+        "session_frame's reader; completed only selects advisory session findings, never requirement support",
     ("workforce/receipt_store.py", "lookup_learning"): "not a run report: reads a stored receipt's state only to "
                                                       "keep learning readings that agree with it; gives no "
                                                       "stated authority",

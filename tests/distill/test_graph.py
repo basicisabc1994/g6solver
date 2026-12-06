@@ -7,6 +7,7 @@ import pytest
 
 from g6.core.ledger import digest, canonical
 from g6.core.llm import FakeLLM, EmptyRetry
+from g6.core.consent_callers import CallerWrapper
 from g6.distill.execution import Observation, run_candidate
 from g6.distill.records import Composition, VerifierCandidate
 from tests.distill.test_records import bodies
@@ -33,12 +34,41 @@ def run(g, ps, **kwargs):
                          **context(), **kwargs)
 
 
-class AccountedLLM(FakeLLM):
+class AccountedLLM(CallerWrapper):
     """Trusted fixture adapter with explicit non-time resource observations."""
 
+    def __init__(self, *args, **kwargs):
+        super().__init__(FakeLLM(*args, **kwargs))
+
+    @property
+    def calls(self):
+        return self.inner.calls
+
     def complete(self, *args, **kwargs):
-        reply = super().complete(*args, **kwargs)
+        reply = self.inner.complete(*args, **kwargs)
         return api().KernelResult(output=reply, cost=cost(llm_tokens_in=1, llm_tokens_out=1))
+
+
+def test_an_unknown_caller_is_refused_before_it_can_send():
+    from g6.core.model_calls import counting, note_model_call
+    a = api()
+    config = a.LLMConfig(model_id="fixture", system="judge", max_tokens=20)
+    p = primitive(kind="llm", impl_ref="model:fixture", impl_version=config.content_id,
+                  determinism="stochastic", budget=cost(llm_calls=1, llm_tokens_in=1000,
+                  llm_tokens_out=20, wall_s=5, cpu_s=5))
+    sent = []
+
+    class Unknown:
+        def complete(self, *args, **kwargs):
+            note_model_call()
+            sent.append(args)
+            return "concern"
+
+    with counting() as sends:
+        rec = run(graph_for([p]), [p], caller=Unknown(), llm_configs={p.primitive_id: config})
+    assert sent == []
+    assert rec.root_output is None and rec.terminal == "refused"
+    assert rec.cost.llm_calls == sends() == 0
 
 
 def timed_kernel(monkeypatch, *, wall_s=0, cpu_s=0):
@@ -518,7 +548,11 @@ def test_exception_books_measured_time_and_actual_sends(monkeypatch, sent):
     def fail(*args, **kwargs):
         clock[0] += 0.25
         raise ValueError("fixture failure")
-    caller = FakeLLM(responder=fail) if sent else type("BeforeSendFailure", (), {"complete": staticmethod(fail)})()
+    class BeforeSendFailure(CallerWrapper):
+        def complete(self, *args, **kwargs):
+            return fail(*args, **kwargs)
+
+    caller = FakeLLM(responder=fail) if sent else BeforeSendFailure(FakeLLM())
     with counting() as counter:
         rec = run(graph_for([p]), [p], caller=caller, llm_configs={p.primitive_id: config})
     assert rec.terminal == "fail" and rec.root_output is None

@@ -2,6 +2,7 @@
 import pytest
 
 from g6.core.llm import FakeLLM
+from g6.core.consent_callers import CallerWrapper
 from g6.distill.graph import KernelResult, LLMConfig, ReplayCache
 from g6.distill.graph_records import CostVector, ExecutionRecord
 from tests.distill.test_graph import api, run
@@ -31,9 +32,12 @@ def execute_observation(monkeypatch, kind, observed, *, local=0, terminal="ok"):
         clock[0] += local
         return KernelResult(output="no_concern", cost=observed, terminal=terminal)
 
-    class Adapter(FakeLLM):
+    class Adapter(CallerWrapper):
+        def __init__(self, *args, **kwargs):
+            super().__init__(FakeLLM(*args, **kwargs))
+
         def complete(self, *args, **kwargs):
-            super().complete(*args, **kwargs)
+            self.inner.complete(*args, **kwargs)
             return kernel()
 
     cache = ReplayCache()

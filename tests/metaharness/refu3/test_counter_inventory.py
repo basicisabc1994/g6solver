@@ -4,6 +4,8 @@ Each case hands the inventory a changed copy of the loop's source text, in which
 is changed with no move of the counter. Nothing is imported from a copy or run."""
 from __future__ import annotations
 
+from tests.host_guard import host_models, restore_host_guard
+
 import inspect
 
 import pytest
@@ -31,6 +33,9 @@ def _run_inventory_on(monkeypatch, source: str) -> None:
         INVENTORY()
     finally:
         monkeypatch.undo()
+        restore_host_guard(monkeypatch)
+    assert host_models.find_program("claude") is None
+    assert host_models.find_program("codex") is None
 
 
 def test_the_inventory_passes_on_the_code_as_it_is(monkeypatch):

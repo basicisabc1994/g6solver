@@ -1027,10 +1027,14 @@ def select(task: str, phase: str = "", last_outcome: str = "", considering: Any 
     reasons, then without its order, from the one answer already given. What had to survive (the issued code the
     agent passed back, its remedy and reroute) is G6's own and is never replaced. Only a reply over the limit with no
     model text in it is refused, as before: the agent's own inputs put it there."""
+    from g6.skills.families import with_families
+
     kept: dict[str, Any] = {}
     for trim in ("", "reasons", "order"):
         reply = _select(task, phase, last_outcome, considering, limit, rerank, corpus=corpus, request_id=request_id,
                         run_id=run_id, kept=kept, trim=trim)
+        # Include every candidate family line before enforcing the wire-size bound.
+        reply = with_families(reply)
         if reply.get("ok") is not True or len(json.dumps(reply)) <= MAX_REPLY_BYTES:
             return reply
         if not kept.get("placed"):

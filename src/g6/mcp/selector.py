@@ -39,10 +39,9 @@ def register(server: Any) -> None:
         answered lexically. Mechanisms reports the stages that ran. No proposed call runs; qualified-draft. You choose
         the checked call."""
         from g6.core.selector import select
-        from g6.mcp.families import with_families
 
-        return with_families(select(task, phase, last_outcome, considering, limit, rerank,
-                                    request_id=uuid.uuid4().hex[:12], run_id=""))
+        return select(task, phase, last_outcome, considering, limit, rerank,
+                      request_id=uuid.uuid4().hex[:12], run_id="")
 
     g6_select._g6_declaration = TOOLS["g6_select"]
     server.tool()(g6_select)

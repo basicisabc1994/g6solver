@@ -12,6 +12,8 @@ folded (``repo_tests._within``). Out of git's diff: every tracked file git's own
 its listing, or the read refuses. Back out of the identity: one reader, the exact inverse of the quoting rule
 (``repo_tests.unquoted_name``), with lines cut at newlines alone. Git runs only on scratch repositories, reviewers are
 recorded, and no test of a reviewer's ever runs."""
+
+from tests.host_guard import host_models, restore_host_guard
 import ast
 import os
 import re
@@ -677,8 +679,12 @@ def test_each_name_in_the_identity_is_read_back_by_patch_review_as_git_gave_it(t
     monkeypatch.setattr(Path, 'is_symlink', lambda path: False)
     monkeypatch.setattr(Path, 'is_file', lambda path: True)
     monkeypatch.setattr(rt, '_read_inside', lambda root, path: b'value = 1\n')
+    restore_host_guard(monkeypatch)
     text = rt.diff_read(rt.Change(tmp_path, 'a' * 40, 'a' * 40, 'a' * 40, tuple(rels), {}, {}, (), ())).text
+    assert host_models.find_program("claude") is None
+    assert host_models.find_program("codex") is None
     monkeypatch.undo()
+    restore_host_guard(monkeypatch)
     assert [names for names, _ in patch_review._diff_files(text)] == [{rel} for rel in rels]
 
 

@@ -1,5 +1,6 @@
 """Review 1 of W2a (8a8a758d), control_data.py. Tests named test_finding_* fail on this commit for the reason in
 their docstring; tests named test_control_* pass and show the fixture reaches the code. Synthetic and offline."""
+from tests.host_guard import restore_host_guard  # LEAD NOTE 2026-12-06: undo() also undid the autouse no_real_host_program guard; restore it
 import importlib
 
 import pytest
@@ -195,6 +196,7 @@ def test_control_risk_maps_only_the_classifier_tier(monkeypatch):
     monkeypatch.setattr(risk_signals, "classify", lambda text: "R0")       # not the documented pair
     assert a.risk("any task") == "unknown"
     monkeypatch.undo()
+    restore_host_guard(monkeypatch)  # LEAD NOTE 2026-12-06: undo() also undid the autouse no_real_host_program guard; restore it
     assert a.risk("delete production data") == "high" and a.risk("a short summary") == "low"
     assert a.cold_mode(a.risk("delete production data"), "seen", False)[0] == "slow"
 

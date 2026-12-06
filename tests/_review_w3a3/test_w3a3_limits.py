@@ -3,6 +3,7 @@
 
 Self-contained (importlib mode). Every test uses tmp_path; G6_HOME is a folder inside it.
 """
+from tests.host_guard import restore_host_guard  # LEAD NOTE 2026-12-06: undo() also undid the autouse no_real_host_program guard; restore it
 import base64
 import hashlib
 import os
@@ -111,6 +112,7 @@ def test_sound_n5_one_intent_rewrite_before_each_restored_file(scope, monkeypatc
     mm.restore(scope, bundle({f'evidence/checks/{i}.py': b'x' for i in range(4)}), boundary=Answer(),
                learning_allowed=lambda: True)
     monkeypatch.undo()
+    restore_host_guard(monkeypatch)  # LEAD NOTE 2026-12-06: undo() also undid the autouse no_real_host_program guard; restore it
     kinds = [kind for kind, _ in order]
     files = [i for i, kind in enumerate(kinds) if kind == 'file']
     assert len(files) == 4 and all(kinds[i - 1] == 'intent' for i in files), order
@@ -142,6 +144,7 @@ def test_sound_n1_every_entered_directory_is_listed_once_at_depth(scope, monkeyp
     seen = counted(monkeypatch, os, 'scandir')
     found = mm.snapshot(scope)
     monkeypatch.undo()
+    restore_host_guard(monkeypatch)  # LEAD NOTE 2026-12-06: undo() also undid the autouse no_real_host_program guard; restore it
     assert found.status == 'valid' and len(found.files) == 18
     entered = [p for p in scope.home.rglob('*') if p.is_dir() and p.relative_to(scope.home).as_posix() != 'evidence']
     for folder in entered:
@@ -175,5 +178,6 @@ def test_sound_n1_a_secret_named_folder_below_a_root_is_contaminated_before_list
     seen = counted(monkeypatch, os, 'scandir')
     status = mm.snapshot(scope).status
     monkeypatch.undo()
+    restore_host_guard(monkeypatch)  # LEAD NOTE 2026-12-06: undo() also undid the autouse no_real_host_program guard; restore it
     assert status == 'contaminated'
     assert seen[os.path.normcase(str(scope.home / 'evidence/checks/.aws'))] == 0

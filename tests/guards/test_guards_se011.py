@@ -7,6 +7,8 @@ rules, no string blanking) and show that each test then fails.
 """
 from __future__ import annotations
 
+from tests.host_guard import host_models, restore_host_guard
+
 import dataclasses
 import importlib
 import pkgutil
@@ -183,8 +185,11 @@ def test_null_scan_source(monkeypatch) -> None:
     monkeypatch.setattr(source_scan, "RULES", ())
     _fails(test_scan_source_flags_each_planted_smell, "kill_switch_reset")
     monkeypatch.undo()
+    restore_host_guard(monkeypatch)
     monkeypatch.setattr(source_scan, "_code_lines", lambda lines, text: (list(lines), True))  # no blanking
     _fails(test_survival_safe_code_strings_and_comments_are_not_flagged)
+    assert host_models.find_program("claude") is None
+    assert host_models.find_program("codex") is None
 
 
 def test_a_fragment_is_scanned_raw_and_says_so() -> None:

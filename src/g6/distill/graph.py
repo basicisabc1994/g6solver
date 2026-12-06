@@ -16,6 +16,8 @@ from datetime import datetime, timezone
 from pydantic import JsonValue, TypeAdapter
 
 from g6.core.ledger import canonical, digest
+from g6.core.consent_callers import guard
+from g6.core.cloud_consent import telling_refusals
 from g6.core.llm import LLMError
 from g6.core.model_calls import counting
 
@@ -163,8 +165,10 @@ def _llm(p, inputs, *, caller, config, timeout_s):
             raise LoweringRefused("extra or late LLM send refused")
         attempts += 1
     result = KernelResult()
+    refusals = []
+    caller = guard(caller)
     try:
-        with counting(before_call=before_call) as sends:
+        with counting(before_call=before_call) as sends, telling_refusals(refusals.append):
             reply = caller.complete(config.system, user, max_tokens=config.max_tokens)
         if isinstance(reply, KernelResult):
             # Only an injected trusted adapter can supply external resource use.
@@ -183,7 +187,7 @@ def _llm(p, inputs, *, caller, config, timeout_s):
     except TimeoutError:
         result = replace(result, output=None, terminal="timeout")
     except LLMError:
-        result = replace(result, output=None, terminal="fail")
+        result = replace(result, output=None, terminal="refused" if refusals else "fail")
     except Exception:
         result = replace(result, output=None, terminal="fail")
     return result

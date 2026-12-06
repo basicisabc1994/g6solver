@@ -322,6 +322,13 @@ COPY = "what the run's copy left out or the run loaded from elsewhere: _loaded_e
 RECEIPT = "the run's test receipt, or why it has none: the coding gate reads it"
 #: Every field of the runner's report the phase reading does not read, with why.
 NOT_READ = {
+    "check_digests": "pre-run test-file byte digests bound to the repository in _learning_binding for retained "
+                     "outcome reuse; neither a phase outcome nor evidence that a test ran",
+    "environment_checks": "G6's independently controlled environment diagnosis, read by environment_failure.checks; "
+                          "never a phase outcome",
+    "environment_control": "G6's own probe and scope, read by environment_failure.checks; never a phase outcome",
+    "environment_observations": "producer-owned per-phase git invocation and assertion facts, read by "
+                                "environment_failure.checks; never an outcome listing",
     "passed": COUNT, "failed": COUNT, "not_passed": COUNT, "total": COUNT, "deselected": COUNT,
     "degraded": COUNT + " (a summary of the counts)", "completed": COUNT + " (a summary of the counts)",
     "failure_messages": ANNOTATION, "os_errors": ANNOTATION, "failure_records": ANNOTATION,
@@ -347,6 +354,9 @@ NOT_READ = {
 #: The fields of the plugin's own report (``_BOOT``'s ``_Counted.write``) that ``_progress`` reads as counts, never
 #: passing them on.
 PLUGIN_COUNTS = {"collected": COUNT, "deselected": COUNT, "started": COUNT, "finished": COUNT}
+# Private telemetry is consumed, rather than forwarded as a result field.
+PLUGIN_INTERNAL = {"git_errors": "_progress validates the invocation observations; _run pops them for the "
+                   "independent environment probe, which alone may write environment_control"}
 
 
 def _functions(tree: ast.AST) -> dict[str, ast.FunctionDef]:
@@ -354,7 +364,21 @@ def _functions(tree: ast.AST) -> dict[str, ast.FunctionDef]:
 
 
 def _keys(node: ast.Dict) -> set[str]:
-    return {k.value for k in node.keys if isinstance(k, ast.Constant) and isinstance(k.value, str)}
+    found = {k.value for k in node.keys if isinstance(k, ast.Constant) and isinstance(k.value, str)}
+    # A top-level ** expansion adds report fields too. Values under a named field do not.
+    for key, value in zip(node.keys, node.values, strict=True):
+        if key is None:
+            choices = (value.body, value.orelse) if isinstance(value, ast.IfExp) else (value,)
+            for choice in choices:
+                if isinstance(choice, ast.Dict):
+                    found |= _keys(choice)
+    return found
+
+
+def test_the_field_scan_reads_conditional_expansions_but_not_nested_value_keys():
+    report = ast.parse("{'verdict': 'passed', **({'observed': {}} if ready else {'absent': []}), "
+                       "'nested': {'not_a_report_field': 1}}", mode="eval").body
+    assert _keys(report) == {"verdict", "observed", "absent", "nested"}
 
 
 def _counted() -> ast.ClassDef:
@@ -364,7 +388,17 @@ def _counted() -> ast.ClassDef:
 def plugin_fields() -> dict[str, ast.expr]:
     """Each field the runner's plugin writes to its report, with the value it writes."""
     write = _functions(_counted())["write"]
-    dump = next(n for n in ast.walk(write) if isinstance(n, ast.Call) and ast.unparse(n.func) == "json.dump")
+    dumps = {"json.dump"}
+    # The producer captures json.dump in the fixed bootstrap's decorator, so repository code
+    # cannot replace it. Resolve that exact positional binding, not an arbitrary _dump name.
+    for decorator in write.decorator_list:
+        if isinstance(decorator, ast.Call) and ast.unparse(decorator.func) == "_capture":
+            for argument, value in zip(write.args.args[1:], decorator.args, strict=True):
+                if ast.unparse(value) in {"json.dump", "__import__('json').dump"}:
+                    dumps.add(argument.arg)
+    calls = [n for n in ast.walk(write) if isinstance(n, ast.Call) and ast.unparse(n.func) in dumps]
+    assert len(calls) == 1, "the plugin must have exactly one captured JSON writer"
+    dump = calls[0]
     payload = next(n.value for n in ast.walk(write) if isinstance(n, ast.Assign)
                    and ast.unparse(n.targets[0]) == ast.unparse(dump.args[0]))
     fields = {k.value: v for k, v in zip(payload.keys, payload.values, strict=True)}
@@ -381,11 +415,17 @@ def passed_on() -> dict[str, str]:
     returned = next(n.value for n in ast.walk(progress) if isinstance(n, ast.Return) and isinstance(n.value, ast.Dict)
                     and len(n.value.keys) > 2)
     found = {}
-    for key, value in zip(returned.keys, returned.values, strict=True):
-        for node in ast.walk(value):
-            if (isinstance(node, ast.Call) and ast.unparse(node.func) == "found.get" and node.args
-                    and isinstance(node.args[0], ast.Constant)):
-                found[node.args[0].value] = key.value
+    for mapping in (n for n in ast.walk(returned) if isinstance(n, ast.Dict)):
+        for key, value in zip(mapping.keys, mapping.values, strict=True):
+            if not isinstance(key, ast.Constant) or not isinstance(key.value, str):
+                continue
+            for node in ast.walk(value):
+                if (isinstance(node, ast.Call) and ast.unparse(node.func) == "found.get" and node.args
+                        and isinstance(node.args[0], ast.Constant)):
+                    found[node.args[0].value] = key.value
+                elif (isinstance(node, ast.Subscript) and ast.unparse(node.value) == "found"
+                      and isinstance(node.slice, ast.Constant)):
+                    found[node.slice.value] = key.value
     return found
 
 
@@ -461,9 +501,27 @@ def test_every_field_of_the_runner_s_report_is_read_or_named_with_why_it_is_not(
 def test_every_field_of_the_runner_s_plugin_reaches_the_report_or_is_a_count():
     fields, on = plugin_fields(), passed_on()
     for name in fields:
-        assert name in on or name in PLUGIN_COUNTS, f"the plugin writes {name!r}, and nothing says what reads it"
+        assert name in on or name in PLUGIN_COUNTS or name in PLUGIN_INTERNAL, f"the plugin writes {name!r}, and nothing says what reads it"
         assert name not in on or on[name] in READ or on[name] in NOT_READ, name
     assert set(PLUGIN_COUNTS) <= set(fields)
+    assert set(PLUGIN_INTERNAL) <= set(fields)
+    assert all(PLUGIN_INTERNAL.values())
+    functions = _functions(ast.parse(REPO_TESTS.read_text(encoding="utf-8")))
+    for name in PLUGIN_INTERNAL:
+        # An inventory reason alone cannot hide a removed consumer. Bind the private
+        # field to its validated read and the independent probe's observed argument.
+        assert any(isinstance(n, ast.Call) and ast.unparse(n.func) == "raw.pop" and n.args
+                   and isinstance(n.args[0], ast.Constant) and n.args[0].value == name
+                   for n in ast.walk(functions["_progress"]))
+        assignments = [n for n in ast.walk(functions["_run"]) if isinstance(n, ast.Assign)
+                       and any(isinstance(c, ast.Call) and ast.unparse(c.func) == "progress.pop"
+                               and c.args and isinstance(c.args[0], ast.Constant) and c.args[0].value == name
+                               for c in ast.walk(n.value))]
+        assert len(assignments) == 1
+        target = ast.unparse(assignments[0].targets[0])
+        assert any(isinstance(n, ast.Call) and ast.unparse(n.func) == "environment_failure.probe"
+                   and any(k.arg == "observed" and ast.unparse(k.value) == target for k in n.keywords)
+                   for n in ast.walk(functions["_run"]))
 
 
 def test_every_listing_of_tests_the_runner_s_plugin_writes_is_read_as_one_or_an_annotation_of_a_failure():
@@ -494,3 +552,28 @@ def test_the_scans_find_a_planted_field_and_a_planted_read():
     keys = {n.args[0 if ast.unparse(n.func) == "ran.get" else 1].value for n in ast.walk(read)
             if isinstance(n, ast.Call) and ast.unparse(n.func) in ("ran.get", "_listing")}
     assert keys == {"retried_ids", "flaky_ids"}
+
+
+@pytest.mark.parametrize("writer", ["_dump", "captured_json"])
+def test_plugin_inventory_resolves_the_captured_json_writer(monkeypatch, writer):
+    from sys import modules
+    counted = ast.parse(f"""class _Counted:
+    @_capture(_environment, open, __import__('json').dump)
+    def write(self, environment, opening, {writer}):
+        payload = {{'collected': 1, 'retried_ids': self.retried_ids}}
+        {writer}(payload, handle)
+""").body[0]
+    monkeypatch.setattr(modules[__name__], '_counted', lambda: counted)
+    assert set(plugin_fields()) == {'collected', 'retried_ids'}
+
+
+def test_plugin_inventory_does_not_trust_an_uncaptured_dump_name(monkeypatch):
+    from sys import modules
+    counted = ast.parse("""class _Counted:
+    def write(self):
+        payload = {'collected': 1}
+        _dump(payload, handle)
+""").body[0]
+    monkeypatch.setattr(modules[__name__], '_counted', lambda: counted)
+    with pytest.raises(AssertionError, match='exactly one captured JSON writer'):
+        plugin_fields()

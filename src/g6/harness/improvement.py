@@ -22,6 +22,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from g6.core.consent_callers import guard
 from g6.core.ledger import ChainLedger, digest
 from g6.core.storage import state_path
 from g6.harness import session_frame
@@ -431,7 +432,8 @@ class _Prompted:
         self._inner, self._prompt = inner, prompt
 
     def complete(self, system: str, user: str, **kwargs: Any) -> str:
-        return self._inner.complete(f"{self._prompt}\n\n{system}" if self._prompt else system, user, **kwargs)
+        guarded = guard(self._inner)
+        return guarded.complete(f"{self._prompt}\n\n{system}" if self._prompt else system, user, **kwargs)
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self._inner, name)

@@ -216,7 +216,17 @@ def test_new_model_sends_outside_reader_are_not_silently_added():
 # after semantic_proposals._admitted reads that the send and the MCP reply carrying it would both be admitted. It is
 # not routed through semantic.read: the reader's preview has no calling-client basis, so the calling host's own
 # sign-in could never be used through it (tests/core/test_select_by_meaning.py).
+# Graph execution guards the injected caller at the send and keeps its existing counting/before_call
+# reservation. Unknown callers are refused without sending; see tests/distill/test_graph.py.
 REVIEWED = {
+    # The profile prefix is added before guarding the underlying caller at this send. Unknown callers fail closed;
+    # this is the review's existing generation request with configured prompt text, not a semantic interpretation.
+    "src/g6/harness/improvement.py": {("_Prompted.complete", "guarded.complete")},
+    # W2b (4b9be07e, merged by a511fdad) added this prompt-only intent request; passes 3/4 did not move it.
+    # Proposer.intent guards _backend(raw) before either budget path, then _Limits sends through that caller.
+    # This generates untrusted intent proposals, not a semantic interpretation or an approval.
+    "src/g6/harness/verification_proposer.py": {("Proposer.intent.ask", "g6.core.llm.complete_structured")},
+    "src/g6/distill/graph.py": {("_llm", "caller.complete")},
     "src/g6/core/semantic_proposals.py": {("model_json", "caller.complete")},
     "src/g6/harness/completion_defaults.py": {("default_scout.scout", "caller.complete")},
     "src/g6/harness/completion_loop.py": {("run_critic", "guarded.complete")},

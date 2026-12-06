@@ -14,33 +14,10 @@ from __future__ import annotations
 
 import re
 from copy import deepcopy
-from dataclasses import dataclass
 from typing import Any
 
+from g6.skills.families import FAMILIES, Family, family_for, family_table, with_families
 
-@dataclass(frozen=True)
-class Family:
-    purpose: str
-    routes: tuple[str, ...]
-    component_families: tuple[str, ...] = ()
-
-
-#: Each route of the routing manifest, and each package family of ``g6.core.registry.FAMILIES``, is in one family.
-FAMILIES: dict[str, Family] = {
-    "discover": Family("Find the next call.", ("discover", "select")),
-    "engineering": Family("Plan and build changes.", ("mission", "question"), ("code", "workspace")),
-    "review": Family("Check patches before completion.", ("review",)),
-    "consent": Family("Manage sharing consent.", ("consent",)),
-    "retrieval": Family("Retrieve cited passages.", ("context",), ("knowledge", "memory", "sources")),
-    "compose": Family("Connect typed operations.", ("compose",)),
-    "logic": Family("Reason over rules and abstractions.", ("rules", "abstraction"), ("cogarch", "provers", "domains")),
-    "fit": Family("Evaluate and improve applications.", ("fit", "improve"), ("ml",)),
-    "learn": Family("Learn from failures and curate methods.", ("learn",)),
-    "workflow": Family("Review records and feedback.", ("workflow",)),
-    "media": Family("Process audio, images and video.", (), ("media",)),
-    "automation": Family("Connect agents, integrations and devices.", (),
-                         ("agents", "jobs", "deploy", "integrations", "embodied")),
-}
 
 #: Concise purposes for tools whose opening sentence also describes fields or a workflow.
 _PURPOSES = {
@@ -66,10 +43,6 @@ _PURPOSES = {
 }
 
 
-def family_table() -> str:
-    return "\n".join(f"{name}: {family.purpose}" for name, family in FAMILIES.items())
-
-
 def short_description(name: str, guidance: str) -> str:
     """The listing's description: the tool's purpose, the one rule it must not lose, and where its details are."""
     lead = re.split(r"(?<=[.!?])\s+", " ".join(guidance.split()), maxsplit=1)[0]
@@ -83,42 +56,6 @@ def short_description(name: str, guidance: str) -> str:
     if not purpose or len(description.split()) > 40:
         raise ValueError(f"{name} needs a concise tool purpose")
     return description
-
-
-def _only(matches: list[str], member: str) -> str:
-    if len(matches) != 1:
-        raise ValueError(f"{member} needs exactly one family; found {matches}")
-    return matches[0]
-
-
-def family_for(entry: dict[str, Any]) -> str:
-    """The family of a corpus entry (``tool:``, ``route:``, ``op:``) or of an ``mcp:<server>/<tool>`` identity."""
-    from g6.skills import routing
-
-    kind, identity = entry["kind"], entry["id"]
-    if kind == "route":
-        route = identity[len("route:"):]
-    else:
-        if kind == "tool":
-            key = f"mcp:g6/{identity[len('tool:'):]}"
-        elif kind == "op":
-            key = "op:" + identity[len("op:"):].replace(".", "/", 1)
-        else:
-            key = identity
-        member = routing.load().entries.get(key)
-        if member is None or not member.agent_facing:
-            raise ValueError(f"{identity} has no declared family route")
-        route = member.route
-        if kind == "op":
-            from g6.core.registry import FAMILIES as PACKAGE_FAMILIES
-            from g6.mcp.catalogue import shipped
-
-            module = shipped().get(identity[len("op:"):].split(".", 1)[0], "").split(".")
-            if len(module) > 2:
-                if module[1] not in PACKAGE_FAMILIES:
-                    raise ValueError(f"{identity} has an unknown component family")
-                return _only([name for name, f in FAMILIES.items() if module[1] in f.component_families], identity)
-    return _only([name for name, f in FAMILIES.items() if route in f.routes], identity)
 
 
 def _summary(text: str) -> str:
@@ -161,16 +98,6 @@ def describe(name: str, tools: dict[str, Any]) -> dict[str, Any] | None:
     return {"name": name, "available": True, "family": family_for({"id": f"tool:{name}", "kind": "tool"}),
             "call": {"tool": name, "arguments": {key: f"<{key}>" for key in required}},
             "guidance": tool.description or ""}
-
-
-def with_families(reply: dict[str, Any]) -> dict[str, Any]:
-    """``g6_select``'s reply with one ``families`` line added to each candidate; nothing else changes."""
-    if reply.get("ok") is True:
-        for row in reply.get("candidates", []):
-            if "id" in row:
-                family = family_for(row)
-                row["families"] = [f"{family}: {FAMILIES[family].purpose}"]
-    return reply
 
 
 def install(server: Any, registered: dict[str, Any]) -> None:

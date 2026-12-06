@@ -14,12 +14,16 @@ Development fixtures only: G6's test runs are replaced by recorded results, so n
 """
 from __future__ import annotations
 
+from tests.host_guard import host_models, restore_host_guard
+
 import ast
 import subprocess
 import sys
 from pathlib import Path
 
 import pytest
+
+from tests.evidence.observed_fixtures import host_run, observed_report
 
 import g6
 from g6.evidence import mapping as m
@@ -66,24 +70,54 @@ class Runs:
     (the last again once they run out), a replay at the base commit and on the patch gives ``replay``, and the run at
     the base commit gives ``at_base``. Records the calls."""
 
-    def __init__(self, monkeypatch, in_place, at_base=None, replay=None):
+    def __init__(self, monkeypatch, in_place, at_base=None, replay=None, *, recordings=None):
         self.calls: list[tuple[str, tuple[str, ...]]] = []
+        self.reports: list[dict] = []
         given = {ids: list(found) if isinstance(found, list) else [found] for ids, found in in_place.items()}
+
+        def recorded(root, ids, raw, *, subject=None):
+            # Explicit synthetic host observations use the real custody store, as the other mapping fixtures do.
+            # Include the stated node even in a replay that kept no phases: its observation is unknown.
+            raw = {"python": sys.executable, "isolation": {"backend": "synthetic-unit-fixture", "why": ""}, **raw}
+            inputs = (root, tuple(ids), raw, subject)
+            if recordings is not None and len(self.reports) < len(recordings):
+                # Re-read the same run, including its real custody identity, in the forwarding-only comparison.
+                known, found = recordings[len(self.reports)]
+                assert inputs == known, "the compared reviews requested different observations"
+                self.reports.append(found)
+                return found
+            if raw.get("loaded_outside"):
+                # The review withholds a foreign load. Its fake host observation must withhold it too.
+                from g6.core.ledger import digest
+                from g6.workforce import repo_tests
+                from g6.workforce.custody_runs import run_environment
+
+                found = {**raw, **host_run({NODE: {"sha256": patch_review._check_shas(root, [NODE])[NODE],
+                                                 "result": "unknown"}},
+                                          artifact=subject or digest(repo_tests.snapshot(root)),
+                                          environment_sha256=digest(run_environment(raw)))}
+            else:
+                found = observed_report(root, [*ids, NODE], raw, subject=subject)
+            if recordings is not None:
+                recordings.append((inputs, found))
+            self.reports.append(found)
+            return found
 
         def execute(root, ids, *, timeout_s, change=None, roots=()):
             if change is not None:
                 self.calls.append(("replay", tuple(ids)))
-                return dict(replay or {})
+                return {rel: recorded(root, [rel], raw) for rel, raw in (replay or {}).items()}
             self.calls.append(("in_place", tuple(ids)))
             queue = given[tuple(ids)]
-            return queue.pop(0) if len(queue) > 1 else queue[0]
+            return recorded(root, ids, queue.pop(0) if len(queue) > 1 else queue[0])
 
         def execute_at_base(change, ids, *, timeout_s, roots=()):
             self.calls.append(("base", tuple(ids)))
-            return at_base if at_base is not None else {"verdict": "not_run", "said": "no run was recorded",
+            raw = at_base if at_base is not None else {"verdict": "not_run", "said": "no run was recorded",
                 'output': '', 'rootdir': '', 'test_outcomes': None,
                 'failed_ids': [], 'setup_errors': {}, 'collected_ids': [],
                 'omitted_ids': []}
+            return recorded(change.repo, ids, raw, subject="0" * 64)
 
         monkeypatch.setattr(patch_review, "_execute", execute)
         monkeypatch.setattr(patch_review, "_execute_at_base", execute_at_base)
@@ -135,7 +169,7 @@ def test_finding_5_a_failure_of_the_stated_check_in_the_derived_run_is_kept_as_a
 
 def test_a_replay_that_ran_the_stated_check_on_the_patch_adds_what_it_saw_in_the_order_it_ran(repo, monkeypatch):
     # the derived run fails on another test of the file; its replay on the patch, in a copy, skips the stated one
-    Runs(monkeypatch, {(NODE,): result([NODE]), (FILE,): result([NODE], failed=[EXTRA])},
+    runs = Runs(monkeypatch, {(NODE,): result([NODE]), (FILE,): result([NODE], failed=[EXTRA])},
          at_base=result(failed=[NODE]),
          replay={FILE: {**result([EXTRA], skipped=[NODE]), "baseline": "passed"}})
     got = review(repo)
@@ -145,8 +179,10 @@ def test_a_replay_that_ran_the_stated_check_on_the_patch_adds_what_it_saw_in_the
     assert [k["seq"] for k in controls] == [5]   # the run at the base commit, after every run before it
     assert statement(got)["checked"] is False and "check_result_unknown" in statement(got)["gap"]
     observed = got["assessment"]["requirement_evidence"]["observed"]
-    assert observed == [{"run": ["derived"], "verdicts": {NODE: "passed"}},
-                        {"run": ["replay", FILE], "verdicts": {NODE: "skipped"}}]
+    assert observed == [{"run": ["derived"], "verdicts": {NODE: "passed"},
+                         **{key: runs.reports[1][key] for key in ("custody_receipt", "source_before")}},
+                        {"run": ["replay", FILE], "verdicts": {NODE: "skipped"},
+                         **{key: runs.reports[2][key] for key in ("custody_receipt", "source_before")}}]
 
 
 def test_a_replay_on_the_patch_that_kept_no_per_test_result_is_an_unknown_never_dropped(repo, monkeypatch):
@@ -178,24 +214,30 @@ def test_a_derived_run_of_code_from_outside_the_tree_is_an_unknown_for_the_state
 
 
 def test_forwarding_what_each_run_saw_changes_no_decided_field(repo, monkeypatch):
+    # Both readings must use the same executions: a fresh host observation has a fresh custody receipt.
+    recordings = []
+
     def reviewed(forward: bool):
         Runs(monkeypatch, {(NODE,): result([NODE]), (FILE,): result(failed=[NODE])}, at_base=result(failed=[NODE]),
              replay={FILE: {"verdict": "not_run", "baseline": "failed",
                  'said': '', 'output': '', 'rootdir': '',
                  'test_outcomes': None, 'failed_ids': [], 'setup_errors': {},
-                 'collected_ids': [], 'omitted_ids': []}})
+                 'collected_ids': [], 'omitted_ids': []}}, recordings=recordings)
         if not forward:
             monkeypatch.setattr(patch_review, "_observed", lambda checks, ran: {})
         return review(repo)
 
     with_it = reviewed(True)
     monkeypatch.undo()
+    restore_host_guard(monkeypatch)
     without = reviewed(False)
     for key in ("completion_state", "warning_card", "evidence", "merge", "gate"):
         assert with_it[key] == without[key], key
     for key in ("outcome", "reasons", "requirements", "unknowns", "next_actions", "completion"):
         assert with_it["assessment"][key] == without["assessment"][key], key
     assert statement(with_it)["checked"] is False and statement(without)["checked"] is True
+    assert host_models.find_program("claude") is None
+    assert host_models.find_program("codex") is None
 
 
 # --- the inventory: every place the review runs tests, from the code ------------------------------------------------
@@ -206,6 +248,9 @@ RUNNERS = frozenset({"_execute", "_execute_at_base", "run", "run_before", "run_a
 FORWARDED = "on the patch: what it saw of each stated check it collected reaches the issuer"
 #: Every call that runs tests, in the review and the modules it calls: on the patch and forwarded, or not on the patch.
 RUN_SITES = {
+    ("control.py", "base_runner", "repo_tests.run_at_base(repo_tests.change(root, base), checks, "
+     "timeout_s=max(1, int(seconds)), require_isolation=True)"):
+        "the advisory discriminator runs at the base commit, not on the patch; it records a base check observation",
     ("patch_review.py", "_assess", "_execute(root, present, timeout_s=max(1, _left(deadline)), **_rooted(roots))"): (
         FORWARDED + ": the stated checks' first run, each one's first receipt (_requirement's verdicts)"),
     ("patch_review.py", "_assess", "_execute(root, derived, timeout_s=max(1, _left(deadline)), **_rooted(roots))"): (
@@ -220,13 +265,15 @@ RUN_SITES = {
      "_execute_at_base(change, passing, timeout_s=max(1, _left(deadline)), **_rooted(roots))"): (
         "at the base commit, not on the patch: each check's negative control"),
     ("patch_review.py", "_execute", "repo_tests.run_before(replace(change, before=texts), roots=roots, "
-                                    "timeout_s=timeout_s, require_isolation=True)"): "the runner of the replays above",
+                                    "timeout_s=timeout_s, require_isolation=True, observer=check_observer)"):
+        "the runner of the replays above, also recording base/patch session observations",
     ("patch_review.py", "_execute", "repo_tests.run(root, ids, roots=roots, timeout_s=timeout_s, receipt=True, "
                                     "require_isolation=True)"): "the runner of the in-place runs above",
     ("patch_review.py", "_execute_at_base", "repo_tests.run_at_base(change, ids, roots=roots, timeout_s=timeout_s, "
                                             "require_isolation=True)"): "the runner of the run at the base commit",
     ("verification_search.py", "_run_check", "repo_tests.run_at_base(change, [node], roots=roots, "
-                                             "timeout_s=timeout_s, overlay=overlay, require_isolation=True, receipt=True)"): (
+                                             "timeout_s=timeout_s, overlay=overlay, require_isolation=True, receipt=True, "
+                                             "**{'_execution_snapshot': captured} if attributing else {})"): (
         "a proposed check at the base commit, not on the patch"),
     ("verification_search.py", "_run_check", "repo_tests._run(copy, [node], roots=(), timeout_s=timeout_s, "
                                              "network=False, copied=True, deadline=deadline, require_isolation=True, "

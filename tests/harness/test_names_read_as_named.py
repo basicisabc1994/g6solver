@@ -16,6 +16,8 @@ what a plain open reaches for a family of names, on the system the tests run on.
 control character, ``< > " | ? *``) is not rewritten: its open fails, and the read's existing refusals cover it (the
 control cases here). An 8.3 short name is not covered: stated as a limit where the rule is written.
 """
+
+from tests.host_guard import host_models, restore_host_guard
 import ast
 import inspect
 import os
@@ -338,7 +340,10 @@ def test_no_reader_of_a_changes_files_opens_a_name_windows_reads_as_anothers(tmp
     assert alias not in rt.related_texts(change)[1]
     assert rt.snapshot(repo, [alias])[alias] == "unreadable"
     monkeypatch.undo()
+    restore_host_guard(monkeypatch)
     assert rt.derive_tests(rt.Change(repo, "HEAD", change.base_commit, change.head, (alias,), {}, {}, (), ())) == ([], 0)
+    assert host_models.find_program("claude") is None
+    assert host_models.find_program("codex") is None
 
 
 # --- controls: what Windows cannot store is not rewritten, and what it reads as itself is read ---------------------------------------

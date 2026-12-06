@@ -8,6 +8,8 @@ and lines the scrubber read together with G6's own digest lines, where a mask ov
 C-style quoting), G6's own lines added after masking and never scrubbed, and a mask over a name counted by the one rule that
 decides what hides the task and the patch (``completion_loop._hides``). Git runs only on scratch repositories, reviewers are
 recorded, and no test of a reviewer's ever runs."""
+
+from tests.host_guard import host_models, restore_host_guard
 # A made-up key's opening marker is written here as two adjacent literals, which Python joins when it compiles the file:
 # each test uses the whole marker, and the public scan (tools/export_public.py), which reads the file's text, finds no key.
 import ast
@@ -343,8 +345,12 @@ def _both(where: Path, monkeypatch, rel: str) -> tuple[repo_tests.DiffRead, loop
     """The identity and the copy of a change that removes a file named ``rel`` and adds one named ``rel`` beside it."""
     change = _listed(where, monkeypatch, gone={rel: b"value = 0\n"}, new={rel + "-new": b"value = 1\n"})
     read = repo_tests.diff_read(change)
+    assert host_models.find_program("claude") is None
+    assert host_models.find_program("codex") is None
+    restore_host_guard(monkeypatch)
     shown = loop._shown(change, read)
     monkeypatch.undo()
+    restore_host_guard(monkeypatch)
     return read, shown
 
 
@@ -414,7 +420,13 @@ def test_g6s_own_lines_are_never_scrubbed_whatever_a_name_holds(tmp_path, monkey
 #: ``secret_spans`` itself since review-maskfu2's finding 2, as ``_seen`` reads its own ``text``). No line G6 writes is among
 #: them.
 SCRUBBED = {("_sent_head", "task"), ("_masked_pack", "task"), ("_shown", "old"), ("_shown", "one.new, one.limit"),
-            ("_remasked", "rest"), ("_unrun", "text"), ("_found", "text"), ("_seen", "text")}
+            ("_remasked", "rest"), ("_unrun", "text"), ("_found", "text"), ("_seen", "text"),
+            # Entire model values are masked before the display transform, including probe identifiers.
+            ("_model_display", "value"), ("_reproduction_loss", "value"),
+            # Probe-authored notes and their provenance reason are masked before G6 adds its omission wording.
+            ("_reproduction_text", "value"), ("_reproduction_text", "provenance['reason']"),
+            # The outer traversal also sees model_value: only model payloads, before JSON and G6's header.
+            ("_reproduction_prefix", "value"), ("model_value", "value")}
 
 
 def test_every_line_g6_writes_is_added_after_masking():

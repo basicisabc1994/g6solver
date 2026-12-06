@@ -455,6 +455,8 @@ def forget(root: Path, repository: str, *, expected: str | None = None) -> None:
             removed_chain = True
         try:
             path.with_suffix('.notice').unlink(missing_ok=True)
+        except LETS_THROUGH:
+            raise
         except OSError as exc:
             if removed_chain:
                 raise ForgetIncomplete('history erased; disclosure marker remains') from exc

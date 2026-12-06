@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Host-bound session observations, used by completion_hook and MCP dispatch; no model calls or review decisions.
 
-Record and snapshot failures are observations with missing data, never hook failures.
+Ordinary record and snapshot failures are observations with missing data, never hook failures.
 Exceptions from dispatched work (including interruption and containment) still escape.
 A process running as the same user that rewrites both the memo and its digest is outside what G6 can detect here;
 the after-side fresh scan still records a protected breach.
@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import sys
 import threading
 import time
 import uuid
@@ -21,6 +22,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 
 from g6.core import component_process
+from g6.core.component_process import ContainmentFailure, ExecutionInterrupted
 from g6.core.decoder_limits import json_value
 from g6.core.ledger import canonical, digest
 from g6.core.storage import contained, plain_file, state_path
@@ -31,6 +33,8 @@ from g6.harness.workflow import adapters, policy, record, typed_schema, typed_wr
 from g6.harness.workflow.typed_writer import WriteResult
 from g6.harness.workflow_boundary import EventBoundary
 from g6.self_training.merge_gate import ProtectedSet
+
+LETS_THROUGH = (ExecutionInterrupted, ContainmentFailure)
 
 _CURRENT = ContextVar("g6_session_frame", default=None)
 _INVOCATION = ContextVar("g6_session_frame_invocation", default=None)
@@ -57,10 +61,12 @@ def _missing() -> WriteResult:
 
 
 def _observation_allowed() -> bool:
-    """Start optional observations only within the active allowance; never enforce review work."""
+    """Start optional observations within the active allowance; propagate host execution signals."""
     try:
         component_process.checkpoint()
         return True
+    except LETS_THROUGH:
+        raise
     except Exception:
         return False
 
@@ -123,7 +129,9 @@ def write(boundary, kind, data, *, artifact_sha256="", refs=(), occurrence_id=No
         return typed_writer.append_typed(boundary.record, boundary.task, boundary.run, kind,
             session_id=boundary.session_id, phase=boundary.phase, invocation_id=boundary.invocation_id,
             data=data, artifact_sha256=artifact_sha256, refs=refs, occurrence_id=occurrence_id)
-    except Exception:  # record failures never affect the observed operation
+    except LETS_THROUGH:
+        raise
+    except Exception:  # ordinary record failures never affect the observed operation
         return _missing()
 
 
@@ -204,7 +212,9 @@ def check_observer(root, ids, *, side, kind="suite", check_sha256=""):
                 data["run_index"] = frame._check_run_index
                 frame._check_run_index += 1
             frame.boundary.write("check_recorded", data)
-        except Exception:  # Optional recording never changes the run or review result.
+        except LETS_THROUGH:
+            raise
+        except Exception:  # Ordinary recording failures never change the run or review result.
             pass
 
     try:
@@ -217,15 +227,19 @@ def check_observer(root, ids, *, side, kind="suite", check_sha256=""):
                 files = {node.partition("::")[0]: sha for node, sha in sources.items()}
                 check_sha256 = next(iter(files.values())) if len(files) == 1 else digest({
                     "checks": list(ids), "sources": sources})
+    except LETS_THROUGH:
+        raise
     except Exception:
         check_sha256 = ""
     return record_check
 
 
 def observe(frame, method, *args, **kwargs):
-    """An observer's failure never changes the dispatched work or its reply."""
+    """Ordinary observer failures preserve the dispatched work; host execution signals propagate."""
     try:
         return getattr(frame, method)(*args, **kwargs) if frame is not None and _observation_allowed() else None
+    except LETS_THROUGH:
+        raise
     except Exception:
         return None
     finally:
@@ -241,23 +255,20 @@ def observing_entry(frame, entry, operation_sha256, args_sha256):
         try:
             scope = frame.entry(entry, operation_sha256, args_sha256)
             state = scope.__enter__()
+        except LETS_THROUGH:
+            raise
         except Exception:
             scope = None
+    finished = False
     try:
         yield state
-    except BaseException:
-        import sys
-
+        finished = True
+    finally:
         if scope is not None:
             try:
-                scope.__exit__(*sys.exc_info())
-            except Exception:
-                pass
-        raise
-    else:
-        if scope is not None:
-            try:
-                scope.__exit__(None, None, None)
+                scope.__exit__(*((None, None, None) if finished else sys.exc_info()))
+            except LETS_THROUGH:
+                raise
             except Exception:
                 pass
 
@@ -292,6 +303,8 @@ def bound(repo, task) -> Frame | None:
         sid, anchor = next(iter(candidates.items()))
         return Frame(EventBoundary(held, task_id, anchor.run, sid, anchor.data["phase"]),
                      Path(repo), task, attachments=INSTALL_ATTACHMENTS)
+    except LETS_THROUGH:
+        raise
     except Exception:
         return None
 
@@ -325,6 +338,8 @@ def reviewing(trigger):
             if _observation_allowed():
                 scope = frame.open_review(trigger, checkpoint)
                 scope.__enter__(readings_only=True)
+    except LETS_THROUGH:
+        raise
     except Exception:
         scope = None
     try:
@@ -333,8 +348,10 @@ def reviewing(trigger):
         if scope is not None:
             try:
                 scope.__exit__(*sys.exc_info())
+            except LETS_THROUGH:
+                raise
             except Exception:
-                pass  # Optional observation cannot replace a review result or work exception.
+                pass  # Ordinary observation failures preserve the review result or work exception.
         if trigger == "mcp":  # a Stop review is followed by the Stop hook's closing snapshot, which checks
             _improvement_checked(frame)
 
@@ -358,6 +375,8 @@ def bind(session_id_raw, repo, task, base, *, client, phase, protection_root=Non
             return None
         return Frame(EventBoundary(held, task_id, run, session_id, phase), Path(repo), task,
                      client=client, protection_root=protection_root, attachments=attachments)
+    except LETS_THROUGH:
+        raise
     except Exception:
         return None
 
@@ -393,6 +412,8 @@ class Review:
                 self.mode_result = result
                 if result is not None and result.status in _STORED and mode in ("fast", "slow"):
                     self.mode = mode
+        except LETS_THROUGH:
+            raise
         except Exception:
             self.mode_result = None
         # Exactly one meter, including the fallback. No session-wide meter exists.
@@ -421,6 +442,7 @@ class Review:
                            self.budget.work(minimum_seconds=self.minimum_seconds,
                                             cleanup_confirmed=self.cleanup_confirmed))
             self._scope.__enter__()
+            entered = False
             try:
                 self._token = _REVIEW.set(self)
                 self._depth = 1
@@ -431,14 +453,15 @@ class Review:
                         checkpoint_sha256=self.checkpoint_sha256, trigger=self.trigger,
                         budget_event=before.event_id, mode_event=self.mode_result.event_id),
                         artifact_sha256=self.checkpoint_sha256)
-            except BaseException as exc:
-                try:
-                    self._scope.__exit__(type(exc), exc, exc.__traceback__)
-                finally:
-                    self._depth = 0
-                    if self._token is not None:
-                        _reset(_REVIEW, self._token)
-                raise
+                entered = True
+            finally:
+                if not entered:
+                    try:
+                        self._scope.__exit__(*sys.exc_info())
+                    finally:
+                        self._depth = 0
+                        if self._token is not None:
+                            _reset(_REVIEW, self._token)
         return self
 
     def __exit__(self, *exc):
@@ -547,6 +570,8 @@ class Frame:
                 if existing:
                     return self._duplicate(existing)
             return result
+        except LETS_THROUGH:
+            raise
         except Exception:
             return _missing()
 
@@ -558,6 +583,8 @@ class Frame:
             if "stop_hook_active" in source:
                 data["stop_hook_active"] = source["stop_hook_active"]
             return write(self.boundary, "hook_observed", data, occurrence_id=source.get("occurrence_id"))
+        except LETS_THROUGH:
+            raise
         except Exception:
             return _missing()
 
@@ -571,6 +598,8 @@ class Frame:
             if parent is not None:
                 data["parent_turn_event"] = parent.event_id
             return write(self.boundary, "turn_open", data)
+        except LETS_THROUGH:
+            raise
         except Exception:
             return _missing()
 
@@ -600,6 +629,8 @@ class Frame:
                 if edit is None or edit.status not in _STORED:
                     data["last_edit_event"] = previous.event_id
             return write(self.boundary, "turn_close", data) if finish else edit
+        except LETS_THROUGH:
+            raise
         except Exception:
             return _missing()
 
@@ -612,6 +643,7 @@ class Frame:
         token = None
         started = time.monotonic()
         counted = False
+        finished = False
         try:
             with self._entry_lock:
                 self._entries[invocation] += 1
@@ -620,20 +652,21 @@ class Frame:
             state.start = write(boundary, "entry_started", dict(
                 entry=entry, operation_sha256=operation_sha256, args_sha256=args_sha256), occurrence_id=occurrence_id)
             yield state
-        except BaseException as exc:
-            state.status, state.code = "error", "internal"
-            named = {cls.__name__ for cls in type(exc).__mro__}
-            if (isinstance(exc, (KeyboardInterrupt, SystemExit))
-                    or "ExecutionInterrupted" in named and getattr(exc, "stopped", False) is True):
-                state.status, state.code = "cancelled", "stopped"
-            elif "ContainmentFailure" in named:
-                state.code = "isolation"
-            elif "BudgetExhausted" in named:
-                state.status, state.code = "refused", "budget"
-            elif isinstance(exc, TimeoutError):
-                state.status, state.code = "timeout", "budget"
-            raise
+            finished = True
         finally:
+            exc = None if finished else sys.exception()
+            if exc is not None:
+                state.status, state.code = "error", "internal"
+                named = {cls.__name__ for cls in type(exc).__mro__}
+                if (isinstance(exc, (KeyboardInterrupt, SystemExit))
+                        or "ExecutionInterrupted" in named and getattr(exc, "stopped", False) is True):
+                    state.status, state.code = "cancelled", "stopped"
+                elif "ContainmentFailure" in named:
+                    state.code = "isolation"
+                elif "BudgetExhausted" in named:
+                    state.status, state.code = "refused", "budget"
+                elif isinstance(exc, TimeoutError):
+                    state.status, state.code = "timeout", "budget"
             try:
                 if state.start.status in _STORED:
                     data = dict(start_event=state.start.event_id, status=state.status, code=state.code,
@@ -676,6 +709,8 @@ class Frame:
                 data["parent_state_event"] = parent.event_id
             return write(self.boundary, "state_bound", data, artifact_sha256=checkpoint_sha256,
                          occurrence_id=digest(["g6.session_frame.state.v1", binding, status, step]))
+        except LETS_THROUGH:
+            raise
         except Exception:
             return _missing()
 
@@ -705,6 +740,8 @@ class Frame:
                 data["terminal_event"] = terminal_event
             return write(self.boundary, "session_close", data,
                          occurrence_id=digest(["g6.session_frame.close.v1", self.session_id]))
+        except LETS_THROUGH:
+            raise
         except Exception:
             return _missing()
 
@@ -722,6 +759,8 @@ class Frame:
                         and manifest.sha256 == previous.sha256 and manifest.set_sha256 == previous.set_sha256):
                     self._composition = saved
                     return manifest
+            except LETS_THROUGH:
+                raise
             except Exception:
                 pass
         inventory = (self.tool_inventory() if self._snapshot_moment == "before" else
@@ -850,6 +889,8 @@ class Frame:
             if (inventory.sha256 == manifest.set_sha256
                     and inventory.paths == tuple(e.path for e in manifest.entries)):
                 return inventory, manifest
+        except LETS_THROUGH:
+            raise
         except Exception:
             pass
         return None
@@ -875,6 +916,8 @@ class Frame:
                 paths=list(inventory.paths)))
             if len(body.encode("utf-8")) <= _MAX_MANIFEST_BYTES and _observation_allowed():
                 write_whole(path, body)
+        except LETS_THROUGH:
+            raise
         except Exception:
             pass
 
@@ -903,6 +946,8 @@ class Frame:
                 self._decode_manifest(body["baseline"])
                 self._decode_manifest(body["previous"])
                 return body.get("held", False)
+        except LETS_THROUGH:
+            raise
         except OSError:
             raise
         except Exception:
@@ -942,6 +987,8 @@ class Frame:
                                      and e.data["moment"] == "before"), key=lambda e: e.data["seq"], default=None)
                         if first is None or first.event_id != anchor.event_id:
                             raise ValueError
+        except LETS_THROUGH:
+            raise
         except Exception:
             self._state_valid = False
             self._baseline = self._previous = None
@@ -1058,6 +1105,8 @@ class Frame:
                 self._unsaved = True
                 return SnapshotObservation(_missing())
             observation = record_snapshot(self.boundary, manifest, moment=moment, previous=previous)
+        except LETS_THROUGH:
+            raise
         except Exception:
             self._state_valid = False
             return SnapshotObservation(_missing())
@@ -1075,6 +1124,8 @@ class Frame:
             for attempt in range(3):
                 try:
                     self._persist()
+                except LETS_THROUGH:
+                    raise
                 except OSError:
                     if attempt < 2 and _observation_allowed():
                         time.sleep((0.02, 0.05)[attempt])
@@ -1088,6 +1139,8 @@ class Frame:
             if (moment == "pre_learning" and observation.snapshot.status in _STORED and manifest.status == "complete"
                     and self._baseline and not protection.learning_held(manifest, baseline=self._baseline[0])):
                 self._reusable_observation = observation
+        except LETS_THROUGH:
+            raise
         except Exception:
             self._unsaved = True
         return observation
@@ -1102,6 +1155,8 @@ class Frame:
                         or not self._baseline or not self._previous
                         or self._baseline[1].status not in _STORED or self._previous[1].status not in _STORED
                         or protection.learning_held(self._previous[0], baseline=self._baseline[0]))
+        except LETS_THROUGH:
+            raise
         except Exception:
             return True
 
@@ -1122,6 +1177,8 @@ class Frame:
                         and os.environ.get("G6_LEARNING", "").strip().lower() != "off"
                         and self._baseline[1].status in _STORED and observed.snapshot.status in _STORED
                         and not protection.learning_held(self._previous[0], baseline=self._baseline[0]))
+        except LETS_THROUGH:
+            raise
         except Exception:
             return False
 

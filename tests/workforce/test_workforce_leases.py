@@ -13,6 +13,8 @@ bench op, which runs the owner's code) is escalated, never retried. Offline, tem
 """
 from __future__ import annotations
 
+from tests.host_guard import host_models, restore_host_guard
+
 import dataclasses
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
@@ -157,7 +159,10 @@ def test_a_take_that_read_the_lease_before_its_holder_renewed_it_is_refused(rig,
     with pytest.raises(wm.LeaseHeld):
         rig.missions.take_lease(rig.mid, holder="runner:b", now=T0 + timedelta(seconds=wm.RUN_LEASE_SECONDS + 1))
     monkeypatch.undo()
+    restore_host_guard(monkeypatch)
     assert rig.missions.get(rig.mid)["lease_holder"] == "runner:a"
+    assert host_models.find_program("claude") is None
+    assert host_models.find_program("codex") is None
 
 
 def test_a_runner_whose_lease_was_taken_cannot_land_a_write(rig):
@@ -189,6 +194,7 @@ def test_a_runner_that_lost_its_lease_cannot_move_a_unit_its_successor_took(rig,
     rig.world.fail_next = True
     a.step(rig.mid, lease=rig.missions.take_lease(rig.mid, holder="runner:a", now=T0))
     monkeypatch.undo()
+    restore_host_guard(monkeypatch)
     (mission_id, spec, row, lease), = paused
     refused = []
 
@@ -203,6 +209,8 @@ def test_a_runner_that_lost_its_lease_cannot_move_a_unit_its_successor_took(rig,
     assert refused == [True]
     assert (final["status"], final["completion_state"]) == ("done", wc.VERIFIED)
     assert [r["state"] for r in rig.ledger.runs(rig.mid, "sum")] == ["closed", "closed"]
+    assert host_models.find_program("claude") is None
+    assert host_models.find_program("codex") is None
 
 
 def test_a_unit_moves_only_for_the_attempt_that_holds_it(rig):
@@ -246,8 +254,11 @@ def _crash_mid_attempt(rig, monkeypatch, holder: str = "runner:a"):
     with pytest.raises(SystemExit):
         first.run(rig.mid)
     monkeypatch.undo()
+    restore_host_guard(monkeypatch)
     orphan, = rig.ledger.open_runs(rig.mid)
     assert {u["key"]: u["status"] for u in rig.graph.units(rig.mid)}["sum"] == "in_progress"
+    assert host_models.find_program("claude") is None
+    assert host_models.find_program("codex") is None
     return orphan
 
 
@@ -333,6 +344,7 @@ def test_a_cut_off_test_bench_attempt_is_escalated_even_from_a_read_only_verifie
     with pytest.raises(SystemExit):
         first.run(mid)
     monkeypatch.undo()
+    restore_host_guard(monkeypatch)
     assert [r["unit_key"] for r in ledger.open_runs(mid)] == ["check-patch"]
 
     final = runtime("runner:b", T0 + timedelta(hours=1)).run(mid)
@@ -340,6 +352,8 @@ def test_a_cut_off_test_bench_attempt_is_escalated_even_from_a_read_only_verifie
     assert ran == []  # the bench was never called again
     assert (final["status"], final["completion_state"]) == ("done", wc.BLOCKED), final["outcome"]
     assert any("may have acted" in r for r in final["outcome"]["reasons"]), final["outcome"]
+    assert host_models.find_program("claude") is None
+    assert host_models.find_program("codex") is None
 
 
 def test_a_run_records_its_holder_and_fence_and_neither_ever_changes(rig):

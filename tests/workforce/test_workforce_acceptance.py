@@ -13,6 +13,8 @@ allowed degradation holds it there; nothing is ever promoted. Offline.
 """
 from __future__ import annotations
 
+from tests.host_guard import host_models, restore_host_guard
+
 import json
 import sqlite3
 from types import SimpleNamespace
@@ -627,6 +629,7 @@ def test_a_check_whose_finding_was_refused_keeps_no_pass_record(tmp_path, monkey
     mid = rig.mission({"goal": "x"}, plan=SUM_PLAN)
     final = ws.run(rig.wf, mid)
     monkeypatch.undo()
+    restore_host_guard(monkeypatch)
     assert final["completion_state"] == wc.BLOCKED
     checked = [e["detail"] for e in rig.wf.missions.events(mid, kind="run.closed") if e["detail"]["unit"] == "check-sum"]
     assert [d.get("verification") for d in checked] == [[]]  # recorded: no check was kept on the output
@@ -648,6 +651,8 @@ def test_a_check_whose_finding_was_refused_keeps_no_pass_record(tmp_path, monkey
                if e["detail"]["unit"] == "check-sum"]
     assert [r["failure_code"] for r in rig.wf.ledger.runs(other, "check-sum")] == ["unrecorded"]
     assert checked and not [r for d in checked for r in d.get("verification") or () if r["result"] == "pass"]
+    assert host_models.find_program("claude") is None
+    assert host_models.find_program("codex") is None
 
 # --- the pain spec into acceptance: confirmation and unmet demand (Task 7) -------------------------------------------
 

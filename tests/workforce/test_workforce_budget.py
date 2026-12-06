@@ -12,6 +12,8 @@ is not known uses up the rest of the step's budget; the auditor never calls such
 """
 from __future__ import annotations
 
+from tests.host_guard import host_models, restore_host_guard
+
 from types import SimpleNamespace
 
 import pytest
@@ -226,8 +228,11 @@ def _die_at_the_close(rig, mid: str, monkeypatch) -> dict:
     with pytest.raises(ProcessDied):
         rig.runtime.run(mid)
     monkeypatch.undo()
+    restore_host_guard(monkeypatch)
     first, = rig.ledger.runs(mid, "sum")
     assert first["state"] == "open"
+    assert host_models.find_program("claude") is None
+    assert host_models.find_program("codex") is None
     return first
 
 

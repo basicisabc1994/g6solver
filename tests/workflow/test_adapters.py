@@ -3,6 +3,8 @@
 often a step is replayed, never failing the review they observe, and nothing at all when the record is off."""
 from __future__ import annotations
 
+from tests.host_guard import host_models, restore_host_guard
+
 import json
 
 import pytest
@@ -182,6 +184,7 @@ def test_adapter_failure_never_fails_the_review(repo, home, tmp_path, monkeypatc
                  adapters.observe_step(repo, TASK_TEXT, session, Step("stop"))):
         assert note == "the workflow record was not written (OSError)"          # one fixed line, never the error
     monkeypatch.undo()
+    restore_host_guard(monkeypatch)
     monkeypatch.setenv("G6_HOME", str(home))
     monkeypatch.setenv(policy.RECORD_ENV, "on")
     (home / "workflow").parent.mkdir(parents=True, exist_ok=True)
@@ -190,6 +193,8 @@ def test_adapter_failure_never_fails_the_review(repo, home, tmp_path, monkeypatc
         "the workflow record was not written")
     assert adapters.observe_loop("relative/path", TASK_TEXT, session, {}, Step("stop"), at=at(0)).startswith(
         "the workflow record was not written")
+    assert host_models.find_program("claude") is None
+    assert host_models.find_program("codex") is None
 
 
 @pytest.mark.parametrize("value", [None, "off", "sometimes"])

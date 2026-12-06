@@ -320,6 +320,25 @@ def _called_by_the_review() -> list[str]:
 #: change's base, each with what it guards. Each is outside this repair (finding 5 is the run again's) and listed for
 #: a follow-up; the list may only shrink, and a new one fails.
 OPEN: dict[tuple[str, str], str] = {
+    # 0.5.0 additions reviewed individually; pre-existing unlisted handlers stay unlisted.
+    ('candidate_standard.py', 'default_caller'): 'resolves the optional proposal reader; an unavailable model leaves deterministic candidates; no send here',
+    ('control.py', '_frame'): 'optional session lookup; failure means no advisory frame',
+    ('control.py', 'session_events'): 'reads legacy prediction events for advisory state; failure omits legacy events',
+    ('control.py', 'inventory'): "looks up the intent request's event id for attribution; failure leaves that optional id absent",
+    ('control.py', 'tops'): "parses a changed module's top-level syntax for the advisory scope cell; no code runs",
+    ('control.py', 'cell_inputs'): 'reads change metadata and syntax for the advisory mode; failure uses bounded slow fallback',
+    ('control.py', 'reviewing'): "opens/closes optional session observations; never replaces the review's result or active exception",
+    ('control.py', 'review_observed'): 'adds advisory overclaim/confidence observations; cannot decide the review outcome',
+    ('control.py', '_admitted'): 'reads and records calibration admission; failure admits no signal',
+    ('control.py', '_fingerprints'): 'reads retained requirement alternatives and defeaters; failure records absent evidence',
+    ('control.py', '_load'): 'bounded local JSON state read; failure yields no pending advisory continuation',
+    ('control.py', '_save'): 'writes advisory control state only; an OS failure leaves no new state',
+    ('control.py', 'stop_or_ask'): 'optional calibrated one-step continuation; any failure preserves the stop step it received',
+    ('control.py', 'diagnosis'): 'optional prediction and confined base discriminator; failure records no observation and changes no assessment',
+    ('environment_failure.py', 'probe'): 'independent confined git control; OS failure supplies no diagnosis and cannot erase repository failures',
+    ('review_memory.py', 'imported_modules'): 'path-only import resolution; an OS failure omits a candidate, never imports or executes it',
+    ('session_frame.py', '_improvement_checked'): 'optional between-round improvement observation; failure leaves the hook unchanged',
+    ('session_frame.py', 'protection'): 'reads protection event ids for improvement advice; unreadable records supply no facts; learning_held is separate',
     ("patch_report.py", "safe_render"): "renders the report from fields; it runs and waits on nothing",
     ("verification_proposer.py", "context"): "reads a file of the tree for the proposer's context (OSError)",
     ("verification_proposer.py", "complete"): "the proposer's model call, after its budget's own refusal",

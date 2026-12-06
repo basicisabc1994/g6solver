@@ -25,6 +25,8 @@ So this lists paths, not places, from the code:
    nesting level."""
 from __future__ import annotations
 
+from tests.host_guard import host_models, restore_host_guard
+
 import ast
 import copy
 import importlib.util
@@ -830,6 +832,9 @@ def test_each_place_takes_a_value_of_its_own_kind():
             PLACES[place][1](value, monkeypatch)
     finally:
         monkeypatch.undo()
+        restore_host_guard(monkeypatch)
+    assert host_models.find_program("claude") is None
+    assert host_models.find_program("codex") is None
 
 
 # --- 3b. The block: every field, by infer, an exact CognitiveInput and G6's registry; a change after the screen -------

@@ -86,6 +86,14 @@ def source_sites(extra=()):
 
 # A new source builder must get a planted case and an explicit review here.
 SOURCE_SITES = {
+    # W2b: derive forwards the task's explicit sources; at_prompt records that origin before saving
+    # its proposal. Proposer.intent constructs the guarded, metered request, and its nested ask
+    # installs those sources around complete_structured. No repository context is sent by intent.
+    # Prompt integration and one-send reservation: tests/harness/test_precoding.py.
+    'g6.harness.precoding.derive',
+    'g6.harness.precoding.at_prompt',
+    'g6.harness.verification_proposer.Proposer.intent',
+    'g6.harness.verification_proposer.Proposer.intent.ask',
     # 0.5.0 selection by meaning: g6_select's rerank="model" declares client_request for its one guarded send
     # (model_json) and reads, before sending, the admission that send and the reply carrying it would get
     # (_admitted: the same model_sources and carried origins admission computes; it records nothing).
@@ -489,6 +497,7 @@ def test_carried_source_is_planted_on_every_content_boundary(tmp_path, monkeypat
                 @server.tool()
                 @declarations.declares('source:declared')
                 def retained() -> dict:
+                    """Return a synthetic retained source for an egress check."""
                     return cloud.bind_output({'text': marker}, (carried,))
                 async def read():
                     async with Client(server, client_info=Implementation(name='codex', version='repair')) as client:
@@ -571,6 +580,7 @@ def test_sources_recorded_at_entry_travel_through_declared_results(monkeypatch, 
     @server.tool()
     @declarations.declares('source:declared')
     def entry() -> dict:
+        """Return a synthetic source recorded at tool entry."""
         return read()
     async def request():
         async with Client(server, client_info=Implementation(name='codex', version='repair')) as client:
@@ -818,6 +828,7 @@ def test_every_pointer_is_denied_at_mcp_egress(monkeypatch, tmp_path):
         scope = cloud.repository_source(tmp_path / f'{tool}_{argument}')
         # Synthetic producer models the location read by this classified argument.
         def pointed(value: str) -> dict:
+            """Return the synthetic private filename for this pointer."""
             return cloud.bind_output({'text': marker}, (cloud.Source.text(scope, 'private-file', marker),))
         pointed.__name__ = tool
         wrapped = _source_function(pointed)

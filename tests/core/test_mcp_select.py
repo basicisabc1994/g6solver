@@ -54,10 +54,10 @@ def test_its_reply_is_the_selectors_own_plus_a_family_line(tmp_path: Path, monke
     direct = selector.select(**arguments)
     for reply in (over_mcp, direct):
         reply.pop("request_id"), reply.pop("run_id")
-    # 0.5.0 families: each candidate gains ``families`` and nothing else changes (rank, fields, envelope)
+    # Family lines are now part of the core reply before its size check; the MCP door sends it unchanged.
     assert len(over_mcp["candidates"]) == len(direct["candidates"]) > 0
     for actual, expected in zip(over_mcp["candidates"], direct["candidates"], strict=True):
-        assert {key: value for key, value in actual.items() if key != "families"} == expected
+        assert actual == expected
         assert len(actual["families"]) == 1 and ": " in actual["families"][0]
     assert {k: v for k, v in over_mcp.items() if k != "candidates"} == {
         k: v for k, v in direct.items() if k != "candidates"}

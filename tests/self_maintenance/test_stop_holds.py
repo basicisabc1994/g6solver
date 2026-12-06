@@ -4,6 +4,8 @@ counts or acts on it, and a stop record that cannot be read is a stop in force w
 anywhere here, and nothing starts a process."""
 from __future__ import annotations
 
+from tests.host_guard import host_models, restore_host_guard
+
 import builtins
 import json
 import os
@@ -337,10 +339,13 @@ def test_a_stop_between_any_two_steps_of_a_start_leaves_no_runner_running_on_it(
     _at(point, KINDS[kind], folder, monkeypatch)
     got = improve.start(folder.root, "Ada", shown)
     monkeypatch.undo()
+    restore_host_guard(monkeypatch)
     assert got["completion_state"] == "blocked-escalated"
     assert folder.spawned == [] or point == "as the runner is spawned"
     assert _gate(folder.root, read_settings(folder.root))[0], "a restart would run on a start a stop came after"
     assert improve.status(str(folder.root))["stop"]
+    assert host_models.find_program("claude") is None
+    assert host_models.find_program("codex") is None
 
 
 def test_a_restart_after_a_stop_cut_off_before_its_file_stays_closed_whatever_reads_it(folder):

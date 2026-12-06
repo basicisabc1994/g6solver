@@ -208,15 +208,18 @@ def _decided(got) -> dict:
 @pytest.mark.parametrize("again", [[result([ADD, NEGATIVE])], [result([ADD], [NEGATIVE])]], ids=["passes", "fails"])
 def test_the_run_again_changes_no_decided_field(repo, monkeypatch, again):
     def reviewed(rerun: bool):
-        Runs(monkeypatch, {(ADD, NEGATIVE): [result([ADD, NEGATIVE]), *again],
-                           ("test_calc.py",): result([ADD, NEGATIVE])}, at_base=result(failed=[ADD, NEGATIVE]))
-        if not rerun:
-            monkeypatch.setattr(patch_review, "_run_again", lambda *args, **kwargs: {})
-        return review(repo)
+        with monkeypatch.context() as scoped:
+            Runs(scoped, {(ADD, NEGATIVE): [result([ADD, NEGATIVE]), *again],
+                          ("test_calc.py",): result([ADD, NEGATIVE])}, at_base=result(failed=[ADD, NEGATIVE]))
+            if not rerun:
+                scoped.setattr(patch_review, "_run_again", lambda *args, **kwargs: {})
+            return review(repo)
 
     with_it = reviewed(True)
-    monkeypatch.undo()
     without = reviewed(False)
     assert _decided(with_it) == _decided(without)
     assert "again" in str(with_it["assessment"]["requirement_evidence"]) and "again" not in str(
         without["assessment"]["requirement_evidence"]["certificate"]["receipts"])
+    from g6.core import host_models
+    assert host_models.find_program("claude") is None
+    assert host_models.find_program("codex") is None

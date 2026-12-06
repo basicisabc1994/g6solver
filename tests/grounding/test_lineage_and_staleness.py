@@ -6,6 +6,8 @@ The archive cannot run here; each regression test says in its docstring what the
 """
 from __future__ import annotations
 
+from tests.host_guard import host_models, restore_host_guard
+
 import inspect
 import re
 from datetime import date, datetime, timezone
@@ -168,11 +170,15 @@ def test_null_grd010_regressions_fail_on_the_archive_proxy(monkeypatch, tmp_path
     monkeypatch.setattr(lineage, "_lineage", _archive_lineage)
     _fails(test_grd010_two_hits_from_different_files_of_one_repo_corpus_are_not_supported, tmp_path)
     monkeypatch.undo()
+    restore_host_guard(monkeypatch)
     monkeypatch.setattr(lineage, "_status", _archive_status)
     _fails(test_grd010_a_doi_alone_is_not_primary_evidence)
     monkeypatch.undo()
+    restore_host_guard(monkeypatch)
     monkeypatch.setattr(lineage, "_stance", _archive_stance)
     _fails(test_grd010_a_contradicting_source_makes_it_contested)
+    assert host_models.find_program("claude") is None
+    assert host_models.find_program("codex") is None
 
 
 # --- GRD-017: dates from the source's own metadata, no year cap, never assumed fresh ----------------------------------

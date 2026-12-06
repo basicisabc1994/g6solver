@@ -79,11 +79,30 @@ def test_every_return_path_is_named_and_an_unnamed_branch_fails():
                 assert_inventory(ast.unparse(tree), expected, only)
 
 
+def test_none_requirements_reaches_repository_validation_as_an_empty_standard(monkeypatch):
+    """None selects the intent lane; it is no longer a requirements type error."""
+    seen = []
+    original = patch_review._inputs
+
+    def inputs(*args, **kwargs):
+        seen.append(args[5])
+        return original(*args, **kwargs)
+
+    def repository(root):
+        raise patch_review.repo_tests.RepoRefused('G6_E_INPUT_VALIDATION', 'synthetic repository boundary')
+
+    monkeypatch.setattr(patch_review, '_inputs', inputs)
+    monkeypatch.setattr(patch_review.repo_tests, 'checked_repo', repository)
+    reply = patch_review.review_patch('unused', task='ordinary task', requirements=None)
+    assert seen == [[]]
+    assert 'synthetic repository boundary' in reply['warning_card']['message']
+
+
 # All admission families in _inputs, plus the confirmed-standard validation before it.
 INVALID = {
     'task': {'task': ''}, 'claim': {'claim': None}, 'tests': {'tests': [1]},
     'sources': {'sources': {'x': 1}}, 'timeout': {'timeout_s': True},
-    'requirements-type': {'requirements': None},
+    'requirements-type': {'requirements': 1},
     'g6-owned-field': {'requirements': [{'id': 'R', 'text': 'x', 'checks': [], 'provenance': 'x'}]},
     'requirement-schema': {'requirements': [{'id': 'R'}]},
     'duplicate-id': {'requirements': [{'id': 'R', 'text': 'x', 'checks': []}] * 2},

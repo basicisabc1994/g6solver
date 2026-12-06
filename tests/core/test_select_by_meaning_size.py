@@ -34,13 +34,10 @@ def wide() -> llm.FakeLLM:
     return llm.FakeLLM(answer)
 
 
-def no_model_size(monkeypatch, request_id: str, surface: str = "python") -> int:
+def no_model_size(monkeypatch, request_id: str) -> int:
     """The size of the same selection when the person has no model: what the agent's own inputs come to."""
     use(monkeypatch, llm.NoModel())
-    # PROPOSED LEAD NOTE 2026-12-06: families lane (5e20a65a) x meaning lane (c0d08b21): the MCP door adds a families
-    # line to each candidate, so the same selection with no model is measured on the surface the answer is read on.
-    alone = (selector.select(**ARGS, rerank="model", request_id=request_id) if surface == "python"
-             else _call({**ARGS, "rerank": "model"}))
+    alone = selector.select(**ARGS, rerank="model", request_id=request_id)
     assert alone["ok"] and stage(alone)["why"] == "no model configured; lexical order"
     return len(json.dumps(alone))
 
@@ -55,7 +52,7 @@ def test_model_text_over_the_limit_never_replaces_the_issued_code_or_its_reroute
     assert lexical["ok"] and lexical["next"]["id"] == "tool:g6_cloud_grant"
     # the answer fits; with the model's text it does not: room for its order and not its reasons, or the very size
     # of the same selection with no model (so only the model's order and reasons can be what is over)
-    bound = len(json.dumps(lexical)) + 4000 if limit == "reasons" else no_model_size(monkeypatch, rid, surface)
+    bound = len(json.dumps(lexical)) + 4000 if limit == "reasons" else no_model_size(monkeypatch, rid)
     monkeypatch.setattr(selector, "MAX_REPLY_BYTES", bound)
     fake = wide()
     use(monkeypatch, fake)

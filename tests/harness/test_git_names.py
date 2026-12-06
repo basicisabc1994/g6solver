@@ -860,6 +860,12 @@ def test_the_folder_held_is_named_in_the_form_the_system_gives_and_containment_c
 #: matches any more fails it too.
 _NEVER_SHOWN = "never shown to a person or a model"
 ALLOWED = {
+    "g6.harness.completion_loop: source[:7991] + '... [cut]'":
+        "_reproduction_prefix: bounded model-written Python source, masked as a whole before cutting; "
+        "report.sources values are source text, while its path keys remain JSON data. The flow scan follows "
+        "the shared sources attribute name; no git filename becomes this source text",
+    "g6.harness.patch_review: head + '/'": "_names: the pytest selection's file prefix compared with raw "
+        "file identities to select a replay; never shown to a person or model and never opened",
     "g6.workforce.repo_tests: TestSelection({rel: why for rel, why in reasons.items() if rel in safe}, limit)":
         "the ordered selection and its reasons keep git names as data; every displayed name uses shown",
     "g6.harness.patch_review: repo_tests.TestSelection({rel: getattr(selected, 'reasons', {}).get(rel, "
