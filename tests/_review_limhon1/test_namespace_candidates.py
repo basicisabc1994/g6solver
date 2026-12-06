@@ -35,7 +35,10 @@ def test_template_namespace_refuses_before_repository(tmp_path, monkeypatch, ide
 
 def test_control_duplicate_template_and_proposer_ids_stop_before_origin_assignment(tmp_path, monkeypatch):
     # Search has a second, later duplicate-id guard. Do not confuse admission bypass with proven misattribution.
-    [caller] = templates.template_instances([instance("g6p-check-1")], {"R1"})
+    # PROPOSED LEAD NOTE 2026-12-06: diagnose merge, lead ruling R1: template_instances refuses a caller's g6p- id
+    # itself now, so this control builds its colliding instance as G6's own parser admits one (_proposer=True); the
+    # guard it controls, search's duplicate-id refusal, is unchanged and so is every assertion.
+    [caller] = templates.template_instances([instance("g6p-check-1")], {"R1"}, _proposer=True)
     bindings = {"function": ["module", "calc", "add", "calc.py"],
                 "cases": [{"args": [2, 3], "expect": "returns", "value": 5}]}
     check, placed, compiled_origin = templates.compiled_check(tmp_path, caller, bindings, [])
@@ -89,11 +92,14 @@ def test_control_caller_template_keeps_its_origin(tmp_path):
 
 @pytest.mark.parametrize("ident", ["G6P-check-1", "g6P-check-1"])
 def test_control_case_variants_are_distinct_from_generated_ids(ident):
-    # These are accepted spellings, but every use of origins/placements is exact-keyed.
-    [one] = search.proposed_checks([proposal(ident)], {"R1"})
+    # PROPOSED LEAD NOTE 2026-12-06: diagnose merge, lead ruling R1: the case variants are refused spellings now (g6p-
+    # is reserved after case folding); every use of origins stays exact-keyed, so G6's own check is never attributed
+    # through a case variant's key.
+    with pytest.raises(ValueError, match="g6p-"):
+        search.proposed_checks([proposal(ident)], {"R1"})
+    [one] = search.proposed_checks([proposal("g6p-check-1")], {"R1"}, _proposer=True)
     own_origin = search.Origin(label="proposed by G6's proposer")
-    assert one.id != "g6p-check-1"
-    assert search._origin(one, {"g6p-check-1": own_origin}) is search.FREE_FORM
+    assert search._origin(one, {ident: own_origin}) is search.FREE_FORM
 
 
 @pytest.mark.parametrize("ident", [" g6p-check-1", "g6p-check-1 ", "g6p-check-1\n", "g6p-\u200bcheck-1",

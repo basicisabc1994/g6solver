@@ -131,7 +131,10 @@ def _proposal(ident):
             "source": "def test_case():\n    assert True\n"}
 
 
-@pytest.mark.parametrize("ident", ["g6p-check-1", "g6p-scenario-1", "g6p-example-1", "g6p-", "g6p-custom"])
+# LEAD NOTE 2026-12-06: lead ruling R1 reserves g6p- case-insensitively (after NFKC normalization and case folding):
+# the two case variants test_ordinary_caller_id_is_admitted admitted are refused here, before repository access.
+@pytest.mark.parametrize("ident", ["g6p-check-1", "g6p-scenario-1", "g6p-example-1", "g6p-", "g6p-custom",
+                                   "G6P-check-1", "g6P-check-1"])
 def test_caller_proposer_id_refuses_before_repository_access(tmp_path, monkeypatch, ident):
     def unexpected(*args, **kwargs):
         pytest.fail("input validation must precede repository access and execution")
@@ -146,7 +149,9 @@ def test_caller_proposer_id_refuses_before_repository_access(tmp_path, monkeypat
     assert "proposed check ids must be unique" in got["warning_card"]["message"]
 
 
-@pytest.mark.parametrize("ident", ["caller-check-1", "G6P-check-1", "g6P-check-1"])
+# LEAD NOTE 2026-12-06: lead ruling R1 keeps caller-check-1 here; its two case variants (G6P-check-1, g6P-check-1)
+# moved to the refused cases of test_caller_proposer_id_refuses_before_repository_access. Attribution stays by exact id.
+@pytest.mark.parametrize("ident", ["caller-check-1"])
 def test_ordinary_caller_id_is_admitted(ident):
     [check] = search.proposed_checks([_proposal(ident)], {"R1"})
     assert check.id == ident

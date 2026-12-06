@@ -75,8 +75,10 @@ def test_legal_underlying_id_is_not_refused_by_display_hook(kind):
     assert one.id == "caller-safe"
 
 
+# PROPOSED LEAD NOTE 2026-12-06: diagnose merge, lead ruling R1: G6P-check-1 and g6P-check-1 moved to the refused
+# cases of test_control_plain_reserved_ids_refuse (g6p- is reserved after case folding).
 @pytest.mark.parametrize("kind", ["proposed_checks", "template_instances"])
-@pytest.mark.parametrize("ident", ["caller-safe", "G6P-check-1", "g6P-check-1"])
+@pytest.mark.parametrize("ident", ["caller-safe"])
 def test_control_legal_exact_ids_are_admitted(kind, ident):
     parsed = validate_request(kind, ident)
     [one] = parsed[3 if kind == "proposed_checks" else 4]
@@ -84,7 +86,7 @@ def test_control_legal_exact_ids_are_admitted(kind, ident):
 
 
 @pytest.mark.parametrize("kind", ["proposed_checks", "template_instances"])
-@pytest.mark.parametrize("ident", ["g6p-check-1", "\uff47\uff16\uff50-check-1"])
+@pytest.mark.parametrize("ident", ["g6p-check-1", "\uff47\uff16\uff50-check-1", "G6P-check-1", "g6P-check-1"])
 def test_control_plain_reserved_ids_refuse(kind, ident):
     with pytest.raises(patch_review._Refused, match="proposed check ids must be unique"):
         validate_request(kind, ident)
@@ -101,7 +103,11 @@ def test_control_validator_decodes_underlying_reserved_id(kind, form):
     if kind == "proposed_checks":
         one = search.ProposedCheck.model_validate(proposal(ident))
     else:
-        [one] = templates.template_instances([template(ident)], {"R1"})
+        # PROPOSED LEAD NOTE 2026-12-06: diagnose merge, lead ruling R1: template_instances itself refuses the decoded
+        # g6p- id now, so the decoding is shown on G6's own path (_proposer=True), and the caller's path is refused.
+        with pytest.raises(ValueError, match="g6p-"):
+            templates.template_instances([template(ident)], {"R1"})
+        [one] = templates.template_instances([template(ident)], {"R1"}, _proposer=True)
     assert type(one.id) is str
     assert one.id == prefix
 
