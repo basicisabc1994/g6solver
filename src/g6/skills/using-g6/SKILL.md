@@ -47,6 +47,26 @@ When a G6 reply carries `repair`, follow its step; if `by` is person, tell the p
 - **compose.** Connect data-only stages with `g6_compose`; [read field mappings and assurance limits](references/compose.md).
 - **fit.** Fit a declared application: `metaharness_start`, `metaharness_confirm`, `metaharness_diagnose`, `metaharness_propose_code`, `metaharness_evaluate_start`, `metaharness_job`, `metaharness_decide`, `metaharness_approve`, `metaharness_run`, `metaharness_inspect`; [read fitting and approval](references/fit.md).
 
+## Tool families
+
+The server lists its tools by family, with short descriptions: `g6_describe("<family>")` lists a family's members and
+`g6_describe("<tool>")` gives a tool's full guidance.
+
+```text
+discover: Find the next call.
+engineering: Plan and build changes.
+review: Check patches before completion.
+consent: Manage sharing consent.
+retrieval: Retrieve cited passages.
+compose: Connect typed operations.
+logic: Reason over rules and abstractions.
+fit: Evaluate and improve applications.
+learn: Learn from failures and curate methods.
+workflow: Review records and feedback.
+media: Process audio, images and video.
+automation: Connect agents, integrations and devices.
+```
+
 ## Read and ask
 
 If host permission is missing, tell the person and stop; never change permissions yourself.
@@ -63,6 +83,7 @@ the one-time access grant; on macOS they refuse. On `G6_E_ISOLATION_UNAVAILABLE`
 On Windows, a check that runs git can fail inside the boundary until the person runs the grants `g6 doctor` prints:
 tell the person, never run a grant yourself, and do not rewrite a correct patch.
 Classified environment failures leave evidence insufficient (reason `environment`); other defects still win: the computer stopped the check, not the patch; run `g6 doctor`, then retry.
+Grounding over MCP stays lexical: `g6_invoke("grounding", "check_claim", params_json)` adds an advisory `model_reading` beside the unchanged lexical status only when the host supplies a model caller; `G6_GROUNDING_ENGINE=lexical` turns reading off.
 Superpowers lifecycle skills are optional companions, not prerequisites for using G6.
 Bundled `langextract-usage` is Google's guide to the `langextract` library; G6's extraction guidance is in `g6-ctx-langextract`.
 
