@@ -62,6 +62,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from g6.core import cloud_consent as cloud, llm
 from g6.core.consent_callers import SDKClientWrapper, guard, sdk_send
+from g6.core.refusals import watching_consent
 
 from g6.core.llm import (AnthropicCaller, EmptyRetry, LLMCaller, LLMError, NoModel,
                          complete_structured)
@@ -284,10 +285,11 @@ class _Limits:
                     record["refused_resend"] = True
                     raise BudgetExhausted(vs.OUT_OF_TIME)
 
+        watch = None
         try:
             if takes_timeout:
                 self.raw.timeout = attempt_timeout
-            with llm.waits():
+            with watching_consent() as watch, llm.waits():
                 # The HTTP loop captures timeout once; refuse a resend it can no longer fit. First, so a wait refused
                 # before it is taken reaches no outer record.
                 token = llm._WAITS.set((Resends(), *llm._WAITS.get()))
@@ -299,7 +301,9 @@ class _Limits:
             record.update(sent=True, error=str(exc), limit="max_wall_clock_s")
             raise
         except Exception as exc:
-            withheld = any(code in str(exc) for code in (cloud.REQUIRED, cloud.STATE_UNAVAILABLE))
+            # not sent only when consent refused it and no request was counted around it; where the count cannot
+            # tell, it was sent
+            withheld = watch is not None and bool(watch.withheld(exc))
             record.update(sent=not withheld, error=f"{type(exc).__name__}: {' '.join(str(exc).split())[:200]}")
             raise
         finally:
