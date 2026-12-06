@@ -294,3 +294,15 @@ when independently known. W2a's names/signatures must be checked on integration.
 Q1, Q5, Q8 and Q16 are assumed as recommended: frame event ownership, W2a-owned
 mode/competence, extended typed write wrapper, and one event per observed fact.
 No live client protocol or release eligibility is established by this module.
+
+## Improvement check (W4c)
+
+`observe(frame, "snapshot", "before")` and `observe(frame, "snapshot", "after")`, the
+prompt hook's opening call and Stop's closing call, are each followed by one
+`improvement.check(frame)`; so is the end of `reviewing("mcp")` with a current frame.
+A direct `Frame.snapshot` call is not. The check is an observation: it starts only
+within the active allowance and its failure changes nothing. `Frame.protection()`
+returns the recorded drift (a `changed` snapshot or a `stop_improvement` breach), the
+newest snapshot event and the newest such breach; a hold, or a record that cannot be
+read, is not drift. `snapshot("pre_activation")` needs a stored complete baseline.
+Limit: `Frame.close()` does not call the check.
