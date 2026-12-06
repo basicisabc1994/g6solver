@@ -76,15 +76,22 @@ None. Each must-close finding on code that ships was closed before the tag:
   regression, so a defect can be claimed without that evidence (a false alarm, not a false pass).
 - `review-maskfu2r1#3`: On Windows, a new file whose name holds two or more characters outside the Basic
   Multilingual Plane is misread, and the review refuses it as another file. (repair landed, not re-checked)
-- `review-qs4#2`: A control error after a confirmed defect was observed can turn that defect into insufficient
-  evidence in the reply. (repair landed, not re-checked)
-- `review-qs4#3`: After a non-confirming answer, the reply can say nothing is enforced while an earlier confirmed
-  answer is still enforced. (repair landed, not re-checked)
+- `review-qs4#2`: Closed in 0.5.0 (the landed repair, re-checked): a control error after an observed confirmed
+  defect keeps the defect (`defect_detected`), pinned by
+  `tests/limits/test_review_honesty.py::test_confirmed_failure_survives_control_error`.
+- `review-qs4#3`: Closed in 0.5.0 (the landed repair, re-checked): after a non-confirming answer the reply says how
+  many earlier confirmed cases stay enforced, pinned by
+  `tests/limits/test_review_honesty.py::test_nonconfirming_answer_keeps_enforcement_visible`.
 - `review-qsfur4#3`: Recording an exception can run a metaclass hook from the repository, inside the child process
   that already runs the code under test.
-- `review-tmfu3r2#9`: For a module present only as compiled bytecode (`.pyc`, no source), G6's refusal to run it is
-  an ImportError, so a confirmed check that expects an ImportError can read as passed, or an expected return as
-  failed, from that refusal.
+- `review-tmfu3r2#9`: Closed in 0.5.0: when the code under test loads a module present only as compiled bytecode
+  (`.pyc`, no source), the check's child process ends at once, so the check reads as unavailable
+  (`G6_E_OBSERVATION_UNAVAILABLE`), never as passed or failed, even when the code catches the refusal. Pinned by
+  `tests/limits/test_review_honesty.py::test_sourceless_refusal_cannot_decide_confirmed_outcome`. What remains: the
+  refusal runs in the same Python process as the repository code, so a trace or profile hook, a replaced default or
+  a signal handler the repository installs before the load can turn the refusal back into an exception, and
+  repository code can end its own run the same way. Same-process code is not authenticated (as for the change map).
+  Portable reproductions keep their earlier bootstrap and are reproductions, not evidence.
 - `limit-change-map-collection`: The advisory change map's `exercised` answer can be shaped by repository code that
   runs during test collection. The map is a lead, never evidence or a decision, and a static named call can be
   reachable without running.
@@ -113,8 +120,12 @@ None. Each must-close finding on code that ships was closed before the tag:
   file name anywhere in their text, and the run does not record whether a selected file loaded the module.
 - `rc030-mustclose#B5`: Where pytest's console text and its JUnit report disagree, a run's class can follow one of
   them alone. Every such case gives a non-pass, and both come from the process under test.
-- `rc030-mustclose#B6`: A caller's proposed check may take an id in the `g6p-` namespace G6's own proposer uses, so
-  the two can be attributed to each other. Proposed checks never pass a requirement.
+- `rc030-mustclose#B6`: Closed in 0.5.0: a caller's proposed check or template instance whose id starts `g6p-` (the
+  namespace G6's own proposer uses, compared after NFKC normalization and again as validated, so bytes or a string
+  subclass cannot slip past) is refused with `G6_E_INPUT_VALIDATION` before the repository is read. Case variants
+  such as `G6P-check-1` stay legal, distinct ids. Pinned by
+  `tests/limits/test_review_honesty.py::test_caller_proposer_id_refuses_before_repository_access` and
+  `tests/_review_limhon2/test_namespace_candidates.py`.
 
 ## Completion loop and self-improvement loop (25)
 

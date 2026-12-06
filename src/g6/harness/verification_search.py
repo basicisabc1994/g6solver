@@ -107,6 +107,7 @@ import os
 import re
 import shlex
 import time
+import unicodedata
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from types import SimpleNamespace
@@ -336,9 +337,21 @@ def _source_problem(source: str) -> str:
             if size > MAX_SOURCE_BYTES else "")
 
 
-def proposed_checks(value, requirement_ids) -> list[ProposedCheck]:
+PROPOSER_PREFIX = "g6p-"
+
+
+def proposer_id(ident: object) -> bool:
+    """Whether ``ident`` is in the namespace G6's own proposer names its checks in, after NFKC normalization and
+    without calling a str subclass's own methods (``str.__str__`` copies the stored text; no display hook runs)."""
+    if not isinstance(ident, str):
+        return False
+    return unicodedata.normalize("NFKC", str.__str__(ident)).startswith(PROPOSER_PREFIX)
+
+
+def proposed_checks(value, requirement_ids, *, _proposer: bool = False) -> list[ProposedCheck]:
     """``value`` as the review's proposed checks, or a ``ValueError`` that names the check and what is wrong. Each
-    names a requirement of the review (``requirement_ids``: the normative ones) and declares an intent."""
+    names a requirement of the review (``requirement_ids``: the normative ones) and declares an intent.
+    ``_proposer`` is set only by G6's own proposer after it assigns its own ids, never from a request."""
     if not isinstance(value, (list, tuple)):
         raise ValueError("proposed_checks must be a list of {id, requirement_id, intent, file, source, test}")
     if len(value) > MAX_CHECKS:
@@ -354,11 +367,16 @@ def proposed_checks(value, requirement_ids) -> list[ProposedCheck]:
                              "the patch must bring); a check that declares neither is not run")
         if reserved_id(name):
             raise ValueError(f"{where}: {RESERVED_ID}")
+        if proposer_id(name) and not _proposer:
+            raise ValueError(f"{where}: proposed check ids must be unique")
         try:
             one = ProposedCheck.model_validate(item)
         except ValidationError as exc:
             first = exc.errors()[0]
             raise ValueError(f"{where}: {'.'.join(str(p) for p in first['loc']) or 'check'}: {first['msg']}") from exc
+        # The id the check is known by is the validated one (bytes and the like are converted to text there).
+        if proposer_id(one.id) and not _proposer:
+            raise ValueError(f"{where}: proposed check ids must be unique")
         # A proposal is always its Python text, including when a Python caller supplies a compiler-owned str subclass.
         one = one.model_copy(update={"source": str.__str__(one.source)})
         problem = _file_problem(one.file) or _source_problem(one.source) or (
