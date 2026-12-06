@@ -221,12 +221,76 @@ JSON, with the core canonicalization unchanged.
 - `previous_after_sha256` references the previous AFTER manifest's byte digest.
   `memory_removed.manifest_sha256` references the post-commit remaining store.
 
-W1's authenticated replay/contract validators are not present on this base. There
-is therefore no successful replay publication adapter or `knowledge_version`
-writer here; no digest or caller assertion is substituted for completed passing
-consistency receipts. Partial/failing attempts cannot enter the generic publisher
-or replace a selection head. Integrating the success path must validate every
-original receipt, judge, source and current protected scope, commit a proposed A0
-version through `failure_writer`, and only then emit `knowledge_version` with
-  the committed entry/previous/parent/version/scope digests and the replay
-  manifest's content id as `provenance_sha256`.
+## What a review keeps and reuses
+
+`g6.harness.review_memory` is the learning seam of a review that reuses checks (the Stop
+review). It calls no model. Every item it keeps is a proposal under custody: a retained
+check is rerun before it says anything, and its result has only the authority its own
+class has. A learned item never edits a check in place, and nothing here judges the work
+that produced it.
+
+- **Intake.** After a review's runs, each reproduced defect whose outcome row its own
+  receipts admit again becomes one `FailureRecord` (`FailureIntake.execution`), with the
+  row digest as its source event and the scope, original task, receipts and writer build
+  as custody. The same event again returns the first record; the same event with other
+  custody is refused. A rerun that reproduces a defect already taken in is a tally, not a
+  second record; a rerun that reproduces after its last run passed is a new record.
+  `failure_captured` is written after the durable intake or its failure, never before.
+- **Row custody.** A new outcome row carries additive provenance (`custody`): scope,
+  original task, writer build, source class, the symbols the check's own imports and
+  names bind (repository identity, module, qualified name, signature digest) and their
+  typed features. Old rows are never rewritten or given provenance they did not have.
+  A replay adds a row that names its parent row.
+- **Retrieval.** Order: exact symbol keys of this repository, then module overlap, then
+  structural overlap, then recency, then the row digest. A row of this repository comes
+  before a carried one of the same class. At most five checks and ten base and patch
+  attempts per review. A check whose symbols are gone is stale and is not run. A
+  reproduction with no overlap still runs, last, inside the same limit of five.
+- **Scope.** A home's scope is an opaque identity made once from random bytes. A new home
+  has none and starts with no history. An earlier repository's rows are read only through
+  `outcome_history.ScopeManifest`, a Python-only argument the trusted bootstrap builds:
+  each row is admitted against its own repository identity and receipts, inside the
+  manifest's scope, while its chain still ends at the recorded head. No tool, hook or
+  model field supplies a manifest.
+- **Consolidation.** Once per five review invocations of a home, within 100 rows, 10
+  replay receipts and 30 seconds, `review_memory.consolidate` groups a repository's rows by
+  check bytes, judge descriptor, source class and scope and calls
+  `acceptance_gate.publish_replay_selection`. That adapter publishes a
+  `replay_selection` entry, `proposed` at A0, through `failure_writer`, only when every
+  named row authenticates again and its check has a stored intake record in this scope, and only then is
+  `knowledge_version` written with the entry, previous entry, parents, version, scope and
+  the replay manifest's content id as `provenance_sha256`. A version names its parent
+  entry and parent manifest; nothing is overwritten. A method whose newest replay did not
+  complete is held and its head stays. Two expectations for one test stay separate
+  proposals. Consolidation runs no check: its evidence is the receipts of replays that
+  reviews already ran.
+- **Tallies.** `competence_tally` counts executed cases by the W2 feature cell, with
+  source `execution`.
+- **Routing policy.** `review_memory.routing_policy()` returns the frozen fast or slow
+  policy only when this release freezes its identities and the calibration artifact
+  beside it admits them (`signal_admission`). No release has frozen one, so it returns
+  nothing and each review records `routing_policy` as `untrained`.
+  `G6_LEARNED_ROUTER=off` stops policy use; `G6_LEARNING=off`, or a session frame that does
+  not allow learning, stops intake, retrieval, consolidation and every write above.
+
+Stated limits:
+
+- A count of reproduced defects is a proxy. It is not a count of real defects, and a
+  passing rerun is not evidence that the code is correct.
+- Execution tallies are not calibration. They feed no competence registry and no
+  confidence value.
+- The routing policy is untrained until a tuning artifact is admitted through the
+  improvement gate between rounds. `core.selector.fit_mode_policy` only proposes one, from
+  paired trials an independent evaluator admits.
+- Structural overlap compares typed syntax features. It is not semantic equivalence and
+  claims none between renamed APIs.
+- Reuse across repositories needs a custodian manifest and the same module paths, and may
+  be rare.
+- "Gets better with use", "prevents the class of defect" and "gets cheaper" are
+  hypotheses. No run here has measured them.
+- Row custody is additive provenance: the receipts authenticate a row's outcome, and the
+  chain digest covers its custody, but no receipt binds the custody fields themselves.
+- The identity of the arm D, L and sentinel-copy homes (question F12) is not decided;
+  nothing here detects or names an arm.
+- Not wired here: intake of G6 refusals and crashes from a review's stages, and a
+  per-task before and after memory manifest. Consolidation writes its own pair.
