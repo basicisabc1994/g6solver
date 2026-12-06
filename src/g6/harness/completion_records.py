@@ -47,7 +47,8 @@ CRITIC = ({"verdict": str}, {key: kind for key, kind in REVIEW[1].items()} | {"f
 ROUND = ({"failing": ListOf(str), "text": str, "tree": (str, None)}, {})
 #: A scout's set, and its run at the base commit (``completion_loop.ProbeRun``'s fields, and only those).
 SET = ({"where": str, "left_out": str}, {"at_base": (dict, None), "refused": ListOf(str), "when": str})
-PROBE_RUN = ({"exit": (int, None), "results": dict, "texts": dict}, {"tail": str, "boundary": str})
+PROBE_RUN = ({"exit": (int, None), "results": dict, "texts": dict},
+             {"tail": str, "boundary": str, "kinds": dict, "assertions": dict})
 #: The run itself.
 STATE = {"done": bool, "code": str, "ending": str, "ended_patch": str, "report_sha256": str, "stop": str, "left": str,
          "reviewed": str, "started": float, "agent": str, "sets": dict, "rounds": ListOf(dict),
@@ -142,6 +143,8 @@ def check_state(state: Mapping) -> None:
             raise RecordError(f"state.sets[{n}].at_base", "holds a field a probe run does not have")
         _mapping(run["results"], str, f"state.sets[{n}].at_base.results")
         _mapping(run["texts"], str, f"state.sets[{n}].at_base.texts")
+        _mapping(run.get("kinds", {}), str, f"state.sets[{n}].at_base.kinds")
+        _mapping(run.get("assertions", {}), bool, f"state.sets[{n}].at_base.assertions")
     _mapping(state.get("ran", {}), int, "state.ran")
     _mapping(state.get("reviewer_notes", {}), list, "state.reviewer_notes")
 

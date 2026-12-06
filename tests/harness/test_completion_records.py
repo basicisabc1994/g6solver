@@ -49,6 +49,24 @@ def test_a_record_out_of_its_shape_names_the_field_and_is_refused(change, where)
         records.encode_state(state)
 
 
+def test_a_scout_sets_run_at_the_base_is_in_its_shape_as_the_loop_writes_it():
+    # 0.5.0 integration: the parsers lane gave ProbeRun two fields (kinds, assertions) after this shape was cut; the loop
+    # keeps a set's base run as asdict(ProbeRun), so its record must still read back, and an unknown field still not.
+    from dataclasses import asdict
+
+    from g6.harness.completion_loop import ProbeRun
+
+    run = asdict(ProbeRun(1, {"t::test_a": "failed"}, {"t::test_a": "AssertionError"}, "tail", "confined",
+                          {"t::test_a": "AssertionError"}, {"t::test_a": True}))
+    state = {**SETTLED, "sets": {"scout": {"where": "w", "left_out": "", "at_base": run}}}
+    assert records.read_state(records.encode_state(state)) == json.loads(body(state))
+    for name, wrong in (("kinds", {"t::test_a": 1}), ("assertions", {"t::test_a": "yes"}), ("kinds", [])):
+        bad = {**SETTLED, "sets": {"scout": {"where": "w", "left_out": "", "at_base": {**run, name: wrong}}}}
+        with pytest.raises(records.RecordError) as refused:
+            records.read_state(body(bad))
+        assert refused.value.where.startswith("state.sets[0].at_base")
+
+
 def test_the_error_names_entries_by_position_never_by_their_key():
     state = {**SETTLED, "ran": {"PRIVATE_LABEL": "three"}}
     with pytest.raises(records.RecordError) as refused:
