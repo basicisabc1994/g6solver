@@ -104,12 +104,17 @@ None. Each must-close finding on code that ships was closed before the tag:
   them alone. Every such case gives a non-pass, and both come from the process under test.
 - `rc030-mustclose#B6`: A caller's proposed check may take an id in the `g6p-` namespace G6's own proposer uses, so
   the two can be attributed to each other. Proposed checks never pass a requirement.
-- `limit-report-selected-tests-by-text`: The patch report lists a review unknown under "Selected tests" when its
-  text contains "selected files did not load" or "loading unknown; not counted"
-  (src/g6/harness/patch_report.py:740-741). An unknown can hold a check id, so a check whose id holds those words is
-  listed there too: the unknown "extra test tests/test_a.py::test_x[selected files did not load] did not run to a
-  pass: failed" was. The search only chooses which lines the report shows, each inside a code span; no outcome, state
-  or decided field reads it. A structured field for the selection audit replaces the search in 0.5.0.
+- `limit-report-selected-tests-by-text`: Closed in 0.5.0: where the review adds the selection audit's lines to its
+  unknowns (they stay there), it also writes each line with its kind (`not_loaded`, `loading_unknown`, `no_result`)
+  into `assessment.scope.selection_audit`, and the patch report lists the two loading kinds under "Selected tests"
+  from that field, never by searching the unknowns' text. An unknown that holds a check id with the audit's words,
+  such as "extra test tests/test_a.py::test_x[selected files did not load] did not run to a pass: failed", is no
+  longer listed there. A review saved without the field, as 0.4.0 and earlier wrote it, renders as it did then: its
+  unknowns are still chosen by the audit's wording, so such a check id can still be listed in an old record's report.
+  Pinned by
+  `tests/harness/test_selected_tests_field.py::test_the_review_lists_its_audit_by_the_field_and_keeps_every_unknown`
+  and, over MCP,
+  `tests/harness/test_selected_tests_field.py::test_over_mcp_the_limit_s_example_is_not_listed_and_a_real_audit_line_is`.
 
 ## Completion loop and self-improvement loop (26)
 
