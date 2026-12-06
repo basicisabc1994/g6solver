@@ -281,6 +281,15 @@ def test_off_switch_preserves_every_legacy_reply_field(recorded, monkeypatch, se
     monkeypatch.setattr(patch_review.platform, "python_version", lambda: "fixture-python")
     monkeypatch.setattr(patch_review.platform, "platform", lambda: "fixture-platform")
     expected = json.loads((Path(__file__).parent / "fixtures/w1_legacy_df12aed7.json").read_text(encoding="utf-8"))
+    # PROPOSED LEAD NOTE 2026-12-06: f86bd287 turns the model-free probes on by default, and G6_DEFAULT_REQUIREMENT=off
+    # does not switch them off (G6_W1_REVIEW=off does); as test_model_free_review.py's historical comparison (W5-1),
+    # this one holds them with the explicit off. 40faf803 (CL-1) stamps each observation's evidence_status and 716a4b2f
+    # adds the advisory follow-up calls; both reached the rc after this fixture was cut and are added here, not in it.
+    monkeypatch.setenv("G6_W1_MODEL_FREE_PROBES", "off")
+    for activity in expected["assessment"]["completion"]["activities"]:
+        activity["evidence_status"] = "observed_by_g6"
+    expected["assessment"]["evidence_status"] = "observed_by_g6"
+    expected["assessment"]["completion"]["follow_up"] = []
     got = patch_review.review_patch(root, task="Keep existing behavior", requirements=[],
                                     search={"propose": False})
     del got["assessment"]["scope"]["seconds"]

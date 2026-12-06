@@ -105,7 +105,10 @@ def test_report_checks_each_spare_and_commit(monkeypatch, clock, report_files, a
         else:
             result = run(mf.Derived(), folder=folder)
             unpublished = [n for n in result.not_reached if n["check"] == "person probe report"]
-            assert unpublished == ([dict(check="person probe report", reason="not persisted", count=1)]
+            # PROPOSED LEAD NOTE 2026-12-06: 8cc3384f keeps the time note beside the not-persisted count ("a
+            # not-persisted note must not hide expiry inside report creation").
+            assert unpublished == ([dict(check="person probe report", reason="not persisted", count=1),
+                                    dict(check="person probe report", reason="time")]
                                    if interruption == "time" else [])
     assert len(writes) == (2 if interruption == "none" else after_write)
     assert len(replacements) == (2 if interruption == "none" else 0)

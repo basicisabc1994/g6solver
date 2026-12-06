@@ -96,6 +96,11 @@ def test_late_observer_import_keeps_prompt_reply_and_started_pair(wired, monkeyp
         assert not typed(events, "entry_finished")
         return "unchanged scout context"
 
+    # PROPOSED LEAD NOTE 2026-12-06: bc07b0fe adds the one-time review-consent notice to the first prompt's reply when
+    # model calls are on (as on CI, where G6_DISABLE_LLM is unset); this test is about the observer import, so the
+    # notice is stood in for, as the wired fixture stands in for the older task hint (completion_hook._hint).
+    from g6.harness import completion_defaults
+    monkeypatch.setattr(completion_defaults, "prompt_notice", lambda *args: "")
     monkeypatch.setattr(builtins, "__import__", importing)
     monkeypatch.setattr(loop, "prepare", prepare)
     assert hook.on_prompt(event) == {"hookSpecificOutput": {

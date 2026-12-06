@@ -150,16 +150,19 @@ def test_review_forwards_host_session_inside_opt_in_guard(monkeypatch, enabled):
     monkeypatch.delenv("G6_W1_REVIEW", raising=False)
     function = next(n for n in ast.parse(inspect.getsource(patch_review)).body
                     if isinstance(n, ast.FunctionDef) and n.name == "_assess")
+    # PROPOSED LEAD NOTE 2026-12-06: cc88b5f2 sizes the stage's room by the retained checks too and builds the reply,
+    # which reads the stage's notes, in one statement; the seam is the stage's guard, so the reply statement is left out.
     body = [n for n in function.body if any(
         isinstance(child, ast.Name) and child.id in {"mf", "model_free_probes"} or
         isinstance(child, ast.alias) and child.name == "model_free_probes" for child in ast.walk(n))
-        and not isinstance(n, (ast.Return, ast.Try))]
+        and not isinstance(n, (ast.Return, ast.Try))
+        and not (isinstance(n, ast.Assign) and [t.id for t in n.targets if isinstance(t, ast.Name)] == ["reply"])]
     seen = []
     monkeypatch.setattr(mf, "stage", lambda *a, **kw: seen.append(kw) or mf.Result())
     folder = Path.cwd() / "host-session"
     namespace = dict(os=os, config={}, root=Path.cwd(), change=object(), deadline=1300,
         artifact="e" * 64, before={}, roots=(), present=[], derived=[], second=None,
-        instances=[], proposed=[], reasons=[], session_folder=folder)
+        instances=[], proposed=[], retained=[], reasons=[], session_folder=folder)
     exec(compile(ast.Module(body=body, type_ignores=[]), "actual review seam", "exec"), namespace)
     assert bool(seen) is enabled
     if enabled:

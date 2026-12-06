@@ -222,7 +222,10 @@ def test_M7_P2_exact_outcome_and_words_and_M11_zero_requests(repo, monkeypatch, 
             pytest.fail("model request forbidden")
         complete_with_images = complete
     args = dict(task="Intentionally return addition and triple f", requirements=[{"id": "R", "text": "sum", "checks": ["test_calc.py::test_add"]}], llm=NoModel())
-    on = patch_review.review_patch(repo, **args)
+    # PROPOSED LEAD NOTE 2026-12-06: 490ad49f (beside #66 in the rc) runs the proposer by default when no search is
+    # named and a model is available, which adds its activity to the report; the on side names the templates-on search,
+    # so the comparison is probes on against probes off, as at the #66 tip.
+    on = patch_review.review_patch(repo, **args, search={"templates": True})
     off = patch_review.review_patch(repo, **args, search={"templates": False})
     assert on["ok"], on
     assert off["ok"], off
