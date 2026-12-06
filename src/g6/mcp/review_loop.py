@@ -103,7 +103,7 @@ def _step(repo: str, task: str, session: str, base: str = "HEAD", reason: str = 
     text = done.text or loop.read_report(folder, state)
     card_report = text
     checked = loop.post_reply_identity(asked['repo'], asked['base'], state,
-        loop.Step(done.action, text, done.code, done.note, done.ending))
+        loop.Step(done.action, text, done.code, done.note, done.ending), record=loop._finish_record(folder))
     text = checked.text
     code, ending, why, note = checked.code, checked.ending, state.get("stop") or text or NOTHING, checked.note
     if note == CHANGED:

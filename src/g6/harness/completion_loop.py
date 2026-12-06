@@ -1373,18 +1373,24 @@ def _ack_finish(session: Path, step: Step) -> None:
         completion_record.clear_attempt(session)
 
 
-def _attempt_finish(session: Path, step: Step, binding: dict) -> Step:
+def _attempt_finish(session: Path, step: Step, binding: dict, *, expected_digest: str | None = None) -> Step:
     """Only a durable mark from an earlier attempt makes this delivery a repeat."""
     record = _finish_record(session)
     if (record is None or record['completion']['binding'] != binding
             or step.action != STOP):
         return step
+    replaced = expected_digest is not None and record['digest'] != expected_digest
+    if replaced:
+        # A prompt read before taking the step lock. The lock owner may have
+        # published a newer completion; deliver it without changing its bytes.
+        saved = record['completion']
+        step = Step(STOP, saved['report'], saved['code'], ending=saved['ending'])
     report = step.text or (step.note if step.note == record['completion']['report'] else '')
     if not report:
         return step
     repeated = (record['delivered'] or record.get('delivery_attempted', False)
                 or completion_record.attempted(session, record))
-    if not record.get('delivery_attempted'):
+    if not replaced and not record.get('delivery_attempted'):
         record['delivery_attempted'] = True
         try:
             completion_record.publish(session, record)
@@ -1422,16 +1428,34 @@ def _ended_reply(session: Path, state: dict, code: str, ending: str) -> Step:
     return Step(STOP, report, code, ALREADY_ENDED, ending)
 
 
-def post_reply_identity(repo: str | Path, base: str, state: dict, step: Step) -> Step:
-    """Both delivery surfaces recheck an ended reply after advance returns."""
-    if step.action != STOP or step.note != ALREADY_ENDED or state.get('binding_refused'):
+def post_reply_identity(repo: str | Path, base: str, state: dict, step: Step, *, record: dict | None = None) -> Step:
+    """Recompute the live disclosure on every report delivery, using the original report."""
+    if step.action != STOP or not step.text or state.get('binding_refused'):
         return step
+    prefix = "Repeated completion report:\n\n"
+    repeated = step.note == ALREADY_ENDED or step.text.startswith(prefix)
+    text = step.text.removeprefix(prefix)
     reviews = state.get('reviews') or []
     ended = state.get('ended_patch') or (reviews[-1]['patch'] if reviews else '')
+    code, ending = step.code, step.ending
+    if record is not None:
+        saved = record['completion']
+        binding = saved['binding']
+        if (binding != state.get('task_binding', binding)
+                or (binding['repo'], binding['base']) != (str(Path(repo).resolve()), base)
+                or not saved['report'] or saved['report'] not in text):
+            return step
+        text, ended = saved['report'], saved['patch']
+        if step.note == CHANGED:
+            code, ending = saved['code'], saved['ending']
+    elif step.note == CHANGED:
+        text = text.removeprefix(f"{CHANGED}\n\n")
     if ended and _patch_now(Path(repo), base) != ended:
-        return Step(STOP, _repeat_report(f"{CHANGED}\n\n{step.text}"),
-                    step.code or NO_CLEAN_REVIEW, CHANGED, 'untested')
-    return step
+        text = f"{CHANGED}\n\n{text}"
+        return Step(STOP, _repeat_report(text) if repeated else text,
+                    code or NO_CLEAN_REVIEW, CHANGED, 'untested')
+    note = ALREADY_ENDED if repeated else '' if step.note == CHANGED else step.note
+    return Step(STOP, _repeat_report(text) if step.text.startswith(prefix) else text, code, note, ending)
 
 
 def _publish_finish(session: Path, state: dict, report: str, code: str = "", ending: str = "", *, patch: str = "",

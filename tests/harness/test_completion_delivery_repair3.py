@@ -103,6 +103,12 @@ class DeliveryRepair3Tests(unittest.TestCase):
         run = hook.current('s', fresh)
         loop._save(run, {'started': 123, 'check_repairs': 2})
         before = loop._load(run)
+        # LEAD NOTE 2026-12-07 (follow-up ruling 1): a same-prompt retry repeats the produced handoff; only a later
+        # same-session hook event acknowledges it, so a crash before the reply never loses the report.
+        retry = json.dumps(self.prompt())
+        self.assertIn('OLD REPORT', retry)
+        self.assertIn('Repeated completion report', retry)
+        hook.on_tool({'session_id': 's', 'cwd': str(self.root)})
         self.assertNotIn('OLD REPORT', json.dumps(self.prompt()))
         self.assertEqual(loop._load(run), before)
 

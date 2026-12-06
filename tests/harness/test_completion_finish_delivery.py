@@ -187,9 +187,11 @@ class FinishDeliveryTests(unittest.TestCase):
                     self.assertEqual(hook.current('s', hook._task(run)), next_run)
                     loop._save(next_run, {'started': 123, 'check_repairs': 1})
                     new_state = loop._load(next_run)
-                    # LEAD NOTE 2026-12-07: repair 3 ruling 1 (a handoff is consumed once delivered): the retry
-                    # above delivered the previous report, so the next prompt no longer returns it.
-                    self.assertNotIn('PAID REPORT', json.dumps(hook.on_prompt(event)))
+                    # LEAD NOTE 2026-12-07 (lim-stop follow-up ruling 1, superseding repair 3's note): the same
+                    # prompt repeats the handoff until a later hook event of this session acknowledges it.
+                    repeated = json.dumps(hook.on_prompt(event))
+                    self.assertIn('PAID REPORT', repeated)
+                    self.assertIn('Repeated completion report', repeated)
                     self.assertEqual(loop._load(next_run), new_state)
                     self.assertEqual(hook._task(run)['run'], 1)
 

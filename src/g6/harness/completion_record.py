@@ -2,6 +2,7 @@
 """Single-file completion publication and alias-safe session writes.
 
 The checksum detects incomplete or modified bytes, not a same-user forgery.
+A same-user writer can plant matching attempt evidence with a recomputed checksum.
 The caller holds the session lock throughout publication and delivery.
 """
 from __future__ import annotations
