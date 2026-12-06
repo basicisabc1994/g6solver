@@ -508,6 +508,9 @@ def _failure_excerpt(ran: dict, check: str) -> str:
     from g6.context.redact import mask_paths, scrub
     from g6.harness import verification_search
 
+    control = repo_tests.read_report(ran).data.get("environment_control", {})
+    if control.get("scope") in ("baseline", "patch"):
+        ran = {"failure_messages": {check: control.get("failure", "")}}
     return mask_paths(scrub(" ".join(verification_search._failure(ran, check).split())))[:MAX_FAILURE_EXCERPT]
 
 
@@ -515,7 +518,9 @@ def _confined(ran: dict) -> dict:
     """``ran``, or a refusal when no operating-system boundary confined it: its results are never assessed."""
     ran = repo_tests.read_report(ran).wire()
     isolation = ran.get("isolation") or {}
-    if "isolation" in ran and not isolation.get("backend"):
+    from g6.harness import environment_failure
+
+    if "isolation" in ran and not isolation.get("backend") and not environment_failure.checks(repo_tests.read_report(ran)):
         raise _Refused(ISOLATION_UNAVAILABLE, "G6 assesses a patch only from test runs inside an operating-system "
                        f"boundary, and none confined this one ({isolation.get('why') or 'no backend'}), so its results "
                        f"are not used. {BOUNDARY_HELP} Run g6 doctor: it says what this computer needs.")
@@ -775,6 +780,8 @@ def _verdicts(ids: list[str], ran: dict) -> dict[str, dict]:
     (``observation``: ``ERROR``), and the issuer is told that (``observation``). A test of a check that started which
     pytest collected and neither ran to a reported phase nor left out never finished (review 1 of slice 2's follow-up,
     finding 2): the check did not pass."""
+    from g6.harness import environment_failure
+
     report = repo_tests.read_report(ran)
     run, said = report.verdict, report.said
     tests = report.phases
@@ -829,6 +836,8 @@ def _verdicts(ids: list[str], ran: dict) -> dict[str, dict]:
         else:
             verdict, detail = run, said
         found[check] = {"verdict": verdict, "detail": detail}
+        if run not in UNTRUSTED and environment_failure.stopped(report, check):
+            found[check] = {"verdict": "not_run", "detail": environment_failure.DETAIL, "environment": True}
         # The issuer is told a pass or a failure only where the report's one reading states it for this check
         # (``RunReport.body_result``: nothing from a report in a ``NO_AUTHORITY`` state, a scope with a test left out
         # or a failed collection); the review's own verdict above keeps its meaning beside it.
@@ -852,6 +861,8 @@ def _record(tier: int, kind: str, ids: list[str], ran: dict, command: str = "", 
              "verdict": ran.get("verdict"), "seconds": ran.get("seconds", 0.0), "passed": ran.get("passed", 0),
              "failed": ran.get("failed", 0), "skipped": ran.get("not_passed", 0), "said": ran.get("said", ""),
              "receipt": ran.get("receipt", ""), "provenance": provenance}
+    from g6.harness import environment_failure
+
     report = repo_tests.read_report(ran)
     if sources is not None:
         by_file = {n.partition("::")[0]: sha for n, sha in sources.items()}
@@ -863,8 +874,12 @@ def _record(tier: int, kind: str, ids: list[str], ran: dict, command: str = "", 
     # Keep aggregate-only legacy fixtures when no phase report was supplied.
     if sources is not None or report.phases:
         found["executed_outcomes"] = {node: report.body_result(node) for node in report.phases
-                                      if report.body_result(node) in ("passed", "failed")}
+                                      if report.body_result(node) in ("passed", "failed")
+                                      and not environment_failure.stopped(report, node)}
         found["executed_tests"] = len(found["executed_outcomes"])
+    if environment_failure.checks(report):
+        found.update(environment_checks=sorted(environment_failure.checks(report)),
+                     environment_control=dict(report.data["environment_control"]))
     found.update({key: ran[key] for key in _SEEN_KEYS if ran.get(key)})
     if ran.get("loaded_complete") is False:
         found["loaded_complete"] = False
@@ -895,6 +910,11 @@ def _requirement(req: Requirement, verdicts: dict[str, dict], norm: dict[str, st
                 "suggested_test": f"{test}: {req.text}"}
     if failing:
         return {**out, "status": FAILED, "reason": "failed on its stated checks: " + ", ".join(failing)}
+    if any(c.get("environment") for c in checks):
+        from g6.harness.environment_failure import DETAIL
+
+        return {**out, "status": NOT_ESTABLISHED, "reason": DETAIL,
+                "suggested_test": "run g6 doctor, then retry the same stated checks"}
     if unrun and missing and any(c["verdict"] == "collection_error" for c in checks):
         return {**out, "status": NOT_ESTABLISHED, "reason": "stated checks did not run to a pass: " + ", ".join(unrun),
                 "suggested_test": f"check that {', '.join(missing)}, which the patch imports, is the package you "
@@ -1425,6 +1445,16 @@ def _assess(root, change, stated, ids, stated_ids, norm, before, artifact, task,
         if node:   # ``ran``: the run it failed in, from which its reproduction is derived
             defects.append({"code": code, "node": node, "detail": detail, "ran": ran or {}})
 
+    def environmental(ran: dict) -> None:
+        from g6.harness import environment_failure
+
+        # Review 4 F4: a run G6 does not believe names no environment cause and gives no recovery advice.
+        trusted = ran.get("verdict") not in UNTRUSTED
+        for node in sorted(environment_failure.checks(repo_tests.read_report(ran)) if trusted else ()):
+            raised = _failure_excerpt(ran, node)
+            reason("evidence", "environment", f"{shown(node)}: {environment_failure.DETAIL}"
+                   + (f"; it raised: {raised}" if raised else ""))
+
     def unusable(tier: int, ran: dict) -> bool:
         """Whether a run that ran is no evidence of the patch (review C1): it loaded a changed module from outside the
         tree it tested (an installed copy), or cannot say what it loaded."""
@@ -1510,6 +1540,7 @@ def _assess(root, change, stated, ids, stated_ids, norm, before, artifact, task,
             learning_sources.update(_stage(learning_stopped, 'retained check source capture', outcome_history.check_sources,
                                            root, present) or {})
         first = _confined(_execute(root, present, timeout_s=max(1, _left(deadline)), **_rooted(roots)))
+        environmental(first)
         runs.append(_record(1, "stated checks and extra tests", present, first, sources=check_sources))
         verdicts.update(_verdicts(present, first))
         if first["verdict"] in UNTRUSTED:
@@ -1626,6 +1657,7 @@ def _assess(root, change, stated, ids, stated_ids, norm, before, artifact, task,
                 # An optional derived test remains refused; retain the static review and its explicit skip.
                 second = repo_tests._not_run_report(f"[{exc.code}] {exc} {BOUNDARY_HELP}")
             selected_runs[rel] = second
+            environmental(second)
             if second.get("verdict") == "not_run":
                 skipped.append({"tier": 2, "check": shown(rel), "reason": second.get("said") or "not run"})
                 continue
@@ -1651,6 +1683,8 @@ def _assess(root, change, stated, ids, stated_ids, norm, before, artifact, task,
             elif second["verdict"] == repo_tests.CRASHED:
                 reason("evidence", RUN_CRASHED, RUN_CRASHED_DETAIL.format(
                     run="the run of the tests that touch the changed modules", said=second.get("said") or ""))
+            elif any(v.get("environment") for v in _verdicts([rel], second).values()):
+                continue   # the control stopped these checks; no defect or passing preservation
             elif unusable(2, second):   # its failures, and its passes, are of code the patch did not change
                 seen["verdicts"] = dict.fromkeys(seen["verdicts"], NOT_LOADED)
             elif second["verdict"] in (repo_tests.FAILED, "collection_error"):
@@ -1680,7 +1714,8 @@ def _assess(root, change, stated, ids, stated_ids, norm, before, artifact, task,
             mine = [node for node in bound if node.partition("::")[0] == rel]
             verdicts.update(_verdicts(mine, ran))
         check_sha.update({node: id_of(node, sha, digest=True) for node, sha in bound.items()})
-    follow_ups = [*asks, *_at_base(change, stated, norm, verdicts, deadline, reasons, runs, skipped, unknowns, roots)]
+    follow_ups = [*asks, *_at_base(change, stated, norm, verdicts, deadline, reasons, runs, skipped, unknowns, roots,
+                                 environmental=environmental)]
     if default_preserve:
         controls = at_base_observations(runs)
         for node in stated[-1].checks:
@@ -2139,7 +2174,8 @@ def _not_loaded(found: dict[str, dict], ran: dict) -> list[str]:
     return list(dict.fromkeys(files))
 
 
-def _at_base(change, stated, norm, verdicts, deadline, reasons, runs, skipped, unknowns, roots=()) -> list[str]:
+def _at_base(change, stated, norm, verdicts, deadline, reasons, runs, skipped, unknowns, roots=(), *,
+             environmental=None) -> list[str]:
     """Review I8, the owner's ruling: the stated checks that passed, as their test files are now, run against the
     base commit's code, only when nothing so far found a problem. One that passes there too may not exercise the
     change: an unknown, and a next action for each requirement it checks; never an outcome, since a requirement to
@@ -2161,6 +2197,8 @@ def _at_base(change, stated, norm, verdicts, deadline, reasons, runs, skipped, u
 
     sources = capture_sources(change.repo, passing) if getattr(change, "repo", None) is not None else None
     ran = _confined(_execute_at_base(change, passing, timeout_s=max(1, _left(deadline)), **_rooted(roots)))
+    if environmental is not None:
+        environmental(ran)
     if "isolation" in ran:   # it ran, in a copy
         runs.append(_record(2, AT_BASE, passing, ran, command=f"pytest {' '.join(passing)} against the base "
                                                               "commit's code, in a copy", sources=sources))
@@ -2246,6 +2284,10 @@ def _on_base(root, change, derived, second, deadline, runs, unknowns, reason, ro
                           "the base run established no authoritative test result")
             uncompared(f"{shown(rel)} fails on the patch, and its base-commit result could not be read authoritatively "
                        f"({detail}), so G6 cannot say whether the patch broke it")
+        elif _verdicts([rel], out)[rel].get("environment"):
+            raised = _failure_excerpt(out, rel)
+            reason("evidence", "environment", f"{shown(rel)}: {_verdicts([rel], out)[rel]['detail']}"
+                   + (f"; it raised: {raised}" if raised else ""))
         elif out.get("verdict") == repo_tests.FAILED:
             # The released diagnostic lists only failed_ids, in its raw scope
             # and emission order. Setup/collection hints serve other readers.
@@ -2419,6 +2461,8 @@ def _reply(change, evaluated, reasons, unknowns, runs, skipped, receipts, ran, g
     next_actions += [f"{req['id']}: {req['reason']}; suggested: {req['suggested_test']}" for req in evaluated
                      if "suggested_test" in req]
     next_actions += [action for action in follow_ups if action != next_actions[0]]
+    if "environment" in codes:
+        next_actions.append("The computer stopped a check; run g6 doctor, then retry the same checks.")
     if unknowns:
         next_actions.append("Look into the unknowns yourself: G6 does not count them for or against the patch.")
     environment = {"isolation": ran.get("isolation"), "python": ran.get("python"),

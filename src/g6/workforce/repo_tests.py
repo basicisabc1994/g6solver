@@ -377,6 +377,16 @@ REPORT_FIELDS = {
     "omitted_ids": ReportField([str], [], "collected but deselected", "disjoint run, unique", True),
     "not_found_ids": ReportField([str], [], "requested identities pytest did not find", "disjoint collected, unique"),
     "missing_modules": ReportField([str], [], "names from ModuleNotFoundError objects", "exact text names"),
+    "environment_checks": ReportField([str], [], "G6 control's affected identities", "producer only; never test output"),
+    "environment_observations": ReportField(
+        {str: {str: {"assertion": bool, "git_result": str}}}, {}, "G6's failed-phase observations",
+        "producer only; exception types and owned invocation results, never repository text",
+        predicate=lambda nodes: all(phase in ("setup", "call", "teardown")
+                                   and set(reading) == {"assertion", "git_result"}
+                                   and reading["git_result"] in ("", "missing", "refused")
+                                   for phases in nodes.values() for phase, reading in phases.items())),
+    "environment_control": ReportField({str: str}, {}, "G6's independent environmental control",
+                                        "runner_start OS error or same-confinement git control; never pytest text"),
     "probe_observations": ReportField((list, str, type(None)), None, "G6 probe payload or its read error",
                                       "bounded exact JSON input/output pairs, or an error or no payload",
                                       predicate=_payload_shape),
@@ -2215,7 +2225,6 @@ entries, network, target, source, counted = json.loads(sys.argv[1]), sys.argv[2]
 loaded, limit = sys.argv[7], int(sys.argv[8])
 args = sys.argv[9:]
 del sys.argv[1:9]
-sys.path[:0] = [p for p in entries if p]
 if network != "1":
     _connect, _connect_ex = socket.socket.connect, socket.socket.connect_ex
     def _here(address):
@@ -2269,7 +2278,20 @@ try:
 except Exception:  # no importlib.metadata (Python 3.7): the repository's options stand as they are
     pass
 class _Counted:
-    def __init__(self):
+    # Compatibility only: attribution uses the pre-import captures below, never
+    # a class or instance attribute that a repository plugin can replace.
+    _popen_init_code = __import__("subprocess").Popen.__init__.__code__
+    def _capture(*captured):
+        def bind(callback):
+            def owned(self, *args):
+                return callback(self, *args, *captured)
+            return owned
+        return bind
+    _environment = __import__("weakref").WeakKeyDictionary()
+    @_capture(_environment)
+    def __init__(self, _environment):
+        if self in _environment:
+            return  # A plugin cannot reset the already captured observations.
         self.collected, self.deselected, self.started, self.finished = None, 0, set(), set()
         self.failed, self.setup_errors = [], {}
         self.test_outcomes, self.collected_ids, self.omitted_ids = {}, set(), set()
@@ -2277,12 +2299,64 @@ class _Counted:
         self.messages = {}
         self.subtests = {}
         self.os_errors = set()
+        self.git_errors = {}
+        self.unbound_git_errors = set()
+        self.environment_observations, self.pending_environment_observations = {}, {}
         self.missing_modules, self.not_found_ids = set(), set()
         self.session = None
         self.collection_stopped = None
+        # Repository plugins see detached diagnostic copies. Keep the working
+        # records and the bound producer callbacks in this pre-import closure;
+        # calling write() cannot commit edits to the public copies.
+        names = ("git_errors", "unbound_git_errors", "environment_observations",
+                 "pending_environment_observations")
+        records = {name: getattr(self, name) for name in names}
+        _environment[self] = (records, globals().get("counted"))
+        def copy(value):
+            return {key: copy(item) for key, item in value.items()} if type(value) is dict else (
+                set(value) if type(value) is set else value)
+        # One nesting guard for all callbacks, including writes from hooks.
+        from functools import wraps
+        depth = [0]
+        callbacks = {}
+        def protect(callback):
+            @wraps(callback)
+            def owned(*args, **kwargs):
+                if depth[0]:
+                    return callback(*args, **kwargs)
+                depth[0] += 1
+                for name, owned in callbacks.items():
+                    setattr(self, name, owned)
+                for name in names:
+                    setattr(self, name, records[name])
+                try:
+                    return callback(*args, **kwargs)
+                finally:
+                    for name in names:
+                        setattr(self, name, copy(records[name]))
+                    depth[0] -= 1
+            return owned
+        for name in ("pytest_exception_interact", "pytest_runtest_logreport", "pytest_sessionfinish", "git_error", "write"):
+            callbacks[name] = protect(getattr(self, name))
+        for name, callback in callbacks.items():
+            setattr(self, name, callback)
+        for name in names:
+            setattr(self, name, copy(records[name]))
     def pytest_sessionstart(self, session):
         self.session = session
     def pytest_exception_interact(self, node, call, report):
+        exception = getattr(getattr(call, "excinfo", None), "value", None)
+        diagnosis = self.git_error(exception, report.nodeid)
+        reading = {"assertion": isinstance(exception, AssertionError), "git_result": diagnosis or ""}
+        phase = getattr(report, "when", None)
+        if phase in ("setup", "call", "teardown"):
+            self.environment_observations.setdefault(report.nodeid, {})[phase] = reading
+        else:
+            # Some hook callers supply identity before the phase log report.
+            self.pending_environment_observations[report.nodeid] = reading
+        if not diagnosis and not isinstance(exception, AssertionError):
+            self.unbound_git_errors.add(report.nodeid)
+            self.git_errors.pop(report.nodeid, None)
         error, seen = getattr(getattr(call, "excinfo", None), "value", None), set()
         while error is not None and id(error) not in seen:
             seen.add(id(error))
@@ -2293,6 +2367,55 @@ class _Counted:
                 break
             error = error.__cause__ or error.__context__
         self.write()
+    @_capture((
+            __import__("subprocess").Popen.__init__.__code__,
+            __import__("subprocess").Popen._execute_child.__code__,
+            __import__("subprocess").run.__code__, __import__("subprocess").Popen,
+            __import__("os").fsdecode, __import__("os").path.basename, __import__("os").path.normcase,
+            __import__("subprocess").CalledProcessError))
+    def git_error(self, error, node, _trusted):
+        # Bind the exception to a real subprocess invocation, never its printed
+        # words or a data file's name. The bootstrap owns this observation.
+        init_code, child_code, run_code, popen, decode, basename, normcase, exit_error = _trusted
+        if not isinstance(error, (OSError, exit_error)):
+            return
+        terminal = error.__traceback__
+        while terminal is not None and terminal.tb_next is not None:
+            terminal = terminal.tb_next
+        # A real constructor may call repository Python. Its presence in the
+        # traceback is insufficient: the OS-launch implementation must raise.
+        if isinstance(error, OSError) and (terminal is None or terminal.tb_frame.f_code is not child_code):
+            return
+        trace = error.__traceback__
+        while trace is not None:
+            frame = trace.tb_frame
+            program, command = None, None
+            if frame.f_code is init_code and isinstance(error, OSError):
+                if not frame.f_locals.get("shell"):
+                    command = frame.f_locals.get("args")
+                    program = frame.f_locals.get("executable")
+            elif frame.f_code is run_code and isinstance(error, exit_error):
+                process = frame.f_locals.get("process")
+                command = process.args if type(process) is popen and process._child_created else None
+                if command != error.cmd or frame.f_locals.get("kwargs", {}).get("shell"):
+                    command = None
+                program = frame.f_locals.get("kwargs", {}).get("executable")
+            if isinstance(command, (list, tuple)) and command:
+                program = program or command[0]
+                if type(program) in (str, bytes):
+                    program = decode(program)
+                    name = basename(program).lower()
+                    filename = getattr(error, "filename", None)
+                    bound = filename is None or (type(filename) in (str, bytes)
+                                                  and normcase(decode(filename)) == normcase(program))
+                    result = ("missing" if isinstance(error, OSError) and error.errno == 2 else
+                              "refused" if isinstance(error, OSError) and error.errno in (13, 1)
+                              or isinstance(error, exit_error) and "init" in command[1:] else "")
+                    if name in ("git", "git.exe") and bound and result:
+                        if node not in self.unbound_git_errors:
+                            self.git_errors[node] = {"executable": program, "result": result}
+                        return result
+            trace = trace.tb_next
     def pytest_itemcollected(self, item):
         self.collected_ids.add(item.nodeid)
     def pytest_deselected(self, items):
@@ -2342,6 +2465,9 @@ class _Counted:
         if report.failed:
             crash = getattr(report.longrepr, "reprcrash", None)
             self.messages.setdefault(report.nodeid, str(getattr(crash, "message", "") or report.longrepr)[-2000:])
+            reading = self.pending_environment_observations.pop(report.nodeid, None)
+            if reading is not None:
+                self.environment_observations.setdefault(report.nodeid, {})[report.when] = reading
             if report.when == "setup" and type(report.longrepr).__name__ == "FixtureLookupErrorRepr":
                 self.setup_errors[report.nodeid] = str(report.longrepr)
             elif report.nodeid not in self.failed and report.nodeid not in self.setup_errors:
@@ -2352,20 +2478,26 @@ class _Counted:
         self.collection_stopped = (status in (2, 4) and bool(self.not_found_ids or
             set(self.messages) - set(self.test_outcomes))) if status is not None else None
         self.write()
-    def write(self):
-        if self.collected is not None:
+    @_capture(_environment, open, __import__("json").dump)
+    def write(self, _environment, _open, _dump):
+        records, destination = _environment[self]
+        if self.collected is not None and destination is not None:
             payload = {"collected": self.collected, "deselected": self.deselected, "started": len(self.started),
                        "finished": len(self.finished), "failed_ids": self.failed,
                        "setup_errors": self.setup_errors, "test_outcomes": self.test_outcomes,
                        "collected_ids": sorted(self.collected_ids), "omitted_ids": sorted(self.omitted_ids),
                        "rootdir": self.rootdir, "messages": self.messages,
+                       "environment_observations": records["environment_observations"],
                        "os_errors": sorted(self.os_errors), "missing_modules": sorted(self.missing_modules),
                        "not_found_ids": sorted(self.not_found_ids),
                        "collection_stopped": self.collection_stopped}
             if self.subtests:
                 payload["subtests"] = self.subtests
-            with open(counted, "w", encoding="utf-8") as handle:
-                json.dump(payload, handle)
+            if records["git_errors"]:
+                payload["git_errors"] = records["git_errors"]
+            with _open(destination, "w", encoding="utf-8") as handle:
+                _dump(payload, handle)
+    del _environment, _capture
 class _Capture:
     @pytest.hookimpl(hookwrapper=True, tryfirst=True)
     def pytest_load_initial_conftests(self, early_config):
@@ -2418,7 +2550,9 @@ class _Loaded:
                 json.dump({"modules": found, "inside": inside, "complete": complete}, handle)
         except Exception:
             pass
-sys.exit(pytest.main(args, plugins=[_Counted(), _Capture(), _Loaded()]))
+_counted = _Counted()
+sys.path[:0] = [p for p in entries if p]
+sys.exit(pytest.main(args, plugins=[_counted, _Capture(), _Loaded()]))
 '''.replace("NETWORK_OFF", repr(SAID["network_off"]))
 _BOOT = confine.CHILD_PRELUDE + _BOOT
 
@@ -3103,6 +3237,11 @@ def _progress(counts: dict[str, int], counted: Path) -> dict:
         raw = _decode_json(counted.read_text(encoding="utf-8"), object_pairs_hook=_report_object)
     except (OSError, ValueError, RecursionError, MemoryError):
         raw = None
+    # Private invocation telemetry is not a new run/reply field. Validate it
+    # separately before handing the unchanged report schema its progress.
+    git_errors = raw.pop("git_errors", {}) if type(raw) is dict else {}
+    if not _report_type(git_errors, {str: {str: str}}):
+        git_errors = {}
     # Progress has no process verdict yet. An incomplete diagnostic reads its
     # dispositions without pretending the process has already failed.
     report = read_report({**raw, "verdict": "incomplete", "said": "", "output": ""} if type(raw) is dict else raw)
@@ -3124,6 +3263,9 @@ def _progress(counts: dict[str, int], counted: Path) -> dict:
             "omitted_ids": found.get("omitted_ids", []),
             "failed_ids": found.get("failed_ids", []), "setup_errors": found.get("setup_errors", {}),
             "rootdir": found.get("rootdir", ""), "failure_messages": found.get("messages", {}),
+            **({"environment_observations": found["environment_observations"]}
+               if report.valid and "environment_observations" in found else {}),
+            **({"git_errors": git_errors} if report.valid and git_errors else {}),
             "os_errors": found.get("os_errors", []),
             "missing_modules": found.get("missing_modules", []), "not_found_ids": found.get("not_found_ids", []),
             "collection_stopped": found.get("collection_stopped"),
@@ -3770,6 +3912,8 @@ def _run(repo: Path, tests: list[str], *, roots: tuple[str, ...], timeout_s: int
                 "source_before": ledger.digest(before), "check_digests": dict(check_digests),
                 "rootdir": _root(repo, tally.get("rootdir") or ""),
                 "failure_messages": tally.get("failure_messages") or {},
+                **({"environment_observations": tally["environment_observations"]}
+                   if "environment_observations" in tally else {}),
                 "os_errors": list(tally.get("os_errors") or []),
                 "missing_modules": list(tally.get("missing_modules") or []),
                 "not_found_ids": list(tally.get("not_found_ids") or []),
@@ -3786,6 +3930,9 @@ def _run(repo: Path, tests: list[str], *, roots: tuple[str, ...], timeout_s: int
     # Both in one folder G6 makes, so a confined run can see where its report goes (pytest creates the report's folder,
     # and checks each folder above it, before writing).
     collection_evidence = _collection_evidence(repo, roots=roots, selections=ids) if collect_only else None
+    from g6.harness import environment_failure
+
+    environment_checks, environment_control = [], {}
     scratch_dir = outside_temp(repo, scratch_dir)
     with confine.run_folder(prefix="g6_repo_run_", dir=scratch_dir, ignore_cleanup_errors=True) as top:
         work, own = Path(top) / "home", Path(top) / "report"
@@ -3843,15 +3990,25 @@ def _run(repo: Path, tests: list[str], *, roots: tuple[str, ...], timeout_s: int
             if isinstance(exc, confine.NotStarted):
                 isolation = confine_not_started(isolation, exc)
             found = result("could_not_start", None, "", [])
-            return {**found, "said": SAID["could_not_start"].format(error=type(exc).__name__)}
+            control = environment_failure.start_failure(exc)
+            return {**found, "said": SAID["could_not_start"].format(error=type(exc).__name__),
+                    "environment_checks": ids if control else [], "environment_control": control}
+        else:
+            output, counts = _output(log), _counts(report, repo, tuple(Path(entry) for entry in entries))
+            progress = _progress(counts or {}, counted)
+            hints = environment_failure.candidates(progress.get("failure_messages") or {}) if not collect_only else {}
+            observed = progress.pop("git_errors", {}) if not collect_only else {}
+            hints.update({node: reading.get("result") for node, reading in observed.items()})
+            environment_checks, environment_control = environment_failure.probe(
+                hints, repository=repo, python=python, work=work, confined=confined, env=child_env(work, network=network),
+                deadline=min(deadline, started + bound) if deadline is not None else started + bound, execute=_bounded,
+                observed=observed)
         finally:
             left = confined.release()   # the run's container profile, after the run
             if left:
                 isolation = {**isolation, "cleanup": left}
-        output, counts = _output(log), _counts(report, repo, tuple(Path(entry) for entry in entries))
         collection = (_read_collection(Path(str(counted) + ".collection.json"), code, repo,
                                        evidence=collection_evidence, python=python) if collect_only else None)
-        progress = _progress(counts or {}, counted)
         seen[:] = _loaded(own / "loaded.json")
         inside_loaded[0] = _loaded_inside(own / "loaded.json")
         if counts is not None:
@@ -3877,6 +4034,7 @@ def _run(repo: Path, tests: list[str], *, roots: tuple[str, ...], timeout_s: int
         return collection
     verdict = _judge(code, counts, output, moved)
     found = {**result(verdict, progress, output, moved),
+             "environment_checks": environment_checks, "environment_control": environment_control,
              "completed": code in (0, 5) and progress.get("expected") is not None
              and progress["expected"] == progress.get("finished")}
     if inside_loaded[0] is not None:
@@ -4726,6 +4884,8 @@ def run_before(change: Change, *, roots: tuple[str, ...] = (), timeout_s: int = 
     ``observer`` optionally captures identity before each actual side's run and takes
     its raw result before comparison can discard it. Observer failures are nonfatal.
     """
+    from g6.harness import environment_failure
+
     bound = max(1, min(int(timeout_s), MAX_TIMEOUT_S))
     started, results = time.monotonic(), {}
     old_path = {new: old for old, new in change.renamed.items()}
@@ -4775,6 +4935,15 @@ def run_before(change: Change, *, roots: tuple[str, ...] = (), timeout_s: int = 
                     whose = base_reading.withheld or ("no_result" if base_reading.of() == "unknown" else "")
                     results[rel] = _not_run_report(reason or OLD_BASELINE_NOT_RUN, baseline=baseline["verdict"],
                                                    baseline_withheld=whose)
+                    if environment_failure.stopped(base_report, old_path.get(rel, rel)):
+                        from g6.context.redact import mask_paths, scrub
+
+                        messages = {**baseline.get("messages", {}), **baseline.get("failure_messages", {})}
+                        failure = "\n".join(message for node, message in messages.items()
+                                            if report_covers(old_path.get(rel, rel), base_report.full(node)))
+                        results[rel].update(environment_checks=[rel], environment_control={
+                            **baseline["environment_control"], "scope": "baseline",
+                            "failure": mask_paths(scrub(" ".join(failure.split())))[:300]})
                     continue
                 remaining = bound - (time.monotonic() - started)
                 if remaining < 1:
@@ -4790,6 +4959,16 @@ def run_before(change: Change, *, roots: tuple[str, ...] = (), timeout_s: int = 
                     reason = results[rel].get("said") or (SAID["collection_error"] if results[rel]["verdict"] == FAILED
                                                          and not results[rel].get("failed_ids") else OLD_BASELINE_NOT_RUN)
                     results[rel] = _not_run_report(reason, baseline=PASSED, patched=results[rel]["verdict"])
+                    if environment_failure.stopped(patch_report, rel):
+                        from g6.context.redact import mask_paths, scrub
+
+                        messages = {**patch_report.data.get("messages", {}),
+                                    **patch_report.data.get("failure_messages", {})}
+                        failure = "\n".join(message for node, message in messages.items()
+                                            if report_covers(rel, patch_report.full(node)))
+                        results[rel].update(environment_checks=[rel], environment_control={
+                            **patch_report.data["environment_control"], "scope": "patch",
+                            "failure": mask_paths(scrub(" ".join(failure.split())))[:300]})
         except (component_process.ExecutionInterrupted, component_process.ContainmentFailure):
             raise
         except (OSError, RepoRefused, CopyNotRun) as exc:
