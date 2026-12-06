@@ -228,6 +228,7 @@ def test_a_run_the_base_left_going_goes_on_to_its_end(tmp_path, monkeypatch):
     with loop._held(folder):
         review_loop._asked(str(rig.repo), TASK, rig.base, folder)
     installed(folder, run, tmp_path)
+    monkeypatch.setattr(loop, "LOOP_S", 10**10)    # the loop's time runs from the record's start, which was long ago
     rig.edit("def double(x):\n    return 2 * x\n")
     got = rig.step()
     # The reply carries the base run's origins, which this test's client was never granted, so over MCP it is withheld
