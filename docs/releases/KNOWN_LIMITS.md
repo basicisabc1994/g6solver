@@ -105,7 +105,7 @@ None. Each must-close finding on code that ships was closed before the tag:
 - `rc030-mustclose#B6`: A caller's proposed check may take an id in the `g6p-` namespace G6's own proposer uses, so
   the two can be attributed to each other. Proposed checks never pass a requirement.
 
-## Completion loop and self-improvement loop (25)
+## Completion loop and self-improvement loop (26)
 
 - `review-l4#3`: Through the plain Codex caller, a Codex usage limit during confirmation ends as a failed case and
   can spend an evaluation. The loop's watched Codex reads the limit and waits.
@@ -151,6 +151,12 @@ None. Each must-close finding on code that ships was closed before the tag:
   the dot, can make the mutation check read the wrong file version. (repair landed, not re-checked)
 - `limit-record-tuple`: A test-run record handed to the reviewer loop in memory with a tuple where JSON has a list
   reads as valid; records that arrive as JSON cannot carry one.
+- `limit-import-contract-stop-review`: Since 0.4.0's Stop review (50c392ae), the completion loop imports
+  g6.mcp.behaviour for reviewed, enforced, identity_of and bound, and through it g6.mcp.consent, which imports the
+  meta-harness (g6.metaharness.schema and g6.metaharness.api). That is one named exception to the import-layer contract
+  "the meta-harness is a layer on top". No behaviour depends on it: the Stop review calls only reviewed, and
+  g6.mcp.consent is imported inside confirm, which the Stop review never calls. The fix, moving those four functions to
+  a module that never reaches g6.mcp.consent, is planned for 0.5.0.
 
 ## Stopping and starting the loop (6)
 
