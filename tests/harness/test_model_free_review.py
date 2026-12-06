@@ -449,6 +449,7 @@ def test_stage_is_off_with_explicit_off(mf, monkeypatch, setting):
 
 def test_stage_off_is_identical_to_070c9285(repo, monkeypatch, mf):
     import ast
+    import copy
     import subprocess
     from pathlib import Path
     from types import SimpleNamespace
@@ -459,6 +460,21 @@ def test_stage_off_is_identical_to_070c9285(repo, monkeypatch, mf):
     now = time.monotonic()
     monkeypatch.setattr(patch_review, "time", SimpleNamespace(monotonic=lambda: now))
     monkeypatch.setattr(patch_review, "uuid", SimpleNamespace(uuid4=lambda: UUID(int=1)))
+    # Both reviews call the one change-map helper alike, and its time budget is spent on the real clock: change_map
+    # measures it against a deadline set on the stand-in clock above, so the time since `now`, the first review's
+    # included, was charged to the second review's map, which then ran out on a slow runner where the first's did not
+    # (Linux CI); and repo_tests.within gives the map two real seconds in each review. Each review gets the one map,
+    # made once, for the same request.
+    maps = []
+    neighbourhood = patch_review._change_neighbourhood
+
+    def made_once(*args, **kwargs):
+        if not maps:
+            maps.append(((args, kwargs), neighbourhood(*args, **kwargs)))
+        assert (args, kwargs) == maps[0][0]
+        return copy.deepcopy(maps[0][1])
+
+    monkeypatch.setattr(patch_review, "_change_neighbourhood", made_once)
     (repo / "calc.py").write_text("def add(a, b):\n    return a + b\n")
     recorder = Recorded(monkeypatch, default=result(["test_calc.py::test_add", "test_calc.py::test_negative"]))
     monkeypatch.setattr(mf, "derive", lambda *a, **kw: pytest.fail("disabled probe derivation"))
