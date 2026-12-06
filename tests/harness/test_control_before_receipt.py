@@ -183,14 +183,26 @@ def test_a_check_that_passes_then_fails_when_run_again_is_not_counted_and_the_re
     assert [r["status"] for r in got["assessment"]["requirements"]] == ["passed_on_stated_checks"] * 2
 
 
+def _identities_apart(value):
+    """``value`` without each run's custody receipt: the id of one execution's record in G6's store (0.5.0 custody),
+    new for every run as an execution id is, so two reviews never share one. It decides nothing itself."""
+    if isinstance(value, dict):
+        return {k: _identities_apart(v) for k, v in value.items() if k != "custody_receipt"}
+    if isinstance(value, list):
+        return [_identities_apart(v) for v in value]
+    return value
+
+
 def _decided(got) -> dict:
     assessment = got["assessment"]
     scope = {k: v for k, v in assessment["scope"].items() if k != "seconds"}
-    return {"completion_state": got["completion_state"], "warning_card": got["warning_card"],
-            "evidence": got["evidence"], "outcome": assessment["outcome"], "reasons": assessment["reasons"],
-            "requirements": assessment["requirements"], "unknowns": assessment["unknowns"],
-            "next_actions": assessment["next_actions"], "scope": scope, "completion": assessment["completion"],
-            "merge": got["merge"], "gate": got["gate"]}
+    assert all(run.get("custody_receipt") for run in scope["checks_run"]), scope["checks_run"]
+    return _identities_apart({
+        "completion_state": got["completion_state"], "warning_card": got["warning_card"],
+        "evidence": got["evidence"], "outcome": assessment["outcome"], "reasons": assessment["reasons"],
+        "requirements": assessment["requirements"], "unknowns": assessment["unknowns"],
+        "next_actions": assessment["next_actions"], "scope": scope, "completion": assessment["completion"],
+        "merge": got["merge"], "gate": got["gate"]})
 
 
 @pytest.mark.parametrize("again", [[result([ADD, NEGATIVE])], [result([ADD], [NEGATIVE])]], ids=["passes", "fails"])
