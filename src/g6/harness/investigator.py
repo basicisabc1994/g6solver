@@ -1259,7 +1259,9 @@ def _admit(workspace, before, after, report, number, seen_ids, seen_paths, roots
         if manifest.stat().st_size > MAX_MANIFEST_BYTES:
             refuse("manifest exceeds byte limit")
             return [], False
-        raw = json.loads(manifest.read_text(encoding="utf-8"))
+        from g6.core.decoder_limits import json_value
+
+        raw = json_value(manifest.read_text(encoding="utf-8"))
         if not isinstance(raw, list) or len(raw) > MAX_PROBES:
             refuse("probes.json must be a bounded array of Probe records")
             return [], False

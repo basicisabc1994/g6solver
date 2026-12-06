@@ -121,6 +121,14 @@ def task_source(repo, text, item="task", *, review=False):
     return cloud.Source.text(scope, item, text)
 
 
+def _granted(scope: str, provider: str) -> bool:
+    """The person's grant of ``scope`` to ``provider``; a sharing state G6 cannot read grants nothing."""
+    try:
+        return cloud.is_granted(scope, provider)
+    except (RecursionError, MemoryError):
+        return False
+
+
 def review_scopes():
     capture = cloud.calling_capture()
     args = capture.client_arguments if capture is not None else None
@@ -134,7 +142,7 @@ def default_critic():
     scopes = review_scopes()
     if (not provider or not scopes or not _enabled()
             or (keys.read().get("G6_LOOP_CRITIC") or "").strip().lower() in ("off", "none")
-            or not all(cloud.is_granted(scope, provider) for scope in scopes)):
+            or not all(_granted(scope, provider) for scope in scopes)):
         return None
     caller = consent.guard(host_models.CALLERS[HOSTS[provider]](timeout=600))
     try:
@@ -151,7 +159,7 @@ def investigator_factory(provider: str, caller=None):
     scopes = review_scopes()
     if (provider != other_provider(_client()) or provider not in HOSTS or not scopes or not _enabled()
             or (keys.read().get("G6_LOOP_CRITIC") or "").strip().lower() in ("off", "none")
-            or not all(cloud.is_granted(scope, provider) for scope in scopes)):
+            or not all(_granted(scope, provider) for scope in scopes)):
         return None
     caller = default_critic() if caller is None else caller
     if caller is None:
@@ -173,7 +181,7 @@ def consent_notice() -> str:
         return ("Independent review is off (G6_LOOP_CRITIC in the person's key file). "
                 "Remove that override to turn it on within the person's repository review grant.")
     scopes = review_scopes()
-    missing = [scope for scope in scopes if not cloud.is_granted(scope, provider)]
+    missing = [scope for scope in scopes if not _granted(scope, provider)]
     notice = cloud.suspension_notice(provider)
     instruction = (f'call g6_cloud_grant(source="{scopes[0]}", provider="{provider}") '
                    "and let the person answer in the client's dialog" if scopes else
