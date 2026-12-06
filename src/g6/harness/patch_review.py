@@ -107,6 +107,8 @@ requirement and never gives ``defect_detected`` or ``test_integrity_compromised`
 change gives a reason with stage ``evidence`` (so at most ``insufficient_evidence``) and its reproduction in the next
 actions. A reason says what the check found in G6's own words; what the check printed or failed with, which is the
 caller's text, stays in ``assessment.completion``. Where no operating-system boundary can confine those runs the review is refused, whatever the person allowed.
+A proposed check's competing ``explanations`` are read against its result in ``assessment.explanations``
+(``g6.harness.discriminate``: consistent with, never the cause), deciding no other field.
 
 Optional ``template_instances`` (``g6.harness.verification_templates``): instances of G6's reviewed templates, each
 naming a requirement, an intent and bindings that are data (dotted names G6 finds in the files, JSON literals), counted
@@ -681,17 +683,17 @@ def _inputs(task, claim, tests, sources, timeout_s, requirements, intent=None, p
         from g6.harness import verification_search, verification_templates   # only for template instances
         try:
             # G6's proposer names its instances in g6p-; a caller's may not take that namespace (rc030-mustclose#B6).
-            # The low-level parser admits it for G6's own instances, so the caller's are refused here, raw and as
-            # validated, before anything runs.
+            # The low-level parser refuses it too unless G6's own proposer sets _proposer (lead ruling R1, any case);
+            # the caller's are refused here first, raw and as validated, before anything runs.
             if isinstance(template_instances, (list, tuple)):
                 for index, item in enumerate(template_instances):
                     data = item.model_dump() if isinstance(item, verification_templates.TemplateInstance) else item
                     if verification_search.proposer_id(data.get("id") if isinstance(data, dict) else None):
-                        raise ValueError(f"template_instances.{index}: proposed check ids must be unique")
+                        raise ValueError(f"template_instances.{index}: {verification_search.PROPOSER_ID}")
             instances = verification_templates.template_instances(template_instances, assessed)
             for index, one in enumerate(instances):
                 if verification_search.proposer_id(one.id):
-                    raise ValueError(f"template_instances.{index}: proposed check ids must be unique")
+                    raise ValueError(f"template_instances.{index}: {verification_search.PROPOSER_ID}")
         except ValueError as exc:
             refused = bad(str(exc))
             refused.help = getattr(exc, "help", "")
@@ -1194,6 +1196,15 @@ def review_patch(repo: str | Path, *, task: str, requirements: list[dict] | None
                 placed = verification_search.placements(root, proposed)
             except ValueError as exc:
                 raise _Refused("G6_E_INPUT_VALIDATION", str(exc)) from exc
+            # Capture independently of prediction presence. An unavailable capture leaves an ordinary run unbound;
+            # a copy that disagrees with captured bytes is refused for plain and predicted checks alike.
+            if not isinstance(before, verification_search.ExecutionSnapshot):
+                try:
+                    before = verification_search.bind_execution(change, before, deadline=deadline)
+                except LETS_THROUGH:
+                    raise
+                except (OSError, repo_tests.CopyNotRun, repo_tests.RepoRefused):
+                    pass  # Unbound bytes decide no explanation; preserve the ordinary assessment.
         from g6.harness import model_free_probes
 
         # Rule 11: only a normative requirement is assessed; the others are listed, and their checks never run.
@@ -2056,6 +2067,16 @@ def _assess(root, change, stated, ids, stated_ids, norm, before, artifact, task,
                                  "again": again, "observed": observed,
                                  **({"investigation": investigation} if investigation else {})},
                   confirmed=(confirmed, enforced) if confirmed is not None else None)
+    if any(one.explanations for one in proposed):
+        from g6.harness import discriminate, verification_search
+
+        clean = final is not None and not any(r["stage"] == "integrity" for r in reply["assessment"]["reasons"])
+        ran = {id(check): activity for check, activity in (search.checked if search is not None else ())}
+        reply["assessment"]["explanations"] = [discriminate.read(
+            one.explanations, ran.get(id(one), {}).get("result", "error"), check=one.id,
+            requirement=one.requirement_id, intent=one.intent,
+            attributable=clean and verification_search.attributed(ran.get(id(one), {}), artifact))
+            for one in proposed if one.explanations]
     if reuse_checks:
         outcome_history.disclose(reply, root)
     return reply

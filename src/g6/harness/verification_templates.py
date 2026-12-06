@@ -1591,11 +1591,12 @@ def _refused_bindings(where: str, template: str, bindings: Any, exc: ValidationE
     return BindingsRefused(message + ("; " + "; ".join(named) if named else ""), bindings_help(template, bindings))
 
 
-def template_instances(value, requirement_ids) -> list[TemplateInstance]:
+def template_instances(value, requirement_ids, *, _proposer: bool = False) -> list[TemplateInstance]:
     """``value`` as the review's template instances, or a ``ValueError`` that names the instance and what is wrong:
     each names a template of ``TEMPLATES`` and a requirement of the review (``requirement_ids``), declares an intent the
     template takes, and holds bindings that are JSON data its bindings model accepts. A request's instance cannot set
-    ``provenance``; a ``TemplateInstance`` built by G6's own code keeps its own."""
+    ``provenance``; a ``TemplateInstance`` built by G6's own code keeps its own. ``_proposer`` is set only by G6's own
+    proposer after it assigns its own ids, never from a request."""
     from g6.core.external_data import PlainTextLimit, plain_text
     if not isinstance(value, (list, tuple)):
         raise ValueError("template_instances must be a list of {id, template, requirement_id, intent, bindings}")
@@ -1627,8 +1628,8 @@ def template_instances(value, requirement_ids) -> list[TemplateInstance]:
         definition = REGISTRY.get(one.template)
         if definition is None:
             raise ValueError(f"{where}: template must be one of {', '.join(sorted(REGISTRY))}")
-        if vs.reserved_id(one.id):
-            raise ValueError(f"{where}: {vs.RESERVED_ID}")
+        if vs.reserved_id(one.id, _proposer=_proposer):
+            raise ValueError(f"{where}: {vs.reserved_message(one.id)}")
         if one.intent not in definition.intents:
             raise ValueError(f"{where}: {one.template} checks that behaviour is kept: its intent is preserve")
         problem = literal_problem(one.bindings)

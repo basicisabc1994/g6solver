@@ -74,6 +74,10 @@ The stages, each reported in ``mechanisms`` as run or skipped, with why:
 The library route offers only registered, non-sensitive operations whose templates passed the door and operation
 checks. Several considered operations may be offered as ``g6.invoke`` calls. A blockless component gets no library
 candidate. These rank after MCP calls, take at most ``LIBRARY_SLOTS``, and are never ``next``.
+
+In phase ``diagnose``, or after ``defect_detected``, review templates add one proposed check with competing
+explanations predicting different classifications. The review reads "consistent with", never the cause;
+diagnosis adds no ranking rule or model call.
 """
 from __future__ import annotations
 from g6.core.semantic import scoped
@@ -823,6 +827,20 @@ def _validate(entry: dict[str, Any], call: dict[str, Any]) -> tuple[bool, list[s
     return found, [] if found else [f"the skill has no section {call['section']}"]
 
 
+def _discriminate() -> Any:
+    from g6.harness import discriminate
+
+    return discriminate
+
+
+def _reviews(call: Any) -> bool:
+    return isinstance(call, dict) and call.get("tool") == "g6_review_patch"
+
+
+def _discriminating(call: dict[str, Any]) -> dict[str, Any]:
+    return {"tool": call["tool"], "arguments": {**call["arguments"], **copy.deepcopy(_discriminate().TEMPLATE)}}
+
+
 #: At most this many checked library forms, ranked after MCP calls and never ``next``.
 LIBRARY_SLOTS = 2
 _PERSONS_OWN = ("This op is sensitive. The person decides whether to allow it themselves. "
@@ -1179,11 +1197,18 @@ def _select(task: str, phase: str, last_outcome: str, considering: Any, limit: i
                             "added the discovery fallback" if fallback_added else
                             "discovery already ranked, no route list, no free slot, or discovery absent from the corpus")
 
+    diagnosing = phase == "diagnose" or seen["word"] == "defect_detected"
+    if diagnosing and remedy is not None and _reviews(remedy["call"]):
+        remedy["call"] = _discriminating(remedy["call"])
+        remedy["action"] += " " + _discriminate().SAY
+
     # 6. validation
     candidates = []
     for key in chosen:
         entry = entries[key]
         call = remedy["call"] if key == first else entry["call"]
+        if diagnosing and _reviews(call) and key != first:
+            call = _discriminating(call)
         by = ["remedy"] if key == first else list(ranked_by.get(key, []))
         if key == fallback and fallback_added:
             by.append("fallback")
@@ -1193,7 +1218,9 @@ def _select(task: str, phase: str, last_outcome: str, considering: Any, limit: i
         candidate = {"id": key, "kind": entry["kind"], "call": call, "establishes": entry["establishes"],
                      "not_established": entry["not_established"], "needs": entry["needs"], "cost": entry["cost"],
                      "ranked_by": by, "score": round(scores.get(key, 0.0), 3), "validated": valid, "issues": issues,
-                     "fill": _holes(call) if entry["kind"] == "tool" else
+                     "fill": list(dict.fromkeys([*_holes(call), *_discriminate().FILL]))
+                     if diagnosing and _reviews(call) else
+                     _holes(call) if entry["kind"] == "tool" else
                      list(entry.get("fill", ())) if call == entry["call"] and entry["kind"] == "op" else [],
                      "allowed_by_default": not entry["needs"]["sensitive"], "acts": acting[key]}
         if entry["kind"] == "op":
@@ -1209,7 +1236,10 @@ def _select(task: str, phase: str, last_outcome: str, considering: Any, limit: i
                               "check and a run as given through g6_invoke, made when the corpus was built from "
                               "shipped code; a Python form names only what the corpus lists"
                               + (f" ({len(library)} offered, after every call over MCP, never next)" if library
-                                 else "")})
+                                 else "")
+                              + ("; in diagnosis, each review template adds a check whose competing explanations "
+                                 "predict different results" if diagnosing and any(_reviews(c["call"])
+                                                                                  for c in candidates) else "")})
 
     # the op whose outcome last_outcome reports (the reply's own component and op) is never next again
     reported = f"op:{seen['component']}.{seen['op']}" if seen["component"] and seen["op"] else ""
@@ -1228,7 +1258,12 @@ def _select(task: str, phase: str, last_outcome: str, considering: Any, limit: i
         # a call that acts outside G6 is never next: the scheduler's pick only when it does not act
         pick = first or (scheduled if scheduled in open_ else "") or open_[0]
         found = next(c for c in candidates if c["id"] == pick)
-        nxt = {"id": pick, "call": found["call"], "tell_person": False, "say": _fill_say(found),
+        if diagnosing and _reviews(found["call"]):
+            # Current placeholder guidance remains, followed by the nested diagnosis fields.
+            say = _fill_say({**found, "fill": _holes(found["call"])}) + " " + _discriminate().SAY
+        else:
+            say = _fill_say(found)
+        nxt = {"id": pick, "call": found["call"], "tell_person": False, "say": say,
                "validated": found["validated"], "fill": found["fill"],
                "why": "remedy " + remedy["key"] if pick == first else why if pick == scheduled else
                "the first candidate that does not act outside G6"

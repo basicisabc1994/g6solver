@@ -666,7 +666,7 @@ class Proposer:
             return
         ident = f"g6p-{template.split('.')[0]}-{len(self.found.instances) + 1}"
         try:
-            [one] = vt.template_instances([{"id": ident, "template": template, **item}], self.ids)
+            [one] = vt.template_instances([{"id": ident, "template": template, **item}], self.ids, _proposer=True)
         except ValueError as exc:
             self._refused(template, item["requirement_id"], f"its instance was refused: {exc}"[:400])
             return

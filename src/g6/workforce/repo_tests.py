@@ -5261,7 +5261,7 @@ OLD_TEST_LIMIT = "the safety ceiling of {n} old test files was reached (bounds e
 
 def run_at_base(change: Change, tests: list[str], *, roots: tuple[str, ...] = (), timeout_s: int = DEFAULT_TIMEOUT_S,
                 network: bool = False, overlay: dict[str, str] | None = None, require_isolation: bool = False,
-                receipt: bool = False) -> dict:
+                receipt: bool = False, _execution_snapshot: dict | None = None) -> dict:
     """``tests`` (files, folders or ``file::test`` ids) as they are now, run against the base commit's code: in a copy
     (``repository_copy``, with its caps), every file the change touched is put back as it was at the base commit
     (``_base_revision``) except the files and folders ``tests`` name, which keep their text now. A check that passes
@@ -5269,19 +5269,34 @@ def run_at_base(change: Change, tests: list[str], *, roots: tuple[str, ...] = ()
     the copied run gets its own digest-bound receipt for outcome learning, never one for the original artifact.
     An explicit ``not_run`` report when the copy or the run
     could not be made. ``overlay`` ({path: text}) adds files to the copy only, as ``repository_copy``'s ``before``
-    does; ``require_isolation`` refuses a run no backend confines (``_run``), and that refusal is raised, not returned."""
+    does; ``require_isolation`` refuses a run no backend confines (``_run``), and that refusal is raised, not returned.
+    ``_execution_snapshot`` privately receives the base copy's files only when the run's starting digest agrees;
+    a failed capture leaves it empty and never changes the ordinary run or its report."""
     bound = max(1, min(int(timeout_s), MAX_TIMEOUT_S))
     deadline = time.monotonic() + bound
+    if _execution_snapshot is not None:
+        _execution_snapshot.clear()
     try:
         keep = frozenset(inside(change.repo, test, "test").partition("::")[0].rstrip("/") for test in tests)
         report: dict = {}
         with repository_copy(change.repo, deadline=deadline, before=overlay, report=report,
                              base=change.base_commit) as copy:
             with _base_revision(change, copy, deadline, keep=keep, materialised=report.get("links_materialised")):
-                return _run(copy, tests, roots=roots, timeout_s=bound, network=network, copied=True,
-                            python=interpreter(change.repo), scratch_dir=copy.parent, deadline=deadline,
-                            require_isolation=require_isolation, links=report, receipt=receipt,
-                            _receipt_repository=change.repo, observe=True)
+                captured = None
+                if _execution_snapshot is not None:
+                    try:
+                        captured = _copy_snapshot(copy, deadline=deadline)
+                    except (component_process.ExecutionInterrupted, component_process.ContainmentFailure):
+                        raise
+                    except (OSError, ValueError, RepoRefused):
+                        pass  # no attribution; the ordinary run is still made
+                ran = _run(copy, tests, roots=roots, timeout_s=bound, network=network, copied=True,
+                           python=interpreter(change.repo), scratch_dir=copy.parent, deadline=deadline,
+                           require_isolation=require_isolation, links=report, receipt=receipt,
+                           _receipt_repository=change.repo, observe=True)
+                if captured is not None and ran.get("source_before") == ledger.digest(captured):
+                    _execution_snapshot.update(captured)
+                return ran
     except (component_process.ExecutionInterrupted, component_process.ContainmentFailure):
         raise
     except (OSError, RepoRefused, CopyNotRun) as exc:
