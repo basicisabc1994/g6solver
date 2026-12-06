@@ -61,7 +61,7 @@ def assert_inventory(source, expected, only=None):
 
 def test_every_return_path_is_named_and_an_unnamed_branch_fails():
     root = Path(__file__).resolve().parents[2]
-    inventory = json.loads(Path(__file__).with_name('reply_paths.json').read_text())
+    inventory = json.loads(Path(__file__).with_name('reply_paths.json').read_text(encoding='utf-8'))
     for path, expected in inventory.items():
         only = ({'reviewed', 'bound'} if path.endswith('/behaviour.py') else
                 {'g6_review_patch'} if path.endswith('/__init__.py') else None)
