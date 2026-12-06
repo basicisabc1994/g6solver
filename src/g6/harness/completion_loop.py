@@ -2015,7 +2015,10 @@ def _unconfined_again(repo: str | Path, base: str, state: dict) -> bool:
         return False
     try:
         root = repo_tests.checked_repo(repo)
-        return read == digest(repo_tests.diff_text(repo_tests.change(root, base))) and not proposer.boundary(root)
+        if read != digest(repo_tests.diff_text(repo_tests.change(root, base))) or proposer.boundary(root):
+            return False
+        # The probe can wait while an editor changes tracked files or adds new ones.
+        return read == digest(repo_tests.diff_text(repo_tests.change(root, base)))
     except (component_process.ExecutionInterrupted, component_process.ContainmentFailure):
         raise
     except (OSError, ValueError):     # a RepoRefused is a ValueError
@@ -2114,6 +2117,8 @@ def _advance_inner(repo: str | Path, task: str, base: str, session: Path, scout:
                        "No reviewer loop ran; loop ending: untested.\n"
                        + (NOT_APPROVED if _scouts_chosen() else NOT_ON).format(path=path))
             state["reviewed"] = reviewed
+            # Record the confined read without its retry marker before _finish can be interrupted.
+            _save(session, state)
             _finish(session, state, report, ending="untested", patch=reviewed)
             return Step(STOP, note=report, ending="untested")
         critic = critic or critic_host()
