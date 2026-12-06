@@ -515,11 +515,15 @@ def test_d2_usage_first_claude_round_reaches_only_the_recorded_host(kit, disk, m
                                                                      tmp_path):
     from g6.self_maintenance import usage  # noqa: F401
     from g6.core import cloud_consent as cloud, host_models
-    monkeypatch.setenv("G6_HOME", str(tmp_path / "tmp" / (disk.name + "-consent-home")))
+    home = tmp_path / "tmp" / (disk.name + "-consent-home")
+    monkeypatch.setenv("G6_HOME", str(home))
     monkeypatch.delenv("G6_DISABLE_LLM", raising=False)
     program = disk / "stand-in-host.exe"
     program.write_text("", encoding="utf-8")
     monkeypatch.setenv("G6_CLAUDE", str(program))
+    # G6_CLAUDE names the program only beside the person's matching key-file provider line (host_models.locate, 3ebfeecf)
+    home.mkdir(parents=True, exist_ok=True)
+    (home / ".env").write_text("G6_LLM_PROVIDER=claude_code\n", encoding="utf-8")
     sent, errors = [], []
     describe = inv._exception
     def observed_exception(stage, exc):

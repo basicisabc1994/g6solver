@@ -124,7 +124,7 @@ def test_g6_scout_loop_keeps_observed_probes_and_boundary(monkeypatch):
     from pathlib import Path
     from g6.harness import completion_loop
 
-    monkeypatch.setattr(completion_loop, "_final_review", lambda *args: "THE REVIEW")
+    monkeypatch.setattr(completion_loop, "_final_review", lambda *args, **kwargs: "THE REVIEW")
     report = completion_loop._report(Path("."), "sum", "base", {
         "rounds": [{"tree": None, "failing": ["probe.py::test_sum"]}], "ran": {"scout": 1},
         "late": "no earlier hook", "boundary": "synthetic-unit-fixture",
@@ -150,7 +150,7 @@ def test_internal_patch_review_observations_do_not_need_gate_receipts():
 
     run = _record(1, "stated checks and extra tests", ["probe.py::test_sum"],
                   {"verdict": "passed", "passed": 1})
-    reply = _reply(SimpleNamespace(base_commit="base", files=[]), [], [], [], [run], [], [], {}, {}, [],
+    reply = _reply(SimpleNamespace(repo="repo", base_commit="base", files=[]), [], [], [], [run], [], [], {}, {}, [],
                    "artifact", "sum", {}, time.monotonic())
     assessment = reply["assessment"]
     assert assessment["scope"]["checks_run"][0]["evidence_status"] == "observed_by_g6"
