@@ -198,9 +198,20 @@ def _receipt(monkeypatch, tmp_path, raw):
     return receipt_store.counts_as_pass(body)
 
 
+def _custody(monkeypatch, tmp_path, raw):
+    """Host-store per-check evidence uses the same total report and loading decision."""
+    from g6.workforce.custody_runs import observation
+
+    (tmp_path / "test_calc.py").write_text("def test_add(): pass\n", encoding="utf-8")
+    observed = observation(tmp_path, {}, {}, [NODE], raw)
+    return observed is not None and observed["checks"][NODE]["result"] in ("pass", "fail")
+
+
 #: Every place that states something of a run, with the sides it states (a pass, a failure) and the fields its clean
 #: report needs beyond the common ones.
 ROWS = {
+    # no loading fields of its own: the plant "one loading field without the other" must be able to leave one out
+    "a host custody observation": (_custody, ("pass", "fail"), {}),
     "the stated checks' run": (_stated, ("pass", "fail"), {}),
     "another run that observed a stated check": (_observed, ("pass", "fail"), {}),
     "the run at the base commit as a control": (_control, ("fail",), {}),
@@ -330,6 +341,8 @@ CLASSIFIED = {
     ("harness/session_frame.py", "record_check"): "not a run report: the self-view's record of one run, the verdict "
                                                   "from the one reader beside the runner's own completed, degraded "
                                                   "and changed flags; decides no pass, failure or requirement",
+    # evidence custody (0.5.0, ported from claude/evidence-custody): the producer's per-check observation
+    ("workforce/custody_runs.py", "observation"): "a host custody observation",
     # the reader itself, and the producer
     ("workforce/repo_tests.py", "read_report"): "the one reader: decides every state from the whole report",
     ("workforce/repo_tests.py", "of"): "the reading's statement for a check, with whose code ran",

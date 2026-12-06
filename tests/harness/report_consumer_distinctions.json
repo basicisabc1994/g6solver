@@ -3,6 +3,7 @@
   "consumers": {
     "harness/patch_review.py": {
       "_assess": [
+        "custody_receipt",
         "receipt",
         "receipt_error",
         "receipt_withheld",
@@ -37,10 +38,12 @@
       "_on_base": [
         "baseline",
         "baseline_withheld",
+        "custody_receipt",
         "failed_ids",
         "output",
         "patched",
         "said",
+        "source_before",
         "verdict"
       ],
       "_patch_imports_missing": [
@@ -48,6 +51,7 @@
         "output"
       ],
       "_record": [
+        "custody_receipt",
         "failed",
         "generated_copied",
         "generated_left_out",
@@ -60,6 +64,7 @@
         "receipt",
         "said",
         "seconds",
+        "source_before",
         "submodules_not_hashed",
         "verdict"
       ],
@@ -71,6 +76,7 @@
         "repo_env"
       ],
       "_run_again": [
+        "custody_receipt",
         "receipt",
         "seconds",
         "source_before",
@@ -264,6 +270,20 @@
       "shadowed": [
         "loaded_complete",
         "loaded_outside"
+      ]
+    },
+    "workforce/custody_runs.py": {
+      "observation": [
+        "isolation"
+      ],
+      "observe_copy": [
+        "isolation"
+      ],
+      "run_environment": [
+        "env_set_by_g6",
+        "isolation",
+        "python",
+        "repo_env"
       ]
     }
   },
@@ -545,7 +565,8 @@
         "harness/patch_review.py:_reply",
         "harness/verification_search.py:reading",
         "harness/verification_search.py:reproduce",
-        "algorithm_design/autonomous.py:_observed"
+        "algorithm_design/autonomous.py:_observed",
+        "workforce/custody_runs.py:run_environment"
       ],
       "type": "<class 'str'>",
       "constraint": "text only"
@@ -579,7 +600,9 @@
         "harness/verification_search.py:reading",
         "harness/verification_search.py:_run_check",
         "algorithm_design/autonomous.py:_observed",
-        "workforce/receipt_store.py:_record_observation"
+        "workforce/receipt_store.py:_record_observation",
+        "harness/patch_review.py:_record",
+        "harness/patch_review.py:_on_base"
       ],
       "type": "<class 'str'>",
       "constraint": "text only"
@@ -669,7 +692,8 @@
       "meaning": "how the run was made, never what a test did",
       "consumers": [
         "harness/patch_review.py:_reply",
-        "workforce/receipt_store.py:_body"
+        "workforce/receipt_store.py:_body",
+        "workforce/custody_runs.py:run_environment"
       ],
       "type": "[<class 'str'>]",
       "constraint": "text members; os_errors annotate recorded failures"
@@ -705,7 +729,8 @@
       "meaning": "how the run was made, never what a test did",
       "consumers": [
         "harness/patch_review.py:_reply",
-        "workforce/receipt_store.py:_body"
+        "workforce/receipt_store.py:_body",
+        "workforce/custody_runs.py:run_environment"
       ],
       "type": "{<class 'str'>: <class 'str'>}",
       "constraint": "text keys and values"
@@ -778,7 +803,10 @@
         "bundles/agent_change.py:run",
         "workforce/bench.py:_in_place",
         "algorithm_design/autonomous.py:_observed",
-        "workforce/receipt_store.py:_record_observation"
+        "workforce/receipt_store.py:_record_observation",
+        "workforce/custody_runs.py:run_environment",
+        "workforce/custody_runs.py:observation",
+        "workforce/custody_runs.py:observe_copy"
       ],
       "type": "{'backend': (<class 'str'>, <class 'NoneType'>), 'why': <class 'str'>, 'network': <class 'bool'>, 'container': (<class 'str'>, <class 'NoneType'>), 'profile': (<class 'str'>, <class 'NoneType'>), 'warning': <class 'str'>, 'allowed_by': <class 'str'>, 'cleanup': <class 'str'>}",
       "constraint": "known typed fields, backend required"
@@ -874,6 +902,17 @@
       ],
       "type": "{<class 'str'>: <class 'str'>}",
       "constraint": "text keys and values; only complete telemetry attributes loading; absent telemetry is unknown"
+    },
+    "custody_receipt": {
+      "meaning": "host-store identity of per-check observations; ingestion resolves it before counting",
+      "consumers": [
+        "harness/patch_review.py:_assess",
+        "harness/patch_review.py:_on_base",
+        "harness/patch_review.py:_record",
+        "harness/patch_review.py:_run_again"
+      ],
+      "type": "<class 'str'>",
+      "constraint": "text identity only; an empty or unresolved identity supplies no authority"
     }
   },
   "values": {
@@ -919,7 +958,8 @@
     "output/failure_messages/os_errors": "missing id and collection error text; assertion vs access-error diagnostics; observation output",
     "source_before/receipt": "absent vs present; exact snapshot digest and stored receipt identity",
     "copy_annotations": "absent/empty vs entries: forward observed omissions/hashes and withheld receipt reason",
-    "ordered_raw_failed_ids": "replay detail reads only failed_ids, in emission order and without rootdir qualification; phase evidence uses qualified identities and the failure union"
+    "ordered_raw_failed_ids": "replay detail reads only failed_ids, in emission order and without rootdir qualification; phase evidence uses qualified identities and the failure union",
+    "custody_receipt": "absent/empty vs a host-store identity: transport only; exact execution, control and reference resolution precedes authority"
   },
   "internal_tallies": {
     "_judge": [

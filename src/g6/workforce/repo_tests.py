@@ -437,6 +437,9 @@ for _name in ("seconds",):
 for _name in ("python", "interpreter_source", "command", "source_before", "receipt", "receipt_withheld",
               "receipt_error", "baseline", "patched", "baseline_withheld"):
     REPORT_FIELDS[_name] = ReportField(str, "", "execution or receipt annotation", "text only")
+REPORT_FIELDS["custody_receipt"] = ReportField(
+    str, "", "host-store identity of the run's per-check custody observation (g6.workforce.custody_runs)",
+    "text identity only; ingestion resolves it in G6's own store, and an empty or unresolved one supplies no authority")
 for _name in ("changed", "os_errors", "import_path", "env_set_by_g6", "ignored_loadable"):
     REPORT_FIELDS[_name] = ReportField([str], [], "execution identity listing", "text members; os_errors annotate recorded failures")
 REPORT_FIELDS["changed"] = ReportField([str], [], "files that changed under the run",
@@ -4098,7 +4101,7 @@ def _run(repo: Path, tests: list[str], *, roots: tuple[str, ...], timeout_s: int
          mutant: tuple[str, str] | None = None, copied: bool = False, python: str = "",
          scratch_dir: Path | None = None, deadline: float | None = None, receipt: bool = False,
          require_isolation: bool = False, links: dict | None = None, observation: dict | None = None,
-         collect_only: bool = False, _receipt_repository: Path | None = None) -> dict:
+         collect_only: bool = False, _receipt_repository: Path | None = None, observe: bool = False) -> dict:
     """The shared execution path; only old-test replay uses a copy without git metadata. ``require_isolation``: a run
     no backend confines is refused (``G6_E_ISOLATION_UNAVAILABLE``) before it starts, even where the person allowed
     unconfined runs (verification search's proposed checks). ``links``: what the copy (``repository_copy``'s
@@ -4333,15 +4336,30 @@ def _run(repo: Path, tests: list[str], *, roots: tuple[str, ...], timeout_s: int
                                              for where in list(elsewhere.values())[:5])))
             return found
         try:
+            from g6.workforce.custody_runs import observation   # evidence custody: what this run observed, per check
+
+            observed = observation(repo, before, after, ids, found)
             body = receipt_store._body(
                 started_at=began, finished_at=datetime.now(timezone.utc).isoformat(timespec="milliseconds"),
                 before=before, after=after, base_commit=head, python=python, requested=ids, found=found,
-                ignored=scan.other)
+                ignored=scan.other, observed=observed)
             found["receipt"] = receipt_store._record(body, learning=_learning_binding(
                 found, ids, repository=receipt_repository, check_digests=check_digests))
+            found["custody_receipt"] = found["receipt"] if observed is not None else ""
+        except (component_process.ExecutionInterrupted, component_process.ContainmentFailure):
+            raise
         except (OSError, ValueError) as exc:
             found["receipt_error"] = (f"the test receipt could not be recorded ({type(exc).__name__}); if the store is "
                                       f"unreadable, move it aside ({receipt_store.RECOVERY})")
+    if observe and copied and "custody_receipt" not in found:   # a copied run G6 ran: custody without a test receipt
+        from g6.workforce.custody_runs import observe_copy
+
+        try:
+            found["custody_receipt"] = observe_copy(repo, before, after, ids, found)
+        except (component_process.ExecutionInterrupted, component_process.ContainmentFailure):
+            raise
+        except (OSError, ValueError):
+            found["custody_receipt"] = ""
     return found
 
 
@@ -5263,7 +5281,7 @@ def run_at_base(change: Change, tests: list[str], *, roots: tuple[str, ...] = ()
                 return _run(copy, tests, roots=roots, timeout_s=bound, network=network, copied=True,
                             python=interpreter(change.repo), scratch_dir=copy.parent, deadline=deadline,
                             require_isolation=require_isolation, links=report, receipt=receipt,
-                            _receipt_repository=change.repo)
+                            _receipt_repository=change.repo, observe=True)
     except (component_process.ExecutionInterrupted, component_process.ContainmentFailure):
         raise
     except (OSError, RepoRefused, CopyNotRun) as exc:

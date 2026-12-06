@@ -169,6 +169,9 @@ def assert_parity(raw, *, case="complete", completion_evidence=None):
         assert rt.read_report(raw).wire() == raw
     before = reading(old_review, old_search, old_completion, raw)
     expected = intended_reading(before, case, raw, completion_evidence=completion_evidence)
+    # B3 adds host identities to the persisted run channel. Pin their exact values
+    # and absence; all released verdict, phase and annotation comparisons stand.
+    expected["record"].update({key: raw[key] for key in ("custody_receipt", "source_before") if key in raw})
     for label, projected in (("direct", raw), ("projected", patch_review._confined(raw))):
         after = reading(patch_review, verification_search, completion_loop, projected)
         delta = differences(expected, after)
@@ -510,4 +513,11 @@ def test_replay_persisted_fields_keep_the_exact_failure_disposition(process, mon
         assert sources is None or set(run["tests"]) <= set(sources), (mode, sources)
     if mode != "setup_lookup":            # every replayed body failed; a setup failure runs no body
         assert expected["executed_outcomes"] == dict.fromkeys(expected["executed_outcomes"], "failed") != {}, mode
+    # B3's additive custody transport on each run and observed replay, pinned to its exact value (0.5.0 custody port)
+    for run in after["runs"]:
+        assert {key: run.pop(key) for key in ("custody_receipt", "source_before") if key in run} == {
+            key: raw[key] for key in ("custody_receipt", "source_before") if key in raw}, mode
+    for seen in after["observed"]:
+        assert {key: seen.pop(key) for key in ("custody_receipt", "source_before")} == {
+            "custody_receipt": raw.get("custody_receipt", ""), "source_before": raw["source_before"]}, mode
     assert before == after, (mode, before["reasons"], after["reasons"])
