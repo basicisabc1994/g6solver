@@ -1734,11 +1734,14 @@ def _assess(root, change, stated, ids, stated_ids, norm, before, artifact, task,
         for node in stated[-1].checks:
             if verdicts[node]["verdict"] == "passed" and controls.get(node) != "passed":
                 verdicts[node] = {"verdict": "not_run", "detail": "unchanged baseline check has no passing base control"}
-    retained, retained_origins = [], {}
+    retained, retained_origins, reused = [], {}, None
     if reuse_checks and stated:
-        reused = _stage(stopped, 'retained checks', outcome_history.retained_checks, change, stated[0].id)
+        from g6.harness import review_memory
+
+        # The learning seam: ranked retrieval, validated again; nothing runs and no model is called here.
+        reused = _stage(stopped, 'retained checks', review_memory.retained, change, None, requirement=stated[0].id)
         if reused is not None:
-            retained, retained_origins, retained_skips = reused
+            retained, retained_origins, retained_skips = list(reused), reused.origins, reused.skipped
             stopped.extend(retained_skips)
             room = max(0, 20 - len(instances) - len(proposed))
             for one in retained[room:]:
@@ -1837,6 +1840,7 @@ def _assess(root, change, stated, ids, stated_ids, norm, before, artifact, task,
                   if any(r['stage'] == 'integrity' for r in reasons) else
                   _stage(stopped, 'the retained checks', verification_search.search, change, retained,
                          placed, deadline=deadline, artifact=artifact, origins=retained_origins, roots=roots,
+                         attempts=reused.attempts,   # at most ten base and patch attempts of retained checks
                          **({'before': before} if isinstance(before, verification_search.ExecutionSnapshot) else {})))
     formal = None
     # Each search stage through _stage: what G6's own work raises is its activity's error, never the review's (I2).
@@ -1878,6 +1882,11 @@ def _assess(root, change, stated, ids, stated_ids, norm, before, artifact, task,
         for one, node, patch_run, base_run, classification, origin, difference in (search.outcomes if search else ()):
             _stage(stopped, 'recording proposed checks', outcome_history.record_check, change, one, node,
                    patch_run, base_run, classification, origin=origin, refuted_by_difference=difference)
+        from g6.harness import review_memory, session_frame
+
+        # After the authenticated runs: intake, reuse and tally records. It never raises and never changes the reply.
+        review_memory.after_execution(session_frame.current(), {
+            'change': change, 'search': search, 'runs': runs, 'retrieval': reused, 'task': task})
     adequacy = None
     if config is not None and config["test_adequacy"]:   # report only: it changes no outcome
         from g6.harness import verification_search
