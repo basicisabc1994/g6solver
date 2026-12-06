@@ -116,7 +116,13 @@ def test_a_default_stop_runs_the_model_free_review_and_shows_its_report(repo, no
     arguments = dict(reviewed[0][1])
     assert isinstance(arguments.pop("llm"), llm.NoModel)
     assert 1 <= arguments.pop("timeout_s") < loop.REVIEW_S
-    assert arguments == {"task": "fix the parser", "base": git(repo, "rev-parse", "HEAD"),
+    # PROPOSED LEAD NOTE 2026-12-06: f86bd287 model-free probes are on by default, so the Stop review is given the
+    # session's folder for their notes (completion_loop._final_review)
+    assert arguments.pop("session_folder").parent == repo.parent / "g6" / "completion_loop"
+    # PROPOSED LEAD NOTE 2026-12-06: 0bd3bc22 the Stop review opts into retained checks (reuse_checks) and passes the
+    # saved premortem intent, none here
+    assert arguments == {"intent": None, "reuse_checks": True,
+                         "task": "fix the parser", "base": git(repo, "rev-parse", "HEAD"),
                          # LEAD NOTE 2026-12-04 (rc-0.4.0 merge of wiring wave 1 over ruling W1B-R;
                          # w_specs/W1.md:15,31,68): the caller sends no requirement; review_patch adds the
                          # default preservation. Wave 1's proposer and test-adequacy search are kept.

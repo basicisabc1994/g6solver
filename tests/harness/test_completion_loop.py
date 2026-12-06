@@ -3362,6 +3362,9 @@ def test_a_refusal_a_killed_hook_left_names_no_cause_for_the_run_that_went_on(wo
     assert rows(world)[0]["cause"] == loop.UNCONFINED
     monkeypatch.setattr(loop, "_finish", real)
     monkeypatch.setattr(proposer, "boundary", lambda root: "")
+    # PROPOSED LEAD NOTE 2026-12-06: 50c392ae the refusal now runs the model-free review and records the patch's digest,
+    # so the same patch is not reviewed again; the run that goes on is on the agent's next edit
+    world.edit(FIXED + "# after the boundary came back\n")
     world.advance(critic=critic)
     [row] = rows(world)
     assert row["cause"] == cause, f"the final row kept the refusal's cause {row['cause']!r}"
