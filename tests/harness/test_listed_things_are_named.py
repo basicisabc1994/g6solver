@@ -456,7 +456,7 @@ JOINED = {
                                                  "repo_tests.derive_tests, its one caller with names git listed, keeps "
                                                  "of what it returns only names the disk rule gave a path for"),
     "g6.harness.review_evidence: change.repo / rel": (
-        "PROPOSED 2026-12-06: bdd576d8 preservation_source: a selected test file of patch_review's tier-2 loop, a "
+        "LEAD NOTE 2026-12-06: bdd576d8 preservation_source: a selected test file of patch_review's tier-2 loop, a "
         "name derive_tests gave (the names patch_review's root / rel entry covers), read by "
         "patch_review._change_map_text, which checks containment on the file it holds; its bytes only bind a "
         "preservation digest when they equal git's own base blob for that name, else nothing is bound"),

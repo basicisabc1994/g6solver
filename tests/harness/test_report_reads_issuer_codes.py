@@ -138,24 +138,24 @@ PLACES: dict[tuple[str, str], tuple[str, str]] = {
     ("_words", "text.replace"): ("search", "G6's own wording of a run or a skip, its tier names put plainly"),
     ("code", "re.findall"): ("search", "runs of backticks in the value, to fence it; nothing is read for meaning"),
     # dcbb8f9: a git name is put into the span by its rule (shown) before the same split
-    # PROPOSED LEAD NOTE 2026-12-06: 8dc6febc moved this split, unchanged, from code into _code_text, which code calls
+    # LEAD NOTE 2026-12-06: 8dc6febc moved this split, unchanged, from code into _code_text, which code calls
     # for every ordinary span and completion_loop._model_display calls for a masked model value: the key moves with it.
     ("_code_text", "(shown(value) if isinstance(value, str) else str(value)).split"): (
-        "search", "PROPOSED 2026-12-06: 8dc6febc (moved from code) whitespace, to put the value on one line; nothing is "
+        "search", "LEAD NOTE 2026-12-06: 8dc6febc (moved from code) whitespace, to put the value on one line; nothing is "
                   "read for meaning"),
     ("_findings", "str(reproduction.get('at_base', 'not run')).startswith"): (
         "search", "G6's own wording of a proposed check's run at the base commit (verification_search)"),
     ("_decide", "line.startswith"): ("search", f"{OWN}: the 'and N more' line its own cut wrote"),
-    ("_decide", "'probe' in q"): ("membership", "PROPOSED 2026-12-06: db37c46f a key of G6's own open-question record "
+    ("_decide", "'probe' in q"): ("membership", "LEAD NOTE 2026-12-06: db37c46f a key of G6's own open-question record "
                                                 "(an investigation's question carries its probe record), to show it by "
                                                 "the investigator's display rule"),
-    # PROPOSED LEAD NOTE 2026-12-06: 097aab1c _pytest_argument quotes a reproduction's check id or probe path as one
+    # LEAD NOTE 2026-12-06: 097aab1c _pytest_argument quotes a reproduction's check id or probe path as one
     # argument of the platform's shell, for the report's plain "python -m pytest ..." command (_plain, fenced by code).
     ("_pytest_argument", "re.fullmatch"): (
-        "search", "PROPOSED 2026-12-06: 097aab1c a check id's or a probe path's own characters, to decide whether it "
+        "search", "LEAD NOTE 2026-12-06: 097aab1c a check id's or a probe path's own characters, to decide whether it "
                   "is one shell argument as it is; nothing is read for meaning"),
     ("_pytest_argument", "re.sub"): (
-        "search", "PROPOSED 2026-12-06: 097aab1c the quote characters in a check id or a probe path, doubled to quote "
+        "search", "LEAD NOTE 2026-12-06: 097aab1c the quote characters in a check id or a probe path, doubled to quote "
                   "it as one single-quoted Windows shell argument; nothing is read for meaning"),
     ("_steps", "'not run' in str(s.get('reason', ''))"): (
         "search", "G6's own reason for a skip (the review's checks_skipped), never the issuer's or a check's"),

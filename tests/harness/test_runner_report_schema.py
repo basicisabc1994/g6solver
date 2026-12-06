@@ -452,10 +452,10 @@ CONSUMERS = {
     "bundles/agent_change.py": {"run", "_as_run"},
     "metaharness/coding.py": {"coding_oracle", "_mutants_killed"},
     "workforce/bench.py": {"_in_place"},
-    # PROPOSED LEAD NOTE 2026-12-06: bdd576d8 preservation_nodes binds the default preservation requirement to executed
+    # LEAD NOTE 2026-12-06: bdd576d8 preservation_nodes binds the default preservation requirement to executed
     # nodes, reading phases and body_result only through repo_tests.read_report (the check below holds it to that).
     "harness/review_evidence.py": {"preservation_nodes"},
-    # PROPOSED LEAD NOTE 2026-12-06: cc88b5f2 (30747e06 extended it) check_observer's record_check records a finished
+    # LEAD NOTE 2026-12-06: cc88b5f2 (30747e06 extended it) check_observer's record_check records a finished
     # run's verdict, completion and phases for the session record only, through repo_tests.read_report (or
     # read_observation); it decides no review outcome.
     "harness/session_frame.py": {"check_observer"},

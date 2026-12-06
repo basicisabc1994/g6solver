@@ -769,7 +769,7 @@
       "constraint": "text keys and values"
     },
     "check_digests": {
-      "meaning": "PROPOSED 2026-12-06: 30747e06 each selected test file's sha256, read in place before the run (repo_tests._run), by file; session_frame.check_observer records a check only when it matches the bytes it captured, preferring it to the receipt's copy; never a verdict",
+      "meaning": "LEAD NOTE 2026-12-06: 30747e06 each selected test file's sha256, read in place before the run (repo_tests._run), by file; session_frame.check_observer records a check only when it matches the bytes it captured, preferring it to the receipt's copy; never a verdict",
       "consumers": [
         "harness/session_frame.py:check_observer"
       ],

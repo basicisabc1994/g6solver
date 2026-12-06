@@ -330,7 +330,7 @@ def test_all_report_return_sites_use_an_exercised_builder():
     for name in ("run", "_run", "run_before", "run_at_base"):
         nested = [node for node in ast.walk(functions[name]) if isinstance(node, ast.FunctionDef)
                   and node is not functions[name]]
-        # PROPOSED LEAD NOTE 2026-12-06: cc88b5f2 run_before's observed_run calls the optional session observer around
+        # LEAD NOTE 2026-12-06: cc88b5f2 run_before's observed_run calls the optional session observer around
         # _run and hands back _run's own report; pinned here to one binding ``ran = _run(...)`` and one ``return ran``,
         # so its return and the results[...] it fills are _run's, the builder this file executes.
         assert {node.name for node in nested} <= {"result", "moved", "observed_run"}

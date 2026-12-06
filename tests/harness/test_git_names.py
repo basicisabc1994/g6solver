@@ -677,13 +677,13 @@ ROOTS = ('g6.workforce.repo_tests', 'g6.workforce._collection_effects', 'g6.harn
          'g6.distill.held_out.oracle', 'g6.distill.held_out.registration_gate',
          # f7639fc9 (the card's source capture, workflow.evidence) and 1f13bd92 (distill_backend, RepoRefused only)
          'g6.harness.workflow.evidence', 'g6.mcp.distill_backend', 'g6.harness.outcome_history',
-         # PROPOSED LEAD NOTE 2026-12-06: bdd576d8 review_evidence (base blob and listing reads, read_report)
+         # LEAD NOTE 2026-12-06: bdd576d8 review_evidence (base blob and listing reads, read_report)
          'g6.harness.review_evidence',
-         # PROPOSED LEAD NOTE 2026-12-06: cc88b5f2 session_frame (read_report and read_observation of a finished run)
+         # LEAD NOTE 2026-12-06: cc88b5f2 session_frame (read_report and read_observation of a finished run)
          'g6.harness.session_frame',
-         # PROPOSED LEAD NOTE 2026-12-06: eda2ed44 learning_history (checked_repo and RepoRefused only)
+         # LEAD NOTE 2026-12-06: eda2ed44 learning_history (checked_repo and RepoRefused only)
          'g6.mcp.learning_history',
-         # PROPOSED LEAD NOTE 2026-12-06: 50c392ae patch_checks (related_texts, diff_text, repository_copy, _in)
+         # LEAD NOTE 2026-12-06: 50c392ae patch_checks (related_texts, diff_text, repository_copy, _in)
          'g6.workforce.patch_checks')
 
 

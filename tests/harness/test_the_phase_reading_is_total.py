@@ -341,7 +341,7 @@ NOT_READ = {
     "patched": "a replay's verdict on the patch when it did not match its tests (run_before): _on_base reads it",
     "baseline_withheld": ("why a replay's failure at the base commit is not shown to be the base code's own "
                           "(run_before): _on_base reads it; it names no test"),
-    "check_digests": ("PROPOSED 2026-12-06: 30747e06 each selected test file's sha256, read in place before the run "
+    "check_digests": ("LEAD NOTE 2026-12-06: 30747e06 each selected test file's sha256, read in place before the run "
                       "(repo_tests._run), by file: session_frame.check_observer records a check only when it matches "
                       "the bytes it captured; it says nothing of what a test did"),
 }

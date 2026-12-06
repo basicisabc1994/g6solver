@@ -325,105 +325,105 @@ OPEN: dict[tuple[str, str], str] = {
     ("verification_templates.py", "resolve"): "reads and parses a module file to resolve a name (OSError)",
     ("verification_templates.py", "_declared"): "reads the repository's import-linter configuration (OSError)",
     ("verification_templates.py", "structural"): "reads a package's files for the structural template (OSError)",
-    # PROPOSED LEAD NOTE 2026-12-06: each row below grows a list the comment above says may only shrink, so each needs
-    # the lead's ruling. Classified from the code: none of the guarded bodies runs a process except bind and bound (one
+    # LEAD NOTE 2026-12-06: each row below grows a list the comment above says may only shrink; grown by lead ruling
+    # (the owner may overturn). Classified from the code: no guarded body runs a process except bind and bound (one
     # git rev-parse through adapters.identities -> repo_tests.checked_repo) and turn_close (the hook's changed-file
     # count, repo_tests.change), and a signal raised in them is raised again by the work's own next checkpoint (an
     # expired allowance stays expired, an unconfirmed cleanup is kept on an enclosing window, a stop is read again).
     ("model_free_probes.py", "_record_quotes"): (
-        "PROPOSED 2026-12-06: f86bd287 an optional quote observation's allowance check: a stop is raised again and a "
+        "LEAD NOTE 2026-12-06: f86bd287 an optional quote observation's allowance check: a stop is raised again and a "
         "containment failure is not caught (LETS_THROUGH first around the write); an expired allowance ends the "
         "observations only, and the probes' own runs check it again (in_time)"),
     ("outcome_history.py", "forget"): (
-        "PROPOSED 2026-12-06: f80bc6d0 unlinks the history's disclosure marker (OSError) and raises every error again, "
+        "LEAD NOTE 2026-12-06: f80bc6d0 unlinks the history's disclosure marker (OSError) and raises every error again, "
         "as ForgetIncomplete once the chain is gone; it runs and waits on nothing"),
     ("premortem_store.py", "load"): (
-        "PROPOSED 2026-12-06: b5647c3a reads and parses a saved premortem and the consent decisions (OSError, parse "
+        "LEAD NOTE 2026-12-06: b5647c3a reads and parses a saved premortem and the consent decisions (OSError, parse "
         "errors): no saved premortem is used; it runs and waits on nothing"),
     ("resolution.py", "entry"): (
-        "PROPOSED 2026-12-06: f0fa29c8 checks a follow-up's proposed check placements against the repository's folders "
+        "LEAD NOTE 2026-12-06: f0fa29c8 checks a follow-up's proposed check placements against the repository's folders "
         "(ValueError, OSError): the follow-up is withheld with a note; it runs and waits on nothing"),
-    # PROPOSED LEAD NOTE 2026-12-06: cc88b5f2 made the review import session_frame (check_observer), which brought its
+    # LEAD NOTE 2026-12-06: cc88b5f2 made the review import session_frame (check_observer), which brought its
     # handlers into this scan; the module's own rule: an observation's failure is missing data, never a hook failure,
     # and the dispatched work's exceptions escape. Rows name the commit that added the handler when it came later.
     ("session_frame.py", "_observation_allowed"): (
-        "PROPOSED 2026-12-06: e4dc0454 probes the active allowance (component_process.checkpoint) only to decide "
+        "LEAD NOTE 2026-12-06: e4dc0454 probes the active allowance (component_process.checkpoint) only to decide "
         "whether an optional observation may start: a signal means no observation; the work's next checkpoint raises "
         "it again"),
     ("session_frame.py", "write"): (
-        "PROPOSED 2026-12-06: cc88b5f2 one typed record write of an observation event: a failure is a missing write"),
+        "LEAD NOTE 2026-12-06: cc88b5f2 one typed record write of an observation event: a failure is a missing write"),
     ("session_frame.py", "check_observer"): (
-        "PROPOSED 2026-12-06: cc88b5f2 hashes the check files before a review run (source_digests, which lets the "
+        "LEAD NOTE 2026-12-06: cc88b5f2 hashes the check files before a review run (source_digests, which lets the "
         "signals through itself, file reads only): a failure leaves the capture empty and the run untouched"),
     ("session_frame.py", "record_check"): (
-        "PROPOSED 2026-12-06: cc88b5f2 records one check_recorded event from a finished run's raw report (read_report, "
+        "LEAD NOTE 2026-12-06: cc88b5f2 records one check_recorded event from a finished run's raw report (read_report, "
         "a receipt lookup, a record write), after the run returned: it runs nothing; a failure records nothing"),
     ("session_frame.py", "observe"): (
-        "PROPOSED 2026-12-06: cc88b5f2 one Frame observation method (record reads and writes): a failure is no "
+        "LEAD NOTE 2026-12-06: cc88b5f2 one Frame observation method (record reads and writes): a failure is no "
         "observation; the dispatched work is outside the try"),
     ("session_frame.py", "observing_entry"): (
-        "PROPOSED 2026-12-06: cc88b5f2 the entry observation around the dispatched work: the work's own exceptions, "
+        "LEAD NOTE 2026-12-06: cc88b5f2 the entry observation around the dispatched work: the work's own exceptions, "
         "the signals included, are raised again (except BaseException ... raise); only the observation's start and "
         "exit failures are dropped"),
     ("session_frame.py", "bound"): (
-        "PROPOSED 2026-12-06: cc88b5f2 recovers a bound session frame from the record (adapters.identities runs one "
+        "LEAD NOTE 2026-12-06: cc88b5f2 recovers a bound session frame from the record (adapters.identities runs one "
         "git rev-parse in its own window; record and session-index reads): a failure is no frame; the work runs "
         "unobserved and its own checkpoints stand"),
     ("session_frame.py", "reviewing"): (
-        "PROPOSED 2026-12-06: 2a0d73ab opens the review's readings-only meter (record reads, one write): a failure is "
+        "LEAD NOTE 2026-12-06: 2a0d73ab opens the review's readings-only meter (record reads, one write): a failure is "
         "no meter; the review body is outside the try, and its exceptions escape (finally only exits the meter)"),
     ("session_frame.py", "bind"): (
-        "PROPOSED 2026-12-06: cc88b5f2 starts the session's tool_calls run in the record (adapters.identities runs one "
+        "LEAD NOTE 2026-12-06: cc88b5f2 starts the session's tool_calls run in the record (adapters.identities runs one "
         "git rev-parse in its own window; record writes): a failure is no frame; the work runs unobserved"),
     ("session_frame.py", "__init__"): (
-        "PROPOSED 2026-12-06: cc88b5f2 the review meter's mode and competence writes (_control: a registry read, "
+        "LEAD NOTE 2026-12-06: cc88b5f2 the review meter's mode and competence writes (_control: a registry read, "
         "record writes): a failure keeps the slow mode"),
     ("session_frame.py", "__enter__"): (
-        "PROPOSED 2026-12-06: cbf45b86 enters the review meter: on any exception it closes the scope it opened and "
+        "LEAD NOTE 2026-12-06: cbf45b86 enters the review meter: on any exception it closes the scope it opened and "
         "raises it again (except BaseException ... raise)"),
     ("session_frame.py", "open"): (
-        "PROPOSED 2026-12-06: cc88b5f2 writes the session_open event (record reads, one write): a failure is a missing "
+        "LEAD NOTE 2026-12-06: cc88b5f2 writes the session_open event (record reads, one write): a failure is a missing "
         "write"),
     ("session_frame.py", "hook"): (
-        "PROPOSED 2026-12-06: cc88b5f2 writes one hook_observed event: a failure is a missing write"),
+        "LEAD NOTE 2026-12-06: cc88b5f2 writes one hook_observed event: a failure is a missing write"),
     ("session_frame.py", "turn_open"): (
-        "PROPOSED 2026-12-06: cc88b5f2 writes one turn_open event (record reads, one write): a failure is a missing "
+        "LEAD NOTE 2026-12-06: cc88b5f2 writes one turn_open event (record reads, one write): a failure is a missing "
         "write"),
     ("session_frame.py", "turn_close"): (
-        "PROPOSED 2026-12-06: cc88b5f2 writes the turn's edit_observed and turn_close events (record reads; the "
+        "LEAD NOTE 2026-12-06: cc88b5f2 writes the turn's edit_observed and turn_close events (record reads; the "
         "caller's changed-file count, which completion_hook takes from repo_tests.change, so git runs in their own "
         "windows): a failure is a missing write"),
     ("session_frame.py", "entry"): (
-        "PROPOSED 2026-12-06: cc88b5f2 classifies the dispatched work's exception into the entry's finish status "
+        "LEAD NOTE 2026-12-06: cc88b5f2 classifies the dispatched work's exception into the entry's finish status "
         "(stopped, isolation, budget, timeout) and raises it again (except BaseException ... raise)"),
     ("session_frame.py", "bind_state"): (
-        "PROPOSED 2026-12-06: cc88b5f2 writes one state_bound event (record reads, one write): a failure is a missing "
+        "LEAD NOTE 2026-12-06: cc88b5f2 writes one state_bound event (record reads, one write): a failure is a missing "
         "write"),
     ("session_frame.py", "close"): (
-        "PROPOSED 2026-12-06: cc88b5f2 writes the session_close event (record reads, one write): a failure is a "
+        "LEAD NOTE 2026-12-06: cc88b5f2 writes the session_close event (record reads, one write): a failure is a "
         "missing write"),
     ("session_frame.py", "_scan"): (
-        "PROPOSED 2026-12-06: cc88b5f2 rescans a saved protected inventory's files (file hashing): a failure composes "
+        "LEAD NOTE 2026-12-06: cc88b5f2 rescans a saved protected inventory's files (file hashing): a failure composes "
         "the inventory afresh"),
     ("session_frame.py", "_load_inventory"): (
-        "PROPOSED 2026-12-06: cc88b5f2 reads the saved inventory file (file read, JSON): a failure is no saved "
+        "LEAD NOTE 2026-12-06: cc88b5f2 reads the saved inventory file (file read, JSON): a failure is no saved "
         "inventory"),
     ("session_frame.py", "_save_inventory"): (
-        "PROPOSED 2026-12-06: cc88b5f2 writes the inventory file, an optional acceleration: a failure saves nothing"),
+        "LEAD NOTE 2026-12-06: cc88b5f2 writes the inventory file, an optional acceleration: a failure saves nothing"),
     ("session_frame.py", "_saved_held"): (
-        "PROPOSED 2026-12-06: cc88b5f2 reads the saved session-hold state: OSError, both signals included, is raised "
+        "LEAD NOTE 2026-12-06: cc88b5f2 reads the saved session-hold state: OSError, both signals included, is raised "
         "again first; other damage reads as held"),
     ("session_frame.py", "_restore"): (
-        "PROPOSED 2026-12-06: cc88b5f2 restores the protected baselines from the record and the saved state file: a "
+        "LEAD NOTE 2026-12-06: cc88b5f2 restores the protected baselines from the record and the saved state file: a "
         "failure marks the state invalid, so learning stays held"),
     ("session_frame.py", "snapshot"): (
-        "PROPOSED 2026-12-06: cc88b5f2 scans, records and saves a protected snapshot (file hashing, record and state "
+        "LEAD NOTE 2026-12-06: cc88b5f2 scans, records and saves a protected snapshot (file hashing, record and state "
         "writes, two short retries of an OSError save while the allowance lasts): a failure is a missing observation "
         "and learning stays held"),
     ("session_frame.py", "learning_held"): (
-        "PROPOSED 2026-12-06: cbf45b86 reads the recorded hold for metadata only: a failure reads as held"),
+        "LEAD NOTE 2026-12-06: cbf45b86 reads the recorded hold for metadata only: a failure reads as held"),
     ("session_frame.py", "learning_allowed"): (
-        "PROPOSED 2026-12-06: cc88b5f2 decides from a pre_learning snapshot whether learning may proceed: a failure "
+        "LEAD NOTE 2026-12-06: cc88b5f2 decides from a pre_learning snapshot whether learning may proceed: a failure "
         "refuses learning"),
 }
 

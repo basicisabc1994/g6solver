@@ -419,22 +419,22 @@ SCRUBBED = {("_sent_head", "task"), ("_masked_pack", "task"), ("_shown", "old"),
 # builds, and G6's frame lines (the prefix's head, run states, receipts, paths) are added after them. All but
 # _reproduction_loss also mask some of G6's own wording, whole (marked CHOICE), which the sentence above rules out.
 SCRUBBED |= {
-    # PROPOSED LEAD NOTE 2026-12-06: db37c46f the model-written probe path and id, compared masked and unmasked to
+    # LEAD NOTE 2026-12-06: db37c46f the model-written probe path and id, compared masked and unmasked to
     # omit a whole record whose join identifiers would change; nothing of G6's.
     ("_reproduction_loss", "value"),
-    # PROPOSED LEAD NOTE 2026-12-06: db37c46f CHOICE the investigator display rule (patch_report._investigator_text,
+    # LEAD NOTE 2026-12-06: db37c46f CHOICE the investigator display rule (patch_report._investigator_text,
     # InvestigationReport.markdown): model text, and also G6's stop reason and the model family names it is handed.
     ("_model_display", "value"),
-    # PROPOSED LEAD NOTE 2026-12-06: 8dc6febc CHOICE one investigator not_reached note: G6's own words (some embed a
+    # LEAD NOTE 2026-12-06: 8dc6febc CHOICE one investigator not_reached note: G6's own words (some embed a
     # model-written probe id or an exception's text), masked as one value per note.
     ("_reproduction_text", "value"),
-    # PROPOSED LEAD NOTE 2026-12-06: 097aab1c CHOICE the fixed G6 reason of an omitted probe note (one of two
+    # LEAD NOTE 2026-12-06: 097aab1c CHOICE the fixed G6 reason of an omitted probe note (one of two
     # constants in completion_loop._investigation_evidence): a mask of it changes nothing, and nothing needs it.
     ("_reproduction_text", "provenance['reason']"),
-    # PROPOSED LEAD NOTE 2026-12-06: c68ec2f0 CHOICE the critic prefix's model-written probe fields and probe source,
+    # LEAD NOTE 2026-12-06: c68ec2f0 CHOICE the critic prefix's model-written probe fields and probe source,
     # and the not_reached notes again (G6's words, already masked once by _reproduction_text).
     ("model_value", "value"),
-    # PROPOSED LEAD NOTE 2026-12-06: c68ec2f0 CHOICE the same call as model_value, found again in its parent's walk.
+    # LEAD NOTE 2026-12-06: c68ec2f0 CHOICE the same call as model_value, found again in its parent's walk.
     ("_reproduction_prefix", "value"),
 }
 
@@ -449,7 +449,7 @@ def test_every_line_g6_writes_is_added_after_masking():
     for name in ("own", "say", "_modes", "_name"):         # what writes G6's lines in the copy masks nothing
         assert not {_callee(call) for call in ast.walk(functions[name]) if isinstance(call, ast.Call)} & {
             "_seen", "_masked", "masked", "secret_spans", "scrub", "_found"}, name
-    # PROPOSED LEAD NOTE 2026-12-06: 10c9358b puts the Stop investigation's prefix (_reproduction_prefix: G6's head
+    # LEAD NOTE 2026-12-06: 10c9358b puts the Stop investigation's prefix (_reproduction_prefix: G6's head
     # after its masked probe data) before the issue; a restatement, not a row: the same f-string, now the sum's right.
     sent = ast.parse(textwrap.dedent(inspect.getsource(loop._sent_head))).body[0].body[-1].value
     assert isinstance(sent, ast.BinOp) and ast.unparse(sent.left) == "_reproduction_prefix(masked=True)"
