@@ -9,7 +9,8 @@ from g6.core import semantic
 ROOT = Path(__file__).resolve().parents[2] / "src/g6"
 MIGRATED = {
     "core/risk_signals.py": ("classify", "read_signals"),
-    "core/selector.py": ("select",),
+    # 0.5.0 (wsemfu3#1): select's staged body, with its reader calls, is _select; select adds only the size step
+    "core/selector.py": ("_select",),
     "workforce/truth.py": ("extract",),
     "workforce/coding.py": ("names_access",),
     "reliability_pipeline/feasibility.py": ("deterministic_classify",),

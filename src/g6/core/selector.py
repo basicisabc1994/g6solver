@@ -44,6 +44,8 @@ The stages, each reported in ``mechanisms`` as run or skipped, with why:
    changed, and every later rule (reroute first, scheduler, actions last, validation, ``next``) still applies. Each
    placed candidate is ranked by ``model`` too, with the model's short reason in the step, attributed to the model.
    With no model, consent withheld, a failed or unreadable reply, the lexical order stands and the step says why.
+   The model is asked once per selection. If its text would put the reply over ``MAX_REPLY_BYTES``, its reasons are
+   dropped, then its order, and the step says so; the issued code, its remedy and reroute are never replaced.
    ``rerank="auto"`` (the default) stays lexical until consent can be checked without acting, and says so;
    ``rerank="lexical"`` never asks.
 4. ``next_action``: with open hypotheses in ``considering``, ``verification_controller.next_experiment`` picks the
@@ -111,7 +113,8 @@ MAX_DEPTH = 16                      # and past this many nested lists or objects
 MAX_CONSIDERING_ENTRIES = 64        # and past this many entries
 MAX_TASK_BYTES = 16 * 1024          # ``task`` past this is refused: say what you are doing in fewer words
 MAX_OUTCOME_BYTES = 64 * 1024       # ``last_outcome`` past this is refused: pass the refusal's code and message
-MAX_REPLY_BYTES = 256 * 1024        # what the bounds above keep a reply within; past it the reply is refused
+MAX_REPLY_BYTES = 256 * 1024        # what the bounds above keep a reply within; past it the model's text is
+                                    # dropped (``select``'s size step), and a reply still past it is refused
 LEXICAL_WEIGHT = 6.0        # an entry holding every query word the corpus has scores this much; others in proportion
 ROUTE_WEIGHT = 0.5          # a route is an instruction to read, so its words count half beside the calls it names
 PHASE_TAG_BONUS = 0.5       # a matched entry tagged with the phase
@@ -932,10 +935,12 @@ def _known_codes(data: dict[str, Any]) -> set[str]:
 
 
 def _model_rerank(task: str, phase: str, outcome: str, order: list[str], entries: dict[str, dict[str, Any]],
-                  documents: dict[str, str], acting: dict[str, str], rerank: str,
-                  known: set[str]) -> tuple[list[str], dict[str, Any]]:
+                  documents: dict[str, str], acting: dict[str, str], rerank: str, known: set[str],
+                  kept: dict[str, Any], trim: str = "") -> tuple[list[str], dict[str, Any]]:
     """Stage 3a: ``order`` with the offered candidates permuted among their own places by the model, and the step
-    that says whether that ran and why (module docstring)."""
+    that says whether that ran and why (module docstring). ``kept`` holds the model's one answer across the rebuilds
+    the size step makes (``select``), and is marked ``placed`` once that answer placed a candidate; ``trim`` is what
+    that step has dropped: ``"reasons"``, or ``"order"`` (the reasons and the order)."""
     from g6.core.agent_guidance import skill_for_agent
     from g6.core.semantic import _masked_text
     from g6.core.semantic_proposals import model_json
@@ -951,12 +956,14 @@ def _model_rerank(task: str, phase: str, outcome: str, order: list[str], entries
         step = {"ran": False, "why": "fewer than two validated candidates to order; lexical order", "model_calls": 0}
         proposal = None
     else:
-        shown = outcome if len(outcome) <= 128 and outcome in known | OUTCOME_WORDS else "unknown"
-        proposal, step = model_json(
-            {"task": _masked_text(task), "phase": phase, "last_outcome": shown,
-             "candidates": [{"key": key, "text": documents[key][:RERANK_TEXT]} for key in offered]},
-            RERANK_SYSTEM, enabled=rerank in ("auto", "model"), auto=rerank == "auto",
-            disabled_reason=NOT_OFFERED if rerank == "colbert" else "not requested (rerank=lexical)")
+        if "answer" not in kept:            # the model is asked once per selection, however often it is rebuilt
+            shown = outcome if len(outcome) <= 128 and outcome in known | OUTCOME_WORDS else "unknown"
+            kept["answer"] = model_json(
+                {"task": _masked_text(task), "phase": phase, "last_outcome": shown,
+                 "candidates": [{"key": key, "text": documents[key][:RERANK_TEXT]} for key in offered]},
+                RERANK_SYSTEM, enabled=rerank in ("auto", "model"), auto=rerank == "auto",
+                disabled_reason=NOT_OFFERED if rerank == "colbert" else "not requested (rerank=lexical)")
+        proposal, step = kept["answer"]
     step = {"stage": "model_rerank", **step, "offered": len(offered)}
     if proposal is None:
         return order, step
@@ -973,11 +980,21 @@ def _model_rerank(task: str, phase: str, outcome: str, order: list[str], entries
     if not accepted:
         step.update(ran=False, why="the model's reply placed no offered candidate; lexical order")
         return order, step
+    kept["placed"] = True
+    over = f"with them the reply would be over {MAX_REPLY_BYTES // 1024} KB"
+    if trim == "order":
+        # no longer than the step of the same selection with no model: what fits without a model fits here
+        step.update(ran=False, why="dropped for size; lexical order")
+        return order, step
     places = iter([*accepted, *(key for key in offered if key not in accepted)])
     chosen = set(offered)
     reordered = [next(places) if key in chosen else key for key in order]
     step.update(why="one model proposal, advice only: it ordered the offered candidates among their own places",
-                order=list(accepted), reasons=accepted, reasons_origin="model")
+                order=list(accepted))
+    if trim == "reasons":
+        step["why"] += f"; its reasons were dropped for size ({over})"
+    else:
+        step.update(reasons=accepted, reasons_origin="model")
     return reordered, step
 
 
@@ -986,7 +1003,28 @@ def select(task: str, phase: str = "", last_outcome: str = "", considering: Any 
            rerank: str = "auto", *, corpus: dict[str, Any] | None = None,
            request_id: str = "", run_id: str = "") -> dict[str, Any]:
     """The selection for the agent's situation (module docstring). ``corpus`` stands in for the shipped corpus in
-    tests."""
+    tests.
+
+    Its size step (wsemfu3#1): a reply the model's text puts over ``MAX_REPLY_BYTES`` is rebuilt without the model's
+    reasons, then without its order, from the one answer already given. What had to survive (the issued code the
+    agent passed back, its remedy and reroute) is G6's own and is never replaced. Only a reply over the limit with no
+    model text in it is refused, as before: the agent's own inputs put it there."""
+    kept: dict[str, Any] = {}
+    for trim in ("", "reasons", "order"):
+        reply = _select(task, phase, last_outcome, considering, limit, rerank, corpus=corpus, request_id=request_id,
+                        run_id=run_id, kept=kept, trim=trim)
+        if reply.get("ok") is not True or len(json.dumps(reply)) <= MAX_REPLY_BYTES:
+            return reply
+        if not kept.get("placed"):
+            break
+    return _refuse(f"the reply would be over {MAX_REPLY_BYTES // 1024} KB: pass fewer or shorter entries in "
+                   "considering", request_id, run_id)
+
+
+def _select(task: str, phase: str, last_outcome: str, considering: Any, limit: int, rerank: str, *,
+            corpus: dict[str, Any] | None, request_id: str, run_id: str, kept: dict[str, Any],
+            trim: str) -> dict[str, Any]:
+    """One build of ``select``'s reply, ``trim`` naming what of the model's text it leaves out; unmeasured."""
     from g6.core.guidance_builders import envelope_fields, warning_card
     from g6.skills.corpus import PHASES, _expanded as expanded     # the reply is deep-copied at the end
 
@@ -1083,7 +1121,7 @@ def select(task: str, phase: str = "", last_outcome: str = "", considering: Any 
     lexical_order = sorted(lexical, key=lambda k: (-lexical[k], k))
     # 3a. selection by meaning: the model may permute the offered candidates among their own places, nothing more
     order, rerank_step = _model_rerank(task, phase, outcome, order, entries, documents, acting, rerank,
-                                       _known_codes(data))
+                                       _known_codes(data), kept, trim)
     for key in rerank_step.get("order", ()):
         ranked_by.setdefault(key, []).append("model")
     stage: dict[str, Any] = {"stage": "candidates", "ran": True, "intents": intents,
@@ -1225,10 +1263,7 @@ def select(task: str, phase: str = "", last_outcome: str = "", considering: Any 
         "considering": considered, "mechanisms": mechanisms, "unknown_until_observed": list(UNKNOWN_UNTIL_OBSERVED),
         **envelope_fields(reliability_label="qualified-draft", warning_card=card, evidence=evidence,
                           request_id=request_id, run_id=run_id)})
-    if len(json.dumps(reply)) > MAX_REPLY_BYTES:       # the input bounds keep a reply well within it; this says so
-        return _refuse(f"the reply would be over {MAX_REPLY_BYTES // 1024} KB: pass fewer or shorter entries in "
-                       "considering", request_id, run_id)
-    return reply
+    return reply        # measured by ``select``: the input bounds keep a reply well within it; its size step says so
 
 
 #: How the prompt hook's hint begins (``hint``).
