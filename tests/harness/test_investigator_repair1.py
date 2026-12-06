@@ -688,7 +688,9 @@ def test_f01_manifest_decoder_memory_error_is_a_local_refusal(kit, monkeypatch):
         monkeypatch.setattr(inv.json, "loads", exhausted)
     report, _ = kit.investigate([write([probe()], extra=extra)])
     assert report.refused and not kit.runs and report.stop_reason == "no new probes"
-    assert "MemoryError" in report.refused[0]["reason"]
+    # LEAD NOTE 2026-12-06: 857e77d3 reads probes.json through the guarded decoder (decoder_limits.json_value), which
+    # reports exhausted memory as a record it cannot decode; the refusal stays local, with nothing run (asserted above).
+    assert "JSONDecodeError" in report.refused[0]["reason"] and "private path" not in report.refused[0]["reason"]
 
 
 def test_f04_a_patch_collection_failure_keeps_the_passed_base(kit, monkeypatch):
