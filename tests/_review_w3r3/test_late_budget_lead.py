@@ -15,7 +15,7 @@ from g6.harness import completion_defaults as defaults, completion_loop as loop,
 
 def exercise(tmp_path, monkeypatch, elapsed):
     from g6.harness import codex_hooks, verification_proposer
-    from g6.mcp import behaviour
+    from g6.mcp import review_standard
     from g6.workforce import patch_checks
 
     class EndOfLoop(Exception):
@@ -65,7 +65,8 @@ def exercise(tmp_path, monkeypatch, elapsed):
     monkeypatch.setattr(loop, 'review_round', review_round)
     monkeypatch.setattr(loop, 'cegis', cegis)
     monkeypatch.setattr(verification_proposer, 'default_caller', NoModel)
-    monkeypatch.setattr(behaviour, 'reviewed', lambda *args, **kwargs:
+    # LEAD NOTE 2026-12-06: 340653ba moved the function to review_standard; stand-in follows it
+    monkeypatch.setattr(review_standard, 'reviewed', lambda *args, **kwargs:
                         {'assessment': {'report': 'offline review'}})
     monkeypatch.setattr(patch_checks, 'review_change', lambda *args, **kwargs:
                         final_ends.append(kwargs['deadline']) or {})

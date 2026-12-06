@@ -7,7 +7,7 @@ from types import SimpleNamespace
 from g6.core import keys
 from g6.core.llm import NoModel
 from g6.harness import completion_loop as loop, review_evidence
-from g6.mcp import behaviour
+from g6.mcp import review_standard
 from g6.workforce import patch_checks
 
 
@@ -25,7 +25,8 @@ def exercise(tmp_path, monkeypatch, offset):
         allowances.append(kwargs["timeout_s"])
         return {"assessment": {"outcome": "insufficient_evidence", "report": "base report", "completion": {}}}
 
-    monkeypatch.setattr(behaviour, "reviewed", review)
+    # LEAD NOTE 2026-12-06: 340653ba moved the function to review_standard; stand-in follows it
+    monkeypatch.setattr(review_standard, "reviewed", review)
     token = loop._STOP_INVESTIGATION.set(None)
     try:
         report = loop._final_review(tmp_path, "add returns the sum", "base")

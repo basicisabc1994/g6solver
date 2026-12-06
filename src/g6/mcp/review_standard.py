@@ -10,8 +10,9 @@ None when G6 asked nothing about it; a store it cannot read refuses the review r
 ``reviewed`` runs a queued review with the standard read when the review executes, never when it was queued, so an
 answer given while it waited is the one enforced; and it binds the reply G6 saves to the task (``task_identity``).
 
-This module never reaches ``g6.mcp.consent`` or the meta-harness, so the Stop review imports it within the
-import-layer contract "the meta-harness is a layer on top" (pyproject.toml).
+This module never reaches ``g6.mcp.consent``. Its route to the meta-harness is only through
+``confirmed_expectation -> patch_review -> library_review_gate -> distill.acceptance_gate -> metaharness.gate``,
+using already-allowed edges in the import-layer contract "the meta-harness is a layer on top" (pyproject.toml).
 """
 from __future__ import annotations
 
