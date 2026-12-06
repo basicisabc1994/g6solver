@@ -24,7 +24,7 @@ from typing import Any
 
 from g6.core.ledger import digest
 from g6.harness.workflow.adapters import NO_OBSERVATION
-from g6.harness.workflow.obstacle import Obstacle, Outcome, obstacles
+from g6.harness.workflow.obstacle import Obstacle, Outcome, obstacles, sent_any
 from g6.harness.workflow.record import Event, ProjectRecord, Ref, event_id, workflow_source
 
 STATUS = ("obstacle_only", "hypothesis", "several", "insufficient_observation", "unknown_outcome")
@@ -193,18 +193,21 @@ def _question_waits(events, assessment, loop, found) -> list[tuple[Obstacle, tup
 
 
 def _g6_setup_blocks(events, assessment, loop, found) -> list[tuple[Obstacle, tuple[Ref, ...], bool | None]]:
-    ends = []                           # each run's end, in order: the code that refused it, or "" when it completed
-    for run, held in _review_runs(events).items():
+    ends = []    # each run's end, in order: the code that refused it ("" when it completed), and whether its loop counted a
+    for run, held in _review_runs(events).items():    # request that went out (``sent_any``)
         for event in held:
             if event.kind == "loop_ended":
-                ends.append((run, event.data.get("code") or "" if event.data.get("ending") == "untested" else ""))
+                ends.append((run, event.data.get("code") or "" if event.data.get("ending") == "untested" else "",
+                             sent_any(event.data.get("requests_sent"))))
             elif event.kind == "review_finished":
-                ends.append((run, event.data.get("refusal_code") or ""))
+                ends.append((run, event.data.get("refusal_code") or "", False))
     fired = []
-    for code in sorted({code for _run, code in ends if code}):
-        last_two = [n for n, (_run, one) in enumerate(ends) if one == code][-2:]
-        if len(last_two) == 2 and not any(one == "" for _run, one in ends[last_two[0]:last_two[1]]):
-            kind = "review_unsent" if code == "G6_E_CLOUD_CONSENT_REQUIRED" else "refused_run"
+    for code in sorted({code for _run, code, _sent in ends if code}):
+        last_two = [n for n, (_run, one, _sent) in enumerate(ends) if one == code][-2:]
+        if len(last_two) == 2 and not any(one == "" for _run, one, _sent in ends[last_two[0]:last_two[1]]):
+            # unsent only when neither run counted a request that went out; one refused after a send is refused
+            unsent = code == "G6_E_CLOUD_CONSENT_REQUIRED" and not any(ends[n][2] for n in last_two)
+            kind = "review_unsent" if unsent else "refused_run"
             fired.append((Obstacle(kind, f"this task's runs ({code})", Ref("receipt", ends[last_two[1]][0], digest(code))),
                           (), None))
     return fired
