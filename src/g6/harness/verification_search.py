@@ -175,9 +175,19 @@ def _same(text: str) -> str:
     return " ".join(text.split()).rstrip(". ").casefold()
 
 
-def requirements_from_intent(intent: IntentContract, requirements: list[Requirement]) -> IntentMapping:
+#: What ``requirements_from_intent``'s Python-only ``provenance`` map may give an item. Never ``person_confirmed``:
+#: only a person's own answer, through the question store, is that.
+ITEM_PROVENANCE = frozenset({"stated", "repository_stated", "inferred", "model_hypothesis"})
+
+
+def requirements_from_intent(intent: IntentContract, requirements: list[Requirement],
+                             provenance: dict[str, str] | None = None) -> IntentMapping:
     """The review's requirements with ``intent``'s items mapped in (the module's rules); a ``ValueError`` when an item
-    cannot be a requirement (empty, or too long)."""
+    cannot be a requirement (empty, or too long). ``provenance`` (Python callers only, no tool argument reaches it):
+    an item's id (``intent.<field>.<index>``) to where its text came from, one of ``ITEM_PROVENANCE``; an item it does
+    not name is ``stated``, as every item is with no map."""
+    if provenance is not None and not set(provenance.values()) <= ITEM_PROVENANCE:
+        raise ValueError("an intent item's provenance is one of: " + ", ".join(sorted(ITEM_PROVENANCE)))
     found = list(requirements)
     seen: dict[str, int] = {}
     for index, req in enumerate(found):
@@ -193,7 +203,8 @@ def requirements_from_intent(intent: IntentContract, requirements: list[Requirem
                 found[seen[key]] = earlier.model_copy(update={"merged_from": [*earlier.merged_from, ident]})
                 continue
             try:
-                found.append(Requirement(id=ident, text=text, kind=kind))
+                found.append(Requirement(id=ident, text=text, kind=kind, **(
+                    {"provenance": provenance[ident]} if provenance is not None and ident in provenance else {})))
             except ValidationError as exc:
                 raise ValueError(f"{ident}: {exc.errors()[0]['msg']}") from exc
             seen[key] = len(found) - 1

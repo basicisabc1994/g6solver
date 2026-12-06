@@ -375,15 +375,9 @@ def premortem(repo: str, task: str, intent: dict | None = None) -> dict:
 
     def work() -> dict:
         from g6.harness import premortem_store
-        from g6.intent_engine.interpret import interpret
 
-        session = IntentElicitor().elicit(task, prior=given)
-        listed = repo_tests._git(root, "ls-files", "-z").decode("utf-8", "replace").split("\0")
-        tests = [rel for rel in listed if rel and repo_tests.is_test_related(rel)]
-        mapped = verification_search.requirements_from_intent(session.contract, [])
-        explicit = [{"id": found.id, "text": found.text, "kind": found.kind,
-                     "checks": (named := [rel for rel in tests if rel in found.text]),
-                     "status": "stated_checks" if named else "not_established"} for found in mapped.requirements]
+        found = premortem_body(root, task, given)
+        contract, mapped, explicit = found["contract"], found["mapped"], found["standard"]
         # Candidate behaviours (0.3.0 deferral 6b): from the task's own Python, the repository's tests read statically
         # and the shared semantic reader, each with its origin. None is a requirement: only the caller states one, or
         # the person confirms the one question through g6_confirm_behaviour, whose answer marks its candidate stated.
@@ -396,21 +390,42 @@ def premortem(repo: str, task: str, intent: dict | None = None) -> dict:
             return blocked_reply(str(exc))
         candidates = candidate_standard.with_confirmed(candidate_standard.build(root, task), confirmed)
         question = candidates["question"]
-        generic = [*(q.question for q in session.questions), *interpret(task, session.contract)["questions"]]
-        # at most three questions in all; the behaviour question, which has competing outcomes, comes first
+        # at most three questions in all; the behaviour question, which has competing outcomes, comes first (the
+        # body's own questions are the first three of its list, so none the tool would show is lost)
         questions = list(dict.fromkeys([*([question["text"]] if question else []),
-                                        *generic]))[:verification_search.MAX_QUESTIONS]
-        premortem_store.save(root, task, session.contract)
+                                        *found["questions"]]))[:verification_search.MAX_QUESTIONS]
+        premortem_store.save(root, task, contract)
         shown = card(None, "G6_E_QUALIFIED_DRAFT", "g6_premortem: a proposal; nothing in it has been checked")
-        return {"ok": True, "intent": session.contract.model_dump(mode="json"),
+        return {"ok": True, "intent": contract.model_dump(mode="json"),
                 "standard": [*explicit, *candidates["standard"]], "intent_standard": explicit,
-                "hypotheses": checklist.hypotheses(), "questions": questions, "question": question,
-                "test_files": tests[:MAX_TEST_FILES], "unknowns": [*mapped.unknowns, *candidates["unknowns"]],
+                "hypotheses": found["hypotheses"], "questions": questions, "question": question,
+                "test_files": found["tests"][:MAX_TEST_FILES], "unknowns": [*mapped.unknowns, *candidates["unknowns"]],
                 "model_calls": candidates["model_calls"], "mechanisms": candidates["mechanisms"],
                 **door_envelope("qualified-draft", who="g6_premortem", warning_card=shown)}
 
     return _guarded(work)
 
 
-__all__ = ["asked", "certificate", "clarify", "confirm", "create", "execution", "finish", "premortem", "refused",
-           "register", "reply", "status", "submit"]
+def premortem_body(root: Path, task: str, given: Any = None) -> dict:
+    """The premortem's own work, shared by the tool and the prompt hook (``g6.harness.precoding``): no model, no
+    transport, no envelope, and nothing saved. ``contract``: the elicited intent contract; ``mapped``: its items as
+    requirements; ``standard`` (the intent's own items, the tool's ``intent_standard``), ``questions``, ``tests`` and
+    ``hypotheses``. The tool adds the candidate behaviours (``candidate_standard``) and puts its behaviour question
+    first; the prompt hook reads this body alone."""
+    from g6.intent_engine.interpret import interpret
+
+    session = IntentElicitor().elicit(task, prior=given)
+    listed = repo_tests._git(root, "ls-files", "-z").decode("utf-8", "replace").split("\0")
+    tests = [rel for rel in listed if rel and repo_tests.is_test_related(rel)]
+    mapped = verification_search.requirements_from_intent(session.contract, [])
+    standard = [{"id": found.id, "text": found.text, "kind": found.kind,
+                 "checks": (named := [rel for rel in tests if rel in found.text]),
+                 "status": "stated_checks" if named else "not_established"} for found in mapped.requirements]
+    questions = list(dict.fromkeys([*(q.question for q in session.questions),
+                                   *interpret(task, session.contract)["questions"]]))[:verification_search.MAX_QUESTIONS]
+    return {"contract": session.contract, "mapped": mapped, "standard": standard, "questions": questions,
+            "tests": tests, "hypotheses": checklist.hypotheses()}
+
+
+__all__ = ["asked", "certificate", "clarify", "confirm", "create", "execution", "finish", "premortem",
+           "premortem_body", "refused", "register", "reply", "status", "submit"]

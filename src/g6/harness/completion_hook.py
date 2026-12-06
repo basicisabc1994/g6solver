@@ -250,8 +250,10 @@ def _session_summary(point: str, delivered: str) -> str:
         frame = session_frame.current()
         if frame is None:
             return ""
-        events = sorted(frame._events(), key=lambda event: event.data["seq"])
-        view = self_view.self_view(events, clock=time.monotonic)
+        from g6.harness import control
+
+        # The session's typed rows, then the predictions a diagnosis recorded in the session's run (W2A-P).
+        view = self_view.self_view(control.session_events(frame), clock=time.monotonic)
         if set(self_view.INVENTORIES) <= set(view.not_observed):
             return ""  # Lead ruling L4: nothing observed, nothing to say; no delivery is recorded either.
         said = self_view.summary(view)
@@ -261,9 +263,13 @@ def _session_summary(point: str, delivered: str) -> str:
         return ""
 
 
-def _context(found: str, task: str, *, starting=True) -> dict:
-    """Scouts and the task-start hint, followed by the fixed summary of this session's record."""
+def _context(found: str, task: str, *, starting=True, asked=None) -> dict:
+    """Scouts and the task-start hint, then G6's reading of the task (``precoding.at_prompt``: written to the record
+    before this returns), followed by the fixed summary of this session's record."""
+    from g6.harness import precoding
+
     said = "\n\n".join(part for part in (found, _hint(task) if starting else "",
+                                          precoding.at_prompt(asked, task, starting=starting),
                                           _session_summary("prompt", "prompt_context")) if part)
     return {"hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": said}} if said else {}
 
@@ -390,7 +396,7 @@ def _prompt_dispatch(event, session, task, known, observed, entry, *, client):
                 cloud.write_retained(known, json.dumps(asked).encode('utf-8'))
             if not armed:
                 with _accepted_prompt(event, asked, frame, client=client):
-                    return _context("", task, starting=False)
+                    return _context("", task, starting=False, asked=asked)
         else:
             asked = _record(session, event["cwd"], task)
     if armed:
@@ -403,7 +409,7 @@ def _prompt_dispatch(event, session, task, known, observed, entry, *, client):
             except Exception:
                 pass
         with _accepted_prompt(event, observed, frame, client=client):
-            return _context("", task)  # a new loop's scouts do not run (``_again``)
+            return _context("", task, asked=observed)  # a new loop's scouts do not run (``_again``)
     if asked is None:
         return {}
     from g6.harness import completion_loop as loop
@@ -413,7 +419,7 @@ def _prompt_dispatch(event, session, task, known, observed, entry, *, client):
 
         found = loop.prepare(asked["repo"], task, asked["base"], session)
         notice = prompt_notice(session, asked["repo"], task, client)
-        return _context("\n\n".join(part for part in (found, notice) if part), task)
+        return _context("\n\n".join(part for part in (found, notice) if part), task, asked=asked)
 
 
 def on_stop(event: dict, *, client: str = "claude", provider: str = "anthropic:claude_code") -> dict:

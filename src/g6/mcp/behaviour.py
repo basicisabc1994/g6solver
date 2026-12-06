@@ -311,8 +311,7 @@ async def confirm(ctx: Any, repo: str, task: str, candidates: Any = None, review
             except bq.CandidateRefused as exc:
                 return blocked_reply(f"[{exc.code}] {bq.caller_text(exc, literal=False)}")
             made = _with_knowledge(made)   # cited passages of the person's own indexed files, beside each candidate
-            plan = bq.plan(made)
-            chosen = bq.choose(made)
+            chosen, plan = bq.select(made)   # the selection, apart from the dialog below (W2 step 14)
             if chosen is None:
                 return _reply(HELD, "no candidate yet", state=state, plan=plan)
             if state.left < 1:

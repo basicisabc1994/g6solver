@@ -2597,6 +2597,11 @@ def _reply(change, evaluated, reasons, unknowns, runs, skipped, receipts, ran, g
     assessment["completion"]["follow_up"] = resolution.build(
         assessment, repo=str(change.repo), task=task, _execution_findings=search.defects if search else None)
     assessment["report"] = patch_report.safe_render(assessment)
+    # W2: additive, advisory fields (``process``, ``reasons_advisory``), set only where a claim or a Stop's closing
+    # words were read, after the report and the outcome are fixed. They decide nothing.
+    from g6.harness import control
+
+    assessment.update(control.review_observed(assessment, claim, artifact))
     card = warning_card(CODE, summary, next_actions[0])
     library_block = "library_defect_detected" in codes
     return {**envelope_fields(reliability_label="blocked-escalated" if library_block else "qualified-draft",

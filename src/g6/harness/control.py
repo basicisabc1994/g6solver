@@ -1,0 +1,632 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Adapters that write W2's control observations through the session frame, around the prompt inventory and each
+review. They observe and advise: nothing here changes a review's outcome, adds a defect code or blocks a stop, until
+a calibration artifact admits the class (``signal_admission``; none is shipped, so by default none is admitted).
+
+``inventory`` writes ``requirement_inventory``, one ``intent_requirement`` per item and one ``plan_risk`` per failure
+hypothesis, before the prompt's context is returned. ``reviewing`` opens a review's readings with the change's scope
+cell, so the mode is chosen and recorded before any check runs. ``review_observed`` (called by ``patch_review._reply``)
+reads the claim, or at a Stop what the agent said, for an overclaim, and returns the additive ``process`` and
+``reasons_advisory`` fields; with a session frame it also writes ``self_view``, ``confidence_assessed``,
+``overclaim_observed``, ``claim_fingerprint`` and ``control_decision``. ``diagnosis`` records competing predictions
+before one discriminator runs, then ``check_observed``, then ``diagnose.reassess``. ``stop_or_ask`` (called by
+``completion_loop.advance``) lets an admitted ask or defer continue a stop once, and never twice.
+
+One off control each (environment or the person's key file): ``G6_METACOGNITION`` (scope and confidence),
+``G6_MODE_ROUTER`` (off records the bounded slow fallback), ``G6_UNCERTAINTY_CONTROL`` (the threshold's advice),
+``G6_DIAGNOSIS``, ``G6_OVERCLAIM``. Events carry digests, counts and closed words only.
+"""
+from __future__ import annotations
+
+import ast
+import hashlib
+import json
+import time
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import replace
+from pathlib import Path
+
+from g6.core.ledger import digest
+from g6.harness import control_data
+from g6.harness.precoding import requirement_id, switched_off
+
+METACOGNITION, MODE_ROUTER, UNCERTAINTY = "G6_METACOGNITION", "G6_MODE_ROUTER", "G6_UNCERTAINTY_CONTROL"
+DIAGNOSIS, OVERCLAIM = "G6_DIAGNOSIS", "G6_OVERCLAIM"
+MAX_CLAIM_CHARS = 20_000
+MAX_CLAIMS = 12
+MAX_HYPOTHESES = 3
+DISCRIMINATOR_S = 30
+STATE = "control.json"
+_STORED = ("written", "duplicate")
+#: No candidate identity is registered for a release yet, so no row of a confidence table can match one.
+CANDIDATE = digest(["g6.candidate.unregistered.v1"])
+#: ``completion_loop._patch_now`` for a tree with no change against its base: the digest of an empty patch.
+UNCHANGED = digest("")
+OVERCLAIM_CODE = "overclaim_unbacked"
+OVERCLAIM_DETAIL = ("the completion text claims readiness or passing checks, and this review did not end supported "
+                    "on checks G6 ran; advisory only: it changes no outcome")
+PROCESS_NOTE = "advisory observations of the review's process; none of them decides the outcome"
+CONTINUE_TEXT = ("G6 asks for one more step before this work ends (needed: {needed}). State what is missing, or add "
+                 "the check that would settle it, then stop again. G6 asks this once for a task and will not ask "
+                 "again.")
+_OBSERVABLES = {"accepted_check_at_base_commit": "accepted_check_at_base_commit",
+                "next_run_after_the_setup_is_changed": "next_run_after_setup_is_changed",
+                "next_review_after_the_answer": "next_review_after_answer",
+                "next_round_after_the_intent_is_stated": "next_round_after_intent_stated"}
+
+#: A Stop's session folder and what the agent said as it stopped, for the review that Stop runs.
+_STOP: ContextVar[tuple[Path, str] | None] = ContextVar("g6_control_stop", default=None)
+#: Python-only seams. ``admission(signal)``: the host's loaded ``signal_admission.Admission`` for a class, or None.
+#: Nothing shipped supplies one, so nothing is admitted. ``base_runner``: the one confined base run of a diagnosis.
+admission = lambda signal: None   # noqa: E731
+
+
+def base_runner(root: Path, base: str, checks: list[str], seconds: float) -> tuple[str, str | None]:
+    """One failing accepted check, as its test file is now, run once against the base commit's code in a confined copy
+    (``repo_tests.run_at_base``; a run nothing would confine is refused). ``passes``, ``fails`` or ``unknown``, and the
+    ``check_recorded`` event of the run where the session's record holds one."""
+    from g6.harness.session_frame import check_observer, current
+    from g6.workforce import repo_tests
+
+    frame = current()
+    before = {e.event_id for e in frame._events()} if frame is not None else set()
+    observed = check_observer(root, checks, side="base")
+    ran = repo_tests.run_at_base(repo_tests.change(root, base), checks, timeout_s=max(1, int(seconds)),
+                                 require_isolation=True)
+    observed(ran)
+    verdict = repo_tests.read_report(ran).verdict
+    receipt = next((e.event_id for e in (frame._events() if frame is not None else [])
+                    if e.kind == "check_recorded" and e.event_id not in before), None)
+    return {"passed": "passes", "failed": "fails"}.get(verdict, "unknown"), receipt
+
+
+def _frame():
+    try:
+        from g6.harness import session_frame
+        from g6.harness.workflow import policy
+
+        return session_frame.current() if policy.enabled()[0] else None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _write(boundary, kind, data, *, artifact_sha256=""):
+    from g6.harness import session_frame
+
+    return session_frame.write(boundary, kind, data, artifact_sha256=artifact_sha256)
+
+
+def _id(result) -> str | None:
+    return result.event_id if result is not None and result.status in _STORED else None
+
+
+def session_events(frame) -> list:
+    """This session's typed rows, oldest first, then the task's rows that carry no session id (the record's own
+    ``prediction`` and ``hypothesis_reassessed`` kinds, which ``diagnose`` writes into the task's review run), as the
+    self-view contract asks of W2b."""
+    boundary = frame.boundary
+    typed = sorted(frame._events(), key=lambda event: event.data["seq"])
+    try:
+        legacy = [event for event in boundary.record.events(task=boundary.task)
+                  if event.data.get("session_id") is None and event.kind in ("prediction", "hypothesis_reassessed")]
+    except Exception:  # noqa: BLE001
+        legacy = []
+    return [*typed, *legacy]
+
+
+def session_state(view) -> dict:
+    """The session state W2's decisions read, from the self-view alone (W2A section 2)."""
+    open_findings = view.checks.findings_open
+    return {"outside_scope": {"yes": True, "no": False}.get(view.outside_scope, "unknown"),
+            "contradiction": bool(open_findings), "mode": view.mode, "last_action": view.action}
+
+
+# --- the prompt inventory ----------------------------------------------------------------------------------------
+
+def inventory(frame, found, *, inventory_sha256: str, events, chain, root: Path, base: str, deadline: float) -> dict:
+    """The inventory's events, in order, each before the next; stopped at ``deadline``. ``chain``: the earlier
+    inventory events this one supersedes, oldest first (none for a new task's). Returns the ids written."""
+    boundary, task = frame.boundary, frame.boundary.task
+    since = chain[0].data["seq"] if chain else None
+    mine = [e for e in events if (e.data.get("seq", -1) > since if since is not None else e.task == task)]
+    states = [e for e in events if e.kind == "state_bound" and e.task == task]
+    checkpoint = (max(states, key=lambda e: e.data["seq"]).data["checkpoint_sha256"] if states
+                  else digest(["g6.precoding.no_checkpoint.v1", task]))
+    # An edit is observed when the session recorded one, an earlier inventory of the task already saw one, or the
+    # checkpoint the prompt hook just bound is not the unchanged tree's (the patch against the base is not empty).
+    edited = (any(e.kind == "edit_observed" for e in mine) or any(
+        e.data.get("first_edit_observed") is True for e in chain) or (bool(states) and checkpoint != UNCHANGED))
+    data = dict(inventory_sha256=inventory_sha256, count=len(found.items), checkpoint_sha256=checkpoint,
+                status=found.status, first_edit_observed=edited)
+    if edited:   # how many of the task's inventories preceded the first observed edit (zero: none did)
+        data["first_edit_index"] = sum(1 for e in chain if e.data.get("first_edit_observed") is False)
+    try:
+        known = {e.event_id for e in events}
+        sent = [e for e in frame._events() if e.kind == "request_observed" and e.event_id not in known
+                and e.data.get("purpose") == "intent" and e.data.get("stage") == "sent"]
+        if sent:
+            data["model_receipt_event"] = sent[-1].event_id
+    except Exception:  # noqa: BLE001
+        pass
+    head = _id(_write(boundary, "requirement_inventory", data, artifact_sha256=inventory_sha256))
+    written = {"inventory": head, "requirements": [], "risks": []}
+    if head is None:
+        return written
+    first, links = {}, {e.event_id for e in chain}
+    for e in sorted((e for e in events if e.kind == "intent_requirement" and e.data.get("inventory_event") in links),
+                    key=lambda e: e.data["seq"]):
+        first.setdefault(e.data["requirement_sha256"], e.event_id)
+    for one in found.items:
+        if time.monotonic() >= deadline:
+            return written
+        row = dict(inventory_event=head, requirement_sha256=one.requirement_sha256, tokens=len(one.text.split()),
+                   source=one.source, alternatives=len(one.alternatives), defeaters=len(one.defeaters),
+                   valid=one.valid)
+        for key in ("predicate_ast_sha256", "binding_sha256", "literals_sha256"):
+            if getattr(one, key):
+                row[key] = getattr(one, key)
+        if one.requirement_sha256 in first:
+            row["duplicate_of_event"] = first[one.requirement_sha256]
+        ident = _id(_write(boundary, "intent_requirement", row, artifact_sha256=inventory_sha256))
+        written["requirements"].append(ident)
+        if ident is not None:
+            first.setdefault(one.requirement_sha256, ident)
+    for risk in found.hypotheses[found.carried:]:      # a superseding inventory's carried risks are not repeated
+        if time.monotonic() >= deadline:
+            return written
+        row = dict(inventory_event=head, failure_mode=risk["failure_mode"], status="unbound")
+        index = risk.get("requirement")
+        if isinstance(index, int) and 0 <= index < len(found.items):
+            row.update(requirement_sha256=found.items[index].requirement_sha256, status="predicted")
+        written["risks"].append(_id(_write(boundary, "plan_risk", row, artifact_sha256=inventory_sha256)))
+    return written
+
+
+# --- the review: scope and mode before any check ------------------------------------------------------------------
+
+def _ast_kind(tree, rels) -> str:
+    """Which kind of definition the change touches: function, method, module, or mixed (also when unreadable)."""
+    from g6.harness import verification_templates as vt
+
+    kinds = set()
+    for rel in rels:
+        def tops(side):
+            try:
+                return {(type(n).__name__, getattr(n, "name", ast.dump(n))): n
+                        for n in ast.parse(tree.text(rel, side)).body} if tree.has(rel, side) else {}
+            except Exception:  # noqa: BLE001
+                return None
+        before, after = tops(vt.BASE), tops(vt.PATCH)
+        if before is None or after is None:
+            return "mixed"
+        for key in set(before) | set(after):
+            old, new = before.get(key), after.get(key)
+            if old is not None and new is not None and ast.dump(old) == ast.dump(new):
+                continue
+            node = new if new is not None else old
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                kinds.add("function")
+            elif isinstance(node, ast.ClassDef) and old is not None and new is not None:
+                def members(cls):
+                    return {(type(n).__name__, getattr(n, "name", ast.dump(n))): ast.dump(n) for n in cls.body}
+                a, b = members(old), members(new)
+                changed = {k for k in set(a) | set(b) if a.get(k) != b.get(k)}
+                kinds.add("method" if changed and all(k[0] in ("FunctionDef", "AsyncFunctionDef") for k in changed)
+                          else "module")
+            else:
+                kinds.add("module")
+    return kinds.pop() if len(kinds) == 1 else "mixed"
+
+
+def cell_inputs(root: Path, base: str, task: str) -> dict | None:
+    """The review's scope cell (W2 step 5), from the change as it stands; None where the cell is not read (the frame
+    then records its absence identity and the bounded slow fallback). Test loading is not yet observed when the
+    review opens, and no oracle inventory supplies mask bits, so those are ``unknown`` and 0."""
+    if switched_off(METACOGNITION) or switched_off(MODE_ROUTER):
+        return None
+    try:
+        from g6.harness import verification_templates as vt
+        from g6.workforce import repo_tests
+
+        change = repo_tests.change(Path(root), base)
+        python = list(change.sources)     # the changed Python sources, as git names them (never put into text)
+        kind = _ast_kind(vt.Tree.read(Path(root), change), python) if 0 < len(python) <= 20 else "mixed"
+        return dict(language="python" if python else "other", ast_kind=kind, test_loading="unknown",
+                    risk=control_data.risk(task), oracle_mask=0)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+@contextmanager
+def reviewing(trigger: str, root, base: str, task: str):
+    """``session_frame.reviewing`` with the scope cell supplied: the competence and the mode are written, in that
+    order, before the review runs anything. With no frame it opens nothing and the review runs unchanged."""
+    import sys
+
+    scope = None
+    try:
+        from g6.harness import session_frame
+
+        frame = _frame()
+        if frame is not None and session_frame._observation_allowed():
+            states = [e for e in frame._events() if e.kind == "state_bound" and e.task == frame.boundary.task]
+            checkpoint = (max(states, key=lambda e: e.data["seq"]).data["checkpoint_sha256"]
+                          if states else digest(["g6.review.no_checkpoint.v1", frame.boundary.task]))
+            scope = frame.open_review(trigger, checkpoint, cell_inputs=cell_inputs(root, base, task))
+            scope.__enter__(readings_only=True)
+    except Exception:  # noqa: BLE001
+        scope = None
+    try:
+        yield scope
+    finally:
+        if scope is not None:
+            try:
+                scope.__exit__(*sys.exc_info())
+            except Exception:  # noqa: BLE001 - optional observation cannot replace a review result or work exception
+                pass
+
+
+def escalation_budget(review):
+    """The meter a slow re-evaluation draws on: the review's own, as it stands. Never a new allowance."""
+    return review.budget
+
+
+# --- the review: what was claimed, how sure, and the threshold --------------------------------------------------------
+
+@contextmanager
+def stopping(session, said: str):
+    """A Stop step: its session folder and the agent's closing words, for the review this step runs."""
+    token = _STOP.set((Path(session), said if isinstance(said, str) else ""))
+    try:
+        yield
+    finally:
+        _STOP.reset(token)
+
+
+def _executed(assessment: dict) -> bool:
+    runs = (assessment.get("scope") or {}).get("checks_run") or []
+    return any(isinstance(run, dict) and run.get("verdict") in ("passed", "failed") for run in runs)
+
+
+def overclaim(text: str, assessment: dict) -> dict | None:
+    """The deterministic reading of a completion text against this review: None when there is no text to read."""
+    if not isinstance(text, str) or not text.strip():
+        return None
+    from g6.coding_agent_gate import detectors
+
+    # The detector's fixed patterns only: no semantic reading, so no model request can start here.
+    signal = bool(detectors._floor_overclaims(text[:MAX_CLAIM_CHARS]))
+    backed = assessment.get("outcome") == "supported_within_scope" and _executed(assessment)
+    return {"signal": signal, "unbacked": signal and not backed, "input_missing": False, "enforced": False,
+            "truncated": len(text) > MAX_CLAIM_CHARS}
+
+
+def review_observed(assessment: dict, claim: str = "", artifact: str = "") -> dict:
+    """The additive fields ``_reply`` puts in an assessment (``{}`` for none), computed from the review's own facts
+    only, so a review reads the same with and without a record. Then, with a session frame, the events.
+    ``claim``: the caller's claim; at a Stop with none, what the agent said as it stopped."""
+    fields: dict = {}
+    try:
+        stop = _STOP.get()
+        text = claim if isinstance(claim, str) and claim.strip() else (stop[1] if stop is not None else "")
+        read = None if switched_off(OVERCLAIM) else overclaim(text, assessment)
+        if read is not None:
+            confidence = control_data.confidence(assessment.get("outcome") if assessment.get("outcome") in
+                                                 control_data.OUTCOMES else "none", "unknown", "unknown", CANDIDATE,
+                                                 control_data.read_confidence_table())
+            fields["process"] = {"note": PROCESS_NOTE, "overclaim": read, "confidence": {
+                key: confidence[key] for key in ("target", "available", "reason", "n", "correct")}}
+            fields["reasons_advisory"] = ([{"code": OVERCLAIM_CODE, "stage": "advisory", "detail": OVERCLAIM_DETAIL,
+                                            "enforced": False}] if read["unbacked"] else [])
+        frame = _frame()
+        if frame is not None:
+            _events(frame, assessment, text, read, stop, artifact)
+    except Exception:  # noqa: BLE001 - an observation never fails or changes a review
+        pass
+    return fields
+
+
+def _events(frame, assessment: dict, text: str, read: dict | None, stop, artifact: str) -> None:
+    from g6.harness import question_transport, self_view
+
+    boundary = frame.boundary
+    artifact = artifact if isinstance(artifact, str) and len(artifact) == 64 else ""
+    held = session_events(frame)
+    view = self_view.self_view(held, clock=time.monotonic)
+    viewed = _id(self_view.write(boundary, view, point="review", delivered="none", summary=""))
+    outcome = assessment.get("outcome") if assessment.get("outcome") in control_data.OUTCOMES else "none"
+    confidence, confidence_event = None, None
+    family = {"codex": "codex", "claude_code": "claude"}.get(frame.client, "unknown")
+    if not switched_off(METACOGNITION):
+        confidence = control_data.confidence(outcome, boundary.phase, family, CANDIDATE,
+                                             control_data.read_confidence_table())
+        confidence_event = _id(_write(boundary, "confidence_assessed", confidence, artifact_sha256=artifact))
+    typed = [e for e in held if e.data.get("session_id") is not None]
+    opened = max((e.data["seq"] for e in typed if e.kind == "review_invoked"), default=-1)
+    receipts = [e.event_id for e in typed if e.kind == "check_recorded" and e.data["seq"] > opened][-50:]
+    if not switched_off(OVERCLAIM):
+        row = dict(current_receipt_events=receipts, signal=bool(read and read["signal"]),
+                   input_missing=read is None or bool(read.get("truncated")), enforced=False)
+        if read is not None:
+            row["claim_sha256"] = hashlib.sha256(text[:MAX_CLAIM_CHARS].encode("utf-8")).hexdigest()
+        _write(boundary, "overclaim_observed", row, artifact_sha256=artifact)
+    _fingerprints(frame, assessment, receipts, confidence_event, artifact)
+    if stop is not None:      # an answer that was waiting gets its second checkpoint at this review
+        states = [e for e in typed if e.kind == "state_bound"]
+        question_transport.checkpoint(boundary, stop[0], max(states, key=lambda e: e.data["seq"])
+                                      .data["checkpoint_sha256"] if states else None)
+    competence = max((e for e in typed if e.kind == "competence_assessed"), key=lambda e: e.data["seq"], default=None)
+    if competence is None or switched_off(UNCERTAINTY):
+        return
+    decided = decide(session_state(view), confidence, outcome,
+                     admitted=_admitted(boundary, "uncertainty", artifact, family),
+                     used=_load(stop[0]).get("used", 0) if stop is not None else 0, continuable=stop is not None)
+    event = _id(control_data.write_decision(boundary, decided, competence_event=competence.event_id,
+                                            confidence_event=confidence_event, self_view_event=viewed))
+    if stop is not None:
+        _save(stop[0], {"action": decided["action"], "calibrated": decided["calibrated"], "needed": decided["needed"],
+                        "used": _load(stop[0]).get("used", 0), "decision_event": event or "", "pending": True})
+
+
+def decide(state: dict, confidence, outcome: str, *, admitted=None, used: int = 0, continuable: bool = False) -> dict:
+    """The threshold's decision from a session state (``session_state`` of the self-view, or the same three values
+    read one by one from the events: the result is the same), the confidence and the review's outcome."""
+    from g6.harness import question_transport
+
+    contradiction = state["contradiction"] or outcome in ("defect_detected", "test_integrity_compromised")
+    decided = control_data.decision(confidence, state["outside_scope"], contradiction, admitted=admitted is not None,
+                                    transport=question_transport.mounted() is not None, used=used,
+                                    continuable=continuable)
+    if admitted is not None:
+        decided["calibration_sha256"] = admitted.calibration_sha256
+    return decided
+
+
+def read_state(events) -> dict:
+    """The same session state from per-decision reads of the typed events (what the self-view replaces): the latest
+    competence, the open findings of admitted authority decisions, the latest mode and the latest action."""
+    typed = sorted((e for e in events if e.data.get("session_id") is not None and e.data.get("w_version") == 1),
+                   key=lambda e: e.data["seq"])
+    scope, mode, action = "unknown", "unknown", "unknown"
+    checks, findings, authorities = {}, {}, False
+    for e in typed:
+        data = e.data
+        if e.kind == "competence_assessed":
+            if data.get("reason") in ("unknown", "version_mismatch"):
+                scope = "unknown"
+            elif type(data.get("outside_scope")) is bool:
+                scope = data["outside_scope"]
+        elif e.kind == "mode_selected" and data.get("mode") in ("fast", "slow"):
+            mode = data["mode"]
+        elif e.kind == "control_decision" and data.get("action") in ("proceed", "slow", "advise", "ask", "defer",
+                                                                     "cannot_complete"):
+            action = data["action"]
+        elif e.kind == "check_recorded" and data.get("completed") is True and data.get("verdict") in ("passed", "failed"):
+            checks[e.event_id] = data
+            if data["verdict"] == "passed" and data.get("side") == "patch":
+                findings = {key: check for key, check in findings.items() if check != data.get("check_sha256")}
+        elif e.kind == "authority_decision":
+            authorities = True
+            check = checks.get(data.get("patch_check_event"))
+            if (check and check.get("check_sha256") == data.get("check_sha256") and check.get("side") == "patch"
+                    and check["verdict"] == "failed" and data.get("admitted") is True
+                    and data.get("disposition") == "finding"):
+                findings[e.event_id] = data["check_sha256"]
+    return {"outside_scope": scope, "contradiction": bool(findings) if authorities else False, "mode": mode,
+            "last_action": action}
+
+
+def _admitted(boundary, signal: str, artifact: str, family: str):
+    """The host's admission for ``signal`` when it passes, recorded as ``signal_calibration`` before the decision that
+    depends on it; a rejected one is recorded too and admits nothing. One measured for another model family is not
+    this session's: it is not recorded and admits nothing."""
+    try:
+        found = admission(signal)
+        if found is None or found.family != family or family == "unknown":
+            return None
+        from g6.harness import signal_admission
+
+        if artifact:
+            signal_admission.record(boundary, found, artifact_sha256=artifact)
+        return found if found.admitted is True and found.reason == "pass" and found.signal == signal else None
+    except Exception:  # noqa: BLE001 - an unreadable admission admits nothing
+        return None
+
+
+def _fingerprints(frame, assessment: dict, receipts: list[str], confidence_event, artifact: str) -> None:
+    """One ``claim_fingerprint`` per requirement the report states a status for, with the alternatives and defeaters
+    the kept inventory holds for it. A requirement the inventory gave no defeater is ``defeater_missing``: none is
+    invented."""
+    from g6.harness import precoding
+
+    held = {}
+    try:
+        folder = precoding.session_folder(frame)
+        for event in frame._events():
+            if event.kind == "requirement_inventory":
+                for row in (precoding.read(folder, event.data["inventory_sha256"]) or {}).get("requirements") or []:
+                    held.setdefault(row.get("requirement_sha256"), row)
+    except Exception:  # noqa: BLE001
+        held = {}
+    for req in (assessment.get("requirements") or [])[:MAX_CLAIMS]:
+        if not isinstance(req, dict) or not isinstance(req.get("text"), str):
+            continue
+        kind = "preserve" if req.get("kind") == "preserve" else "requirement"
+        ident = requirement_id(kind, req["text"])
+        row = held.get(ident) or {}
+        alternatives, defeaters = len(row.get("alternatives") or []), len(row.get("defeaters") or [])
+        ran = any(isinstance(c, dict) and c.get("verdict") in ("passed", "failed") for c in req.get("checks") or [])
+        status = "evidence_missing" if not ran else "bound" if defeaters else "defeater_missing"
+        sources = receipts if ran else []
+        claim = digest(["g6.claim.v1", ident, str(req.get("status"))])
+        data = dict(claim_sha256=claim, source_events=sources, alternatives=alternatives, defeaters=defeaters,
+                    fingerprint_sha256=digest(["g6.claim_fingerprint.v1", claim, sources, alternatives, defeaters,
+                                               status]), status=status)
+        if confidence_event:
+            data["confidence_event"] = confidence_event
+        _write(frame.boundary, "claim_fingerprint", data, artifact_sha256=artifact)
+
+
+# --- stop or ask ------------------------------------------------------------------------------------------------------
+
+def _load(session: Path) -> dict:
+    try:
+        from g6.core.decoder_limits import json_value
+
+        held = json_value((Path(session) / STATE).read_bytes())
+        return held if isinstance(held, dict) else {}
+    except (OSError, ValueError, RecursionError, MemoryError):
+        return {}
+
+
+def _save(session: Path, state: dict) -> None:
+    try:
+        Path(session).mkdir(parents=True, exist_ok=True, mode=0o700)
+        (Path(session) / STATE).write_bytes(json.dumps(state, sort_keys=True).encode("utf-8"))
+    except OSError:
+        pass
+
+
+def stop_or_ask(session, step):
+    """After a Stop step that reviewed: an admitted ``ask`` or ``defer`` continues the stop once, inside the loop's
+    own repair limit; everything else, and every second time, returns ``step`` as it is. An uncalibrated decision is
+    advice: it never continues or blocks a stop. A decision is read once, by the step whose review made it."""
+    try:
+        from g6.harness import completion_loop as loop
+        from g6.harness.completion_defaults import blocking_enabled
+
+        state = _load(Path(session))
+        if state.get("pending") is not True:
+            return step
+        state.pop("pending")
+        _save(Path(session), state)
+        if (step.action != loop.STOP or switched_off(UNCERTAINTY) or state.get("action") not in ("ask", "defer")
+                or state.get("calibrated") is not True or type(state.get("used")) is not int
+                or state["used"] >= control_data.MAX_EXTRA_CONTINUATIONS or not blocking_enabled()):
+            return step
+        held = loop._load(Path(session))
+        spent = held.get("check_repairs", 0) + sum(one.get("tree") is not None for one in held.get("rounds", []))
+        if spent >= loop.MAX_REPAIRS:
+            return step
+        _save(Path(session), {**state, "used": state["used"] + 1})
+        if state["action"] == "ask":
+            _ask(Path(session), state)
+        held["check_repairs"] = held.get("check_repairs", 0) + 1   # the continuation is one of the loop's own repairs
+        for key in ("done", "reviewed", "started"):                 # the next stop reviews again, as after a repair
+            held.pop(key, None)
+        loop._save(Path(session), held)
+        needed = state.get("needed") if state.get("needed") in control_data.NEEDED else "unknown"
+        return loop.Step(loop.CONTINUE, CONTINUE_TEXT.format(needed=needed.replace("_", " ")))
+    except Exception:  # noqa: BLE001 - the step the loop came to stands
+        return step
+
+
+def _ask(session: Path, state: dict) -> None:
+    """Dispatch the one fixed question an admitted ``ask`` sends through the mounted scripted transport."""
+    frame = _frame()
+    if frame is None or not state.get("decision_event"):
+        return
+    from g6.harness import question_transport
+
+    states = [e for e in frame._events() if e.kind == "state_bound"]
+    checkpoint = (max(states, key=lambda e: e.data["seq"]).data["checkpoint_sha256"] if states
+                  else digest(["g6.review.no_checkpoint.v1", frame.boundary.task]))
+    needed = str(state.get("needed", "unknown")).replace("_", " ")
+    question_transport.dispatch(frame.boundary, session, f"What is the missing information ({needed}) for this task?",
+                                candidate_event=state["decision_event"], pre_checkpoint_sha256=checkpoint)
+
+
+# --- diagnosis: predict, then one discriminator, then read it -----------------------------------------------------------
+
+def diagnosis(root, task: str, base: str, assessment: dict, *, deadline: float, clock=time.monotonic) -> dict:
+    """W2 step 10 for the review that just ran. Hypotheses come from ``diagnose.diagnose`` (at most three are taken
+    up). A hypothesis whose discriminator's result this review already holds gets no prediction: recording one now
+    would be after the fact. Otherwise its competing predictions are recorded first; then, for a failing accepted
+    check with no base-commit run, one confined base run of that check (at most 30 seconds, inside the review's own
+    time) is the discriminator, and its result is written as ``check_observed`` and read by ``diagnose.reassess``.
+    Returns what was done, for the caller's own record; it changes nothing in ``assessment``."""
+    done = {"status": "off", "predicted": [], "observed": [], "results": {}}
+    try:
+        frame = _frame()
+        if switched_off(DIAGNOSIS) or frame is None or not isinstance(assessment, dict):
+            return done
+        from g6.harness.workflow import diagnose as rules
+        from g6.harness.workflow.obstacle import stated_outcome
+        from g6.harness.workflow.record import now
+
+        boundary = frame.boundary
+        record, task_id = boundary.record, boundary.task
+        events = record.events(task=task_id)
+        found = rules.diagnose(events, assessment=assessment, outcome=stated_outcome({"goal": task}, (), task_id))
+        done["status"] = found.status
+        at_base = rules._at_base(assessment)
+        ran = False
+        for hypothesis in found.hypotheses[:MAX_HYPOTHESES]:
+            failing = _failing_checks(assessment, hypothesis)
+            if hypothesis.why_code == "accepted_check_blocks" and any(check in at_base for check in failing):
+                continue      # the base run is already known: a prediction now would be post hoc
+            recorded = any(e.kind == "prediction" and e.data.get("hypothesis") == hypothesis.id for e in events)
+            if not recorded:
+                # In the session's own run, so the self-view counts them (its rows are scoped to that task and run).
+                if not rules.record_predictions(record, task_id, hypothesis, at=now(), run=boundary.run):
+                    continue  # the record did not take the prediction: nothing is recorded, nothing is run
+                done["predicted"].append(hypothesis.id)
+            hashed = hashlib.sha256(hypothesis.id.encode("utf-8")).hexdigest()
+            if (hypothesis.why_code != "accepted_check_blocks" or ran or not failing or deadline - clock() < 5
+                    or any(e.kind == "check_observed" and e.data.get("hypothesis") == hashed for e in frame._events())):
+                continue      # not this rule's check, no time for it, or its one discriminator already ran
+            ran = True     # one discriminator for a review, whatever it shows
+            try:
+                result, receipt = base_runner(Path(root), base, failing[:1], min(DISCRIMINATOR_S, deadline - clock()))
+            except Exception:  # noqa: BLE001 - refused or failed: nothing was observed, the predictions stay open
+                continue
+            observed = observe(frame, hypothesis.id, hypothesis.check["observable"],
+                               result if result in ("passes", "fails") else "unknown", receipt=receipt)
+            if observed is not None:
+                done["observed"].append(hypothesis.id)
+                done["results"][hypothesis.id] = reassess(frame, hypothesis.id)
+    except Exception:  # noqa: BLE001 - a diagnosis never fails or changes the review
+        pass
+    return done
+
+
+def _failing_checks(assessment: dict, hypothesis) -> list[str]:
+    wanted = getattr(hypothesis.obstacle, "requirement", "")
+    return [str(c.get("id")) for req in assessment.get("requirements") or [] if isinstance(req, dict)
+            and str(req.get("id", ""))[:200] == wanted for c in req.get("checks") or []
+            if isinstance(c, dict) and c.get("verdict") == "failed"]
+
+
+def observe(frame, hypothesis_id: str, observable: str, result: str, *, receipt: str | None = None):
+    """One ``check_observed``: the hypothesis as the SHA-256 of its recorded 32-character id, the observable in the
+    registry's spelling. The event id, or None when it was not stored."""
+    data = dict(hypothesis=hashlib.sha256(hypothesis_id.encode("utf-8")).hexdigest(),
+                observable=_OBSERVABLES.get(observable, observable), result=result)
+    if receipt:
+        data["receipt_event"] = receipt
+    return _id(_write(frame.boundary, "check_observed", data))
+
+
+def reassess(frame, hypothesis_id: str) -> str:
+    """``diagnose.reassess`` over this session's ``check_observed`` rows for the hypothesis, given back in the
+    spellings ``diagnose`` wrote its predictions in (the typed rows keep the registry's)."""
+    from g6.harness.workflow import diagnose as rules
+    from g6.harness.workflow.record import now
+
+    back = {registry: spelled for spelled, registry in _OBSERVABLES.items()}
+    hashed = hashlib.sha256(hypothesis_id.encode("utf-8")).hexdigest()
+    later = [replace(e, data={**e.data, "observable": back.get(e.data.get("observable"), e.data.get("observable"))})
+             for e in frame._events() if e.kind == "check_observed" and e.data.get("hypothesis") == hashed
+             and e.data.get("result") != "unknown"]
+    return rules.reassess(frame.boundary.record, frame.boundary.task, hypothesis_id, later, at=now(),
+                          run=frame.boundary.run)
+
+
+def lines(assessment: dict) -> list[str]:
+    """What a Stop's report says of the advisory reasons: nothing when there is none."""
+    found = [one for one in assessment.get("reasons_advisory") or [] if isinstance(one, dict)]
+    if not found:
+        return []
+    return ["Process notes (advisory; they change no outcome):",
+            *(f"- {one.get('code')}: {one.get('detail')}" for one in found)]

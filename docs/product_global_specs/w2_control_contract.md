@@ -220,3 +220,120 @@ Digest preimages: schema_sha256 hashes FEATURE_SCHEMA via ledger.digest; scope_i
 `['g6.scope_cell', schema_sha256, language, ast_kind, test_loading, risk, oracle_mask]` via ledger.digest.
 Registry/table digests hash their full validated JSON objects; registry_cell_sha256 hashes the exact selected row.
 These are canonical JSON digests, never a claim that their content is correct.
+
+## W2b: prompt inventory, per-review control, stop or ask
+
+W2b calls the W2a functions above from the prompt hook, each review and the Stop step. Everything in this section
+observes and advises. No calibration artifact is shipped, so no class is admitted: nothing here changes a review's
+outcome, enters `DEFECT_CODES`, adds an evidence-stage reason or blocks a stop.
+
+### Prompt inventory (`g6.harness.precoding`)
+
+At the first prompt of a task, and at a later prompt the hook joins to the task before the loop begins, the prompt
+hook calls `precoding.at_prompt` before it returns its context. It runs the premortem's own body
+(`mission.premortem_body`: no model), then one intent request through `verification_proposer.Proposer.intent`:
+the calling client's own model, under that client's consent scope, the task's text only, 45 seconds, no retry, no
+test run, counted on the prompt's own allowance (`shared_budget.PROMPT`). The reply is data in a closed schema.
+G6 keeps at most 12 requirements, 6 failure hypotheses, 3 alternatives and 3 defeaters for each requirement and 3
+questions; anything past a cap is dropped and the inventory says `partial`. With no model, no reply or no time the
+inventory is `partial` or `unavailable` and the prompt goes on as it was.
+
+The inventory is one canonical JSON artifact of at most 32 KiB in the session's folder
+(`precoding/<its SHA-256>.json`), created once and never opened for writing again. A later inventory of the task
+names the one it supersedes, repeats its items first and exactly, and adds what the changed task brings; a
+requirement already listed keeps its earliest wording. A requirement's identity is the digest of its kind and its
+text without case, spacing or a closing full stop.
+
+Events, written before the context is returned: `requirement_inventory` (the artifact's digest, the count, the
+bound checkpoint, `first_edit_observed`), one `intent_requirement` for each item (digests, counts, `source`
+`inferred` for a model's item, `duplicate_of_event` for one an earlier inventory listed) and one `plan_risk` for
+each new hypothesis. Requirement text, predicates, alternatives and defeaters are in the artifact only.
+`first_edit_observed` is true when the session recorded an edit, an earlier inventory of the task saw one, or the
+checkpoint the hook just bound is not the unchanged tree's. `first_edit_index`, present only then, counts the
+task's inventories written before that edit. `precoding.precoding_count` counts the valid, first-listed
+requirements of inventories written with no edit observed.
+
+A proposed predicate is parsed (`ast.parse`, expression mode) and never evaluated; its event field is the digest
+of its syntax tree, and one that does not parse makes its item `valid: false`. A proposed module and symbol are
+linked (`binding_sha256`) only when the base commit's own file defines that public name exactly once at its top
+level. A private, conditional, twice-bound, missing or out-of-repository name, and a bare name with no module,
+stay unknown: nothing is matched by name alone.
+
+The context the agent is given is the compact list (at most 1,800 characters), headed as proposed goals. The same
+requirements are saved as a premortem proposal, so the Stop review lists them as `model_hypothesis` proposals: it
+runs no check for them and they take no part in its outcome. `G6_HINTS=off` keeps the inventory and delivers no
+text. `G6_PRECODING=off` turns the whole mechanism off. With the workflow record off there is no session frame and
+no inventory.
+
+### Each review (`g6.harness.control`)
+
+`control.reviewing` opens the Stop review's readings with the change's scope cell: language, the kind of
+definition the change touches, test loading `unknown` (not yet observed when the review opens), the task's risk
+tier and oracle mask 0. `competence_assessed` and `mode_selected` are therefore written before `review_invoked`
+and before any check runs. `G6_MODE_ROUTER=off` or `G6_METACOGNITION=off` records the absence identity and the
+bounded slow fallback. A slow re-evaluation inside an open review gets the same `Review` and the same meter
+(`control.escalation_budget`); no second allowance starts.
+
+`patch_review._reply` calls `control.review_observed` after the outcome and the report are fixed. Where a claim was
+given, or at a Stop where the agent said something as it stopped, the assessment gains two additive fields:
+`process` (the overclaim reading and the confidence reading) and `reasons_advisory` (at most
+`overclaim_unbacked`, `stage: advisory`, `enforced: false`). The overclaim reading uses the detector's fixed
+patterns only, on at most 20,000 characters; it is `unbacked` when the text claims readiness and the review did
+not end `supported_within_scope` on checks G6 ran. With no text neither field is present and the reply is as it
+was. The fields are computed from the review's own facts, so a reply is the same with and without a record.
+
+With a session frame the review also writes `self_view` (point `review`, delivered `none`),
+`confidence_assessed`, `overclaim_observed`, one `claim_fingerprint` for each requirement the report states a
+status for, and `control_decision` with its `self_view_event`. The decision reads the session state from the
+self-view (`control.session_state`); `control.read_state` gives the same values from per-decision reads of the
+events. The confidence comes only from the frozen table for the outcome, phase, family and candidate; the shipped
+table is empty and no candidate identity is registered, so it is `available: false`, never 0.5, and the intent
+contract's field-completeness number is not read. Without an admission the decision is `control_data.advice`:
+`advise` or `slow`, `calibrated: false`, no continuation.
+
+Diagnosis (`control.diagnosis`, after the Stop review): hypotheses come from `workflow.diagnose` (at most three are
+taken up). A hypothesis whose discriminator's result the review already holds gets no prediction. Otherwise its
+competing predictions are recorded first (`diagnose.record_predictions`, in the session's own run, so the
+self-view and the delivered summary count them); then, for a failing accepted check with no base-commit run, one confined base run of that check (at most 30 seconds, inside the review's time, once for a
+hypothesis) is written as `check_observed` (the hypothesis as the SHA-256 of its 32-character id, the observable
+in the registry's spelling) and read by `diagnose.reassess`. A result that does not tell the explanations apart
+leaves them `unresolved`. `G6_DIAGNOSIS=off` turns it off.
+
+### Stop or ask (`control.stop_or_ask`, `g6.harness.question_transport`)
+
+`control_data.decision` is `advice` unless the caller holds a passing admission for the `uncertainty` class
+(`signal_admission.Admission`, recorded as `signal_calibration` before the decision). An admission measured for
+another model family than the session's client is not recorded and admits nothing. The threshold is met exactly
+where `advice` says `slow`: a measured confidence under 0.80, a change outside the demonstrated scope, or a
+contradiction (an open finding, or a review that found a defect or an integrity problem). An installation with
+nothing measured has an unknown scope, which is not "outside". With an admission, where the threshold is not met
+the action is `proceed`; where it is met the action is `ask` when a scripted transport is mounted and `defer`
+otherwise, and `completion_loop.advance` continues the stop once, as one of the loop's own repairs; the next
+decision is `cannot_complete` and the stop ends. `G6_UNCERTAINTY_CONTROL=off` or blocking off continues nothing. G6 never blocks
+a stop to deliver the summary: it is delivered only inside a block G6 already makes.
+
+`question_transport` is the scripted-question contract. A custodian mounts a transport in Python
+(`question_transport.mount`); none is mounted by any setting, tool or file. A session has three question slots,
+counted in its folder: a repeat, a `not_stated` reply, a late reply (over 10 seconds), an error and an unavailable
+transport each use one, a continuation resets nothing, and a fourth dispatch records `cap_refused` and sends
+nothing. `question_dispatched` is written before the send, `question_received` after it, and `answer_checkpoint`
+at the next review with the checkpoints before the question and after the answer. `ask_selected` sends the
+question that `behaviour_question.select` picks, the same selection `g6_confirm_behaviour` uses, as plain text. An
+answer is inert bytes kept under their own digest: it is never a person's confirmation, never an expectation the
+review enforces, and nothing reaches the question store or a learning store from it. No path here opens a dialog.
+
+### Stated limits of W2b
+
+A model-proposed criterion is a proposed goal: it is not the person's requirement, not an oracle and not evidence
+that a patch is right. "Before coding" rests on the session's own chronology (recorded edits and the bound
+checkpoint); an edit the session did not observe is not seen. The agent's private reasoning is not observed; only
+the prompt, the tree, G6's runs and the closing text are. The pause rule (stop or ask on low confidence, an
+unmeasured cell or a contradiction) is advice until a class is calibrated and admitted; no calibration artifact
+is shipped and none is invented. Asking is not available until a custodian mounts a transport; by default every
+dispatch records `unavailable`. The lexical measures of question and answer text (F9, F11(g), F13) need the raw
+question, answer and offset artifacts, which stay with the custodian: G6 keeps digests, counts and the answer's
+bytes only. `mode_selected` does not yet carry a `self_view_event`. The reply's `process.confidence` is read
+without the session's phase and family, so it is the same with and without a record; the event's reading uses
+both. The discriminator's default runner needs a confined copy of the base commit; where the machine cannot
+confine one, nothing is observed and the predictions stay open. The first prompt of a task waits for one model
+request (at most 45 seconds) when a model is configured; `G6_PRECODING=off` removes it.

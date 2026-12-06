@@ -496,6 +496,21 @@ def plan(candidates: Sequence[Candidate]) -> dict:
             "task_determined": UNKNOWN, "note": COVERAGE_NOTE}
 
 
+def select(candidates: Sequence[Candidate]) -> tuple[Candidate | None, dict]:
+    """The one selection every path uses (the tool's dialog, and a custodian's scripted transport, W2 step 14): the
+    candidate G6 asks about, and the plan a reply shows. It asks nothing and stores nothing."""
+    planned = plan(candidates)      # the plan first, then the choice, as the tool always ordered them
+    return choose(candidates), planned
+
+
+def question_text(question: Question) -> str:
+    """The selected question as one plain string, for a transport that takes text and no form: the exact call and the
+    two outcomes that compete. It offers no option for approval, and an answer to it confirms nothing."""
+    outcomes = question.outcomes
+    return (f"What should {_call(question)} do: {_said(outcomes.get(LABELS[0]))} or {_said(outcomes.get(LABELS[1]))}? "
+            f"Scope: {question.scope}")
+
+
 # --- the behaviour form ---------------------------------------------------------------------------------------------------
 
 #: The options the form offers for the outcome, in order: the two outcomes, then the four that confirm nothing.
@@ -690,5 +705,5 @@ def read(action: str, content: object, question: Question, rule: Question | None
 __all__ = ["ANSWERED", "CALLER_FIELDS", "CASE_SCOPE", "CHOICES", "COVERAGE_NOTE", "Candidate", "CandidateRefused",
            "FIELDS", "IDENTICAL", "INDEPENDENT", "INVALID", "LABELS", "OVERLAP", "PENDING", "PRIORITY", "RULE_SCOPE",
            "Reading", "SETUP", "SOURCES", "UNKNOWN", "caller_candidates", "caller_text", "choose", "competition", "decoded",
-           "differential_candidates", "encoded", "form", "observed", "plan", "ranked", "read", "settled_by",
-           "shown_call", "shown_outcome", "with_support"]
+           "differential_candidates", "encoded", "form", "observed", "plan", "question_text", "ranked", "read", "select",
+           "settled_by", "shown_call", "shown_outcome", "with_support"]
