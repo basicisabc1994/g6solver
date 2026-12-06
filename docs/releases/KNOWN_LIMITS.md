@@ -157,12 +157,14 @@ None. Each must-close finding on code that ships was closed before the tag:
   the dot, can make the mutation check read the wrong file version. (repair landed, not re-checked)
 - `limit-record-tuple`: A test-run record handed to the reviewer loop in memory with a tuple where JSON has a list
   reads as valid; records that arrive as JSON cannot carry one.
-- `limit-import-contract-stop-review`: Since 0.4.0's Stop review (50c392ae), the completion loop imports
-  g6.mcp.behaviour for reviewed, enforced, identity_of and bound, and through it g6.mcp.consent, which imports the
-  meta-harness (g6.metaharness.schema and g6.metaharness.api). That is one named exception to the import-layer contract
-  "the meta-harness is a layer on top". No behaviour depends on it: the Stop review calls only reviewed, and
-  g6.mcp.consent is imported inside confirm, which the Stop review never calls. The fix, moving those four functions to
-  a module that never reaches g6.mcp.consent, is planned for 0.5.0.
+- `limit-import-contract-stop-review`: Closed in 0.5.0: reviewed, enforced, identity_of and bound live in
+  g6.mcp.review_standard, which never reaches g6.mcp.consent or the meta-harness, and the completion loop's Stop review
+  imports that module. g6.mcp.behaviour names the four as its own, so its callers and the MCP tools are unchanged. The
+  import-layer contract "the meta-harness is a layer on top" now holds with no exception for the Stop review, and a
+  planted import of g6.mcp.consent into g6.mcp.review_standard breaks it. Pinned by
+  `tests/metaharness/test_phase0_guardrails.py::test_the_stop_review_keeps_the_layer_with_no_exception_of_its_own`
+  and, through the Stop hook,
+  `tests/harness/test_completion_stop_default_review.py::test_the_stop_review_runs_the_functions_the_behaviour_tool_names`.
 
 ## Stopping and starting the loop (7)
 
