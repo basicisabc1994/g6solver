@@ -132,8 +132,14 @@ None. Each must-close finding on code that ships was closed before the tag:
   such as `G6P-check-1` stay legal, distinct ids. Pinned by
   `tests/limits/test_review_honesty.py::test_caller_proposer_id_refuses_before_repository_access` and
   `tests/_review_limhon2/test_namespace_candidates.py`.
+- `limit-report-selected-tests-by-text`: The patch report lists a review unknown under "Selected tests" when its
+  text contains "selected files did not load" or "loading unknown; not counted"
+  (src/g6/harness/patch_report.py:740-741). An unknown can hold a check id, so a check whose id holds those words is
+  listed there too: the unknown "extra test tests/test_a.py::test_x[selected files did not load] did not run to a
+  pass: failed" was. The search only chooses which lines the report shows, each inside a code span; no outcome, state
+  or decided field reads it. A structured field for the selection audit replaces the search in 0.5.0.
 
-## Completion loop and self-improvement loop (25)
+## Completion loop and self-improvement loop (26)
 
 - `review-l4#3`: Through the plain Codex caller, a Codex usage limit during confirmation ends as a failed case and
   can spend an evaluation. The loop's watched Codex reads the limit and waits.
@@ -192,8 +198,16 @@ None. Each must-close finding on code that ships was closed before the tag:
   lane: `tests/limits/test_loop_stop.py::test_mutation_check_reads_only_the_listed_file`)
 - `limit-record-tuple`: A test-run record handed to the reviewer loop in memory with a tuple where JSON has a list
   reads as valid; records that arrive as JSON cannot carry one.
+- `limit-import-contract-stop-review`: Closed in 0.5.0: reviewed, enforced, identity_of and bound live in
+  g6.mcp.review_standard, which never reaches g6.mcp.consent or the meta-harness, and the completion loop's Stop review
+  imports that module. g6.mcp.behaviour names the four as its own, so its callers and the MCP tools are unchanged. The
+  import-layer contract "the meta-harness is a layer on top" now holds with no exception for the Stop review, and a
+  planted import of g6.mcp.consent into g6.mcp.review_standard breaks it. Pinned by
+  `tests/metaharness/test_phase0_guardrails.py::test_the_stop_review_keeps_the_layer_with_no_exception_of_its_own`
+  and, through the Stop hook,
+  `tests/harness/test_completion_stop_default_review.py::test_the_stop_review_runs_the_functions_the_behaviour_tool_names`.
 
-## Stopping and starting the loop (6)
+## Stopping and starting the loop (7)
 
 - `review-cfufu2r1#1`: A stop reason that cannot be written can abort every stop write and leave the start live.
   (closed as shown to hold by the lead's outside run, 2026-12-02, and through the MCP tools in 0.5.0 draft,
@@ -209,6 +223,11 @@ None. Each must-close finding on code that ships was closed before the tag:
   be stopped over MCP. Write its `STOP` file locally instead.
 - `rc030-mustclose#stop-rereview`: Once the Stop hook's default model-free review has checked a patch, adding the
   reviewer line to the key file does not review that same patch again; the reviewer loop starts with the next change.
+- `limit-stop-rereview-after-boundary`: Where no operating-system boundary can confine tests, the Stop hook's
+  review still records the patch it read (src/g6/harness/completion_loop.py:2068). If the boundary returns in the
+  same session, the next Stop on that unchanged patch answers that a review of this session already read it
+  (:2053), so it is not reviewed again; a review starts with the next change. Checked in the code; no run with a
+  boundary lost and regained was made.
 
 ## Consent and cloud model calls (10)
 
@@ -366,7 +385,7 @@ its third review left unrun.
 - `review-rfu4#1`: A saved context pack nested deeper than the JSON decoder allows is not used, but the reply gives
   a plain decoding error instead of G6's usual refusal code.
 
-## Workflow record, on by default (20)
+## Workflow record, on by default (21)
 
 The record is on by default; `G6_WORKFLOW_RECORD=off`, set where the server is registered, turns it off. Its view in
 review replies stays off unless the person names a level in `G6_WORKFLOW_VIEW` or sets `G6_WORKFLOW_RECORD=on`.
@@ -432,6 +451,18 @@ review replies stays off unless the person names a level in `G6_WORKFLOW_VIEW` o
   runs.
 - `review-lcfu2r4#R4-2`: Deleting a project whose pre-upgrade record holds only receipts removes that folder, yet the
   reply says `removed: 0` and "Nothing was deleted." It says less was deleted, never more.
+- `limit-session-observation-signals`: The session record treats any failure of an observation as missing data
+  (b868fca2, 46c2178f, e4dc0454), and four of its handlers can catch an operator stop or a failed process cleanup
+  raised inside the observation itself (src/g6/harness/session_frame.py): `bound` (:281) and `bind` (:345), which
+  each run one git command, `rev-parse --show-toplevel`, for the repository's top folder; `turn_close` (:587), whose
+  changed-file count from the Stop hook (src/g6/harness/completion_hook.py:468) lists the change with several git
+  commands; and the allowance probe `_observation_allowed` (:64). Each git command runs in its own process window.
+  Checked in the code: the work's next checkpoint raises the signal again, because a stop is read again from its
+  control, an expired allowance stays expired, and a failed cleanup stays on its window, is copied to an enclosing
+  window when there is one, and is raised by that window's next checkpoint. Not checked: whether the hook and MCP
+  callers of `bind`, `bound` and `turn_close` run inside such an enclosing window (without one, a failed cleanup in
+  their git commands is kept nowhere), a stop control that could not be read once and then reads again, and any
+  end-to-end run. A hardening review is planned for 0.5.0.
 
 ## Tool routing, the skill and the routing instrument (27)
 

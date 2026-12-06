@@ -92,7 +92,7 @@ def test_rule1_W6_base_outcomes_keep_their_old_meaning(base_report, at_base):
 def test_rule1_P3_internal_correct_review_keeps_supported_outcome_and_words(base_report):
     run = patch_review._record(1, 'stated checks and extra tests', ['test_sum.py::test_sum'],
                                {'verdict': 'passed', 'passed': 1})
-    reply = patch_review._reply(SimpleNamespace(base_commit='base', files=[]), [], [], [], [run], [], [],
+    reply = patch_review._reply(SimpleNamespace(repo='repo', base_commit='base', files=[]), [], [], [], [run], [], [],
                                 {}, {}, [], 'artifact', 'sum', {}, time.monotonic())
     one = reply['assessment']
     assert one['outcome'] == 'supported_within_scope'

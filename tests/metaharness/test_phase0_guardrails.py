@@ -84,6 +84,8 @@ def test_the_layer_contract_names_every_package_but_mcp_and_the_meta_harness() -
         "g6.distill.meta.policy_gate -> g6.metaharness.schema",
         "g6.distill.meta.policy_gate -> g6.metaharness.select",
         "g6.distill.meta.policy_gate -> g6.metaharness.tick_rca",
+        # PROPOSED LEAD NOTE 2026-12-06: 340653ba the Stop review's edge g6.harness.completion_loop -> g6.mcp.behaviour
+        # left with limit-import-contract-stop-review (it imports g6.mcp.review_standard, which never reaches consent)
         "g6.harness.library_review_gate -> g6.distill.acceptance_gate",
     ]
     assert "g6.metaharness" in _contracts()["core is the kernel: it imports no component"]["forbidden_modules"]
@@ -113,6 +115,22 @@ def tree(tmp_path: Path) -> Path:
 def test_p0_2_a_planted_import_breaks_the_contracts(tree: Path, planted: str, where: str) -> None:
     assert _lint(tree).returncode == 0  # survival: the unplanted copy passes
     (tree / "src" / "g6" / where).write_text(planted, encoding="utf-8")
+    result = _lint(tree)
+    assert result.returncode != 0 and "BROKEN" in result.stdout
+
+
+def test_the_stop_review_keeps_the_layer_with_no_exception_of_its_own(tree: Path) -> None:
+    # limit-import-contract-stop-review (closed in 0.5.0): the Stop review imports g6.mcp.review_standard, which holds
+    # reviewed, enforced, identity_of and bound and never reaches g6.mcp.consent, so no edge of it is ignored
+    config = tree / "pyproject.toml"
+    lines = config.read_text(encoding="utf-8").splitlines(keepends=True)
+    config.write_text("".join(line for line in lines if '"g6.harness.completion_loop -> ' not in line),
+                      encoding="utf-8")
+    result = _lint(tree)
+    assert result.returncode == 0, result.stdout
+    # and the contract guards it: the moved functions' module reaching the consent dialog breaks it
+    moved = tree / "src" / "g6" / "mcp" / "review_standard.py"
+    moved.write_text(moved.read_text(encoding="utf-8") + "\nfrom g6.mcp import consent\n", encoding="utf-8")
     result = _lint(tree)
     assert result.returncode != 0 and "BROKEN" in result.stdout
 

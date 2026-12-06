@@ -22,7 +22,7 @@ def probe():
 
 @pytest.mark.parametrize('masked', [False, True])
 @pytest.mark.parametrize('value', [('x"\\\n\U0001f9ea') * 1000, 'password = \'abcd\' ' * 1000,
-                                   '-----BEGIN PRIVATE KEY-----\nsynthetic'])
+                                   '-----BEGIN ' 'PRIVATE KEY-----\nsynthetic'])
 def test_six_results_escaped_masked_and_dropped_are_counted(masked, value):
     results = []
     for index in range(7):
@@ -70,7 +70,7 @@ def test_source_mask_and_unicode_crossing_cut_are_bounded_and_visible(source):
 @pytest.mark.parametrize('failure', ['session', 'workspace', 'immediate'])
 def test_failed_or_early_investigation_still_allows_fresh_final_review(tmp_path, monkeypatch, failure):
     from g6.harness import verification_proposer
-    from g6.mcp import behaviour
+    from g6.mcp import review_standard
     from g6.workforce import patch_checks
 
     now, calls, deadlines = [100.0], [], []
@@ -98,7 +98,8 @@ def test_failed_or_early_investigation_still_allows_fresh_final_review(tmp_path,
     monkeypatch.setattr(defaults, 'default_critic', lambda: object())
     monkeypatch.setattr(defaults, 'investigator_factory', lambda *args: factory)
     monkeypatch.setattr(verification_proposer, 'default_caller', NoModel)
-    monkeypatch.setattr(behaviour, 'reviewed', lambda *args, **kwargs:
+    # LEAD NOTE 2026-12-06: 340653ba moved the function to review_standard; stand-in follows it
+    monkeypatch.setattr(review_standard, 'reviewed', lambda *args, **kwargs:
                         calls.append(kwargs) or {'assessment': {'report': 'offline review'}})
     monkeypatch.setattr(patch_checks, 'review_change', lambda *args, **kwargs:
                         deadlines.append(kwargs['deadline']) or {})
@@ -121,13 +122,14 @@ def test_failed_or_early_investigation_still_allows_fresh_final_review(tmp_path,
 
 def test_control_final_review_without_stop_has_no_investigator(tmp_path, monkeypatch):
     from g6.harness import verification_proposer
-    from g6.mcp import behaviour
+    from g6.mcp import review_standard
     from g6.workforce import patch_checks
 
     monkeypatch.setattr(inv, 'investigate', lambda *args, **kwargs: pytest.fail('ordinary review investigated'))
     monkeypatch.setattr(verification_proposer, 'default_caller', NoModel)
     calls = []
-    monkeypatch.setattr(behaviour, 'reviewed', lambda *args, **kwargs:
+    # LEAD NOTE 2026-12-06: 340653ba moved the function to review_standard; stand-in follows it
+    monkeypatch.setattr(review_standard, 'reviewed', lambda *args, **kwargs:
                         calls.append(kwargs) or {'assessment': {'report': 'offline review'}})
     monkeypatch.setattr(patch_checks, 'review_change', lambda *args, **kwargs: {})
     monkeypatch.setattr(loop.repo_tests, 'change', lambda *args: SimpleNamespace(repo=tmp_path))

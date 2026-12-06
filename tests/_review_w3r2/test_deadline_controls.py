@@ -7,7 +7,7 @@ from g6.harness import completion_defaults as defaults, completion_loop as loop,
 def exercise(tmp_path, monkeypatch, *, stop):
     from g6.core import keys
     from g6.core.llm import NoModel
-    from g6.mcp import behaviour
+    from g6.mcp import review_standard
     from g6.workforce import patch_checks
     now = [0.0]
     calls = []
@@ -20,7 +20,8 @@ def exercise(tmp_path, monkeypatch, *, stop):
     monkeypatch.setattr(defaults, "default_critic", lambda: object())
     monkeypatch.setattr(defaults, "investigator_factory", lambda *a: object())
     monkeypatch.setattr(inv, "investigate", lambda *a, **k: inv.InvestigationReport(stop_reason="wall-clock limit"))
-    monkeypatch.setattr(behaviour, "reviewed", lambda *a, **kw: calls.append(kw) or {"assessment": {}})
+    # LEAD NOTE 2026-12-06: 340653ba moved the function to review_standard; stand-in follows it
+    monkeypatch.setattr(review_standard, "reviewed", lambda *a, **kw: calls.append(kw) or {"assessment": {}})
     monkeypatch.setattr(patch_checks, "review_change", lambda *a, **kw: {})
     token = loop._STOP_INVESTIGATION.set({} if stop else None)
     try:

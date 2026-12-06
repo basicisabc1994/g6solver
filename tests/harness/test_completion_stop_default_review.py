@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """The owner's ruling (2026-12-03): with no model available, the Stop hook still runs G6's
 patch review (``completion_loop._final_review``) of the change and shows its report, with how long it took and
-how to turn the reviewer loop on. This unavailable-model route never sends or blocks the turn. These go through the real hook process
+how to turn the reviewer loop on. This unavailable-model route never sends; it holds the turn only for a reproduced
+regression (bc07b0fe). These go through the real hook process
 entry (``completion_hook.main``) on a real repository; tests/harness/test_stop_default_review.py (stop-exact-review
 38628f4c, ported as it is) holds the same at ``advance``.
 
@@ -116,7 +117,13 @@ def test_a_default_stop_runs_the_model_free_review_and_shows_its_report(repo, no
     arguments = dict(reviewed[0][1])
     assert isinstance(arguments.pop("llm"), llm.NoModel)
     assert 1 <= arguments.pop("timeout_s") < loop.REVIEW_S
-    assert arguments == {"task": "fix the parser", "base": git(repo, "rev-parse", "HEAD"),
+    # LEAD NOTE 2026-12-06: f86bd287 model-free probes are on by default, so the Stop review is given the
+    # session's folder for their notes (completion_loop._final_review)
+    assert arguments.pop("session_folder").parent == repo.parent / "g6" / "completion_loop"
+    # LEAD NOTE 2026-12-06: 0bd3bc22 the Stop review opts into retained checks (reuse_checks) and passes the
+    # saved premortem intent, none here
+    assert arguments == {"intent": None, "reuse_checks": True,
+                         "task": "fix the parser", "base": git(repo, "rev-parse", "HEAD"),
                          # LEAD NOTE 2026-12-04 (rc-0.4.0 merge of wiring wave 1 over ruling W1B-R;
                          # w_specs/W1.md:15,31,68): the caller sends no requirement; review_patch adds the
                          # default preservation. Wave 1's proposer and test-adequacy search are kept.
@@ -137,6 +144,24 @@ def test_a_default_stop_reviews_each_patch_once(repo, no_model, reviewed, monkey
     edit(repo, "def value():\n    return 3\n")
     code, out, _ = hooked(monkeypatch, capsys, "stop", stop(repo))
     assert code == 0 and set(json.loads(out)) == {"systemMessage"} and len(reviewed) == 2     # a new patch is read
+    assert no_model == []
+
+
+def test_the_stop_review_runs_the_functions_the_behaviour_tool_names(repo, no_model, reviewed, monkeypatch, capsys):
+    """limit-import-contract-stop-review (closed in 0.5.0): the Stop hook's review runs ``reviewed`` from
+    ``g6.mcp.review_standard``, which ``g6.mcp.behaviour`` names as its own, so the hook needs no import of the
+    behaviour tool's module (which reaches the consent dialog and, through it, the meta-harness)."""
+    from g6.mcp import behaviour, review_standard
+
+    for name in ("reviewed", "enforced", "identity_of", "bound"):
+        assert getattr(behaviour, name) is getattr(review_standard, name), name
+    real, seen = review_standard.reviewed, []
+    monkeypatch.setattr(review_standard, "reviewed", lambda *a, **k: seen.append(a[1:3]) or real(*a, **k))
+    hooked(monkeypatch, capsys, "prompt", prompt(repo))
+    edit(repo)
+    code, out, _ = hooked(monkeypatch, capsys, "stop", stop(repo))
+    assert code == 0 and json.loads(out)["systemMessage"].startswith(REPORT)
+    assert seen == [(str(repo.resolve()), "fix the parser")] and len(reviewed) == 1
     assert no_model == []
 
 
@@ -183,7 +208,8 @@ def test_the_default_review_keeps_the_boundary_rule(repo, no_model, reviewed, mo
     assert no_model == []
 
 
-def test_the_real_model_free_review_calls_no_model_and_never_blocks(repo, no_model, monkeypatch, capsys):
+def test_the_real_model_free_review_calls_no_model_and_holds_a_reproduced_regression(repo, no_model, monkeypatch,
+                                                                                      capsys):
     """``patch_review.review_patch`` itself, where this machine has an operating-system boundary for it."""
     if why := proposer.boundary(repo):
         pytest.skip(f"no operating-system boundary here: {why}")
@@ -196,5 +222,9 @@ def test_the_real_model_free_review_calls_no_model_and_never_blocks(repo, no_mod
     edit(repo)
     code, out, _ = hooked(monkeypatch, capsys, "stop", stop(repo))
     said = json.loads(out)
-    assert code == 0 and set(said) == {"systemMessage"} and "patch review" in said["systemMessage"]
+    # LEAD NOTE 2026-12-06: bc07b0fe stop_policy gives a final model-free finding the model loop's repair budget, so
+    # the edit that breaks the repository's own test holds the turn with the reproduction instead of ending it.
+    assert code == 0 and set(said) == {"decision", "reason"} and said["decision"] == "block"
+    assert "G6 reproduced a defect. Repair it and review again." in said["reason"]
+    assert "tests/test_mod.py" in said["reason"]
     assert no_model == []

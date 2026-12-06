@@ -673,10 +673,21 @@ ROOTS = ('g6.workforce.repo_tests', 'g6.workforce._collection_effects', 'g6.harn
          # executable_scenario), 018b67b (workflow.adapters)
          'g6.mcp.behaviour', 'g6.harness.confirmed_checks', 'g6.harness.behaviour_runner',
          'g6.harness.executable_scenario', 'g6.harness.workflow.adapters',
+         # PROPOSED LEAD NOTE 2026-12-06: 340653ba review_standard (identity_of and enforced, moved from behaviour:
+         # checked_repo and RepoRefused only; limit-import-contract-stop-review)
+         'g6.mcp.review_standard',
          'g6.distill.acceptance_gate', 'g6.harness.library_review_gate',
          'g6.distill.held_out.oracle', 'g6.distill.held_out.registration_gate',
          # f7639fc9 (the card's source capture, workflow.evidence) and 1f13bd92 (distill_backend, RepoRefused only)
-         'g6.harness.workflow.evidence', 'g6.mcp.distill_backend', 'g6.harness.outcome_history')
+         'g6.harness.workflow.evidence', 'g6.mcp.distill_backend', 'g6.harness.outcome_history',
+         # LEAD NOTE 2026-12-06: bdd576d8 review_evidence (base blob and listing reads, read_report)
+         'g6.harness.review_evidence',
+         # LEAD NOTE 2026-12-06: cc88b5f2 session_frame (read_report and read_observation of a finished run)
+         'g6.harness.session_frame',
+         # LEAD NOTE 2026-12-06: eda2ed44 learning_history (checked_repo and RepoRefused only)
+         'g6.mcp.learning_history',
+         # LEAD NOTE 2026-12-06: 50c392ae patch_checks (related_texts, diff_text, repository_copy, _in)
+         'g6.workforce.patch_checks')
 
 
 def crossings(roots=ROOTS, allowed: dict[str, str] | None = None) -> list[str]:
@@ -886,6 +897,10 @@ ALLOWED = {
     "g6.harness.completion_loop: row + '\\n'": "investigator _seen inputs hold no GitName; str.split returns plain str",
     "g6.harness.completion_loop: Seen(rows, cuts, alike)":
         "investigator _seen inputs hold no GitName; str.split returns plain str",
+    # LEAD NOTE 2026-12-06: c68ec2f0 masks a probe's source before bounding it; the value is _seen(...).masked(),
+    # plain str of the investigator's model-written probe text, so no name git listed reaches this cut
+    "g6.harness.completion_loop: source[:7991] + '... [cut]'":
+        "_reproduction_prefix: a probe's source as _seen masked it; investigator _seen inputs hold no GitName",
     "g6.workforce.repo_tests: line":
         "_seen reaches _cut_lines only with limit; investigator never passes one",
     "g6.core.git_name: ''.join((_ESCAPED.get(ch) or _octal(ch) for ch in path))": "the rule itself: the text it quotes",

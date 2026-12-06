@@ -7,12 +7,14 @@ from __future__ import annotations
 
 import hashlib
 import json
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
-from g6.harness import change_map, completion_loop, library_review_gate, patch_review
+from g6.core.component_process import ContainmentFailure, ExecutionInterrupted
+from g6.harness import change_map, completion_loop, library_review_gate, patch_review, review_evidence
 from g6.harness.workflow import evidence
 from g6.workforce import repo_tests
 from tests.harness.test_patch_review import result
@@ -281,6 +283,15 @@ def test_off_switch_preserves_every_legacy_reply_field(recorded, monkeypatch, se
     monkeypatch.setattr(patch_review.platform, "python_version", lambda: "fixture-python")
     monkeypatch.setattr(patch_review.platform, "platform", lambda: "fixture-platform")
     expected = json.loads((Path(__file__).parent / "fixtures/w1_legacy_df12aed7.json").read_text(encoding="utf-8"))
+    # LEAD NOTE 2026-12-06: f86bd287 turns the model-free probes on by default, and G6_DEFAULT_REQUIREMENT=off
+    # does not switch them off (G6_W1_REVIEW=off does); as test_model_free_review.py's historical comparison (W5-1),
+    # this one holds them with the explicit off. 40faf803 (CL-1) stamps each observation's evidence_status and 716a4b2f
+    # adds the advisory follow-up calls; both reached the rc after this fixture was cut and are added here, not in it.
+    monkeypatch.setenv("G6_W1_MODEL_FREE_PROBES", "off")
+    for activity in expected["assessment"]["completion"]["activities"]:
+        activity["evidence_status"] = "observed_by_g6"
+    expected["assessment"]["evidence_status"] = "observed_by_g6"
+    expected["assessment"]["completion"]["follow_up"] = []
     got = patch_review.review_patch(root, task="Keep existing behavior", requirements=[],
                                     search={"propose": False})
     del got["assessment"]["scope"]["seconds"]
@@ -305,3 +316,34 @@ def test_disabled_default_keeps_stop_final_review_request(monkeypatch, setting):
     completion_loop._final_review(Path.cwd(), "Keep existing behavior", "HEAD")
     assert calls[0]["requirements"] == [{"id": completion_loop.REQUIREMENT,
                                           "text": "Keep existing behavior", "checks": []}]
+
+
+def _preservation_source_raising(monkeypatch, error):
+    """The preservation reader with its git listing (read inside ``repo_tests.within``) raising ``error``."""
+    def listed(*args, **kwargs):
+        raise error
+
+    monkeypatch.setattr(repo_tests, "_listed_at", listed)
+    change = SimpleNamespace(repo=Path.cwd(), base_commit="b" * 40)
+    return review_evidence.preservation_source(change, FILE, deadline=time.monotonic() + 30,
+                                               authored=lambda *args: False)
+
+
+@pytest.mark.parametrize("signal", [ExecutionInterrupted("the operator requested stop", stopped=True),
+                                    ContainmentFailure("cleanup of the owned process tree unconfirmed")],
+                         ids=["stop", "containment"])
+def test_the_preservation_reader_lets_a_stop_and_a_containment_failure_through(monkeypatch, signal):
+    """``repo_tests.within`` raises a stop and an unconfirmed cleanup again so they reach the review's door; the
+    preservation reader lets both through (its LETS_THROUGH, the review's own two) rather than reading them as no
+    preservation source."""
+    with pytest.raises(type(signal)) as raised:
+        _preservation_source_raising(monkeypatch, signal)
+    assert raised.value is signal
+    assert review_evidence.LETS_THROUGH == patch_review.LETS_THROUGH
+
+
+@pytest.mark.parametrize("error", [OSError("unreadable"), ValueError("malformed listing"),
+                                   repo_tests.RepoRefused("G6_E_GIT_COMMAND_FAILED", "git ls-tree failed")],
+                         ids=["oserror", "valueerror", "refused"])
+def test_an_ordinary_preservation_read_failure_still_binds_nothing(monkeypatch, error):
+    assert _preservation_source_raising(monkeypatch, error) == ""

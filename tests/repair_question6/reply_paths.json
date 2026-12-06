@@ -1410,7 +1410,7 @@
       "cloud.bind_output(compact(reply, job_id, saved), refs)"
     ]
   },
-  "src/g6/mcp/behaviour.py": {
+  "src/g6/mcp/review_standard.py": {
     "bound/branches": [
       "if identity is None or not isinstance(reply, dict) or (not isinstance(reply.get('assessment'), dict))"
     ],

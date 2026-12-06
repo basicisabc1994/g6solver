@@ -6,7 +6,7 @@ import pytest
 
 from g6.core.llm import FakeLLM, NoModel
 from g6.harness import completion_loop as loop, patch_report, verification_proposer
-from g6.mcp import behaviour
+from g6.mcp import review_standard
 from g6.workforce import patch_checks
 
 
@@ -24,7 +24,7 @@ def review(monkeypatch):
         return check(repo, task=task, confirmed="stored standard", **kwargs)
 
     monkeypatch.setattr(loop, "review_patch", checked)
-    monkeypatch.setattr(behaviour, "reviewed", bound)
+    monkeypatch.setattr(review_standard, "reviewed", bound)   # the Stop review's lookup (since 0.5.0)
     monkeypatch.setattr(verification_proposer, "default_caller", lambda: FakeLLM("{}"))
     monkeypatch.setattr(patch_checks, "review_change", lambda *a, **k: {"status": "not_run", "reason": "fixture",
                                                                      "functions": []}, raising=False)

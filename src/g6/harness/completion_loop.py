@@ -1594,7 +1594,7 @@ def _final_review(root: Path, task: str, base: str, session: Path | None = None,
     from g6.harness import premortem_store
     from g6.harness.review_evidence import default_preservation_enabled
     from g6.core.component_process import ContainmentFailure, ExecutionInterrupted
-    from g6.mcp import behaviour
+    from g6.mcp import review_standard
     from g6.workforce import patch_checks
 
     investigated = (_ensure_investigation(repo_tests.change(root, base), task, boundary_reason=boundary_reason)
@@ -1639,7 +1639,7 @@ def _final_review(root: Path, task: str, base: str, session: Path | None = None,
     from g6.harness import control
 
     with control.reviewing("stop", root, base, task):
-        reply = behaviour.reviewed(review_patch, str(root), task,
+        reply = review_standard.reviewed(review_patch, str(root), task,
             requirements=requirements, base=base, intent=intent, reuse_checks=True,
             timeout_s=max(1, int(deadline - _clock() - reserve)), llm=caller,
             search={"propose": not bool(why), "test_adequacy": True},
@@ -1669,10 +1669,17 @@ def _final_review(root: Path, task: str, base: str, session: Path | None = None,
                         and a.get("result") in ("skipped", "failed", "error")]
                        or ([{"stage": "template proposals, scenarios and free-form checks", "reason": why}]
                            if why else [])}
-        completion["old_vs_new"] = ({"status": "not_run", "reason": NO_BOUNDARY.format(why=boundary_reason),
-                                     "functions": []} if boundary_reason else
-                                    patch_checks.review_change(repo_tests.change(root, base),
-                                                               deadline=_monotonic_end(deadline)))
+        if boundary_reason:
+            completion["old_vs_new"] = {"status": "not_run", "reason": NO_BOUNDARY.format(why=boundary_reason),
+                                        "functions": []}
+        else:
+            try:
+                changed = repo_tests.change(root, base)
+            except (OSError, ValueError) as exc:     # a RepoRefused is a ValueError: the advisory section is not run
+                completion["old_vs_new"] = {"status": "not_run", "functions": [], "reason":
+                    f"old-vs-new could not complete ({type(exc).__name__}): {' '.join(str(exc).split())[:300]}"}
+            else:
+                completion["old_vs_new"] = patch_checks.review_change(changed, deadline=_monotonic_end(deadline))
         # Keep the existing report verbatim; these advisory sections belong only to the Stop review.
         assessment["report"] = original_report + "\n" + "\n".join(
             [*patch_report._review_context(assessment), *control.lines(assessment)])
@@ -2091,7 +2098,9 @@ def _advance_inner(repo: str | Path, task: str, base: str, session: Path, scout:
     root = repo_tests.checked_repo(repo)
     change = repo_tests.change(root, base)
 
-    def refused(text: str, code: str, cause: str, *, untested: bool = False) -> Step:
+    def refused(text: str, code: str, cause: str, *, untested: bool = False, reason: str = "") -> Step:
+        """``reason``, where given: what stopped a loop that reviewed, with ``text`` the patch review it stopped on, shown
+        whole below the reviews' report, as the "Stopped:" line cuts a reason at 140 characters."""
         state["stop"] = text
         _owe_row(task, base, session, state, _patch_now(root, base), cause)
         _write_row(session, state)
@@ -2099,9 +2108,11 @@ def _advance_inner(repo: str | Path, task: str, base: str, session: Path, scout:
         reviews = state.get("reviews") or []
         if not reviews or untested:
             return _finish(session, state, text, code, "untested", patch=now)
-        ending = _ending(text, reviews)      # what earlier rounds found stands: the refusal is why the loop stopped
+        ending = _ending(reason or text, reviews)  # what earlier rounds found stands: the refusal is why the loop stopped
         _record_report(root, task, base, session, state, Step(STOP, code=code, ending=ending), "")
-        return _finish(session, state, _reviews_report(state, text, code, ending, ""), code, ending, patch=now)
+        report = (_reviews_report(state, reason, code, ending, text) if reason else
+                  _reviews_report(state, text, code, ending, ""))
+        return _finish(session, state, report, code, ending, patch=now)
 
     if not change.sources:
         return (_review_end(root, task, base, session, state, WITHDRAWN) if state.get("reviews") else
@@ -2122,7 +2133,7 @@ def _advance_inner(repo: str | Path, task: str, base: str, session: Path, scout:
         report += (f"\n\nThe model-free patch review ran in {seconds:.1f} seconds (limit {REVIEW_S} seconds).\n"
                    + NO_BOUNDARY.format(why=why))
         state["reviewed"] = reviewed
-        return refused(report, ISOLATION_UNAVAILABLE, UNCONFINED)
+        return refused(report, ISOLATION_UNAVAILABLE, UNCONFINED, reason=NO_BOUNDARY.format(why=why))
     scouts_selected = _scouts_chosen()
     critic = critic or (None if scouts_selected else critic_host())
     reviewing = critic is not None and not scouts_selected

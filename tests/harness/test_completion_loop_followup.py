@@ -63,7 +63,7 @@ def rig(tmp_path, monkeypatch, accepted_cloud_dialog):
     accepted_cloud_dialog('model_inputs', 'openai:api', text=TASK)
     monkeypatch.setattr(keys, "read", lambda: {})
     monkeypatch.setattr(proposer, "boundary", lambda _: "")
-    monkeypatch.setattr(loop, "_final_review", lambda *args: "Recorded final assessment.")
+    monkeypatch.setattr(loop, "_final_review", lambda *args, **kwargs: "Recorded final assessment.")
     change = repo_tests.Change(repo, "a" * 40, "a" * 40, "a" * 40, ("mod.py",), {}, {}, ("mod.py",), ())
     monkeypatch.setattr(repo_tests, "checked_repo", lambda _: repo)
     monkeypatch.setattr(repo_tests, "change", lambda *args, **kwargs: change)

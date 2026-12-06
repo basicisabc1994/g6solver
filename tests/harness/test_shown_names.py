@@ -420,13 +420,29 @@ def test_g6s_own_lines_are_never_scrubbed_whatever_a_name_holds(tmp_path, monkey
 #: ``secret_spans`` itself since review-maskfu2's finding 2, as ``_seen`` reads its own ``text``). No line G6 writes is among
 #: them.
 SCRUBBED = {("_sent_head", "task"), ("_masked_pack", "task"), ("_shown", "old"), ("_shown", "one.new, one.limit"),
-            ("_remasked", "rest"), ("_unrun", "text"), ("_found", "text"), ("_seen", "text"),
-            # Entire model values are masked before the display transform, including probe identifiers.
-            ("_model_display", "value"), ("_reproduction_loss", "value"),
-            # Probe-authored notes and their provenance reason are masked before G6 adds its omission wording.
-            ("_reproduction_text", "value"), ("_reproduction_text", "provenance['reason']"),
-            # The outer traversal also sees model_value: only model payloads, before JSON and G6's header.
-            ("_reproduction_prefix", "value"), ("model_value", "value")}
+            ("_remasked", "rest"), ("_unrun", "text"), ("_found", "text"), ("_seen", "text")}
+# The Stop investigation's display masks below each mask one whole value on its own, never a line of the copy _shown
+# builds, and G6's frame lines (the prefix's head, run states, receipts, paths) are added after them. All but
+# _reproduction_loss also mask some of G6's own wording, whole (marked CHOICE), which the sentence above rules out.
+SCRUBBED |= {
+    # LEAD NOTE 2026-12-06: db37c46f the model-written probe path and id, compared masked and unmasked to
+    # omit a whole record whose join identifiers would change; nothing of G6's.
+    ("_reproduction_loss", "value"),
+    # LEAD NOTE 2026-12-06: db37c46f CHOICE the investigator display rule (patch_report._investigator_text,
+    # InvestigationReport.markdown): model text, and also G6's stop reason and the model family names it is handed.
+    ("_model_display", "value"),
+    # LEAD NOTE 2026-12-06: 8dc6febc CHOICE one investigator not_reached note: G6's own words (some embed a
+    # model-written probe id or an exception's text), masked as one value per note.
+    ("_reproduction_text", "value"),
+    # LEAD NOTE 2026-12-06: 097aab1c CHOICE the fixed G6 reason of an omitted probe note (one of two
+    # constants in completion_loop._investigation_evidence): a mask of it changes nothing, and nothing needs it.
+    ("_reproduction_text", "provenance['reason']"),
+    # LEAD NOTE 2026-12-06: c68ec2f0 CHOICE the critic prefix's model-written probe fields and probe source,
+    # and the not_reached notes again (G6's words, already masked once by _reproduction_text).
+    ("model_value", "value"),
+    # LEAD NOTE 2026-12-06: c68ec2f0 CHOICE the same call as model_value, found again in its parent's walk.
+    ("_reproduction_prefix", "value"),
+}
 
 
 def test_every_line_g6_writes_is_added_after_masking():
@@ -439,7 +455,16 @@ def test_every_line_g6_writes_is_added_after_masking():
     for name in ("own", "say", "_modes", "_name"):         # what writes G6's lines in the copy masks nothing
         assert not {_callee(call) for call in ast.walk(functions[name]) if isinstance(call, ast.Call)} & {
             "_seen", "_masked", "masked", "secret_spans", "scrub", "_found"}, name
-    assert _callee(ast.parse(textwrap.dedent(inspect.getsource(loop._sent_head))).body[0].body[-1].value.values[0].value) \
+    # LEAD NOTE 2026-12-06: 10c9358b puts the Stop investigation's prefix (_reproduction_prefix: G6's head
+    # after its masked probe data) before the issue. Integration a40cfff5 keeps the head an f-string the masking
+    # scan can read, passing that prefix through _issue; pin both the prefix and its placement.
+    body = ast.parse(textwrap.dedent(inspect.getsource(loop._sent_head))).body[0].body
+    assert isinstance(body[-2], ast.Assign) and ast.unparse(body[-2]) == "prefix = _reproduction_prefix(masked=True)"
+    sent = body[-1].value
+    assert isinstance(sent, ast.JoinedStr)
+    issue = sent.values[0].value
+    assert [(k.arg, ast.unparse(k.value)) for k in issue.keywords] == [("prefix", "prefix")]
+    assert _callee(issue) \
         == "_issue"     # the token and the issue's own lines go around the task once it is masked
 
 

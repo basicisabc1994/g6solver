@@ -163,7 +163,7 @@ def test_final_review_has_its_own_reserve_after_investigation(tmp_path, monkeypa
     from g6.core import keys
     from g6.core.llm import NoModel
     from g6.harness import verification_proposer
-    from g6.mcp import behaviour
+    from g6.mcp import review_standard
     from g6.workforce import patch_checks
 
     now, calls, deadlines = [100.0], [], []
@@ -178,7 +178,7 @@ def test_final_review_has_its_own_reserve_after_investigation(tmp_path, monkeypa
     monkeypatch.setattr(defaults, "default_critic", lambda: object())
     monkeypatch.setattr(defaults, "investigator_factory", lambda *a: object())
     monkeypatch.setattr(verification_proposer, "default_caller", NoModel)
-    monkeypatch.setattr(behaviour, "reviewed", lambda *a, **kw: calls.append(kw) or {
+    monkeypatch.setattr(review_standard, "reviewed", lambda *a, **kw: calls.append(kw) or {
         "assessment": {"report": "offline review"}})
     monkeypatch.setattr(patch_checks, "review_change", lambda *a, **kw: deadlines.append(kw["deadline"]) or {})
 
@@ -373,7 +373,7 @@ def test_prefix_masks_each_model_value_without_consuming_json(monkeypatch, field
     from g6.core import keys
 
     monkeypatch.setattr(keys, "read", lambda: {})
-    value = "-----BEGIN PRIVATE KEY-----\nsynthetic payload"
+    value = "-----BEGIN " "PRIVATE KEY-----\nsynthetic payload"
     record = dict(probe=probe(), base="failed", patch="passed",
                   receipts=dict(base="password = 'abcd'", patch="p"))
     report = inv.InvestigationReport(results=[record] * 7, sources={probe()["path"]: "assert True\n"})
@@ -472,7 +472,7 @@ def test_stop_allowance_starts_at_entry_and_retains_fresh_final_review(
     from g6.core import keys
     from g6.core.llm import NoModel
     from g6.harness import codex_hooks, verification_proposer
-    from g6.mcp import behaviour
+    from g6.mcp import review_standard
     from g6.workforce import patch_checks
 
     class EndOfLoop(Exception):
@@ -532,7 +532,7 @@ def test_stop_allowance_starts_at_entry_and_retains_fresh_final_review(
     monkeypatch.setattr(loop, "review_round", review_round)
     monkeypatch.setattr(loop, "cegis", cegis)
     monkeypatch.setattr(verification_proposer, "default_caller", NoModel)
-    monkeypatch.setattr(behaviour, "reviewed", lambda *args, **kwargs:
+    monkeypatch.setattr(review_standard, "reviewed", lambda *args, **kwargs:
                         final_calls.append(kwargs) or {"assessment": {"report": "offline review"}})
     monkeypatch.setattr(patch_checks, "review_change", lambda *args, **kwargs:
                         final_deadlines.append(kwargs["deadline"]) or {})

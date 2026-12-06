@@ -56,3 +56,11 @@ tests/harness/test_investigator_fail_closed.py a16278561fd03b72c6c39ba7c47fa2b77
 tests/harness/test_investigator_followup.py 3b668affe3d335070277a75d3e4d18e3d5d3f52cd422e88e8efb85ca1a98f6c9 posix-home-path
 # Synthetic POSIX home paths exercise investigator masking; no real user name.
 tests/harness/test_investigator_followup_masking.py d5152e94ee6260a715503cc501f409d86764535a02f9214e4f65d51faaf371f8 posix-home-path
+#
+# Placeholder paths, not a real user (rc-0.4.0, 2026-12-06): made-up accounts (a one-letter POSIX home, a non-ASCII
+# Windows account name, the 8.3 spelling of a CI runner profile, "someone") that each test needs as its input, written
+# plainly. Lead-added on the pattern of the entries above; the owner reviews this list with the release PR.
+tests/_review_pr31fu2/test_fu2_findings.py 8cea590f8f7ed0b9f6e25d49b62205ebe040c3ebcb39983d6deb1b3eca680cb4 posix-home-path
+tests/_review_reach2/test_reach2_setup.py 1cfc376e527136ab2011439ceacdbfb1d698e8c745edbe543df6d97ccbec9097 windows-user-path
+tests/_review_w1a/test_custody_findings.py 1a7ed898d047f8348345d7f8c1e45355b44f52ab1c3e5cf915b06abd5cff42e4 windows-user-path
+tests/_review_w3a/test_replay_authority.py 292096fccd98b79ede4f586d20a9a3c73bd31edf0d5ed9ae36da7aef30cca0c3 windows-user-path

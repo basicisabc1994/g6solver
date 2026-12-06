@@ -41,6 +41,10 @@ def _git(root, *args):
 @pytest.fixture
 def repo(tmp_path, monkeypatch):
     monkeypatch.setenv("G6_HOME", str(tmp_path.parent / (tmp_path.name + "_home")))
+    # The model-free probes, on by default since f86bd287, run through the same executor these tests stand in for and
+    # count (verification_search._run_check); this file pins the confirmed check's own runs, as f86bd287 did for its
+    # historical comparison: explicit off.
+    monkeypatch.setenv("G6_W1_MODEL_FREE_PROBES", "off")
     (tmp_path / "calc.py").write_text(BAD)
     (tmp_path / "test_calc.py").write_text(TEST)
     _git(tmp_path, "init", "-q")

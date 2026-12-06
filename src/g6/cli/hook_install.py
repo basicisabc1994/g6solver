@@ -24,6 +24,8 @@ import shutil
 import tempfile
 from pathlib import Path
 
+from g6.core.decoder_limits import decode as _decode
+
 
 def _unique(pairs):
     result = {}
@@ -38,7 +40,20 @@ def _invalid(value):
     raise ValueError("non-finite JSON value")
 
 
-DECODER = json.JSONDecoder(object_pairs_hook=_unique, parse_constant=_invalid)
+class _Decoder:
+    """Strict JSON (no duplicate key, no non-finite value) through G6's guarded decoder: a record past the decoder's
+    limits is a ``ValueError`` (``UndecodableRecord``), never a ``RecursionError`` or ``MemoryError``."""
+
+    @staticmethod
+    def decode(text):
+        return _decode(text, object_pairs_hook=_unique, parse_constant=_invalid)
+
+    @staticmethod
+    def raw_decode(text, start=0):
+        return _decode(text, partial=True, start=start, object_pairs_hook=_unique, parse_constant=_invalid)
+
+
+DECODER = _Decoder()
 
 
 class RejectedKeys(ValueError):
@@ -295,7 +310,7 @@ def offer(target: Path, config: dict, ask, say, *, code: str, trust: str, remove
         if has_receipt:
             try:
                 held = _checked(receipt)
-                record = json.loads(held[2])
+                record = _decode(held[2])
                 if not isinstance(record, dict):
                     raise TypeError("receipt must hold an object")
                 restored = base64.b64decode(record["before"], validate=True) if record["before"] is not None else None

@@ -55,6 +55,9 @@ REQUIREMENTS = [{"id": "R1", "text": "sum", "checks": [NODE]}]
 def home(tmp_path, monkeypatch):
     monkeypatch.setenv("G6_HOME", str(tmp_path / "home"))
     monkeypatch.delenv(qs.BUDGET_ENV, raising=False)
+    # The model-free probes, on by default since f86bd287, run through the executor these tests stand in for
+    # (verification_search._run_check); this file pins the confirmed check's own runs: explicit off, as f86bd287 did.
+    monkeypatch.setenv("G6_W1_MODEL_FREE_PROBES", "off")
 
 
 def candidate(**extra) -> dict:

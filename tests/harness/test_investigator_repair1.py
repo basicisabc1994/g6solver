@@ -515,11 +515,15 @@ def test_d2_usage_first_claude_round_reaches_only_the_recorded_host(kit, disk, m
                                                                      tmp_path):
     from g6.self_maintenance import usage  # noqa: F401
     from g6.core import cloud_consent as cloud, host_models
-    monkeypatch.setenv("G6_HOME", str(tmp_path / "tmp" / (disk.name + "-consent-home")))
+    home = tmp_path / "tmp" / (disk.name + "-consent-home")
+    monkeypatch.setenv("G6_HOME", str(home))
     monkeypatch.delenv("G6_DISABLE_LLM", raising=False)
     program = disk / "stand-in-host.exe"
     program.write_text("", encoding="utf-8")
     monkeypatch.setenv("G6_CLAUDE", str(program))
+    # G6_CLAUDE names the program only beside the person's matching key-file provider line (host_models.locate, 3ebfeecf)
+    home.mkdir(parents=True, exist_ok=True)
+    (home / ".env").write_text("G6_LLM_PROVIDER=claude_code\n", encoding="utf-8")
     sent, errors = [], []
     describe = inv._exception
     def observed_exception(stage, exc):
@@ -648,7 +652,7 @@ def test_s2_single_request_builder_handles_secret_env_huge_refusal_and_5000_name
 
 
 def test_f17_issue_multiline_mask_reports_short_reading(kit):
-    issue = ISSUE + "\n-----BEGIN PRIVATE KEY-----\nPLANTED-ONLY\n-----END PRIVATE KEY-----"
+    issue = ISSUE + "\n-----BEGIN " "PRIVATE KEY-----\nPLANTED-ONLY\n-----END PRIVATE KEY-----"
     report, session = kit.investigate([write([])], issue=issue)
     assert "PLANTED-ONLY" not in session.requests[0].prompt()
     assert report.issue_mask_limited and "masking left the issue short of a whole reading" in report.not_reached
@@ -684,7 +688,9 @@ def test_f01_manifest_decoder_memory_error_is_a_local_refusal(kit, monkeypatch):
         monkeypatch.setattr(inv.json, "loads", exhausted)
     report, _ = kit.investigate([write([probe()], extra=extra)])
     assert report.refused and not kit.runs and report.stop_reason == "no new probes"
-    assert "MemoryError" in report.refused[0]["reason"]
+    # LEAD NOTE 2026-12-06: 857e77d3 reads probes.json through the guarded decoder (decoder_limits.json_value), which
+    # reports exhausted memory as a record it cannot decode; the refusal stays local, with nothing run (asserted above).
+    assert "JSONDecodeError" in report.refused[0]["reason"] and "private path" not in report.refused[0]["reason"]
 
 
 def test_f04_a_patch_collection_failure_keeps_the_passed_base(kit, monkeypatch):

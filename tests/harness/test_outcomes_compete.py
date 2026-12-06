@@ -276,7 +276,10 @@ def test_the_form_and_the_report_show_a_call_and_an_outcome_in_the_one_encoding(
 
 
 SLICE = ("harness/behaviour_question.py", "harness/question_store.py", "mcp/behaviour.py", "harness/patch_report.py",
-         "harness/confirmed_expectation.py")
+         "harness/confirmed_expectation.py",
+         # PROPOSED LEAD NOTE 2026-12-06: 340653ba enforced and reviewed moved from mcp/behaviour.py to
+         # mcp/review_standard.py (limit-import-contract-stop-review); the scan keeps reading them there
+         "mcp/review_standard.py")
 #: The keys and attributes by which code reads an outcome or what the probe observed.
 OUTCOME_KEYS = frozenset({"returns", "raises", "effect", "equals", "outcomes", "returned", "raised", "base", "patch"})
 ENCODINGS = frozenset({"dumps", "loads", "_decode_json", "canonical", "_canonical", "digest", "repr", "ascii", "encoded", "decoded",
@@ -472,6 +475,12 @@ INVESTIGATOR_RUN = ("an investigator run's result state (passed or failed) or it
 PLACES.update({("harness/patch_report.py", "_findings", expression): INVESTIGATOR_RUN for expression in (
     "f-string: code(reproduction.get('base', ''))", "f-string: code(reproduction.get('patch', ''))",
     "f-string: code(receipts.get('base', ''))", "f-string: code(receipts.get('patch', ''))")})
+# LEAD NOTE 2026-12-06: b4809a5d _investigated (the Stop report's Investigated part) shows each probe's run
+# state at base and on the patch, the investigator's ProbeResult.base/patch that G6's own run set (passed, failed,
+# error, not_run), as _findings shows its reproduction's: never a value a probe returned.
+PLACES.update({("harness/patch_report.py", "_investigated", expression):
+               "LEAD NOTE 2026-12-06: b4809a5d " + INVESTIGATOR_RUN for expression in (
+    "f-string: code('base ' + str(r.get('base')), 40)", "f-string: code('patch ' + str(r.get('patch')), 40)")})
 
 
 def test_every_place_the_slice_handles_an_outcome_goes_through_the_one_encoding():
