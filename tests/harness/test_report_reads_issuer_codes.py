@@ -178,6 +178,17 @@ PLACES: dict[tuple[str, str], tuple[str, str]] = {
     ("with_card", "lines[0].startswith"): ("search", f"{OWN}: the card's 'Checked' line G6 rendered"),
     ("with_card", "lines[i].startswith"): ("search", f"{OWN}: the card's labelled lines G6 rendered"),
     ("with_card", "report.partition"): ("search", f"{OWN}: its headline line"),
+    # LEAD NOTE 2026-12-06: the Selected-tests list is chosen by a text search over unknowns, which can hold a check id
+    # (patch_review's "extra test <check> did not run to a pass: ..."); known limit limit-report-selected-tests-by-text;
+    # a structured selection-audit field replaces the search in 0.5.0.
+    ("render", "'selected files did not load' in text"): (
+        "search", "the review's unknowns, for repo_tests.selection_audit's own wording, to list it under Selected "
+                  "tests; an unknown holding a check id can match too (known limit "
+                  "limit-report-selected-tests-by-text): a match only adds that line, in a code span, to the list"),
+    ("render", "'loading unknown; not counted' in text"): (
+        "search", "the review's unknowns, for repo_tests.selection_audit's own wording, to list it under Selected "
+                  "tests; an unknown holding a check id can match too (known limit "
+                  "limit-report-selected-tests-by-text): a match only adds that line, in a code span, to the list"),
 }
 
 
