@@ -10,6 +10,7 @@ from __future__ import annotations
 from g6.core.guidance_builders import confine_refusal, confine_refused
 
 import ast
+import copy
 import hashlib
 import inspect
 import json
@@ -181,6 +182,34 @@ def probe_sha256() -> str:
     return hashlib.sha256(BOOTSTRAP.encode("utf-8")).hexdigest()
 
 
+def bind_member(module, spec, receiver):
+    """Fixed child code. The binder for a method G6 read from a class body: the class from its module's own namespace,
+    the member from the class's own namespace and of the same kind, and for an ordinary method a fresh instance built
+    from the receiver's JSON arguments on each call. Anything else refuses the run, never reaching another callable."""
+    kind, (owner, name) = spec[0], spec[2].split('.')
+    plain = type(lambda: None)
+    cls = vars(module).get(owner)
+    if type(cls) is not type:
+        raise RuntimeError('G6_E_OBSERVATION_UNAVAILABLE: the method\'s owner is not an ordinary class')
+    member = vars(cls).get(name)
+    wanted = {'method': plain, 'classmethod': classmethod, 'staticmethod': staticmethod}[kind]
+    if type(member) is not wanted or kind != 'method' and type(member.__func__) is not plain:
+        raise RuntimeError('G6_E_OBSERVATION_UNAVAILABLE: the member is no longer the ' + kind + ' G6 read')
+    if (receiver is None) != (kind != 'method'):
+        raise RuntimeError('G6_E_OBSERVATION_UNAVAILABLE: an ordinary method needs a receiver, and only it')
+    if kind == 'staticmethod':
+        return lambda: member.__func__
+    if kind == 'classmethod':
+        return lambda: plain.__get__(member.__func__, cls)
+
+    def fresh():
+        state = cls(*copy.deepcopy(receiver['args']), **copy.deepcopy(receiver['kwargs']))
+        if type(state) is not cls:
+            raise RuntimeError('G6_E_OBSERVATION_UNAVAILABLE: the class did not build an instance of itself')
+        return plain.__get__(member, state)
+    return fresh
+
+
 def _import_roots(spec, roots=None):
     """Use held scenario roots, then an ordinary example's resolved ordered roots."""
     if len(spec) == 5:
@@ -192,7 +221,7 @@ def _import_roots(spec, roots=None):
             raise ValueError('G6_E_OBSERVATION_UNAVAILABLE: invalid resolved import roots')
         return roots
     roots = ['.', 'src']
-    if len(spec) == 4 and spec[0] == 'module':
+    if len(spec) == 4 and spec[0] in ('module', 'method', 'classmethod', 'staticmethod'):
         path = spec[3]
         if (not isinstance(path, str) or ':' in path or '\\' in path
                 or any(part in ('', '.', '..') for part in path.split('/'))):
@@ -206,7 +235,8 @@ def _import_roots(spec, roots=None):
 
 # Loaded before any repository module. There is no site initialisation, PYTHONPATH, pytest, plugin or ini reader.
 BOOTSTRAP = (inspect.getsource(observable_exception) + '\n' + inspect.getsource(_fingerprint) + '\n'
-             + inspect.getsource(_exception_observation) + '\n' + inspect.getsource(_import_roots)) + r'''
+             + inspect.getsource(_exception_observation) + '\n' + inspect.getsource(bind_member) + '\n'
+             + inspect.getsource(_import_roots)) + r'''
 import builtins, collections.abc, copy, hashlib, importlib, importlib.machinery, json, os, re, struct, sys
 def _name(kind):
     module = getattr(kind, "__module__", None) or ""
@@ -302,6 +332,8 @@ def load(spec):
     where = os.path.realpath(getattr(found, "__file__", ""))
     if os.path.normcase(where) != os.path.normcase(wanted):
         raise RuntimeError("G6_E_OBSERVATION_UNAVAILABLE: entry point resolved outside its copied file")
+    if kind in ("method", "classmethod", "staticmethod"):
+        return bind_member(found, spec, data.get("receiver"))
     return getattr(found, attribute)
 # Evict the resolved module and its parents, including any same-named standard-library cache entry. The encoder,
 # writer and import machinery above are already held by the bootstrap.
@@ -351,9 +383,14 @@ def resolved():
         found[key] = None if error is None else identity(error)
     return found
 function = load(data["function"])
+# A method's binder gives what each call is made on, outside the call's own outcome: a receiver the class cannot build
+# refuses the whole observation.
+binder = function if data["function"][0] in ("method", "classmethod", "staticmethod") else None
 errors, outcomes, alive = {}, [], []
 for call in data["calls"]:
     args, kwargs = copy.deepcopy(call["args"]), copy.deepcopy(call.get("kwargs", {}))
+    if binder is not None:
+        function = binder()
     try:
         result = function(*args, **kwargs)
     except BaseException as exc:
@@ -565,7 +602,8 @@ def request(data: dict) -> dict:
     return {"function": data["function"], "calls": [{"args": c["args"], "kwargs": c.get("kwargs", {})} for c in calls],
             "errors": data.get("errors", [case["error"] for case in calls if case.get("expect") == "raises"]),
             "probe": "cases" not in data, "mode": data.get("mode", "outputs"),
-            **({'import_roots': data['import_roots']} if 'import_roots' in data else {})}
+            **({'import_roots': data['import_roots']} if 'import_roots' in data else {}),
+            **({'receiver': data['receiver']} if 'receiver' in data else {})}
 
 
 def example_text(slot: str) -> str:
