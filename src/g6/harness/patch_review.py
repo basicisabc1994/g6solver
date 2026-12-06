@@ -1611,6 +1611,9 @@ def _assess(root, change, stated, ids, stated_ids, norm, before, artifact, task,
                 reason("evidence", NOT_COMPARED, said)
     audit = repo_tests.selection_audit(change, selected_runs)
     unknowns.extend(audit)
+    # 0.5.0: the same lines with their kinds (assessment.scope.selection_audit), so the report lists them by kind and
+    # never by searching the unknowns' text, which can hold a check id (limit-report-selected-tests-by-text)
+    selection_audit = [{"kind": kind, "line": line} for kind, line in zip(getattr(audit, "kinds", ()), audit)]
     # the launch review's I6: a module the patch imports that is not installed here is asked about, never put on the
     # environment
     missing = _patch_imports_missing(change, [ran for ran in (first, *selected_runs.values())
@@ -1921,7 +1924,7 @@ def _assess(root, change, stated, ids, stated_ids, norm, before, artifact, task,
                   prepared=prepared, adequacy=adequacy, config=config,
                   counts={"template_instances": len(instances), "proposed_checks": len(proposed),
                           "model_calls": proposals.calls if proposals else 0}, roots=roots,
-                  stopped=stopped, proposer=proposals, neighbourhood=neighbourhood,
+                  stopped=stopped, proposer=proposals, neighbourhood=neighbourhood, selection_audit=selection_audit,
                   probe_notes=model_free_probes.notes(mf) if mf is not None else None,
                   issuer_inputs={"check_sha": check_sha, "written": lambda check: written.get(check, True),
                                  "again": again, "observed": observed,
@@ -2304,9 +2307,12 @@ def _report_evidence(runs: list[dict], gate: dict, *, g6_observed: bool = False)
 def _reply(change, evaluated, reasons, unknowns, runs, skipped, receipts, ran, gate, merge_reasons, artifact, claim,
            sources, started, follow_ups=(), listed=(), assumed=(), search=None, defects=(), prepared=None,
            adequacy=None, config=None, counts=None, roots=(), stopped=(), proposer=None, first_action="",
-           issuer_inputs=None, confirmed=None, neighbourhood=None, probe_notes=None, task="") -> dict:
+           issuer_inputs=None, confirmed=None, neighbourhood=None, probe_notes=None, task="",
+           selection_audit=None) -> dict:
     """The reply. ``first_action``: the next action that stands first for an insufficient-evidence outcome in place of
     the general one (the launch review's I6: a module the patch imports that is not installed here).
+    ``selection_audit``: the selection audit's lines, each with its kind, for ``assessment.scope.selection_audit``
+    (0.5.0); ``None`` when not given, which the report reads as a review written before the field.
     ``issuer_inputs``: each stated check's SHA-256 and whether the patch wrote it, every other run that observed a
     stated check on the patch and the run again, for ``assessment.requirement_evidence``
     (``g6.harness.requirement_evidence``), the issuer's statement for each requirement beside the review's own reading."""
@@ -2386,7 +2392,7 @@ def _reply(change, evaluated, reasons, unknowns, runs, skipped, receipts, ran, g
         "specification_note": SPECIFICATION_NOTE, "proposals": proposals,
         "scope": {"artifact_digest": artifact, "base_commit": change.base_commit, "changed_files": list(change.files),
                   "environment": environment, "checks_run": runs, "checks_skipped": skipped, "receipts": receipts,
-                  "assumptions": assumptions,
+                  "assumptions": assumptions, "selection_audit": selection_audit,
                   # the search configuration (protocol item 1): what ran besides the stated checks,
                   # with the number of model calls
                   "search": {**verification_search.shown_config(config or verification_search.search_config(None)),

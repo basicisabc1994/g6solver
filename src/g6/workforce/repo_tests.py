@@ -1549,7 +1549,16 @@ def run_selection(change: Change, tests: list[str], *, deadline: float, execute:
         yield rel, ran
 
 
-def selection_audit(change: Change, runs: Mapping[str, dict]) -> list[str]:
+class SelectionAudit(list[str]):
+    """The selection audit's lines, a list of text as before; ``kinds`` names each line's kind in the same order
+    (0.5.0): ``not_loaded``, ``loading_unknown`` or ``no_result``, so a reader chooses lines by kind, never by words."""
+
+    def __init__(self, lines: list[tuple[str, str]]):
+        super().__init__(line for _, line in lines)
+        self.kinds = [kind for kind, _ in lines]
+
+
+def selection_audit(change: Change, runs: Mapping[str, dict]) -> SelectionAudit:
     """Named omissions and no-load results; none of these files counts as testing the change."""
     reports = {rel: read_report(value) for rel, value in runs.items()}
     loaded = {rel: changed_loaded(changed_modules(change), value) for rel, value in runs.items()}
@@ -1557,11 +1566,14 @@ def selection_audit(change: Change, runs: Mapping[str, dict]) -> list[str]:
     attempted = {*RAN, "collection_error"}
     missing = [rel for rel, report in reports.items() if report.verdict in attempted and loaded[rel] == []]
     unknown = [rel for rel, report in reports.items() if report.verdict in attempted and loaded[rel] is None]
-    return ([f"{len(missing)} selected files did not load the changed code: " + ", ".join(shown(rel) for rel in missing)]
-            if missing else []) + [f"{shown(rel)}: changed-code loading unknown; not counted" for rel in unknown] + [
-                (f"{shown(rel)}: unfinished; no result (time budget)" if report.verdict == "timed_out" and report.started else
-                 f"{shown(rel)}: not run ({'time budget' if report.verdict == 'timed_out' else report.said or report.verdict})")
-                for rel, report in reports.items() if report.verdict not in attempted]
+    return SelectionAudit(([("not_loaded", f"{len(missing)} selected files did not load the changed code: "
+                             + ", ".join(shown(rel) for rel in missing))] if missing else [])
+                          + [("loading_unknown", f"{shown(rel)}: changed-code loading unknown; not counted")
+                             for rel in unknown] + [
+        ("no_result", f"{shown(rel)}: unfinished; no result (time budget)" if report.verdict == "timed_out"
+         and report.started else
+         f"{shown(rel)}: not run ({'time budget' if report.verdict == 'timed_out' else report.said or report.verdict})")
+        for rel, report in reports.items() if report.verdict not in attempted])
 
 
 #: The most of one untracked file ``diff_text`` reads.

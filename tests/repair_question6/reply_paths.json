@@ -999,6 +999,7 @@
       "if assessment.get('confirmed_expectations')",
       "if one.get('check')",
       "if assessment.get('not_checked')",
+      "if audit is None",
       "if ledger"
     ],
     "render": [
