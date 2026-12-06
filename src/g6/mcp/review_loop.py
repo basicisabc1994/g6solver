@@ -107,7 +107,10 @@ def _step(repo: str, task: str, session: str, base: str = "HEAD", reason: str = 
         reviews = state.get("reviews") or []    # a stop with a code keeps it, as it says why the session's loop ended
         ended = state.get("ended_patch") or (reviews[-1]["patch"] if reviews else "")    # a session ended before it was kept
         if ended and loop._patch_now(Path(asked["repo"]), asked["base"]) != ended:
-            text, code, ending, why, note = f"{CHANGED}\n\n{text}", code or loop.NO_CLEAN_REVIEW, "untested", CHANGED, CHANGED
+            text = loop._repeat_report(f"{CHANGED}\n\n{text}")
+            code, ending, why, note = code or loop.NO_CLEAN_REVIEW, "untested", CHANGED, CHANGED
+    if note == loop.ALREADY_ENDED:
+        note = "Repeated completion report. " + note
     said = {"action": done.action, "text": text} if done.action == loop.CONTINUE else {
         "action": done.action, "report": text, "ending": ending, **({"note": note} if note else {})}
     if done.action == loop.STOP:
@@ -124,7 +127,7 @@ def _step(repo: str, task: str, session: str, base: str = "HEAD", reason: str = 
         said["card"] = patch_report.card(assessment, loop_fields)
         if done.note == loop.ALREADY_ENDED and "- **Checked:**" in card_report:
             refreshed = patch_report.with_card(card_report, said["card"])
-            said["report"] = f"{CHANGED}\n\n{refreshed}" if note == CHANGED else refreshed
+            said["report"] = loop._repeat_report(f"{CHANGED}\n\n{refreshed}") if note == CHANGED else refreshed
         if said["card"]["justification"]:
             from g6.core import cloud_consent as cloud
             from g6.harness.workflow.record import workflow_source

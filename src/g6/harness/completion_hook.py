@@ -162,8 +162,60 @@ def _again(event: dict, asked: dict, ended: dict, task: str) -> bool:
         task_source(repo, asked['task'], 'prior-task', review=True),
         task_source(repo, task, review=True)))
     loop._save(run, read, sources=refs)
+    if record is not None:
+        # Keep a checked, atomic route back to the old run before task.json
+        # moves. Its separate checksum may be interrupted by a crash too.
+        previous = {key: asked[key] for key in ('repo', 'task', 'base', 'run') if key in asked}
+        handoff = dict(previous=previous, next=fresh, incoming=loop._task_binding(repo, task, base))
+        body = completion_record.canonical(handoff)
+        completion_record.replace_bytes(session / 'prompt_handoff.json', completion_record.canonical(
+            dict(payload=handoff, sha256=cloud.sha256(body))))
     completion_record.write_retained(session / 'task.json', json.dumps(fresh).encode('utf-8'))
     return True
+
+
+def _resume_prompt_handoff(event: dict, session: Path, task: str) -> tuple[dict, str] | None:
+    """A retry can find the prior report even if the task switch's checksum was lost."""
+    from g6.harness import completion_loop as loop
+
+    path = session / 'prompt_handoff.json'
+    if not path.exists():
+        return None
+    try:
+        envelope = _decode_json(path.read_bytes())
+        handoff = envelope['payload']
+        if envelope['sha256'] != cloud.sha256(completion_record.canonical(handoff)):
+            raise ValueError('prompt handoff checksum mismatch')
+        previous, fresh = handoff['previous'], handoff['next']
+        for asked in (previous, fresh, handoff['incoming']):
+            if not isinstance(asked, dict) or any(not isinstance(asked[key], str) for key in ('repo', 'task', 'base')):
+                raise ValueError('malformed prompt handoff binding')
+        if fresh.get('run') != previous.get('run', 0) + 1:
+            raise ValueError('malformed prompt handoff run')
+    except (OSError, TypeError, ValueError, KeyError, RecursionError, MemoryError):
+        cloud.record_sources((cloud.UNKNOWN,))
+        raise ValueError(f'{cloud.REQUIRED}: {cloud.WITHHELD}') from None
+    here = _here(event['cwd'])
+    if here is None or handoff['incoming'] != loop._task_binding(here[0], task, here[1]):
+        return None
+    try:
+        asked = _task(session)
+    except ValueError:
+        asked = None  # Only the checked handoff may recover an interrupted switch.
+    if asked is not None and asked not in (previous, fresh):
+        return None
+    prior_run = current(event['session_id'], previous)
+    binding = loop._task_binding(previous['repo'], previous['task'], previous['base'])
+    state = loop._load(prior_run, binding=binding)
+    record = loop._finish_record(prior_run)
+    if state.get('binding_refused') or record is None or record['completion']['binding'] != binding:
+        raise ValueError(f'{cloud.REQUIRED}: {cloud.WITHHELD}')
+    loop._attempt_finish(prior_run, loop.Step(loop.STOP, record['completion']['report']), binding,
+                         recovered=record['digest'])
+    if asked != fresh:
+        completion_record.write_retained(session / 'task.json', json.dumps(fresh).encode('utf-8'))
+    # Retain the route after returning too: returning cannot establish receipt.
+    return fresh, "Previous task's report:\n\n" + loop._repeat_report(record['completion']['report'])
 
 
 def _moved(event: dict, asked: dict) -> bool:
@@ -386,6 +438,12 @@ def _prompt_dispatch(event, session, task, known, observed, entry, *, client):
     armed = False
     prior_report = ''
     with _one_prompt(session):
+        resumed = _resume_prompt_handoff(event, session, task)
+        if resumed is not None:
+            asked, prior_report = resumed
+            frame = entry.enter_context(_hook_entry(event, asked, "prompt", client=client))
+            with _accepted_prompt(event, asked, frame, client=client):
+                return _context(prior_report, task, starting=False)
         existing = known.exists()
         asked = _task(session) if existing else None
         # Read dispatch state first; a separate, optional observer reread cannot consume it.
@@ -410,7 +468,9 @@ def _prompt_dispatch(event, session, task, known, observed, entry, *, client):
                     # the run, even after a crash following the ACK write.
                     with _accepted_prompt(event, asked, frame, client=client):
                         return _context(loop._repeat_report(record['completion']['report']), task, starting=False)
-                prior_report = "Previous task's report:\n\n" + record['completion']['report']
+                loop._attempt_finish(run, loop.Step(loop.STOP, record['completion']['report']),
+                                     record['completion']['binding'], recovered=record['digest'])
+                prior_report = "Previous task's report:\n\n" + loop._repeat_report(record['completion']['report'])
             if state.get("done") or record is not None or idle:
                 armed = _again(event, asked, state, task)
             elif "started" not in state:

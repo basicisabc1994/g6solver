@@ -1371,8 +1371,35 @@ def _ack_finish(session: Path, step: Step) -> None:
             pass
 
 
+def _attempt_finish(session: Path, step: Step, binding: dict, *, recovered: str = '') -> Step:
+    """Mark before handing a report to a surface; an uncertain recovery repeats conservatively."""
+    record = _finish_record(session)
+    if (record is None or record['completion']['binding'] != binding
+            or step.action != STOP):
+        return step
+    report = step.text or (step.note if step.note == record['completion']['report'] else '')
+    if not report:
+        return step
+    repeated = (record['delivered'] or record.get('delivery_attempted', False)
+                or record['digest'] == recovered or step.note == ALREADY_ENDED)
+    if not record.get('delivery_attempted'):
+        record['delivery_attempted'] = True
+        try:
+            completion_record.publish(session, record)
+        except OSError:
+            # No durable mark can distinguish the next retry from a first
+            # delivery. A recovered undelivered record is always a possible repeat.
+            repeated = True
+    if not repeated:
+        return step
+    if step.note == CHANGED:
+        return Step(step.action, _repeat_report(step.text), step.code, step.note, step.ending)
+    return Step(step.action, report, step.code, ALREADY_ENDED, step.ending)
+
+
 def _repeat_report(report: str) -> str:
-    return f"Repeated completion report:\n\n{report}"
+    prefix = "Repeated completion report:\n\n"
+    return report if report.startswith(prefix) else prefix + report
 
 
 def _ended_reply(session: Path, state: dict, code: str, ending: str) -> Step:
@@ -1381,7 +1408,10 @@ def _ended_reply(session: Path, state: dict, code: str, ending: str) -> Step:
     report = ''
     if record is not None and record['completion']['binding'] == state.get('task_binding'):
         cloud.record_sources(source_refs(record['state']))
-        report = record['completion']['report']
+        saved = record['completion']
+        report = saved['report']
+        if saved['patch'] and saved['patch'] != _patch_now(Path(saved['binding']['repo']), saved['binding']['base']):
+            return Step(STOP, _repeat_report(f"{CHANGED}\n\n{report}"), code or NO_CLEAN_REVIEW, CHANGED, 'untested')
     return Step(STOP, report, code, ALREADY_ENDED, ending)
 
 
@@ -2110,11 +2140,14 @@ def _advance(repo: str | Path, task: str, base: str, session: Path, scout: Host 
                 try:
                     from g6.harness.completion_defaults import stop_policy
 
+                    prior = _finish_record(session)
+                    recovered = prior['digest'] if prior is not None and not prior['delivered'] else ''
                     step = _advance_inner(repo, task, base, session, scout, critic, said, answered, agent)
                     if step.note == CHANGED:
                         # Never apply current-task repair policy to earlier evidence.
                         record = _finish_record(session)
                         if record is not None and record['completion']['binding'] == _task_binding(repo, task, base):
+                            step = _attempt_finish(session, step, _task_binding(repo, task, base), recovered=recovered)
                             _ack_finish(session, step)
                         return step
                     record = _finish_record(session)
@@ -2124,6 +2157,7 @@ def _advance(repo: str | Path, task: str, base: str, session: Path, scout: Host 
                                       and _load(session).get('finish_digest') == record['digest'])
                     if not replayed_policy and not earlier_result:
                         step = stop_policy(session, step, said=said)
+                    step = _attempt_finish(session, step, _task_binding(repo, task, base), recovered=recovered)
                     _ack_finish(session, step)
                     return step
                 finally:
@@ -2301,7 +2335,8 @@ def _advance_inner(repo: str | Path, task: str, base: str, session: Path, scout:
     if reviewing:
         scout = (scout or scout_host()) if cloud.calling_capture() is not None else None
     if retry_read and retry_read != _patch_now(root, base):
-        return Step(STOP, code=ended_code, note=retry_note, ending=ended_ending)
+        return (_ended_reply(session, state, ended_code, ended_ending) if retry_note == ALREADY_ENDED else
+                Step(STOP, code=ended_code, note=retry_note, ending=ended_ending))
     if critic is not None:
         _ensure_investigation(change, task, caller=critic)
     state.setdefault("started", time.time())
