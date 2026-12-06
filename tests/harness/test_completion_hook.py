@@ -21,6 +21,12 @@ from tests.s16r3.test_retained_files import write_completed_state
 
 ROOT = Path(__file__).resolve().parents[2]
 PLUGIN = ROOT / "plugins" / "g6"
+# BUILDER NOTE (0.5.0 typed, deferral 8): the loop now reads its state as a typed record, and a settled run that does not
+# say how it ended, or a review that does not name its verdict, file and results, is an unreadable record (no clean
+# review). These tests' synthetic ended run was {"done": True, "reviews": [{"patch": "the digest"}]}; it is now a whole
+# one, as the loop writes it. What each test asserts is unchanged.
+ENDED = {"done": True, "code": "", "ending": "clean",
+         "reviews": [{"verdict": "none", "file": "test_critic.py", "patch": "the digest", "results": {}}]}
 STATUS = ("Beta. Individual capabilities have been tested; general application-level improvements have not yet "
           "been established.")
 
@@ -198,7 +204,7 @@ def test_the_hint_comes_once_per_task(repo, monkeypatch, capsys):
     monkeypatch.setattr(loop, "prepare", lambda *args: "")
     assert context_of(hooked(monkeypatch, capsys, "prompt", prompt(repo, "fix the parser"))[1])
     assert hooked(monkeypatch, capsys, "prompt", prompt(repo, "and the lexer"))[:2] == (0, "")
-    write_completed_state(hook.folder('s1') / 'state.json', {"done": True, "reviews": [{"patch": "the digest"}]})
+    write_completed_state(hook.folder('s1') / 'state.json', ENDED)
     (repo / "new.txt").write_text("n", encoding="utf-8")
     git(repo, "add", ".")
     git(repo, "commit", "-qm", "later")
@@ -363,7 +369,7 @@ def test_a_report_is_shown_before_any_line(repo, monkeypatch, capsys):
 def test_a_prompt_after_a_loop_ended_records_the_new_task_and_base_and_a_run_of_its_own(repo, monkeypatch, capsys):
     hooked(monkeypatch, capsys, "prompt", prompt(repo, "the task"))
     first = recorded()
-    write_completed_state(hook.folder('s1') / 'state.json', {"done": True, "reviews": [{"patch": "the digest"}]})
+    write_completed_state(hook.folder('s1') / 'state.json', ENDED)
     (repo / "new.txt").write_text("n", encoding="utf-8")
     git(repo, "add", ".")
     git(repo, "commit", "-qm", "later")
@@ -389,7 +395,7 @@ def test_a_prompt_that_cannot_get_its_turn_changes_nothing_and_says_so(repo, mon
 
 def test_a_prompt_on_the_same_base_keeps_what_the_ended_loop_read(repo, monkeypatch, capsys):
     hooked(monkeypatch, capsys, "prompt", prompt(repo, "the task"))
-    write_completed_state(hook.folder('s1') / 'state.json', {"done": True, "reviews": [{"patch": "the digest"}]})
+    write_completed_state(hook.folder('s1') / 'state.json', ENDED)
     hooked(monkeypatch, capsys, "prompt", prompt(repo, "thanks"))
     run = hook.current("s1", recorded())
     state = json.loads((run / "state.json").read_text(encoding="utf-8"))

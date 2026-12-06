@@ -111,13 +111,13 @@ def _record(session: Path, cwd: str, task: str) -> dict | None:
 
 
 def _task(session: Path) -> dict:
-    """Read the task binding from exactly the bytes its producer completed."""
+    """Read the task binding from exactly the bytes its producer completed, in its shape: its repository, task and base
+    strings and its run number (``completion_records.read_task``)."""
+    from g6.harness import completion_records as records
+
     try:
         expected = (session / 'task.sha256').read_text(encoding='ascii')
-        asked = _decode_json(cloud.read_retained(session / 'task.json', expected))
-        if not isinstance(asked, dict) or not {'repo', 'task', 'base'} <= asked.keys():
-            raise ValueError('malformed retained task')
-        return asked
+        return records.read_task(cloud.read_retained(session / 'task.json', expected), exact=False)
     except (OSError, TypeError, ValueError, RecursionError, MemoryError):
         cloud.record_sources((cloud.UNKNOWN,))
         raise ValueError(f'{cloud.REQUIRED}: {cloud.WITHHELD}') from None

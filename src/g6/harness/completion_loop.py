@@ -77,7 +77,9 @@ from g6.core.llm import LLMCaller, LLMError, _start_model_call
 from g6.core.model_calls import counting
 from g6.core import cloud_consent as cloud, consent_callers as consent
 from g6.core.consent_callers import provider_from_env
+from g6.core.refusals import code_of
 from g6.core.storage import state_path
+from g6.harness import completion_records as records
 from g6.harness import model_free_probes, patch_report, session_frame, verification_proposer
 from g6.harness.completion_hook import CHILD
 from g6.harness import verification_proposer as proposer
@@ -215,9 +217,9 @@ CONSENT_STATE_AFTER_SEND = "G6_E_CLOUD_CONSENT_STATE_AFTER_SEND"
 
 
 def _consent_code(error: BaseException) -> str:
-    """The consent code of a refusal G6's guard raised (its words lead with it), or ``""``."""
-    text = str(error)
-    return next((code for code in (cloud.REQUIRED, cloud.STATE_UNAVAILABLE) if text.startswith(code)), "")
+    """The consent code of a refusal G6's guard raised (declared, or leading its words), or ``""``."""
+    code = code_of(error)
+    return code if code in (cloud.REQUIRED, cloud.STATE_UNAVAILABLE) else ""
 
 
 def _consent_mark() -> int:
@@ -1250,25 +1252,41 @@ class Step:
     ending: str = ""
 
 
+#: What a first write that did not complete leaves (``cloud.write_retained``): spares, or a receipt, with no state.
+_SPARES = ("state.sha256", "state.json.new", "state.sha256.new")
+
+
 def _load(session: Path) -> dict:
+    """The run's state, read in its shape (``completion_records``): empty for a run with nothing kept yet, and for one whose
+    record is torn, does not match its receipt or is not in its shape, the stand-in of a run that left no clean review,
+    whose content and control fields are never reused."""
     path = session / "state.json"
     if not path.is_file():
-        return {}
-    try:
-        expected = (session / 'state.sha256').read_text(encoding='ascii')
-        state = _decode_json(cloud.read_retained(path, expected))
-        if not isinstance(state, dict):
-            raise ValueError('retained state is not an object')
-    except (OSError, TypeError, ValueError, RecursionError, MemoryError):
-        # Neither content nor control fields from unbound state are reusable.
-        state = {'done': True, 'code': cloud.REQUIRED, 'ending': 'untested', 'stop': cloud.WITHHELD,
-                 'consent_sources': [asdict(cloud.UNKNOWN)]}
+        spares = [name for name in _SPARES if (session / name).exists()]
+        if not spares:
+            return records.StateRecord()
+        state = records.unreadable(f"its first write did not complete: {', '.join(spares)} without state.json",
+                                   asdict(cloud.UNKNOWN))
+    else:
+        try:
+            expected = (session / 'state.sha256').read_text(encoding='ascii')
+            body = cloud.read_retained(path, expected)
+        except (OSError, TypeError, ValueError):
+            state = records.unreadable("its bytes do not match the receipt beside them", asdict(cloud.UNKNOWN))
+        else:
+            try:
+                state = records.read_state(body)
+            except records.RecordError as exc:
+                state = records.unreadable(str(exc), asdict(cloud.UNKNOWN))
     cloud.record_sources(source_refs(state))
     return state
 
 
 def read_report(session: Path, state: dict) -> str:
-    """Read a completed report only against the digest in its checked state."""
+    """Read a completed report only against the digest in its checked state. A run whose record could not be read has no
+    report: only G6's words for why."""
+    if not records.readable(state):
+        return state["stop"]
     path = session / 'report.md'
     if not path.is_file() and not state.get('done'):
         return ''
@@ -1296,14 +1314,18 @@ def source_refs(state: dict) -> tuple[cloud.Source, ...]:
 
 
 def _save(session: Path, state: dict, *, sources=None) -> None:
+    """Keep ``state`` as a typed record: its shape is checked first (``completion_records.encode_state``), so the loop never
+    writes a record it could not read back, nor over a run whose record it could not read."""
+    if not records.readable(state):
+        raise records.RecordError("state", "is the stand-in for an unreadable record, which is never written back")
     capture = _SOURCE_STATE.get()
     if sources is None:
         refs = tuple(capture.sources) if capture is not None else (*source_refs(state), cloud.UNKNOWN)
     else:
         refs = cloud.boundary_sources(sources, carried=cloud.prompt_sources())
     state['consent_sources'] = [asdict(source) for source in dict.fromkeys(refs)]
+    body = records.encode_state(state)
     session.mkdir(parents=True, exist_ok=True, mode=0o700)
-    body = json.dumps(state).encode('utf-8')
     cloud.write_retained(session / 'state.json', body)
 
 
@@ -1702,7 +1724,8 @@ def _failure_row(task: str, base: str, session: Path, state: dict, now: str, cau
             "models": {"agent": state.get("agent", ""),
                        "reviewer": next((one["reviewer"] for one in reversed(reviews) if one.get("reviewer")), "")},
             "session": session.name, "rounds": len(reviews),
-            "reviews": [{**{k: one[k] for k in ("verdict", "rule", "why", "test", "patch", "results")},
+            # a review's record holds its verdict, patch and results; an older one may lack its words, which are then ""
+            "reviews": [{**{k: one.get(k, "") for k in ("verdict", "rule", "why", "test", "patch", "results")},
                          "outcome": _round_outcome(one), "told": one.get("told", ""), "reviewer": one.get("reviewer", "")}
                         for one in reviews],
             "stop": state["stop"], "left": state.get("left", ""),
@@ -1890,6 +1913,8 @@ def prepare(repo: str | Path, task: str, base: str, session: str | Path, *, scou
     if scout is None:
         return ""
     shipped, state = harness(), _load(session)
+    if not records.readable(state):     # no scout runs over a record that cannot be read; the Stop hook says why
+        return ""
     from g6.harness.completion_defaults import task_source
     refs = cloud.boundary_sources((cloud.Source.text(cloud.repository_source(root), 'repository', ''),
                                    task_source(root, task)),
@@ -1930,6 +1955,8 @@ def settle() -> None:
         try:
             with _held(run):
                 state = _load(run)
+                if not records.readable(state):     # its row cannot be read: its mark stays, and it holds up no other
+                    continue
                 if "row_due" not in state:
                     mark.unlink(missing_ok=True)
                     continue
@@ -2001,6 +2028,10 @@ def _advance_inner(repo: str | Path, task: str, base: str, session: Path, scout:
     if (slot := _STOP_INVESTIGATION.get()) is not None:
         slot["loop_ends"] = ends
     state = _load(session)
+    if not records.readable(state):
+        # A record that cannot be read is no run to go on with or to repeat: it ended with no clean review, and nothing
+        # is written over it, so what is on disk stays for a person to look at.
+        return Step(STOP, code=NO_CLEAN_REVIEW, note=state["stop"], ending="untested")
     if patch_report.legacy_review_notes(state.get("reviews") or []):
         reason = state["stop"] = "saved reviewer failures lack parent observations; no checks ran in this call"
         report = _reviews_report(state, reason, NO_CLEAN_REVIEW, "untested", "")
