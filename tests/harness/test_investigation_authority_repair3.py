@@ -169,7 +169,7 @@ def lifted(reqs, *, written=(), at_base=()):
              "failed": 0, "tests": sorted(at_base), "provenance": "stated", "seconds": 0.0,
              "outcomes": dict.fromkeys(at_base, "passed")}] if at_base else []
     names = {c["id"] for r in reqs for c in r["checks"]}
-    return pr._reply(SimpleNamespace(files=("calc.py",), base_commit="a" * 40), reqs, reasons, [], runs, [], [], {},
+    return pr._reply(SimpleNamespace(repo="repo", files=("calc.py",), base_commit="a" * 40), reqs, reasons, [], runs, [], [], {},
                      {}, [], "b" * 64, "", {}, pr.time.monotonic(), defects=defects,
                      issuer_inputs={"check_sha": dict.fromkeys(names, "c" * 64), "written": lambda c: c in written,
                                     "investigation": readings})["assessment"]

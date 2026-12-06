@@ -10,7 +10,7 @@ from types import SimpleNamespace
 import pytest
 
 from g6.core.ledger import digest
-from g6.harness import completion_hook as hook, completion_loop as loop, session_frame as sf
+from g6.harness import completion_defaults, completion_hook as hook, completion_loop as loop, session_frame as sf
 from g6.harness.protected_inventory import ManifestEntry, ProtectedManifest
 from g6.harness.workflow_boundary import EventBoundary
 from tests.workflow.test_typed_writer_units import memory_writer  # noqa: F401
@@ -46,6 +46,9 @@ def wired(memory_writer, monkeypatch, tmp_path):
     monkeypatch.setattr(hook, "_record", lambda *args: asked)
     monkeypatch.setattr(hook, "_task", lambda *args: asked)
     monkeypatch.setattr(hook, "_hint", lambda *args: "")
+    # The one-time review-sharing notice (completion_defaults.prompt_notice, bc07b0fe) is a hint like the one above. It
+    # is silent where G6_DISABLE_LLM is set, which CI does not set: stand it in so the reply is the frame's alone.
+    monkeypatch.setattr(completion_defaults, "prompt_notice", lambda *args: "")
     monkeypatch.setattr(loop, "prepare", lambda *args: "")
     monkeypatch.setattr(loop, "_patch_now", lambda *args: H)
     calls = []

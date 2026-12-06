@@ -31,8 +31,10 @@ def parent_round(tmp_path, monkeypatch):
 
     monkeypatch.setattr(loop, "run_critic", critic)
     monkeypatch.setattr(loop, "run_set", run)
+    # The deadline is a point on the loop's clock (time.monotonic, db37c46f checks it before the critic is sent): 1000
+    # seconds from now, where a bare 1000 is past on any machine up for longer than that.
     world.round = lambda: loop.review_round(world.change, "task", object(), loop.harness(), world.session,
-                                            world.reviews, 1000)
+                                            world.reviews, loop._clock() + 1000)
     return world
 
 

@@ -172,7 +172,7 @@ def review_fixture(tmp_path, monkeypatch):
     monkeypatch.setattr(repo_tests, "loadable_changes", lambda *_: {})
     monkeypatch.setattr(repo_tests, "ignored_inputs", lambda _: repo_tests.Ignored((), {}, True))
     monkeypatch.setattr(repo_tests, "diff_text", lambda _: "")
-    monkeypatch.setattr(repo_tests, "derive_tests", lambda _: ([], 0))
+    monkeypatch.setattr(repo_tests, "derive_tests", lambda *_, **__: ([], 0))
     monkeypatch.setattr(pr, "_at_base", lambda *args: [])
     monkeypatch.setattr(pr, "_run_again", lambda *args: {})
     monkeypatch.setattr(pr, "_change_neighbourhood", lambda *args, **kwargs: __import__(

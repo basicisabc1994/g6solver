@@ -176,7 +176,10 @@ def test_notes_determine_the_next_action(review_fixture, monkeypatch):
     monkeypatch.setattr(pr, "_gate", lambda *args, **kwargs: {"receipts": [{"receipt_status": "matched"}],
                                                             "findings": []})
     got = review_fixture(investigation=investigation(record(base="error")))["assessment"]
-    assert got["unknowns"] == ["example: base error; patch passed; unverified quotes or unavailable executed oracle/receipts"]
+    # PROPOSED LEAD NOTE 2026-12-06: a25c1c6a every review that selects tests first declares the static selection's
+    # blind spots (repo_tests.selection_notes); the 0.4.0 merges joined it to this line, where it now stands first
+    assert got["unknowns"] == [*repo_tests.selection_notes([]),
+                               "example: base error; patch passed; unverified quotes or unavailable executed oracle/receipts"]
     assert any("Look into the unknowns yourself" in s for s in got["next_actions"])
 
 
@@ -185,9 +188,9 @@ def test_investigator_questions_share_the_stable_sort():
     question = a.classify(record("variant", "failed", "failed"), requirement="R1")
     search_q = {**question, "check": "search"}
     proposer_q = {**question, "check": "proposer"}
-    got = vs.completion(reqs, [], [], [], [], SimpleNamespace(questions=[search_q], activities=[], defects=[]),
+    got = vs.completion(reqs, [], [], [], [], SimpleNamespace(questions=[search_q], activities=[], defects=[], notes=[]),
                         artifact="a", base_commit="b", proposals=SimpleNamespace(
-                            questions=[proposer_q], activities=[], exchanges=[]), investigation=[question] * 4)
+                            questions=[proposer_q], activities=[], exchanges=[], built=True), investigation=[question] * 4)
     assert [q["check"] for q in got["open_questions"]] == ["search", "proposer", "example"]
 
 
@@ -204,7 +207,7 @@ def adapter_reply(readings=(), *, integrity=False):
     """The real reply and issuer, given synthetic stated observations; no filesystem input."""
     reqs, reasons, defects = evaluated(), [], []
     pr._apply_investigation(readings, reqs, reasons, defects, ["R1"], integrity=integrity)
-    return pr._reply(SimpleNamespace(files=(), base_commit="a" * 40), reqs, reasons, [], [], [], [], {}, {}, [],
+    return pr._reply(SimpleNamespace(repo="repo", files=(), base_commit="a" * 40), reqs, reasons, [], [], [], [], {}, {}, [],
                      "b" * 64, "", {}, pr.time.monotonic(), defects=defects,
                      issuer_inputs={"check_sha": {"test_calc.py": "c" * 64}, "written": lambda _: True,
                                     **({"investigation": readings} if readings else {})})["assessment"]

@@ -212,7 +212,7 @@ def lift_reply(readings, *, self_checked=("R1",), written=True, runs=()):
     if remaining:
         reasons.append({"stage": "evidence", "code": pr.SELF_CHECKED,
                         "detail": pr.SELF_CHECKED_DETAIL.format(ids=", ".join(remaining))})
-    return pr._reply(SimpleNamespace(files=("calc.py",), base_commit="a" * 40), reqs, reasons, [], list(runs), [],
+    return pr._reply(SimpleNamespace(repo="repo", files=("calc.py",), base_commit="a" * 40), reqs, reasons, [], list(runs), [],
                      [], {}, {}, [], "b" * 64, "", {}, pr.time.monotonic(), defects=defects,
                      issuer_inputs={"check_sha": {"test_calc.py": "c" * 64}, "written": lambda _: written,
                                     **({"investigation": readings} if readings else {})})["assessment"]
