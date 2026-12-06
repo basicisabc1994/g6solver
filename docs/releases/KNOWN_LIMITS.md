@@ -113,9 +113,15 @@ None. Each must-close finding on code that ships was closed before the tag:
   reading. This fails safe: a reading is lost, never invented.
 - `rc030-mustclose#B1`: The coding gate's `verify_answer` can return the verdict `pass` on a test run the caller
   reports. That pass is `qualified-draft` with the evidence basis `caller-declared`, never a result G6 observed.
-- `rc030-mustclose#B3`: Requirement evidence takes the run, control and reference positions it is handed, without a
-  receipt from G6's own store. In this release only G6's own patch review hands it runs, so a caller reaches this
-  only through the Python API, in G6's process.
+- `rc030-mustclose#B3`: Closed in 0.5.0: requirement evidence counts a run, a control or a reference only when G6's
+  own host store holds that run for these bytes, this check, this result and this environment (the custody receipt
+  the patch review records for each run it makes). A missing, invented, edited or borrowed record reads as
+  caller-declared and counts for nothing, with its own code (`G6_E_EVIDENCE_EXECUTION_NOT_OBSERVED`,
+  `G6_E_EVIDENCE_CONTROL_NOT_OBSERVED`, `G6_E_EVIDENCE_REFERENCE_NOT_OBSERVED`,
+  `G6_E_EVIDENCE_CHECKER_NOT_OBSERVED`). Pinned by
+  `tests/harness/test_custody_forged.py::test_outcomes_and_positions_alone_count_for_nothing` and, over MCP,
+  `tests/e2e/test_custody_review.py::test_over_mcp_a_forged_custody_receipt_reads_as_caller_declared_and_counts_for_nothing`.
+  Not yet pinned through the Stop hook's review.
 - `rc030-mustclose#B4`: The tests that "touch the changed modules" are the test files that name a changed module's
   file name anywhere in their text, and the run does not record whether a selected file loaded the module.
 - `rc030-mustclose#B5`: Where pytest's console text and its JUnit report disagree, a run's class can follow one of
