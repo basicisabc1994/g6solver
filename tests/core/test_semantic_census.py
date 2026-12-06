@@ -9,7 +9,8 @@ from g6.core import semantic
 ROOT = Path(__file__).resolve().parents[2] / "src/g6"
 MIGRATED = {
     "core/risk_signals.py": ("classify", "read_signals"),
-    "core/selector.py": ("select",),
+    # 0.5.0 (wsemfu3#1): select's staged body, with its reader calls, is _select; select adds only the size step
+    "core/selector.py": ("_select",),
     "workforce/truth.py": ("extract",),
     "workforce/coding.py": ("names_access",),
     "reliability_pipeline/feasibility.py": ("deterministic_classify",),
@@ -210,7 +211,13 @@ def test_new_model_sends_outside_reader_are_not_silently_added():
 # db37c46f: the critic's send goes through consent.guard(caller) under the loop's absolute deadline.
 # 14c71b63: every investigator CompletionSession is built on a consent.guard caller (completion_defaults, run_critic).
 # mcp/workflow.py's finishing.done calls its own local helper named complete(reply, job_id): not a model send.
+# 0.5.0 selection by meaning: g6_select's rerank="model" sends once through consent_callers.guard (the person's model
+# from consent_callers.provider_from_env, by default the calling host's sign-in, admitted with calling_client), only
+# after semantic_proposals._admitted reads that the send and the MCP reply carrying it would both be admitted. It is
+# not routed through semantic.read: the reader's preview has no calling-client basis, so the calling host's own
+# sign-in could never be used through it (tests/core/test_select_by_meaning.py).
 REVIEWED = {
+    "src/g6/core/semantic_proposals.py": {("model_json", "caller.complete")},
     "src/g6/harness/completion_defaults.py": {("default_scout.scout", "caller.complete")},
     "src/g6/harness/completion_loop.py": {("run_critic", "guarded.complete")},
     "src/g6/harness/investigator.py": {("CompletionSession.run", "self.caller.complete")},
