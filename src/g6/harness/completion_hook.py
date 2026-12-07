@@ -130,6 +130,22 @@ def _joined(earlier: str, task: str) -> str:
     return f"{earlier}\n\n{task}" if earlier.strip() else task
 
 
+def _same_prompt(session: Path, asked: dict, task: str) -> bool:
+    """A retry receipt belongs to exactly the task snapshot it accumulated."""
+    if task == asked['task']:
+        return True
+    path = session / 'prompt_input.json'
+    if not path.exists():
+        return False
+    try:
+        expected = path.with_suffix('.sha256').read_text(encoding='ascii')
+        previous = _decode_json(cloud.read_retained(path, expected))
+        return previous == dict(binding=asked, prompt=task)
+    except (OSError, TypeError, ValueError, RecursionError, MemoryError):
+        cloud.record_sources((cloud.UNKNOWN,))
+        raise ValueError(f'{cloud.REQUIRED}: {cloud.WITHHELD}') from None
+
+
 def _again(event: dict, asked: dict, ended: dict, task: str) -> bool:
     """A new loop after one that ended, or after a turn that ran none on a commit that has since moved: a commit nobody is on
     is no base. Its base is HEAD now, and its task this prompt, with the earlier task if that base is the same, as the patch
@@ -213,21 +229,23 @@ def _write_prompt_handoffs(session: Path, handoffs: list[dict]) -> None:
 def _hook_sequence(event: dict) -> int:
     """Reserve session order without waiting for a prompt or step lock, across processes.
 
-    Exclusive creation linearizes concurrent reservations. Keep the tickets so
-    neither a crash nor a new process can reuse an earlier event's sequence.
+    Capture the shared monotonic clock before any directory lookup can pause
+    this entry. Exclusive creation retains its ticket across processes.
     """
+    sequence = time.monotonic_ns()
     session_id = event.get('session_id')
     if not isinstance(session_id, str) or not session_id:
         return 0
     tickets = folder(session_id) / '.hook_order'
     tickets.mkdir(parents=True, exist_ok=True, mode=0o700)
-    sequence = max((int(path.name) for path in tickets.iterdir() if path.name.isdecimal()), default=0) + 1
-    while True:
-        try:
-            with (tickets / str(sequence)).open('xb'):
-                return sequence
-        except FileExistsError:
-            sequence += 1
+    try:
+        with (tickets / str(sequence)).open('xb'):
+            pass
+    except FileExistsError:
+        # Equal clock readings have no proved order. Keep the tie so neither
+        # entry can acknowledge a reply produced at that same clock reading.
+        pass
+    return sequence
 
 
 def _retire_prompt_handoffs(event: dict, sequence: int, *, prompt: str | None = None) -> None:
@@ -238,10 +256,29 @@ def _retire_prompt_handoffs(event: dict, sequence: int, *, prompt: str | None = 
     session = folder(session_id)
     if not (session / 'prompt_handoff.json').exists():
         return
-    with _one_prompt(session):
+    from g6.harness import completion_loop as loop
+    from g6.workspace._envelope import WorkspaceRefused
+
+    with _one_prompt(session), ExitStack() as held:
         handoffs = _prompt_handoffs(session)
-        retained = [one for one in handoffs if 'produced_sequence' not in one
-                    or one['produced_sequence'] >= sequence or one.get('produced_for') == prompt]
+        retained = []
+        for one in handoffs:
+            if ('produced_sequence' not in one or one['produced_sequence'] >= sequence
+                    or one.get('produced_for') == prompt or not one.get('produced_digest')):
+                retained.append(one)
+                continue
+            previous = one['previous']
+            run = current(session_id, previous)
+            try:
+                held.enter_context(loop._held(run))
+            except WorkspaceRefused:
+                retained.append(one)
+                continue
+            record = loop._finish_record(run)
+            binding = loop._task_binding(previous['repo'], previous['task'], previous['base'])
+            if (record is None or record['completion']['binding'] != binding
+                    or record['digest'] != one['produced_digest']):
+                retained.append(one)
         if retained != handoffs:
             _write_prompt_handoffs(session, retained)
 
@@ -292,7 +329,7 @@ def _prompt_finish_attempt(run: Path, asked: dict):
     return step
 
 
-def _prompt_finish_report(run: Path, asked: dict, *, prepared=None) -> str:
+def _prompt_finish_report(run: Path, asked: dict, *, prepared=None, receipt=None) -> str:
     """Render against the live patch, including changes made while switching runs."""
     from g6.harness import completion_loop as loop
 
@@ -301,8 +338,9 @@ def _prompt_finish_report(run: Path, asked: dict, *, prepared=None) -> str:
     latest = loop._finish_record(run)
     if latest is None or latest['completion']['binding'] != binding:
         raise ValueError(f'{cloud.REQUIRED}: {cloud.WITHHELD}')
-    state = loop._load(run, binding=binding)
-    step = loop.post_reply_identity(asked['repo'], asked['base'], state, step, record=latest)
+    step = loop.delivery_reply(run, binding, step)
+    if receipt is not None:
+        receipt['digest'] = step.completion_digest
     return loop._repeat_report(step.text) if step.note == loop.ALREADY_ENDED else step.text
 
 
@@ -520,7 +558,7 @@ def on_prompt(event: dict, *, client: str = "claude") -> dict:
     if not task:
         with _hook_entry(event, asked, "prompt", client=client):
             return {}
-    delivered: list[dict] = []
+    delivered: list[tuple[dict, str]] = []
     with ExitStack() as entry:
         result = _prompt_dispatch(event, session, task, known, asked, entry, delivered, client=client)
     # Context construction and every exit handler succeeded. Keep the routes
@@ -530,9 +568,11 @@ def on_prompt(event: dict, *, client: str = "claude") -> dict:
             handoffs = _prompt_handoffs(session)
             produced_sequence = _hook_sequence(event)
             for handoff in handoffs:
-                if handoff in delivered:
-                    handoff['produced_for'] = task
-                    handoff['produced_sequence'] = produced_sequence
+                for carried, digest in delivered:
+                    if handoff == carried:
+                        handoff['produced_for'] = task
+                        handoff['produced_sequence'] = produced_sequence
+                        handoff['produced_digest'] = digest
             _write_prompt_handoffs(session, handoffs)
     return result
 
@@ -546,13 +586,17 @@ def _prompt_dispatch(event, session, task, known, observed, entry, delivered, *,
         def context(found, *, starting=False):
             reports = [found] if found else []
             handoffs = _prompt_handoffs(session)
+            receipts = []
             for handoff in handoffs:
                 previous = handoff['previous']
                 prior_run = current(event['session_id'], previous)
-                earlier = _prompt_finish_report(prior_run, previous, prepared=prepared_reports.get(prior_run))
+                receipt = {}
+                earlier = _prompt_finish_report(prior_run, previous, prepared=prepared_reports.get(prior_run),
+                                               receipt=receipt)
                 reports.append(f"Previous task's report:\nTask: {previous['task']}\n\n{earlier}")
+                receipts.append((handoff, receipt['digest']))
             result = _context('\n\n'.join(reports), task, starting=starting)
-            delivered.extend(handoffs)
+            delivered.extend(receipts)
             return result
 
         existing = known.exists()
@@ -573,6 +617,28 @@ def _prompt_dispatch(event, session, task, known, observed, entry, delivered, *,
                     return context('')
             idle = "started" not in state and (run / TURN_ENDED).exists() and _moved(event, asked)
             record = loop._finish_record(run)
+            if record is None and not state.get('done') and not idle and not retry:
+                from g6.workspace._envelope import WorkspaceRefused
+
+                try:
+                    with loop._held(run):
+                        # Stop may have finished after the dispatch snapshot.
+                        # Never rewrite its binding with an accumulated task.
+                        state = loop._load(run, binding=loop._task_binding(asked['repo'], asked['task'], asked['base']))
+                        record = loop._finish_record(run)
+                        if record is None and not state.get('done') and not state.get('binding_refused'):
+                            if not _same_prompt(session, asked, task):
+                                asked = {**asked, 'task': _joined(asked['task'], task)}
+                                # Write the receipt first. A crash before task.json
+                                # moves leaves a receipt for a different snapshot.
+                                completion_record.write_retained(session / 'prompt_input.json',
+                                    completion_record.canonical(dict(binding=asked, prompt=task)))
+                                completion_record.write_retained(known, json.dumps(asked).encode('utf-8'))
+                except WorkspaceRefused:
+                    # The producer still owns the binding. A retry can join or
+                    # switch after it finishes; no report or task is rebound.
+                    with _accepted_prompt(event, asked, frame, client=client):
+                        return context('G6 is still completing this task; repeat this prompt after it finishes.')
             if record is not None:
                 if record['completion']['binding'] != loop._task_binding(asked['repo'], asked['task'], asked['base']):
                     with _accepted_prompt(event, asked, frame, client=client):
@@ -591,9 +657,6 @@ def _prompt_dispatch(event, session, task, known, observed, entry, delivered, *,
                 prepared_reports[run] = _prompt_finish_attempt(run, asked)
             if state.get("done") or record is not None or idle:
                 armed = _again(event, asked, state, task)
-            elif "started" not in state and not retry:
-                asked = {**asked, "task": _joined(asked['task'], task)}
-                completion_record.write_retained(known, json.dumps(asked).encode('utf-8'))
             if not armed:
                 with _accepted_prompt(event, asked, frame, client=client):
                     return context('')
@@ -679,10 +742,8 @@ def _stop_bound(event: dict, asked: dict, run: Path, *, provider: str) -> dict:
 
     with adapters.hook_observation(), client_scope(provider, asked["repo"], asked["task"], _said(event)):
         step = loop.advance(asked["repo"], asked["task"], asked["base"], run, said=_said(event), agent=_model(event))
-        if step.action == loop.STOP and step.text:
-            step = loop.post_reply_identity(asked['repo'], asked['base'],
-                loop._load(run, binding=loop._task_binding(asked['repo'], asked['task'], asked['base'])), step,
-                record=loop._finish_record(run))
+        if step.action == loop.STOP:
+            step = loop.delivery_reply(run, loop._task_binding(asked['repo'], asked['task'], asked['base']), step)
         notice = consent_notice() if step.action == loop.STOP and (run / "state.json").is_file() else ""
         # A turn where no loop ran keeps its one line; only news that review is now off (a "no", a suspension, an
         # override) is still told there. The standing invitation belongs with a review's report.

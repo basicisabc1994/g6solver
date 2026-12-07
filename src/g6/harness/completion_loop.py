@@ -64,7 +64,7 @@ import time
 import uuid
 from collections.abc import Callable, Iterable, Mapping
 from contextlib import contextmanager
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -1254,6 +1254,12 @@ class Step:
     code: str = ""
     note: str = ""
     ending: str = ""
+    # Delivery provenance is process-local, never part of the persisted reply schema.
+    completion_digest: str = field(default='', compare=False, repr=False)
+
+
+def _reply_fields(step: Step) -> dict:
+    return {key: value for key, value in asdict(step).items() if key != 'completion_digest'}
 
 
 def _retained_state(path: Path) -> dict:
@@ -1354,15 +1360,17 @@ def _revise_finish(session: Path, state: dict, step: Step) -> None:
     """Commit repair policy and its reply before projecting reopened state."""
     record = _finish_record(session)
     if record is not None and record['digest'] == state.get('finish_digest'):
-        record.update(state=dict(state), reply=asdict(step), policy_applied=True, delivered=False)
+        record.update(state=dict(state), reply=_reply_fields(step), policy_applied=True, delivered=False)
         completion_record.publish(session, record)
     _save(session, state)
 
 
 def _ack_finish(session: Path, step: Step) -> None:
     record = _finish_record(session)
+    if record is not None and step.completion_digest and step.completion_digest != record['digest']:
+        return
     if record is not None and not record['delivered']:
-        record.update(delivered=True, reply=asdict(step), policy_applied=True)
+        record.update(delivered=True, reply=_reply_fields(step), policy_applied=True)
         try:
             completion_record.publish(session, record)
         except OSError:
@@ -1389,6 +1397,7 @@ def _attempt_finish(session: Path, step: Step, binding: dict, *, expected_digest
     report = step.text or (step.note if step.note == record['completion']['report'] else '')
     if not report:
         return step
+    step = replace(step, completion_digest=record['digest'])
     repeated = (record['delivered'] or record.get('delivery_attempted', False)
                 or completion_record.attempted(session, record))
     if not record.get('delivery_attempted'):
@@ -1404,11 +1413,11 @@ def _attempt_finish(session: Path, step: Step, binding: dict, *, expected_digest
                 pass
     if not repeated:
         if step.note == ALREADY_ENDED:
-            return Step(step.action, step.text, step.code, '', step.ending)
+            return replace(step, note='')
         return step
     if step.note == CHANGED:
-        return Step(step.action, _repeat_report(step.text), step.code, step.note, step.ending)
-    return Step(step.action, report, step.code, ALREADY_ENDED, step.ending)
+        return replace(step, text=_repeat_report(step.text))
+    return replace(step, text=report, note=ALREADY_ENDED)
 
 
 def _repeat_report(report: str) -> str:
@@ -1431,11 +1440,12 @@ def _ended_reply(session: Path, state: dict, code: str, ending: str) -> Step:
 
 def post_reply_identity(repo: str | Path, base: str, state: dict, step: Step, *, record: dict | None = None) -> Step:
     """Recompute the live disclosure on every report delivery, using the original report."""
-    if step.action != STOP or not step.text or state.get('binding_refused'):
+    report_in_note = record is not None and step.note == record['completion']['report']
+    if step.action != STOP or not (step.text or report_in_note) or state.get('binding_refused'):
         return step
     prefix = "Repeated completion report:\n\n"
     repeated = step.note == ALREADY_ENDED or step.text.startswith(prefix)
-    text = step.text.removeprefix(prefix)
+    text = (step.text or step.note).removeprefix(prefix)
     reviews = state.get('reviews') or []
     ended = state.get('ended_patch') or (reviews[-1]['patch'] if reviews else '')
     code, ending = step.code, step.ending
@@ -1446,9 +1456,8 @@ def post_reply_identity(repo: str | Path, base: str, state: dict, step: Step, *,
                 or (binding['repo'], binding['base']) != (str(Path(repo).resolve()), base)
                 or not saved['report']):
             return step
-        # A republication after advance may carry different report text. Keep
-        # this reply's report but check identity against the latest record too.
-        text = saved['report'] if saved['report'] in text else text.removeprefix(f"{CHANGED}\n\n")
+        # Text and identity always come from the same checked completion.
+        text = saved['report']
         ended = saved['patch']
         if step.note == CHANGED:
             code, ending = saved['code'], saved['ending']
@@ -1456,10 +1465,29 @@ def post_reply_identity(repo: str | Path, base: str, state: dict, step: Step, *,
         text = text.removeprefix(f"{CHANGED}\n\n")
     if ended and _patch_now(Path(repo), base) != ended:
         text = f"{CHANGED}\n\n{text}"
-        return Step(STOP, _repeat_report(text) if repeated else text,
-                    code or NO_CLEAN_REVIEW, CHANGED, 'untested')
-    note = ALREADY_ENDED if repeated else '' if step.note == CHANGED else step.note
-    return Step(STOP, _repeat_report(text) if step.text.startswith(prefix) else text, code, note, ending)
+        return replace(step, text=_repeat_report(text) if repeated else text,
+                       code=code or NO_CLEAN_REVIEW, note=CHANGED, ending='untested')
+    if report_in_note and not step.text:
+        return replace(step, note=text, code=code, ending=ending)
+    note = ALREADY_ENDED if repeated else '' if step.note == CHANGED or report_in_note else step.note
+    return replace(step, text=_repeat_report(text) if step.text.startswith(prefix) else text,
+                   code=code, note=note, ending=ending)
+
+
+def delivery_reply(session: Path, binding: dict, step: Step, *, state: dict | None = None) -> Step:
+    """Select and attempt a replacement under the step lock before live disclosure."""
+    if step.action != STOP:
+        return step
+    with _held(session):
+        record = _finish_record(session)
+        snapshot = _load(session, binding=binding)
+        if state is not None:
+            state.clear()
+            state.update(snapshot)
+        if (record is not None and record['completion']['binding'] == binding
+                and step.completion_digest and step.completion_digest != record['digest']):
+            step = _attempt_finish(session, step, binding, expected_digest=step.completion_digest)
+        return post_reply_identity(binding['repo'], binding['base'], snapshot, step, record=record)
 
 
 def _publish_finish(session: Path, state: dict, report: str, code: str = "", ending: str = "", *, patch: str = "",
@@ -1479,7 +1507,7 @@ def _publish_finish(session: Path, state: dict, report: str, code: str = "", end
                           binding=binding, state=snapshot)
         identity = cloud.sha256(completion_record.canonical(completion))
         return dict(completion=completion, digest=identity, state={**snapshot, 'finish_digest': identity},
-                    delivered=False, reply=asdict(reply), policy_applied=False)
+                    delivered=False, reply=_reply_fields(reply), policy_applied=False)
 
     reply = Step(STOP, report, code, ending=ending)
     record = candidate(completed, reply, code, ending)
@@ -1514,7 +1542,7 @@ def _finish(session: Path, state: dict, report: str, code: str = "", ending: str
     state.update(record['state'])
     if state.get("visible"):
         shutil.rmtree(state["visible"], ignore_errors=True)
-    return Step(**record['reply'])
+    return Step(**record['reply'], completion_digest=record['digest'])
 
 
 def _before_fix() -> bool:

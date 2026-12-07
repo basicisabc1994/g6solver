@@ -99,12 +99,14 @@ def _step(repo: str, task: str, session: str, base: str = "HEAD", reason: str = 
         return {**blocked_reply(f"[{done.code}] {done.text}", request_id=request_id), "run_id": folder.name,
                 "action": done.action}
     state = loop._load(folder, binding=loop._task_binding(asked['repo'], asked['task'], asked['base']))
-    evidence = _evidence(state, asked["base"])
     text = done.text or loop.read_report(folder, state)
-    card_report = text
-    checked = loop.post_reply_identity(asked['repo'], asked['base'], state,
-        loop.Step(done.action, text, done.code, done.note, done.ending), record=loop._finish_record(folder))
+    checked = loop.delivery_reply(folder, loop._task_binding(asked['repo'], asked['task'], asked['base']),
+        loop.Step(done.action, text, done.code, done.note, done.ending, completion_digest=done.completion_digest),
+        state=state)
+    evidence = _evidence(state, asked["base"])
     text = checked.text
+    card_report = text.removeprefix('Repeated completion report:\n\n').removeprefix(f'{CHANGED}\n\n')
+    repeated = checked.note == loop.ALREADY_ENDED or text.startswith('Repeated completion report:\n\n')
     code, ending, why, note = checked.code, checked.ending, state.get("stop") or text or NOTHING, checked.note
     if note == CHANGED:
         why = CHANGED
@@ -117,14 +119,14 @@ def _step(repo: str, task: str, session: str, base: str = "HEAD", reason: str = 
         from g6.harness.workflow import evidence as workflow_evidence
 
         loop_fields = {**state, "workflow_evidence": state.get("workflow_evidence")}
-        if done.note == loop.ALREADY_ENDED:
+        if repeated:
             loop_fields["workflow_evidence"] = workflow_evidence.read(
                 asked["repo"], asked["task"], origin_kind="loop_session", origin_id=folder.name)
         assessment = state.get("final_assessment") or {}
         if "- **Checked:**" not in text:
             loop_fields["unchecked_reason"] = text or note or why
         said["card"] = patch_report.card(assessment, loop_fields)
-        if done.note == loop.ALREADY_ENDED and "- **Checked:**" in card_report:
+        if repeated and "- **Checked:**" in card_report:
             refreshed = patch_report.with_card(card_report, said["card"])
             said["report"] = loop._repeat_report(f"{CHANGED}\n\n{refreshed}") if note == CHANGED else refreshed
         if said["card"]["justification"]:
