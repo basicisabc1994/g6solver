@@ -133,7 +133,14 @@ class PromptDeliveryTests(unittest.TestCase):
         with patch.object(loop, '_held', lock):
             text = json.dumps(self.prompt('task'))
         self.assertIn('NEWER REPORT', text)
-        self.assertEqual((self.run / 'finish.json').read_bytes(), newer[0])
+        # LEAD NOTE 2026-12-07 (follow-up repair 1, ruling 4): the replacement is handled as if read first. Its
+        # completion payload and digest are kept, and this delivery's attempt is recorded against it under the
+        # step lock; no older completion bytes replace the newer ones.
+        saved = json.loads((self.run / 'finish.json').read_bytes())['payload']
+        published = json.loads(newer[0])['payload']
+        self.assertTrue(saved.pop('delivery_attempted', False))
+        published.pop('delivery_attempted', None)
+        self.assertEqual(saved, published)
 
     def test_prompt_saved_report_checks_current_patch(self):
         self.finish()

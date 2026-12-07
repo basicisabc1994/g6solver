@@ -196,6 +196,9 @@ def _prompt_handoffs(session: Path) -> list[dict]:
                 raise ValueError('malformed prompt handoff run')
             if 'produced_for' in handoff and not isinstance(handoff['produced_for'], str):
                 raise ValueError('malformed prompt handoff receipt')
+            if 'produced_sequence' in handoff and (type(handoff['produced_sequence']) is not int
+                                                   or handoff['produced_sequence'] < 1):
+                raise ValueError('malformed prompt handoff order')
         return handoffs
     except (OSError, TypeError, ValueError, KeyError, RecursionError, MemoryError):
         cloud.record_sources((cloud.UNKNOWN,))
@@ -207,7 +210,27 @@ def _write_prompt_handoffs(session: Path, handoffs: list[dict]) -> None:
         dict(payload=handoffs, sha256=cloud.sha256(completion_record.canonical(handoffs)))))
 
 
-def _retire_prompt_handoffs(event: dict, *, prompt: str | None = None) -> None:
+def _hook_sequence(event: dict) -> int:
+    """Reserve session order without waiting for a prompt or step lock, across processes.
+
+    Exclusive creation linearizes concurrent reservations. Keep the tickets so
+    neither a crash nor a new process can reuse an earlier event's sequence.
+    """
+    session_id = event.get('session_id')
+    if not isinstance(session_id, str) or not session_id:
+        return 0
+    tickets = folder(session_id) / '.hook_order'
+    tickets.mkdir(parents=True, exist_ok=True, mode=0o700)
+    sequence = max((int(path.name) for path in tickets.iterdir() if path.name.isdecimal()), default=0) + 1
+    while True:
+        try:
+            with (tickets / str(sequence)).open('xb'):
+                return sequence
+        except FileExistsError:
+            sequence += 1
+
+
+def _retire_prompt_handoffs(event: dict, sequence: int, *, prompt: str | None = None) -> None:
     """Only a later session event acknowledges a produced reply; prompt retries do not."""
     session_id = event.get('session_id')
     if not isinstance(session_id, str) or not session_id:
@@ -217,7 +240,8 @@ def _retire_prompt_handoffs(event: dict, *, prompt: str | None = None) -> None:
         return
     with _one_prompt(session):
         handoffs = _prompt_handoffs(session)
-        retained = [one for one in handoffs if 'produced_for' not in one or one['produced_for'] == prompt]
+        retained = [one for one in handoffs if 'produced_sequence' not in one
+                    or one['produced_sequence'] >= sequence or one.get('produced_for') == prompt]
         if retained != handoffs:
             _write_prompt_handoffs(session, retained)
 
@@ -253,8 +277,8 @@ def _resume_prompt_handoff(event: dict, session: Path, task: str) -> tuple[dict,
     return fresh, previous
 
 
-def _prompt_finish_report(run: Path, asked: dict) -> str:
-    """Deliver a bound finish using the same durable attempt rule as Stop and MCP."""
+def _prompt_finish_attempt(run: Path, asked: dict):
+    """Record the attempt before a switch; leave live disclosure to rendering."""
     from g6.harness import completion_loop as loop
 
     binding = loop._task_binding(asked['repo'], asked['task'], asked['base'])
@@ -265,11 +289,20 @@ def _prompt_finish_report(run: Path, asked: dict) -> str:
         step = loop._attempt_finish(run, loop.Step(loop.STOP, record['completion']['report'],
             record['completion']['code'], ending=record['completion']['ending']), binding,
             expected_digest=record['digest'])
-        latest = loop._finish_record(run)
-        if latest is None or latest['completion']['binding'] != binding:
-            raise ValueError(f'{cloud.REQUIRED}: {cloud.WITHHELD}')
-        state = loop._load(run, binding=binding)
-        step = loop.post_reply_identity(asked['repo'], asked['base'], state, step, record=latest)
+    return step
+
+
+def _prompt_finish_report(run: Path, asked: dict, *, prepared=None) -> str:
+    """Render against the live patch, including changes made while switching runs."""
+    from g6.harness import completion_loop as loop
+
+    step = _prompt_finish_attempt(run, asked) if prepared is None else prepared
+    binding = loop._task_binding(asked['repo'], asked['task'], asked['base'])
+    latest = loop._finish_record(run)
+    if latest is None or latest['completion']['binding'] != binding:
+        raise ValueError(f'{cloud.REQUIRED}: {cloud.WITHHELD}')
+    state = loop._load(run, binding=binding)
+    step = loop.post_reply_identity(asked['repo'], asked['base'], state, step, record=latest)
     return loop._repeat_report(step.text) if step.note == loop.ALREADY_ENDED else step.text
 
 
@@ -469,6 +502,7 @@ def _accepted_prompt(event, asked, frame, *, client):
 
 
 def on_prompt(event: dict, *, client: str = "claude") -> dict:
+    sequence = _hook_sequence(event)
     session = folder(event["session_id"])
     task, known = str(event.get("prompt") or "").strip(), session / "task.json"
     asked = None
@@ -482,7 +516,7 @@ def on_prompt(event: dict, *, client: str = "claude") -> dict:
                 asked = dict(repo=str(here[0]), task=task, base=here[1])
     except Exception:
         pass
-    _retire_prompt_handoffs(event, prompt=task)
+    _retire_prompt_handoffs(event, sequence, prompt=task)
     if not task:
         with _hook_entry(event, asked, "prompt", client=client):
             return {}
@@ -494,16 +528,18 @@ def on_prompt(event: dict, *, client: str = "claude") -> dict:
     if delivered:
         with _one_prompt(session):
             handoffs = _prompt_handoffs(session)
+            produced_sequence = _hook_sequence(event)
             for handoff in handoffs:
                 if handoff in delivered:
                     handoff['produced_for'] = task
+                    handoff['produced_sequence'] = produced_sequence
             _write_prompt_handoffs(session, handoffs)
     return result
 
 
 def _prompt_dispatch(event, session, task, known, observed, entry, delivered, *, client):
     armed = False
-    prepared_reports: dict[Path, str] = {}
+    prepared_reports: dict[Path, Any] = {}
     with _one_prompt(session):
         resumed = _resume_prompt_handoff(event, session, task)
 
@@ -513,8 +549,7 @@ def _prompt_dispatch(event, session, task, known, observed, entry, delivered, *,
             for handoff in handoffs:
                 previous = handoff['previous']
                 prior_run = current(event['session_id'], previous)
-                earlier = (prepared_reports[prior_run] if prior_run in prepared_reports
-                           else _prompt_finish_report(prior_run, previous))
+                earlier = _prompt_finish_report(prior_run, previous, prepared=prepared_reports.get(prior_run))
                 reports.append(f"Previous task's report:\nTask: {previous['task']}\n\n{earlier}")
             result = _context('\n\n'.join(reports), task, starting=starting)
             delivered.extend(handoffs)
@@ -526,6 +561,11 @@ def _prompt_dispatch(event, session, task, known, observed, entry, delivered, *,
         frame = entry.enter_context(_hook_entry(event, None if existing else observed, "prompt", client=client))
         if existing:
             from g6.harness import completion_loop as loop
+            retry = False
+            if resumed is not None:
+                here = _here(event['cwd'])
+                retry = (here is not None and _prompt_handoffs(session)[-1]['incoming']
+                         == loop._task_binding(here[0], task, here[1]))
             run = current(event["session_id"], asked)
             state = loop._load(run, binding=loop._task_binding(asked['repo'], asked['task'], asked['base']))
             if state.get('binding_refused'):
@@ -548,10 +588,10 @@ def _prompt_dispatch(event, session, task, known, observed, entry, delivered, *,
                         return context(_prompt_finish_report(run, asked))
                 # Record this attempt before the switch can be interrupted, but
                 # render it only once: its own new marker is not a prior attempt.
-                prepared_reports[run] = _prompt_finish_report(run, asked)
+                prepared_reports[run] = _prompt_finish_attempt(run, asked)
             if state.get("done") or record is not None or idle:
                 armed = _again(event, asked, state, task)
-            elif "started" not in state and resumed is None:
+            elif "started" not in state and not retry:
                 asked = {**asked, "task": _joined(asked['task'], task)}
                 completion_record.write_retained(known, json.dumps(asked).encode('utf-8'))
             if not armed:
@@ -577,9 +617,10 @@ def _prompt_dispatch(event, session, task, known, observed, entry, delivered, *,
 
 def on_stop(event: dict, *, client: str = "claude", provider: str = "anthropic:claude_code") -> dict:
     """Both clients use the same task binding, review and stop rules."""
+    sequence = _hook_sequence(event)
     from g6.harness.workflow import adapters
 
-    _retire_prompt_handoffs(event)
+    _retire_prompt_handoffs(event, sequence)
     with adapters.hook_client(client):
         return _on_stop(event, provider=provider, client=client)
 
@@ -754,7 +795,8 @@ def on_tool(event: dict) -> dict:
     """``PostToolUse``: when a G6 reply carries a repair the agent makes itself (``repair.by`` is ``agent``), one short
     line of ``additionalContext`` with its code and step, once per code in a session; nothing for any other reply,
     another server's tool, or with ``G6_HINTS=off``."""
-    _retire_prompt_handoffs(event)
+    sequence = _hook_sequence(event)
+    _retire_prompt_handoffs(event, sequence)
     with _hook_entry(event, None, "post_tool") as frame:
         _observe_tool(event, stage="post", frame=frame)
         return _tool_bound(event)
@@ -845,7 +887,8 @@ def _observe_tool(event: dict, *, stage: str, frame) -> dict:
 
 
 def on_pretool(event: dict) -> dict:
-    _retire_prompt_handoffs(event)
+    sequence = _hook_sequence(event)
+    _retire_prompt_handoffs(event, sequence)
     with _hook_entry(event, None, "pre_tool") as frame:
         return _observe_tool(event, stage="pre", frame=frame)
 

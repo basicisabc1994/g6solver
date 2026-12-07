@@ -1382,7 +1382,8 @@ def _attempt_finish(session: Path, step: Step, binding: dict, *, expected_digest
     replaced = expected_digest is not None and record['digest'] != expected_digest
     if replaced:
         # A prompt read before taking the step lock. The lock owner may have
-        # published a newer completion; deliver it without changing its bytes.
+        # published a newer completion. Its own evidence and digest now own
+        # this attempt; never republish any bytes from the older read.
         saved = record['completion']
         step = Step(STOP, saved['report'], saved['code'], ending=saved['ending'])
     report = step.text or (step.note if step.note == record['completion']['report'] else '')
@@ -1390,7 +1391,7 @@ def _attempt_finish(session: Path, step: Step, binding: dict, *, expected_digest
         return step
     repeated = (record['delivered'] or record.get('delivery_attempted', False)
                 or completion_record.attempted(session, record))
-    if not replaced and not record.get('delivery_attempted'):
+    if not record.get('delivery_attempted'):
         record['delivery_attempted'] = True
         try:
             completion_record.publish(session, record)
@@ -1443,9 +1444,12 @@ def post_reply_identity(repo: str | Path, base: str, state: dict, step: Step, *,
         binding = saved['binding']
         if (binding != state.get('task_binding', binding)
                 or (binding['repo'], binding['base']) != (str(Path(repo).resolve()), base)
-                or not saved['report'] or saved['report'] not in text):
+                or not saved['report']):
             return step
-        text, ended = saved['report'], saved['patch']
+        # A republication after advance may carry different report text. Keep
+        # this reply's report but check identity against the latest record too.
+        text = saved['report'] if saved['report'] in text else text.removeprefix(f"{CHANGED}\n\n")
+        ended = saved['patch']
         if step.note == CHANGED:
             code, ending = saved['code'], saved['ending']
     elif step.note == CHANGED:
