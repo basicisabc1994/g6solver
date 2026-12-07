@@ -59,11 +59,13 @@ model size. This example makes no claim about a particular coding-agent client.
 
 The impossible problem's first night needs a certified nurse, while all nine
 certified nurses are unavailable for that shift. G6 returns `blocked-escalated`,
-`G6_E_OPTIM_INFEASIBLE`, `INFEASIBLE`. It preserves CP-SAT's infeasibility assertion;
-it exposes neither a replayable proof log nor a conflict core. The example names
-the clash separately. `relax.py` removes only `skill_certified_0_night` and runs a
+`G6_E_OPTIM_INFEASIBLE`, `INFEASIBLE`. It preserves CP-SAT's infeasibility assertion
+and names the clashing set, `skill_certified_0_night`: a fresh solve of that rule alone
+with the variable bounds was infeasible, and removing it made the problem feasible
+(`minimal: true`). These are fresh CP-SAT solves, not a replayable proof log.
+`relax.py` records that set, removes only `skill_certified_0_night` and runs a
 separate exact OR-Tools feasibility solve. The stored result is `OPTIMAL` in
-0.339584 seconds, and its witness passes every remaining domain rule. This
+0.268792 seconds, and its witness passes every remaining domain rule. This
 checks feasibility after exactly that relaxation, not the original infeasibility.
 
 For sickness, Chloe is off on 2027-01-18, including overlapping hours from the

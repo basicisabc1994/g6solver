@@ -29,7 +29,7 @@
    failing on the patch where G6 cannot say it passed at the base commit (no failing test it can name, the time
    budget spent, a copy over its cap or a base run that never happened, a replay not read or not comparable, one
    that passed in the copy), or the run of those tests giving no result (``derived_test_not_compared``; the launch
-   review's I4), a changed file of test data or a snapshot (one not Python under a ``tests``, ``test``, ``testing``
+   review's I4), a selection stopped on G6's own error (``selection_not_completed``), a changed file of test data or a snapshot (one not Python under a ``tests``, ``test``, ``testing``
    or ``__snapshots__`` folder, which G6 does not compare: ``test_data_changed``, with a next action asking the
    person to read its diff; the launch review's I3), a module the tests could not import that a line the patch adds
    imports (``patch_imports_missing_module``: the next action asks the person to check that it is the package
@@ -63,6 +63,12 @@ only when tier 1 found no integrity problem and no defect, and then, when nothin
 checks that passed run against the base commit's code in a copy: one that passes there too may not exercise the
 change, an unknown with a next action and never an outcome (review I8); tier 3 (mutation, old-against-new probes)
 is not run here, except mutation for test adequacy and old-against-new probes as template instances, when asked.
+For a selected file, "did not load the changed code" means its complete session-end module inventory contains none
+of the paths audited by ``repo_tests.changed_modules`` (production changes when present, otherwise edited tests).
+The inventory cannot see a module whose import raised, a module imported in a child process, or one removed before
+the session ended; this absence decides no outcome. A stated check's verdict seen in such a run reaches the issuer
+as ``changed_code_not_loaded``. Files never started for time are named unknowns, without an evidence reason;
+selection stops between files at the checks' deadline and discards an interrupted selection.
 
 Each requirement and each check says where it came from (``provenance``). A request's requirements are ``stated``, of
 kind ``requirement``; only a ``stated``, ``repository_stated`` or ``person_confirmed`` one is assessed. An ``inferred``
@@ -72,6 +78,26 @@ changed modules tier 2 found is ``derived``. An optional ``intent`` (an intent c
 (``g6.harness.verification_search``): its success criteria as requirements, its non-goals and failure criteria as
 obligations to keep behaviour (kind ``preserve``), each not established until a check is stated for it, and its
 assumptions, with their source, in the scope. With no intent nothing of this runs.
+
+Optional ``investigation`` (Python internal input, ``g6.harness.authority``): G6-computed probe results, bound to
+stated requirements. An investigator symptom quoting the task verbatim that failed at base and passes on the patch can lift that
+requirement's ``checks_written_with_patch`` abstention once the symptom class is admitted; author-written checks keep
+their existing rule. A reproduced symptom still failing needs measured admission and matched receipts for defect
+authority, as do rule and kept probes; otherwise they are questions. A passed/failed observation with both receipts
+always asks at least a question.
+Unavailable executions are notes. This input launches no investigator.
+Limit: the lift of the authorship abstention still rests on a kind the model wrote; how often a
+lifted patch is wrong is not measured here, and the review wiring places the lift under class admission.
+Limit: the lift of `checks_written_with_patch` rests on a probe the investigating model wrote and
+labelled `symptom`. G6 checks that it failed at the base commit, passes on the patch and quotes the task word for
+word, not that it tests the requirement; how often it supports a wrong patch is not measured.
+Limit: an admitted class accuses (`defect_detected`) only when `g6.workforce.receipt_store.check` matches both
+receipts against the digests G6's own base and patch runs began on (`Investigation.base_digest` and
+`Investigation.patch_digest`). The Stop review takes these digests from G6's executor's `source_before`. When they are absent the
+probe never accuses: it stays a question (`insufficient_evidence`). Any error while checking counts as no match.
+`investigation` is internal wiring input and is never a tool argument.
+Limit: investigator findings have no persisted check identity, so workflow check identity lists omit them and
+the card's reproduced count may not include them until probes get a persisted identity.
 
 Optional ``proposed_checks`` (verification search, ``g6.harness.verification_search``): test files the caller proposes,
 each naming a requirement and declaring an intent (``preserve`` or ``change``), checked before anything runs (an
@@ -117,7 +143,8 @@ change between is the review's integrity problem; and a review with an integrity
 count, as the runs it does not believe are no evidence. The run again lets an operator stop and unconfirmed cleanup
 through, as every handler of the review does (``LETS_THROUGH``). Every other run of a stated check on the patch, the
 tests that touch the changed modules and their replays in a copy, adds what it saw of that check, in the order it ran
-(``_observed``), so a failure seen between two passes reaches the issuer too; none of it decides a field. Every run is
+(``_observed``), so a failure seen between two passes reaches the issuer too, as ``changed_code_not_loaded`` when
+that run's complete inventory lacks the changed code; none of it decides a field. Every run is
 read by phase, from the runner's own report, in one place (``phases_of``, ``body_of``; review 4's finding 1): only a call
 phase that ran and failed is a failure of a test's body. A set-up or teardown error is an error (``ERROR``): the review's
 own verdict counts it as ``failed``, as it always has, and the issuer is told it is unknown, never a control killed and
@@ -175,6 +202,7 @@ from g6.core.ledger import digest
 from g6.core.guidance_builders import envelope_fields, warning_card
 from g6.core.result import Result
 from g6.evidence.mapping import id_of
+from g6.harness import outcome_history
 from g6.safety_engine.weakening import _kind as _weakening_kind
 from g6.safety_engine.weakening import _pytest_settings, detect_test_weakening
 from g6.workforce import repo_tests
@@ -274,7 +302,10 @@ CONFIRMED_NOTE = ("each expectation is a question G6 asked and the option the pe
                   "compiled it into one example.v1 check and ran it on the patch. It is enforced on that one case "
                   "only, whatever scope was confirmed, and a model's result is never among these")
 DEFECT_CODES = frozenset({"check_failed", "derived_test_regressed", STRUCTURAL_DEFECT, CONFIRMED_FAILED,
-                          "library_defect_detected"})
+                          "library_defect_detected", "investigator_symptom_not_fixed", "investigator_rule_not_fixed",
+                          "investigator_kept_regressed"})
+NO_CHANGE_SKIP = ("the working tree shows no change against the base commit, so there is nothing to propose "
+                  "a check for")
 INTEGRITY_SKIP = ("the review found an integrity problem, so the checks would run under tests or a test runner that "
                   "may be weakened")
 TIER_3_ADEQUACY = ("tier 3: mutation of the changed lines ran only for test adequacy (assessment.completion."
@@ -417,17 +448,27 @@ def _execute(root: Path, ids: list[str], *, timeout_s: int, change: repo_tests.C
     and then on the patch, in a copy (``repo_tests.run_before``), as ``{file: result}``: a file that did not pass at
     the base commit reads ``not_run``. Every one requires the boundary (the launch review's I1): a run no
     operating-system boundary would confine is refused before it starts, whatever the person allowed."""
+    from g6.harness.session_frame import check_observer
+
     if change is not None:
         texts = {rel: (root / rel).read_text(encoding="utf-8", errors="replace") for rel in ids}
         return repo_tests.run_before(replace(change, before=texts), roots=roots, timeout_s=timeout_s,
-                                     require_isolation=True)
-    return repo_tests.run(root, ids, roots=roots, timeout_s=timeout_s, receipt=True, require_isolation=True)
+                                     require_isolation=True, observer=check_observer)
+    observed = check_observer(root, ids, side="patch")
+    ran = repo_tests.run(root, ids, roots=roots, timeout_s=timeout_s, receipt=True, require_isolation=True)
+    observed(ran)
+    return ran
 
 
 def _execute_at_base(change: repo_tests.Change, ids: list[str], *, timeout_s: int, roots: tuple[str, ...] = ()) -> dict:
     """The stated checks that passed, as their test files are now, run against the base commit's code in a copy
     (``repo_tests.run_at_base``; review I8), only inside the boundary (I1)."""
-    return repo_tests.run_at_base(change, ids, roots=roots, timeout_s=timeout_s, require_isolation=True)
+    from g6.harness.session_frame import check_observer
+
+    observed = check_observer(change.repo, ids, side="base")
+    ran = repo_tests.run_at_base(change, ids, roots=roots, timeout_s=timeout_s, require_isolation=True)
+    observed(ran)
+    return ran
 
 
 def _rooted(roots: tuple[str, ...]) -> dict:
@@ -585,11 +626,20 @@ def _inputs(task, claim, tests, sources, timeout_s, requirements, intent=None, p
     assumed, unmapped = [], []
     if intent is not None:
         from g6.harness import verification_search   # only for an intent: with none, nothing new is imported or runs
+        from g6.harness.premortem_store import ProposalIntent
+
         try:
-            mapped = verification_search.requirements_from_intent(verification_search.intent_contract(intent), stated)
+            proposal = type(intent) is ProposalIntent
+            mapped = verification_search.requirements_from_intent(verification_search.intent_contract(intent),
+                                                                   [] if proposal else stated)
         except ValueError as exc:
             raise bad(f"intent must be an intent contract: {exc}") from exc
-        stated, assumed, unmapped = mapped.requirements, mapped.assumptions, mapped.unknowns
+        if proposal:
+            stated += [r.model_copy(update={"provenance": "model_hypothesis"}) for r in mapped.requirements]
+            assumed = [{**a, "normative": False} for a in mapped.assumptions]
+            unmapped = mapped.unknowns
+        else:
+            stated, assumed, unmapped = mapped.requirements, mapped.assumptions, mapped.unknowns
     if len({r.id for r in stated}) != len(stated):
         raise bad("requirement ids must be unique")
     proposed = []
@@ -962,18 +1012,23 @@ def _grounding(claim: str, sources: dict[str, str] | None) -> dict:
             "note": "lexical support against caller-supplied text, not entailment; it does not decide the outcome"}
 
 
+@outcome_history.review_records()
 def review_patch(repo: str | Path, *, task: str, requirements: list[dict], tests: list[str] | tuple[str, ...] = (),
                  claim: str = "", sources: dict[str, str] | None = None, base: str = "HEAD",
                  expected_artifact_digest: str = "", timeout_s: int = 300, intent: dict | None = None,
                  proposed_checks: list[dict] | None = None, template_instances: list[dict] | None = None,
                  search: dict | None = None, import_roots: list[str] | tuple[str, ...] = (),
-                 llm=None, confirmed=None) -> dict:
+                 llm=None, confirmed=None, investigation=None, session_folder: Path | None = None,
+                 reuse_checks: bool = False) -> dict:
     """Assess the working tree's patch against ``base`` on the stated requirements (``[{id, text, checks}]``, checks
     being pytest node ids) and the extra ``tests``. Never accepts claimed test results; never authorises a merge.
 
     Optional ``expected_artifact_digest`` pins a prior snapshot; a changed one is refused (``G6_E_PATCH_STALE``).
     Optional ``intent``, an intent contract (``g6.intent_engine.schema.IntentContract``), adds its items as
     caller-stated (``g6.harness.verification_search.requirements_from_intent``); one that is not valid is refused.
+    The Stop hook's Python-only ``ProposalIntent`` keeps all of its items non-normative, available to propose checks
+    and questions only. ``reuse_checks`` opts the Stop review into receipt-backed outcome retention and reuse,
+    under the protected learning permission; ordinary MCP reviews leave this off.
     Optional ``proposed_checks`` (``[{id, requirement_id, intent, file, source, test}]``, at most 20) run in confined
     copies of the patch and of the base commit's code and never pass a requirement
     (``g6.harness.verification_search``); an invalid one is refused before anything runs.
@@ -984,11 +1039,24 @@ def review_patch(repo: str | Path, *, task: str, requirements: list[dict], tests
     Optional ``import_roots`` (at most ``MAX_IMPORT_ROOTS`` folders inside the repository, such as ``lib``) go first on
     the import path of ordinary repository test runs and are recorded in its scope. G6-owned confirmed checks and
     behaviour probes use the fixed top/src import path instead.
-    ``search={"propose": true}`` asks a model for checks (``g6.harness.verification_proposer``): ``llm``, the caller to
-    ask (Python only), else the model the person configured for G6; what it proposes stays untrusted.
+    With no ``search``, an available model proposes checks in ``templates_first`` configuration: ``llm`` (Python
+    only), else the model configured for G6. ``G6_DISABLE_LLM`` disables this default. Explicit ``search`` keeps its
+    settings, including ``propose=False`` unless asked; what a model proposes stays untrusted.
+    The proposer asks after tier 2 and the base-commit run.
+    Limit: the checks of what the person confirmed run after the proposer and the checks it proposed, in the time
+    that is left; when that time is spent they are reported as not enforced.
     Optional ``confirmed`` (Python only; over MCP, G6 reads it from the task's question store): the standard of the
     expectations the person confirmed for this task (``g6.harness.confirmed_expectation.ExpectationStandard``), each
     enforced on the patch as its one example.v1 check (``g6.harness.confirmed_checks``); with none, nothing of it runs.
+    Optional ``investigation`` (Python internal only): G6-computed ProbeResults bound to stated requirement ids,
+    consumed by ``g6.harness.authority.Investigation``. The caller must bind receipts to confined executions on this
+    final patch; never expose claimed results as tool arguments. This input runs no investigator or model.
+    Limit: an admitted class accuses (`defect_detected`) only when `g6.workforce.receipt_store.check` matches both
+    receipts against the digests G6's own base and patch runs began on (`Investigation.base_digest` and
+    `Investigation.patch_digest`). The Stop review takes these digests from G6's executor's `source_before`. When they are absent the
+    probe never accuses: it stays a question (`insufficient_evidence`). Any error while checking counts as no match.
+    `investigation` is internal wiring input and is never a tool argument.
+    ``session_folder`` (Python only) is the host-owned completion-session folder for opt-in probe custody and reports.
     """
     started = time.monotonic()
     try:
@@ -999,6 +1067,19 @@ def review_patch(repo: str | Path, *, task: str, requirements: list[dict], tests
                                                         "confirmed (an ExpectationStandard)")
         stated, assumed, unmapped, proposed, instances, config = _inputs(
             task, claim, tests, sources, timeout_s, requirements, intent, proposed_checks, template_instances, search)
+        if intent is not None:
+            from g6.harness.premortem_store import ProposalIntent
+        from g6.harness import review_evidence
+
+        if (review_evidence.default_preservation_enabled()
+                and any(req.id == review_evidence.PRESERVE_ID and req.provenance not in NORMATIVE for req in stated)):
+            raise _Refused("G6_E_INPUT_VALIDATION", "requirement ids must be unique")
+        default_preserve = (review_evidence.default_preservation_enabled()
+                            and not any(req.provenance in NORMATIVE for req in stated))
+        investigator_readings = None
+        if investigation is not None:
+            from g6.harness import authority
+            investigator_readings = authority.prepare(investigation, [r.id for r in stated if r.provenance in NORMATIVE])
         root = repo_tests.checked_repo(repo)
         roots = _import_roots(root, import_roots)
         opened = time.monotonic()
@@ -1023,6 +1104,8 @@ def review_patch(repo: str | Path, *, task: str, requirements: list[dict], tests
                 placed = verification_search.placements(root, proposed)
             except ValueError as exc:
                 raise _Refused("G6_E_INPUT_VALIDATION", str(exc)) from exc
+        from g6.harness import model_free_probes
+
         # Rule 11: only a normative requirement is assessed; the others are listed, and their checks never run.
         listed = [req for req in stated if req.provenance not in NORMATIVE]
         stated = [req for req in stated if req.provenance in NORMATIVE]
@@ -1033,8 +1116,14 @@ def review_patch(repo: str | Path, *, task: str, requirements: list[dict], tests
         return _assess(root, change, stated, ids, stated_ids, norm, before, artifact, task, claim, sources,
                        deadline=deadline, limit=limit, started=started, listed=listed, assumed=assumed,
                        unmapped=unmapped, proposed=proposed, placed=placed, instances=instances, config=config,
-                       roots=roots, llm=llm, confirmed=confirmed if confirmed is not None and confirmed.expectations
-                       else None)
+                       roots=roots, llm=llm, default_propose=search is None,
+                       **({'reuse_checks': True} if reuse_checks else {}),
+                       **({'proposal_requirements': [r for r in listed if r.id.startswith('intent.')]} if
+                          intent is not None and type(intent) is ProposalIntent else {}),
+                       confirmed=confirmed if confirmed is not None and confirmed.expectations
+                       else None, investigation=investigator_readings, default_preserve=default_preserve,
+                       **({'session_folder': session_folder} if
+                           model_free_probes.enabled(config) else {}))
     except LETS_THROUGH:
         raise   # an operator stop, a spent allowance or unconfirmed process cleanup must reach the enclosing door
     except repo_tests.RepoRefused as exc:
@@ -1261,7 +1350,8 @@ def _change_map_text(root: Path, path: Path, limit: int) -> bytes | None:
 
 def _assess(root, change, stated, ids, stated_ids, norm, before, artifact, task, claim, sources, *, deadline, limit,
             started, listed=(), assumed=(), unmapped=(), proposed=(), placed=None, instances=(),
-            config=None, roots=(), llm=None, confirmed=None) -> dict:
+            config=None, roots=(), llm=None, confirmed=None, investigation=None, default_propose=False,
+            default_preserve=False, session_folder=None, reuse_checks=False, proposal_requirements=()) -> dict:
     """``deadline``: when the checks stop; ``limit``: when the review ends, the closing steps (``_closing``) and the
     reply coming between the two."""
     reasons: list[dict] = []
@@ -1269,6 +1359,15 @@ def _assess(root, change, stated, ids, stated_ids, norm, before, artifact, task,
     runs: list[dict] = []
     skipped: list[dict] = []
     defects: list[dict] = []   # each stated or derived check that failed, for the completion report's reproductions
+    loading_unknowns: set[tuple] = set()
+    preserve_sources: dict[str, str] = {}
+    learning_sources = {}
+    learning_stopped = []
+    if default_preserve:
+        from g6.harness import review_evidence
+
+        stated = [*stated, Requirement(id=review_evidence.PRESERVE_ID, text=review_evidence.PRESERVE_TEXT,
+                                      kind="preserve")]
 
     def reason(stage: str, code: str, detail: str, node: str = "", ran: dict | None = None) -> None:
         reasons.append({"stage": stage, "code": code, "detail": detail})
@@ -1288,7 +1387,10 @@ def _assess(root, change, stated, ids, stated_ids, norm, before, artifact, task,
             return True
         for rel, where in found.items():
             reason("evidence", "changed_code_not_loaded", SHADOW_REASON.format(tier=tier, path=shown(rel), **where))
-            unknowns.append(SHADOW_UNKNOWN.format(tier=tier, path=shown(rel), **where))
+            key = (rel, *sorted(where.items()))
+            if key not in loading_unknowns:
+                unknowns.append(SHADOW_UNKNOWN.format(tier=tier, path=shown(rel), **where))
+                loading_unknowns.add(key)
         return bool(found)
 
     # Integrity, before anything runs: every changed test-related file through G6's weakening detector (review C2); a
@@ -1353,6 +1455,9 @@ def _assess(root, change, stated, ids, stated_ids, norm, before, artifact, task,
         from g6.harness.workflow.evidence import capture_sources
 
         check_sources = capture_sources(root, present)
+        if reuse_checks:
+            learning_sources.update(_stage(learning_stopped, 'retained check source capture', outcome_history.check_sources,
+                                           root, present) or {})
         first = _confined(_execute(root, present, timeout_s=max(1, _left(deadline)), **_rooted(roots)))
         runs.append(_record(1, "stated checks and extra tests", present, first, sources=check_sources))
         verdicts.update(_verdicts(present, first))
@@ -1379,77 +1484,113 @@ def _assess(root, change, stated, ids, stated_ids, norm, before, artifact, task,
     # The template instances, after tier 1, so reading and parsing the files never takes its time (review I7): read
     # from the files, never imported; one the tree gives nothing to apply to is refused alone, and one G6's own
     # reading fails on is an activity's error (review I2).
-    stopped: list[dict] = []   # each search stage that stopped on an error in G6's own work
+    stopped: list[dict] = learning_stopped   # each search stage that stopped on an error in G6's own work
     instances, proposed, placed = list(instances), list(proposed), dict(placed or {})
-    proposer = proposals = None
-    if config is not None and config["propose"]:   # VS-5: what a model proposes joins the caller's, as untrusted data
-        from g6.harness import verification_proposer, verification_search
-        proposer = _stage(stopped, "the proposer", verification_proposer.Proposer,
-                          root, change, stated, config, llm=llm, deadline=deadline,
-                          room=verification_search.MAX_CHECKS - len(instances) - len(proposed),
-                          skip=INTEGRITY_SKIP if any(r["stage"] == "integrity" for r in reasons) else "")
-        if proposer is not None:
-            proposals = proposer.found
-            instances += _stage(stopped, "the proposer's template instances", proposer.templates) or []
     prepared = None
     if instances:
         from g6.harness import verification_templates
         prepared = _stage(stopped, "reading the template instances", verification_templates.prepare, root, change,
                           instances, enabled=config["templates"], deadline=deadline, roots=roots)
-    if proposer is not None:   # then the scenarios and the free-form checks, where no proposed instance applied
-        mine = {one.id for one in proposals.instances}
-        applied = {a["requirement"] for a in (prepared.activities if prepared is not None else [])
-                   if a.get("check") in mine and a.get("result") not in ("refused", "error", "skipped")}
-        applied |= {item["instance"].requirement_id for item in (prepared.formal if prepared is not None else [])
-                    if item["instance"].id in mine}
-        applied |= {one.requirement_id for one in (prepared.checks if prepared is not None else []) if one.id in mine}
-        if _stage(stopped, "the proposer's free-form checks", proposer.rest, applied) is not None:
-            proposed += proposals.checks
-            placed.update(proposals.placed)
     # Verification search's structural checks (forbidden_dependency.v1), read from the files: one against a stated
     # contract that finds an import the patch adds and the contract forbids fails its requirement; one that finds none
     # passes no requirement (the owner's ruling R-C1); an instance a model proposed decides nothing, whatever contract
     # it names (reviewer B's B1).
-    structural = list(prepared.structural) if prepared is not None else []
-    for found in structural:
-        if found["verdict"] == FAILED:
-            reasons.append({"stage": "tier_1", "code": STRUCTURAL_DEFECT, "detail": found["detail"]})
-            defects.append({"code": STRUCTURAL_DEFECT, "node": found["id"], "detail": found["detail"],
-                            "provenance": STRUCTURAL, "contract_provenance": found["contract_provenance"],
-                            "reproduction": found["reproduction"]})
-        elif found["verdict"] == "counterexample":
-            reason("evidence", "unconfirmed_counterexample", f"{found['id']} (an instance of forbidden_dependency.v1 "
-                   "a model proposed): the patch adds an import its contract forbids; unconfirmed: a model's "
-                   "proposal decides no requirement, and the imports are in assessment.completion")
+    def structural_results(part):
+        for found in (part.structural if part is not None else []):
+            if found["activity"].get("note_only"):
+                continue
+            if found["verdict"] == FAILED:
+                reasons.append({"stage": "tier_1", "code": STRUCTURAL_DEFECT, "detail": found["detail"]})
+                defects.append({"code": STRUCTURAL_DEFECT, "node": found["id"], "detail": found["detail"],
+                                "provenance": STRUCTURAL, "contract_provenance": found["contract_provenance"],
+                                "reproduction": found["reproduction"]})
+            elif found["verdict"] == "counterexample":
+                reason("evidence", "unconfirmed_counterexample", f"{found['id']} (an instance of forbidden_dependency.v1 "
+                       "a model proposed): the patch adds an import its contract forbids; unconfirmed: a model's "
+                       "proposal decides no requirement, and the imports are in assessment.completion")
+
+    structural_results(prepared)
 
     # Tier 2: the tests that touch the changed modules, only when tier 1 found no integrity problem and no defect.
     second: dict = {}
+    selected_runs: dict[str, dict] = {}
     # G6 0.3: each run after the first that collects a stated check on the patch, in the order it ran, with each such
     # check's verdict there; every one reaches the issuer (assessment.requirement_evidence), a failure included
     observed: list[dict] = []
+    blocked = any(r["stage"] in ("integrity", "tier_1") for r in reasons)
+    selection = None if blocked else _stage(stopped, "selecting tests", lambda: repo_tests.derive_tests(change,
+        roots=roots, time_up=lambda: time.monotonic() >= deadline))
+    selected, _more = selection if selection is not None else ([], 0)
+    unknowns.extend(repo_tests.selection_notes(selected))
+    for rel in getattr(selected, "unreached", ()):
+        skipped.append({"tier": 2, "check": shown(rel), "reason": f"safety ceiling {getattr(selected, 'limit', repo_tests.MAX_DERIVED)} files"})
+    # Run each selected file separately even if tier 1 named it: a batch inventory cannot
+    # attribute a module load to an individual test file.
+    derived = list(selected)
     if any(r["stage"] in ("integrity", "tier_1") for r in reasons):
-        found = "an integrity problem" if any(r["stage"] == "integrity" for r in reasons) else "a defect"
-        skipped.append({"tier": 2, "check": "tests that touch the changed modules", "reason": f"tier 1 found {found}"})
+        tier_one_problem = "an integrity problem" if any(r["stage"] == "integrity" for r in reasons) else "a defect"
+        skipped.append({"tier": 2, "check": "tests that touch the changed modules",
+                        "reason": f"tier 1 found {tier_one_problem}"})
+        skipped.extend({"tier": 2, "check": shown(rel), "reason": f"tier 1 found {tier_one_problem}"} for rel in derived)
+    elif selection is None:
+        said = "selection stopped on an error; no test was selected"
+        skipped.append({"tier": 2, "check": "tests that touch the changed modules", "reason": said})
+        reason("evidence", "selection_not_completed", said)
+    elif not getattr(selected, "completed", True):
+        skipped.append({"tier": 2, "check": "tests that touch the changed modules",
+                        "reason": "time budget: selection did not finish"})
     elif _left(deadline) < 1:
-        skipped.append({"tier": 2, "check": "tests that touch the changed modules", "reason": "the time budget is spent"})
+        skipped.extend({"tier": 2, "check": shown(rel), "reason": "time budget"} for rel in derived)
+        selected_runs.update((rel, repo_tests._not_run_report("time budget")) for rel in derived)
+        if not derived:
+            skipped.append({"tier": 2, "check": "tests that touch the changed modules", "reason": "time budget"})
     else:
-        derived, more = repo_tests.derive_tests(change)
-        derived = [rel for rel in derived if rel not in present]
-        if more:
-            unknowns.append(f"{more} more test file(s) touch the changed modules and were not run (the limit is "
-                            f"{repo_tests.MAX_DERIVED})")
         if not derived:
             skipped.append({"tier": 2, "check": "tests that touch the changed modules",
-                            "reason": "no other test file names a changed module"})
-        else:
-            from g6.harness.workflow.evidence import capture_sources
+                            "reason": ("no test was selected, and G6 did not read some files (each is named in the "
+                                       "notes), so a test may still touch the change through one of them"
+                                       if getattr(selected, "not_read", None) else
+                                       "no other test file touches a changed module")})
+        pending = repo_tests.TestSelection({rel: getattr(selected, "reasons", {}).get(rel, [{"rule": "names"}])
+                                           for rel in derived}, len(derived))
+        from g6.harness.workflow.evidence import capture_sources
 
-            check_sources = capture_sources(root, derived)
-            second = _confined(_execute(root, derived, timeout_s=max(1, _left(deadline)), **_rooted(roots)))
-            runs.append(_record(2, "tests that touch the changed modules", derived, second, provenance=DERIVED,
-                                sources=check_sources))
+        for rel in pending:
+            derived = [rel]
+            if default_preserve:
+                preserve_sources[rel] = review_evidence.preservation_source(
+                    change, rel, deadline=deadline, authored=_authored)
+            check_sources = capture_sources(root, derived) if _left(deadline) >= 1 else {}
+            if reuse_checks:
+                learning_sources.update(_stage(stopped, 'retained check source capture', outcome_history.check_sources,
+                                               root, derived) or {})
+            # Source capture consumes the same deadline, on the review's clock.
+            try:
+                second = (repo_tests._not_run_report("time budget") if _left(deadline) < 1 else
+                          _confined(_execute(root, derived, timeout_s=max(1, _left(deadline)), **_rooted(roots))))
+            except repo_tests.RepoRefused as exc:
+                if exc.code != ISOLATION_UNAVAILABLE or isinstance(exc, _Refused):
+                    raise
+                # An optional derived test remains refused; retain the static review and its explicit skip.
+                second = repo_tests._not_run_report(f"[{exc.code}] {exc} {BOUNDARY_HELP}")
+            selected_runs[rel] = second
+            if second.get("verdict") == "not_run":
+                skipped.append({"tier": 2, "check": shown(rel), "reason": second.get("said") or "not run"})
+                continue
+            record = _record(2, "tests that touch the changed modules", [rel], second, provenance=DERIVED,
+                             sources=check_sources)
+            loaded = repo_tests.changed_loaded(repo_tests.changed_modules(change), second)
+            record.update(selection=pending.reasons[rel], tested_change=repo_tests.tests_change(change, second),
+                          changed_loaded=loaded,
+                          selection_detail=f"{shown(rel)} ({repo_tests.selection_rule(pending, rel)})")
+            runs.append(record)
+            if second.get("verdict") not in repo_tests.RAN:
+                skipped.append({"tier": 2, "check": shown(rel), "reason": "time budget" if second.get("verdict") ==
+                                "timed_out" else second.get("said") or second.get("verdict")})
             seen = {"run": ["derived"], "verdicts": _observed(stated_ids, second)}   # a stated check it collected
             observed.append(seen)
+            if loaded == []:
+                seen["verdicts"] = dict.fromkeys(seen["verdicts"], NOT_LOADED)
             if second["verdict"] in UNTRUSTED:
                 reason("integrity", "run_not_trusted", _untrusted(2, second))
             elif second["verdict"] == repo_tests.RUN_INCONSISTENT:
@@ -1461,21 +1602,142 @@ def _assess(root, change, stated, ids, stated_ids, norm, before, artifact, task,
             elif unusable(2, second):   # its failures, and its passes, are of code the patch did not change
                 seen["verdicts"] = dict.fromkeys(seen["verdicts"], NOT_LOADED)
             elif second["verdict"] in (repo_tests.FAILED, "collection_error"):
-                _on_base(root, change, derived, second, deadline, runs, unknowns, reason, roots, stated=stated_ids,
+                _on_base(root, change, [rel], second, deadline, runs, unknowns, reason, roots, stated=stated_ids,
                          observed=observed)
             elif second["verdict"] not in repo_tests.RAN:   # the launch review's I4: nothing compared, no support
                 said = (f"the tests that touch the changed modules did not run to a result ({second['verdict']}): "
                         f"{second.get('said', '')}")
                 unknowns.append(said)
                 reason("evidence", NOT_COMPARED, said)
+    audit = repo_tests.selection_audit(change, selected_runs)
+    unknowns.extend(audit)
     # the launch review's I6: a module the patch imports that is not installed here is asked about, never put on the
     # environment
-    missing = _patch_imports_missing(change, [ran for ran in (first, second) if ran.get("verdict") == "collection_error"])
+    missing = _patch_imports_missing(change, [ran for ran in (first, *selected_runs.values())
+                                            if ran.get("verdict") == "collection_error"])
     if missing:
         reason("evidence", "patch_imports_missing_module", MISSING_IMPORT_REASON.format(names=", ".join(missing)))
     asks = [*(MISSING_IMPORT_ASK.format(name=name) for name in missing), *asks]
+    if default_preserve:
+        bound = review_evidence.preservation_nodes(change, selected_runs, runs, preserve_sources, unknowns=unknowns)
+        stated[-1].checks = list(bound)
+        norm.update({node: node for node in bound})
+        stated_ids = list(dict.fromkeys([*stated_ids, *bound]))
+        ids = list(dict.fromkeys([*ids, *bound]))
+        for rel, ran in selected_runs.items():
+            mine = [node for node in bound if node.partition("::")[0] == rel]
+            verdicts.update(_verdicts(mine, ran))
+        check_sha.update({node: id_of(node, sha, digest=True) for node, sha in bound.items()})
     follow_ups = [*asks, *_at_base(change, stated, norm, verdicts, deadline, reasons, runs, skipped, unknowns, roots)]
+    if default_preserve:
+        controls = at_base_observations(runs)
+        for node in stated[-1].checks:
+            if verdicts[node]["verdict"] == "passed" and controls.get(node) != "passed":
+                verdicts[node] = {"verdict": "not_run", "detail": "unchanged baseline check has no passing base control"}
+    retained, retained_origins = [], {}
+    if reuse_checks and stated:
+        reused = _stage(stopped, 'retained checks', outcome_history.retained_checks, change, stated[0].id)
+        if reused is not None:
+            retained, retained_origins, retained_skips = reused
+            stopped.extend(retained_skips)
+            room = max(0, 20 - len(instances) - len(proposed))
+            for one in retained[room:]:
+                stopped.append({'activity': 'retained check', 'check': one.id, 'origin': 'retained',
+                                'result': 'skipped', 'reason': 'the review limit of 20 checks leaves no room',
+                                'model_calls': 0, 'seconds': 0.0})
+            retained = retained[:room]
+            if retained:
+                from g6.harness import verification_search
+                placed.update(verification_search.placements(root, retained))
+    proposer = proposals = None
+    default_activity = None
+    if default_propose:
+        from g6.harness import verification_proposer, verification_search
+
+        why = "model calls are disabled by G6_DISABLE_LLM" if os.environ.get("G6_DISABLE_LLM") else ""
+        if not why:
+            try:
+                llm = llm if llm is not None else verification_proposer.default_caller()
+            except (*LETS_THROUGH, repo_tests.RepoRefused):
+                raise
+            except Exception as exc:
+                text = " ".join(str(exc).split())[:300] or type(exc).__name__
+                why = "the configured model cannot be used: " + text
+            else:
+                why = verification_proposer.unavailable(llm)
+        if why:
+            proposals = verification_proposer.Proposals(built=False)
+            proposals.activities.append({"activity": "the proposer", "result": "skipped", "reason": why,
+                                         "seconds": 0.0, "model_calls": 0})
+        else:
+            config = {**verification_search.search_config(None), "propose": True}
+            default_activity = {"activity": "the proposer (default: a model was available)",
+                                "result": "skipped", "seconds": 0.0, "model_calls": 0}
+    if config is not None and config["propose"]:   # VS-5: what a model proposes joins the caller's, as untrusted data
+        from g6.harness import verification_proposer, verification_search
+        proposer = _stage(stopped, "the proposer", verification_proposer.Proposer,
+                          root, change, [*stated, *proposal_requirements], config, llm=llm, deadline=deadline,
+                          room=verification_search.MAX_CHECKS - len(instances) - len(proposed) - len(retained),
+                          skip=INTEGRITY_SKIP if any(r["stage"] == "integrity" for r in reasons) else
+                          NO_CHANGE_SKIP if not change.files else "")
+        if proposer is not None:
+            proposals = proposer.found
+            if default_activity is not None:
+                proposals.activities.append(default_activity)
+            added = _stage(stopped, "the proposer's template instances", proposer.templates) or []
+            instances += added
+            more = None
+            if added:
+                from g6.harness import verification_templates
+                more = _stage(stopped, "reading the template instances", verification_templates.prepare,
+                              root, change, added, enabled=config["templates"], deadline=deadline, roots=roots)
+            structural_results(more)
+            if prepared is None:
+                prepared = more
+            elif more is not None:
+                for field in ("checks", "structural", "activities", "formal", "symbolic"):
+                    getattr(prepared, field).extend(getattr(more, field))
+                prepared.placed.update(more.placed)
+                prepared.origins.update(more.origins)
+                prepared.instances += more.instances
+                if prepared.tree is None:
+                    prepared.tree = more.tree
+        elif default_activity is not None:
+            default_activity["reason"] = stopped[-1]["reason"]
+            proposals = verification_proposer.Proposals(activities=[default_activity], built=False)
+    if proposer is not None:   # then the scenarios and the free-form checks, where no proposed instance applied
+        mine = {one.id for one in proposals.instances}
+        applied = {a["requirement"] for a in (prepared.activities if prepared is not None else [])
+                   if a.get("check") in mine and a.get("result") not in ("refused", "error", "skipped")}
+        applied |= {item["instance"].requirement_id for item in (prepared.formal if prepared is not None else [])
+                    if item["instance"].id in mine}
+        applied |= {one.requirement_id for one in (prepared.checks if prepared is not None else []) if one.id in mine}
+        if _stage(stopped, "the proposer's free-form checks", proposer.rest, applied) is not None:
+            proposed += proposals.checks
+            placed.update(proposals.placed)
+        if default_activity is not None:
+            default_activity["result"] = "ran" if proposals.calls else "skipped"
+            if not proposals.calls:
+                default_activity["reason"] = proposer.ready or proposer.stopped or next(
+                    (a["reason"] for a in proposals.activities if a.get("reason")), "no model request was sent")
+    structural = list(prepared.structural) if prepared is not None else []
+    mf = None
+    from g6.harness import model_free_probes
+    if model_free_probes.enabled(config):
+
+        mf = model_free_probes.stage(root, change, config=config or {}, deadline=deadline, artifact=artifact,
+            session_folder=session_folder,
+            before=before, roots=roots, executed=[*present, *(derived if second else ())],
+            room=20-len(instances)-len(proposed)-len(retained), skip="prior non-accept" if any(
+                r["stage"] in ("integrity", "tier_1", "tier_2") for r in reasons) else "")
     search = None
+    if retained:
+        # Earlier reproductions run before optional formal searches and newly proposed checks.
+        search = (verification_search.not_run(retained, placed, INTEGRITY_SKIP, retained_origins)
+                  if any(r['stage'] == 'integrity' for r in reasons) else
+                  _stage(stopped, 'the retained checks', verification_search.search, change, retained,
+                         placed, deadline=deadline, artifact=artifact, origins=retained_origins, roots=roots,
+                         **({'before': before} if isinstance(before, verification_search.ExecutionSnapshot) else {})))
     formal = None
     # Each search stage through _stage: what G6's own work raises is its activity's error, never the review's (I2).
     if prepared is not None and (prepared.formal or prepared.symbolic):   # the formal path: obligations, search,
@@ -1483,23 +1745,34 @@ def _assess(root, change, stated, ids, stated_ids, norm, before, artifact, task,
         formal = _stage(
             stopped, "the formal path", verification_formal.run, prepared, deadline=deadline,
             skip=INTEGRITY_SKIP if any(r["stage"] == "integrity" for r in reasons) else "",
-            budget=verification_search.MAX_CHECKS - prepared.instances - len(proposed))
+            budget=verification_search.MAX_CHECKS - prepared.instances - len(proposed) - len(retained))
     compiled = list(prepared.checks) if prepared is not None else []
-    if proposed or compiled:   # verification search: compiled template instances first, then the caller's proposed
+    if proposed or compiled:   # earlier reproductions have already run; these keep their existing order
         from g6.harness import verification_search   # checks, each on the patch and at the base commit
         checks, where = [*compiled, *proposed], {**(prepared.placed if prepared else {}), **(placed or {})}
         origins = {**(prepared.origins if prepared is not None else {}), **(proposals.origins if proposals else {})}
         if any(r["stage"] == "integrity" for r in reasons):
-            search = verification_search.not_run(checks, where, INTEGRITY_SKIP, origins)
+            fresh = verification_search.not_run(checks, where, INTEGRITY_SKIP, origins)
         else:
-            search = _stage(stopped, "the proposed and compiled checks", verification_search.search, change, checks,
+            fresh = _stage(stopped, "the proposed and compiled checks", verification_search.search, change, checks,
                             where, deadline=deadline, artifact=artifact, origins=origins, roots=roots,
                             **({'before': before} if isinstance(before, verification_search.ExecutionSnapshot) else {}))
-        for code, detail in (search.reasons if search is not None else ()):
-            reason("evidence", code, detail)
-        follow_ups = [*follow_ups, *(search.next_actions if search is not None else ())]
+        if search is None:
+            search = fresh
+        elif fresh is not None:
+            for field in ('activities', 'reasons', 'next_actions', 'defects', 'questions', 'outcomes', 'notes'):
+                getattr(search, field).extend(getattr(fresh, field))
+    for code, detail in (search.reasons if search is not None else ()):
+        reason("evidence", code, detail)
+    follow_ups = [*follow_ups, *(search.next_actions if search is not None else ())]
     if formal is not None:
         verification_formal.finish(formal, search)
+    if reuse_checks:
+        _stage(stopped, 'recording executed checks', outcome_history.record_stated,
+               change, learning_sources, runs, artifact=artifact)
+        for one, node, patch_run, base_run, classification, origin, difference in (search.outcomes if search else ()):
+            _stage(stopped, 'recording proposed checks', outcome_history.record_check, change, one, node,
+                   patch_run, base_run, classification, origin=origin, refuted_by_difference=difference)
     adequacy = None
     if config is not None and config["test_adequacy"]:   # report only: it changes no outcome
         from g6.harness import verification_search
@@ -1510,7 +1783,7 @@ def _assess(root, change, stated, ids, stated_ids, norm, before, artifact, task,
             else "", roots=roots)
     skipped.append({"tier": 3, "check": "mutation and old-against-new probes",
                     "reason": TIER_3_ADEQUACY if config is not None and config["test_adequacy"] else TIER_3})
-    if instances or proposed or adequacy is not None or stopped:   # each stage that did not complete, an unknown
+    if instances or proposed or retained or adequacy is not None or stopped:   # each stage that did not complete, an unknown
         from g6.harness import verification_search
         unknowns.extend(verification_search.stopped_unknowns([
             *(prepared.activities if prepared is not None else []), *(search.activities if search else []),
@@ -1556,6 +1829,13 @@ def _assess(root, change, stated, ids, stated_ids, norm, before, artifact, task,
                                                     if found["requirement"] == req.id and found["verdict"] == FAILED],
                               missing=missing)
                  for req in stated]
+    if default_preserve:
+        evaluated[-1]["origin"] = "default_preserve"
+        if evaluated[-1]["status"] == FAILED:
+            # A pre-existing failure is not a new defect; it still cannot support
+            # the contract that the selected baseline checks pass.
+            reason("evidence", "baseline_preservation_not_established",
+                   "an unchanged selected check failed; baseline preservation was not established")
     if search is not None:
         verification_search.annotate(evaluated, search)
     if formal is not None:
@@ -1568,10 +1848,11 @@ def _assess(root, change, stated, ids, stated_ids, norm, before, artifact, task,
     for rel, why in repo_tests.submodules_not_hashed(final or {}).items():
         if rel not in repo_tests.submodules_not_hashed(before):
             reason("evidence", "submodule_not_hashed", SUBMODULE_NOT_HASHED.format(path=shown(rel), why=why))
-    in_place = [(tier, ran) for tier, ran in ((1, first), (2, second)) if ran]
+    in_place = ([(1, first)] if first else []) + [(2, ran) for ran in selected_runs.values()
+                                                               if ran.get("verdict") != "not_run"]
     for tier, ran in in_place:   # review I4: changed and changed back around a run, the snapshots above still match
         if ran.get("source_before") and ran["source_before"] != artifact:
-            reason("integrity", "repository_changed_during_review", f"the tier {tier} run began on a working tree "
+            reason("integrity", "repository_changed_during_review", f"the tier {int(tier)} run began on a working tree "
                    "other than the one under review (its digest is not the artifact digest)")
     gate = _gate(task, claim, [ran for _, ran in in_place], artifact, scanned)
     statuses = [found.get("receipt_status", "unknown") for found in gate["receipts"]]
@@ -1581,7 +1862,7 @@ def _assess(root, change, stated, ids, stated_ids, norm, before, artifact, task,
     for found, (_, ran) in zip(receipts, in_place):
         if found["receipt_status"] != "matched":
             why = ran.get("receipt_withheld") or ran.get("receipt_error") or ""
-            unknowns.append(f"tier {found['tier']}'s test receipt did not match ({found['receipt_status']}"
+            unknowns.append(f"tier {int(found['tier'])}'s test receipt did not match ({found['receipt_status']}"
                             + (f": {why}" if why else "") + "), so the coding gate counted that run as caller-declared")
     merge_reasons = []
     in_diff = any(finding.get("code") == "shortcut_in_diff" for finding in gate["findings"])
@@ -1595,6 +1876,10 @@ def _assess(root, change, stated, ids, stated_ids, norm, before, artifact, task,
             reason("integrity", "gate_shortcut", finding.get("message", ""))
         else:
             merge_reasons.append(finding.get("message", ""))
+
+    if investigation:
+        self_checked = _apply_investigation(investigation, evaluated, reasons, defects, self_checked,
+                                           integrity=any(r["stage"] == "integrity" for r in reasons) or final is None)
 
     if not stated:
         reason("evidence", "no_requirement_stated", "no requirement was stated, so none can be supported")
@@ -1628,17 +1913,58 @@ def _assess(root, change, stated, ids, stated_ids, norm, before, artifact, task,
         neighbourhood["skipped"].append(change_map.skip("change map", f"static analysis stopped ({type(exc).__name__})"))
     skipped.extend({**entry, "check": _one_line(entry["check"]), "reason": _one_line(entry["reason"])}
                    for entry in neighbourhood["skipped"])
-    return _reply(change, evaluated, reasons, unknowns, runs, skipped, receipts, first or second, gate, merge_reasons,
-                  artifact, claim, sources, started, follow_ups, listed, assumed, search=search, defects=defects,
+    environment_run = first or next((out for out in selected_runs.values() if out.get("verdict") != "not_run"), second)
+    reply = _reply(change, evaluated, reasons, unknowns, runs, skipped, receipts, environment_run, gate, merge_reasons,
+                  artifact, claim, sources, started, follow_ups, listed, assumed, search=search, defects=defects, task=task,
                   first_action=(MISSING_IMPORT_ASK.format(name=missing[0]) if missing else
                                 SELF_CHECKED_ASK.format(ids=self_checked) if self_checked else ""),
                   prepared=prepared, adequacy=adequacy, config=config,
                   counts={"template_instances": len(instances), "proposed_checks": len(proposed),
                           "model_calls": proposals.calls if proposals else 0}, roots=roots,
                   stopped=stopped, proposer=proposals, neighbourhood=neighbourhood,
+                  probe_notes=model_free_probes.notes(mf) if mf is not None else None,
                   issuer_inputs={"check_sha": check_sha, "written": lambda check: written.get(check, True),
-                                 "again": again, "observed": observed},
+                                 "again": again, "observed": observed,
+                                 **({"investigation": investigation} if investigation else {})},
                   confirmed=(confirmed, enforced) if confirmed is not None else None)
+    if reuse_checks:
+        outcome_history.disclose(reply, root)
+    return reply
+
+
+def _apply_investigation(readings, evaluated, reasons, defects, self_checked, *, integrity=False):
+    """Apply oracle readings in the existing review adapter, beside the issuer's separate statement.
+
+    Positive evidence lifts only checks_written_with_patch for its matched passing requirement.
+    Missing checks, other evidence reasons and integrity stay as they were. The classifier
+    itself decides no requirement status, and K's reviewer_cases parent rule remains separate.
+    """
+    from g6.harness import authority
+
+    supported = set()
+    for reading in readings:
+        req = next(r for r in evaluated if r["id"] == reading["requirement"])
+        disposition = reading["disposition"]
+        if integrity or disposition == "note":
+            continue
+        if disposition == "positive":
+            if req["status"] == PASSED_ON_CHECKS:
+                supported.add(req["id"])
+                req.setdefault("investigation_evidence", []).append(reading)
+                if req["id"] in self_checked:   # the lift was used: it removed this requirement's abstention
+                    req["investigation_lift"] = {"abstention": SELF_CHECKED}
+                reasons.append({"stage": "investigation", "code": authority.FIXED, "detail": reading["detail"]})
+        elif disposition == "question":
+            reasons.append({"stage": "evidence", "code": reading["code"], "detail": reading["detail"]})
+        elif disposition == "finding":
+            node = reading["probe"]["path"]
+            reasons.append({"stage": "tier_2", "code": reading["code"], "detail": reading["detail"]})
+            req.update(status=FAILED, reason=reading["detail"])
+            req.pop("suggested_test", None)
+            req.setdefault("investigation_findings", []).append(reading)
+            defects.append({"code": reading["code"], "node": node, "provenance": "investigator",
+                            "requirement": reading["requirement"], "detail": reading["detail"], "reproduction": reading})
+    return [req for req in self_checked if req not in supported]
 
 
 def _authored(check: str, change, root: Path) -> bool:
@@ -1854,6 +2180,15 @@ def _on_base(root, change, derived, second, deadline, runs, unknowns, reason, ro
                              else seen})
         if elsewhere:   # review C1: a replay of code the patch did not change says nothing of the patch
             uncompared(f"{shown(rel)} fails on the patch, and its replay in a copy is not read: {elsewhere}")
+        elif out.get("baseline_withheld"):
+            withheld = out["baseline_withheld"]
+            detail = repo_tests.NO_AUTHORITY.get(withheld, withheld)
+            if withheld == "no_result" and out.get("baseline") in repo_tests.RAN:
+                detail = ("the recorded base failure could not be read authoritatively"
+                          if out["baseline"] == repo_tests.FAILED else
+                          "the base run established no authoritative test result")
+            uncompared(f"{shown(rel)} fails on the patch, and its base-commit result could not be read authoritatively "
+                       f"({detail}), so G6 cannot say whether the patch broke it")
         elif out.get("verdict") == repo_tests.FAILED:
             # The released diagnostic lists only failed_ids, in its raw scope
             # and emission order. Setup/collection hints serve other readers.
@@ -1868,7 +2203,7 @@ def _on_base(root, change, derived, second, deadline, runs, unknowns, reason, ro
         elif out.get("baseline") == "passed":
             uncompared(f"{shown(rel)} fails on the patch, and its run there could not be compared with its passing run at "
                        f"the base commit ({out.get('said') or out.get('patched')})")
-        elif out.get("baseline"):
+        elif out.get("baseline") in (repo_tests.FAILED, "collection_error"):
             unknowns.append(f"{shown(rel)} fails on the patch and did not pass at the base commit either "
                             f"({out['baseline']}), so G6 does not count it as a defect of this patch"
                             + (f" ({out['said']})" if out.get("said") else ""))
@@ -1953,25 +2288,65 @@ def _one_line(text: object) -> str:
     return "".join(" " if ord(ch) < 32 or ord(ch) == 127 else ch for ch in str(text))
 
 
+def _report_evidence(runs: list[dict], gate: dict, *, g6_observed: bool = False) -> list[dict]:
+    """Attribute G6's own executions at the producer boundary, otherwise require matched gate receipts.
+
+    The internal review knows what it ran, including base runs and unsuccessful attempts that issue no receipt.
+    Caller-supplied records cannot establish observation with their own provenance flag. Gate verdicts continue
+    to require artifact-bound receipts independently of this report-only attribution.
+    """
+    matched = {one["receipt"] for one in gate.get("receipts") or []
+               if one.get("receipt_status") == "matched" and one.get("receipt")}
+    return [{**run, "evidence_status": "observed_by_g6" if g6_observed or run.get("receipt") in matched else "asserted"}
+            for run in runs]
+
+
 def _reply(change, evaluated, reasons, unknowns, runs, skipped, receipts, ran, gate, merge_reasons, artifact, claim,
            sources, started, follow_ups=(), listed=(), assumed=(), search=None, defects=(), prepared=None,
            adequacy=None, config=None, counts=None, roots=(), stopped=(), proposer=None, first_action="",
-           issuer_inputs=None, confirmed=None, neighbourhood=None) -> dict:
+           issuer_inputs=None, confirmed=None, neighbourhood=None, probe_notes=None, task="") -> dict:
     """The reply. ``first_action``: the next action that stands first for an insufficient-evidence outcome in place of
     the general one (the launch review's I6: a module the patch imports that is not installed here).
     ``issuer_inputs``: each stated check's SHA-256 and whether the patch wrote it, every other run that observed a
     stated check on the patch and the run again, for ``assessment.requirement_evidence``
     (``g6.harness.requirement_evidence``), the issuer's statement for each requirement beside the review's own reading."""
+    # Keep the historical positional arguments and no-investigation inputs exact. The optional
+    # review-only context travels beside issuer inputs, and is removed before issuance.
+    issuer_inputs = dict(issuer_inputs) if issuer_inputs is not None else None
+    investigation = issuer_inputs.pop("investigation", None) if issuer_inputs is not None else None
     from g6.harness import verification_search   # the completion report, in every reply
     # a repository's names reach these texts as they are; each is one line (the fresh review of the F1-F8 fix pass)
     from g6.harness.behaviour_question import caller_text
 
+    from g6.harness import authority, patch_report
+
+    def investigator_detail(text):
+        reading = next((r for r in investigation or () if r["detail"] == text), None)
+        return patch_report._investigator_text(text, reading)
+
+    investigator_questions = [r for r in investigation or () if r["disposition"] == "question" and any(
+        reason["stage"] == "evidence" and reason["code"] == r["code"] and reason["detail"] == r["detail"]
+        for reason in reasons)]
     reasons = [{**r, "detail": caller_text(r['detail'], literal=False)
-                if r['code'] in {CONFIRMED_FAILED, CONFIRMED_NOT_RUN} else _one_line(r["detail"])} for r in reasons]
+                if r['code'] in {CONFIRMED_FAILED, CONFIRMED_NOT_RUN} else investigator_detail(r["detail"])
+                if r["code"] in authority.DEFECT_CODES or r["code"].startswith("investigator_")
+                else _one_line(r["detail"])} for r in reasons]
     unknowns = [_one_line(text) for text in unknowns]
+    if investigation:
+        unknowns.extend(investigator_detail(r["detail"]) for r in investigation if r["disposition"] == "note")
     follow_ups, first_action = [_one_line(text) for text in follow_ups], _one_line(first_action)
-    evaluated = [{**req, **{key: _one_line(req[key]) for key in ("reason", "suggested_test")
+    evaluated = [{**req, **{key: investigator_detail(req[key]) if req.get("investigation_findings") else _one_line(req[key])
+                            for key in ("reason", "suggested_test")
                             if isinstance(req.get(key), str)}} for req in evaluated]
+    if investigation:   # why no stated check of a requirement whose abstention a probe lifted was independent
+        written, at_base = (issuer_inputs or {}).get("written"), at_base_observations(runs)
+        for req in evaluated:
+            if req.get("investigation_lift"):
+                stated = [c["id"] for c in req["checks"] if c.get("provenance", STATED) == STATED]
+                req["investigation_lift"] = {
+                    **req["investigation_lift"],
+                    "written_with_patch": [c for c in stated if callable(written) and written(c)],
+                    "passes_at_base_too": [c for c in stated if at_base.get(c) == "passed"]}
     stages = {r["stage"] for r in reasons}
     codes = {r["code"] for r in reasons}
     if "integrity" in stages:
@@ -1995,14 +2370,16 @@ def _reply(change, evaluated, reasons, unknowns, runs, skipped, receipts, ran, g
                    "repo_env": ran.get("repo_env"), "env_set_by_g6": ran.get("env_set_by_g6"),
                    "host_python_version": platform.python_version(), "platform": platform.platform()}
     # the envelope's evidence items are as they were before checks carried a provenance (in scope.checks_run)
+    runs = _report_evidence(runs, gate, g6_observed=True)
     evidence = [{"source": "g6.distill" if run.get("provenance") == "library" else "g6.workforce.repo_tests",
-                 "summary": f"tier {run['tier']}: {run['command']}: "
+                 "summary": f"tier {int(run['tier'])}: {run['command']}: "
                  f"{run['verdict']}"[:200], "authority": "host-observed", "artifact_digest": artifact,
                  "base_commit": change.base_commit,
                  "scope": "these test outcomes on this working tree; not complete correctness",
                  **{key: value for key, value in run.items() if key != "provenance"}} for run in runs]
     proposals, assumptions = _listed(listed, assumed)
     assessment = {
+        "evidence_status": "asserted",
         "outcome": outcome, "summary": summary, "reasons": reasons,
         "requirements": evaluated,
         "requirements_without_adequate_check": [r["id"] for r in evaluated if r["status"] == NOT_ESTABLISHED],
@@ -2010,7 +2387,8 @@ def _reply(change, evaluated, reasons, unknowns, runs, skipped, receipts, ran, g
         "scope": {"artifact_digest": artifact, "base_commit": change.base_commit, "changed_files": list(change.files),
                   "environment": environment, "checks_run": runs, "checks_skipped": skipped, "receipts": receipts,
                   "assumptions": assumptions,
-                  # the search configuration (protocol item 1): what ran besides the stated checks, and no model call
+                  # the search configuration (protocol item 1): what ran besides the stated checks,
+                  # with the number of model calls
                   "search": {**verification_search.shown_config(config or verification_search.search_config(None)),
                              **{"template_instances": 0, "proposed_checks": 0, "model_calls": 0, **(counts or {})}},
                   "import_roots": list(roots), "seconds": round(time.monotonic() - started, 3)},
@@ -2018,9 +2396,19 @@ def _reply(change, evaluated, reasons, unknowns, runs, skipped, receipts, ran, g
         "completion": verification_search.completion(evaluated, receipts, runs, skipped, list(defects), search,
                                                      artifact=artifact, base_commit=change.base_commit,
                                                      templates=prepared, adequacy=adequacy, stopped=stopped,
-                                                     proposals=proposer)}
+                                                     proposals=proposer, **({"investigation": investigator_questions}
+                                                                           if investigation else {}))}
     if neighbourhood is not None:
         assessment["completion"]["neighbourhood"] = neighbourhood
+    if investigation:
+        assessment["completion"]["investigation"] = investigation
+    if probe_notes is not None:
+        from g6.harness.model_free_probes import ProbeNotes
+
+        existing = assessment["completion"].get("probe_notes", {})
+        assessment["completion"]["probe_notes"] = ProbeNotes(
+            [*existing.get("readings", []), *probe_notes.get("readings", [])],
+            [*existing.get("not_reached", []), *probe_notes.get("not_reached", [])])
     if issuer_inputs is not None:   # the one authority's statement of each requirement (G6 0.3, slice 2)
         from g6.harness import requirement_evidence
         # the review's own integrity rule: a run it does not believe is no evidence for the issuer either
@@ -2048,12 +2436,26 @@ def _reply(change, evaluated, reasons, unknowns, runs, skipped, receipts, ran, g
                               "answer": {"option": one.option, "text": one.answer.text,
                                          "answered_by": one.answered_by, "answered_at": one.answer.answered_at,
                                          "identity": "recorded as given, not authenticated"},
-                              "check": found} for one, found in zip(standard.expectations, enforced, strict=True)],
+                              "check": {**found, "evidence_status": "observed_by_g6"}}
+                             for one, found in zip(standard.expectations, enforced, strict=True)],
             "evidence": requirement_evidence.confirmed_evidence(
                 standard, enforced, artifact=artifact, base_commit=change.base_commit, environment=confirmed_environment,
                 integrity=[r["code"] for r in reasons if r["stage"] == "integrity"])}
-    from g6.harness import patch_report   # A1: the readable report, derived from the fields above; it decides nothing
+    # A1: the readable report is derived from the fields above; it decides nothing.
+    # This internal producer records what G6 observed, including static readings,
+    # attempted activities and findings. Attribution follows schema positions, not
+    # the presence of test runs. It grants no gate or evidence-issuer authority.
+    from g6.harness.report_input import observation_records
+
+    observations = observation_records(assessment)
+    for observation in observations:
+        observation["evidence_status"] = "observed_by_g6"
+    assessment["evidence_status"] = "observed_by_g6" if observations else "asserted"
     assessment["card"] = patch_report.card(assessment, None)
+    from g6.harness import resolution
+
+    assessment["completion"]["follow_up"] = resolution.build(
+        assessment, repo=str(change.repo), task=task, _execution_findings=search.defects if search else None)
     assessment["report"] = patch_report.safe_render(assessment)
     card = warning_card(CODE, summary, next_actions[0])
     library_block = "library_defect_detected" in codes

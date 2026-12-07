@@ -80,7 +80,7 @@ class Runs:
         self.base, self.now, self.calls = base or CASES, now or PASSING, []
         monkeypatch.setattr(vs, "_run_check", self)
 
-    def __call__(self, change, placed, source, node, *, at_base, timeout_s, roots=()):
+    def __call__(self, change, placed, source, node, *, at_base, timeout_s, roots=(), deadline=None):
         self.calls.append(("base" if at_base else "patch", placed, source, timeout_s))
         # The parent rule (owner's ruling R4): a reviewer's test now also runs at the parent. With no parent stated for it,
         # it gives there what it gives on the patch, so a failing reviewer's test stays a finding, as these tests mean it.
@@ -285,7 +285,9 @@ def test_the_probes_never_reach_the_review_as_checks(world, monkeypatch):
     world.edit()
     world.advance()
     [asked] = world.reviewed
-    assert asked["requirements"] == [{"id": "task", "text": TASK, "checks": []}]
+    # LEAD NOTE 2026-12-02 (ruling W1B-R; w_specs/W1.md:15,31,68): the loop states no requirement of its own; the
+    # default preservation requirement is added inside review_patch, so the caller sends none.
+    assert asked["requirements"] == []
     assert not asked.get("proposed_checks") and not asked.get("template_instances")
 
 
@@ -372,8 +374,11 @@ def test_a_run_of_code_from_outside_its_copy_says_nothing_of_the_patch(world, mo
     Runs(monkeypatch, now=now)
     world.edit()
     step = world.advance()
-    assert step.action == loop.CONTINUE
-    assert "no longer run on your code" in step.text
+    # LEAD NOTE 2026-12-04 (rc-0.4.0 merge of wiring wave 2; owner ruling 2 of 2026-12-03, brief_wire_w2.md:14-17): only a
+    # reproduced defect blocks; a probe set that no longer runs is not sent back as a failure of the code, and the
+    # report claims no check of this turn.
+    assert step.action == loop.STOP
+    assert "**Checked:** nothing this turn" in step.text
 
 
 def test_a_file_that_is_no_test_file_or_declares_a_plugin_never_runs(world, monkeypatch):
@@ -482,6 +487,7 @@ def test_a_later_scout_is_skipped_when_the_hooks_time_is_spent(world, monkeypatc
 
 def test_a_scout_session_has_no_shell_no_hooks_no_servers_and_keeps_nothing(monkeypatch, tmp_path,
                                                                          accepted_cloud_dialog):
+    monkeypatch.setattr(keys, 'read', lambda: {'G6_LLM_PROVIDER': 'claude_code'})
     seen = {}
 
     def run(argv, stdin, cwd, files, env, timeout, name):
@@ -518,7 +524,7 @@ def test_a_scout_session_has_no_shell_no_hooks_no_servers_and_keeps_nothing(monk
     assert seen["settings"]["disableAllHooks"] is True
     assert "Read(~/.g6/**)" in seen["settings"]["permissions"]["deny"]
     assert seen["env"][loop.CHILD] == "1"
-    assert seen["cwd"] == tmp_path and seen["timeout"] == 30.0
+    assert seen["cwd"] == tmp_path and 0 < seen["timeout"] <= 30.0  # Preparation spends the send allowance.
     assert "G6_ALLOW_UNCONFINED" not in seen["env"]
 
 
@@ -870,8 +876,11 @@ def test_with_nothing_approved_the_report_says_plainly_how_to_turn_the_loop_on(w
     step = loop.advance(world.repo, TASK, world.base, world.session)
     # The owner's ruling R1 (2026-11-23; stop-exact-review 38628f4c): the model-free review runs, and its report ends
     # with what did not run and how to turn the loop on.
-    assert step.action == loop.STOP and "THE REVIEW" in step.note and "did not run" in step.note
-    assert f"{loop.CRITIC_LINE}=codex" in step.note and step.ending == "untested" and not step.code
+    # LEAD NOTE 2026-12-04 (rc-0.4.0 merge of wiring wave 2; owner ruling 1 of 2026-12-03, brief_wire_w2.md:8-13): the
+    # independent review is turned on by the person's one-time yes in the client's dialog, so the report names
+    # g6_cloud_grant where it named the key-file line.
+    assert step.action == loop.STOP and "THE REVIEW" in step.note and "No model reviewer ran" in step.note
+    assert "g6_cloud_grant" in step.note and step.ending == "untested" and not step.code
     assert not runs.calls
 
 
@@ -1088,7 +1097,9 @@ def test_the_reviewers_tests_never_reach_the_review_as_checks(world, monkeypatch
     world.advance(critic=critic)
     world.advance(critic=critic)
     [asked] = world.reviewed
-    assert asked["requirements"] == [{"id": "task", "text": TASK, "checks": []}]
+    # LEAD NOTE 2026-12-02 (ruling W1B-R; w_specs/W1.md:15,31,68): the caller sends no requirement; review_patch adds
+    # the default preservation requirement itself.
+    assert asked["requirements"] == []
     assert not asked.get("proposed_checks") and not asked.get("template_instances")
 
 
@@ -2097,9 +2108,9 @@ def test_a_patch_that_changes_during_the_final_review_earns_no_clean_end(world, 
     Reviewed(monkeypatch)
     real = loop._final_review
 
-    def edits(root, task, base) -> str:
+    def edits(root, task, base, **kw) -> str:   # LEAD NOTE: wave 5 passes session= when model-free probes are on
         world.edit(FIXED + "# changed during the final review\n")
-        return real(root, task, base)
+        return real(root, task, base, **kw)
 
     monkeypatch.setattr(loop, "_final_review", edits)
     world.edit()
@@ -2467,7 +2478,9 @@ def test_a_refused_run_is_armed_again_by_the_next_prompt(world, monkeypatch):
     monkeypatch.setattr(keys, "read", lambda: {})
     prompted(world, "fix double")
     world.edit()
-    assert "did not run" in stopped(world)["systemMessage"]
+    # LEAD NOTE 2026-12-04 (rc-0.4.0 merge of wiring wave 2; owner ruling 1 of 2026-12-03): wave 2's report says
+    # "No model reviewer ran" where it said the loop "did not run".
+    assert "No model reviewer ran" in stopped(world)["systemMessage"]
     critic = reviewer("none")
     approved(monkeypatch, critic)      # the person added the line the report named
     prompted(world, "I added the line")
@@ -3182,9 +3195,9 @@ def test_a_final_patch_that_cannot_be_read_still_leaves_the_runs_row(world, monk
     def gone(change):
         raise repo_tests.RepoRefused("G6_E_GIT_REPO_INVALID", "the repository went away")
 
-    def goes_away(root, task, base) -> str:
+    def goes_away(root, task, base, **kw) -> str:   # LEAD NOTE: wave 5 passes session= when model-free probes are on
         monkeypatch.setattr(repo_tests, "diff_text", gone)
-        return real(root, task, base)
+        return real(root, task, base, **kw)
 
     monkeypatch.setattr(loop, "_final_review", goes_away)
     world.edit()
@@ -3196,7 +3209,7 @@ def test_a_final_patch_that_cannot_be_read_still_leaves_the_runs_row(world, monk
 
 @pytest.mark.parametrize("failure", [KeyboardInterrupt, RuntimeError])
 def test_a_run_that_dies_in_its_final_review_already_owes_its_row(world, monkeypatch, failure):
-    def dies(*args):
+    def dies(*args, **kw):   # LEAD NOTE: wave 5 passes session= when model-free probes are on
         raise failure("the final review never came back")
 
     Reviewed(monkeypatch, "test_critic.py")
@@ -3349,6 +3362,9 @@ def test_a_refusal_a_killed_hook_left_names_no_cause_for_the_run_that_went_on(wo
     assert rows(world)[0]["cause"] == loop.UNCONFINED
     monkeypatch.setattr(loop, "_finish", real)
     monkeypatch.setattr(proposer, "boundary", lambda root: "")
+    # LEAD NOTE 2026-12-06: 50c392ae the refusal now runs the model-free review and records the patch's digest,
+    # so the same patch is not reviewed again; the run that goes on is on the agent's next edit
+    world.edit(FIXED + "# after the boundary came back\n")
     world.advance(critic=critic)
     [row] = rows(world)
     assert row["cause"] == cause, f"the final row kept the refusal's cause {row['cause']!r}"

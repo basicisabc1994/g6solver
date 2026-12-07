@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """g6-mcp — a stdio MCP server exposing G6's progressive discovery surface.
 
-70 tools: six discovery tools, ``g6_help``, ``g6_find``, ``g6_describe``, ``g6_invoke``, ``g6_components`` and ``g6_compose``;
+71 tools: six discovery tools, ``g6_help``, ``g6_find``, ``g6_describe``, ``g6_invoke``, ``g6_components`` and ``g6_compose``;
 ``g6_select``, the staged selector: checked next calls for the agent's situation, and a reroute after a refusal
 (``g6.mcp.selector``);
 ``g6_allowances`` for both providers' quota windows and advisory pacing (``g6.allowance``);
@@ -34,6 +34,7 @@ correct and delete what G6 recorded about its own review work, through files the
 ``g6_suggestion_decide`` asks the person to adopt, dismiss or reopen one suggestion G6 showed, and takes no decision
 itself; ``g6_feedback`` keeps feedback the person volunteers and, only if they opted in, may ask them one question a
 week in the client's dialog (``g6.mcp.workflow``).
+``g6_learning_history`` reads local check-result metadata and offers forgetting through the client's dialog.
 Twelve distillation routes (``g6.mcp.distill``): ``g6_failure_record`` records field failures;
 ``g6_distill_start`` and ``g6_distill_job`` manage training-only synthesis jobs; ``g6_library`` and
 ``g6_library_decide`` inspect methods and request library decisions; ``g6_self_model`` and ``g6_simulate``
@@ -44,10 +45,10 @@ Install
 with ``pip install "g6[mcp] @ git+https://github.com/basicisabc1994/g6solver"`` and register with ``claude mcp add g6 -- g6-mcp`` (or, for Codex,
 ``codex mcp add g6 -- g6-mcp``). There is no account, key or network service.
 
-An op that needs a model uses the one the person set in their key file (``G6_LLM_PROVIDER`` in ``~/.g6/.env``, for
-example ``claude_code``, their own Claude Code sign-in): ``g6_invoke`` builds it for each call and gives it only to a
-component that declares ``__g6_model__``. With none set, such an op says how to set one, and the agent can do that
-step itself and call the op that checks it.
+G6 uses the calling Claude Code / Codex sign-in by default when installed, then the other installed host, then
+plain code. A key-file ``G6_LLM_PROVIDER=none`` opts out; a different provider asks first.
+``g6_invoke`` resolves the model per call and gives it only to a component that declares ``__g6_model__``.
+With neither host installed, a model step says so; the agent can do that step and call its check.
 
 Ops a component marks sensitive (they run a program on your machine, reach the network or change it) are refused on
 this surface unless the person who runs the server lists them in ``G6_MCP_SENSITIVE``, a comma-separated list of
@@ -140,13 +141,25 @@ def describe_reply(component: str, *, allow_sensitive: frozenset[str] | None = N
     return reply_for_agent(info)
 
 
+def _semantic_reply(function):
+    # Keep Pydantic lazy until the owned entry installs its warning policy.
+    from functools import wraps
+
+    @wraps(function)
+    def observed(*args, **kwargs):
+        from g6.core.semantic import reply_scope
+        return reply_scope(function)(*args, **kwargs)
+    return observed
+
+
 @capture_stdout
+@_semantic_reply
 def invoke_reply(component: str, op: str, params_json: str = "{}", *, registry: Any = None,
                  allow_sensitive: frozenset[str] | None = None) -> dict[str, Any]:
     """The ``g6_invoke`` reply: the component's answer (or why there is none) inside the library envelope, through the
     checked call ``g6 invoke`` and ``g6.invoke`` share (``g6.core.door.invoke_checked``). A sensitive op runs only when
     ``allow_sensitive`` (by default ``G6_MCP_SENSITIVE``) lists it or its component. A component whose block takes a
-    model (``__g6_model__``) is given the one the person configured, built once for the call; with none configured,
+    model (``__g6_model__``) is given the calling host by default, resolved for this call; with no model available,
     nothing is passed."""
     from g6.core.door import allowed_sensitive, is_allowed as _allowed
     from g6.core.guidance_builders import blocked_reply, invoke_checked
@@ -226,6 +239,8 @@ def build_server(surface: Any = None) -> Any:
     register(server, Context)
     from g6.mcp import knowledge
     knowledge.register(server, Context)   # the Context Engine: the person's own folders, searched locally
+    from g6.mcp import learning_history
+    learning_history.register(server, Context)
 
     @server.tool()
     @public_tool
@@ -360,7 +375,9 @@ def _metaharness_tools(server: Any, surface: Any, context_type: Any) -> None:
         no requirement, and reads vacuous when the patch could not have broken it. Optional search: {"templates":
         false} runs free-form checks only; {"test_adequacy": true} also mutates the changed lines and reports how many
         mutants each requirement's stated checks killed and how many survived, which changes no outcome.
-        {"propose": true} has G6 ask the model you configured for G6 (G6_LLM_PROVIDER; none, no call) for checks:
+        With search absent, G6 asks its resolved model for checks (calling host by default; G6_LLM_PROVIDER=none
+        opts out), unless G6_DISABLE_LLM is set. Explicit search keeps its settings: {"propose": false}, or search
+        without propose, disables proposing; {"propose": true} opts in. Configuration:
         "proposer": "templates_first" (the default: template by template, then scenarios as questions, then free-form
         tests where no template applied) or "free_form" (free-form tests only), within "max_model_calls" (default
         10), "max_input_chars", "max_output_tokens" and "max_context_chars" per call, each holding for every request

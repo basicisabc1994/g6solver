@@ -28,3 +28,39 @@ validation/worked_examples/amendments/click-3678.patch efdaeb6b07a43d6268542270c
 # real path; each is the input its test needs, written plainly.
 tests/core/test_isolation_refusal_for_agent.py 05821cd4d217dbeac08a9d330a68b743d80d9e499f4149068d495d0c97dc0d0f windows-user-path
 tests/distill/test_research_runner_adversarial.py 34789d97e338f5c81c7e7bd0d6945770d7e907dc0c954d12898ace04868041b7 windows-user-path
+#
+# Investigator CI fixtures (owner ruling, 2026-12-03): synthetic placeholders, written plainly.
+# Synthetic Windows home paths exercise investigator masking; no real user name.
+tests/_review_pr32/test_f08_local_paths.py ccb0ac2b0b967a323e4d84aa1b4dda77815e41fbd6cf7f509d08d6989df6b06e windows-user-path
+# Synthetic Windows home paths exercise investigator masking; no real user name.
+tests/_review_pr32/test_f09_smaller_findings.py bcb0c7051b9f4d9bdb57e3c234b9ae8577338085c91da46dc023f89b1ed26af3 windows-user-path
+# Synthetic POSIX home paths exercise investigator masking; no real user name.
+tests/_review_pr32fu3/test_shapes.py 343b247d3b9e8143b4f252b125e9d75c048ebca2b87397fa8976e727c21ab983 posix-home-path
+# Synthetic POSIX home paths exercise investigator masking; no real user name.
+tests/_review_pr32fu3r4/test_path_gaps.py 929f95522a9c1859d8610f4a9882193dbb9c4ea55e543a565ba1a422f8116584 posix-home-path
+# Synthetic Windows home paths exercise investigator masking; no real user name.
+tests/_review_pr32fu3r4/test_path_gaps.py 929f95522a9c1859d8610f4a9882193dbb9c4ea55e543a565ba1a422f8116584 windows-user-path
+# Synthetic POSIX home paths exercise investigator masking; no real user name.
+tests/_review_pr32r3/test_r3_01_repo_root_scrub.py 7eff6097b9aeb61c54bbe32fd7aa7521026d8ea50aef226f22fbca25ee4bea1c posix-home-path
+# Synthetic POSIX home paths exercise investigator masking; no real user name.
+tests/_review_pr32r3/test_r3_09_pins_for_surviving_mutants.py a4e35b44d20402a6594f031ac574e7aaf590b21077693bf6d9e9ac831d5390f9 posix-home-path
+# Synthetic Windows home paths exercise investigator masking; no real user name.
+tests/_review_pr32r4/test_r4_01_refused_row_carries_absolute_path.py 170fc168f2cd12f618ee2a205cb0ff6c4a6586aa2cb8d0f60b6e318e554ed28b windows-user-path
+# Synthetic POSIX home paths exercise investigator masking; no real user name.
+tests/_review_pr32r4/test_r4_02_root_boundary_misses.py 4c0a3c899264cd2af438e1053bd0098ac16903b3392b54d577364d7d8bdf210e posix-home-path
+# Synthetic POSIX home paths exercise investigator masking; no real user name.
+tests/harness/test_investigator_fail_closed.py a16278561fd03b72c6c39ba7c47fa2b77ba6216e11870872e8ff0855226a00af posix-home-path
+# Synthetic Windows home paths exercise investigator masking; no real user name.
+tests/harness/test_investigator_fail_closed.py a16278561fd03b72c6c39ba7c47fa2b77ba6216e11870872e8ff0855226a00af windows-user-path
+# Synthetic POSIX home paths exercise investigator masking; no real user name.
+tests/harness/test_investigator_followup.py 3b668affe3d335070277a75d3e4d18e3d5d3f52cd422e88e8efb85ca1a98f6c9 posix-home-path
+# Synthetic POSIX home paths exercise investigator masking; no real user name.
+tests/harness/test_investigator_followup_masking.py d5152e94ee6260a715503cc501f409d86764535a02f9214e4f65d51faaf371f8 posix-home-path
+#
+# Placeholder paths, not a real user (rc-0.4.0, 2026-12-06): made-up accounts (a one-letter POSIX home, a non-ASCII
+# Windows account name, the 8.3 spelling of a CI runner profile, "someone") that each test needs as its input, written
+# plainly. Lead-added on the pattern of the entries above; the owner reviews this list with the release PR.
+tests/_review_pr31fu2/test_fu2_findings.py 8cea590f8f7ed0b9f6e25d49b62205ebe040c3ebcb39983d6deb1b3eca680cb4 posix-home-path
+tests/_review_reach2/test_reach2_setup.py 1cfc376e527136ab2011439ceacdbfb1d698e8c745edbe543df6d97ccbec9097 windows-user-path
+tests/_review_w1a/test_custody_findings.py 1a7ed898d047f8348345d7f8c1e45355b44f52ab1c3e5cf915b06abd5cff42e4 windows-user-path
+tests/_review_w3a/test_replay_authority.py 292096fccd98b79ede4f586d20a9a3c73bd31edf0d5ed9ae36da7aef30cca0c3 windows-user-path

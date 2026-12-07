@@ -148,16 +148,22 @@ class Routing:
                 threading.Thread.start = _thread_start
 
     @contextmanager
-    def stdout(self, target):
+    def _target(self, index, target):
         self.acquire()
-        token = self.local[0].set(target)
+        token = self.local[index].set(target)
         owners = _thread_owners.set((*_thread_owners.get(), self))
         try:
             yield
         finally:
             _thread_owners.reset(owners)
-            self.local[0].reset(token)
+            self.local[index].reset(token)
             self.release()
+
+    def stdout(self, target):
+        return self._target(0, target)
+
+    def stderr(self, target):
+        return self._target(1, target)
 
 
 def _start_thread(thread, *args, **kwargs):

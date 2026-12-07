@@ -219,14 +219,17 @@ RUN_SITES = {
     ("patch_review.py", "_at_base",
      "_execute_at_base(change, passing, timeout_s=max(1, _left(deadline)), **_rooted(roots))"): (
         "at the base commit, not on the patch: each check's negative control"),
+    # LEAD NOTE 2026-12-06: cc88b5f2 the replay runner now also hands each run to the session frame's
+    # check_observer (record review checks); the same run, still the runner of the replays above
     ("patch_review.py", "_execute", "repo_tests.run_before(replace(change, before=texts), roots=roots, "
-                                    "timeout_s=timeout_s, require_isolation=True)"): "the runner of the replays above",
+                                    "timeout_s=timeout_s, require_isolation=True, observer=check_observer)"): (
+        "the runner of the replays above"),
     ("patch_review.py", "_execute", "repo_tests.run(root, ids, roots=roots, timeout_s=timeout_s, receipt=True, "
                                     "require_isolation=True)"): "the runner of the in-place runs above",
     ("patch_review.py", "_execute_at_base", "repo_tests.run_at_base(change, ids, roots=roots, timeout_s=timeout_s, "
                                             "require_isolation=True)"): "the runner of the run at the base commit",
     ("verification_search.py", "_run_check", "repo_tests.run_at_base(change, [node], roots=roots, "
-                                             "timeout_s=timeout_s, overlay=overlay, require_isolation=True)"): (
+                                             "timeout_s=timeout_s, overlay=overlay, require_isolation=True, receipt=True)"): (
         "a proposed check at the base commit, not on the patch"),
     ("verification_search.py", "_run_check", "repo_tests._run(copy, [node], roots=(), timeout_s=timeout_s, "
                                              "network=False, copied=True, deadline=deadline, require_isolation=True, "
@@ -236,7 +239,7 @@ RUN_SITES = {
     ("verification_search.py", "_run_check", "repo_tests._run(copy, [node], roots=roots, timeout_s=timeout_s, "
                                              "network=False, copied=True, python=repo_tests.interpreter(change.repo), "
                                              "scratch_dir=copy.parent, deadline=deadline, require_isolation=True, "
-                                             "links=report)"): (
+                                             "links=report, receipt=True, _receipt_repository=change.repo)"): (
         "a proposed check's own code overlaid in a copy: never a stated check's bytes, so no stated node"),
     ("verification_search.py", "_run_mutant", "repo_tests._run(copy, ids, roots=roots, timeout_s=timeout_s, "
                                               "network=False, mutant=(rel, source), copied=True, "

@@ -129,7 +129,8 @@ def test_a_file_g6_cannot_read_as_one_block_is_left_alone(codex, content):
     events = []
     assert _setup("y", events) == 0
     _left_alone(codex, events, content)
-    assert not any(kind == "ask" for kind, _ in events)
+    # LEAD NOTE (rc040 tipfix, B8): setup's Codex hook offer (04fd8788) adds its own question, temporary file and reads; this test observes the AGENTS.md step alone.
+    assert not any(kind == "ask" and "AGENTS.md" in text for kind, text in events)
 
 
 def test_a_directory_named_agents_md_is_left_alone(codex):
@@ -172,15 +173,30 @@ def test_a_hard_linked_agents_md_is_left_alone(codex, tmp_path):
     assert os.path.samefile(dotfile, codex)
 
 
+def _refuse_agents_operation(codex, operation):
+    """Inject only AGENTS.md I/O failures, leaving installer state I/O real."""
+    import os
+
+    real = getattr(os, operation)
+
+    def refuse(*args, **kwargs):
+        paths = args[:2] if operation == "replace" else args[:1]
+        for value in paths:
+            path = Path(value)
+            if path == codex or (path.parent == codex.parent and path.name.startswith(".g6-agents-")):
+                raise PermissionError("the file is open elsewhere")
+        return real(*args, **kwargs)
+
+    return refuse
+
+
 def test_a_failed_write_leaves_the_file_and_no_temporary_file(codex, monkeypatch):
     import os
 
     codex.parent.mkdir(parents=True)
     codex.write_bytes(b"# Mine\n")
 
-    def refuse(*args, **kwargs):
-        raise PermissionError("the file is open elsewhere")
-    monkeypatch.setattr(os, "replace", refuse)
+    monkeypatch.setattr(os, "replace", _refuse_agents_operation(codex, "replace"))
     events = []
     assert _setup("y", events) == 0
     _left_alone(codex, events, b"# Mine\n")
@@ -197,9 +213,11 @@ def test_an_edit_saved_while_setup_waits_at_its_question_is_kept(codex):
     codex.write_bytes(b"# My rules\nUse tabs.\n")
     events = []
 
+    # LEAD NOTE (rc040 tipfix, B8): setup's Codex hook offer (04fd8788) adds its own question, temporary file and reads; this test observes the AGENTS.md step alone.
     def ask(prompt):
-        with open(codex, "ab") as stream:       # the person saves the file in their editor, then answers yes
-            stream.write(b"Never push to main.\n")
+        if "AGENTS.md" in prompt:
+            with open(codex, "ab") as stream:   # the person saves the file in their editor, then answers yes
+                stream.write(b"Never push to main.\n")
         return "y"
     parser = argparse.ArgumentParser()
     setup.add_arguments(parser)
@@ -231,9 +249,11 @@ def test_an_edit_saved_just_before_the_replace_is_kept(codex, monkeypatch, exist
         codex.write_bytes(b"# Mine\n")
     real = tempfile.mkstemp
 
+    # LEAD NOTE (rc040 tipfix, B8): setup's Codex hook offer (04fd8788) adds its own question, temporary file and reads; this test observes the AGENTS.md step alone.
     def mkstemp(*args, **kwargs):              # the person's save lands while G6 writes its temporary file
-        with open(codex, "ab") as stream:
-            stream.write(b"Saved meanwhile.\n")
+        if kwargs.get("prefix") == ".g6-agents-":
+            with open(codex, "ab") as stream:
+                stream.write(b"Saved meanwhile.\n")
         return real(*args, **kwargs)
     monkeypatch.setattr(tempfile, "mkstemp", mkstemp)
     events = []
@@ -348,7 +368,8 @@ def test_the_check_before_the_write_is_the_first_reads_check(codex, monkeypatch,
     if when == "just before the replace":
         _left_alone(codex, events, b"# Mine\n")
         assert "hard-linked" in " ".join(text for kind, text in events if kind == "say")
-    assert len(calls) == 3
+    # LEAD NOTE (rc040 tipfix, B8): setup's Codex hook offer (04fd8788) adds its own question, temporary file and reads; this test observes the AGENTS.md step alone.
+    assert len([target for target in calls if Path(target) == codex]) == 3
 
 
 def test_a_temporary_file_that_cannot_be_removed_is_named_and_setup_ends_normally(codex, monkeypatch):
@@ -357,10 +378,8 @@ def test_a_temporary_file_that_cannot_be_removed_is_named_and_setup_ends_normall
     codex.parent.mkdir(parents=True)
     codex.write_bytes(b"# Mine\n")
 
-    def refuse(*args, **kwargs):
-        raise PermissionError("the file is open elsewhere")
     for name in ("replace", "unlink", "remove"):     # Path.unlink calls os.unlink
-        monkeypatch.setattr(os, name, refuse)
+        monkeypatch.setattr(os, name, _refuse_agents_operation(codex, name))
     events = []
     assert _setup("y", events) == 0
     assert codex.read_bytes() == b"# Mine\n"
@@ -379,11 +398,16 @@ def test_a_read_only_temporary_file_is_removed(codex, monkeypatch):
 
     codex.parent.mkdir(parents=True)
     codex.write_bytes(b"# Mine\n")
-    monkeypatch.setattr(shutil, "copymode", lambda src, dst, **kw: os.chmod(dst, stat.S_IREAD))
+    copymode = shutil.copymode
 
-    def refuse(*args, **kwargs):
-        raise PermissionError("the file is open elsewhere")
-    monkeypatch.setattr(os, "replace", refuse)
+    def read_only_agents_temp(src, dst, **kwargs):
+        path = Path(dst)
+        if path.parent == codex.parent and path.name.startswith(".g6-agents-"):
+            return os.chmod(dst, stat.S_IREAD)
+        return copymode(src, dst, **kwargs)
+
+    monkeypatch.setattr(shutil, "copymode", read_only_agents_temp)
+    monkeypatch.setattr(os, "replace", _refuse_agents_operation(codex, "replace"))
     events = []
     try:
         assert _setup("y", events) == 0
@@ -404,7 +428,8 @@ def test_markers_inside_a_fenced_code_block_are_the_persons_text(codex, fence, c
     if fence.startswith(" "):
         # Follow-up repair 1 allows only column-zero opening fences; an indented fence is left for a by-hand edit.
         _left_alone(codex, events, original)
-        assert not any(kind == "ask" for kind, _ in events)
+        # LEAD NOTE (rc040 tipfix, B8): setup's Codex hook offer (04fd8788) adds its own question, temporary file and reads; this test observes the AGENTS.md step alone.
+        assert not any(kind == "ask" and "AGENTS.md" in text for kind, text in events)
         return
     assert codex.read_bytes() == original + b"\n" + BLOCK.encode() + b"\n"
     assert _setup("y", []) == 0 and codex.read_bytes() == original + b"\n" + BLOCK.encode() + b"\n"

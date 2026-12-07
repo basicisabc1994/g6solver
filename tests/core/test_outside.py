@@ -138,7 +138,10 @@ def test_programs_are_found_only_through_this_module() -> None:
     # One more finder, by the allowance change's ruling (f12561f): the status line's own lookup, beside this module so
     # that its wrapper stays light. It gives shutil.which a name joined to an absolute folder of PATH, so the current
     # folder is never searched. That one line, as written, is the whole exception; any other line there is a hit.
-    ruled = {"_allowance/programs.py": "if absolute(folder) and (found := shutil.which(os.path.join(folder, command))):"}
+    # LEAD NOTE (rc040 tipfix, A5): control_data's feature schema lists allowed values of a "language" field
+    # (4169791f). It names no program and starts nothing, so that one line, as written, is ruled out of the scan.
+    ruled = {"_allowance/programs.py": "if absolute(folder) and (found := shutil.which(os.path.join(folder, command))):",
+             "harness/control_data.py": '"language": ["python", "other"],'}
     hits = [f"{path.relative_to(root).as_posix()}:{number}" for path in sorted(root.rglob("*.py"))
             if path != Path(outside.__file__)
             for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1)

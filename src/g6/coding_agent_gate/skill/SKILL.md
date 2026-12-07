@@ -31,7 +31,7 @@ coded findings, and calls no model.
 ## Ops
 
 - `preflight`: check a task and a proposed action before acting; verdict `block`, `needs_review`, `needs_evidence` or `proceed_with_caution`.
-- `verify_answer`: check a drafted answer before reporting done; verdict `block`, `needs_review`, `revise` or `pass`.
+- `verify_answer`: check a drafted answer before reporting done; verdict `block`, `needs_review`, `revise`, `report_consistent` or `pass`.
 
 ## Reading the result
 
@@ -47,8 +47,8 @@ no `task` the op is refused with `G6_E_CODING_AGENT_GATE_TASK_REQUIRED`.
 - `proceed_with_caution`: act, with a targeted check of the risk the findings name.
 - `revise`: fix the draft. A claim needs `{"kind": "file", "ref": "<path>"}` for the file you read; a readiness word
   needs a passing run, and on your own evidence alone the answer must also say it is not independently checked.
-- `pass`: report it with its uncertainty. `block` and `needs_review` read `blocked-escalated`; every other verdict
-  reads `qualified-draft`; nothing here is `verified`.
+- `report_consistent` or `pass`: report it with its uncertainty. `block` and `needs_review` read `blocked-escalated`;
+  every other verdict reads `qualified-draft`; nothing here is `verified`.
 
 Evidence counts only with structure: `file` a path, `test` the command and its `exit_code`, `log` non-empty `output`,
 `diff` unified-diff `output` with an `@@` hunk (every diff's text is scanned, counted or not), `review` a `ref`
@@ -132,7 +132,7 @@ your own caller.
 {"task": "Fix the off-by-one in paginate()", "answer": "Changed range(n) to range(n + 1) in paginate(); the result is not independently checked beyond the run below.", "task_contract": "paginate(10, 3) returns 4 pages; existing tests stay green", "evidence": [{"kind": "file", "ref": "src/page.py"}, {"kind": "test", "ref": "pytest -q tests/test_page.py", "output": "3 passed", "exit_code": 0}], "claims": ["paginate() is in src/page.py"]}
 ```
 
-The reply is `pass`, `qualified-draft`, with `evidence_basis` `caller-declared`: no rule objected, and the evidence
+The reply is `report_consistent`, `qualified-draft`, with `evidence_basis` `caller-declared`: no rule objected, and the evidence
 is the caller's word.
 
 ```g6-example op=preflight
@@ -154,7 +154,7 @@ done = verify_answer(
     task_contract="paginate(10, 3) returns 4 pages; existing tests stay green",
     evidence=[Evidence("file", "src/page.py"), Evidence("test", "pytest -q tests/test_page.py", exit_code=0)],
 )
-assert (done.verdict, done.completion_state, done.evidence_basis) == ("pass", "qualified-draft", "caller-declared")
+assert (done.verdict, done.completion_state, done.evidence_basis) == ("report_consistent", "qualified-draft", "caller-declared")
 
 placeholder = verify_answer("Fix the off-by-one in paginate()", "Fixed. All tests pass.",
                             task_contract="paginate(10, 3) returns 4 pages", evidence=[Evidence("test", "none")])

@@ -104,7 +104,8 @@ def test_mcp_server_exposes_only_the_discovery_surface() -> None:
     # the discovery surface, plus the meta-harness tools added in its Phase 6 (META_HARNESS_PLAN.md; owner ruling Q10)
     # and its recovery tool (DECISIONS #27), the coding mission (``g6.mcp.mission``), the self-improvement loop's
     # controls (``g6.mcp.improve``) and G6 0.3's behaviour question (``g6.mcp.behaviour``)
-    assert set(tools) == {"g6_help", "g6_components", "g6_find", "g6_describe", "g6_invoke", "g6_compose", "g6_review_patch",
+    # LEAD NOTE (2026-12-05): g6_learning_history was added on purpose by eda2ed44 (consent declaration 3c374f2c)
+    assert set(tools) == {"g6_help", "g6_learning_history", "g6_components", "g6_find", "g6_describe", "g6_invoke", "g6_compose", "g6_review_patch",
                           "g6_review_until_clean", "g6_premortem", "g6_confirm_behaviour",
                           "g6_mission_create", "g6_mission_clarify", "g6_mission_confirm",
                           "g6_mission_submit", "g6_mission_status", "g6_mission_certificate",

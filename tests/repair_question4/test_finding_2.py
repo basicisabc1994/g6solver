@@ -7,6 +7,10 @@ from tests.repair_question2.helpers import REQUIREMENTS, TASK, repo, result, sta
 def test_error_in_later_control_keeps_confirmed_patch_failure(tmp_path, monkeypatch):
     root = repo(tmp_path)
     stated(monkeypatch)
+    # LEAD NOTE 2026-12-06: f86bd287 turned the model-free probes on by default; where their 2-second
+    # derivation finishes (CI runners) they run through the same mocked executor first (CI: [False, True, False, True]).
+    # This test counts the confirmed case's runs, so the probes are off here.
+    monkeypatch.setenv("G6_W1_MODEL_FREE_PROBES", "off")
     calls = []
 
     def run_check(change, placed, source, node, *, at_base, **kwargs):

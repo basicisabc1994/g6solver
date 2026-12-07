@@ -163,12 +163,17 @@ class IntentElicitor:
         # "anything but high" and "low to medium" name a level without choosing it: keep the words, not a guess
         if len(named) == 1 and not negated:
             return named[0]
+        floor = fallback
+        from g6.core import semantic
         assumptions.append(Assumption(
             statement=f"User's {field_label} answer (free text): {text}",
             confidence=0.6,
             source="explicit",
         ))
-        return fallback
+        if named or negated:
+            return fallback
+        return semantic.decide("level", json.dumps({"field": field_label, "answer": text}), floor,
+                               (*allowed, "unknown")).value
 
     @staticmethod
     def _list(value: object) -> list[str]:

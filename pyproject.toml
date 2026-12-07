@@ -191,6 +191,9 @@ forbidden_modules = ["g6.metaharness"]
 # g6.distill, the learning library, sits above this layer beside g6.mcp (deliberate since 64c4db67, 2026-11-18): it
 # imports the meta-harness's gate, evaluation and schema, each edge named below, and harness.library_review_gate
 # reaches its acceptance gate lazily. Moving those gate pieces below the layer is planned for 0.3.1 (KNOWN_LIMITS.md).
+# g6.harness.completion_loop imports g6.mcp.behaviour for the Stop review (since 50c392ae, 2026-12-03), and through it
+# g6.mcp.consent reaches the meta-harness; that one edge is named below. Moving reviewed, enforced, identity_of and
+# bound to a module that never reaches g6.mcp.consent is planned for 0.5.0 (KNOWN_LIMITS.md).
 ignore_imports = [
   "g6.cli -> g6.metaharness.surface",
   "g6.distill.acceptance_gate -> g6.metaharness.gate",
@@ -202,6 +205,7 @@ ignore_imports = [
   "g6.distill.meta.policy_gate -> g6.metaharness.schema",
   "g6.distill.meta.policy_gate -> g6.metaharness.select",
   "g6.distill.meta.policy_gate -> g6.metaharness.tick_rca",
+  "g6.harness.completion_loop -> g6.mcp.behaviour",
   "g6.harness.library_review_gate -> g6.distill.acceptance_gate",
 ]
 

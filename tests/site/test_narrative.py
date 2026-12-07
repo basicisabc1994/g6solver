@@ -41,16 +41,17 @@ def test_the_home_page_starts_from_the_problem_then_says_what_g6_is(client):
     hero = page.split('<header class="hero">', 1)[1].split("</header>", 1)[0]
     # owner, 2026-10-23 (feedback, the Gaddie pitch): the hero says what you can now do, the subheading names who it is
     # for and what G6 is, then the problem it answers
-    assert "Now you can<br>make AI agents<br>check their<br>own work." in hero and "G6 engineers itself" not in _text(hero)
+    assert "Now your<br>AI agents can<br>check their<br>own work." in hero and "G6 engineers itself" not in _text(hero)
     # owner, 2026-10-23: "way too long and way too wordy - pare this back aggressively": one subheading, nothing more
     ledes = re.findall(r'<p class="(lede[^"]*)">(.*?)</p>', hero, re.S)
     assert len(ledes) == 1 and "why" in ledes[0][0].split()
     sub = _text(ledes[0][1])
     # owner, 2026-10-29 (minimal launch): the subheading names the two clients and what ships, and keeps a limit
     assert sub.startswith("For developers using Claude Code and Codex")
-    # owner, 2026-10-30: it names the formal path, as what ships does it: a check against a model, with any
-    # counterexample replayed on the code, never a proof that the code is correct
-    assert "against a formal mathematical model" in sub and "replaying counterexamples on your code" in sub
+    # owner, 2026-12-05 (0.4.0 positioning; replaces the 2026-10-30 formal-path wording): the subheading names
+    # checks from outside the agent, a formal model among them, and both selling points as rules G6 follows
+    assert "checks the work from outside" in sub and "a formal model" in sub
+    assert "A defect counts only when it reproduces" in sub and "wins on held-out tasks" in sub
     assert "prove" not in sub and "verif" not in sub and len(sub.split()) <= 65
     order = [page.index(mark) for mark in ('class="hero"', "AI builds.<br>Evidence<br>decides.", 'id="loop"', 'id="limits"',
                                             'id="two-parts"', 'id="learning"', 'id="gives"', 'id="tests"')]

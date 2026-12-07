@@ -41,10 +41,24 @@ RELEASE = HERE / "amendments" / "2026-11-27" / "routing_release_skill_rebind.jso
 WF27 = HERE / "amendments" / "2026-11-27" / "routing_workflow_rebind.json"
 
 
+# Later semantic guidance changes only select; historical amendments bind its earlier digest.
+SEMANTIC = HERE / "amendments" / "2026-11-29" / "routing_semantic_select_rebind.json"
+REPAIR = HERE / "amendments/2026-11-30/routing_semantic_select_repair1.json"
+CONSENT_DISCOVER = HERE / "amendments/2026-12-05/routing_consent_discover_rebind.json"
+EVERY_ROUTE_REBIND = HERE / "amendments/2026-12-05/routing_every_route_rebind.json"
+
+
+def _before_semantic() -> dict:
+    return {**run.route_digests(),
+            **{route: row["before"] for route, row in freeze.read(EVERY_ROUTE_REBIND)["routes"].items()},
+            **{route: row["before"] for route, row in freeze.read(CONSENT_DISCOVER)["routes"].items()},
+            "select": freeze.read(SEMANTIC)["routes"]["select"]["before"]}
+
+
 def _before_question() -> dict:
     """Every route's digest as it stands, the question and workflow routes' as they stood before their 2026-11-26
     rebinds."""
-    return {**run.route_digests(), "question": freeze.read(QUESTION)["routes"]["question"]["before"],
+    return {**_before_semantic(), "question": freeze.read(QUESTION)["routes"]["question"]["before"],
             "workflow": freeze.read(WORKFLOW)["routes"]["workflow"]["before"],
             "review": freeze.read(REVIEW27)["routes"]["review"]["before"],
             run.EVERY_ROUTE: freeze.read(RELEASE)["routes"][run.EVERY_ROUTE]["before"]}
@@ -91,8 +105,13 @@ def test_every_route_is_bound_as_it_stands_and_no_task_changed():
     learn = freeze.read(LEARN)["routes"]
     # "review" is the release amendment's (RELEASE, below), which replaced REVIEW's
     assert run.load_tasks()["routes"] == {**now["routes"],
+                                          **{route: row["after"] for route, row in
+                                             freeze.read(CONSENT_DISCOVER)["routes"].items()},
+                                          "select": freeze.read(REPAIR)["routes"]["select"]["after"],
                                           **{route: row["after"] for route, row in learn.items()},
                                           "question": freeze.read(QUESTION)["routes"]["question"]["after"],
                                           "workflow": freeze.read(WF27)["routes"]["workflow"]["after"],
                                           "review": freeze.read(RELEASE)["routes"]["review"]["after"],
-                                          run.EVERY_ROUTE: freeze.read(RELEASE)["routes"][run.EVERY_ROUTE]["after"]}
+                                          run.EVERY_ROUTE: freeze.read(RELEASE)["routes"][run.EVERY_ROUTE]["after"],
+                                          **{route: row["after"] for route, row in
+                                             freeze.read(EVERY_ROUTE_REBIND)["routes"].items()}}

@@ -115,6 +115,8 @@ def test_every_reply_reader_bars_the_captured_admission(review_host, monkeypatch
                         "_reply", native)
     monkeypatch.setattr(host_models, "_run", running)
     if host == "session":
+        # Enroll only the tool-session cases; plain completions need no enrollment.
+        monkeypatch.setattr(host_models.key_file, "read", lambda: {"G6_LLM_PROVIDER": "claude_code"})
         session = ToolSession()
         usage.read_stops(session)
 

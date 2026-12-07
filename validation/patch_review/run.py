@@ -101,7 +101,7 @@ def run() -> dict:
                 result = review_patch(root, task="Return the sum for positive and negative integers.",
                                       requirements=requirements, claim="Addition returns the sum.",
                                       sources={"spec": "Addition returns the sum."},
-                                      expected_artifact_digest="outdated" if stale else "")
+                                      expected_artifact_digest="outdated" if stale else "", search={"propose": False})
             except Exception as exc:  # a tool error is counted, never dropped
                 error = f"{type(exc).__name__}: {exc}"
             found = row(name, acceptable, result, time.monotonic() - start, error=error, expected=expected)

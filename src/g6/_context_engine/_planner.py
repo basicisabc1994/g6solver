@@ -2,8 +2,8 @@
 """The search planner (design 12.4): choose routes by fixed priorities, track coverage against evidence needs
 declared before the search, and record the decision.
 
-``_``-prefixed, so it never registers as a component. Nothing here is learned. :func:`features_of` reads a query
-with regular expressions only and says ``None`` for what it cannot tell; :func:`plan` orders the routes by a fixed
+``_``-prefixed, so it never registers as a component. Nothing here is learned. :func:`features_of` uses the shared
+semantic reader with the original regular expressions as its floor; :func:`plan` orders the routes by a fixed
 rule in which every feature changes the order or what is admissible; :func:`run` executes inside limits fixed
 before the run and inside the access's scope (every read goes through the engine's own checks, so the planner
 cannot widen a grant), and returns a :class:`DecisionEvent`.
@@ -22,6 +22,7 @@ The decision log (``search_decisions.jsonl`` in the project's folder) keeps hash
 passage text and no passage ids. A log of chosen actions alone is not training data for a router.
 """
 from __future__ import annotations
+from g6.core.semantic import scoped
 
 from g6.core.decoder_limits import json_value as _decode_json
 
@@ -98,7 +99,7 @@ class DecisionEvent(_Record):
     stop_reason: Literal["needs_met", "no_new_passage", "budget", "refused", "unavailable"]
 
 
-def features_of(query: str) -> Features:
+def _floor_features_of(query: str) -> Features:
     """What the query's shape says, by regular expressions only. What a query is too short to tell is ``None``
     (unknown), never a guess."""
     words = _WORD.findall(query or "")
@@ -183,6 +184,7 @@ def _record(store: ProjectStore, public: dict[str, Any]) -> None:
         stream.write(json.dumps(public, sort_keys=True) + "\n")
 
 
+@scoped(budget=lambda *args, **kwargs: kwargs.get("limits", DEFAULT_LIMITS).model_calls)
 def run(acc: Access, query: str, needs: Sequence[str], *, limits: Limits = DEFAULT_LIMITS, top_k: int = 8,
         reformulate: Any = None, clock: Callable[[], datetime] = engine._utc,
         ) -> tuple[SearchResponse, DecisionEvent, tuple[cloud_consent.Source, ...]]:
@@ -190,10 +192,15 @@ def run(acc: Access, query: str, needs: Sequence[str], *, limits: Limits = DEFAU
     before the run. ``reformulate`` is a model caller, used only when ``limits.model_calls`` allows; see the module
     docstring."""
     from g6._context_engine import _dispatch, _graph
+    from g6.core import semantic
+
+    with semantic.use_request() as scope:
+        first_call = scope.calls
+        first_send = scope.sends
 
     started = time.monotonic()
     store = ProjectStore(acc.binding)
-    features = features_of(query)
+    features = _floor_features_of(query)
     if features.is_relation_question:
         _graph.ensure(store)   # derived on this machine from the indexed files; what a traversal returns is scoped
     generation = store.published()
@@ -213,7 +220,7 @@ def run(acc: Access, query: str, needs: Sequence[str], *, limits: Limits = DEFAU
     sources: dict[str, cloud_consent.Source] = {}
     path_sources: tuple[cloud_consent.Source, ...] = ()
     items: dict[str, dict[str, Any]] = {}
-    searches = model_calls = 0
+    searches = 0
     stop = "unavailable"
     asked: dict[str, Any] = {"query": query, "top_k": top_k, "routes": passage_routes}
     paths: list[dict[str, Any]] = []
@@ -244,20 +251,21 @@ def run(acc: Access, query: str, needs: Sequence[str], *, limits: Limits = DEFAU
         if not fresh or reformulate is None:
             stop = "no_new_passage"
             break
-        if model_calls >= limits.model_calls:
+        if scope.calls - first_call >= limits.model_calls:
             stop = "no_new_passage" if limits.model_calls == 0 else "budget"
             break
         open_needs = [n.text for n in declared if not _covered(n.text, list(items.values()))]
+        scope.calls += 1  # charged before the attempt, including a failed send
         try:   # the model's question depends on what was retrieved, so it is sent under those sources' consent
             with cloud_consent.request_sources(tuple(sources.values())):
                 reply = guard(reformulate).complete(REFORMULATE, json.dumps({"query": query, "unmet_needs": open_needs}),
                                                     max_tokens=400)
+                scope.sends += 1
         except Exception as exc:  # noqa: BLE001 - the consent refusal is told apart by its code; anything else is raised on
             if cloud_consent.REQUIRED not in str(exc):
                 raise
             stop = "refused"
             break
-        model_calls += 1
         proposal = _typed(reply)
         if proposal is None:
             stop = "no_new_passage"
@@ -307,7 +315,7 @@ def run(acc: Access, query: str, needs: Sequence[str], *, limits: Limits = DEFAU
         alternatives=alternatives, expected={name: EXPECTED[name] for name in chosen}, limits=limits,
         actual_rung={b.route: b.rung or b.backend for b in response.backends if b.state in ("answered", "partial")},
         contributions=_counted(kept),
-        costs={"searches": searches, "model_calls": model_calls, "seconds": round(time.monotonic() - started, 3),
+        costs={"searches": searches, "model_calls": scope.sends - first_send, "seconds": round(time.monotonic() - started, 3),
                "tokens": spent},
         stop_reason=stop)
     _record(store, {"at": now(), "query_sha256": sha256_hex(query), "features": features.model_dump(),
@@ -323,3 +331,49 @@ def run(acc: Access, query: str, needs: Sequence[str], *, limits: Limits = DEFAU
 
 __all__ = ["COVERAGE", "EXPECTED", "LOG", "PASSAGE_ROUTES", "DecisionEvent", "Features", "Limits", "Need",
            "admissible_routes", "features_of", "plan", "run"]
+
+
+@scoped
+def features_of(query: str) -> Features:
+    from g6.core import semantic
+    from pydantic import create_model
+    floor = _floor_features_of(query)
+    reply = create_model("QueryIntentReply", __config__=ConfigDict(extra="forbid", strict=True), value=(Features, ...))
+    reading = semantic.read(semantic.Question("query_intent", query or "", reply, lambda: floor, "choose"))
+    return reading.value
+
+
+def reformulation_of(text: str, caller: Any) -> dict[str, Any] | None:
+    from pydantic import Field, field_validator, model_validator
+    from g6.core import semantic
+
+    class Proposal(_Record):
+        query: str = Field(min_length=1, max_length=400)
+        routes: list[Literal["exact", "meaning", "structure"]] = Field(default_factory=list, max_length=3)
+        top_k: int = Field(default=8, ge=1, le=MAX_TOP_K)
+
+        @field_validator("query")
+        @classmethod
+        def nonblank(cls, value):
+            if not value.strip():
+                raise ValueError("a reformulation query must not be blank")
+            return value
+
+    class Reply(_Record):
+        value: Proposal | None = None
+        query: str | None = None
+        routes: list[Literal["exact", "meaning", "structure"]] = Field(default_factory=list, max_length=3)
+        top_k: int = Field(default=8, ge=1, le=MAX_TOP_K)
+
+        @model_validator(mode="after")
+        def one_layout(self):
+            if self.value is not None:
+                if self.query is not None or self.routes or self.top_k != 8:
+                    raise ValueError("ambiguous reformulation layouts")
+            else:
+                object.__setattr__(self, "value", Proposal(query=self.query, routes=self.routes, top_k=self.top_k))
+            return self
+
+    with semantic.use_request(llm=caller):
+        reading = semantic.read(semantic.Question("reformulation", text, Reply, lambda: None, "choose"))
+    return reading.value.model_dump() if reading.by != "floor" else None

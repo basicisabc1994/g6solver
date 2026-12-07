@@ -318,10 +318,25 @@ def scan(root: Path) -> dict[tuple[str, str], set[str]]:
 #: Every function the scan finds, classified. A row of the matrix (``ROWS``) for each that states something of a run;
 #: for the others, why what they read states nothing.
 CLASSIFIED = {
+    ("workforce/receipt_store.py", "lookup_learning"): "not a run report: reads a stored receipt's state only to "
+                                                      "keep learning readings that agree with it; gives no "
+                                                      "stated authority",
+    ("workforce/repo_tests.py", "_learning_binding"): "outcome learning's binding beside a receipt: the live "
+                                                      "reader's own result for each requested id",
+    ("harness/outcome_history.py", "_status"): "not a run report: a receipt's bound live reading, or a stored "
+                                               "observation receipt's own result, by verification_search's "
+                                               "evidence_class",
+    # LEAD NOTE 2026-12-04 (0.4.0 wave 4, ruling L5): the session frame's check_recorded writer, added by this wave.
+    ("harness/session_frame.py", "record_check"): "not a run report: the self-view's record of one run, the verdict "
+                                                  "from the one reader beside the runner's own completed, degraded "
+                                                  "and changed flags; decides no pass, failure or requirement",
     # the reader itself, and the producer
     ("workforce/repo_tests.py", "read_report"): "the one reader: decides every state from the whole report",
     ("workforce/repo_tests.py", "of"): "the reading's statement for a check, with whose code ran",
     ("workforce/repo_tests.py", "established"): "the one statement: the reading and whose code ran",
+    ("workforce/repo_tests.py", "changed_loaded"): "inside loading telemetry only; states no pass or failure",
+    ("workforce/repo_tests.py", "tests_change"): "requires the one statement and an observed changed module",
+    ("workforce/repo_tests.py", "selection_audit"): "words: named omissions and loading gaps; never support",
     ("workforce/repo_tests.py", "shadowed"): "whose code ran, for the files given",
     ("workforce/repo_tests.py", "loaded_from"): "whose code ran, for every Python file of the tree",
     ("workforce/repo_tests.py", "run_before"): "a replay's baseline",
@@ -337,6 +352,10 @@ CLASSIFIED = {
     ("workforce/coding.py", "advance"): "not a run report: a reconfiguration decision's record",
     ("workforce/coding.py", "repair_turn"): "not a run report: a reconfiguration decision's record",
     # the patch review
+    ("harness/review_evidence.py", "preservation_nodes"): "preservation binding: selects executed check identities "
+                                                       "from unchanged sources with captured machinery and "
+                                                       "phase-readable runs of the changed code; the issuer "
+                                                       "and base controls decide support",
     ("harness/patch_review.py", "_verdicts"): "the stated checks' run",
     ("harness/patch_review.py", "_assess"): "the stated checks' run",
     ("harness/patch_review.py", "_at_base"): "the run at the base commit as a control",
@@ -362,7 +381,9 @@ CLASSIFIED = {
     ("harness/patch_review.py", "infer"): "the coding gate's item for a run, which the gate counts as G6's own only "
                                           "through a stored receipt (a test receipt)",
     # the other harness readers
+    ("harness/model_free_probes.py", "work"): "a proposed check's run",
     ("harness/verification_search.py", "reading"): "a proposed check's run",
+    ("harness/investigator.py", "_run"): "a proposed check's run",
     ("harness/verification_search.py", "read"): "a proposed check's run",
     ("harness/verification_search.py", "measure_adequacy"): "test adequacy: counts of mutants for the report only, "
                                                             "never an outcome; ruled outside this change",
@@ -394,6 +415,12 @@ CLASSIFIED = {
                                                         "loaded_complete only withholds a repair pass",
     ("harness/workflow/evidence.py", "review_data"): "not a run report: the reply's checks_run records; a False "
                                                      "loaded_complete only withholds card counts",
+    # LEAD NOTE (rc040 tipfix): 0.4.0's patch_report imports repo_tests.MAX_DERIVED, so the scan now reads it; each
+    # function below calls patch_report's own _observed, which reads the reply's evidence_status, not a run report.
+    **{("harness/patch_report.py", name): "not a run report: the report renderer's own _observed reads the reply's "
+                                          "evidence_status"
+       for name in ("_at_base", "_confirmed", "_findings", "_headline", "_loop_lines", "_proposed", "_review_lines",
+                    "_review_record_lines", "_set_lines", "_shown", "_steps")},
 }
 
 

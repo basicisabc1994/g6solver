@@ -18,6 +18,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from g6.core.ai_block import AIBlock
 from g6.core.maturity import component_maturity
 from g6.core.result import Result
+from g6.core.skills import skill_examples, skill_text
 from g6.optimisation.combinatorial import solve_job_shop, solve_knapsack
 from g6.optimisation.engine import DEFAULT_TIME_LIMIT_S
 from g6.optimisation.networks import solve_assignment, solve_max_flow, solve_min_cost_flow, solve_routing
@@ -46,10 +47,11 @@ _OPS: dict[str, str] = {
                 "infeasible (the least-violation programme's duals bound its violation above zero) or unbounded (a "
                 "feasible point and an improving ray), each checked by G6",
     "solve_mip": f"solve_mip({_LINEAR}): a mixed-integer programme on SCIP; the answer checked, with the solver's "
-                 "bound and gap",
+                 "bound and gap; staff roster binary assignments, shift coverage, availability and overtime cost",
     "solve_cp": "solve_cp(variables with finite integer bounds, constraints and objective with integer coefficients, "
                 "all_different=[[variable, ...]], sense, time_limit): a constraint model on CP-SAT, checked exactly; "
-                "with no objective, any solution",
+                "with no objective, any solution; make a weekly staff roster: each shift needs people, max shifts, "
+                "no two shifts in a row, respect availability, minimise overtime cost",
     "solve_knapsack": "solve_knapsack(values=[...], weights=[...] or [[...] per dimension], capacities=[per dimension], "
                       "time_limit): the most valuable items that fit, checked",
     "solve_job_shop": "solve_job_shop(jobs=[[{machine, duration}, ...] per job], time_limit): each job's tasks in "
@@ -161,7 +163,8 @@ class OptimisationBlock(AIBlock[OptimisationInput, dict, dict]):
         if data.op == "ops":
             return Result.ok({"component": self.name, "op": "ops", "ops": list(_OPS)})
         if data.op == "help":
-            return Result.ok({"component": self.name, "op": "help", "help": list(_OPS.values())})
+            return Result.ok({"component": self.name, "op": "help", "help": list(_OPS.values()),
+                              "examples": dict(skill_examples(skill_text("optimisation") or ""))})
         result = _RUN[data.op](data)
         return Result.ok({"component": self.name, "op": data.op, **result.model_dump(mode="json")})
 

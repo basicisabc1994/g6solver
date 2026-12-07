@@ -55,8 +55,9 @@ None. Each must-close finding on code that ships was closed before the tag:
 - `platform-trusted-host`: Local settings assume a trusted host. An agent with the account's unrestricted shell can
   change G6's settings, state and hooks.
 
-## Patch review and behaviour checks (18)
+## Patch review and behaviour checks (20)
 
+- After exact masking, a field is withheld whole for (a) drive roots; (b) two or more separators followed by a non-separator, non-space character only at field start or after whitespace, one of `,;:([{<"'=|`, or `file:` (never after a letter, digit, `.`, `_` or `-`, and excluding non-file URL schemes); (c) residual `file:` text except prefixes before `[LOCAL PATH]` containing only separators (`/`, `\`, `%2f`, `%5c`, any case) and optionally `localhost` (any case) followed by separators, including when exact masking consumes the slash after `//localhost`; and (d) single-separator rooted paths whose first k components, compared case-folded on raw and decoded views, equal the first k components of a masking root after its drive or UNC anchor, where k = min(2, number of the root's components). The exact masking pass allows 128 * (n + 1) charged units for a field of length n. Exhausting that allowance replaces the whole field with WITHHELD_FIELD, even when no residual rooted path is present.
 - `limit-environmental-failure`: A stated check that fails for a reason of the computer, not of the patch (such as git
   that cannot run inside the sandbox), is reported as `defect_detected`. The reply quotes the failure's own line as
   data, and no outcome is decided from it. A separate outcome is planned for 0.3.1.
@@ -89,6 +90,9 @@ None. Each must-close finding on code that ships was closed before the tag:
 - `limit-receipt-path-tail`: G6 issues no test receipt when a module loaded from outside the repository has the same
   name as a file in it, such as a folder named like a standard-library or installed module. G6 matches the two by
   the end of their paths. The run then counts as caller-declared, never as observed by G6. This fails safe.
+- `review-lpfu3#1`: When pytest's root is a folder below the repository, a learning receipt records the requested
+  node with the root's prefix and the collected node without it, so G6 learns nothing from that honest passing
+  reading. This fails safe: a reading is lost, never invented.
 - `rc030-mustclose#B1`: The coding gate's `verify_answer` can return the verdict `pass` on a test run the caller
   reports. That pass is `qualified-draft` with the evidence basis `caller-declared`, never a result G6 observed.
 - `rc030-mustclose#B3`: Requirement evidence takes the run, control and reference positions it is handed, without a
@@ -100,8 +104,14 @@ None. Each must-close finding on code that ships was closed before the tag:
   them alone. Every such case gives a non-pass, and both come from the process under test.
 - `rc030-mustclose#B6`: A caller's proposed check may take an id in the `g6p-` namespace G6's own proposer uses, so
   the two can be attributed to each other. Proposed checks never pass a requirement.
+- `limit-report-selected-tests-by-text`: The patch report lists a review unknown under "Selected tests" when its
+  text contains "selected files did not load" or "loading unknown; not counted"
+  (src/g6/harness/patch_report.py:740-741). An unknown can hold a check id, so a check whose id holds those words is
+  listed there too: the unknown "extra test tests/test_a.py::test_x[selected files did not load] did not run to a
+  pass: failed" was. The search only chooses which lines the report shows, each inside a code span; no outcome, state
+  or decided field reads it. A structured field for the selection audit replaces the search in 0.5.0.
 
-## Completion loop and self-improvement loop (25)
+## Completion loop and self-improvement loop (26)
 
 - `review-l4#3`: Through the plain Codex caller, a Codex usage limit during confirmation ends as a failed case and
   can spend an evaluation. The loop's watched Codex reads the limit and waits.
@@ -147,8 +157,14 @@ None. Each must-close finding on code that ships was closed before the tag:
   the dot, can make the mutation check read the wrong file version. (repair landed, not re-checked)
 - `limit-record-tuple`: A test-run record handed to the reviewer loop in memory with a tuple where JSON has a list
   reads as valid; records that arrive as JSON cannot carry one.
+- `limit-import-contract-stop-review`: Since 0.4.0's Stop review (50c392ae), the completion loop imports
+  g6.mcp.behaviour for reviewed, enforced, identity_of and bound, and through it g6.mcp.consent, which imports the
+  meta-harness (g6.metaharness.schema and g6.metaharness.api). That is one named exception to the import-layer contract
+  "the meta-harness is a layer on top". No behaviour depends on it: the Stop review calls only reviewed, and
+  g6.mcp.consent is imported inside confirm, which the Stop review never calls. The fix, moving those four functions to
+  a module that never reaches g6.mcp.consent, is planned for 0.5.0.
 
-## Stopping and starting the loop (6)
+## Stopping and starting the loop (7)
 
 - `review-cfufu2r1#1`: A stop reason that cannot be written can abort every stop write and leave the start live.
   (repair landed, not re-checked)
@@ -161,6 +177,11 @@ None. Each must-close finding on code that ships was closed before the tag:
   be stopped over MCP. Write its `STOP` file locally instead.
 - `rc030-mustclose#stop-rereview`: Once the Stop hook's default model-free review has checked a patch, adding the
   reviewer line to the key file does not review that same patch again; the reviewer loop starts with the next change.
+- `limit-stop-rereview-after-boundary`: Where no operating-system boundary can confine tests, the Stop hook's
+  review still records the patch it read (src/g6/harness/completion_loop.py:2068). If the boundary returns in the
+  same session, the next Stop on that unchanged patch answers that a review of this session already read it
+  (:2053), so it is not reviewed again; a review starts with the next change. Checked in the code; no run with a
+  boundary lost and regained was made.
 
 ## Consent and cloud model calls (10)
 
@@ -265,7 +286,7 @@ All but the last are (repair landed, not re-checked).
 - `review-rfu4#1`: A saved context pack nested deeper than the JSON decoder allows is not used, but the reply gives
   a plain decoding error instead of G6's usual refusal code.
 
-## Workflow record, on by default (14)
+## Workflow record, on by default (19)
 
 The record is on by default; `G6_WORKFLOW_RECORD=off`, set where the server is registered, turns it off. Its view in
 review replies stays off unless the person names a level in `G6_WORKFLOW_VIEW` or sets `G6_WORKFLOW_RECORD=on`.
@@ -294,6 +315,28 @@ review replies stays off unless the person names a level in `G6_WORKFLOW_VIEW` o
   and gives no counts. It fails closed: nothing is shared.
 - `limit-card-collection-repair`: A repair that changes a product value from which a test's own parameters are
   built at collection counts as a new check, not a repair, so the card at done reports fewer repairs than were made.
+- `review-w4b4#1`: If two prompt hooks of one session overlap and the older one binds last, the session's current
+  task points at the older task, so later MCP review entries are recorded under it. Clients that handle one prompt at
+  a time do not overlap their prompt hooks.
+- `review-w4b4#2`: A Stop that asks for a repair in a session with no accepted prompt binds the transcript's last
+  prompt as the task, so later MCP review entries are recorded under a task no prompt hook accepted.
+- `review-w4b4#3`: A `metaharness_job` call whose `job_id` is not a string makes the workflow observer raise before
+  the tool's own argument check, so the client gets an internal error instead of `G6_E_INPUT_VALIDATION`. Nothing
+  runs.
+- `review-lcfu2r4#R4-2`: Deleting a project whose pre-upgrade record holds only receipts removes that folder, yet the
+  reply says `removed: 0` and "Nothing was deleted." It says less was deleted, never more.
+- `limit-session-observation-signals`: The session record treats any failure of an observation as missing data
+  (b868fca2, 46c2178f, e4dc0454), and four of its handlers can catch an operator stop or a failed process cleanup
+  raised inside the observation itself (src/g6/harness/session_frame.py): `bound` (:281) and `bind` (:345), which
+  each run one git command, `rev-parse --show-toplevel`, for the repository's top folder; `turn_close` (:587), whose
+  changed-file count from the Stop hook (src/g6/harness/completion_hook.py:468) lists the change with several git
+  commands; and the allowance probe `_observation_allowed` (:64). Each git command runs in its own process window.
+  Checked in the code: the work's next checkpoint raises the signal again, because a stop is read again from its
+  control, an expired allowance stays expired, and a failed cleanup stays on its window, is copied to an enclosing
+  window when there is one, and is raised by that window's next checkpoint. Not checked: whether the hook and MCP
+  callers of `bind`, `bound` and `turn_close` run inside such an enclosing window (without one, a failed cleanup in
+  their git commands is kept nowhere), a stop control that could not be read once and then reads again, and any
+  end-to-end run. A hardening review is planned for 0.5.0.
 
 ## Tool routing, the skill and the routing instrument (27)
 
@@ -536,3 +579,20 @@ code:
 
 `review-hafx4#2` was found in the study's packing code, and the same device-name rule is in G6's shipped path check,
 so it has its own entry under "Paths and storage".
+
+## Clarity reports: the test method that checks the report (#68, ended at its review limit)
+
+These are limits of the test code that reads G6's rendered report (`tests/harness/test_asserted_report.py`), not of
+the report. Each is held by a strict expected failure in `tests/_review_clarityfu2r4/` until it is fixed.
+
+- **A run name that ends in an assertion prefix** is read as that prefix's completion, so the extracted name is cut
+  short and the inventory misses it. `review-clarityfu2r4#F2`.
+- **The fixed explanations for `crashed` and `run_inconsistent`** can be removed without the check noticing, because the
+  generic observed-verdict branch admits the bare verdict. The renderer always writes the explanations.
+  `review-clarityfu2r4#F4`.
+- **Two changed-line mutants** (prefix-only and section-only continuation checks) survive the committed controls.
+  `review-clarityfu2r4#F5`.
+
+Two must-close findings from the same review were fixed by its follow-up (PR #70), which is part of this release: a
+wrong field label standing in for isolation (`#F1`) and repair 3's rejection of separately attributed extensions
+(`#F3`). They are not limits of 0.4.0.

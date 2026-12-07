@@ -121,6 +121,8 @@ way and starts no other.
 
 ## How to run
 
+Before each trial, set `G6_LLM_PROVIDER` in the key file to the client being trialled (`codex` or `claude_code`).
+
     python validation/routing/run.py run --client codex --cohort development --out <folder>
     python validation/routing/run.py score --client codex --cohort development --out <folder>
 

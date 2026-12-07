@@ -21,7 +21,7 @@ and Appendix A (gates 1 and 5).
 
 ## Global Constraints
 
-- **Status line, verbatim, wherever a new or changed file states G6's status:** "Early alpha. Individual capabilities have
+- **Status line, verbatim, wherever a new or changed file states G6's status:** "Beta. Individual capabilities have
   been tested; general application-level improvements have not yet been established."
 - **Wording:** never "verified" of a patch or of G6; never "experimental" (DECISIONS #36); results are "worked
   examples", never "proof of concept". Every new block is `@component_maturity("beta", reason=...)`; no module-level

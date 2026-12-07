@@ -61,7 +61,7 @@ def assert_inventory(source, expected, only=None):
 
 def test_every_return_path_is_named_and_an_unnamed_branch_fails():
     root = Path(__file__).resolve().parents[2]
-    inventory = json.loads(Path(__file__).with_name('reply_paths.json').read_text())
+    inventory = json.loads(Path(__file__).with_name('reply_paths.json').read_text(encoding='utf-8'))
     for path, expected in inventory.items():
         only = ({'reviewed', 'bound'} if path.endswith('/behaviour.py') else
                 {'g6_review_patch'} if path.endswith('/__init__.py') else None)
@@ -187,13 +187,21 @@ def test_report_error_return_and_all_outcome_renderers(tmp_path, monkeypatch, te
     root = repo(tmp_path)
     stated(monkeypatch)
     monkeypatch.setattr(patch_review, 'uuid', SimpleNamespace(uuid4=lambda: UUID(int=1)))
-    reply = patch_review.review_patch(root, task=TASK, requirements=REQUIREMENTS)
+    # LEAD NOTE 2026-12-04 (rc-0.4.0): since the proposer default (PR #30), a review called with no search setting
+    # records the proposer stage, which the frozen renderer predates; the proposer is turned off, as a person may.
+    reply = patch_review.review_patch(root, task=TASK, requirements=REQUIREMENTS, search={"propose": False})
     assessment = reply['assessment']
     for outcome in patch_report.OUTCOMES:
         one = copy.deepcopy(assessment)
         one.update(outcome=outcome, summary=text, unknowns=[text], next_actions=[text])
+        # x-touched's complete named ledger now belongs to the renderer, derived from the fields too.
+        rendered = patch_report.safe_render(one)
+        selected = ("\n\nSelected tests (static imports; dynamic imports, plugins and importlib are not seen; "
+                    "safety ceiling 10000 files to bound process overhead):\n"
+                    "- `test_calc.py (imports distance 1, names)`")
+        assert rendered.endswith(selected)
         # rc030-card: the frozen renderer predates the card block and the unlabelled-finding suffix.
-        same(_without_card(patch_report.safe_render(one)), renderer_68ca0eb.safe_render(one))
+        same(_without_card(rendered.removesuffix(selected)), renderer_68ca0eb.safe_render(one))
     monkeypatch.setattr(patch_report, 'render', lambda _: (_ for _ in ()).throw(ValueError(text)))
     monkeypatch.setattr(renderer_68ca0eb, 'render', patch_report.render)
     same(patch_report.safe_render(assessment), renderer_68ca0eb.safe_render(assessment))
@@ -269,6 +277,11 @@ def test_combined_check_validation_returns_keep_historical_text(monkeypatch, bra
 @pytest.mark.parametrize('text', TEXTS)
 def test_full_reply_and_report_each_outcome_keep_every_text_leaf(tmp_path, monkeypatch, text):
     from tests.repair_question2.helpers import REQUIREMENTS, TASK, repo, stated
+    # W5-1/W5-2: compare historical leaves with probes explicitly off and the
+    # additive advisory builder empty. test_resolution_wiring covers those calls.
+    from g6.harness import resolution
+    monkeypatch.setenv('G6_W1_MODEL_FREE_PROBES', 'off')
+    monkeypatch.setattr(resolution, 'build', lambda *a, **k: [])
     root = repo(tmp_path)
     stated(monkeypatch)
     captured = []
@@ -280,7 +293,8 @@ def test_full_reply_and_report_each_outcome_keep_every_text_leaf(tmp_path, monke
         return original(*a, **k)
     monkeypatch.setattr(patch_review, '_reply', capture)
     monkeypatch.setattr(patch_review, 'uuid', SimpleNamespace(uuid4=lambda: UUID(int=1)))
-    patch_review.review_patch(root, task=TASK, requirements=REQUIREMENTS)
+    # LEAD NOTE 2026-12-04 (rc-0.4.0): the proposer is turned off, as above; the frozen producer predates its stage.
+    patch_review.review_patch(root, task=TASK, requirements=REQUIREMENTS, search={"propose": False})
     # The report states the seconds since the review started, to a tenth: both renders read one fixed instant,
     # as they share one request-ID source. The seconds text stays compared.
     instant = captured[-1].arguments['started'] + 1.0
@@ -298,10 +312,26 @@ def test_full_reply_and_report_each_outcome_keep_every_text_leaf(tmp_path, monke
             old.setattr(patch_report, 'render', renderer_68ca0eb.render)
             historical = dict(bound.arguments)
             historical.pop("neighbourhood", None)
+            historical.pop("task", None)  # W5-2: new builder input; the frozen producer has no advisory calls.
+            # W5-1: explicitly off above, so no probe_notes go to the frozen producer.
+            assert historical.pop("probe_notes", None) is None
             expected = frozen(review_entry_68ca0eb._reply, patch_review)(**historical)
         actual = copy.deepcopy(actual)
         actual["assessment"]["completion"].pop("neighbourhood", None)
+        assert actual["assessment"]["completion"].pop("follow_up") == []  # W5-2 additive field only.
+        # x-touched adds a complete, named ledger; assert it before comparing every historical text leaf.
+        selected = ("\n\nSelected tests (static imports; dynamic imports, plugins and importlib are not seen; "
+                    "safety ceiling 10000 files to bound process overhead):\n"
+                    "- `test_calc.py (imports distance 1, names)`")
+        assert actual["assessment"]["report"].endswith(selected)
+        actual["assessment"]["report"] = actual["assessment"]["report"].removesuffix(selected)
         # rc030-card: the frozen producer predates the card field and the card block in the report.
         actual["assessment"].pop("card")
         actual["assessment"]["report"] = _without_card(actual["assessment"]["report"])
+        # LEAD NOTE 2026-12-02 (ruling CL-1, clarity port P3): renew the frozen producer's expectation with the explicit observation leaves.
+        from g6.harness.report_input import observation_records
+        expected["assessment"]["evidence_status"] = "observed_by_g6"
+        for record in [*expected["evidence"], *observation_records(expected["assessment"])]:
+            record["evidence_status"] = "observed_by_g6"
+        # LEAD NOTE 2026-12-02 (ruling CL-1, clarity port P3): compare every leaf, including the new observation labels.
         same(actual, expected)

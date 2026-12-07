@@ -466,6 +466,18 @@ PLACES.update({("harness/patch_report.py", function, expression): CARD_RECORD fo
     ("card", "evidence.digest(e)"),
     ("card", "evidence.sha256(raw_base) == one.get('baseline_sha256')"),
     ("card_lines", "f-string: code(checked['base'][:12])"))})
+# Authority repair 1 (PR #35): the investigator's findings are shown with their run's result and receipt.
+INVESTIGATOR_RUN = ("an investigator run's result state (passed or failed) or its receipt id, shown as text: not a "
+                    "value a probe returned")
+PLACES.update({("harness/patch_report.py", "_findings", expression): INVESTIGATOR_RUN for expression in (
+    "f-string: code(reproduction.get('base', ''))", "f-string: code(reproduction.get('patch', ''))",
+    "f-string: code(receipts.get('base', ''))", "f-string: code(receipts.get('patch', ''))")})
+# LEAD NOTE 2026-12-06: b4809a5d _investigated (the Stop report's Investigated part) shows each probe's run
+# state at base and on the patch, the investigator's ProbeResult.base/patch that G6's own run set (passed, failed,
+# error, not_run), as _findings shows its reproduction's: never a value a probe returned.
+PLACES.update({("harness/patch_report.py", "_investigated", expression):
+               "LEAD NOTE 2026-12-06: b4809a5d " + INVESTIGATOR_RUN for expression in (
+    "f-string: code('base ' + str(r.get('base')), 40)", "f-string: code('patch ' + str(r.get('patch')), 40)")})
 
 
 def test_every_place_the_slice_handles_an_outcome_goes_through_the_one_encoding():

@@ -54,8 +54,12 @@ def test_every_literal_completion_file_producer_is_in_the_inventory():
                  and isinstance(node.value, str) and node.value in ('task.json', 'state.json', 'report.md')}
         if names:
             found[path.relative_to(root).as_posix()] = names
-    assert found == {'harness/completion_hook.py': {'task.json'},
+    # LEAD NOTE 2026-12-06: bc07b0fe the Stop hook asks only whether the run's state.json exists before it adds
+    # the consent notice (completion_hook.py `(run / "state.json").is_file()`); it reads and writes none of it.
+    assert found == {'harness/completion_hook.py': {'task.json', 'state.json'},
                      'harness/completion_loop.py': {'state.json', 'report.md'},
+                     # The Codex adapter names the shared report path in systemMessage; it writes and reads no report.
+                     'harness/codex_hooks.py': {'report.md'},
                      'mcp/review_loop.py': {'task.json'},
                      'integrations/hat_orchestrator/state.py': {'state.json'},
                      # 018b67b (section 17 S2): ``_report_ref`` writes nothing and reads report.md only to put its
@@ -63,4 +67,8 @@ def test_every_literal_completion_file_producer_is_in_the_inventory():
                      'harness/workflow/adapters.py': {'report.md'},
                      # 61e71811: self-rectification intake reads the reports of G6's own review loops
                      # (review-*/.review/report.md) for their findings; it writes no completion file.
-                     'distill/findings.py': {'report.md'}}
+                     'distill/findings.py': {'report.md'},
+                     # LEAD NOTE 2026-12-04 (rc-0.4.0 merge of #66): the model-free probes write their own report.md
+                     # under <session>/model_free_probes/<artifact>/, contained in the session and pinned by a sha256
+                     # receipt; it is not the loop's shared report.md, which completion_loop.py still owns.
+                     'harness/model_free_probes.py': {'report.md'}}

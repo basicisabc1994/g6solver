@@ -71,6 +71,8 @@ def test_no_other_module_can_import_or_alias_the_registration_loader():
         ('src/g6/mcp/review_loop.py', 'loop'),
         ('src/g6/harness/workflow/adapters.py', 'completion_loop'),
         ('src/g6/harness/completion_hook.py', 'loop'),
+        # LEAD NOTE (rc040 tipfix): 0.4.0's Stop defaults read the completion loop's own session state, as the hook does.
+        ('src/g6/harness/completion_defaults.py', 'loop'),
         ('src/g6/metaharness/lora.py', 'self'),
         ('src/g6/metaharness/surface.py', 'self'),
     }

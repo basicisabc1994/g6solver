@@ -74,7 +74,8 @@ def test_applied_repairs_and_integrity_findings_stay_first():
     report = _reports()["loop"]
     result = view.with_block(report, _views()["full"])
     lines = result.splitlines()
-    ending = next(i for i, line in enumerate(lines) if line.startswith("- **Ending:**") and "fixed" in line)
+    # LEAD NOTE 2026-12-02 (ruling CL-1, clarity port P4): an unstamped loop reports results before the workflow block.
+    ending = next(i for i, line in enumerate(lines) if "The agent reports review results; G6 did not run it." in line)
     integrity = next(i for i, line in enumerate(lines) if "test_file_changed" in line or "integrity" in line.lower())
     block = lines.index(view.HEADING)
     assert ending < block and integrity < block

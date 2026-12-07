@@ -133,15 +133,30 @@ OWN = "the report's own text"
 MEMBERSHIP = "membership in a collection of values, never a search inside text"
 #: Every search the report makes, and what it searches: none is over the issuer's text or a check's.
 PLACES: dict[tuple[str, str], tuple[str, str]] = {
+    ("_inert", "_INERT.match"): ("search", "a new caller value's own characters, to decide whether it is plain words or must be fenced; nothing is read for meaning"),
     ("_issuer", "key in held"): ("membership", "the frozenset of the issuer's codes, one table row's code at a time"),
     ("_words", "text.replace"): ("search", "G6's own wording of a run or a skip, its tier names put plainly"),
     ("code", "re.findall"): ("search", "runs of backticks in the value, to fence it; nothing is read for meaning"),
     # dcbb8f9: a git name is put into the span by its rule (shown) before the same split
-    ("code", "(shown(value) if isinstance(value, str) else str(value)).split"): (
-        "search", "whitespace, to put the value on one line; nothing is read for meaning"),
+    # LEAD NOTE 2026-12-06: 8dc6febc moved this split, unchanged, from code into _code_text, which code calls
+    # for every ordinary span and completion_loop._model_display calls for a masked model value: the key moves with it.
+    ("_code_text", "(shown(value) if isinstance(value, str) else str(value)).split"): (
+        "search", "LEAD NOTE 2026-12-06: 8dc6febc (moved from code) whitespace, to put the value on one line; nothing is "
+                  "read for meaning"),
     ("_findings", "str(reproduction.get('at_base', 'not run')).startswith"): (
         "search", "G6's own wording of a proposed check's run at the base commit (verification_search)"),
     ("_decide", "line.startswith"): ("search", f"{OWN}: the 'and N more' line its own cut wrote"),
+    ("_decide", "'probe' in q"): ("membership", "LEAD NOTE 2026-12-06: db37c46f a key of G6's own open-question record "
+                                                "(an investigation's question carries its probe record), to show it by "
+                                                "the investigator's display rule"),
+    # LEAD NOTE 2026-12-06: 097aab1c _pytest_argument quotes a reproduction's check id or probe path as one
+    # argument of the platform's shell, for the report's plain "python -m pytest ..." command (_plain, fenced by code).
+    ("_pytest_argument", "re.fullmatch"): (
+        "search", "LEAD NOTE 2026-12-06: 097aab1c a check id's or a probe path's own characters, to decide whether it "
+                  "is one shell argument as it is; nothing is read for meaning"),
+    ("_pytest_argument", "re.sub"): (
+        "search", "LEAD NOTE 2026-12-06: 097aab1c the quote characters in a check id or a probe path, doubled to quote "
+                  "it as one single-quoted Windows shell argument; nothing is read for meaning"),
     ("_steps", "'not run' in str(s.get('reason', ''))"): (
         "search", "G6's own reason for a skip (the review's checks_skipped), never the issuer's or a check's"),
     ("_steps", "str(r.get('stage', '')).startswith"): ("search", "the stage G6 gave one of the review's own reasons"),
@@ -163,6 +178,17 @@ PLACES: dict[tuple[str, str], tuple[str, str]] = {
     ("with_card", "lines[0].startswith"): ("search", f"{OWN}: the card's 'Checked' line G6 rendered"),
     ("with_card", "lines[i].startswith"): ("search", f"{OWN}: the card's labelled lines G6 rendered"),
     ("with_card", "report.partition"): ("search", f"{OWN}: its headline line"),
+    # LEAD NOTE 2026-12-06: the Selected-tests list is chosen by a text search over unknowns, which can hold a check id
+    # (patch_review's "extra test <check> did not run to a pass: ..."); known limit limit-report-selected-tests-by-text;
+    # a structured selection-audit field replaces the search in 0.5.0.
+    ("render", "'selected files did not load' in text"): (
+        "search", "the review's unknowns, for repo_tests.selection_audit's own wording, to list it under Selected "
+                  "tests; an unknown holding a check id can match too (known limit "
+                  "limit-report-selected-tests-by-text): a match only adds that line, in a code span, to the list"),
+    ("render", "'loading unknown; not counted' in text"): (
+        "search", "the review's unknowns, for repo_tests.selection_audit's own wording, to list it under Selected "
+                  "tests; an unknown holding a check id can match too (known limit "
+                  "limit-report-selected-tests-by-text): a match only adds that line, in a code span, to the list"),
 }
 
 

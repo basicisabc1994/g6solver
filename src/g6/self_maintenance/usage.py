@@ -1208,7 +1208,8 @@ def _complete_host(caller: Any, system: str, user: str, *, max_tokens: int = hos
         raise LLMError("G6_E_LOOP_UNWATCHED_HOST: constructed host no longer has its supported preparation hooks")
     read_stops(caller)                            # convenience argv hooks emit structured mode; final data decides
     terms = host_admission(caller, system, user)
-    cloud_consent.refuse_unshared(terms["provider"], terms["sources"], local=terms["local"])
+    cloud_consent.refuse_unshared(terms["provider"], terms["sources"], local=terms["local"],
+                                  calling_client=terms["calling_client"])
     program = caller.locate()
     with host_models._folders() as (work, files):
         argv, stdin = caller._command(program, system, user, work, files)

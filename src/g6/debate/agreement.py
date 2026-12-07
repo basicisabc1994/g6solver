@@ -4,6 +4,8 @@
 Agreement between samples of one model is not verification (audit 029, DBT-001/002), so the best state either
 result gives is ``qualified-draft``; it is ``blocked-escalated`` when fewer than two agents gave a usable turn.
 Each agent votes once, with its last usable turn (DBT-005). Mock, canned and failed turns are ignored (DBT-011).
+The debate judge is not a site of the semantic reading seam: it sends the transcript unmasked to the supplied
+caller, as at the release, with no added G6 consent check.
 """
 from __future__ import annotations
 

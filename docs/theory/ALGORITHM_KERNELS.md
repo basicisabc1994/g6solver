@@ -1,6 +1,6 @@
 # G6's algorithm kernels and what their checks cover
 
-**Status:** Early alpha. Individual capabilities have been tested; general application-level improvements have not yet been established.
+**Status:** Beta. Individual capabilities have been tested; general application-level improvements have not yet been established.
 
 The bundled ontology indexes 22 algorithm concepts. Each has a fixed kernel in G6, and all 22 run through one entry
 point, `g6.algorithm_design.invocation.invoke(algorithm_id, parameters)`; over MCP the same path is

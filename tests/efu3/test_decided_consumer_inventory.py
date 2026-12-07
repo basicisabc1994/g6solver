@@ -15,10 +15,16 @@ READERS = {
                                 "_not_found", "_collection_errors",
                                 # f7639fc9: the card's executed outcomes (read_report's phases and body_result)
                                 "_record"},
+    # LEAD NOTE (rc040 tipfix): 0.4.0 readers through read_report: bdd576d8 (the default preservation requirement)
+    # and cc88b5f2 (the hook's session record of review checks).
+    "harness/review_evidence.py": {"preservation_nodes"},
+    "harness/session_frame.py": {"record_check"},
     "harness/verification_search.py": {"reading", "_messages", "_refused_access", "_uncollected", "read"},
     "workforce/bench.py": {"_in_place"},
     "workforce/receipt_store.py": {"_body"},
-    "workforce/repo_tests.py": {"_judge", "_progress", "shadowed", "run_before", "loaded_from", "established"},
+    # LEAD NOTE 2026-12-02 (ruling LPF2-R): _learning_binding reads the validated report; dispositions projects that snapshot.
+    "workforce/repo_tests.py": {"_judge", "_progress", "shadowed", "run_before", "loaded_from", "established",
+                                "changed_loaded", "selection_audit", "_learning_binding"},
 }
 
 # Entry points which receive a producer's return. Dispatchers pass to the named

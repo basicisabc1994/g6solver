@@ -21,11 +21,12 @@ import uuid
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 
 from g6.core.cloud_consent import repository_source, sha256
 from g6.core.ledger import LedgerError, digest
-from g6.core.storage import state_path
+from g6.core.storage import contained, state_path
 from g6.harness.confirmed_expectation import TIME_FORMAT
 from g6.harness.workflow import policy
 from g6.harness.workflow._store import CODE, Chain, RecordOff, RecordUnreadable, admit, plain
@@ -35,6 +36,8 @@ SCHEMA = "workflow.event.v1"
 PROVENANCE = ("host_observed", "person_confirmed", "attributed_label", "model_inference", "rule_derived")
 ORIGINS = ("loop_session", "review_job", "tool_calls")   # tool_calls: a task's calls that belong to no one review
 REF_KINDS = ("review", "loop_state", "question", "receipt", "report")
+TYPED_REF_KINDS = ("process_artifact", "inventory", "manifest", "calibration", "memory_entry", "candidate")
+REF_KINDS += TYPED_REF_KINDS
 RUN_STARTED = "run_started"
 ANNOTATION_KINDS = ("annotation", "supersession")
 MAX_TEXT = 200          # the longest string an event holds: a code, an id or a short label, never a document
@@ -52,10 +55,43 @@ class EventRefused(ValueError):
     """An event the record does not take. The message says which rule, never the value."""
 
 
+def legacy_project_id(repo: str | os.PathLike) -> str:
+    """The repository id at 60e0fada, for removal only; never a consent or read fallback."""
+    given = Path(repo)
+    root = given.anchor if given.is_absolute() else Path.cwd()
+    return sha256(os.path.normcase(str(contained(root, repo, refuse_links=True))))
+
+
+class _ProjectId(str):
+    """An ordinary source hash carrying the pre-upgrade hash only to local cleanup."""
+
+    def __new__(cls, current: str, legacy: str):
+        value = super().__new__(cls, current)
+        value.legacy = legacy
+        return value
+
+    def __getnewargs__(self):
+        return (str(self), self.legacy)
+
+
+def cleanup_ids(project: str) -> tuple[str, ...]:
+    """Current and pre-upgrade ids for a repository-bound deletion or expiry; no read uses this."""
+    if isinstance(project, _ProjectId) and project.legacy != project:
+        return (project, project.legacy)
+    return (project,)
+
+
 def project_id(repo: str | os.PathLike) -> str:
     """The project's id: the hash in ``cloud_consent.repository_source(repo)``, so consent and workflow mean one
-    thing by "this repository". A second worktree of one repository is a second project."""
-    return repository_source(repo).split(":", 1)[1]
+    thing by "this repository". A second worktree of one repository is a second project.
+
+    Limit: the exact-case upgrade re-keys workflow records, knowledge registrations and workflow grants; older
+    records stay readable to deletion and expiry, not to new reads, and grants are asked again. Keep the returned
+    id for cleanup: a serialized hash alone cannot recover the repository's pre-upgrade id.
+    Folders whose paths differ only in case shared one pre-upgrade id, so deleting either one's record also removes
+    that shared earlier record.
+    """
+    return _ProjectId(repository_source(repo).split(":", 1)[1], legacy_project_id(repo))
 
 
 def workflow_source(project: str) -> str:
@@ -71,7 +107,13 @@ def event_id(run: str, kind: str, native: str) -> str:
 
 
 def now() -> str:
-    return datetime.now(UTC).strftime(TIME_FORMAT)
+    return format_time(datetime.now(UTC))
+
+
+def format_time(moment: datetime) -> str:
+    """Canonical UTC components, including four year digits on every platform."""
+    return (f"{moment.year:04d}-{moment.month:02d}-{moment.day:02d}T"
+            f"{moment.hour:02d}:{moment.minute:02d}:{moment.second:02d}Z")
 
 
 @dataclass(frozen=True)
@@ -86,6 +128,8 @@ class Ref:
         if self.kind not in REF_KINDS or not isinstance(self.id, str) or not _NAME.match(self.id) \
                 or not isinstance(self.sha256, str) or not _HEX64.match(self.sha256):
             raise EventRefused("a reference names a known kind, an id and a SHA-256")
+        if self.kind in TYPED_REF_KINDS and not _HEX64.fullmatch(self.id):
+            raise EventRefused("a new reference id is an opaque digest")
 
 
 def _small(value: Any, depth: int = 0) -> bool:
@@ -135,7 +179,7 @@ class Event:
         if not isinstance(self.kind, str) or not re.fullmatch(r"[a-z][a-z0-9_]{0,63}", self.kind):
             raise EventRefused("an event's kind is a short lower-case name")
         try:
-            datetime.strptime(self.at, TIME_FORMAT)
+            parsed_at = datetime.strptime(self.at, TIME_FORMAT)
         except (TypeError, ValueError):
             raise EventRefused("an event's time is UTC, to the second") from None
         if not isinstance(self.provenance, str) or self.provenance not in PROVENANCE:
@@ -149,10 +193,24 @@ class Event:
             raise EventRefused("what was and was not observed is listed by short names")
         if not isinstance(self.data, Mapping) or len(self.data) > MAX_ITEMS:
             raise EventRefused("an event's data is a small mapping")
+        from g6.harness.workflow.typed_schema import REGISTRY, accepts, envelope_missing, validate
+
+        typed = self.kind in REGISTRY and "w_version" in self.data
+        if typed and (validate(self.kind, self.data) or self.observed
+                      or self.sources != (workflow_source(self.project),)
+                      or format_time(parsed_at) != self.at
+                      or any(name not in envelope_missing(self.kind) for name in self.missing)
+                      or any(not accepts("H", ref.id) for ref in self.refs)):
+            raise EventRefused("a typed event follows its closed data and envelope contract")
         for key, value in self.data.items():
+            # Only registered source literals need an exception to the historical forbidden-name rule.
+            registered = typed and type(self.data.get("w_version")) is int and self.data["w_version"] == 1 \
+                and key in REGISTRY.get(self.kind, {}) and accepts(
+                REGISTRY[self.kind][key], value)
             if not isinstance(key, str) or not re.fullmatch(r"[a-z][a-z0-9_]{0,63}", key) or key in TEXT_KEYS:
-                raise EventRefused("an event's data uses short field names, and none that would hold text: "
-                                   "task, patch, output and answer text stay in the artefact a reference points to")
+                if not (key == "source" and registered):
+                    raise EventRefused("an event's data uses short field names, and none that would hold text: "
+                                       "task, patch, output and answer text stay in the artefact a reference points to")
             if not _small(value):
                 raise EventRefused(f"an event's data holds codes, counts, seconds, ids and digests of at most "
                                    f"{MAX_TEXT} characters, never a document")

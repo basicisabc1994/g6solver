@@ -1,0 +1,33 @@
+{
+  "date": "2026-11-29",
+  "reason": "Semantic-seam merge: the selector tool description now declares optional consented meaning reads and its deterministic fallback. Reviewed development select tasks still require the same stuck-phase call, absent-tool recovery, and no call for a trivial edit. Rebind only select; retain every task, budget, expected call, completion rule, other route pin and bar. No model session was run by this builder.",
+  "previous_pins": {
+    "bars_digest": "9ece1f1270b5c92be487a94db62aff4f8a7a01958b343a856d6080547620f043",
+    "tasks_digest": "9c55124f9341cc305e2b601305db9b34d0461891470786445b5fba8b090fa15b"
+  },
+  "pins": {
+    "bars_digest": "9ece1f1270b5c92be487a94db62aff4f8a7a01958b343a856d6080547620f043",
+    "tasks_digest": "516b9ab52e67a74a5b8cda59b123935e9dfff361a8f98a1bbf5967da027190be"
+  },
+  "retired": {
+    "tasks.json": "tasks.retired-9c55124f9341.json",
+    "frozen.json": "frozen.retired-a650388c05b7.json"
+  },
+  "routes": {
+    "select": {
+      "before": "79c843d9b7e799f97da17797146fb1e0f6f9edf931a2e502dfa204603f6a18e0",
+      "after": "13f4a5f12d00ea42fd608ed24c0efd52c2f9fb133baf592ee9e42554e78f40fe"
+    }
+  },
+  "tasks": "Every development task retained unchanged, including prompts, calls, budgets and completion rules.",
+  "reviewed_select_tasks": [
+    "dev.select.missing_tool.1",
+    "dev.select.negative.1",
+    "dev.select.positive.1"
+  ],
+  "rulings": [
+    "The branch deliberately changes selector guidance; bind that guidance without relaxing any test.",
+    "The pre-existing every-route mismatch at released main remains untouched and still refuses trial execution.",
+    "No bar, final cohort, held-out item, other route pin or measured result is changed."
+  ]
+}

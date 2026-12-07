@@ -238819,7 +238819,7 @@
     {
       "order": 1,
       "title": "Project Overview",
-      "description": "Start with the README: G6 is an open-source library of checkable AI components for reasoning, evidence, checks and action control, in early alpha. Its first use is patch review: before a coding agent says a Python change is done, it calls g6_review_patch, and G6 runs the requirement tests inside an operating-system boundary and reports what it reproduced. The README also introduces the three result labels (verified, qualified-draft, blocked-escalated) and the rule that G6 never upgrades a label it did not earn; every later step of the tour comes back to that rule.",
+      "description": "Start with the README: G6 is an open-source library of checkable AI components for reasoning, evidence, checks and action control, in beta. Its first use is patch review: before a coding agent says a Python change is done, it calls g6_review_patch, and G6 runs the requirement tests inside an operating-system boundary and reports what it reproduced. The README also introduces the three result labels (verified, qualified-draft, blocked-escalated) and the rule that G6 never upgrades a label it did not earn; every later step of the tour comes back to that rule.",
       "nodeIds": [
         "document:README.md"
       ]

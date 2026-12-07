@@ -52,6 +52,7 @@ def test_unknown_catalogue_respects_revoked_input(isolated_io):
         async with Client(build_server(), client_info=Implementation(name="unnamed-test", version="test")) as client:
             revoked = await client.call_tool("g6_cloud_revoke", {
                 "source": scope, "provider": "cloud:unknown"})
+            # R-N3: the revoke tool takes cloud:unknown again, so the person behind an unnamed client can say no.
             assert revoked.structured_content["result"]["status"] == "revoked"
             return (await client.call_tool("g6_select", arguments)).structured_content
 

@@ -15,7 +15,7 @@ point, independently of the agent doing it.
 | 4. Isolate | `using-git-worktrees` | For a coding mission with a standard of done a person confirms: `g6_mission_create` and `g6_mission_confirm` over MCP (below), or `g6.workforce` (`create_coding_mission`, `confirm`) from Python. The standard is frozen before the work starts | Bounded operation (*Alignment Is Engineering*) |
 | 5. Test first | `test-driven-development` | The failing test is the frozen standard's first check. Tests the agent writes are its own evidence; the mission's frozen tests are the independent ones | The generator proposes; the checker challenges it (*Hallucination Is a Design Problem*) |
 | 6. Build and debug | `executing-plans`, `subagent-driven-development`, `systematic-debugging` | Before each risky step: `coding_agent_gate.preflight`. Exact sub-problems go to `formal`, `algebra`, `optimisation`, `datalog`, `causal`, `model_checking` or `lean`. Outward actions go through `action_gating.evaluate` | Hand exact work to exact tools (*Two Types of Thinking*; *Formal Verification*) |
-| 7. Check claims | `verification-before-completion` | `coding_agent_gate.verify_answer` on the drafted report. `grounding.check_claims` for any claim about the outside world | Provenance for every claim, and calibrated confidence (*Epistemology of AI*) |
+| 7. Check claims | `verification-before-completion` | `coding_agent_gate.verify_answer` on the drafted report: `report_consistent` is asserted; `pass` requires host-bound G6 test receipts. Read each `evidence_status`. `grounding.check_claims` for outside claims | Provenance for every claim, and calibrated confidence (*Epistemology of AI*) |
 | 8. Review | `requesting-code-review`, `receiving-code-review` | A reviewer who is not the author; their review is evidence of kind `review` with a named reviewer. The certificate for a mission (`g6.workforce.certificate`) states what each check supports | Augmentation, not replacement: a person decides what is irreversible (*The Human-AI Team*) |
 | 9. Finish | `finishing-a-development-branch` | Report the label G6 gave (`qualified-draft` unless an independent check passed), every gap named, nothing upgraded | Honest measurement (*Why Benchmarks Lie*) |
 | 10. Learn | `writing-skills` (for lessons worth a skill) | When a task repeats:<br>• declare it as a `g6.metaharness` workflow (dev and held-out cases), and let the meta-gate judge changes; a person activates them;<br>• hints learned from failures go through `g6.learning` (paired runs, held-out evidence, a person accepts);<br>• repeated model calls that a small tested function can replace go through `g6.distillation` | Additive, inspectable learning a person approves (*Learning Without Forgetting*; *Self-Improvement Without Self-Destruction*; *Economics of Intelligence*) |
@@ -74,8 +74,56 @@ which the person grants; never change permissions yourself.
 
 ## The review-until-clean loop, over MCP
 
-Claude Code's plugin runs this loop from its Stop hook once the person has approved a reviewer; until then the hook runs a
-model-free patch review. With no such hook, and with `G6_LOOP_CRITIC=codex` in the person's key
+At done, the Stop review attempts an allowed investigator before the critic, which starts from its reproduction;
+G6 binds readings to its own base/patch run receipts and reports what was not reached.
+For both families it uses the critic's guarded tool-less caller under the same repository review grant: Codex
+investigates a Claude Code author's patch, and Claude investigates a Codex author's patch. It sees only G6's packed
+instruction, issue, diff, change map, grep context, earlier round results and refusals. It cannot browse the repository.
+G6 validates each returned probe record and source, writes new test files and runs admitted probes inside its boundary.
+The Python-only Claude tool-session adapter still requires the explicit provider setting; Stop never uses it.
+
+The Stop hook runs scouts only when the person names the calling client's provider in their key file:
+`G6_LLM_PROVIDER=claude_code` for Claude Code or `G6_LLM_PROVIDER=codex` for Codex; own-provider scouts ask no dialog.
+With no provider filed, scouts are off. The default critic still uses the other family and needs one repository dialog;
+that dialog never enrols scouts. The prompt hint names `g6_cloud_grant(source="review:<repository hash>", provider=...)`, which asks once
+through the client's own dialog for that repository and purpose. The dialog names the provider, G6's reviews of this
+repository's changes, repository files, each task's text (including future tasks), and G6-built model inputs. Only the
+person answers; a terminal prompt, key-file line or agent answer never grants source sharing. The existing consent
+store persists the grant; no key-file line is needed. Later reviews in that repository ask nothing; a new repository
+asks once. Unknown or unrelated unshared carried sources still refuse the send. Missing consent, an earlier no and
+unavailable checks are reported, with instructions to turn independent review on. A no withdraws every earlier
+grant to that provider. `G6_LOOP_CRITIC=off` in the person's key file is an optional review off switch. Reproduced defects return
+to the agent within the existing repair limit. Notes, questions, proposed checks without authority and not-established
+requirements never block. `G6_LOOP_BLOCK=off` in the person's key file disables blocking; the report says it is off.
+
+The premortem's contract is retained under the question store's exact repository/task identity, and enters the Stop
+review as proposals only. Deterministic `interpret` questions supplement its elicitor's questions (three shown at most);
+no model interprets the task on this path. Confirmation still goes through `g6_confirm_behaviour` or the mission dialog.
+
+The Stop review can run up to five earlier receipt-backed reproductions first, labelled retained. Each decides no
+requirement; a missing receipt or changed check digest admits nothing. This reuses evidence, never a strategy.
+Only G6's classified runner outcomes enter the local store. `G6_LEARNING=off` turns recording and reuse off, and the
+installation protection check holds learning for linked or hard-linked installs (use copies). The report names a hold
+and the first stored result gives the off switch. The ordinary MCP patch-review path retains its existing defaults.
+`g6_learning_history(repo, action="list")` shows the store path, row and retained counts and current learning hold,
+without source text or a dialog. `action="forget"` uses only the client's own dialog and refuses a changed store;
+decline, cancel or no elicitation erases nothing. Execution receipts remain; the next record discloses retention again.
+
+Bound Stop and MCP patch reviews open the session's review frame and record its shared-budget readings. No cell
+inputs means an explicit slow fallback with unknown competence; stages do not draw from that budget in 0.4.0.
+Repository-literal probes run by default within the existing time cap, unless `G6_W1_MODEL_FREE_PROBES=off`,
+`G6_W1_REVIEW=off` or templates are disabled. Derived quotes record byte-exact checks only inside a bound frame.
+The MCP reply keeps the probe count; its person report still says no session folder. `assessment.completion.follow_up` offers
+deterministic advisory next calls, carried into the compact reply's next_actions output and named in at most three
+report lines.
+Neither these calls nor the readings add authority. Signal admission stays unwired without frozen Expected identities.
+
+At prompts and blocking Stops, the workflow record supplies a deterministic self-view summary: the module's fixed
+text, at most 600 characters, with no model call or artifact read. Its events tell prompt delivery
+(`prompt_context`) from stop delivery (`stop_reason`). `G6_HINTS=off` in the key file suppresses prompt delivery; with `G6_WORKFLOW_RECORD=off`, neither
+summary is delivered or recorded. Missing record data stays unknown.
+
+With no such hook, and with `G6_LOOP_CRITIC=codex` in the person's key
 file, call `g6_review_until_clean` when you finish, with the folder, the task and one session name for the task, then poll
 `metaharness_job`. Repeat the same task on each call: another is refused. It needs the host permission
 `patch_review.review`. Codex reads your patch without your reasoning (another model family only if you are not Codex), and

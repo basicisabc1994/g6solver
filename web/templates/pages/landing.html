@@ -11,6 +11,9 @@ it works, what it gives you and what it has done, told for someone who is not te
 carried down the page (each limit lights the components that answer it) and the site's kinetic headings below it.
 Owner, 2026-10-23 (feedback; "use the Gaddie pitch"): the hero says what you can now do, the subheading names who G6 is
 for (developers who build with coding agents) and what it is, then the problem it answers and what is already built.
+Owner, 2026-12-05 (0.4.0 positioning): the hero says agents can check their own work with checks from outside the agent,
+and names the two selling points as rules G6 follows: completion gated on reproduced evidence, and changes to G6's own
+harness gated on a held-out experiment. Neither is a claim of a measured general gain.
 Copy is a draft for the owner's review in the live preview.
 {% endcomment %}
 {{ lattice|json_script:"lattice-data" }}
@@ -24,11 +27,11 @@ Copy is a draft for the owner's review in the live preview.
     </div>
     <div class="stage__copy wrap">
         <header class="hero">
-            <h1 class="display display--why" id="hero-title">Now you can<br>make AI agents<br>check their<br>own work.</h1>
-            <p class="lede strong why">For developers using Claude Code and Codex: a free, open-source tool your agent
-            calls before it says a change is done. G6 runs the tests the change touches, looks for weakened tests, and
-            shows each defect it reproduces. It says what it could not check, and can check a change against a formal
-            mathematical model of what it must do, replaying counterexamples on your code.</p>
+            <h1 class="display display--why" id="hero-title">Now your<br>AI agents can<br>check their<br>own work.</h1>
+            <p class="lede strong why">For developers using Claude Code and Codex on Python: an open-source
+            failure-engineering framework. Before your agent calls it done, G6 checks the work from outside, with your
+            tests, a reviewer from the other model family, or a formal model. A defect counts only when it reproduces,
+            and goes back to your agent to fix. G6's harness changes only when a change wins on held-out tasks.</p>
             <div class="actions">
                 <a href="{% url 'pages:get_started' %}" class="btn cta">Get started</a>
                 <a href="#loop" class="btn">See how it works</a>

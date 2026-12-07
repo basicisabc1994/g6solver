@@ -12,8 +12,10 @@ from __future__ import annotations
 
 import os
 import re
+import uuid
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 
 from g6.core.ledger import ChainLedger, LedgerError
@@ -24,6 +26,8 @@ from g6.workforce.receipt_store import _locked
 CODE = "G6_E_WORKFLOW_RECORD_UNREADABLE"
 OFF_CODE = "G6_E_WORKFLOW_RECORD_OFF"
 _HEX64 = re.compile(r"[0-9a-f]{64}\Z")
+# A removal-only caller can preserve a session clock without changing the two-argument rewrite hook.
+_rewrite_mtime: ContextVar[int | None] = ContextVar("workflow_rewrite_mtime", default=None)
 
 
 class RecordOff(Exception):
@@ -59,6 +63,10 @@ class RecordUnreadable(Exception):
                          "the review is not affected. Deleting that part of the record removes it.")
 
 
+class RecordLockFailed(RecordUnreadable):
+    """An opened chain lock timed out; existing readers retain their closed unreadable interface."""
+
+
 def plain(path: Path) -> bool:
     """Whether ``path`` holds a plain file; False when nothing is there; ``RecordUnreadable`` for anything else."""
     if not os.path.lexists(path):
@@ -77,14 +85,30 @@ def write_whole(path: Path, text: str) -> None:
 
 
 def _replace(path: Path, text: str) -> None:
+    _replace_bytes(path, text.encode("utf-8"), mtime=_rewrite_mtime.get())
+
+
+def _replace_bytes(path: Path, data: bytes, *, preserve_part: bool = False, mtime: int | None = None) -> None:
+    """Replace exact bytes; a rollback/scrub can leave an existing unreadable part untouched."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    part = path.with_name(path.name + policy.PART)
+    # A stopped preserving write must still be discoverable by session expiry, without touching its peer's part.
+    part = path.with_name(uuid.uuid4().hex + uuid.uuid4().hex + policy.SESSION_SUFFIX + policy.PART
+                          if preserve_part else path.name + policy.PART)
     descriptor = os.open(part, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(descriptor, "w", encoding="utf-8", newline="\n") as handle:
-        handle.write(text)
-        handle.flush()
-        os.fsync(handle.fileno())
-    os.replace(part, path)
+    try:
+        with os.fdopen(descriptor, "wb") as handle:
+            handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())
+        if mtime is not None:
+            try:
+                os.utime(part, ns=(mtime, mtime))
+            except OSError:
+                pass
+        os.replace(part, path)
+    finally:
+        if preserve_part and os.path.lexists(part):
+            part.unlink()
 
 
 class _Open:
@@ -147,7 +171,17 @@ class Chain:
         """The chain, read and checked, and whether its kept head is one entry behind it (a stop between a write and
         its head: the next write puts the head right)."""
         kept = self._kept()
-        plain(self.path)
+        present = plain(self.path)
+        # The kept head commits the staged body before its move. Read-only opens select it without writing.
+        part = self.path.with_name(self.path.name + policy.PART)
+        if self.keeps_head and kept and present:
+            try:
+                if plain(part):
+                    staged = ChainLedger(part, validate=self._validate)
+                    if staged.head() == kept:
+                        return staged, False
+            except (RecordUnreadable, LedgerError, OSError, UnicodeError, RecursionError, MemoryError):
+                pass  # An uncommitted or invalid stage is not authority for the chain.
         try:
             ledger = ChainLedger(self.path, validate=self._validate)
         except (LedgerError, OSError, UnicodeError, RecursionError, MemoryError) as exc:
@@ -172,13 +206,24 @@ class Chain:
         admitted first (``admit``: with the record off, nothing is created); opened to read, it writes nothing."""
         if write:
             admit(self.path)
+        acquired = False
         try:
             with _locked(self.path):
+                acquired = True
                 ledger, behind = self._ledger()
+                if write and getattr(ledger, "path", self.path) == self.path.with_name(self.path.name + policy.PART):
+                    os.replace(ledger.path, self.path)
+                    ledger, behind = self._ledger()
                 if behind and write:
                     write_whole(self.head, ledger.head() + "\n")
                 yield _Open(self, ledger, write)
-        except (OSError, RecursionError, MemoryError):
+        except TimeoutError:
+            if not acquired:
+                raise RecordLockFailed("its lock could not be acquired") from None
+            raise RecordUnreadable("it cannot be opened or written") from None
+        except OSError:
+            raise RecordUnreadable("it cannot be opened or written") from None
+        except (RecursionError, MemoryError):
             raise RecordUnreadable("it cannot be opened or written") from None
 
     def entries(self) -> list[dict]:
@@ -192,13 +237,21 @@ class Chain:
         """Rewrite the chain with only the entries ``kept`` returns from all of them, in their order: a deletion. It
         adds no entry, so it is not admitted and works with the record off. The kept entries are chained afresh beside
         the file and moved into place with their head; when none is kept, the chain's files are removed. Returns how
-        many entries went. ``RecordUnreadable`` when the chain cannot be read or rewritten."""
+        many entries went. Read damage is ``RecordUnreadable``, a busy lock ``RecordLockFailed``, and a failed
+        rewrite ``OSError``; neither of the latter two authorises whole-file removal."""
         if not self.exists():
             return 0
         part = self.path.with_name(self.path.name + policy.PART)
+        acquired = False
+        removed_file = False
         try:
             with _locked(self.path):
-                entries = self._ledger()[0].entries()
+                acquired = True
+                ledger, _ = self._ledger()
+                if getattr(ledger, "path", self.path) == part:
+                    os.replace(part, self.path)
+                    ledger = self._ledger()[0]
+                entries = ledger.entries()
                 staying = kept(entries)
                 if len(staying) == len(entries):
                     return 0
@@ -208,16 +261,36 @@ class Chain:
                     fresh = ChainLedger(part)          # the entries passed the store's own rules when written
                     for entry in staying:
                         fresh.append(entry["kind"], entry["id"], entry["body"])
-                    os.replace(part, self.path)
                     if self.keeps_head:
+                        old_head = self._kept()
                         _replace(self.head, fresh.head() + "\n")
+                        try:
+                            os.replace(part, self.path)
+                        except OSError:
+                            if old_head is not None:
+                                _replace(self.head, old_head + "\n")
+                            else:
+                                self.head.unlink()
+                            raise
+                    else:
+                        os.replace(part, self.path)
                 else:
                     for path in (self.path, self.head):
                         if os.path.lexists(path):
                             path.unlink()
+                            removed_file |= path == self.path
                 return len(entries) - len(staying)
+        except TimeoutError:
+            if not acquired:
+                raise RecordLockFailed("its lock could not be acquired") from None
+            failure = OSError("record rewrite unfinished")
+            failure.removed = int(removed_file)
+            raise failure from None
         except (OSError, LedgerError, RecursionError, MemoryError):
-            raise RecordUnreadable("it cannot be rewritten") from None
+            # Only _ledger's RecordUnreadable means read damage. A failed rewrite never authorises removal.
+            failure = OSError("record rewrite unfinished")
+            failure.removed = int(removed_file)
+            raise failure from None
 
     def append(self, kind: str, ident: str, body: dict) -> bool:
         with self.open() as held:

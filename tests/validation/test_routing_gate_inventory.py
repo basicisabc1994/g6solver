@@ -66,7 +66,10 @@ DONE = codex_events([], "Done.")
 def _fake_client(monkeypatch: Any, answer: Any) -> list[str]:
     """A fake in the place of ``CliAgentRunner``: ``run.run`` goes down its real-client path and starts nothing."""
     from g6.agents._runtime import cli
+    from g6.core import keys
 
+    # LEAD NOTE (2026-12-05): the session gate (12a2e7b0) needs the key file to name the client under trial
+    monkeypatch.setattr(keys, "read", lambda: {"G6_LLM_PROVIDER": "codex"})
     started: list[str] = []
 
     class FakeCli(cli.CliAgentRunner):
@@ -425,9 +428,11 @@ def _few(tmp_path: Path, kept: tuple[str, ...] = KEPT) -> Path:
     return path
 
 
-def _grant(path: Path, out: Path, client: str = "codex") -> None:
-    from g6.core import cloud_consent as cloud
+def _grant(path: Path, out: Path, monkeypatch: pytest.MonkeyPatch, client: str = "codex") -> None:
+    from g6.core import cloud_consent as cloud, keys
 
+    # LEAD NOTE (2026-12-05): the session gate (12a2e7b0) needs the key file to name the client under trial
+    monkeypatch.setattr(keys, "read", lambda: {"G6_LLM_PROVIDER": client})
     for row in run.sources(run.load_tasks(path), out, client, "development"):
         assert cloud._grant(row["source"], row["provider"], cloud.preview(row["source"], row["provider"])[1],
                             "the test's stand-in person") == "granted"
@@ -448,7 +453,7 @@ def test_no_session_short_of_a_real_finished_one_reads_as_pass(tmp_path: Path, m
               "no_success_event": Client('{"type": "item.started"}\n', 0),
               "a_message_and_no_turn_end": Client(message, 0), "stand_in_finished": Client()}[case]
     if case != "did_not_run":
-        _grant(path, out)                                   # with no grant nothing starts: the session did not run
+        _grant(path, out, monkeypatch)                      # with no grant nothing starts: the session did not run
     done = run.run(path, out, client="codex", cohort="development", runner=client)
     assert {t.state for t in done} == {"refused" if case == "did_not_run" else
                                        "completed" if case == "stand_in_finished" else "interrupted"}
@@ -469,7 +474,7 @@ def test_a_cohort_run_twice_is_refused_and_a_log_with_two_rows_is_not_read(tmp_p
                                                                            monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("G6_HOME", str(tmp_path / "home"))
     path, out = _few(tmp_path), tmp_path / "out"
-    _grant(path, out)
+    _grant(path, out, monkeypatch)
     first = run.run(path, out, client="codex", cohort="development", runner=Client("", 1))
     again = Client()
     with pytest.raises(freeze.FrozenError, match="once"):
@@ -489,7 +494,7 @@ def test_a_cohort_run_twice_is_refused_and_a_log_with_two_rows_is_not_read(tmp_p
 def test_a_development_record_is_scored_on_the_list_it_ran_on(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("G6_HOME", str(tmp_path / "home"))
     path, out = _few(tmp_path), tmp_path / "out"
-    _grant(path, out)
+    _grant(path, out, monkeypatch)
     run.run(path, out, client="codex", cohort="development", runner=Client())
     assert _reading(path, out)["evidence"]["rederived"] == len(KEPT)
     (tmp_path / "less").mkdir()
