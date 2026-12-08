@@ -83,7 +83,7 @@ def test_patch_review_owned_change_difference_reaches_the_stop_transport(whole_r
         with control.reviewing("stop", rig.root, "HEAD", TASK):
             reply = patch_review.review_patch(
                 rig.root, task=TASK, base="HEAD", requirements=[{"id": "R", "text": "Repair addition", "checks": [ADD]}],
-                template_instances=[one.model_dump()], llm=NoModel(),
+                template_instances=[one.model_dump(exclude={"provenance"})], llm=NoModel(),
                 search={"propose": False, "test_adequacy": False})
         step = control.stop_or_ask(rig.session, loop.Step(loop.STOP, "report"))
     assessment = reply["assessment"]

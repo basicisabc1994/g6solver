@@ -576,22 +576,29 @@ def stop_or_ask(session, step):
             held.pop(key, None)
         loop._save(Path(session), held)
         state["used"] += 1
-        _finish_decision(Path(session), state, owner.get("boundary"), "consumed", continued=True)
+
+        def finish(sendable):
+            if state["action"] == "ask" and not sendable:
+                state["action"] = state["decided"]["action"] = "defer"
+            return _finish_decision(Path(session), state, owner.get("boundary"), "consumed", continued=True)
+
         if state["action"] == "ask":
             try:
-                _ask(Path(session), state, owner)
+                _ask(Path(session), state, owner, before_dispatch=finish)
             except Exception:  # noqa: BLE001 - optional asking cannot undo the continuation already given
                 pass
+        if state.get("pending") is True:
+            finish(False)  # no selected question, frame or checkpoint reached dispatch: only a deferral
         needed = state.get("needed") if state.get("needed") in control_data.NEEDED else "unknown"
         return loop.Step(loop.CONTINUE, CONTINUE_TEXT.format(needed=needed.replace("_", " ")))
     except Exception:  # noqa: BLE001 - the step the loop came to stands
         return step
 
 
-def _ask(session: Path, state: dict, owner: dict) -> None:
+def _ask(session: Path, state: dict, owner: dict, *, before_dispatch) -> None:
     """Send only the shared selector's question, with the tree as it stands when asking."""
     frame = _frame()
-    if frame is None or not state.get("decision_event"):
+    if frame is None:
         return
     from g6.harness import completion_loop, question_transport
 
@@ -600,7 +607,8 @@ def _ask(session: Path, state: dict, owner: dict) -> None:
     if not checkpoint:
         return
     question_transport.ask_selected(frame.boundary, session, owner.get("candidates", []), artifact=state["artifact"],
-                                    candidate_event=state["decision_event"], pre_checkpoint_sha256=checkpoint)
+                                    candidate_event="", pre_checkpoint_sha256=checkpoint,
+                                    _before_dispatch=before_dispatch)
 
 
 # --- diagnosis: predict, then one discriminator, then read it -----------------------------------------------------------
