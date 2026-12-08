@@ -1,0 +1,30 @@
+The initial 18-case run hit PermissionError [WinError 5] in pytest's
+mode-0700 basetemp directory, including cleanup_dead_symlinks at session finish.
+The retained tests were subsequently run with the local conftest.py temporary
+fixtures and -p no:tmpdir; no ACL-blocked case remains in the final run.
+
+The two test_mcp_debate_requires_consent_before_transport parameterizations
+cannot run against installed FastMCP 3.4.2: build_server -> families.install ->
+server.get_tools raises AttributeError. The project pins fastmcp>=2.14,<3.
+They are retained with an explicit dependency skip. Both operations were also
+tested through g6.invoke and invoke_reply with the real consent guard and a
+transport trap. All four checked-handler cases passed and named
+G6_E_CLOUD_CONSENT_REQUIRED; no actual provider request was sent.
+
+During an earlier stricter concurrent-token probe, both contenders occasionally
+returned blocked-escalated while neither acknowledged success. No duplicate
+successful consumption was observed. The retained safety check asserts at most
+one success and rejects a later replay; liveness/exactly-one acknowledgement is
+not established and is not counted as a reproduced finding.
+
+Final commands (from the worktree root):
+python tests/_review_exposer1/run_snapshot.py d93cd0d5
+python tests/_review_exposer1/run_snapshot.py ecd8ea1a
+
+The runner archives src, tests and pyproject.toml from the named revision,
+archives the supporting documentation/catalogue/generator files separately,
+copies only the reviewer tests/fixtures, and launches pytest from that snapshot
+with PYTHONPATH containing that snapshot's src and root. All generated state
+stays under this review folder. Socket connects and child processes inside the
+tests are trapped; the in-memory MCP test pre-creates asyncio's internal
+socketpair. No codex/claude program, model, or network service was called.
