@@ -40,6 +40,7 @@ import inspect
 import json
 import math
 import os
+import uuid
 from pathlib import Path
 from typing import Any
 
@@ -51,6 +52,7 @@ from .cegar import (find_counterexamples as _find_cexs, refine_until,
                     tighten_until)
 from .diagnostics import diagnose as _diagnose
 from .domain import ConcreteDomain
+from .g6_adapter import attach_abstraction_envelope
 from .gate import run_gate
 from .library import Library, STALE_WARN
 from .pruning import advise_pruning as _advise
@@ -176,6 +178,14 @@ def _err(exc: Exception) -> str:
     return _j({"error": f"{type(exc).__name__}: {exc}"})
 
 
+def _verdict(operation: str, entry: Any, reply: dict[str, Any]) -> dict[str, Any]:
+    """``reply`` with the G6 envelope of ``entry``'s verdict added (``g6_adapter``: ``checked`` and ``provisional``
+    are ``qualified-draft``, anything else ``blocked-escalated``, never ``verified``). Every field of ``reply`` is kept
+    as it was: the envelope's field names are not among them."""
+    ids = uuid.uuid4().hex[:12]
+    return attach_abstraction_envelope(operation, entry, reply, request_id=ids, run_id=ids)
+
+
 # ---------------------------------------------------------------------- #
 @_tool()
 def load_dataset(path: str, objective: str, maximise: bool = True,
@@ -297,7 +307,7 @@ def evaluate_abstraction(spec_json: str, domain: str = "domain",
         entry = _library.evaluate(abstraction, _dom(domain),
                                   budget=budget, notes=notes)
         _autosave()
-        return _j(entry.to_dict())
+        return _j(_verdict("evaluate_abstraction", entry, entry.to_dict()))
     except (SpecError, ValueError, KeyError, RecursionError, MemoryError) as exc:
         if isinstance(exc, (RecursionError, MemoryError)):
             exc = ValueError("a JSON record exceeds decoder limits")
@@ -335,8 +345,8 @@ def refine_abstraction(entry_id: str, max_iterations: int = 5,
                                       notes="CEGAR-refined",
                                       supersedes=entry_id)
         _autosave()
-        return _j({"refinement": result.to_dict(),
-                   "new_entry": new_entry.to_dict()})
+        return _j(_verdict("refine_abstraction", new_entry, {"refinement": result.to_dict(),
+                                                             "new_entry": new_entry.to_dict()}))
     except Exception as exc:
         return _err(exc)
 
@@ -420,7 +430,7 @@ def revalidate(entry_id: str, budget: int | None = None) -> str:
                                   parent=entry_id, notes="revalidation",
                                   force=True, supersedes=entry_id)
         _autosave()
-        return _j({"revalidated": entry_id, "new_entry": fresh.to_dict()})
+        return _j(_verdict("revalidate", fresh, {"revalidated": entry_id, "new_entry": fresh.to_dict()}))
     except Exception as exc:
         return _err(exc)
 
@@ -444,8 +454,8 @@ def lift_abstraction(entry_id: str, domain: str | None = None) -> str:
                                   parent=entry_id,
                                   notes="lifted to meta-domain")
         _autosave()
-        return _j({"meta_domain": meta.describe(),
-                   "lifted_entry": entry.to_dict()})
+        return _j(_verdict("lift_abstraction", entry, {"meta_domain": meta.describe(),
+                                                         "lifted_entry": entry.to_dict()}))
     except Exception as exc:
         return _err(exc)
 
@@ -475,8 +485,8 @@ def tighten_abstraction(entry_id: str, budget: int | None = None,
                                       notes="tightened", force=True,
                                       supersedes=entry_id)
         _autosave()
-        return _j({"tightening": result.to_dict(),
-                   "new_entry": new_entry.to_dict()})
+        return _j(_verdict("tighten_abstraction", new_entry, {"tightening": result.to_dict(),
+                                                              "new_entry": new_entry.to_dict()}))
     except Exception as exc:
         return _err(exc)
 
