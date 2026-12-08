@@ -15,7 +15,7 @@ import re
 from pathlib import Path
 from typing import Any, Callable
 
-from g6.completion_certificate import LEAN_VERSION, SCHEMA
+from g6.completion_certificate import LEAN_VERSION, SCHEMA, generator
 from g6.lean import runner
 from g6.lean.envelope import (ELABORATION_FAILED, IMPORT_REFUSED, INPUT_TOO_LARGE, NONSTANDARD_AXIOM,
                               OUTPUT_UNRECOGNISED, RUN_FAILED, SORRY, STANDARD_AXIOMS, VERSION_MISMATCH, Refusal)
@@ -439,10 +439,23 @@ def _state(doc: dict[str, Any]) -> None:
             "verified needs no open rows and no row below tested")
 
 
+def _generated(text: str, layout: _Layout, spec: dict[str, Any]) -> None:
+    """Regenerate the source from G6's spec and the submitted model regions; every other byte must match."""
+    models = spec.get("models", []) if isinstance(spec, dict) else []
+    _need(len(models) == len(layout.regions), LAYOUT, "model regions differ from the generation spec")
+    regenerated = {**spec, "models": [{**m, "proof": r} for m, r in zip(models, layout.regions)]}
+    try:
+        expected = generator.generate(regenerated, layout.nonce)
+    except (ValueError, KeyError, TypeError) as exc:
+        raise _Refused(LAYOUT, f"the generation spec cannot be regenerated: {exc}"[:300]) from None
+    _need(expected == text.encode("utf-8"), LAYOUT, "the source differs from the generator's output")
+
+
 def check_certificate(lean_source: bytes, certificate_json: bytes, *, lean: str | None = None,
-                      execute: Execute | None = None) -> dict[str, Any]:
+                      execute: Execute | None = None, spec: dict[str, Any] | None = None) -> dict[str, Any]:
     """Check the pair; return ``verdict`` (``accepted`` or ``refused``), ``reason_code`` (empty when accepted),
-    ``detail``, the per-declaration ``axioms`` read from Lean, and ``issued`` (always false in phase 1)."""
+    ``detail``, the per-declaration ``axioms`` read from Lean, and ``issued`` (always false in phase 1). With G6's
+    generation ``spec`` the whole layout is compared byte for byte with the generator's output."""
     execute = execute or _default_execute
     result: dict[str, Any] = {"verdict": "refused", "reason_code": "", "detail": "", "axioms": {}, "issued": False,
                               "lean_version": "", "lean_sha256": ""}
@@ -464,6 +477,8 @@ def check_certificate(lean_source: bytes, certificate_json: bytes, *, lean: str 
         _statuses(doc, layout)
         natives = _ceilings(doc, layout, deps)
         _native_digests(program, text, doc, natives, execute)
+        if spec is not None:
+            _generated(text, layout, spec)
     except _Refused as exc:
         return result | {"reason_code": exc.code, "detail": exc.detail}
     except Refusal as exc:

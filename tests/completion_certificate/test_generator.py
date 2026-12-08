@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 from g6.completion_certificate import checker, generator
-from test_checker import check, direct, lean  # noqa: F401  (fixture reused)
+from tests.completion_certificate.test_checker import check, direct, lean  # noqa: F401  (fixture reused)
 
 GOLDEN = Path(__file__).parent / "golden"
 NONCE = "0123456789abcdef0123456789abcdef"
@@ -105,8 +105,7 @@ def with_spec(text: str, tmp_path, lean) -> dict:
 
 
 def test_checker_refuses_an_extra_command_lean_accepts(lean, tmp_path):
-    text = golden("valid").decode("utf-8").replace("def discount", "def extra : Nat := 0
-def discount")
+    text = golden("valid").decode("utf-8").replace("def discount", "def extra : Nat := 0\ndef discount")
     result = check(text, json.loads((GOLDEN / "valid/certificate.json").read_bytes()), tmp_path, lean)
     assert result["verdict"] == "accepted"   # without the generator's spec only the parsed parts are compared
     refused = with_spec(text, tmp_path, lean)
@@ -114,7 +113,5 @@ def discount")
 
 
 def test_model_regions_are_the_only_text_taken_from_the_source(lean, tmp_path):
-    text = golden("valid").decode("utf-8").replace("by decide
--- G6_CERT_MODEL_END", "by rfl
--- G6_CERT_MODEL_END")
+    text = golden("valid").decode("utf-8").replace("by decide\n-- G6_CERT_MODEL_END", "by rfl\n-- G6_CERT_MODEL_END")
     assert with_spec(text, tmp_path, lean)["verdict"] == "accepted"
