@@ -50,4 +50,4 @@ def test_survival_with_the_extra_every_public_name_imports() -> None:
     from g6.abstraction import ConcreteDomain, Library, Quotient, replay, run_gate  # noqa: F401
 
     assert all(getattr(g6.abstraction, name) is not None for name in g6.abstraction.__all__)
-    assert g6.abstraction.Library is Library and g6.abstraction.__version__ == "0.3.0"
+    assert g6.abstraction.Library is Library and g6.abstraction.__version__ == "0.4.0"
