@@ -869,7 +869,41 @@ def not_run(checks: list[ProposedCheck], placed: dict[str, str], why: str,
             origins: dict[str, Origin] | None = None) -> Search:
     """The stage, not run: every check listed as skipped, with why."""
     return Search(activities=[{**_activity(one, placed[one.id], _origin(one, origins)),
-                               "result": "skipped", "reason": why} for one in checks])
+                               "result": "skipped", "reason": _module_reason(why, _origin(one, origins))}
+                              for one in checks])
+
+
+def _module_reason(reason: str, origin: Origin) -> str:
+    """Keep the absent legacy guard visible even when no replay is started."""
+    missing = origin.about.get('missing_modules')
+    return ((reason + '; ' if reason else '') + 'exercised module gone: ' + ', '.join(missing)
+            if missing else reason)
+
+
+def _repository_noncollection(found: dict, change: repo_tests.Change, roots: tuple[str, ...]) -> bool:
+    """Retained applicability only, never defect evidence: a repository collection failure.
+
+    The runner's failed verdict already places collection in repository code. Older reports can label a broken
+    repository import collection_error too; resolve its named module by the runner's own import-root rule. Keep
+    the released short 'cannot import name' report form, which omits the module, for legacy retained checks.
+    Errors (including guarded loading and boundary refusals) can never establish staleness.
+    """
+    if found.get('result') != 'failed' or not found.get('collection'):
+        return False
+    if _to_a_result(found):
+        return True
+    if found.get('verdict') != 'collection_error':
+        return False
+    detail = found.get('detail', '').removeprefix('could not be collected: ')
+    if re.fullmatch(r"ImportError: cannot import name (?:'[A-Za-z_]\w*'|[A-Za-z_]\w*)", detail):
+        return True
+    raised = repo_tests._RAISED.findall(detail)
+    if not raised or raised[-1][0] not in ('ImportError', 'ModuleNotFoundError'):
+        return False
+    named = repo_tests._MODULE.search(raised[-1][1])
+    module = next((group for group in named.groups() if group), '') if named else ''
+    return bool(module and repo_tests._module_here(module, (change.repo, change.repo / 'src',
+                                                           *(change.repo / root for root in roots))))
 
 
 def _summary(found: dict) -> dict:
@@ -957,7 +991,7 @@ def search(change: repo_tests.Change, checks: list[ProposedCheck], placed: dict[
             budget_exhausted = True
             reason = (f"{reuse_held} {exhausted_reason}"
                       if origin.label == 'retained' and reuse_held else exhausted_reason)
-            activity.update(result="skipped", reason=reason)
+            activity.update(result="skipped", reason=_module_reason(reason, origin))
             continue
         node = activity["node"]
         try:   # what G6's own reading of the runs raises is this check's error, never the review's (review I2)
@@ -982,7 +1016,8 @@ def search(change: repo_tests.Change, checks: list[ProposedCheck], placed: dict[
             activity["runs"].append({"on": "patch", **_summary(on_patch)})
             both_uncollected = (retained_base is not None and retained_base.get('collection')
                                 and on_patch.get('collection'))
-            if both_uncollected and _to_a_result(retained_base) and _to_a_result(on_patch):
+            if (both_uncollected and _repository_noncollection(retained_base, change, roots)
+                    and _repository_noncollection(on_patch, change, roots)):
                 # One the base cannot collect still runs on the patch (a check of an API the change adds); one
                 # neither tree can collect in repository code no longer applies. Environment failures and
                 # guarded loading errors say nothing about applicability, even if they keep collection flags.
@@ -1048,9 +1083,8 @@ def search(change: repo_tests.Change, checks: list[ProposedCheck], placed: dict[
                 done.notes.append({"check": one.id, "template": origin.template, "result": "error",
                                    "detail": activity["reason"]})
         finally:
-            if missing_modules := origin.about.get('missing_modules'):
-                absent = 'exercised module gone: ' + ', '.join(missing_modules)
-                activity['reason'] = (activity['reason'] + '; ' if activity.get('reason') else '') + absent
+            if origin.about.get('missing_modules'):
+                activity['reason'] = _module_reason(activity.get('reason', ''), origin)
             # Skips and propagated stops still report the time of every run that returned.
             activity["seconds"] = round(sum(run_seconds), 3)
     return done

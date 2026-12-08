@@ -370,7 +370,8 @@ def rank(history, change) -> list[dict]:
         guarded = {}
         for ancestor in outcome_history._lineage(row, by_digest) if tree else ():
             prior = outcome_history._read_custody(ancestor)
-            for one in prior.get('symbols', []):
+            prior_symbols = prior.get('symbols')
+            for one in prior_symbols if isinstance(prior_symbols, list) else ():
                 if isinstance(one, dict) and all(type(one.get(key)) is str
                                                 for key in ('key', 'module', 'qualname', 'signature')):
                     guarded.setdefault((one['module'], one['qualname']), one)
@@ -644,7 +645,8 @@ def _after(frame, results, retrieval: Retained) -> None:
     # rerun that reproduces a defect already taken in is the same failure seen again (a tally below); one that
     # reproduces after its last run passed is a new failure.
     def fresh(row):
-        parent = by_digest.get(outcome_history._read_custody(row).get('parent_row'))
+        reference = outcome_history._read_custody(row).get('parent_row')
+        parent = by_digest.get(reference) if type(reference) is str else None
         return parent is None or parent['classification'] not in outcome_history.REPRODUCED
 
     wanted = [ident for ident in pending if ident in by_digest]
