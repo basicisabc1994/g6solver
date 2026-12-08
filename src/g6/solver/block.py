@@ -135,10 +135,29 @@ def _flags(data: SolverBlockInput) -> dict[str, Any]:
                      message="Heuristic flags only: no flag does not mean the text is right.")
 
 
+def _qualify_step_output(value: Any) -> Any:
+    """Copy supplied JSON, capping every state claim while retaining its original label.
+
+    A step's own labels are claims, not checks. Preserve blocked states and keep
+    original labels under explicitly historical field names, never live state keys.
+    """
+    if isinstance(value, dict):
+        copied = {key: _qualify_step_output(item) for key, item in value.items()}
+        for key in ("completion_state", "reliability_label"):
+            if key in value and value[key] not in ("qualified-draft", "blocked-escalated"):
+                copied[f"original_{key}"] = _qualify_step_output(value[key])
+                copied[key] = "qualified-draft"
+        return copied
+    if isinstance(value, (list, tuple)):
+        return [_qualify_step_output(item) for item in value]
+    return value
+
+
 def _solve(data: SolverBlockInput) -> dict[str, Any]:
     runners = {name: (lambda _ctx, value=value: value) for name, value in data.step_outputs.items()}
     out = solve(_input(data), runners, request_id=data.request_id, run_id=data.run_id)
-    return {**out.to_envelope(), "steps": [s.model_dump() for s in out.steps],
+    return {**out.to_envelope(), "steps": [
+                {**s.model_dump(), "output": _qualify_step_output(s.output)} for s in out.steps],
             "checks": [c.model_dump() for c in out.checks], "complexity_detected": out.complexity_detected,
             "maturity": "research"}
 

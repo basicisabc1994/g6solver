@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 """The single-use gate-token ops of the action_gating block (0.5.0, owner 2026-12-09): thin adapters over
-``native_ops.issue_gate_token`` and ``native_ops.execute_backend_op``, which stay unchanged.
+``native_ops.issue_gate_token`` and ``native_ops.execute_backend_op``.
 
 ``issue_gate_token`` gates a backend action and records a single-use token, valid for ten minutes, in the durable
 ledger under ``$G6_HOME``. ``consume_gate_token`` checks that token against the same action, the durable policy
@@ -92,14 +92,19 @@ def _consume(token: GateTokenInput) -> dict[str, Any]:
 def token_infer(component: str, op: str, token: GateTokenInput | None) -> Result[dict]:
     """Run ``issue_gate_token`` or ``consume_gate_token`` for the block named ``component``."""
     if token is None:
-        return Result.fail(f"[{_TOKEN_REQUIRED}] {op}: token is required: {{backend_id, op_name, args}}")
-    try:
-        out = _issue(token) if op == "issue_gate_token" else _consume(token)
-    except (ValueError, TypeError) as exc:
-        return Result.fail(f"[G6_E_ACTION_GATING_ACTION_INVALID] {op}: {exc}")
-    except Exception:  # noqa: BLE001 - a ledger that fails is no ledger: fail closed, without its error text
-        return Result.fail(f"[G6_E_DURABLE_POLICY_AUDIT_UNAVAILABLE] {op}: the durable gate-token ledger is "
-                           "unavailable; action_gating fails closed")
+        out = native_ops._envelope("blocked-escalated", error_code=_TOKEN_REQUIRED,
+                                   message="token is required: {backend_id, op_name, args}")
+    else:
+        try:
+            out = _issue(token) if op == "issue_gate_token" else _consume(token)
+        except (ValueError, TypeError) as exc:
+            out = native_ops._envelope("blocked-escalated", error_code="G6_E_ACTION_GATING_ACTION_INVALID",
+                                       message=f"{op}: {exc}")
+        except Exception as exc:  # noqa: BLE001 - fail closed without disclosing the ledger's error text
+            out = native_ops._ledger_refusal(exc)
+    if "error" in out:
+        error = out["error"]
+        out = _carded(out, error["code"], error["message"], "Follow the refusal before trying again.")
     return Result.ok({"component": component, "op": op, **out})
 
 

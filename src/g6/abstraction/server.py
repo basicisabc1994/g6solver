@@ -96,6 +96,7 @@ STATE_ENV = "ABSTRACTION_MCP_STATE"
 FILE_TOOLS = ("load_dataset", "save_state", "load_state")
 DENIED = "G6_E_SENSITIVE_COMPONENT_DENIED"
 PATH_REFUSED = "G6_E_ABSTRACTION_PATH_REFUSED"
+NOT_TIGHTENED = "G6_E_ABSTRACTION_NOT_TIGHTENED"
 #: The setting g6-mcp reads (``g6.mcp.SENSITIVE_ENV``). A component may not import g6.mcp, the surface above the
 #: components, so it is parsed here by the same rule; a test keeps the two in step.
 SENSITIVE_ENV = "G6_MCP_SENSITIVE"
@@ -478,8 +479,11 @@ def tighten_abstraction(entry_id: str, budget: int | None = None,
                                budget=budget, iterations=iterations,
                                k_permutations=_library.k_permutations)
         if not result.tightened:
-            return _j({"tightening": result.to_dict(),
-                       "new_entry": None})
+            reply = _verdict("tighten_abstraction", entry, {"tightening": result.to_dict(), "new_entry": None})
+            reply["warning_card"] = {**reply["warning_card"], "code": NOT_TIGHTENED,
+                                     "message": "No tighter abstraction was established. Review the tightening "
+                                                "explanation before relying on the existing entry."}
+            return _j(reply)
         new_entry = _library.evaluate(from_spec(result.spec_after), dom,
                                       budget=budget, parent=entry_id,
                                       notes="tightened", force=True,

@@ -10,10 +10,12 @@ from hashlib import sha256
 import json
 import os
 import secrets
+import sqlite3
+import threading
 from uuid import uuid4
 
 from g6.action_gating.decision_engine import evaluate_action
-from g6.action_gating.token_store import ActionGatingStore
+from g6.action_gating.token_store import ActionGatingStore, LedgerBusy, LOCK_WAIT_SECONDS
 from g6.action_gating.normalizer import normalize_action_capsule
 from g6.action_gating.schema import ActionCapsule, BackendNativeOpDescriptor
 
@@ -27,6 +29,7 @@ class GateToken:
 
 _TOKENS: dict[str, GateToken] = {}
 _STORE: ActionGatingStore | None = None
+_STORE_LOCK = threading.Lock()
 
 
 # Fields that change what an authorised action does or who it acts for. A token binds all of
@@ -63,7 +66,13 @@ def _get_store(store: ActionGatingStore | None = None) -> ActionGatingStore:
     if store is not None:
         return store
     if _STORE is None:
-        _STORE = ActionGatingStore(os.getenv("ACTION_GATING_STORE_PATH"))
+        if not _STORE_LOCK.acquire(timeout=LOCK_WAIT_SECONDS):
+            raise LedgerBusy("The gate-token ledger is busy; try again later.")
+        try:
+            if _STORE is None:
+                _STORE = ActionGatingStore(os.getenv("ACTION_GATING_STORE_PATH"))
+        finally:
+            _STORE_LOCK.release()
     return _STORE
 
 
@@ -98,6 +107,17 @@ def _envelope(
     if extra:
         payload.update(extra)
     return payload
+
+
+def _ledger_refusal(exc: Exception) -> dict:
+    """A busy ledger may be retried; an inaccessible ledger still fails closed."""
+    sqlite_busy = (isinstance(exc, sqlite3.OperationalError)
+                   and getattr(exc, "sqlite_errorcode", 0) & 0xFF in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED))
+    if isinstance(exc, LedgerBusy) or sqlite_busy:
+        return _envelope("blocked-escalated", error_code="G6_E_GATE_TOKEN_LEDGER_BUSY",
+                         message="The durable gate-token ledger is busy after a bounded wait; try again later.")
+    return _envelope("blocked-escalated", error_code="G6_E_DURABLE_POLICY_AUDIT_UNAVAILABLE",
+                     message="Durable policy and audit records are unavailable; action_gating fails closed.")
 
 
 # The only native ops this component describes, each for its own backend (all simulated).
@@ -256,12 +276,8 @@ def execute_backend_op(
         )
     try:
         durable = _get_store(store).load_gate_authorization(gate_token)
-    except Exception:
-        return _envelope(
-            "blocked-escalated",
-            error_code="G6_E_DURABLE_POLICY_AUDIT_UNAVAILABLE",
-            message="Durable policy and audit records are unavailable; action_gating fails closed.",
-        )
+    except Exception as exc:
+        return _ledger_refusal(exc)
     if durable is None:
         return _envelope(
             "blocked-escalated",
@@ -323,11 +339,15 @@ def execute_backend_op(
             message="Audit availability was not present at execution time.",
             evidence=[{"kind": "durable_policy", "audit_id": durable.get("audit_id")}],
         )
-    if not _get_store(store).consume_gate_token(gate_token):
+    try:
+        consumed = _get_store(store).consume_gate_token(gate_token)
+    except Exception as exc:
+        return _ledger_refusal(exc)
+    if not consumed:
         return _envelope(
             "blocked-escalated",
             error_code="G6_E_GATE_TOKEN_INVALID",
-            message="Gate token could not be consumed exactly once.",
+            message="Gate token has already been consumed.",
         )
     _TOKENS.pop(gate_token, None)
     return _envelope(

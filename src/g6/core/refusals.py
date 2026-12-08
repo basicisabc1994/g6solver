@@ -229,6 +229,7 @@ OVERLAY: dict[str, dict[str, Any]] = {
         "G6_E_GATE_OK": "none",
         "G6_E_GATE_TOKEN_EXPIRED": "person",
         "G6_E_GATE_TOKEN_INVALID": "person",
+        "G6_E_GATE_TOKEN_LEDGER_BUSY": "retry",
         "G6_E_GATE_TOKEN_REQUIRED": "person",
         "G6_E_GATE_TOKEN_SCOPE": "person",
         "G6_E_GLOBAL_POLICY_REQUIRED": "person",

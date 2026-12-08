@@ -78,6 +78,7 @@ __g6_extras__: dict[str, tuple[str, ...]] = {"abstraction": ("hypothesis", "nump
 #: How each refusal this component writes is repaired (``g6.core.refusals``): code -> who fixes it, and
 #: G6's words where they are not the class's own. A census test holds every code it writes to one entry.
 __g6_refusals__ = {
+    "G6_E_ABSTRACTION_NOT_TIGHTENED": "person",
     "G6_E_ABSTRACTION_PATH_REFUSED": "none",
     "G6_E_ABSTRACTION_REVIEW_REQUIRED": "person",
     "G6_E_SENSITIVE_COMPONENT_DENIED": ("person",
