@@ -60,6 +60,8 @@ PROMPT_WAIT = 30.0
 TURN_ENDED = ".turn_ended"
 #: The line in the person's key file that turns off the hint a task starts with: ``G6_HINTS=off``.
 HINTS_LINE = "G6_HINTS"
+#: Larger values came from repair 2's boot-relative clock, not durable session order.
+_HOOK_ORDER_LIMIT = 10**12
 
 
 def folder(session_id: str) -> Path:
@@ -227,25 +229,34 @@ def _write_prompt_handoffs(session: Path, handoffs: list[dict]) -> None:
 
 
 def _hook_sequence(event: dict) -> int:
-    """Reserve session order without waiting for a prompt or step lock, across processes.
+    """Allocate durable session order first, independently of prompt/step locks.
 
-    Capture the shared monotonic clock before any directory lookup can pause
-    this entry. Exclusive creation retains its ticket across processes.
+    Exclusive creation is the allocation: a crash leaves its number reserved.
+    Resolve only the counter here, before the handler's folder/task lookups.
+    Keep repair 1 tickets; clock-era tickets provide no counter evidence.
     """
-    sequence = time.monotonic_ns()
     session_id = event.get('session_id')
     if not isinstance(session_id, str) or not session_id:
         return 0
-    tickets = folder(session_id) / '.hook_order'
+    tickets = state_path('completion_loop', hashlib.sha256(session_id.encode('utf-8')).hexdigest()[:32]) / '.hook_order'
     tickets.mkdir(parents=True, exist_ok=True, mode=0o700)
-    try:
-        with (tickets / str(sequence)).open('xb'):
-            pass
-    except FileExistsError:
-        # Equal clock readings have no proved order. Keep the tie so neither
-        # entry can acknowledge a reply produced at that same clock reading.
-        pass
-    return sequence
+    sequence = 0
+    for ticket in tickets.iterdir():
+        name = ticket.name
+        if name.isascii() and name.isdecimal() and len(name) <= 13:
+            number = int(name)
+            if number <= _HOOK_ORDER_LIMIT:
+                sequence = max(sequence, number)
+    while sequence < _HOOK_ORDER_LIMIT:
+        sequence += 1
+        try:
+            with (tickets / str(sequence)).open('xb') as ticket:
+                os.fsync(ticket.fileno())
+            return sequence
+        except FileExistsError:
+            # Another process reserved this number after our snapshot.
+            continue
+    raise ValueError('session hook order exhausted')
 
 
 def _retire_prompt_handoffs(event: dict, sequence: int, *, prompt: str | None = None) -> None:
@@ -263,7 +274,8 @@ def _retire_prompt_handoffs(event: dict, sequence: int, *, prompt: str | None = 
         handoffs = _prompt_handoffs(session)
         retained = []
         for one in handoffs:
-            if ('produced_sequence' not in one or one['produced_sequence'] >= sequence
+            if ('produced_sequence' not in one or one['produced_sequence'] > _HOOK_ORDER_LIMIT
+                    or one['produced_sequence'] >= sequence
                     or one.get('produced_for') == prompt or not one.get('produced_digest')):
                 retained.append(one)
                 continue

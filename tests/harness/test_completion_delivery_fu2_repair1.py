@@ -138,7 +138,10 @@ def test_republished_record_still_checks_identity(delivery, surface):
         else:
             with patch.object(mcp, '_asked', lambda *a: h.binding):
                 result = mcp._step(str(h.root), 'task', 's', 'base')
-    assert 'OLD REPORT' in json.dumps(result)
+    # LEAD NOTE 2026-12-08 (follow-up repair 2, ruling 3): a report is checked only against its own record's patch, and
+    # a replaced completion delivers the newer report; the identity disclosure still applies to what is delivered.
+    assert 'NEWER REPORT' in json.dumps(result)
+    assert 'OLD REPORT' not in json.dumps(result)
     assert loop.CHANGED in json.dumps(result), 'republication bypassed identity disclosure'
     if surface == 'mcp':
         assert result['ending'] == 'untested'

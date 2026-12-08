@@ -88,7 +88,9 @@ def test_once_the_loop_has_begun_testing_a_prompt_changes_nothing(repo, monkeypa
     before = recorded()
     write_completed_state(hook.folder('s1') / 'state.json', {'started': 1})
     hooked(monkeypatch, capsys, "prompt", prompt(repo, "thanks"))
-    assert recorded() == before
+    # LEAD NOTE 2026-12-08 (follow-up repair 2, ruling 5): only a same-prompt retry skips accumulation, started run or
+    # not, so a different prompt joins the unfinished task; the repository and base stay as recorded.
+    assert recorded() == {**before, 'task': "the task\n\nthanks"}
 
 
 def test_the_first_prompt_runs_the_scouts_and_the_agent_starts_with_what_they_found(repo, monkeypatch, capsys):
