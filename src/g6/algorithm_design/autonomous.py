@@ -29,6 +29,7 @@ from __future__ import annotations
 import ast
 import dataclasses
 import hashlib
+import symtable
 import uuid
 from dataclasses import dataclass
 from pathlib import PurePosixPath
@@ -47,6 +48,7 @@ from g6.complexity.atlas import build_atlas
 from g6.complexity.impact import impact_cone
 from g6.complexity.ir import FrozenIntent, Hypothesis
 from g6.core.ledger import ChainLedger, LedgerError, digest
+from g6.core.errors import ISOLATION_UNAVAILABLE
 from g6.core.storage import state_path
 from g6.harness.verification_controller import (
     Experiment, ExperimentState, RunObservation, next_experiment, rebase, receipt_matches, reduce_observation,
@@ -131,103 +133,67 @@ class DesignMission:
             raise ValueError("pin the intended execution environment")
 
 
-class _LocalBindings(ast.NodeVisitor):
-    """Bindings in one lexical scope, in first-binding order (never the nested scope's locals)."""
-
-    def __init__(self) -> None:
-        self.names: dict[str, None] = {}
-        self.external: set[str] = set()
-        self.globals: set[str] = set()
-
-    def bind(self, name: str | None) -> None:
-        if name is not None:
-            self.names.setdefault(name, None)
-
-    def visit_Name(self, node: ast.Name) -> None:
-        if isinstance(node.ctx, (ast.Store, ast.Del)):
-            self.bind(node.id)
-
-    def visit_Global(self, node: ast.Global) -> None:
-        self.external.update(node.names)
-        self.globals.update(node.names)
-
-    def visit_Nonlocal(self, node: ast.Nonlocal) -> None:
-        self.external.update(node.names)
-
-    def visit_FunctionDef(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
-        self.bind(node.name)
-        for value in (*node.decorator_list, *node.args.defaults, *node.args.kw_defaults):
-            if value is not None:
-                self.visit(value)
-
-    visit_AsyncFunctionDef = visit_FunctionDef
-
-    def visit_ClassDef(self, node: ast.ClassDef) -> None:
-        self.bind(node.name)
-        for value in (*node.decorator_list, *node.bases, *node.keywords):
-            self.visit(value)
-
-    def visit_Lambda(self, node: ast.Lambda) -> None:
-        for value in (*node.args.defaults, *node.args.kw_defaults):
-            if value is not None:
-                self.visit(value)
-
-    def visit_ListComp(self, node: ast.AST) -> None:
-        # Comprehension targets have their own scope; walrus targets bind in the containing scope.
-        for child in ast.walk(node):
-            if isinstance(child, ast.NamedExpr):
-                self.visit(child.target)
-
-    visit_SetComp = visit_DictComp = visit_GeneratorExp = visit_ListComp
-
-    def visit_alias(self, node: ast.alias) -> None:
-        self.bind(node.asname or node.name.split(".")[0])
-
-    def visit_ExceptHandler(self, node: ast.ExceptHandler) -> None:
-        self.bind(node.name)
-        self.generic_visit(node)
-
-    def visit_MatchAs(self, node: ast.MatchAs | ast.MatchStar) -> None:
-        self.bind(node.name)
-        self.generic_visit(node)
-
-    visit_MatchStar = visit_MatchAs
-
-    def visit_MatchMapping(self, node: ast.MatchMapping) -> None:
-        self.bind(node.rest)
-        self.generic_visit(node)
+class _UnknownScope(ValueError):
+    """The compiler's scopes cannot be mapped to this syntax without guessing."""
 
 
 class _CanonicalCandidate(ast.NodeTransformer):
-    def __init__(self) -> None:
-        self.scopes: list[tuple[dict[str, str], set[str], bool]] = []
+    """Alpha form using Python's symbol tables; unresolved constructs are never evidence of a repeat."""
+
+    def __init__(self, root: symtable.SymbolTable) -> None:
+        self.root = root
+        self.scope = root
+        self.parents: dict[int, symtable.SymbolTable] = {}
+        self.names: dict[int, dict[str, str]] = {}
+        self.used: set[int] = set()
+        self.rebound: set[tuple[int, str]] = set()
+        self._index(root)
+
+    def _index(self, table: symtable.SymbolTable) -> None:
+        index = len(self.names)
+        self.names[table.get_id()] = {
+            symbol.get_name(): f"$local{index}_{i}"
+            for i, symbol in enumerate(s for s in table.get_symbols() if s.is_local() and not s.is_global())}
+        for child in table.get_children():
+            self.parents[child.get_id()] = table
+            self._index(child)
+
+    def child(self, node: ast.AST, name: str) -> symtable.SymbolTable:
+        matches = [t for t in self.scope.get_children()
+                   if t.get_name() == name and t.get_lineno() == node.lineno and t.get_id() not in self.used]
+        if len(matches) != 1:
+            raise _UnknownScope("ambiguous or unsupported compiler scope")
+        self.used.add(matches[0].get_id())
+        return matches[0]
+
+    def owner(self, name: str) -> symtable.SymbolTable:
+        table = self.scope
+        symbol = table.lookup(name)
+        if symbol.is_global():
+            return self.root
+        while symbol.is_free() or symbol.is_nonlocal():
+            table = self.parents[table.get_id()]
+            symbol = table.lookup(name)
+        return table
 
     def name(self, name: str) -> str:
-        for index in range(len(self.scopes) - 1, -1, -1):
-            names, globals_, class_scope = self.scopes[index]
-            if class_scope and index != len(self.scopes) - 1:
-                continue  # a method closes over enclosing functions, never its class's attributes
-            if name in globals_:
-                return name
-            if name in names:
-                return names[name]
-        return name
-
-    def push(self, bindings: _LocalBindings, *, class_scope: bool = False) -> None:
-        names = [n for n in bindings.names if n not in bindings.external]
-        # These placeholders are deliberately not valid source identifiers, so they cannot alias a real global.
-        self.scopes.append(({n: n if class_scope else f"$local{len(self.scopes)}_{i}"
-                             for i, n in enumerate(names)}, bindings.globals, class_scope))
+        owner = self.owner(name)
+        return self.names[owner.get_id()].get(name, name)
 
     def visit_Name(self, node: ast.Name) -> ast.Name:
+        owner = self.owner(node.id)
+        if isinstance(node.ctx, (ast.Store, ast.Del)):
+            self.rebound.add((owner.get_id(), node.id))
         node.id = self.name(node.id)
         return node
 
     def visit_FunctionDef(self, node: ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda) -> ast.AST:
+        if getattr(node, "type_params", ()):
+            raise _UnknownScope("type parameter annotation scopes are not supported")
+        table = self.child(node, "lambda" if isinstance(node, ast.Lambda) else node.name)
         args = node.args
         parameters = [*args.posonlyargs, *args.args, *([args.vararg] if args.vararg else []),
                       *args.kwonlyargs, *([args.kwarg] if args.kwarg else [])]
-        # Defaults, decorators and annotations run in the enclosing scope.
         args.defaults = [self.visit(v) for v in args.defaults]
         args.kw_defaults = [self.visit(v) if v is not None else None for v in args.kw_defaults]
         for parameter in parameters:
@@ -238,41 +204,59 @@ class _CanonicalCandidate(ast.NodeTransformer):
             node.decorator_list = [self.visit(v) for v in node.decorator_list]
             if node.returns:
                 node.returns = self.visit(node.returns)
-        bindings = _LocalBindings()
-        for parameter in parameters:
-            bindings.bind(parameter.arg)
-        body = [node.body] if isinstance(node, ast.Lambda) else node.body
-        for child in body:
-            bindings.visit(child)
-        self.push(bindings)
+        parent, self.scope = self.scope, table
         for parameter in parameters:
             parameter.arg = self.name(parameter.arg)
-        transformed = [self.visit(child) for child in body]
-        node.body = transformed[0] if isinstance(node, ast.Lambda) else transformed
-        self.scopes.pop()
+        if isinstance(node, ast.Lambda):
+            node.body = self.visit(node.body)
+        else:
+            node.body = [self.visit(v) for v in node.body]
+        self.scope = parent
         return node
 
     visit_AsyncFunctionDef = visit_Lambda = visit_FunctionDef
 
-    def visit_ClassDef(self, node: ast.ClassDef) -> ast.ClassDef:
-        node.name = self.name(node.name)
-        node.bases = [self.visit(v) for v in node.bases]
-        node.keywords = [self.visit(v) for v in node.keywords]
-        node.decorator_list = [self.visit(v) for v in node.decorator_list]
-        bindings = _LocalBindings()
-        for child in node.body:
-            bindings.visit(child)
-        self.push(bindings, class_scope=True)  # class attributes are public names, not function locals
-        node.body = [self.visit(v) for v in node.body]
-        self.scopes.pop()
-        return node
+    def visit_ClassDef(self, node: ast.ClassDef) -> ast.AST:
+        # Attribute dispatch, private name mangling and class annotation scopes need more than lexical lookup.
+        raise _UnknownScope("class dispatch cannot be resolved")
+
+    def visit_TypeAlias(self, node: ast.AST) -> ast.AST:
+        raise _UnknownScope("type alias annotation scopes are not supported")
+
+    def visit_Call(self, node: ast.Call) -> ast.Call:
+        if node.keywords:
+            if not isinstance(node.func, ast.Name):
+                raise _UnknownScope("dynamic keyword dispatch")
+            owner = self.owner(node.func.id)
+            symbol = owner.lookup(node.func.id)
+            namespaces = symbol.get_namespaces()
+            if namespaces:
+                if (len(namespaces) != 1 or namespaces[0].get_type() != "function"
+                        or (owner.get_id(), node.func.id) in self.rebound):
+                    raise _UnknownScope("ambiguous keyword dispatch")
+                table = namespaces[0]
+                # A decorator may replace the callable and its keyword interface.
+                if node.func.id in self.decorated:
+                    raise _UnknownScope("decorated keyword dispatch")
+                for keyword in node.keywords:
+                    if keyword.arg is None:
+                        raise _UnknownScope("dynamic keyword mapping")
+                    try:
+                        parameter = table.lookup(keyword.arg)
+                    except KeyError:
+                        continue  # unknown keyword strings are observable, so retain them
+                    if parameter.is_parameter():
+                        keyword.arg = self.names[table.get_id()][keyword.arg]
+            elif not symbol.is_global():
+                raise _UnknownScope("indirect local keyword dispatch")
+        return self.generic_visit(node)
 
     def visit_ListComp(self, node: Any) -> ast.AST:
+        names = {ast.ListComp: "listcomp", ast.SetComp: "setcomp", ast.DictComp: "dictcomp",
+                 ast.GeneratorExp: "genexpr"}
+        table = self.child(node, names[type(node)])
         node.generators[0].iter = self.visit(node.generators[0].iter)
-        bindings = _LocalBindings()
-        for generator in node.generators:
-            bindings.visit(generator.target)
-        self.push(bindings)
+        parent, self.scope = self.scope, table
         for index, generator in enumerate(node.generators):
             generator.target = self.visit(generator.target)
             if index:
@@ -282,7 +266,7 @@ class _CanonicalCandidate(ast.NodeTransformer):
             node.key, node.value = self.visit(node.key), self.visit(node.value)
         else:
             node.elt = self.visit(node.elt)
-        self.scopes.pop()
+        self.scope = parent
         return node
 
     visit_SetComp = visit_DictComp = visit_GeneratorExp = visit_ListComp
@@ -292,8 +276,10 @@ class _CanonicalCandidate(ast.NodeTransformer):
         return node
 
     def visit_alias(self, node: ast.alias) -> ast.alias:
-        if node.asname:
-            node.asname = self.name(node.asname)
+        name = node.asname or node.name.split(".")[0]
+        renamed = self.name(name)
+        if renamed != name:
+            node.asname = renamed
         return node
 
     def visit_ExceptHandler(self, node: ast.ExceptHandler) -> ast.ExceptHandler:
@@ -313,14 +299,29 @@ class _CanonicalCandidate(ast.NodeTransformer):
             node.rest = self.name(node.rest)
         return self.generic_visit(node)
 
+    def normalize(self, tree: ast.AST) -> ast.AST:
+        self.decorated = {n.name for n in ast.walk(tree)
+                          if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.decorator_list}
+        # Reassignment anywhere makes a keyword target ambiguous, including assignments after the call's syntax.
+        # Visit a separate tree first to collect compiler-resolved write locations, then normalize the original.
+        import copy
+        self.visit(copy.deepcopy(tree))
+        self.used.clear()
+        return self.visit(tree)
+
 
 def _candidate_sha(source: str) -> str:
-    """Syntax/alpha equivalence only: different code with the same behaviour can still have different hashes."""
+    """Syntax/alpha equivalence only. Unknown resolution is never repeat evidence; invalid syntax keeps raw identity."""
     try:
-        tree = _CanonicalCandidate().visit(ast.parse(source))
-        return _sha(ast.dump(tree, include_attributes=False))
+        tree = ast.parse(source)
     except (SyntaxError, ValueError, RecursionError):
         return _sha(source)
+    try:
+        symbols = symtable.symtable(source, "<candidate>", "exec")
+        tree = _CanonicalCandidate(symbols).normalize(tree)
+        return _sha(ast.dump(tree, include_attributes=False))
+    except (SyntaxError, ValueError, KeyError, RecursionError):
+        return "unknown"
 
 
 @dataclass(frozen=True)
@@ -333,7 +334,8 @@ class PatchProposal:
 
     @property
     def fingerprint(self) -> str:
-        return digest({"path": self.path, "source_sha256": _candidate_sha(self.source)})
+        value = _candidate_sha(self.source)
+        return "unknown" if value == "unknown" else digest({"path": self.path, "source_sha256": value})
 
 
 @dataclass(frozen=True)
@@ -707,15 +709,23 @@ def _run(mission: DesignMission, producer: ProposalAgent, runner: CandidateRunne
                                 1, allowed=True)
         if next_experiment(state, (experiment,)) is None:
             break
-        # ChainLedger flushes and fsyncs this claim before any candidate code can run. An exception, including one
-        # after execution but before its observation, must not restore the attempt or erase repeat history.
-        log("attempt", f"run-{i}", {"patch_digest": patch.fingerprint})
+        # Reserve durably before runner entry. Unless the adapter establishes a pre-launch isolation refusal,
+        # a crash or lost observation keeps this reservation spent: its start is unknown, never assumed absent.
+        log("attempt", f"run-{i}", {"patch_digest": patch.fingerprint, "started": None})
         said["candidate_attempts"] += 1
         try:
             observation = runner.run(patch.source, expected_path=patch.path,
                                      tests=mission.tests, timeout_s=mission.timeout_per_run_s)
         except Exception as exc:
-            log("refusal", f"run-{i}", {"error_type": type(exc).__name__})
+            from g6.workforce.repo_tests import RepoRefused
+            # RepoRefused(ISOLATION_UNAVAILABLE) is the adapter's pre-launch boundary refusal. All other losses
+            # retain the durable attempt, including an interrupted process or a lost post-execution observation.
+            unstarted = isinstance(exc, RepoRefused) and exc.code == ISOLATION_UNAVAILABLE
+            log("refusal", f"run-{i}", {"error_type": type(exc).__name__, "patch_digest": patch.fingerprint,
+                                       "started": not unstarted, "code": getattr(exc, "code", ""),
+                                       "reason": "isolation_unavailable" if unstarted else "candidate_runner_refused"})
+            if unstarted:
+                said["candidate_attempts"] -= 1
             return result("blocked-escalated", "candidate_runner_refused", obs=tuple(observed))
         observed.append(observation)
         valid = (observation.isolated and observation.completed and
@@ -770,7 +780,7 @@ def _patch_problem(patch: PatchProposal, target: str, choices: set[str], seen: s
         return "unapproved_algorithm_choice"
     if not isinstance(patch.source, str) or len(patch.source.encode("utf-8")) > 512_000:
         return "candidate_size_limit"
-    if patch.fingerprint in seen:
+    if patch.fingerprint != "unknown" and patch.fingerprint in seen:
         return "identical_candidate_repeated"
     try:
         ast.parse(patch.source, filename=target)

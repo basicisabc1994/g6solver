@@ -163,6 +163,9 @@ __g6_refusals__ = {
     "G6_E_WORKFORCE_LEARNING_EXPERIMENTAL": "none",
     "G6_E_WORKFORCE_LEARNING_NOT_CLOSED": "none",
     "G6_E_WORKFORCE_PROBE_SELF_LABELLED": "none",
+    "G6_E_WORKFORCE_PROBE_CONTENT_CHANGED": ("person",
+        "The captured replay content differs from the approved digest. Nothing ran; the person must approve the "
+        "content they intend G6 to execute."),
     "G6_E_WORKFORCE_REPOSITORY_LINKED": "none",
     "G6_E_WORK_LOOP_NO_PROGRESS": ("none",
         "The work loop made no progress. Show the reply's report to the person as it is."),

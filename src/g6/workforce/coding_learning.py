@@ -38,8 +38,10 @@ import ast
 import dataclasses
 import hashlib
 import json
-import shutil
+import os
 import tempfile
+import time
+import uuid
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -94,7 +96,8 @@ RETIRED = ("A person approved this change, so G6 retired its learned check for {
 # COPY: Why a replay gave no evidence.
 NOT_ALLOWED = ("G6_E_WORKFORCE_PROBE_EXECUTION_NOT_ALLOWED: No person allowed G6 to run this repository's code at "
                "the mission's revision and content digest, so the probe did not run.")
-MOVED = "The mission's frozen copy of the repository changed, so the replay is not evidence."
+MOVED = ("G6_E_WORKFORCE_PROBE_CONTENT_CHANGED: The captured replay content differs from the approved digest; "
+         "nothing ran.")
 NO_VALUE = "The replay gave no value at the probe input: the function raised there, ran too long, or did not run."
 NO_PATCH = "The mission kept no patch to replay the probe on."
 # COPY: The review's warning-card messages.
@@ -114,7 +117,6 @@ ACTION = {PROBE_DISAGREES: "Answer the question: approve if the change is intend
 _KEY = ("repository_identity", "module", "function")
 _PROBE = ("module", "function", "input", "expected")
 _RANK = {BLOCKED: 0, QUALIFIED: 1, VERIFIED: 2}
-_NOT_COPIED = (".git", ".env*", "__pycache__", ".pytest_cache", "*.pyc")
 
 #: ``replay(probe, files)``: the probe's function called at its input on ``files`` (a change's full new text of its
 #: files); returns ``{"executed": bool, "value": ..., "execution_id": str, "reason": str}``.
@@ -350,17 +352,31 @@ def _replay(wf, standard: Mapping[str, Any], probe: Mapping[str, Any], files: Ma
         checked = bench._files(dict(files))
     except ValueError as exc:
         return {**out, "reason": str(exc)}
-    if source is None or bench._digest(source) != standard["baseline_digest"]:
+    if source is None:
+        return {**out, "reason": MOVED}
+    # Capture every digest-covered file once, including link targets. Hash and materialize these same bytes;
+    # neither a changed source nor a changed symlink target can be reopened between permission and execution.
+    try:
+        captured = {p.relative_to(source).as_posix(): p.read_bytes()
+                    for p in sorted(source.rglob("*")) if p.is_file() and not bench._IGNORED_PART.intersection(p.parts)}
+    except OSError:
+        return {**out, "reason": MOVED}
+    captured.update({Path(name).as_posix(): text.encode("utf-8") for name, text in checked.items()})
+    content = hashlib.sha256()
+    for name, data in sorted(captured.items()):
+        content.update(name.encode("utf-8") + b"\0" + data + b"\0")
+    if content.hexdigest() != standard["baseline_digest"]:
         return {**out, "reason": MOVED}
     with tempfile.TemporaryDirectory(prefix="g6_learned_probe_") as directory:
         scratch = Path(directory)
         copy = scratch / "repo"
-        shutil.copytree(source, copy, ignore=shutil.ignore_patterns(*_NOT_COPIED))
-        bench._write(copy, checked)
+        copy.mkdir()
+        for name, data in captured.items():
+            target = copy / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(data)
         values, receipt = patch_checks._observe(copy, probe["module"], probe["function"], [probe["input"]], scratch,
                                                 timeout=REPLAY_TIMEOUT_S)
-    if bench._digest(source) != standard["baseline_digest"]:
-        return {**out, "execution_id": receipt["execution_id"], "reason": MOVED}
     if values is None:
         return {**out, "execution_id": receipt["execution_id"], "reason": NO_VALUE, "receipt": receipt}
     return {"executed": True, "value": values[0], "execution_id": receipt["execution_id"], "reason": "",
@@ -487,28 +503,118 @@ CLOSE_REF = "coding_learning_at_close"
 # COPY: What the close's learning row says.
 AT_CLOSE = ("G6 recorded what this mission's close learned: each learned check is a candidate, used on no later "
             "mission until a person approves it, and an approved check can only lower a later result.")
+CLOSE_INTENT_REF = "coding_learning_close_intent"
+CLOSE_LEASE_S = 300
+
+
+def _owner_alive(pid: int) -> bool:
+    """Unknown liveness keeps the claim until expiry. Windows kill(pid, 0) is NOT a liveness probe."""
+    if os.name == "nt":
+        import ctypes
+        from ctypes import wintypes
+
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+        kernel.OpenProcess.restype = wintypes.HANDLE
+        kernel.GetExitCodeProcess.argtypes = (wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD))
+        kernel.GetExitCodeProcess.restype = wintypes.BOOL
+        kernel.CloseHandle.argtypes = (wintypes.HANDLE,)
+        handle = kernel.OpenProcess(0x1000, False, pid)  # QUERY_LIMITED_INFORMATION, never terminate access
+        if not handle:
+            return ctypes.get_last_error() != 87  # ERROR_INVALID_PARAMETER: no such pid; other errors are unknown
+        try:
+            code = wintypes.DWORD()
+            return not kernel.GetExitCodeProcess(handle, ctypes.byref(code)) or code.value == 259  # STILL_ACTIVE
+        finally:
+            kernel.CloseHandle(handle)
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def _close_claim(wf, mission_id: str) -> str | None:
+    """Claim and ledger intent commit together. Recover an orphan by recording abandonment, never replaying it."""
+    missions, token = wf.missions, uuid.uuid4().hex
+    conn = missions.conn
+    with conn:
+        conn.execute("BEGIN IMMEDIATE")
+        missions.get(mission_id)  # owner scope before any claim is read
+        conn.execute("""CREATE TABLE IF NOT EXISTS coding_learning_closes (
+            mission_id TEXT PRIMARY KEY, token TEXT NOT NULL, pid INTEGER NOT NULL,
+            expires REAL NOT NULL, state TEXT NOT NULL)""")
+        if any(CLOSE_REF in m["refs"] for m in missions.messages(mission_id, to="learning")):
+            conn.execute("UPDATE coding_learning_closes SET state='completed' WHERE mission_id=? AND state='intent'",
+                         (mission_id,))
+            return None
+        claim = conn.execute("SELECT * FROM coding_learning_closes WHERE mission_id=?", (mission_id,)).fetchone()
+        if claim is not None:
+            if claim["state"] == "intent" and (claim["expires"] <= time.time() or not _owner_alive(claim["pid"])):
+                row = {"learned": [], "review": None, "abandoned": True,
+                       "error": "The learning close was interrupted; its effects are unknown and were not retried."}
+                missions.append_event(mission_id, "message", "code", {
+                    "from": "code", "to": "learning", "text": AT_CLOSE, "refs": {CLOSE_REF: row}},
+                    idem_key=f"coding:learning_at_close:{mission_id}")
+                conn.execute("UPDATE coding_learning_closes SET state='abandoned' WHERE mission_id=?", (mission_id,))
+            return None
+        expires = time.time() + CLOSE_LEASE_S
+        # Repair 1's empty file carried no owner or phase. Its effects cannot safely be retried on upgrade.
+        legacy = Path(wf.db_dir) / f"coding_learning-{hashlib.sha256(mission_id.encode('utf-8')).hexdigest()}.claim"
+        abandoned = legacy.is_file()
+        state = "abandoned" if abandoned else "intent"
+        conn.execute("INSERT INTO coding_learning_closes VALUES (?,?,?,?,?)",
+                     (mission_id, token, os.getpid(), expires, state))
+        missions.append_event(mission_id, "message", "code", {
+            "from": "code", "to": "learning", "text": ("Learning close abandoned; prior effects are unknown."
+                if abandoned else "Learning close acquired; its outcome is pending."),
+            "refs": {CLOSE_INTENT_REF: {"token": token, "pid": os.getpid(), "expires": expires, "state": state}}},
+            idem_key=f"coding:learning_intent:{mission_id}")
+        if abandoned:
+            missions.append_event(mission_id, "message", "code", {
+                "from": "code", "to": "learning", "text": AT_CLOSE, "refs": {CLOSE_REF: {
+                    "learned": [], "review": None, "abandoned": True,
+                    "error": "A legacy learning close has unknown effects and was not retried."}}},
+                idem_key=f"coding:learning_at_close:{mission_id}")
+            return None
+    return token
+
+
+def _close_finish(wf, mission_id: str, token: str, row: dict | None) -> bool:
+    """Fence the result: a close abandoned on expiry cannot later overwrite its outcome."""
+    conn = wf.missions.conn
+    with conn:
+        conn.execute("BEGIN IMMEDIATE")
+        claim = conn.execute("SELECT token, state FROM coding_learning_closes WHERE mission_id=?",
+                             (mission_id,)).fetchone()
+        if claim is None or claim["token"] != token or claim["state"] != "intent":
+            return False
+        if row is not None:
+            wf.missions.record_event(mission_id, "message", actor="code", detail={
+                "from": "code", "to": "learning", "text": AT_CLOSE, "refs": {CLOSE_REF: row}},
+                idem_key=f"coding:learning_at_close:{mission_id}")
+        conn.execute("UPDATE coding_learning_closes SET state='completed' WHERE mission_id=? AND token=?",
+                     (mission_id, token))
+    return True
 
 
 def at_close(wf, mission_id: str) -> dict | None:
     """At a coding mission's close (``coding.advance``): ``learn`` its candidates (runs no repository code) and, when a
     person approved a learned check for its task, ``review`` its last patch with them (a replay runs only where a person
     allowed the repository's code, ``_replay``). Writes one row on the mission (``CLOSE_REF``), once, and only when
-    there is something to say; None otherwise. An exclusive durable claim precedes all learning/replay work; another
-    close returns None, including after a failed or interrupted first close. In the caller's thread: it returns when
-    its work is done."""
+    there is something to say; None otherwise. A claim and intent commit before learning/replay. A live owner's
+    concurrent close returns None; the next acquire after owner death or expiry records abandonment without
+    repeating uncertain effects. In the caller's thread: it returns when its work is done."""
     mission = wf.missions.get(mission_id)
     standard = coding.frozen(wf, mission_id)
     if mission["status"] not in FINISHED or not standard:
         return None
-    if any(CLOSE_REF in m["refs"] for m in wf.missions.messages(mission_id, to="learning")):
-        return None
     if not (Path(wf.db_dir) / STORE_FILE).is_file() and not coding.repaired(wf, mission_id):
         return None
-    claim = Path(wf.db_dir) / f"coding_learning-{hashlib.sha256(mission_id.encode('utf-8')).hexdigest()}.claim"
-    try:
-        with claim.open("x", encoding="utf-8"):
-            pass
-    except FileExistsError:
+    token = _close_claim(wf, mission_id)
+    if token is None:
         return None
     try:
         with store(wf) as probes:
@@ -521,11 +627,9 @@ def at_close(wf, mission_id: str) -> dict | None:
     except Exception as exc:  # noqa: BLE001 - a mission's close is never lost to its learning; the row says why
         row = {"learned": [], "review": None, "error": mask_paths(f"{type(exc).__name__}: {exc}")[:300]}
     if not (row["learned"] or row["review"] or row.get("error")):
+        _close_finish(wf, mission_id, token, None)
         return None
-    wf.missions.record_event(mission_id, "message", actor="code", detail={
-        "from": "code", "to": "learning", "text": AT_CLOSE, "refs": {CLOSE_REF: row}},
-        idem_key=f"coding:learning_at_close:{mission_id}")
-    return row
+    return row if _close_finish(wf, mission_id, token, row) else None
 
 
 def closed(wf, mission_id: str) -> dict | None:

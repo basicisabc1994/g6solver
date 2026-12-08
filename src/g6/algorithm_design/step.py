@@ -18,18 +18,32 @@ next repair should address, or a refusal, with the stop state.
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
+import re
 from typing import Any
+from urllib.parse import unquote
 
 from g6.algorithm_design import autonomous, codes
 from g6.algorithm_design.autonomous import (
     AgentBrief, AgentReport, ApprovalRef, DesignMission, PatchProposal, RepoTestsRunner, TestObservation, run_agent,
 )
 from g6.core.errors import ISOLATION_UNAVAILABLE
+from g6.context.redact import mask_paths
 from g6.core.ledger import ChainLedger, LedgerError, digest
 from g6.operator.queue import APPROVAL_MISMATCH, QueueError
 
 #: Who approved a step's runs: the person, by allowing this sensitive op on their server.
 APPROVER = "allowance:algorithm_design.autonomous_step"
+
+
+def _isolation_detail(text: str) -> str:
+    """Mask exactly, then withhold the whole diagnostic if any rooted path text remains."""
+    masked = mask_paths(text)
+    view = masked
+    for _ in range(3):  # raw and two decoded views, as in the investigator's residual-path rule
+        if re.search(r"[A-Za-z]:[/\\]|(?<![\w~>])[/\\]", view):
+            return ""
+        view = unquote(view)
+    return masked[:300]
 
 
 class CallerProposal:
@@ -70,7 +84,7 @@ class ConfinedRunner(RepoTestsRunner):
             return call(*args, **kwargs)
         except Exception as exc:
             if getattr(exc, "code", "") == ISOLATION_UNAVAILABLE:
-                self.unconfined = str(exc)[:300]
+                self.unconfined = _isolation_detail(str(exc)) or "isolation unavailable"
             raise
 
     def baseline(self, *, tests: tuple[str, ...], timeout_s: int) -> TestObservation:
@@ -97,13 +111,17 @@ def _ran_before(ledger: ChainLedger, fingerprint: str) -> list[str]:
     runs: set[str] = set()
     attempts: set[str] = set()
     ran: list[str] = []
-    for entry in ledger.entries():
+    entries = ledger.entries()
+    unstarted = {e["id"] for e in entries if e.get("kind") == "refusal"
+                 and e.get("body", {}).get("started") is False
+                 and e["body"].get("code") == ISOLATION_UNAVAILABLE}
+    for entry in entries:
         run = str(entry.get("id", "")).partition(":")[0]
         body = entry.get("body") if isinstance(entry.get("body"), dict) else {}
         if entry.get("kind") == "mission" and body.get("mission") == fingerprint:
             runs.add(run)
         elif (entry.get("kind") in ("attempt", "observation") and run in runs
-              and body.get("patch_digest") and entry["id"] not in attempts):
+              and body.get("patch_digest") and entry["id"] not in attempts and entry["id"] not in unstarted):
             # Old ledgers only have observations. New ones claim the same run-i before entering the runner;
             # its later observation is not a second attempt.
             attempts.add(entry["id"])
@@ -141,7 +159,7 @@ def run(mission: DesignMission, candidate: PatchProposal) -> Step:
         return _refused(codes.REPAIR_LIMIT, f"this mission's {mission.max_attempts} attempts are used", mission,
                         candidate, len(before))
     legacy = digest({"path": candidate.path, "source_sha256": autonomous._sha(candidate.source)})
-    if candidate.fingerprint in before or legacy in before:
+    if candidate.fingerprint != "unknown" and (candidate.fingerprint in before or legacy in before):
         return _refused(codes.CANDIDATE_REPEATED, "this candidate already ran for this mission; send a different one",
                         mission, candidate, len(before))
     allowance = Allowance(mission.fingerprint)
@@ -167,7 +185,9 @@ def _read(report: AgentReport, mission: DesignMission, candidate: PatchProposal,
         "impact": list(report.impact), "preservation_obligations": list(report.preservation_obligations),
         "architecture_obligations": list(report.architecture_obligations), "installed": False, "next_repair": None}
     if unconfined:
-        return Step("blocked-escalated", ISOLATION_UNAVAILABLE, f"autonomous_step refused: {unconfined}",
+        detail = _isolation_detail(unconfined)
+        message = "autonomous_step refused: " + (detail or "isolation unavailable")
+        return Step("blocked-escalated", ISOLATION_UNAVAILABLE, message,
                     {**body, "outcome": "refused", "reason": "isolation_unavailable",
                      "stop": _stop("stopped", "isolation_unavailable", used, mission)})
     if report.completion_state == "qualified-draft":
