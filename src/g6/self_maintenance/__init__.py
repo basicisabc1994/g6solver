@@ -10,7 +10,9 @@ are read-only plans that reserve nothing.
 without a person's approval in the operator's queue (``ActionQueue.request_run`` and ``run_approver``) bound to exactly
 that ticket, provider and day, and the report names who approved. The live agent path (``run_existing_agent``, Codex
 or Claude Code with writes) refuses in this release (``G6_E_SELF_MAINTENANCE_LIVE_AGENT_OFF``) before any runtime is
-built; it waits for the mission container of a later phase.
+built; it waits for the mission container of a later phase. Over MCP, ``cycle`` is that controller's dry run: the next
+cycle's ticket, budget, pacing and the approval it would need, with no engineer started; a live cycle is refused
+(``G6_E_SELF_MAINTENANCE_NEEDS_CONTAINER``).
 
 ``pacing`` (a paced week per provider, on the operator's ledger) and ``envelope`` (the constraint log, the stop file,
 the heartbeat and the failed-cycle streak) know nothing of what the work is. The tick that uses them needs the
@@ -62,5 +64,7 @@ __g6_refusals__ = {
     "G6_E_SELF_MAINTENANCE_INPUT": "input",
     "G6_E_SELF_MAINTENANCE_LIVE_AGENT_OFF": "none",
     "G6_E_SELF_MAINTENANCE_PLAN": "none",
+    "G6_E_SELF_MAINTENANCE_CYCLE": "none",
+    "G6_E_SELF_MAINTENANCE_NEEDS_CONTAINER": "person",
     "G6_E_OPERATOR_APPROVAL_MISMATCH": "person",
 }
