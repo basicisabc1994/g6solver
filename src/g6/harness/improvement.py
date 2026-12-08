@@ -156,7 +156,28 @@ def _event(result: WriteResult | None) -> str:
 
 def _write(frame, kind: str, data: Mapping) -> WriteResult:
     occurrence = digest(["g6.improvement.activation_event.v1", dict(data)]) if kind == "candidate_activated" else None
-    return session_frame.write(frame.boundary, kind, data, occurrence_id=occurrence)
+    boundary = frame.boundary
+    if kind == "candidate_approval" and data.get("result") == "approved":
+        from g6.harness.workflow import policy
+
+        occurrence = digest(["g6.improvement.approval_event.v1", data["approval_sha256"]])
+        if not policy.enabled()[0] or not session_frame._observation_allowed():
+            return session_frame.write(boundary, kind, data, occurrence_id=occurrence)
+        # The state lock serializes this lookup with approval writes, including a crash retry in a later run.
+        try:
+            reader = getattr(boundary.record, "events", None)
+            bodies = (event.to_body() for event in reader()) if reader is not None else (
+                entry["body"] for entry in boundary.record.run_chain(boundary.task, boundary.run).entries())
+            for body in bodies:
+                prior = body["data"]
+                if (body["kind"] == kind and prior.get("result") == "approved"
+                        and prior.get("approval_sha256") == data["approval_sha256"]):
+                    return WriteResult("duplicate", body["event_id"], occurrence, prior["seq"])
+        except Exception:  # noqa: BLE001 - unreadable approval history must never create another approval
+            return WriteResult("missing", missing=("record_unreadable",))
+        # A retry can enter through a different host invocation. Keep the event envelope stable too.
+        boundary = replace(boundary, invocation_id=occurrence)
+    return session_frame.write(boundary, kind, data, occurrence_id=occurrence)
 
 
 # --- what G6 recorded about the enrolled workflow (no workflow code is loaded) ------------------------------------
@@ -687,11 +708,8 @@ def approve(decision_digest: str, *, frame=None, harness=None) -> Outcome:
 
     with harness._operation():   # the client's dialog runs in another process: read what it wrote
         decision, _ = harness._recorded("decision", decision_digest)
-        ours = harness._ours()
-        generation = ours[-1]["version"] if ours else 0
         confirmed = harness.store.confirmed() or {}
         receipt = _consent(harness, decision) if decision is not None else None
-        versions = harness.store.versions()
     # Release the harness lock before taking the state lock, as activate does.
     # The receipt-use check and both writes must share this one critical section.
     with state.writing() as ledger:
@@ -710,6 +728,9 @@ def approve(decision_digest: str, *, frame=None, harness=None) -> Outcome:
         if not gated:
             return Outcome("invalid", "unknown")
         row = gated[-1]
+        # These are fresh file-backed reads, after waiting for the state lock. Never nest _operation here.
+        ours, versions = harness._ours(), harness.store.versions()
+        generation = ours[-1]["version"] if ours else 0
         result, actor, consent_id = "invalid", "none", ""
         # Current: the head is this decision's own activation, or still the base the decision was made against.
         fresh = bool(row["verdict"] == "recommend" and not row["partial"] and decision is not None and ours
@@ -726,6 +747,8 @@ def approve(decision_digest: str, *, frame=None, harness=None) -> Outcome:
         if consent_id:
             data["approval_sha256"] = consent_id
         event = _write(frame, "candidate_approval", data)
+        if not _event(event):
+            return Outcome("blocked", "unknown", event, {"result": result})
         ledger.append("approval", str(len(ledger.entries()) + 1), dict(
             round_id=row["round_id"], decision=decision_digest, consent=consent_id,
             result=result, event=_event(event), at=_now()))

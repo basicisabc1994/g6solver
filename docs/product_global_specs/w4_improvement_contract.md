@@ -98,9 +98,16 @@ already used. No receipt is `missing` (`waiting_person`). Only the existing
 Stop, budget and protected or learning holds also hold approval: no approval row or
 `candidate_approval` is written, and the receipt remains usable after the hold lifts.
 After releasing the harness operation lock, approval re-reads state under the state
-write lock and re-checks holds and receipt use. Its event and approval row are written
+write lock and re-checks holds, receipt use, and the current file-backed harness head
+and versions. It never takes the harness operation lock while holding the state lock.
+Its event and approval row are written
 under that same lock, so concurrent callers record one approval and one used receipt
 (`invalid`) outcome.
+An approved event's occurrence is keyed by the receipt digest. Before writing it,
+approval checks the project's recorded events for that receipt under the state lock,
+so a crash after the event but before its approval row reuses that event on retry,
+including in a later run. Unreadable history fails closed. A missing or off typed write returns `blocked`,
+appends no approval row and leaves the receipt usable on retry.
 Here, invalid forged receipts means malformed or mismatched receipts. A same-user
 process can write a correctly bound `client_consent` receipt directly, without the
 dialog; that receipt is accepted as a person's approval. Same-process imitation is
