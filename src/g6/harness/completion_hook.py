@@ -1295,9 +1295,20 @@ def _write_reply(said: dict) -> None:
     output = getattr(sys, 'stdout', None)
     if output is None:
         return
+    if not isinstance(said, _StopReply):
+        # Ordinary replies keep the text-stream contract, including exceptions.
+        print(json.dumps(said, ensure_ascii=True), file=output, flush=True)
+        return
     try:
         wire = memoryview((json.dumps(said, ensure_ascii=True) + '\n').encode('utf-8'))
-        descriptor = output.fileno()
+        try:
+            descriptor = output.fileno()
+        except Exception:  # noqa: BLE001 - a text sink cannot prove OS delivery
+            print(json.dumps(said, ensure_ascii=True), file=output, flush=True)
+            return
+        # Synchronize pending text and buffered file positions before bypassing
+        # the stream. A failure here must leave the reply entirely unwritten.
+        output.flush()
         sent = 0
         while sent < len(wire):
             accepted = os.write(descriptor, wire[sent:])
@@ -1309,8 +1320,7 @@ def _write_reply(said: dict) -> None:
         # Includes EAGAIN: there is no autonomous delivery retry or unbounded wait.
         # Text-only streams cannot establish that reply bytes reached the OS.
         return
-    if isinstance(said, _StopReply):
-        said.publish()
+    said.publish()
 
 
 def main(argv: list[str] | None = None) -> int:
