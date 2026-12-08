@@ -1,0 +1,169 @@
+G6 wire-learn adversarial review 2
+Range: 8cf1305c..991bb2d6 (HEAD checked: 991bb2d606ccc46c32045b7134a02e6021c32e6f)
+
+1. Verdict
+
+CHANGES REQUESTED: six must-close findings and one additional pre-existing MCP reply privacy limit.
+Every finding below has a reviewer-written failing test, executed against the named 991bb2d6 archive.
+This is not a claim of complete coverage or real OS confinement.
+
+Reproduce from the worktree root:
+  python tests/_review_wlearnr2/run_review.py 991bb2d6 --tb=short
+  python tests/_review_wlearnr2/run_review.py 8cf1305c --tb=short
+Prior review, as regression evidence only:
+  python tests/_review_wlearnr2/run_review.py 991bb2d6 --prior-review --tb=short
+
+Observed final results:
+  991bb2d6: 11 failed, 9 passed, 2 skipped.
+  8cf1305c: 13 failed, 7 passed, 2 skipped.
+  Prior review on 991bb2d6: 22 passed, 2 skipped.
+Logs: results_991bb2d6.txt, results_8cf1305c.txt, prior_results_991bb2d6.txt.
+
+The runner uses git archive REV src tests pyproject.toml, copies this review's cases into that snapshot,
+sets PYTHONPATH to snapshot/src and snapshot root, and runs pytest with that snapshot as cwd.
+All snapshots, archives, runtime stores and logs are under tests/_review_wlearnr2/.
+The production imports are asserted to come from snapshot/src. MCP step tests use the existing
+g6_invoke/algorithm_design.autonomous_step surface. Only execution is synthetic, following the harness seam.
+Close tests use actual workforce stores, and separate processes/connections for race/crash cases.
+No production changes, commits, network, model calls or codex/claude programs were run.
+
+Node prefixes below are relative to the execution snapshot:
+  L = tests/_review_wlearnr2_cases/test_learning_review2.py
+  S = tests/_review_wlearnr2_cases/test_step_review2.py
+Editable source cases are tests/_review_wlearnr2/cases/ with the same filenames and line numbers.
+Production cause lines refer to 991bb2d6.
+
+2. Findings
+
+F1 [P1, must-close] Baseline permission authorizes changed replay content.
+  Nodes: L::test_replay_grant_covers_the_content_that_actually_runs[changed_function]
+         L::test_replay_grant_covers_the_content_that_actually_runs[second_file]
+         L::test_replay_grant_covers_the_content_that_actually_runs[close]
+  Failure: test_learning_review2.py:51, assert observed == []. One execution was observed in each case.
+  Cause: src/g6/workforce/coding_learning.py:340 binds permission to baseline_digest, while :359 writes
+         new files into the copy and :360 executes it without checking that copy's digest against the grant.
+  Evidence: approved digest 1ce99b3bb0e35ed171013658e58399e146b8e3332ff459e85b8fc1c1a47040fe;
+            actual changed-function copy 4c25011b339b4e15fade4c62941115a558b37e153994d83439bfde13df54ec66.
+            The original still has the approved digest. The fixture's changed function actually gives False
+            at 3, where its approved baseline gives True. The close path also reaches this execution seam.
+            Adding a second .py file also reaches it with a different copy digest.
+  8cf1305c: all three fail identically (pre-existing, not closed by repair 1).
+
+F2 [P1, must-close] A killed close leaves an orphaned claim and no observable learning outcome forever.
+  Nodes: L::test_crashed_close_does_not_leave_learning_permanently_invisible[before_learn]
+         L::test_crashed_close_does_not_leave_learning_permanently_invisible[after_replay]
+         L::test_crashed_close_does_not_leave_learning_permanently_invisible[before_row]
+  Failure: test_learning_review2.py:107, assert len(rows) == 1; actual 0.
+  Cause: src/g6/workforce/coding_learning.py:509 creates the persistent empty claim, :511-512 returns None
+         on every subsequent caller, and the outcome is only written at :525 after all the work.
+  Evidence: a real child process exits with os._exit(73) at each phase. A new process returns JSON null,
+            without learning or replay. Before learning, counts are 0 replay/0 row; after replay or before
+            the row, counts are 1 replay/0 row. There is no interrupted/error outcome for status to read.
+            The claim has no owner, phase, result or recovery path. Do not fix by simply rerunning side effects:
+            at-most-once learning/replay and the losing close's None return must remain intact.
+  8cf1305c: before_learn passes (restart writes one row); after_replay and before_row fail at :109 with
+            TWO replays instead. The permanent loss of outcome is introduced by repair 1.
+
+F3 [P2, must-close] Renaming a nested keyword-only parameter and its local call evades repeat detection.
+  Node: S::test_nested_keyword_parameter_alpha_repeat_is_refused
+  Failure: test_step_review2.py:36; expected G6_E_ALGO_CANDIDATE_REPEATED, got G6_E_ALGO_COUNTEREXAMPLE.
+  Cause: src/g6/algorithm_design/autonomous.py:249 normalizes ast.arg names, but call ast.keyword.arg
+         strings are never normalized for the corresponding locally bound function.
+  Evidence: inner(*, amount)/inner(amount=x+x) and inner(*, total)/inner(total=value+value) execute twice.
+            MCP runner trace is baseline,candidate,baseline,candidate. This is the same syntax under a
+            bound-parameter rename, not merely different code with the same behaviour.
+  8cf1305c: fails too (pre-existing raw-source repeat hole).
+
+F4 [P2, must-close] A comprehension's nested lambda makes distinct global calls collide.
+  Node: S::test_lambda_walrus_inside_comprehension_does_not_rename_globals
+  Failure: test_step_review2.py:52; expected G6_E_ALGO_CANDIDATE_PASSED, got G6_E_ALGO_CANDIDATE_REPEATED.
+  Cause: src/g6/algorithm_design/autonomous.py:177-179 walks into lambda scopes while gathering a containing
+         function's comprehension walrus bindings. It then treats a real global reference as a local placeholder.
+  Evidence: a lambda inside a list comprehension binds its own max (or min), never the enclosing function's.
+            The enclosing return max([x,3])+2 vs min([x,3])+2 therefore calls different builtins. At x=2,
+            the candidates give 5 and 4. The passing repair is refused before it runs as a false repeat.
+  8cf1305c: passes. Introduced by repair 1's canonicalizer.
+
+F5 [P2, must-close] An isolation refusal before candidate launch permanently consumes the attempt.
+  Node: S::test_candidate_isolation_refusal_does_not_spend_an_unstarted_attempt
+  Failure: test_step_review2.py:73, attempts_used is 1 instead of 0.
+  Cause: src/g6/algorithm_design/autonomous.py:712-713 records/counts the attempt before runner entry;
+         :717-719 retains it even when the runner refuses before starting any candidate.
+  Evidence: the only execution is the synthetic baseline. ConfinedRunner._noted handles a real RepoRefused
+            carrying G6_E_ISOLATION_UNAVAILABLE before candidate execution. With max_attempts=1, the next
+            MCP call is G6_E_ALGO_REPAIR_LIMIT even after the boundary adapter is restored.
+  8cf1305c: passes. Introduced by repair 1's unconditional attempt record.
+
+F6 [P2, must-close] Snapshot digest mismatch refuses with prose, without the promised stable G6_E_* code.
+  Node: L::test_changed_snapshot_refuses_with_a_stable_code_and_runs_nothing
+  Failure: test_learning_review2.py:63, got['reason'].startswith('G6_E_') is False.
+  Cause: src/g6/workforce/coding_learning.py:353-354 returns MOVED, whose :97 constant is plain prose.
+  Evidence: grant the original snapshot, edit the same mission's policy.py bytes, replay. Execution is correctly
+            refused and the observer is untouched; the only reason is "The mission's frozen copy of the
+            repository changed, so the replay is not evidence." It does not supply a stable refusal code.
+  8cf1305c: fails identically (pre-existing, not closed by ruling 1).
+
+F7 [P2, limit] MCP isolation-refusal replies still expose unredacted home paths outside close error storage.
+  Node: S::test_isolation_refusal_reply_redacts_home_path
+  Failure: test_step_review2.py:93; 'review-private' remains in json.dumps(reply).
+  Cause: src/g6/algorithm_design/step.py:73 stores raw str(exc) and :170 interpolates it into the public reply.
+  Evidence: a boundary refusal naming C:\Users\review-private\project is copied into warning/degradation
+            fields of the actual MCP response. This error shape also occurs in the real backend availability
+            refusal observed here. Close's new mask_paths call is not involved in this path.
+  8cf1305c: fails identically. Classified as an additional pre-existing reply limit, not a failure of ruling 5's
+            specific close-error storage change. Ruling 5's tested stored/returned close errors are redacted.
+
+3. Answers to (a)-(d)
+
+(a) Exact digest binding is NOT established: F1 runs changed copied content under baseline-only permission,
+    including from close; F6 omits a stable refusal code on source drift. Wrong-baseline-digest grants do refuse
+    before replay in the prior regression suite. Symlink coverage is blocked by privilege; no symlink finding.
+
+(b) Ordinary concurrent closes now pass with TWO real processes, separate SQLite connections, one non-None
+    outcome, no error, exactly one learning entry, one replay and one close row. The second does no work.
+    Crash recovery is broken as F2 describes. This is outcome loss, not evidence of replaying twice on 991bb2d6.
+
+(c) Canonicalization has both a repeat escape (F3) and a false collision (F4). Default values, attribute names and
+    ordinary global names remain distinct in the exercised controls. An embedded-NUL unparsable candidate uses
+    distinct raw fingerprints for distinct bytes, is refused and runs no candidate. Prior simple formatting,
+    local/parameter rename regressions pass. Behavioural equivalence beyond the stated canonical rule is not asked.
+
+(d) A candidate which actually executes then loses its result remains counted (prior review). A candidate which
+    executes then HARD-EXITS its process also remains counted, and a fresh process refuses it at max_attempts=1
+    (S::test_crashed_started_candidate_still_enforces_the_limit passes on 991bb2d6, fails on 8cf1305c).
+    F5 counts an unstarted refusal incorrectly. No step beyond the cap was reproduced on 991bb2d6.
+    Close errors containing Windows, Linux and macOS home paths are masked before persistence and return in the
+    exercised cases. The separate MCP isolation reply leaks its path (F7). No new verified claim was observed;
+    synthetic passes stay qualified-draft and refusals blocked-escalated.
+
+4. Unreproduced suspicions (NOT findings)
+
+- A source/copy race between the initial digest check and copy/observe, and a symlink/junction target swap at
+  that boundary, are not established by a completed failing test. The basic symlink setup case is retained/skipped.
+- The close claim file is not fsynced; power-loss retention is not reproduced by the os._exit process-crash cases.
+- Simultaneous step writers at ChainLedger's documented head-check/append race window were not reproduced;
+  the successful serial cross-process crash/cap test is not proof about that window.
+- Activation/retirement of a learned probe appears to require library calls: the existing harness approves through
+  Python, workforce documents "no MCP tool does", and the inspected MCP mission surface has no learner mutation
+  route. No complete reviewer-written MCP discovery/activation failing test was run, so this is not counted as a
+  grounded finding against the owner's accessibility direction. No new MCP tool name is proposed.
+
+5. Tests the sandbox stopped
+
+Own tests, retained in cases/:
+- L::test_changed_symlink_target_never_replays_under_the_original_grant, test_learning_review2.py:75:
+  WinError 1314, symlink privilege unavailable. Both revisions.
+- L::test_real_isolation_backend, test_learning_review2.py:151:
+  confine.backend(sys.executable) reports no usable AppContainer because it cannot read snapshot/src. Both revisions.
+  No real confined candidate execution is claimed, and no ACL changes were attempted.
+
+Prior-review regression suite on 991bb2d6:
+- tests/_review_wlearnr1_cases/test_learning_review.py::test_replay_requires_the_exact_content_a_person_allowed
+  [native-matching_digest], line 84: WinError 5 creating native replay scratch. Its ordinary-permissions counterpart
+  passes and is not real confinement evidence.
+- tests/_review_wlearnr1_cases/test_step_review.py::test_real_boundary_available, line 149: same AppContainer read
+  boundary refusal. All other 22 prior-review tests passed.
+
+The listed pre-existing wf008_learned_probe_mission failure and the cycle op-list pins are not findings here.
+Final tracked-tree checks: git diff --exit-code and git diff --check both returned zero. Review files are ignored
+by the repository's ignore rules; no tracked file was changed.
