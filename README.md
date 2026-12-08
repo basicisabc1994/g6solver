@@ -510,7 +510,7 @@ Patch review and the completion loop refuse on macOS.
 | Workflow record | `implemented`, on by default (`G6_WORKFLOW_RECORD=off` turns it off). Its suggestions not yet measured |
 | `using-g6` routing to every tool | `implemented`. No routing session run yet |
 | Learning from failures: the library of learned checking methods and G6's model of itself (`g6_failure_record`, `g6_distill_*`, `g6_library*`, `g6_self_model`) | `implemented`. Not yet measured: the distillation study has not run |
-| Research runner (`g6_research_*`) | `wired-but-inert`: off until research authority is turned on and a host runner is attached |
+| Research runner (`g6_research_*`) | `implemented`, off until the owner turns research authority on; `g6-mcp` then attaches its research host (`g6.distill.host`). Its ticks hold, with the reason, until the owner's host supplies measured budget room, isolation and its executor and repository ports |
 | G6 maintains its own repository through its self-improvement loop | `aspirational`: the loop runs but pushes nothing; opening pull requests is designed |
 
 Application-level improvements remain unestablished. The published studies and their limits are on the

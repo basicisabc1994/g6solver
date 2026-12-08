@@ -93,7 +93,11 @@ def _envelope(fn):
 def register(server: Any, context_type: Any, jobs: Any, *, backend=None) -> None:
     from g6.core.consent_declarations import TOOLS
     from g6.mcp.distill_backend import Service
-    backend = Service(jobs=jobs) if backend is None else backend
+    if backend is None:
+        # g6-mcp's own construction: its research host is attached once the owner's research authority is on
+        from g6.core.storage import state_path
+        from g6.distill.host import research_host
+        backend = Service(jobs=jobs, host=lambda config: research_host(config, home=state_path()))
 
     def g6_failure_record(kind: str, family: str, case_json: str, note: str) -> dict:
         """Record a reported failure or request locally, as self-observed field data; never held-out evidence.
