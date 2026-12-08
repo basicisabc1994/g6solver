@@ -1260,7 +1260,7 @@ HOOKS = {"prompt": on_prompt, "stop": on_stop, "tool": on_tool, "pretool": on_pr
 
 
 class _StopReply(dict):
-    """Wire-compatible reply with local receipts awaiting a successful flush."""
+    """Wire-compatible reply with receipts awaiting full OS delivery and flush."""
 
     def __init__(self, result: dict, event: dict, receipts: list[tuple[dict, str]]):
         super().__init__(result)
@@ -1291,7 +1291,24 @@ class _StopReply(dict):
 
 
 def _write_reply(said: dict) -> None:
-    print(json.dumps(said, ensure_ascii=True), flush=True)
+    """Shared process writer: only counted OS writes can acknowledge a Stop."""
+    output = getattr(sys, 'stdout', None)
+    if output is None:
+        return
+    try:
+        wire = memoryview((json.dumps(said, ensure_ascii=True) + '\n').encode('utf-8'))
+        descriptor = output.fileno()
+        sent = 0
+        while sent < len(wire):
+            accepted = os.write(descriptor, wire[sent:])
+            if type(accepted) is not int or not 0 < accepted <= len(wire) - sent:
+                return
+            sent += accepted
+        output.flush()
+    except Exception:  # noqa: BLE001 - any uncertainty leaves the report live for the next Stop
+        # Includes EAGAIN: there is no autonomous delivery retry or unbounded wait.
+        # Text-only streams cannot establish that reply bytes reached the OS.
+        return
     if isinstance(said, _StopReply):
         said.publish()
 
