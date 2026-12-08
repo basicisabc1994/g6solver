@@ -25,7 +25,7 @@ from g6.algorithm_design.autonomous import (
     AgentBrief, AgentReport, ApprovalRef, DesignMission, PatchProposal, RepoTestsRunner, TestObservation, run_agent,
 )
 from g6.core.errors import ISOLATION_UNAVAILABLE
-from g6.core.ledger import ChainLedger, LedgerError
+from g6.core.ledger import ChainLedger, LedgerError, digest
 from g6.operator.queue import APPROVAL_MISMATCH, QueueError
 
 #: Who approved a step's runs: the person, by allowing this sensitive op on their server.
@@ -95,13 +95,18 @@ class Step:
 def _ran_before(ledger: ChainLedger, fingerprint: str) -> list[str]:
     """The candidates earlier steps of this mission ran, in order, from the mission ledger's own entries."""
     runs: set[str] = set()
+    attempts: set[str] = set()
     ran: list[str] = []
     for entry in ledger.entries():
         run = str(entry.get("id", "")).partition(":")[0]
         body = entry.get("body") if isinstance(entry.get("body"), dict) else {}
         if entry.get("kind") == "mission" and body.get("mission") == fingerprint:
             runs.add(run)
-        elif entry.get("kind") == "observation" and run in runs and body.get("patch_digest"):
+        elif (entry.get("kind") in ("attempt", "observation") and run in runs
+              and body.get("patch_digest") and entry["id"] not in attempts):
+            # Old ledgers only have observations. New ones claim the same run-i before entering the runner;
+            # its later observation is not a second attempt.
+            attempts.add(entry["id"])
             ran.append(str(body["patch_digest"]))
     return ran
 
@@ -135,7 +140,8 @@ def run(mission: DesignMission, candidate: PatchProposal) -> Step:
     if len(before) >= mission.max_attempts:
         return _refused(codes.REPAIR_LIMIT, f"this mission's {mission.max_attempts} attempts are used", mission,
                         candidate, len(before))
-    if candidate.fingerprint in before:
+    legacy = digest({"path": candidate.path, "source_sha256": autonomous._sha(candidate.source)})
+    if candidate.fingerprint in before or legacy in before:
         return _refused(codes.CANDIDATE_REPEATED, "this candidate already ran for this mission; send a different one",
                         mission, candidate, len(before))
     allowance = Allowance(mission.fingerprint)
@@ -151,7 +157,7 @@ def run(mission: DesignMission, candidate: PatchProposal) -> Step:
 def _read(report: AgentReport, mission: DesignMission, candidate: PatchProposal, engineer: CallerProposal,
           before: int, unconfined: str) -> Step:
     tried = len(report.observations) > 1           # the baseline is first; a candidate's run follows it
-    used = before + (1 if tried else 0)
+    used = before + report.candidate_attempts
     last = report.observations[-1] if tried else None
     body: dict[str, Any] = {
         "run_id": report.run_id, "approved_by": report.approved_by, "mission_fingerprint": mission.fingerprint,

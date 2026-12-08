@@ -1,0 +1,274 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Repair 1: exact replay permission, once-only close, canonical candidates and durable attempts.
+
+Repository execution is stood in for; no model or host agent is called. Concurrent closes use separate real
+SQLite connections and threads. These tests do not establish OS confinement.
+"""
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
+import threading
+
+import pytest
+
+from g6.algorithm_design import autonomous, codes, step
+from g6.algorithm_design.ir import DesignProblem
+from g6.algorithm_design.resources import DeviceBudget
+from g6.complexity.ir import FrozenIntent, Obligation, Requirement
+from g6.learning import PromotionPolicy
+from g6.workforce import api, bench, coding, coding_learning as cl
+from g6.workforce.acceptance import AcceptanceContract
+from g6.workforce.decisions import principal
+
+KEY = {"repository_identity": "r" * 64, "module": "policy.py", "function": "accepts"}
+SIGNATURE = {"version": 1, "task_kind": "code_change", **KEY, "sha256": "s" * 64}
+PROBE = {"module": "policy.py", "function": "accepts", "input": 3, "expected": True}
+BASE = "def double(x):\n    return x + x + 1\n"
+BAD = "def double(x):\n    total = x + x\n    return total + 2\n"
+
+
+@pytest.fixture
+def world(tmp_path, monkeypatch):
+    monkeypatch.setenv("G6_HOME", str(tmp_path / "home"))
+    wf = api.bind(db_dir=tmp_path / "workforce")
+    root = api.repository_dir(wf) / "frozen"
+    root.mkdir(parents=True)
+    (root / "policy.py").write_text("def accepts(x):\n    return x >= 3\n", encoding="utf-8")
+    standard = {"repository": "project", "snapshot": "frozen", "baseline_revision": "a" * 40,
+                "baseline_digest": bench._digest(root), "task_signature": SIGNATURE,
+                "intake": {}, "scope": {}, "derivation": {}}
+    mid = wf.missions.create(wf.venture_id, objective="preserve accepts", risk_tier="R0", budget_cents=0,
+                             actor="code")
+    wf.missions.accept(mid, AcceptanceContract((), (), "exploratory", "qualified-draft",
+                                             metadata={"coding": standard}), actor="code")
+    wf.missions.cancel(mid, reason="fixture closes without executing code", actor="code")
+    return wf, mid, standard
+
+
+def _permit(wf, standard, digest):
+    coding.allow_execution(wf, {"repository": standard["repository"], "revision": standard["baseline_revision"],
+                                "digest": digest, "lines": ["fixture permission"]}, reason="repair regression",
+                           decided_by="approver:Ada", principal=principal("approver:Ada", channel="approver"))
+
+
+def _active(wf):
+    policy = PromotionPolicy(min_pairs=5, min_discordant=3, alpha=0.2)
+    with cl.store(wf, promotion_policy=policy) as probes:
+        theory = cl.propose(probes, KEY, {"module": "policy.py", "function": "accepts", "input": [3],
+                                        "baseline_output": True, "candidate_output": False})
+        variants = [cl.LabelledVariant({"policy.py": str(i)}, regression=i < 3,
+                                       label_source={"kind": "hidden_evaluator", "run_id": str(i)})
+                    for i in range(5)]
+
+        def replay(probe, files):
+            value = int(files["policy.py"])
+            return {"executed": True, "value": value >= 3, "execution_id": f"replay-{value}"}
+
+        decision = cl.validate(probes, theory.theory_id, variants, replay, policy=policy)
+        assert decision.recommendation == "promote"
+        cl.approve(probes, decision, lambda lines: "Ada")
+
+
+def _patch(monkeypatch, wf):
+    monkeypatch.setattr(type(wf.ledger), "last_artifact", lambda self, *args: {
+        "content": {"files": {"policy.py": "def accepts(x):\n    return True\n"}},
+        "artifact_id": "fixture-patch", "run_id": "fixture-run"})
+
+
+def test_wrong_content_grant_refuses_before_snapshot_or_execution(world, monkeypatch):
+    wf, _, standard = world
+    _permit(wf, standard, "0" * 64)
+
+    def forbidden(*args):
+        pytest.fail("wrong-content permission reached the replay snapshot")
+
+    monkeypatch.setattr(bench, "_repo", forbidden)
+    got = cl._replay(wf, standard, PROBE, {"policy.py": "def accepts(x): return True"})
+    assert got["executed"] is False
+    assert got["reason"].startswith("G6_E_WORKFORCE_PROBE_EXECUTION_NOT_ALLOWED:")
+
+
+def test_matching_content_grant_is_recognized(world):
+    wf, _, standard = world
+    assert not cl._allowed(wf, standard)
+    _permit(wf, standard, standard["baseline_digest"])
+    assert cl._allowed(wf, standard)
+    assert not cl._allowed(wf, {**standard, "baseline_digest": "0" * 64})
+
+
+def test_close_never_replays_a_wrong_content_grant(world, monkeypatch):
+    wf, mid, standard = world
+    _active(wf)
+    _permit(wf, standard, "0" * 64)
+    _patch(monkeypatch, wf)
+
+    def forbidden(*args):
+        pytest.fail("close reached replay snapshot under another content's grant")
+
+    monkeypatch.setattr(bench, "_repo", forbidden)
+    row = cl.at_close(wf, mid)
+    assert row and "error" not in row
+    [finding] = row["review"]["probes"]
+    assert finding["status"] == cl.NOT_RUN
+    assert finding["reason"].startswith("G6_E_WORKFORCE_PROBE_EXECUTION_NOT_ALLOWED:")
+
+
+def test_concurrent_close_claims_before_learning_or_replay(world, monkeypatch):
+    wf, mid, _ = world
+    _active(wf)
+    _patch(monkeypatch, wf)
+    entered, release = threading.Event(), threading.Event()
+    lock = threading.Lock()
+    learned, replays = [], []
+    real_learn = cl.learn
+
+    def learn(bound, mission, probes):
+        with lock:
+            learned.append(mission)
+            first = len(learned) == 1
+        if first:
+            entered.set()
+            assert release.wait(10), "the first close was not released"
+        return real_learn(bound, mission, probes)
+
+    def replay(*args):
+        replays.append(threading.get_ident())
+        return {"executed": True, "value": True, "execution_id": "fixture-replay"}
+
+    monkeypatch.setattr(cl, "learn", learn)
+    monkeypatch.setattr(cl, "_replay", replay)
+
+    def close():
+        return cl.at_close(api.bind(db_dir=wf.db_dir), mid)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first = pool.submit(close)
+        try:
+            assert entered.wait(10), "first close did not enter learning"
+            second = pool.submit(close).result(timeout=10)
+        finally:
+            release.set()
+        row = first.result(timeout=10)
+    assert len(learned) == len(replays) == 1
+    assert second is None and row and "error" not in row
+    assert cl.at_close(api.bind(db_dir=wf.db_dir), mid) is None
+    assert len([m for m in wf.missions.messages(mid, to="learning") if cl.CLOSE_REF in m["refs"]]) == 1
+
+
+@pytest.mark.parametrize("home", [r"C:\Users\repair-person\private\snapshot.py", "/home/repair-person/private/snapshot.py"])
+def test_close_redacts_exception_before_persisting_or_returning(world, monkeypatch, home):
+    wf, mid, _ = world
+    _active(wf)
+
+    def broken(*args):
+        raise ValueError(f"cannot read {home}")
+
+    monkeypatch.setattr(cl, "learn", broken)
+    row = cl.at_close(wf, mid)
+    assert "repair-person" not in row["error"]
+    assert row["error"].startswith("ValueError: cannot read ")
+    assert cl.closed(wf, mid)["error"] == row["error"]
+    assert "repair-person" not in str(wf.missions.messages(mid, to="learning"))
+    assert cl.at_close(wf, mid) is None  # a failed first claim is not retried
+
+
+def _mission(tmp_path, monkeypatch, attempts=3):
+    monkeypatch.setenv("G6_HOME", str(tmp_path / "home"))
+    return autonomous.DesignMission(
+        repo=str(tmp_path / "repo"), files={"app/__init__.py": "", "app/logic.py": BASE}, package="app",
+        source_root="", target_path="app/logic.py", tests=("tests/test_logic.py::test_double",),
+        intent=FrozenIntent((Requirement("r1", "double(x) is 2x", "stated", "person"),),
+                            (Obligation("o1", "r1", "double(2) == 4", "person", True),)),
+        problem=DesignProblem(("sequence",), "membership"), environment_digest="env1",
+        device=DeviceBudget(1_000_000, 100_000, 1_000_000), dimensions={"n": 50}, mode="swe",
+        max_attempts=attempts)
+
+
+class Runner:
+    def __init__(self, mission, *, queue):
+        self.mission = mission
+        self.calls = []
+
+    def baseline(self, **kwargs):
+        return self._observation(BASE)
+
+    def _observation(self, source):
+        return autonomous.TestObservation("failed", True, True, "fixture", "env", "checker",
+                                          autonomous._sha(source), ("tests/test_logic.py::test_double",))
+
+    def run(self, source, **kwargs):
+        self.calls.append(source)
+        return self._observation(source)
+
+
+@pytest.mark.parametrize("rewrite", [
+    "def double(x):\n  total=x+x\n  return total+2  # unchanged\n",
+    "def double(value):\n    answer = value + value\n    return answer + 2\n",
+], ids=["formatting", "parameters_and_locals"])
+def test_canonical_repeat_is_refused_before_another_run(tmp_path, monkeypatch, rewrite):
+    mission = _mission(tmp_path, monkeypatch)
+    runners = []
+
+    def runner(*args, **kwargs):
+        made = Runner(*args, **kwargs)
+        runners.append(made)
+        return made
+
+    monkeypatch.setattr(step, "RUNNER", runner)
+    candidate = autonomous.PatchProposal(mission.target_path, BAD, "swe_refactor")
+    assert step.run(mission, candidate).code == codes.COUNTEREXAMPLE
+    assert step.run(mission, replace(candidate, source=rewrite)).code == codes.CANDIDATE_REPEATED
+    assert len(runners) == 1 and runners[0].calls == [BAD]
+
+
+def test_started_attempt_is_durable_even_when_the_runner_loses_its_result(tmp_path, monkeypatch):
+    mission = _mission(tmp_path, monkeypatch, attempts=1)
+    calls = []
+    candidate = autonomous.PatchProposal(mission.target_path, BAD, "swe_refactor")
+
+    class LostResult(Runner):
+        def run(self, source, **kwargs):
+            book = autonomous._ledger(None)  # an independent reader sees the attempt before execution
+            calls.append(step._ran_before(book, mission.fingerprint))
+            found = {}
+            exec(compile(source, "fixture.py", "exec"), found)  # fixture code only
+            assert found["double"](2) == 6
+            raise ValueError("protected repository content drifted during execution")
+
+    monkeypatch.setattr(step, "RUNNER", LostResult)
+    first = step.run(mission, candidate)
+    assert first.body["reason"] == "candidate_runner_refused"
+    assert calls == [[candidate.fingerprint]]
+    assert first.body["stop"]["attempts_used"] == 1
+    for source in (BAD, "def double(x): return x * 2"):
+        assert step.run(mission, replace(candidate, source=source)).code == codes.REPAIR_LIMIT
+    assert len(calls) == 1
+
+
+def test_unparseable_candidates_fall_back_to_raw_source():
+    candidate = autonomous.PatchProposal("app/logic.py", "def broken(", "swe_refactor")
+    assert candidate.fingerprint == replace(candidate).fingerprint
+    assert candidate.fingerprint != replace(candidate, source="def broken( ").fingerprint
+
+
+@pytest.mark.parametrize("original,rewrite,equal", [
+    ("def f(x):\n    def g(y): return x + y\n    return g(x)\n",
+     "def f(a):\n    def inner(b): return a + b\n    return inner(a)\n", True),
+    ("def f(x): return [x + y for y in x]\n", "def f(values): return [values + item for item in values]\n", True),
+    ("def f(x): return external(x)\n", "def f(x): return different(x)\n", False),
+    ("def f(x, y): return x - y\n", "def f(x, y): return y - x\n", False),
+    ("def f(x):\n    global shared\n    return shared + x\n",
+     "def f(x):\n    shared = x\n    return shared + x\n", False),
+], ids=["closure", "comprehension", "global_callable", "parameter_order", "global_vs_local"])
+def test_canonical_candidates_preserve_lexical_bindings(original, rewrite, equal):
+    candidate = autonomous.PatchProposal("app/logic.py", original, "swe_refactor")
+    assert (candidate.fingerprint == replace(candidate, source=rewrite).fingerprint) is equal
+
+
+def test_observation_and_started_attempt_are_counted_once(tmp_path, monkeypatch):
+    mission = _mission(tmp_path, monkeypatch, attempts=2)
+    monkeypatch.setattr(step, "RUNNER", Runner)
+    candidate = autonomous.PatchProposal(mission.target_path, BAD, "swe_refactor")
+    first = step.run(mission, candidate)
+    second = step.run(mission, replace(candidate, source=BAD.replace("+ 2", "+ 3")))
+    assert (first.body["stop"]["attempts_used"], second.body["stop"]["attempts_used"]) == (1, 2)
+    assert step.run(mission, replace(candidate, source=BAD.replace("+ 2", "+ 4"))).code == codes.REPAIR_LIMIT

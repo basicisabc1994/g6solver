@@ -47,6 +47,7 @@ from typing import Any
 
 from g6.core.adaptation_gate import is_automated
 from g6.core.reliability_envelope import envelope_fields, warning_card
+from g6.context.redact import mask_paths
 from g6.learning import HeldOutEvidence, PairedOutcome, PromotionDecision, PromotionPolicy, Theory, TheoryStore, promote
 from g6.workforce import bench, coding, patch_checks
 from g6.workforce.api import Approver, NotConfirmed
@@ -91,7 +92,8 @@ PROMOTE_LINES = ("Use this learned check on later changes to {module}:{function}
 RETIRED = ("A person approved this change, so G6 retired its learned check for {function}({input}): it is not used on "
            "later changes to {function}.")
 # COPY: Why a replay gave no evidence.
-NOT_ALLOWED = "No person allowed G6 to run this repository's code at the mission's revision, so the probe did not run."
+NOT_ALLOWED = ("G6_E_WORKFORCE_PROBE_EXECUTION_NOT_ALLOWED: No person allowed G6 to run this repository's code at "
+               "the mission's revision and content digest, so the probe did not run.")
 MOVED = "The mission's frozen copy of the repository changed, so the replay is not evidence."
 NO_VALUE = "The replay gave no value at the probe input: the function raised there, ran too long, or did not run."
 NO_PATCH = "The mission kept no patch to replay the probe on."
@@ -335,9 +337,8 @@ def demote(state: str, findings: Sequence[Mapping[str, Any]]) -> str:
 
 
 def _allowed(wf, standard: Mapping[str, Any]) -> bool:
-    return any(e["detail"].get("repository") == standard["repository"]
-               and e["detail"].get("revision") == standard["baseline_revision"]
-               for e in wf.missions.scope.evidence(wf.venture_id, kind=coding.EXECUTION_ALLOWED, limit=100_000))
+    return coding.execution_allowed(wf, standard["repository"], standard["baseline_revision"],
+                                    standard["baseline_digest"])
 
 
 def _replay(wf, standard: Mapping[str, Any], probe: Mapping[str, Any], files: Mapping[str, str]) -> dict:
@@ -492,7 +493,9 @@ def at_close(wf, mission_id: str) -> dict | None:
     """At a coding mission's close (``coding.advance``): ``learn`` its candidates (runs no repository code) and, when a
     person approved a learned check for its task, ``review`` its last patch with them (a replay runs only where a person
     allowed the repository's code, ``_replay``). Writes one row on the mission (``CLOSE_REF``), once, and only when
-    there is something to say; None otherwise. In the caller's thread: it returns when its work is done."""
+    there is something to say; None otherwise. An exclusive durable claim precedes all learning/replay work; another
+    close returns None, including after a failed or interrupted first close. In the caller's thread: it returns when
+    its work is done."""
     mission = wf.missions.get(mission_id)
     standard = coding.frozen(wf, mission_id)
     if mission["status"] not in FINISHED or not standard:
@@ -500,6 +503,12 @@ def at_close(wf, mission_id: str) -> dict | None:
     if any(CLOSE_REF in m["refs"] for m in wf.missions.messages(mission_id, to="learning")):
         return None
     if not (Path(wf.db_dir) / STORE_FILE).is_file() and not coding.repaired(wf, mission_id):
+        return None
+    claim = Path(wf.db_dir) / f"coding_learning-{hashlib.sha256(mission_id.encode('utf-8')).hexdigest()}.claim"
+    try:
+        with claim.open("x", encoding="utf-8"):
+            pass
+    except FileExistsError:
         return None
     try:
         with store(wf) as probes:
@@ -510,7 +519,7 @@ def at_close(wf, mission_id: str) -> dict | None:
                          k: reviewed[k] for k in ("mission_state", "state_with_probes", "lowered", "probes",
                                                   "questions", "warning_card")}}
     except Exception as exc:  # noqa: BLE001 - a mission's close is never lost to its learning; the row says why
-        row = {"learned": [], "review": None, "error": f"{type(exc).__name__}: {exc}"[:300]}
+        row = {"learned": [], "review": None, "error": mask_paths(f"{type(exc).__name__}: {exc}")[:300]}
     if not (row["learned"] or row["review"] or row.get("error")):
         return None
     wf.missions.record_event(mission_id, "message", actor="code", detail={

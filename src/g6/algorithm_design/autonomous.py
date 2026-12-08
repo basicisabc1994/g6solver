@@ -131,6 +131,198 @@ class DesignMission:
             raise ValueError("pin the intended execution environment")
 
 
+class _LocalBindings(ast.NodeVisitor):
+    """Bindings in one lexical scope, in first-binding order (never the nested scope's locals)."""
+
+    def __init__(self) -> None:
+        self.names: dict[str, None] = {}
+        self.external: set[str] = set()
+        self.globals: set[str] = set()
+
+    def bind(self, name: str | None) -> None:
+        if name is not None:
+            self.names.setdefault(name, None)
+
+    def visit_Name(self, node: ast.Name) -> None:
+        if isinstance(node.ctx, (ast.Store, ast.Del)):
+            self.bind(node.id)
+
+    def visit_Global(self, node: ast.Global) -> None:
+        self.external.update(node.names)
+        self.globals.update(node.names)
+
+    def visit_Nonlocal(self, node: ast.Nonlocal) -> None:
+        self.external.update(node.names)
+
+    def visit_FunctionDef(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
+        self.bind(node.name)
+        for value in (*node.decorator_list, *node.args.defaults, *node.args.kw_defaults):
+            if value is not None:
+                self.visit(value)
+
+    visit_AsyncFunctionDef = visit_FunctionDef
+
+    def visit_ClassDef(self, node: ast.ClassDef) -> None:
+        self.bind(node.name)
+        for value in (*node.decorator_list, *node.bases, *node.keywords):
+            self.visit(value)
+
+    def visit_Lambda(self, node: ast.Lambda) -> None:
+        for value in (*node.args.defaults, *node.args.kw_defaults):
+            if value is not None:
+                self.visit(value)
+
+    def visit_ListComp(self, node: ast.AST) -> None:
+        # Comprehension targets have their own scope; walrus targets bind in the containing scope.
+        for child in ast.walk(node):
+            if isinstance(child, ast.NamedExpr):
+                self.visit(child.target)
+
+    visit_SetComp = visit_DictComp = visit_GeneratorExp = visit_ListComp
+
+    def visit_alias(self, node: ast.alias) -> None:
+        self.bind(node.asname or node.name.split(".")[0])
+
+    def visit_ExceptHandler(self, node: ast.ExceptHandler) -> None:
+        self.bind(node.name)
+        self.generic_visit(node)
+
+    def visit_MatchAs(self, node: ast.MatchAs | ast.MatchStar) -> None:
+        self.bind(node.name)
+        self.generic_visit(node)
+
+    visit_MatchStar = visit_MatchAs
+
+    def visit_MatchMapping(self, node: ast.MatchMapping) -> None:
+        self.bind(node.rest)
+        self.generic_visit(node)
+
+
+class _CanonicalCandidate(ast.NodeTransformer):
+    def __init__(self) -> None:
+        self.scopes: list[tuple[dict[str, str], set[str], bool]] = []
+
+    def name(self, name: str) -> str:
+        for index in range(len(self.scopes) - 1, -1, -1):
+            names, globals_, class_scope = self.scopes[index]
+            if class_scope and index != len(self.scopes) - 1:
+                continue  # a method closes over enclosing functions, never its class's attributes
+            if name in globals_:
+                return name
+            if name in names:
+                return names[name]
+        return name
+
+    def push(self, bindings: _LocalBindings, *, class_scope: bool = False) -> None:
+        names = [n for n in bindings.names if n not in bindings.external]
+        # These placeholders are deliberately not valid source identifiers, so they cannot alias a real global.
+        self.scopes.append(({n: n if class_scope else f"$local{len(self.scopes)}_{i}"
+                             for i, n in enumerate(names)}, bindings.globals, class_scope))
+
+    def visit_Name(self, node: ast.Name) -> ast.Name:
+        node.id = self.name(node.id)
+        return node
+
+    def visit_FunctionDef(self, node: ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda) -> ast.AST:
+        args = node.args
+        parameters = [*args.posonlyargs, *args.args, *([args.vararg] if args.vararg else []),
+                      *args.kwonlyargs, *([args.kwarg] if args.kwarg else [])]
+        # Defaults, decorators and annotations run in the enclosing scope.
+        args.defaults = [self.visit(v) for v in args.defaults]
+        args.kw_defaults = [self.visit(v) if v is not None else None for v in args.kw_defaults]
+        for parameter in parameters:
+            if parameter.annotation:
+                parameter.annotation = self.visit(parameter.annotation)
+        if not isinstance(node, ast.Lambda):
+            node.name = self.name(node.name)
+            node.decorator_list = [self.visit(v) for v in node.decorator_list]
+            if node.returns:
+                node.returns = self.visit(node.returns)
+        bindings = _LocalBindings()
+        for parameter in parameters:
+            bindings.bind(parameter.arg)
+        body = [node.body] if isinstance(node, ast.Lambda) else node.body
+        for child in body:
+            bindings.visit(child)
+        self.push(bindings)
+        for parameter in parameters:
+            parameter.arg = self.name(parameter.arg)
+        transformed = [self.visit(child) for child in body]
+        node.body = transformed[0] if isinstance(node, ast.Lambda) else transformed
+        self.scopes.pop()
+        return node
+
+    visit_AsyncFunctionDef = visit_Lambda = visit_FunctionDef
+
+    def visit_ClassDef(self, node: ast.ClassDef) -> ast.ClassDef:
+        node.name = self.name(node.name)
+        node.bases = [self.visit(v) for v in node.bases]
+        node.keywords = [self.visit(v) for v in node.keywords]
+        node.decorator_list = [self.visit(v) for v in node.decorator_list]
+        bindings = _LocalBindings()
+        for child in node.body:
+            bindings.visit(child)
+        self.push(bindings, class_scope=True)  # class attributes are public names, not function locals
+        node.body = [self.visit(v) for v in node.body]
+        self.scopes.pop()
+        return node
+
+    def visit_ListComp(self, node: Any) -> ast.AST:
+        node.generators[0].iter = self.visit(node.generators[0].iter)
+        bindings = _LocalBindings()
+        for generator in node.generators:
+            bindings.visit(generator.target)
+        self.push(bindings)
+        for index, generator in enumerate(node.generators):
+            generator.target = self.visit(generator.target)
+            if index:
+                generator.iter = self.visit(generator.iter)
+            generator.ifs = [self.visit(v) for v in generator.ifs]
+        if isinstance(node, ast.DictComp):
+            node.key, node.value = self.visit(node.key), self.visit(node.value)
+        else:
+            node.elt = self.visit(node.elt)
+        self.scopes.pop()
+        return node
+
+    visit_SetComp = visit_DictComp = visit_GeneratorExp = visit_ListComp
+
+    def visit_Nonlocal(self, node: ast.Nonlocal) -> ast.Nonlocal:
+        node.names = [self.name(n) for n in node.names]
+        return node
+
+    def visit_alias(self, node: ast.alias) -> ast.alias:
+        if node.asname:
+            node.asname = self.name(node.asname)
+        return node
+
+    def visit_ExceptHandler(self, node: ast.ExceptHandler) -> ast.ExceptHandler:
+        if node.name:
+            node.name = self.name(node.name)
+        return self.generic_visit(node)
+
+    def visit_MatchAs(self, node: Any) -> ast.AST:
+        if node.name:
+            node.name = self.name(node.name)
+        return self.generic_visit(node)
+
+    visit_MatchStar = visit_MatchAs
+
+    def visit_MatchMapping(self, node: ast.MatchMapping) -> ast.MatchMapping:
+        if node.rest:
+            node.rest = self.name(node.rest)
+        return self.generic_visit(node)
+
+
+def _candidate_sha(source: str) -> str:
+    """Syntax/alpha equivalence only: different code with the same behaviour can still have different hashes."""
+    try:
+        tree = _CanonicalCandidate().visit(ast.parse(source))
+        return _sha(ast.dump(tree, include_attributes=False))
+    except (SyntaxError, ValueError, RecursionError):
+        return _sha(source)
+
+
 @dataclass(frozen=True)
 class PatchProposal:
     path: str
@@ -141,7 +333,7 @@ class PatchProposal:
 
     @property
     def fingerprint(self) -> str:
-        return digest({"path": self.path, "source_sha256": _sha(self.source)})
+        return digest({"path": self.path, "source_sha256": _candidate_sha(self.source)})
 
 
 @dataclass(frozen=True)
@@ -338,6 +530,7 @@ class AgentReport:
     run_id: str = ""
     approved_by: str = ""                  # the person whose queue decision approved this mission's runs
     receipts: tuple[str, ...] = ()         # the baseline's test receipt, when it was given one
+    candidate_attempts: int = 0            # durably recorded before entering the candidate runner
 
 
 class _LedgerConflict(Exception):
@@ -375,7 +568,7 @@ def run_agent(mission: DesignMission, producer: ProposalAgent, runner: Candidate
     except LedgerError:
         return AgentReport("blocked-escalated", "ledger_conflict", "", None, (), (), (), (), 0, (), "",
                            code=CODE_PREFIX + "LEDGER_CONFLICT", run_id=run_id)
-    said = {"approved_by": "", "receipts": ()}
+    said = {"approved_by": "", "receipts": (), "candidate_attempts": 0}
 
     def log(kind: str, ident: str, body: dict) -> None:
         try:
@@ -391,7 +584,7 @@ def run_agent(mission: DesignMission, producer: ProposalAgent, runner: Candidate
         try:
             return AgentReport("blocked-escalated", "ledger_conflict", "", None, (), (), (), (), 0, (), book.head(),
                                code=CODE_PREFIX + "LEDGER_CONFLICT", run_id=run_id, approved_by=said["approved_by"],
-                               receipts=said["receipts"])
+                               receipts=said["receipts"], candidate_attempts=said["candidate_attempts"])
         except (RecursionError, MemoryError):
             raise LedgerError("a stored JSON record exceeds decoder limits") from None
 
@@ -435,7 +628,7 @@ def _run(mission: DesignMission, producer: ProposalAgent, runner: CandidateRunne
                                impact.impacted, normative, tuple(sorted(set(cir.unknowns) | set(impact.uncertainty))),
                                len(obs), obs, ledger.head(), gate, knowledge.insights, architecture.obligations,
                                CODE_PREFIX + reason.upper() if state == "blocked-escalated" else "", run_id,
-                               said["approved_by"], said["receipts"])
+                               said["approved_by"], said["receipts"], said["candidate_attempts"])
         except (RecursionError, MemoryError):
             raise LedgerError("a stored JSON record exceeds decoder limits") from None
     if not normative:
@@ -514,6 +707,10 @@ def _run(mission: DesignMission, producer: ProposalAgent, runner: CandidateRunne
                                 1, allowed=True)
         if next_experiment(state, (experiment,)) is None:
             break
+        # ChainLedger flushes and fsyncs this claim before any candidate code can run. An exception, including one
+        # after execution but before its observation, must not restore the attempt or erase repeat history.
+        log("attempt", f"run-{i}", {"patch_digest": patch.fingerprint})
+        said["candidate_attempts"] += 1
         try:
             observation = runner.run(patch.source, expected_path=patch.path,
                                      tests=mission.tests, timeout_s=mission.timeout_per_run_s)
