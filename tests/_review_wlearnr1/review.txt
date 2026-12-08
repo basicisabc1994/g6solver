@@ -1,0 +1,129 @@
+Adversarial review 1: claude/050-wire-learn
+Reviewed head: 8cf1305c7dfdd0836dba47ab6cd03b743cdecb48
+Base: ecd8ea1a
+
+1. Verdict
+
+Changes requested: four must-close findings. Six failing nodes represent these four findings.
+Head: 6 failed, 15 passed, 3 skipped. Base: 1 failed, 3 passed, 20 skipped.
+One underlying replay-permission defect is inherited; the branch automatically invokes it at close.
+
+Reproduce from the worktree root, offline:
+  python tests/_review_wlearnr1/run_review.py 8cf1305c --tb=short
+  python tests/_review_wlearnr1/run_review.py ecd8ea1a --tb=short
+
+run_review.py uses git archive REV src tests pyproject.toml, extracts below this review,
+runs pytest with the snapshot as cwd and PYTHONPATH=snapshot/src;snapshot, and saves logs.
+Source tests are in cases/. Snapshot-relative pytest nodes are below.
+No production files changed; no commits, network, model calls or host coding-agent programs.
+
+2. Findings
+
+F1 [P1, must-close] Learned replay accepts permission for different content.
+
+Nodes:
+  tests/_review_wlearnr1_cases/test_learning_review.py::test_replay_requires_the_exact_content_a_person_allowed[ordinary_permissions-wrong_digest]
+  tests/_review_wlearnr1_cases/test_learning_review.py::test_close_does_not_replay_another_content_grant
+Failures:
+  test_learning_review.py:86: assert bool(calls) == (grant == "matching_digest")
+    Actual True: _observe was reached under a wrong-digest grant.
+  test_learning_review.py:143: assert observed == []
+    "close reached repository-code execution using a grant for a different content digest"
+Cause: src/g6/workforce/coding_learning.py:337 (_allowed compares repository and revision,
+not the permission's content digest); the new automatic call is at :507.
+The frozen snapshot's self-consistency check at :351 is not a comparison against approved bytes.
+Base: first node fails identically; second skips (at_close absent).
+Controls: absent permission refuses; matching permission reaches _observe.
+Scope: the real copy and permission path runs; only _observe is a stand-in, so no repository
+code is actually executed. Ordinary scratch permissions avoid this sandbox's tempfile ACL failure.
+
+F2 [P2, must-close] Concurrent close runs learning and replay twice.
+
+Node:
+  tests/_review_wlearnr1_cases/test_learning_review.py::test_concurrent_close_replays_once_and_records_one_row
+Failure: test_learning_review.py:120: assert len(replays) == 1
+  "at_close learned 2 times and replayed 2 times for one mission"
+Cause: src/g6/workforce/coding_learning.py:500 checks for the row before the work, but :507
+replays before :518's idempotent write. There is no claim/lock covering the work.
+Base: not applicable; at_close absent, node skips.
+The test uses two independently bound connections, a barrier wrapping the real learn call,
+the real store/selection/review path, and a replay stand-in. It asserts one stored row first:
+row deduplication works; work deduplication does not.
+
+F3 [P2, must-close] Reformatted and renamed candidates rerun.
+
+Nodes:
+  tests/_review_wlearnr1_cases/test_step_review.py::test_repeated_candidate_is_refused_before_another_run[reformatted]
+  tests/_review_wlearnr1_cases/test_step_review.py::test_repeated_candidate_is_refused_before_another_run[renamed_parameter]
+Failure: test_step_review.py:42:
+  assert again["warning_card"]["code"] == "G6_E_ALGO_CANDIDATE_REPEATED"
+  Actual: G6_E_ALGO_COUNTEREXAMPLE; runs=[baseline,candidate,baseline,candidate].
+Cause: src/g6/algorithm_design/autonomous.py:144 fingerprints raw source bytes and path;
+src/g6/algorithm_design/step.py:138 compares that fingerprint without normalization.
+Base: autonomous_step absent, nodes skip.
+These go through Client(build_server()) and the real ledger, with the lane's synthetic Bench runner.
+An exact-byte repeat with a changed explanation is refused (control).
+
+F4 [P2, must-close] A post-execution runner error loses the attempt and repeat history.
+
+Node:
+  tests/_review_wlearnr1_cases/test_step_review.py::test_candidate_that_ran_before_runner_error_still_consumes_an_attempt
+Failure: test_step_review.py:76: assert h.Bench.runs.count("candidate") <= 1
+  "max_attempts=1, same candidate executed 3 times; codes=[G6_E_ALGO_CANDIDATE_RUNNER_REFUSED,
+  G6_E_ALGO_CANDIDATE_RUNNER_REFUSED,G6_E_ALGO_CANDIDATE_RUNNER_REFUSED]; attempts=[0,0,0]"
+Cause: src/g6/algorithm_design/step.py:104 counts only observation entries. The runner exception
+path in src/g6/algorithm_design/autonomous.py:522 logs no candidate digest/attempt observation.
+Production _observed can raise after execution at autonomous.py:295 (frozen content drift).
+Base: cross-call step/limit absent, node skips.
+Scope: MCP and ledger are real; the runner seam executes the synthetic candidate then raises the
+post-run observation error. An actual AppContainer execution of this scenario was unavailable.
+
+3. Answers to (a)-(d)
+
+(a) at_close can perform learning/replay twice concurrently (F2). Only one row persisted.
+It can reach replay without permission for these exact baseline bytes (F1).
+No execution by learn itself was found; it derives candidates from retained differential evidence.
+
+(b) Reformats/parameter renames rerun (F3); post-run errors evade repeat and max_attempts (F4).
+The exact-repeat and ordinary-limit controls pass. The no-allowance MCP refusal passes.
+An Allowance with another fingerprint is refused. Both production runner adapters pass
+require_isolation=True/network=False; an unavailable baseline boundary stops before the candidate.
+Pass replies stayed qualified-draft. No installed/kept source was demonstrated, but the real
+confinement/install path remains unestablished here because AppContainer cannot read snapshot/src.
+
+(c) No dry-run escape reproduced. Boolean/coerced true inputs call real run_one_cycle with
+no queue/approval and an unchanged empty ledger; reservation and live-agent traps stay untouched.
+False inputs refuse with NEEDS_CONTAINER. run_existing_agent still refuses LIVE_AGENT_OFF.
+
+(d) No disallowed source/path/argument disclosure reproduced. The additive learning fields and
+read-only activation report passed the fixture test; activation contains no source, absolute
+snapshot path or raw arguments. This is scoped evidence, not a general disclosure guarantee.
+
+4. Unreproduced suspicions
+
+- at_close's stored error text (coding_learning.py:513) may contain file paths or other details
+  from an exception. No disallowed MCP disclosure was reproduced, so this is not a finding.
+- Simultaneous design calls racing the shared ChainLedger were not reproduced as a limit bypass.
+  F4 is the independently reproduced exception/accounting case.
+- Real OS enforcement and cleanup/retention of a candidate under an actual confined run could
+  not be evaluated here. No claim of an isolation escape or installation is made.
+
+5. Sandbox/environment stops and adaptations
+
+- test_replay_requires_the_exact_content_a_person_allowed[native-wrong_digest] and
+  [native-matching_digest] stop at tempfile scratch creation/cleanup with WinError 5 on both
+  revisions. They remain in the suite and skip with the reason. The corresponding ordinary
+  scratch variants preserve the production permission/copy/replay path and reproduce F1.
+- test_step_review.py::test_real_boundary_available skips on both revisions: AppContainer
+  cannot read the archived snapshot/src. No ACL grant or unconfined opt-in was made.
+- Initial pytest tmp_path setup stopped all nodes with WinError 5. Retained in
+  sandbox_tmp_acl.txt. cases/conftest.py uses ordinary review-local directories thereafter.
+- The installed FastMCP is 3.4.2, outside this project's >=2.14,<3 declaration. Unadapted
+  server startup fails on missing get_tools; retained in fastmcp_version_block.txt. The test-only
+  fixture supplies a synchronous-completing get_tools coroutine reading registered local tools.
+  Dispatch, sensitive permissions, source consent, component code and ledger are unchanged.
+  This adapter is inactive under a compatible FastMCP that already provides get_tools.
+- The git-initialized isolation-refusal fixture was rejected by checked_repo in this sandbox.
+  That control pins checked_repo's path only, retaining source/test freezes and run arguments.
+
+Final logs: results_8cf1305c.txt and results_ecd8ea1a.txt.
