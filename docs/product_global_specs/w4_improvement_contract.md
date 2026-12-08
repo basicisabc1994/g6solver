@@ -103,11 +103,18 @@ and versions. It never takes the harness operation lock while holding the state 
 Its event and approval row are written
 under that same lock, so concurrent callers record one approval and one used receipt
 (`invalid`) outcome.
-An approved event's occurrence is keyed by the receipt digest. Before writing it,
-approval checks the project's recorded events for that receipt under the state lock,
-so a crash after the event but before its approval row reuses that event on retry,
-including in a later run. Unreadable history fails closed. A missing or off typed write returns `blocked`,
-appends no approval row and leaves the receipt usable on retry.
+An approved event's occurrence is keyed by the receipt digest. Under the state lock,
+a global receipt journal locates its project and request across runs and projects.
+A completed entry is only a locator: approval reads the named ledger event and
+checks its project, task, run, sequence and receipt digest before returning duplicate.
+Unreadable history or a mismatched reference returns `blocked` with
+`G6_E_WORKFLOW_RECORD_UNREADABLE`, appends no approval row and consumes no receipt.
+A pending entry is settled from its project's ledger: an existing approved event
+completes it, otherwise its destination is voided and atomically replaced with the
+current caller's destination before any new event write. A closed original session
+cannot strand an unused receipt or block another project's approval. A crash after
+the event but before its approval row reuses that event on retry. A missing or off
+typed write returns `blocked`, appends no approval row and leaves the receipt usable.
 Here, invalid forged receipts means malformed or mismatched receipts. A same-user
 process can write a correctly bound `client_consent` receipt directly, without the
 dialog; that receipt is accepted as a person's approval. Same-process imitation is

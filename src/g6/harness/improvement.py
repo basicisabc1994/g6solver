@@ -154,6 +154,16 @@ def _event(result: WriteResult | None) -> str:
     return result.event_id if result is not None and result.status in _STORED else ""
 
 
+def _approval_events(boundary, receipt: str) -> list[dict]:
+    """Read the ledger, never the journal, as evidence of this project's approved receipt."""
+    reader = getattr(boundary.record, "events", None)
+    bodies = (event.to_body() for event in reader()) if reader is not None else (
+        entry["body"] for entry in boundary.record.run_chain(boundary.task, boundary.run).entries())
+    return [body for body in bodies if body["project"] == boundary.record.project
+            and body["kind"] == "candidate_approval" and body["data"].get("result") == "approved"
+            and body["data"].get("approval_sha256") == receipt]
+
+
 def _write(frame, kind: str, data: Mapping) -> WriteResult:
     occurrence = digest(["g6.improvement.activation_event.v1", dict(data)]) if kind == "candidate_activated" else None
     boundary = frame.boundary
@@ -168,7 +178,7 @@ def _write(frame, kind: str, data: Mapping) -> WriteResult:
         try:
             from g6.core.decoder_limits import json_value
             from g6.harness.workflow._store import write_whole
-            from g6.harness.workflow.record import ProjectRecord, event_id
+            from g6.harness.workflow.record import ProjectRecord
 
             path = state_path("improvement", "approval_events", data["approval_sha256"] + ".json")
             if path.exists():
@@ -177,30 +187,35 @@ def _write(frame, kind: str, data: Mapping) -> WriteResult:
                 attribution = pending["boundary"]
                 record = (boundary.record if boundary.record.project == attribution["project"]
                           else ProjectRecord(attribution["project"]))
-                boundary = replace(boundary, record=record,
+                original = replace(boundary, record=record,
                                    **{k: v for k, v in attribution.items() if k != "project"})
-                if pending.get("event"):
-                    if (pending["event"] != event_id(boundary.run, kind, occurrence)
-                            or type(pending["seq"]) is not int or pending["seq"] < 0):
+                found = _approval_events(original, data["approval_sha256"])
+                if "event" in pending or "seq" in pending:
+                    # A completed reference is only a locator. Validate the named ledger event,
+                    # including its project, sequence and request, before consuming the receipt.
+                    if (type(pending["seq"]) is not int or pending["seq"] < 0 or not any(
+                            (body["task"], body["run"], body["event_id"], body["data"]["seq"]) == (
+                                original.task, original.run, pending["event"], pending["seq"])
+                            for body in found)):
                         return WriteResult("missing", missing=("record_unreadable",))
                     return WriteResult("duplicate", pending["event"], occurrence, pending["seq"])
-            else:
-                pending = dict(boundary=dict(project=boundary.record.project, task=boundary.task, run=boundary.run,
-                    session_id=boundary.session_id, phase=boundary.phase, invocation_id=occurrence))
-                # Commit the original destination before the typed append, so even a crash inside
-                # record.append can be recovered by a different project or interpreter.
-                write_whole(path, canonical(pending))
-            reader = getattr(boundary.record, "events", None)
-            bodies = (event.to_body() for event in reader()) if reader is not None else (
-                entry["body"] for entry in boundary.record.run_chain(boundary.task, boundary.run).entries())
-            for body in bodies:
-                prior = body["data"]
-                if (body["kind"] == kind and prior.get("result") == "approved"
-                        and prior.get("approval_sha256") == data["approval_sha256"]):
-                    # Older events can predate this journal and carry another run's event id.
+                if found:
+                    body = found[0]
                     pending["boundary"].update(task=body["task"], run=body["run"])
-                    write_whole(path, canonical({**pending, "event": body["event_id"], "seq": prior["seq"]}))
-                    return WriteResult("duplicate", body["event_id"], occurrence, prior["seq"])
+                    write_whole(path, canonical({**pending, "event": body["event_id"], "seq": body["data"]["seq"]}))
+                    return WriteResult("duplicate", body["event_id"], occurrence, body["data"]["seq"])
+                # No event exists at the pending destination: void it. Never write to that
+                # original session, which may have closed. The current caller owns any new append.
+            pending = dict(boundary=dict(project=boundary.record.project, task=boundary.task, run=boundary.run,
+                session_id=boundary.session_id, phase=boundary.phase, invocation_id=occurrence))
+            for body in _approval_events(boundary, data["approval_sha256"]):
+                # Older events can predate this journal and carry another run's event id.
+                pending["boundary"].update(task=body["task"], run=body["run"])
+                write_whole(path, canonical({**pending, "event": body["event_id"], "seq": body["data"]["seq"]}))
+                return WriteResult("duplicate", body["event_id"], occurrence, body["data"]["seq"])
+            # Atomically replace a void destination before appending to the current caller's
+            # record, so another crash still leaves one recoverable project/request destination.
+            write_whole(path, canonical(pending))
             # A retry can enter through a different host invocation. Keep the event envelope stable too.
             boundary = replace(boundary, invocation_id=occurrence)
             event = session_frame.write(boundary, kind, data, occurrence_id=occurrence)
@@ -783,7 +798,12 @@ def approve(decision_digest: str, *, frame=None, harness=None) -> Outcome:
             data["approval_sha256"] = consent_id
         event = _write(frame, "candidate_approval", data)
         if not _event(event):
-            return Outcome("blocked", "unknown", event, {"result": result})
+            from g6.harness.workflow.record import CODE
+
+            detail = {"result": result}
+            if "record_unreadable" in event.missing:
+                detail["code"] = CODE
+            return Outcome("blocked", "unknown", event, detail)
         ledger.append("approval", str(len(ledger.entries()) + 1), dict(
             round_id=row["round_id"], decision=decision_digest, consent=consent_id,
             result=result, event=_event(event), at=_now()))
