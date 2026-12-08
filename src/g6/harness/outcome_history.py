@@ -211,6 +211,12 @@ def _status(body: dict, node: str) -> tuple[bool, bool]:
     return decided == PASS, decided == DEFECT
 
 
+def _read_custody(row: dict) -> dict:
+    """Object custody, or no custody; receipt admission does not validate additive provenance."""
+    custody = row.get('custody')
+    return custody if isinstance(custody, dict) else {}
+
+
 def _lineage(row: dict, by_digest: dict):
     """A replay and its available authenticated parents, newest first; missing parents and cycles stop the walk."""
     def key(one):
@@ -220,8 +226,7 @@ def _lineage(row: dict, by_digest: dict):
     seen = set()
     while row is not None:
         yield row
-        custody = row.get('custody')
-        parent = custody.get('parent_row') if isinstance(custody, dict) else None
+        parent = _read_custody(row).get('parent_row')
         if type(parent) is not str or not parent or parent in seen:
             break
         seen.add(parent)
@@ -342,7 +347,7 @@ def _rows(entries, repository: str, *, scope: str = '') -> tuple[list[dict], int
         row = entry['body']
         try:
             valid = (entry['kind'] == KIND and entry['id'] == digest(row) and _admitted(row, repository)
-                     and (not scope or row['custody']['scope_id'] == scope))
+                     and (not scope or _read_custody(row).get('scope_id') == scope))
         except (ValueError, TypeError, KeyError, AttributeError):
             valid = False
         if valid:
@@ -690,11 +695,14 @@ def _retrieve(change, requirement: str, *, scope_manifest: ScopeManifest | None 
                     'seconds': 0.0, 'finding': row['finding']}
         found = {'entry_sha256': item['digest'], 'check_sha256': check['sha256'], 'rank': rank, 'check': ident,
                  'match': item['match'], 'score': item['score'], 'admitted': False, 'reason': 'invalid',
-                 'origin_task_id': (row.get('custody') or {}).get('origin_task_id', '')}
+                 'origin_task_id': _read_custody(row).get('origin_task_id', '')}
         candidates.append(found)
-        missing_symbols = item.get('missing_symbols', [])
-        if missing_symbols:
-            activity['missing_symbols'] = missing_symbols
+        missing = {key: item[key] for key in ('missing_symbols', 'missing_modules') if item.get(key)}
+        activity.update(missing)
+        if 'custody' in row and not isinstance(row['custody'], dict):
+            skipped.append({**activity, 'result': 'skipped',
+                            'reason': 'retained row custody is not an object: read as no custody; row skipped'})
+            continue
         if not isinstance(check.get('source'), str):
             skipped.append({**activity, 'result': 'skipped',
                             'reason': 'retained check source is missing or invalid: row not admitted'})
@@ -742,8 +750,7 @@ def _retrieve(change, requirement: str, *, scope_manifest: ScopeManifest | None 
         checks[-1]._instance = instance   # its own re-run's record keeps it too
         checks[-1]._judging = check.get('judging') if judged else None
         origins[ident] = vs.Origin(activity='retained check', label='retained',
-                                  about={'origin': 'retained', **({'missing_symbols': missing_symbols}
-                                                                if missing_symbols else {})},
+                                  about={'origin': 'retained', **missing},
                                   proposed_by='G6 retained a previously reproduced check',
                                   unconfirmed='a retained proposed check decides no requirement',
                                   template='differential.v1' if check.get('refuted_by_difference') else '',

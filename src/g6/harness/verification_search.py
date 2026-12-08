@@ -980,9 +980,12 @@ def search(change: repo_tests.Change, checks: list[ProposedCheck], placed: dict[
                     activity.update(result="skipped", reason="budget")
                 continue
             activity["runs"].append({"on": "patch", **_summary(on_patch)})
-            if retained_base is not None and retained_base.get('collection') and on_patch.get('collection'):
+            both_uncollected = (retained_base is not None and retained_base.get('collection')
+                                and on_patch.get('collection'))
+            if both_uncollected and _to_a_result(retained_base) and _to_a_result(on_patch):
                 # One the base cannot collect still runs on the patch (a check of an API the change adds); one
-                # neither tree can collect no longer applies.
+                # neither tree can collect in repository code no longer applies. Environment failures and
+                # guarded loading errors say nothing about applicability, even if they keep collection flags.
                 activity.update(result='stale', reason='retained check no longer imports or applies at the base '
                                 'or on the patch', seconds=round(sum(run.get('seconds', 0.0)
                                                                      for run in activity['runs']), 3))
@@ -1002,8 +1005,12 @@ def search(change: repo_tests.Change, checks: list[ProposedCheck], placed: dict[
                     activity["runs"].append({"on": "base commit", **_summary(at_base)})
             if skip:
                 activity["runs"].append({"on": "base commit", "result": "skipped", "reason": skip})
-            verdict = origin.judge(one.intent, on_patch, at_base) if origin.judge else classify(one.intent, on_patch,
-                                                                                                 at_base)
+            if both_uncollected:
+                verdict = {'result': CHECK_ERROR,
+                           'detail': f"at the base commit: {retained_base['detail']}; on the patch: {on_patch['detail']}"}
+            else:
+                verdict = origin.judge(one.intent, on_patch, at_base) if origin.judge else classify(one.intent, on_patch,
+                                                                                                     at_base)
             if verdict.get("differences") and not origin.judge:   # review I6: the base commit observed again
                 again = read(at_base=True) if deadline - _clock() >= MIN_RUN_S else None
                 repeat_held = reuse_held if origin.label == 'retained' else ''
@@ -1041,6 +1048,9 @@ def search(change: repo_tests.Change, checks: list[ProposedCheck], placed: dict[
                 done.notes.append({"check": one.id, "template": origin.template, "result": "error",
                                    "detail": activity["reason"]})
         finally:
+            if missing_modules := origin.about.get('missing_modules'):
+                absent = 'exercised module gone: ' + ', '.join(missing_modules)
+                activity['reason'] = (activity['reason'] + '; ' if activity.get('reason') else '') + absent
             # Skips and propagated stops still report the time of every run that returned.
             activity["seconds"] = round(sum(run_seconds), 3)
     return done
