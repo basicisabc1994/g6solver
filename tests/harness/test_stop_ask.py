@@ -138,6 +138,10 @@ def test_an_admitted_ask_goes_through_the_mounted_transport_once_and_gets_both_c
     assert TASK not in question and len(binding) == 64
     with session_frame.use(rig.frame):
         rig.frame.bind_state("d" * 64, "b" * 64, "d" * 64, "new")          # the author's next attempt
+    # LEAD NOTE 2026-12-09 (w2b r3, ruling 4): the author's next attempt really changes the tree, so the next Stop
+    # review binds a new checkpoint (a binding alone changes nothing the review reads).
+    calc = rig.root / "calc.py"
+    calc.write_bytes(calc.read_bytes() + b"\n# the author's next attempt\n")
     _, again = rig.observe()
     assert again.action == loop.STOP and len(respondent.calls) == 1        # asked once; the second stop ends
     found = events(rig.frame)
@@ -154,8 +158,13 @@ def test_an_admitted_ask_goes_through_the_mounted_transport_once_and_gets_both_c
     assert sent.data["candidate_event"] == decided[0].event_id and sent.data["pre_checkpoint_sha256"] == bound
     assert received.data["dispatch_event"] == sent.event_id and received.data["result"] == "answered"
     assert received.data["custody_sha256"] == "9" * 64 and received.data["sentence_count"] == 1
-    assert checked.data == {**checked.data, "answer_event": received.event_id, "pre_checkpoint_sha256": "a" * 64,
-                            "post_checkpoint_sha256": "d" * 64, "status": "changed"}
+    # LEAD NOTE 2026-12-09 (w2b r3, ruling 4): pre and post are the checkpoints the Stop reviews bound before and
+    # after the change (the last review_invoked before each decision), not the "a"*64 and "d"*64 bindings.
+    after = max((e for e in of(found, "review_invoked") if e.data["seq"] < decided[1].data["seq"]),
+                key=lambda e: e.data["seq"]).data["checkpoint_sha256"]
+    assert after != bound
+    assert checked.data == {**checked.data, "answer_event": received.event_id, "pre_checkpoint_sha256": bound,
+                            "post_checkpoint_sha256": after, "status": "changed"}
 
 
 # --- W2 test 11 ---------------------------------------------------------------------------------------------------
