@@ -1,0 +1,7 @@
+# written by the tests on each run
+baseline_runtime/
+fixtures/
+original_goldens/
+review1_replay/
+runtime/
+tmp/
