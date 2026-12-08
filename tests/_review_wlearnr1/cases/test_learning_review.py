@@ -98,7 +98,12 @@ def test_concurrent_close_replays_once_and_records_one_row(world, monkeypatch):
     real_learn = cl.learn
     def learn(bound, mission, probes):
         learned.append(mission)
-        gate.wait(timeout=10)
+        # LEAD NOTE 2026-12-09 (wire-learn r1, ruling 2: the second close does no learning and returns None)
+        # The losing close claims nothing and never calls learn(), so the winner must not wait for it.
+        try:
+            gate.wait(timeout=10)
+        except threading.BrokenBarrierError:
+            pass
         return real_learn(bound, mission, probes)
     monkeypatch.setattr(cl, "learn", learn)
     monkeypatch.setattr(type(wf.ledger), "last_artifact", lambda self, *a: {
@@ -116,7 +121,10 @@ def test_concurrent_close_replays_once_and_records_one_row(world, monkeypatch):
         outcomes = list(pool.map(lambda _: close(), range(2)))
     rows = [m for m in wf.missions.messages(mid, to="learning") if cl.CLOSE_REF in m["refs"]]
     assert len(rows) == 1, rows
-    assert all(outcome and "error" not in outcome for outcome in outcomes), outcomes
+    # LEAD NOTE 2026-12-09 (wire-learn r1, ruling 2: the second close does no learning and returns None)
+    # Was: assert all(outcome and "error" not in outcome for outcome in outcomes), outcomes
+    assert sum(outcome is not None for outcome in outcomes) == 1, outcomes
+    assert all(outcome is None or "error" not in outcome for outcome in outcomes), outcomes
     assert len(replays) == 1, f"at_close learned {len(learned)} times and replayed {len(replays)} times for one mission"
 
 
