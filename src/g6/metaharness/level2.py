@@ -21,16 +21,22 @@ from g6.metaharness.store import _resolve
 
 def credit(mh: Any) -> dict[str, dict[str, int]]:
     """Per strategy: proposals made, and proposals a person activated (and the monitor has not demoted since)."""
+    from g6.metaharness.api import confirmations_path
+
     proposals = mh.ledger.rows("proposal")
     decisions = {r["_id"]: r for r in mh.ledger.rows("decision")}
     versions = mh.store.versions()
     # a demote row names where it moved to; the demoted version is the one the head stood for just before it
     demoted = {_resolve(versions, i - 1)["version"] for i, v in enumerate(versions) if v["kind"] == "demote" and i}
     activated_digests = set()
+    project_id = confirmations_path(mh.workspace).stem
+    workflow_digest = mh.workflow.digest()
     for v in versions:
-        if v["kind"] == "activate" and v["version"] not in demoted:
+        if (v["kind"] == "activate" and v["version"] not in demoted
+                and v.get("project_id") == project_id and v.get("workflow_digest") == workflow_digest
+                and mh._approved_here(v["version"])):
             decision = decisions.get(v["decision_digest"])
-            if decision:
+            if decision and decision.get("workflow_digest") == workflow_digest:
                 activated_digests.add(decision["proposal_digest"])
     out: dict[str, dict[str, int]] = {}
     for row in proposals:

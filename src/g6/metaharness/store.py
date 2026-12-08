@@ -169,7 +169,7 @@ class ProfileStore:
 
     def append_version(self, kind: str, profile: Profile, *, at: str, accepted_by: str = "", decision_digest: str = "",
                        proposer: str = "", target_version: int | None = None, ledger_head: str = "",
-                       snapshot: str = "", reason: str = "") -> int:
+                       snapshot: str = "", reason: str = "", project_id: str = "", workflow_digest: str = "") -> int:
         digest_ = self._put_profile(profile)
         number = len(self.versions())
         body: dict[str, Any] = {"version": number, "kind": kind, "profile_digest": digest_, "at": at,
@@ -178,6 +178,8 @@ class ProfileStore:
                                 "snapshot": snapshot, "reason": reason}
         if target_version is not None:
             body["target_version"] = target_version
+        if project_id or workflow_digest:
+            body.update(project_id=project_id, workflow_digest=workflow_digest)
         try:
             self._chain.append("version", str(number), body)
         except (RecursionError, MemoryError):

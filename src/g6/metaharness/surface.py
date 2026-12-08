@@ -27,7 +27,9 @@ from g6.metaharness.api import MetaHarness, _blocked, adapt
 from g6.metaharness.gate import GateDecision
 from g6.metaharness import level2
 from g6.metaharness.propose import RecoveryStrategy, SearchStrategy
-from g6.metaharness.schema import APPROVAL_REQUIRED, CONSENT_DIALOG_ONLY, PROTECTED, SCHEMA, WORKFLOW_CHANGED
+from g6.metaharness.schema import (
+    APPROVAL_REQUIRED, CONSENT_DIALOG_ONLY, PROTECTED, SCHEMA, WORKFLOW_CHANGED, WORKFLOW_INVALID, Workflow,
+)
 
 ENV = "G6_METAHARNESS"
 NOT_CONFIGURED = "G6_E_META_NOT_CONFIGURED"
@@ -154,12 +156,17 @@ class Surface:
                             f"Use metaharness_start, or set {ENV} to a Python file defining WORKFLOWS.")
         if name not in config:
             return _blocked(NOT_CONFIGURED, f"no workflow {name!r}; declared: {sorted(config)}")
+        entry = config[name]
+        if not isinstance(entry, dict) or not isinstance(entry.get("workflow"), Workflow):
+            return _blocked(WORKFLOW_INVALID, "the workflow entry must declare a Workflow")
         held = self._harnesses.get(name)
-        if held is None or held._moved() or held.workflow.digest() != config[name]["workflow"].digest():
-            entry = config[name]
-            extra = {"clock": entry["clock"]} if "clock" in entry else {}
-            self._harnesses[name] = adapt(entry["workflow"], entry.get("factory"), workspace=entry.get("workspace"),
-                                          theories=entry.get("theories"), **extra)
+        try:
+            if held is None or held._moved() or held.workflow.digest() != entry["workflow"].digest():
+                extra = {"clock": entry["clock"]} if "clock" in entry else {}
+                self._harnesses[name] = adapt(entry["workflow"], entry.get("factory"), workspace=entry.get("workspace"),
+                                              theories=entry.get("theories"), **extra)
+        except (AttributeError, TypeError, ValueError) as exc:
+            return _blocked(WORKFLOW_INVALID, f"workflow data could not be adapted: {exc}")
         return self._harnesses[name]
 
     @staticmethod
@@ -258,6 +265,8 @@ class Surface:
         mh = self.harness(workflow)
         if isinstance(mh, dict):
             return mh
+        if mh._problems:
+            return as_json(mh.envelope)
         choice = None
         if profile is not None:
             got = mh.candidate(profile, proposer=proposer or f"mcp:{session}", strategy="mcp")
@@ -265,12 +274,18 @@ class Surface:
         else:
             entry = (self._load() or {}).get(workflow, {})
             space, strategy = entry.get("space"), entry.get("strategy")
-            arms = list(entry.get("strategies") or ())
+            declared = entry.get("strategies")
+            if declared is not None and not isinstance(declared, (list, tuple)):
+                return _blocked(WORKFLOW_INVALID, "strategies must be a sequence of proposer strategies")
+            arms = list(declared or ())
             if not arms and (strategy is not None or space):
                 # the declared proposer first, so a first call is what it was; recovery beside it, as tuning has it
                 arms = [strategy if strategy is not None else SearchStrategy(space), RecoveryStrategy(mh.workflow)]
             if not arms:
                 return _blocked(SCHEMA, "no search space or strategy is declared for this workflow: pass a profile")
+            if any(not isinstance(getattr(a, "name", None), str) or not a.name
+                   or not callable(getattr(a, "propose", None)) for a in arms):
+                return _blocked(WORKFLOW_INVALID, "each strategy needs a non-empty name and a callable propose")
             arms = [a for i, a in enumerate(arms) if all(b.name != a.name for b in arms[:i])]
             # Level 2 (level2.choose): untried first, then the best bound on the share a person approved
             chosen = level2.choose(arms, mh)

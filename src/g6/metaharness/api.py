@@ -809,7 +809,9 @@ class MetaHarness:
         try:
             number = self._append("activate", proposal.candidate, at=_now(), accepted_by=who,
                                   decision_digest=decision.digest(), proposer=decision.proposer,
-                                  ledger_head=self.ledger.head(), snapshot=snap)
+                                  ledger_head=self.ledger.head(), snapshot=snap,
+                                  project_id=confirmations_path(self.workspace).stem,
+                                  workflow_digest=self.workflow.digest())
         except (LedgerError, RecursionError, MemoryError) as exc:
             if isinstance(exc, (RecursionError, MemoryError)):
                 exc = ValueError("a JSON record exceeds decoder limits")

@@ -196,6 +196,16 @@ def _write_json(target, value) -> None:
             os.unlink(name)
 
 
+def _statusline_record(target):
+    """A receipt belongs to the resolved settings file, including its config directory."""
+    import hashlib
+    from g6.core.storage import state_path
+
+    settings = os.path.normcase(str(target.resolve()))
+    key = hashlib.sha256(settings.encode("utf-8")).hexdigest()
+    return state_path("setup", "statusline", f"{key}.json"), settings
+
+
 def statusline(args, ask: Ask, say: Say) -> None:
     """Opt-in: wrap the person's existing Claude Code ``statusLine`` command with G6's observer
     (``g6._allowance.statusline.preview``), keeping the original for ``--remove-statusline``. Off unless ``--statusline``
@@ -241,10 +251,16 @@ def statusline(args, ask: Ask, say: Say) -> None:
                        invocation_shell=args.statusline_invocation_shell or ("cmd" if windows else "sh"))
         if _read(target) != seen:
             raise ValueError("it changed while setup read it")
-        _write_json(state_path("setup", "statusline.json"), {"settings": str(target), "original": status})
+        record, settings = _statusline_record(target)
         if known.get("profiles", {}).get("claude") != profile:
             _write_json(allowances, {**known, "profiles": {**known.get("profiles", {}), "claude": profile}})
         _write_json(target, json.loads(made["settings_line"]))
+        try:
+            _write_json(record, {"settings": settings, "original": status})
+        except (ValueError, OSError):
+            # The atomic receipt write did not arm a rollback. Undo the settings change before reporting failure.
+            _write_json(target, config)
+            raise
     except (_LeftAlone, ValueError, OSError) as why:
         say(f"Status line: nothing was installed ({why}).")
         return
@@ -256,19 +272,21 @@ def remove_statusline(say: Say) -> int:
     """Put back the ``statusLine`` setup replaced, keeping every other setting as it now is."""
     import json
     from g6._allowance.statusline import rollback
-    from g6.core.storage import state_path
 
-    record = state_path("setup", "statusline.json")
     target = _claude_settings()
     try:
+        record, settings = _statusline_record(target)
         saved = json.loads(record.read_text(encoding="utf-8"))
+        if (not isinstance(saved, dict) or saved.get("settings") != settings
+                or not isinstance(saved.get("original"), dict)):
+            raise ValueError("the receipt does not belong to this settings file")
         seen = _read(target)
         current = json.loads(seen[2].decode("utf-8-sig")) if seen else {}
         _write_json(target, rollback(current, {"statusLine": saved["original"]}))
         record.unlink()
     except FileNotFoundError:
-        say("Status line: setup has no record of installing G6's observer, so nothing was changed.")
-        return 0
+        say("Status line: setup has no record of installing G6's observer for this settings file, so nothing was changed.")
+        return 2
     except (_LeftAlone, ValueError, KeyError, OSError) as why:
         say(f"Status line: nothing was changed ({why}).")
         return 2
