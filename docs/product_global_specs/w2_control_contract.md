@@ -349,9 +349,13 @@ cell keeps the cold rule, which routes it slow); and the policy holds an eligibl
 takes the cheapest eligible variant; equal costs take fast, then the lower variant digest. `routing_policy` is written
 (`used`; `rejected` when not admitted or stale; `admitted` when admitted but not applicable), then `mode_selected` with
 `router_kind: trained`, the policy's digest and `choice_reason: measured_cost`, before `review_invoked`. In every other
-case the cold rule's `mode_selected` is written as before. With a policy mounted, the reply's assessment gains
-`mode_route`: the router (`trained` or `cold_rule`), the mode, and why (`measured_cost`, `off`, `missing`, `unreadable`,
-`invalid`, `not_admitted`, `stale`, `novel_cell`, `not_in_policy`, `no_eligible_variant`, `not_recorded`).
+case the cold rule's `mode_selected` is written as before. Record, then act: the trained route takes effect only after
+BOTH writes return a successful stored result. A `signal_calibration` write that fails or is refused means
+`not_admitted`; a `routing_policy` write that fails or is refused means `not_recorded`; either way the cold rule routes.
+The deadline is checked again after decoding and after validation; late work never routes (`deadline`). With a policy
+mounted, the reply's assessment gains `mode_route`: the router (`trained` or `cold_rule`), the mode, and why
+(`measured_cost`, `off`, `missing`, `unreadable`, `invalid`, `deadline`, `not_admitted`, `stale`, `novel_cell`,
+`not_in_policy`, `no_eligible_variant`, `not_recorded`).
 
 The mode only chooses the review's existing fast or slow allowance: no check is waived and no cap is raised. Nothing
 is fitted here, no model is called, and a used policy is no evidence that its route was right for this change.
