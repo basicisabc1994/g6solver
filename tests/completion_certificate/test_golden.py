@@ -1,0 +1,183 @@
+"""Phase 0 oracles: bytes and Lean's own diagnostics, not a certificate checker."""
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from g6.lean.envelope import Refusal
+from g6.lean.lean_output import parse_axioms, parse_messages, parse_version_flag
+from g6.lean.runner import find_lean
+
+ROOT = Path(__file__).resolve().parents[2]
+PACKAGE = ROOT / "src/g6/completion_certificate"
+PRELUDE = PACKAGE / "lean/Prelude.lean"
+GOLDEN = Path(__file__).parent / "golden"
+CASES = {
+    "valid": ("accepted", ""),
+    "forged_strength": ("refused", "G6_E_LEAN_ELABORATION_FAILED"),
+    "gap": ("refused", "G6_E_LEAN_ELABORATION_FAILED"),
+    "extra_axiom": ("refused", "G6_E_LEAN_NONSTANDARD_AXIOM"),
+    "sorry": ("refused", "G6_E_LEAN_SORRY"),
+    "non_canonical_bytes": ("refused", "G6_E_CERTIFICATE_CRLF"),
+    "non_canonical_bytes_bom": ("refused", "G6_E_CERTIFICATE_BOM"),
+}
+DECLARATIONS = {
+    "Change.ev_n1_model": {"propext", "Quot.sound"},
+    "Change.ev_n1_conforms": {"Change.r_obs1"},
+    "Change.ev_n2_refuses": {"Change.r_5c1e"},
+    "Change.ev_caller_render": {"Change.r_77aa"},
+    "Change.ev_calibration": {"Change.r_cal1"},
+    "Change.certificate": {
+        "propext", "Quot.sound", "Change.r_obs1", "Change.r_5c1e", "Change.r_77aa", "Change.r_cal1",
+    },
+    "Change.tier1_ok": {
+        "propext", "Quot.sound", "Change.r_obs1", "Change.r_5c1e", "Change.r_77aa", "Change.r_cal1",
+    },
+}
+
+
+def load(case: str, name: str) -> dict:
+    return json.loads((GOLDEN / case / name).read_bytes())
+
+
+@pytest.fixture(scope="module")
+def lean432() -> str:
+    try:
+        lean = find_lean()
+    except Refusal:
+        pytest.skip("Lean is absent; certificate tests require Lean 4.32.0; G6 never installs Lean")
+    run = subprocess.run([lean, "--version"], capture_output=True, text=True, timeout=15, check=True)
+    version = parse_version_flag(run.stdout)
+    if not version or version["version"] != "4.32.0":
+        pytest.skip("Found Lean is not 4.32.0; no completion certificate can be issued with it")
+    return lean
+
+
+@pytest.mark.parametrize("case", CASES)
+def test_golden_files_and_expected_verdict(case):
+    folder = GOLDEN / case
+    assert (folder / "Certificate.lean").is_file(), f"missing golden: {case}/Certificate.lean"
+    expected = load(case, "expected.json")
+    assert (expected["verdict"], expected["reason_code"]) == CASES[case]
+    document = load(case, "certificate.json")
+    assert document["schema"] == "g6.completion_certificate/1"
+    assert {"known_discharged", "known_unknowns", "unknown_unknowns"} <= document.keys()
+    assert set(document["known_unknowns"]) == {"not_established", "assumptions", "standing"}
+    assert document["checker"]["certificate_sha256"] == hashlib.sha256(
+        (folder / "Certificate.lean").read_bytes()).hexdigest()
+
+
+def test_prelude_and_pin():
+    raw = PRELUDE.read_bytes()
+    assert not raw.startswith(b"\xef\xbb\xbf") and b"\r" not in raw
+    text = raw.decode("utf-8")
+    # Remove nested block comments, then line comments, before counting code.
+    depth = 0
+    code = []
+    for token in re.split(r"(/-|-/)", text):
+        if token == "/-":
+            depth += 1
+        elif token == "-/" and depth:
+            depth -= 1
+        elif not depth:
+            code.append(token)
+    assert sum(bool(line.split("--", 1)[0].strip()) for line in "".join(code).splitlines()) <= 150
+    assert "opaque Receipt" in text
+    assert (PACKAGE / "lean/lean-toolchain").read_bytes() == b"leanprover/lean4:v4.32.0\n"
+    from g6.completion_certificate import LEAN_VERSION, SCHEMA, VERSION
+    assert (SCHEMA, VERSION, LEAN_VERSION) == ("g6.completion_certificate/1", 1, "4.32.0")
+
+
+@pytest.mark.parametrize("case", CASES)
+def test_canonical_bytes(case):
+    for name in ("Certificate.lean", "certificate.json", "expected.json"):
+        raw = (GOLDEN / case / name).read_bytes()
+        raw.decode("utf-8")
+        if case == "non_canonical_bytes" and name == "Certificate.lean":
+            assert b"\r\n" in raw and raw.replace(b"\r\n", b"\n").count(b"\r") == 0
+        elif case == "non_canonical_bytes_bom" and name == "Certificate.lean":
+            assert raw.startswith(b"\xef\xbb\xbf") and b"\r" not in raw
+        else:
+            assert not raw.startswith(b"\xef\xbb\xbf") and b"\r" not in raw
+            if name.endswith(".json"):
+                assert raw == json.dumps(json.loads(raw), sort_keys=True, separators=(",", ":"),
+                                         allow_nan=False, ensure_ascii=True).encode("utf-8")
+
+
+def test_valid_layout_and_table():
+    source = (GOLDEN / "valid/Certificate.lean").read_text(encoding="utf-8")
+    assert source.startswith(PRELUDE.read_text(encoding="utf-8"))
+    for name in ("n1_model_proof", "n1_value"):
+        assert f"-- G6_CERT_MODEL_BEGIN Change.{name}\n" in source
+        assert f"-- G6_CERT_MODEL_END Change.{name}\n" in source
+    assert '-- G6_CERT_AXIOMS_BEGIN 0123456789abcdef0123456789abcdef\n' in source
+    assert '#print "G6_CERT_CHECK_0123456789abcdef0123456789abcdef_BEGIN"\n' in source
+    assert '#print "G6_CERT_CHECK_0123456789abcdef0123456789abcdef_END"\n' in source
+    document = load("valid", "certificate.json")
+    assert document["completion_state"] == "qualified-draft"
+    assert document["tier"]["reached"] == 1
+    assert [r["obligation"] for r in document["known_unknowns"]["not_established"]] == ["caller_export"]
+    assert {r["obligation"] for r in document["known_discharged"]} == {
+        "n1_model", "n1_conforms", "n2_refuses", "caller_render", "calibration"}
+
+
+@pytest.mark.parametrize("case", ["valid", "forged_strength", "gap", "extra_axiom", "sorry"])
+def test_lean_golden(case, lean432):
+    source = GOLDEN / case / "Certificate.lean"
+    run = subprocess.run([lean432, "--json", str(source)], cwd=source.parent,
+                         capture_output=True, text=True, encoding="utf-8", timeout=60)
+    messages, other = parse_messages(run.stdout)
+    assert not other, run.stdout
+    errors = [m["text"] for m in messages if m["severity"] == "error"]
+    if case in {"forged_strength", "gap"}:
+        assert run.returncode != 0 and errors, run.stdout
+        diagnostic = " ".join(errors).lower()
+        assert ("type mismatch" if case == "forged_strength" else "missing cases") in diagnostic
+        if case == "gap":
+            assert "caller_export" in diagnostic
+        return
+    assert run.returncode == 0 and not errors, run.stdout
+    source_lines = source.read_text(encoding="utf-8").splitlines()
+    found = {}
+    for line, command in enumerate(source_lines, 1):
+        if command.startswith("#print axioms "):
+            answers = [m for m in messages if m["line"] == line and m["severity"] == "information"]
+            assert len(answers) == 1, (command, messages)
+            axioms = parse_axioms(answers[0]["text"])
+            assert axioms is not None
+            found[command.removeprefix("#print axioms ").removeprefix("_root_.")] = set(axioms)
+    assert found.keys() == DECLARATIONS.keys()
+    if case == "extra_axiom":
+        assert "Change.unbacked" in found["Change.ev_n1_model"]
+        assert "Change.unbacked" not in {a["axiom"] for a in load(case, "certificate.json")
+                                        ["known_unknowns"]["assumptions"]}
+    elif case == "sorry":
+        assert "sorryAx" in found["Change.ev_n1_model"]
+        assert any("sorry" in m["text"] for m in messages if m["severity"] == "warning")
+    else:
+        assert found == DECLARATIONS
+        assert load(case, "expected.json")["axioms"] == {k: sorted(v) for k, v in DECLARATIONS.items()}
+        assert {a["axiom"] for a in load(case, "certificate.json")["known_unknowns"]["assumptions"]} == set.union(
+            *found.values())
+
+
+def test_prelude_checks(lean432):
+    run = subprocess.run([lean432, "--json", str(PRELUDE)], capture_output=True, text=True,
+                         encoding="utf-8", timeout=60)
+    assert run.returncode == 0, run.stdout + run.stderr
+
+
+def test_format_and_timing_contract():
+    text = (ROOT / "docs/design/completion_certificate_format.md").read_text(encoding="utf-8")
+    for required in ("g6.completion_certificate/1", "G6_E_CERTIFICATE_DISAGREEMENT", "blocked-escalated",
+                     "G6_CERT_MODEL_BEGIN", "G6_CERT_MODEL_END", "G6_CERT_AXIOMS_BEGIN", "G6_CERT_AXIOMS_END",
+                     '"unmeasured"', '"not run"', "Lean 4.32.0", "not issued"):
+        assert required in text
+    assert (ROOT / "tools/certificate_timing.py").is_file()
+    timing = (ROOT / "docs/design/completion_certificate_timing.md").read_text(encoding="utf-8")
+    assert "not run in phase 0" in timing

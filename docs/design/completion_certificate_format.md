@@ -1,0 +1,416 @@
+# Completion certificate format, version 1
+
+This is the normative interchange contract for `g6.completion_certificate/1`.
+The generator, receipt minter and independently authored structural replay work
+from this document and the golden corpus. Phase 0 defines the format; it does
+not implement issuance, checking, replay, or patch-review wiring. Golden data
+are illustrative, including their digests, receipts and calibration figures;
+they are not evidence about any real artifact or measured performance.
+
+## Files and canonical bytes
+
+A certificate consists of `Certificate.lean` and `certificate.json`. Lean
+4.32.0 is required, pinned by `leanprover/lean4:v4.32.0`. Discover the program
+using `g6.lean.runner.find_lean` (`G6_LEAN`, otherwise PATH). G6 never installs
+Lean, elan, Lake, libraries or updates. Missing Lean means **not issued**.
+A different version also means not issued, rather than a weaker certificate.
+Ordinary patch review continues to work without a certificate.
+
+Both files use strict UTF-8, LF only, no byte order mark (BOM). Reject CR
+bytes and an initial UTF-8 BOM before parsing or hashing; never normalize
+them into acceptable bytes. Lean source ends in exactly one LF. JSON has
+no trailing LF or other insignificant whitespace. Reject invalid UTF-8,
+duplicate keys, NaN, infinities and lone Unicode surrogates. Version 1 objects
+have exactly the keys defined below; unknown or missing keys are malformed.
+
+Canonical JSON bytes are exactly Python's
+`json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=True, allow_nan=False).encode("utf-8")`,
+the representation used by `g6.core.ledger.canonical`. Unicode is escaped;
+there is no Unicode normalization. A parsed value must re-encode byte for
+byte to its input. JSON numbers must be finite; counters and ranks are
+integers (booleans are not integers), measurement bounds are probabilities
+in [0, 1], and alpha is strictly between 0 and 1. This specifies Python's
+numeric serialization, including float exponent formatting and `-0.0`;
+other implementations must reproduce these bytes.
+
+A digest is 64 lowercase hexadecimal characters, SHA-256 without a prefix.
+Hash source files as their complete canonical raw bytes. Hash JSON values
+as their canonical JSON bytes. `checker.certificate_sha256` hashes all of
+`Certificate.lean`, including its trailer. The JSON file's digest is external
+to the two-file pair: there is no self-hash. Base and patch use the patch
+review's artifact digests, not an invented git-commit hash convention.
+
+Array order is significant. Discharged and open rows each follow the
+generator's inventory order (contract rows first in contract order, then
+catalogue classes in numeric order, within each class in inventory receipt
+order). Receipt ids in sets and axiom names are unique and sorted lexically;
+standing rows follow catalogue order. Mutant ids and out-of-range features
+are sorted lexically. Comparisons preserve these orders, never sorting
+away a disagreement. The two row arrays partition the inventory exactly:
+each obligation occurs once across them, with no missing or extra row.
+
+## Strength and status
+
+| Rank | JSON strength | Lean constructor | Meaning |
+|---|---|---|---|
+| 0 | `assumed` | `.assumed` | Recorded premise without evidence |
+| 1 | `opinion` | `.opinion` | Uncalibrated judgement |
+| 2 | `judged` | `.judged` | Calibrated instrument and frozen rubric |
+| 3 | `tested` | `.tested` | Confined, hash-bound observation on stated inputs |
+| 4 | `bounded-checked` | `.bounded` | Bounded search or solver result not replayed by the kernel |
+| 5 | `proved` | `.proved` | Kernel proof of the exact Lean proposition |
+
+The order is a chain, used only for strength floors. `notEstablished` is a
+status, never a strength. `Ev.weaken` only lowers strength; conjunction
+requires both components at the same strength, so mixed components must
+first be weakened to their minimum. A leaf receipt cannot have `proved`
+strength. Keep each leaf's checker and subject explicit: tested observations
+of real code and bounded results about a model have different scopes even
+though the chain orders them.
+
+The prelude is `src/g6/completion_certificate/lean/Prelude.lean`, copied
+byte for byte at the start of each source. Its budget is at most 150
+non-blank, non-comment lines. No imports are needed. `Receipt` is an opaque
+constant indexed by leaf strength and proposition. It must never be an
+empty inductive type: an axiom inhabiting an empty type would imply False.
+`Ev.sound_of_proved` proves that `Ev .proved p` entails `p`.
+
+`Status p` is either `discharged s (e : Ev s p)` or
+`notEstablished reason`. Reason strings are exactly the Lean constructor
+names: `noCheck`, `checkNotRun`, `insensitive`, `outsideView`, `unconfirmed`,
+`contested`, `unmeasured`, `outOfRange`. A refutation or conflict blocks
+issuance; it is not represented as a successful open row.
+
+## Lean layout and ownership of text
+
+The source has the following order:
+
+1. Exact prelude, then a blank line.
+2. Generated namespace and `inductive Obl` with one constructor per inventory
+   obligation (including open rows).
+3. Generated opaque world predicates, pure model definitions,
+   `Obl.claim : Obl → Prop`, then receipt axioms.
+   World atoms name check and artifact digests; the JSON claim text
+   explains them. The illustrative golden uses the shorter atoms from the
+   discount example.
+4. Generated theorem headers for model properties and values, with only
+   their proof terms supplied by a model inside the regions below.
+5. One generated top-level evidence declaration for each discharged row,
+   of type `Ev <strength> (Obl.claim .<obligation>)`. It can reference the
+   model proof, receipt axioms, weakening and conjunction constructors.
+6. Generated total `def certificate : (o : Obl) → Status o.claim`.
+   Every constructor has one explicit branch; missing branches are Lean
+   errors. Open rows have no evidence declaration.
+7. Generated floor and open-row policy, `ok` and `tier<t>_ok` theorems.
+   The selected theorem proves `∀ o, ok t o = true`. A failed candidate
+   theorem for a higher tier is recorded as a reason, not left as a broken
+   command in an accepted file. Close the generated namespace.
+8. G6's axiom trailer, after all source and outside any namespace.
+
+Lean identifiers used for obligations and model/evidence declarations are
+ASCII letters followed by ASCII letters, digits or underscores; namespace
+components obey the same rule. Fully qualified declaration names are
+dot-separated components. Receipt axiom suffixes additionally may begin
+with a digit after `r_`. Never interpolate arbitrary claim text as Lean
+syntax: generated string literals escape quotes, backslashes and controls.
+
+The exact proof-region lines, at column zero, are:
+
+```lean
+theorem n1_model_proof : ∀ t p : Nat, discount t p ≤ t :=
+-- G6_CERT_MODEL_BEGIN Change.n1_model_proof
+by intro t p; unfold discount; omega
+-- G6_CERT_MODEL_END Change.n1_model_proof
+```
+
+Only the bytes between the two marker lines are model-written. The header,
+type, `:=`, markers and all surrounding commands are generated. Each region
+contains one proof term, not additional declarations. Its fully qualified
+name must match its generated header. Regions cannot nest, overlap, repeat,
+or contain any reserved marker text. Refuse unmatched markers, marker-like
+comments anywhere else and extra commands outside the fixed generated
+layout. The generator regenerates all other text; callers cannot submit it
+as trusted text. Apply the existing model-source screen to every region,
+and check each inserted term against its generated header with Lean.
+`check_proof` keeps its existing whole-source screening semantics.
+
+The exact trailer is:
+
+```lean
+-- G6_CERT_AXIOMS_BEGIN <nonce>
+#print "G6_CERT_CHECK_<nonce>_BEGIN"
+#version
+#print axioms _root_.Change.ev_n1_model
+#print axioms _root_.Change.ev_n1_conforms
+#print axioms _root_.Change.ev_n2_refuses
+#print axioms _root_.Change.ev_caller_render
+#print axioms _root_.Change.ev_calibration
+#print axioms _root_.Change.certificate
+#print axioms _root_.Change.tier1_ok
+#print "G6_CERT_CHECK_<nonce>_END"
+-- G6_CERT_AXIOMS_END <nonce>
+```
+
+`<nonce>` is replaced everywhere by the same 32 lowercase hexadecimal
+characters, freshly drawn by G6 after receiving all model text. The golden
+nonce is fixed to `0123456789abcdef0123456789abcdef` only for reproducibility.
+Evidence axiom commands follow discharged-row order; the certificate and
+selected tier theorem follow them. Use `lean --json`; accept a reply only
+on the exact generated command's line, with matching declaration name,
+one complete answer, correct version, and both nonce-bearing print replies
+on their exact lines. Do not trust text printed elsewhere or a submitted
+transcript. Nonzero exit, any error, missing/extra/unreadable answers or a
+version mismatch cannot yield acceptance. Comments delimit the saved
+source; the print replies delimit the actual run output.
+
+The union of all these axiom lists is the assumptions section; dependency
+order in Lean's output has no significance, so normalize each axiom list
+to a unique lexical list. Each per-row list limits that row's strength:
+
+| Dependencies | Highest permitted strength |
+|---|---|
+| Only `propext`, `Classical.choice`, `Quot.sound` (including none) | `proved` |
+| Standard axioms and resolved minted receipt axioms | Minimum strength of the used receipts |
+| Native-evaluation axioms (`_native...`, `Lean.ofReduceBool`, `Lean.trustCompiler`) | At most `bounded-checked`, also limited by any receipts |
+| `sorryAx` | Refuse, `G6_E_LEAN_SORRY` |
+| Any other axiom | Refuse, `G6_E_LEAN_NONSTANDARD_AXIOM` |
+
+A native-evaluation axiom never permits `proved`, including when hidden
+behind a theorem. The normal model screen still refuses native execution
+in model regions; this ceiling also applies to trusted generated/imported
+dependencies. The evidence type itself cannot upgrade a receipt. A claimed
+strength above the observed dependency ceiling is refused. Per-obligation
+checks are required; a single aggregate axiom list would incorrectly mix
+unrelated strengths. Reject unused extra receipt declarations as malformed,
+as well as undeclared assumptions or unbacked dependencies.
+
+## Receipt binding and claim identity
+
+The minter alone declares `axiom r_<alias> : Receipt .<leaf> (<proposition>)`
+inside the generated namespace. Each fully qualified axiom name has exactly
+one JSON assumption entry with its full receipt id, leaf strength, exact
+proposition digest, minter version, checker and subject. Aliases are local
+identifiers, not receipt ids: `Change.r_obs1` can name a receipt whose id is
+a full SHA-256 digest. A receipt reused by several obligations keeps one
+axiom binding, not several invented evidence records.
+
+The minter resolves ids in the chained receipt store, verifies body hash
+and chain, and requires artifact binding to this patch. Pasted receipt
+bodies and unknown ids are refused. Observation records alone do not count
+as test receipts. For requirement support, the existing issuer's grounding
+rule applies: independent author, frozen before the artifact, and a G6-made
+negative control killed first. Replay independently repeats the resolution
+and the issuer rule; Lean checks the resulting propositions and structure.
+
+Absence of a failing receipt is a closed-world claim. It needs a tested
+summary receipt bound to a ledger head, explicitly identifying all runs of
+the check on the artifact at that head. Replay reconstructs this set from
+the store; it cannot infer absence from a list of supporting axioms.
+
+`claim_sha256` for an obligation hashes the exact UTF-8 Lean expression
+after `=> ` in that obligation's generated `Obl.claim` branch (one line,
+excluding the final LF). It does not hash the human-readable paraphrase or
+the reducible name `Obl.claim .x`. For an assumption it hashes the exact
+proposition text between the outer parentheses in its receipt axiom. Those
+texts can differ: the sample observation supports one conjunct of the
+conformance obligation. Standard logical axioms have no receipt or claim
+digest. The replay reconstructs generated claims from the pinned contract
+and inventory rather than trusting the submitted expression or its hash.
+
+## JSON schema
+
+The following tables specify every key. All keys are required, including
+empty arrays and the three reporting sections `known_discharged`,
+`known_unknowns`, `unknown_unknowns`. All nested objects are closed too.
+`string` means a nonempty UTF-8 string, unless an explicit empty list is
+allowed. `digest`, `integer`, `probability`, and `null` have the meanings
+given above. There are no inferred defaults.
+
+| Top-level key | Type and meaning |
+|---|---|
+| `schema` | Literal `g6.completion_certificate/1` |
+| `contract` | Digest of the objective contract, including constraints, platforms, encodings, config paths |
+| `artifact` | `{base: digest, patch: digest}`; patch review's artifact identity |
+| `catalogue` | `{version: digest, inventory_receipt_ids: [digest]}`; pinned catalogue and complete inventory sources |
+| `checker` | Object defined below |
+| `known_discharged` | Array of discharged-row objects, defined below |
+| `known_unknowns` | Object with exactly `not_established`, `assumptions`, `standing` |
+| `unknown_unknowns` | Object with exactly `escape_rate`, `novelty_rate`, `capture_recapture`, `distance` |
+| `tier` | `{reached: integer 0..3, why_not_next: string}`; highest proved permitted tier, or explanation that tier 3 is maximum |
+| `second_checker` | `{replay_result_digest: digest, equal: boolean}` |
+| `completion_state` | `verified`, `qualified-draft`, or `blocked-escalated` |
+
+`checker` contains exactly:
+
+| Key | Type and meaning |
+|---|---|
+| `lean_version` | Literal `4.32.0`, actually read from the program |
+| `lean_sha256` | Digest of the executable actually run |
+| `prelude_sha256` | Digest of the pinned prelude bytes |
+| `certificate_sha256` | Digest of the complete Lean source bytes |
+| `generator_sha256` | Digest of generator source |
+| `minter_sha256` | Digest of minter source |
+| `replay_sha256` | Digest of independent replay source |
+
+For implementations spanning files, each source digest is the digest of
+a canonical JSON array of `{path: string, sha256: digest}` entries sorted
+by repository-relative POSIX path. For a single-file implementation it is
+the raw file digest. The implementation's pinned manifest determines which
+case applies; callers cannot choose a smaller file set.
+
+Each `known_discharged` row has exactly:
+
+| Key | Type and meaning |
+|---|---|
+| `obligation` | Obl constructor name, without namespace |
+| `class` | Catalogue class `C1` through `C11` |
+| `claim_text` | Readable statement, explicitly scoped to model or sampled code |
+| `claim_sha256` | Digest of the exact generated proposition |
+| `strength` | One of the six JSON strengths above |
+| `evidence` | `{receipt_ids: [digest], lean_declaration: string}`; fully qualified evidence declaration, receipts it transitively uses (empty for pure proofs) |
+| `minter_version` | Version of the pinned minter; present even for receipt-free rows |
+| `sensitivity` | `{killed: integer, total: integer, surviving_mutants: [string]}` or literal `"not run"` |
+
+Sensitivity counts obey `0 <= killed <= total`; each survivor is named and
+the number of names is `total - killed`. At least one relevant killed mutant
+is needed to call a row sensitive. A measured row with zero kills becomes
+`notEstablished insensitive`, with survivors described in `next_action`;
+it cannot remain discharged. If the budget ended, use `"not run"`, never
+claim sensitivity. This reports unmeasured sensitivity without upgrading
+evidence or a tier. For model properties, mutate code and re-observe
+conformance samples; the row is sensitive when Lean rejects a sample.
+
+`known_unknowns` has these required arrays:
+
+| Key | Element type |
+|---|---|
+| `not_established` | `{obligation: string, class: C1..C11, claim_text: string, reason: Reason, next_action: string}` |
+| `assumptions` | Assumption object below, one per axiom in the union of the printed dependency lists |
+| `standing` | `[string]`, pinned catalogue limitations, including dynamic callers, undeclared platforms, model-to-code gap |
+
+An assumption object has exactly `axiom` (fully qualified string),
+`receipt_id` (digest or null), `strength` (strength string),
+`claim_sha256` (digest or null), `basis` (who or what stands behind it),
+`minter_version` (string or null), `checker` (string), and `subject` (string).
+Standard logical axioms use null receipt, claim and minter fields and
+`proved` as the ceiling, not an empirical strength assertion. Native
+evaluation axioms use null receipt and minter fields, their proposition
+digest, `bounded-checked`, and a basis naming compiled evaluation.
+Minted assumptions require non-null receipt, proposition and minter fields
+and one of the five leaf strengths. The `basis`, `checker` and `subject`
+are resolved metadata, never a caller's authority to mint an axiom.
+
+`unknown_unknowns` is always present, with all four entries:
+
+| Key | Object or literal |
+|---|---|
+| `escape_rate` | `{k, n, alpha, upper_bound, tier, task_class, measured_on, record_digest}` or `"unmeasured"` |
+| `novelty_rate` | `{outside, window, upper_bound, record_digest}` or `"unmeasured"` |
+| `capture_recapture` | `{n1, n2, overlap, estimate, se, unseen}` or `"not run"` |
+| `distance` | `{in_range: boolean, out_of_range_features: [string], similar_measured_tasks: integer}` |
+
+Escape `k,n` are integers with `0 <= k <= n`, `n > 0`; `alpha` and
+`upper_bound` are probabilities; `tier` is 0..3; `task_class` is a string;
+`measured_on` is an ISO `YYYY-MM-DD` date; `record_digest` resolves the
+frozen calibration record and its independent ground truth. Recompute the
+exact one-sided binomial upper bound from k, n, alpha using the existing
+`g6.core.binomial.upper_bound(k, n, alpha)` numeric convention (conservative
+bisection endpoint, tolerance 1e-12). This shared arithmetic primitive is
+permitted; importing generator or minter helpers is not. Missing evidence is
+`"unmeasured"`, not zero. Version changes invalidate measurements until
+re-scoring on held-out records with the new pinned versions.
+
+Novelty `outside,window` are integers with `0 <= outside <= window` and
+`window > 0`. Its bound uses the alpha from the resolved incident-window
+record. Never infer alpha from a nearby escape record. Capture-recapture
+counts are nonnegative integers, `overlap <= min(n1,n2)`. Chapman estimate
+is `(n1+1)*(n2+1)/(overlap+1)-1`, variance is
+`(n1+1)*(n2+1)*(n1-overlap)*(n2-overlap)/((overlap+1)^2*(overlap+2))`,
+`se` is its square root (`math.sqrt` on Python binary64 floats), and
+`unseen = max(0, estimate-(n1+n2-overlap))`.
+These three outputs are finite nonnegative numbers. The source records
+must establish independent reviewers and reproduced defects; without them
+use `"not run"`. Resolve measurement bases from the pinned records, never
+from the illustrative golden data. A recomputed numerical field must
+match its canonical JSON numeric representation exactly.
+
+Distance features and their cutoffs come from the calibration record.
+`in_range` is true exactly when no feature is out of range;
+`similar_measured_tasks >= 0`. Missing range evidence conservatively gives
+false, a named missing-evidence feature, and zero similar tasks. An
+unmeasured escape rate or an out-of-range task forces tier 0 and an open
+calibration row (`unmeasured` or `outOfRange`). An unmeasured novelty rate
+caps tier at 1. Tier policy bars, alpha, allowed open rows and receipt
+checker restrictions are frozen in the contract/calibration records,
+not invented by the replay. Tier 3 additionally requires receipts minted
+by a separate principal and a successful `leanchecker` check. No such
+external-principal guarantee exists in a same-user install.
+
+## State, replay and refusal
+
+The issuer remains the authority for requirement status. Preserve the
+existing exact state names. Mapping, in order:
+
+1. A refuted obligation, conflict, doubtful integrity or checker disagreement
+   gives `blocked-escalated`, and no certificate is issued.
+2. `verified` is possible only if the existing issuer already gives it,
+   there are no open rows and no leaf below `tested`.
+3. Otherwise the state is `qualified-draft`, with the strength table beside it.
+
+A checked model property is labelled proved for the model. Its sampled
+Python conformance is a separate tested obligation. Do not combine these
+labels or advertise Python correctness for all inputs.
+
+Replay independently rebuilds obligations from contract and inventory
+receipts, resolves each axiom, applies grounding and closed-world rules,
+recomputes statuses, unknowns, tier and state. It must not import generator
+or minter helpers. The comparison table is the canonical JSON object with
+exactly `known_discharged`, `known_unknowns`, `unknown_unknowns`, `tier`,
+`completion_state`, using the schemas and array orders above. The Lean-side
+table uses actual checked status branches, per-declaration axiom replies
+and checked tier theorem, enriched only with resolved pinned metadata.
+The replay-side table is reconstructed independently. It is not sufficient
+to hash or copy the submitted JSON and call that replay.
+
+`second_checker.replay_result_digest` is SHA-256 of the replay table's
+canonical bytes; `equal` reports exact byte equality of the two tables.
+Unequal tables, missing replay, or a replay that cannot finish certifies
+nothing. Disagreement gives `G6_E_CERTIFICATE_DISAGREEMENT` and
+`blocked-escalated`. A false `equal` may describe a refusal diagnostic,
+never an issued certificate. The second-checker metadata is excluded
+from its own table digest to avoid a cycle.
+
+Version 1 never silently samples obligations. The complete source must
+fit the existing Lean limit of 20,000 lines and configured resource caps;
+otherwise report not issued. No timeout, unreadable receipt or exhausted
+budget counts as a proof or a passed check.
+
+## Golden corpus contract
+
+Each directory under `tests/completion_certificate/golden` contains both
+files and canonical `expected.json`. The latter is a test oracle, not part
+of the certificate schema. It has `verdict` (`accepted` or `refused`) and
+`reason_code` (empty only for accepted); the valid case additionally has
+`axioms`, a map from full declaration name to sorted exact dependencies.
+Accepted means structurally accepted under the fixture's assumed receipt
+bindings, not issuance against a real receipt store. These fixture ids do
+not resolve to real measurements. A production minter must refuse them.
+
+| Case | Expected reason | Observable fault |
+|---|---|---|
+| `valid` | Empty | Worked integer-cents example, tier 1, one open caller, qualified-draft |
+| `forged_strength` | `G6_E_LEAN_ELABORATION_FAILED` | Tested receipt supplied at proved strength: type mismatch |
+| `gap` | `G6_E_LEAN_ELABORATION_FAILED` | Missing `caller_export` status branch: Missing cases |
+| `extra_axiom` | `G6_E_LEAN_NONSTANDARD_AXIOM` | Proof depends on `Change.unbacked`, absent from the minted receipt bindings |
+| `sorry` | `G6_E_LEAN_SORRY` | Lean accepts with warning but dependency list contains `sorryAx` |
+| `non_canonical_bytes` | `G6_E_CERTIFICATE_CRLF` | Lean source uses CRLF |
+| `non_canonical_bytes_bom` | `G6_E_CERTIFICATE_BOM` | Lean source begins with UTF-8 BOM |
+
+Byte faults are refused before Lean. For otherwise canonical input, screen
+model regions first (so sorry is refused), then run Lean, then inspect
+dependencies and receipt ceilings. The extra-axiom mutant deliberately
+adds generated-region corruption: compare the fixed generated layout and
+receipt bindings too. Even though Lean accepts its proof, it is refused.
+Every mutant's source hash is updated in its JSON so the named failure is
+not hidden behind an unrelated stale source digest. The other fixture
+metadata stays the same so each case isolates its stated defect.
