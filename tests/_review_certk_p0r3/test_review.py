@@ -220,7 +220,9 @@ def native_printings(lean):
 
 def test_native_hash_matches_actual_default_printer(native_printings):
     native = next(r for r in doc("native_decide")["known_unknowns"]["assumptions"] if r["axiom"] == NATIVE)
-    assert native["claim_sha256"] == sha(native_printings["default"].encode("utf-8"))
+    # LEAD NOTE 2026-12-08 (repair 3, ruling 1): the format pins pp.fullNames true at the root namespace,
+    # whitespace collapsed to single spaces; the digest is of that rendering, not the default printer's.
+    assert native["claim_sha256"] == sha(" ".join(native_printings["full_names"].split()).encode("utf-8"))
 
 
 def test_native_proposition_digest_has_unambiguous_format_bytes(native_printings):
@@ -243,7 +245,12 @@ def test_native_proposition_digest_has_unambiguous_format_bytes(native_printings
     # accompanying fixture is bounded. Record alternate encodings separately.
     native = next(r for r in document["known_unknowns"]["assumptions"] if r["axiom"] == NATIVE)
     candidates = {k: sha(v.encode("utf-8")) for k, v in native_printings.items()}
-    assert set(candidates.values()) == {native["claim_sha256"]}, (
+    # LEAD NOTE 2026-12-08 (repair 3, ruling 1): the format now selects exactly one candidate (pp.fullNames
+    # true, root namespace, whitespace collapsed); the stored digest must be that one. Other printer options
+    # are not the format's bytes. The bounded control above keeps the golden's stored digest.
+    pinned = sha(" ".join(native_printings["full_names"].split()).encode("utf-8"))
+    assert "pp.fullNames" in (ROOT / "docs/design/completion_certificate_format.md").read_text(encoding="utf-8")
+    assert native["claim_sha256"] == pinned, (
         "format supplies receipt-source byte boundaries, but no byte rule for a generated native axiom; "
         "printer/context choices produce different proposition digests", candidates)
 

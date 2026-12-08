@@ -119,7 +119,9 @@ def test_independent_format_hash_recomputation(case):
         # digest. The native golden's one such axiom states the proposition Lean prints for it.
         if row["receipt_id"] is None and "_native" in row["axiom"].split("."):
             assert row["strength"] == "bounded-checked"
-            assert row["claim_sha256"] == sha(b"decide (Change.discount 0 0 = 0) = true")
+            # LEAD NOTE 2026-12-08 (repair 3, ruling 1): the format pins pp.fullNames at the root namespace with
+            # whitespace collapsed, so the native proposition's bytes are its full-names rendering.
+            assert row["claim_sha256"] == sha(b"Decidable.decide (Change.discount 0 0 = 0) = Bool.true")
             continue
         if row["receipt_id"] is None:
             assert row["claim_sha256"] is None
