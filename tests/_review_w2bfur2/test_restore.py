@@ -1,0 +1,190 @@
+"""Exact recovery and concurrency of the question-slot recovery sidecar."""
+from pathlib import Path
+import json
+import threading
+
+import pytest
+
+from g6.harness import question_transport as qt, session_frame
+from g6.harness.workflow.typed_writer import WriteResult
+from tests.harness.test_stop_ask_repair3 import sink  # noqa: F401
+from tests.harness.test_stop_ask import Respondent
+
+H = "a" * 64
+
+
+def send(boundary, folder):
+    return qt.dispatch(boundary, folder, "question", candidate_event=H, pre_checkpoint_sha256=H)
+
+
+def test_partial_recovery_copy_does_not_destroy_the_previous_ledger(tmp_path, sink, monkeypatch):
+    slot = tmp_path / qt.SLOTS
+    restore = slot.with_name(slot.name + ".restore")
+    previous = b'{ "used": 1, "pending": {"answer_event": "' + b"9" * 64 + b'", "pre": "' + b"8" * 64 + b'"} }\n'
+    slot.write_bytes(previous)
+    original_write = Path.write_bytes
+    original_event = session_frame.write
+
+    def no_dispatch(boundary, kind, data, **kwargs):
+        if kind == "question_dispatched":
+            return WriteResult("missing", missing=("append_failed",))
+        return original_event(boundary, kind, data, **kwargs)
+
+    def partial_copy(path, data):
+        if path == restore:
+            original_write(path, data[:12])
+            raise OSError(28, "injected short recovery-copy write")
+        return original_write(path, data)
+
+    monkeypatch.setattr(session_frame, "write", no_dispatch)
+    monkeypatch.setattr(Path, "write_bytes", partial_copy)
+    with pytest.raises(OSError):
+        send(sink[0], tmp_path)
+    monkeypatch.setattr(Path, "write_bytes", original_write)
+    # I/O works again: the next open must recover the exact old bytes, including pending.
+    qt.used(tmp_path)
+    assert slot.read_bytes() == previous, f"next open retained {slot.read_bytes()!r} instead of prior ledger"
+
+
+def test_stale_restore_does_not_erase_a_real_answer_checkpoint(tmp_path, sink, monkeypatch):
+    """An earlier accepted dispatch can publish after a second dispatch's failed rollback."""
+    boundary, rows = sink
+    slot = tmp_path / qt.SLOTS
+    restore = slot.with_name(slot.name + ".restore")
+    entered, release = threading.Event(), threading.Event()
+    results, errors = [], []
+    # Ordinary fixture-owned directory avoids Windows sandbox private-directory ACLs.
+    (tmp_path / qt.ANSWERS).mkdir()
+
+    class SlowAnswer:
+        def ask(self, *args):
+            entered.set()
+            assert release.wait(4)
+            return qt.Reply("answered", b"a real inert answer")
+
+    qt.mount(SlowAnswer())
+    original_event, original_write, original_replace = session_frame.write, Path.write_bytes, Path.replace
+    refusing = False
+
+    def fail_dispatch(boundary, kind, data, **kwargs):
+        if refusing and kind == "question_dispatched":
+            return WriteResult("missing", missing=("append_failed",))
+        return original_event(boundary, kind, data, **kwargs)
+
+    def fail_replace(path, target):
+        if path == restore:
+            raise OSError(5, "injected replacement failure")
+        return original_replace(path, target)
+
+    def fail_fallback(path, data):
+        # The new reservation is allowed. Only recovery of used=1 fails.
+        if refusing and path == slot and json.loads(data).get("used") == 1:
+            original_write(path, data[:3])
+            raise OSError(28, "injected partial fallback")
+        return original_write(path, data)
+
+    def first():
+        try:
+            results.append(send(boundary, tmp_path))
+        except BaseException as exc:
+            errors.append(exc)
+
+    worker = threading.Thread(target=first)
+    monkeypatch.setattr(session_frame, "write", fail_dispatch)
+    monkeypatch.setattr(Path, "replace", fail_replace)
+    monkeypatch.setattr(Path, "write_bytes", fail_fallback)
+    try:
+        worker.start()
+        assert entered.wait(2)
+        refusing = True
+        with pytest.raises(OSError):
+            send(boundary, tmp_path)
+        refusing = False
+        monkeypatch.setattr(Path, "replace", original_replace)
+        release.set()
+        worker.join(3)
+        assert not worker.is_alive() and not errors
+        assert results[0].result == "answered" and results[0].answer_event
+        legitimate = slot.read_bytes()
+        assert json.loads(legitimate)["pending"]["answer_event"] == results[0].answer_event
+        qt.used(tmp_path)
+        assert slot.read_bytes() == legitimate, "stale .restore overwrote a newer real answer's pending checkpoint"
+        assert qt.checkpoint(boundary, tmp_path, "b" * 64) == "changed"
+    finally:
+        release.set()
+        worker.join(4)
+        qt.mount(None)
+
+
+def test_status_recovery_cannot_roll_back_a_newer_sent_slot(tmp_path, sink, monkeypatch):
+    """A status reader caches the sidecar; a dispatch then recovers it and sends before that reader resumes."""
+    boundary, rows = sink
+    slot = tmp_path / qt.SLOTS
+    restore = slot.with_name(slot.name + ".restore")
+    respondent = Respondent(*(qt.Reply("not_stated") for _ in range(8)))
+    qt.mount(respondent)
+    original_event, original_write, original_replace, original_read = (
+        session_frame.write, Path.write_bytes, Path.replace, Path.read_bytes)
+    progressed, release = threading.Event(), threading.Event()
+    observations, errors = [], []
+
+    def read(path):
+        content = original_read(path)
+        if path == restore and threading.current_thread().name == "status-reader":
+            progressed.set()
+            assert release.wait(4)
+        return content
+
+    def status():
+        try:
+            observations.append(qt.used(tmp_path))
+        except BaseException as exc:
+            errors.append(exc)
+        finally:
+            progressed.set()  # The base has no recovery; it can finish without reading a sidecar.
+
+    reader = threading.Thread(target=status, name="status-reader")
+    try:
+        assert send(boundary, tmp_path).status == "sent"
+
+        def fail_dispatch(boundary, kind, data, **kwargs):
+            if kind == "question_dispatched":
+                return WriteResult("missing", missing=("append_failed",))
+            return original_event(boundary, kind, data, **kwargs)
+
+        def fail_replace(path, target):
+            if path == restore:
+                raise OSError(5, "injected replacement failure")
+            return original_replace(path, target)
+
+        def fail_fallback(path, data):
+            if path == slot and json.loads(data)["used"] == 1:
+                raise OSError(28, "injected fallback failure")
+            return original_write(path, data)
+
+        # Leave the crash-recoverable state through the real failed dispatch path.
+        with monkeypatch.context() as faults:
+            faults.setattr(session_frame, "write", fail_dispatch)
+            faults.setattr(Path, "replace", fail_replace)
+            faults.setattr(Path, "write_bytes", fail_fallback)
+            with pytest.raises(OSError):
+                send(boundary, tmp_path)
+
+        monkeypatch.setattr(Path, "read_bytes", read)
+        reader.start()
+        assert progressed.wait(2)
+        # Dispatch has the mount lock; the status reader has already cached the old recovery bytes.
+        assert send(boundary, tmp_path).status == "sent"
+        release.set()
+        reader.join(3)
+        assert not reader.is_alive() and not errors
+        for _ in range(3):
+            send(boundary, tmp_path)
+        assert len(respondent.calls) <= qt.MAX_QUESTIONS, (
+            f"recovery reader reset a newer spent slot: {len(respondent.calls)} sends, "
+            f"cap={qt.MAX_QUESTIONS}, reader={observations}, ledger={slot.read_bytes()!r}")
+    finally:
+        release.set()
+        if reader.ident is not None:
+            reader.join(4)
+        qt.mount(None)

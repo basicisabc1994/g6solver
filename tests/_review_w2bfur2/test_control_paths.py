@@ -1,0 +1,140 @@
+"""Positive and negative controls for the compensating-event ruling and cap/withdrawal branches."""
+from pathlib import Path
+import json
+
+import pytest
+
+from g6.harness import completion_loop as loop, control, question_transport as qt, session_frame
+from g6.harness.workflow import typed_schema
+from g6.harness.workflow.typed_writer import WriteResult
+from tests.harness.test_control_review import TASK
+from tests.harness.test_stop_ask import Respondent
+from tests.harness.test_stop_ask_fu import pending_stop
+from tests.harness.test_stop_ask_repair3 import sink  # noqa: F401
+
+
+@pytest.fixture(autouse=True)
+def cleanup():
+    yield
+    qt.mount(None)
+
+
+@pytest.mark.parametrize("failure", ["missing", "raise"])
+def test_failed_ask_cancellation_is_real_earlier_and_unsent(tmp_path, sink, monkeypatch, failure):
+    boundary, rows = sink
+    respondent = Respondent(qt.Reply("not_stated"))
+    qt.mount(respondent)
+    pending_stop(tmp_path, boundary, monkeypatch)
+    slot = tmp_path / qt.SLOTS
+    previous = b'{ "used": 1, "pending": {"answer_event": "' + b"9" * 64 + b'", "pre": "' + b"8" * 64 + b'"} }\n'
+    slot.write_bytes(previous)
+    original = boundary.write
+
+    def fail_ask(kind, data, **kwargs):
+        if kind == "control_decision" and data["action"] == "ask":
+            if failure == "raise":
+                raise OSError(28, "injected ask-append failure")
+            return WriteResult("missing", missing=("append_failed",))
+        return original(kind, data, **kwargs)
+
+    monkeypatch.setattr(boundary, "write", fail_ask)
+    assert loop.advance(tmp_path, TASK, "HEAD", tmp_path).action == loop.CONTINUE
+    assert not respondent.calls and slot.read_bytes() == previous
+    assert "ask" not in [r.data["action"] for r in rows if r.kind == "control_decision"]
+    sent = [(i, r) for i, r in enumerate(rows) if r.kind == "question_dispatched"]
+    cancelled = [(i, r) for i, r in enumerate(rows) if r.kind == "question_dispatch_cancelled"]
+    assert len(sent) == len(cancelled) == 1
+    (si, s), (ci, c) = sent[0], cancelled[0]
+    assert si < ci and s.data["status"] == "sent"
+    assert c.data == {"dispatch_event": s.event_id, "reason": "decision_unrecorded"}
+    assert typed_schema.validate(c.kind, dict(c.data, w_version=1, session_id="b" * 64, seq=ci, phase="repair")) == ()
+    assert not [r for r in rows if r.kind == "question_received"]
+
+
+@pytest.mark.parametrize("failure", ["missing", "raise"])
+def test_failed_dispatch_is_defer_without_any_cancellation(tmp_path, sink, monkeypatch, failure):
+    boundary, rows = sink
+    respondent = Respondent(qt.Reply("not_stated"))
+    qt.mount(respondent)
+    pending_stop(tmp_path, boundary, monkeypatch)
+    original = session_frame.write
+
+    def fail_dispatch(boundary, kind, data, **kwargs):
+        if kind == "question_dispatched":
+            if failure == "raise":
+                raise OSError(28, "injected dispatch-append failure")
+            return WriteResult("missing", missing=("append_failed",))
+        return original(boundary, kind, data, **kwargs)
+
+    monkeypatch.setattr(session_frame, "write", fail_dispatch)
+    assert loop.advance(tmp_path, TASK, "HEAD", tmp_path).action == loop.CONTINUE
+    assert not respondent.calls and qt.used(tmp_path) == 0
+    assert [(r.kind, r.data["action"]) for r in rows] == [("control_decision", "defer")]
+
+
+@pytest.mark.parametrize("failure", ["none", "missing", "raise"])
+def test_cap_defers_without_spending_or_cancelling(tmp_path, sink, monkeypatch, failure):
+    boundary, rows = sink
+    respondent = Respondent(*(qt.Reply("not_stated") for _ in range(4)))
+    qt.mount(respondent)
+    for _ in range(3):
+        assert qt.dispatch(boundary, tmp_path, "q", candidate_event="a" * 64,
+                           pre_checkpoint_sha256="b" * 64).status == "sent"
+    previous = (tmp_path / qt.SLOTS).read_bytes()
+    pending_stop(tmp_path, boundary, monkeypatch)
+    original = session_frame.write
+
+    def fail_cap(boundary, kind, data, **kwargs):
+        if kind == "question_dispatched" and data["status"] == "cap_refused":
+            if failure == "raise":
+                raise OSError(28, "injected cap-append failure")
+            if failure == "missing":
+                return WriteResult("missing", missing=("append_failed",))
+        return original(boundary, kind, data, **kwargs)
+
+    monkeypatch.setattr(session_frame, "write", fail_cap)
+    assert loop.advance(tmp_path, TASK, "HEAD", tmp_path).action == loop.CONTINUE
+    assert len(respondent.calls) == 3 and (tmp_path / qt.SLOTS).read_bytes() == previous
+    assert [r.data["action"] for r in rows if r.kind == "control_decision"] == ["defer"]
+    assert not [r for r in rows if r.kind == "question_dispatch_cancelled"]
+
+
+@pytest.mark.parametrize("when", ["before-stop", "checkpoint"])
+def test_withdrawal_defers_without_creating_a_dispatch(tmp_path, sink, monkeypatch, when):
+    boundary, rows = sink
+    respondent = Respondent(qt.Reply("not_stated"))
+    qt.mount(respondent)
+    pending_stop(tmp_path, boundary, monkeypatch, withdraw_at=when)
+    assert loop.advance(tmp_path, TASK, "HEAD", tmp_path).action == loop.CONTINUE
+    assert not respondent.calls and qt.used(tmp_path) == 0
+    assert [(r.kind, r.data["action"]) for r in rows] == [("control_decision", "defer")]
+
+
+def test_partial_fallback_keeps_full_recovery_until_next_open(tmp_path, sink, monkeypatch):
+    slot = tmp_path / qt.SLOTS
+    restore = slot.with_name(slot.name + ".restore")
+    previous = b'{"used": 1, "pending": {"retained": "exact prior bytes"}}\n'
+    slot.write_bytes(b'{"used": 2}')
+    original_write, original_replace = Path.write_bytes, Path.replace
+
+    def fail_replace(path, target):
+        if path == restore:
+            raise OSError(5, "injected replace failure")
+        return original_replace(path, target)
+
+    def partial_fallback(path, data):
+        if path == slot and json.loads(data)["used"] == 1:
+            original_write(path, data[:3])
+            raise OSError(28, "injected partial fallback")
+        return original_write(path, data)
+
+    with monkeypatch.context() as faults:
+        faults.setattr(Path, "replace", fail_replace)
+        faults.setattr(Path, "write_bytes", partial_fallback)
+        with pytest.raises(OSError):
+            qt._restore_slots(slot, previous)
+        assert restore.read_bytes() == previous
+        assert qt.used(tmp_path) == qt.MAX_QUESTIONS
+        assert restore.read_bytes() == previous
+    assert qt.used(tmp_path) == 1
+    assert slot.read_bytes() == previous and not restore.exists()
