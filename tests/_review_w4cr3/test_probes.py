@@ -120,6 +120,17 @@ def test_crash_retry_one_approval_and_usable_activation(session, monkeypatch, po
         # The workflow and improvement state are G6-home global; the event record is per project.
         from types import SimpleNamespace
         old_record = boundary.record
+        # LEAD NOTE 2026-12-09 (w4c fu r1, ruling 1: a completed journal entry is checked against its ledger record):
+        # the crashed approval was written to the in-memory writer only; the scenario implies the original project's
+        # real record holds it, so the fixture writes that run (run_started first) to the on-disk ProjectRecord.
+        from g6.harness.workflow.record import RUN_STARTED, Event, ProjectRecord
+        from tests.workflow.kit import event as kit_event
+        real_record = ProjectRecord(old_record.project)
+        for entry in old_record.run_chain(boundary.task, boundary.run).entries():
+            written = Event.from_body(entry["body"])
+            if written.kind != RUN_STARTED and not real_record.run_chain(written.task, written.run).exists():
+                real_record.append(kit_event(written.run, RUN_STARTED, project=written.project, task=written.task))
+            real_record.append(written)
         own_events = []
         def append_event(event):
             own_events.append(event)
