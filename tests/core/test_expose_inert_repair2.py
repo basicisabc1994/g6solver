@@ -129,7 +129,20 @@ def test_solver_nested_labels_leave_no_original_word_in_python_or_json(surface, 
         {"completion_state": "blocked-escalated", "reliability_label": "blocked-escalated"},
         {"completion_state": "qualified-draft", "reliability_label": "qualified-draft"}]
     serialized = TypeAdapter(dict).dump_json(reply).decode("utf-8")
-    assert "verified" not in serialized
+
+    # LEAD NOTE 2026-12-09 (expose r2, ruling F3 scope: values not keys): the boolean step-record field
+    # "verified" is an existing persisted name; only string VALUES must not carry the state literal.
+    def string_values(value):
+        if isinstance(value, dict):
+            for item in value.values():
+                yield from string_values(item)
+        elif isinstance(value, list):
+            for item in value:
+                yield from string_values(item)
+        elif isinstance(value, str):
+            yield value
+
+    assert not any("verified" in text for text in string_values(json.loads(serialized)))
     assert "original_completion_state" not in serialized
     assert "original_reliability_label" not in serialized
     assert json.loads(serialized) == reply
