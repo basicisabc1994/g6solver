@@ -505,6 +505,8 @@ Patch review and the completion loop refuse on macOS.
 | Stop review: repository tests, retained checks and default model-free probes; other-family investigation and review after your grant | `implemented`. Not yet measured |
 | Cloud sharing admission (`g6_cloud_*`) | `implemented`, `g6.invoke` included; calling-client exemption and source/provider grants, with revocation and disclosure. Not yet measured in a real client's dialog |
 | Self-improvement loop (`g6_improve_*`) | `implemented`. Not yet measured: an unattended week, adoption |
+| Design mission step: your agent's candidate through confined tests and a repair ladder (`algorithm_design.autonomous_step`) | `implemented`, sensitive: the person allows it. G6 writes no code; a pass is `qualified-draft`. Not yet measured |
+| Maintenance controller (`self_maintenance.cycle`) | `implemented` as a dry run: it plans the next cycle and starts no engineer. A live cycle is refused until the mission container |
 | Allowances; behaviour questions | `implemented`. Not yet measured against real provider windows, or with real people |
 | Context Engine (`g6_knowledge_*`) | `implemented`, search by words. Retrieval quality not yet measured |
 | Workflow record | `implemented`, on by default (`G6_WORKFLOW_RECORD=off` turns it off). Its suggestions not yet measured |
