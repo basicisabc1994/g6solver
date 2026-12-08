@@ -87,6 +87,26 @@ CALLS = [pytest.param(c, op, params, id=f"{c}.{op}", marks=MARKS[c]) for c, ops 
 NO_MODEL = {("debate", "run_debate"): "G6_E_NO_MODEL"}
 
 
+#: The fields that carry a reliability state, at any depth of a reply.
+STATE_FIELDS = ("completion_state", "reliability_label")
+
+
+def _states(value: Any) -> list[Any]:
+    if isinstance(value, dict):
+        return [v for k, v in value.items() if k in STATE_FIELDS] + [s for v in value.values() for s in _states(v)]
+    if isinstance(value, list):
+        return [s for v in value for s in _states(v)]
+    return []
+
+
+@pytest.fixture
+def granted(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, declared_mcp_grants: None) -> None:
+    """A g6_invoke reply holds component data and the call's own arguments, which reach the client's provider only
+    after the person shares them (``G6_E_CLOUD_CONSENT_REQUIRED`` otherwise, and always for a client G6 cannot name):
+    a named client in a fresh home, with the conftest's accepting grant dialog. ``g6_describe`` needs no grant."""
+    monkeypatch.setenv("G6_HOME", str(tmp_path / "g6"))
+
+
 def _mcp(tool: str, arguments: dict[str, Any]) -> dict[str, Any]:
     async def call() -> dict[str, Any]:
         async with Client(build_server()) as client:
@@ -148,6 +168,7 @@ def test_each_op_runs_through_g6_invoke(component: str, op: str, params: dict[st
     _answered(component, op, reply)
 
 
+@pytest.mark.usefixtures("granted")
 @pytest.mark.parametrize(("component", "op", "params"), CALLS)
 def test_each_op_runs_through_mcp_g6_invoke(component: str, op: str, params: dict[str, Any]) -> None:
     reply = _mcp("g6_invoke", {"component": component, "op": op, "params_json": json.dumps(params)})
@@ -161,7 +182,9 @@ def test_no_op_claims_more_than_qualified_draft_even_raw(component: str, op: str
         assert NO_MODEL[(component, op)] in str(raw.failure())
         return
     value = raw.unwrap()
-    assert value["completion_state"] in STATES and "verified" not in json.dumps(value).replace("not_verified", "")
+    assert value["completion_state"] in STATES
+    states = _states(value)
+    assert states and "verified" not in states, states
 
 
 @csf_pending
@@ -227,6 +250,7 @@ def test_the_token_ops_are_listed_and_sensitive() -> None:
 
 
 @tokens_pending
+@pytest.mark.usefixtures("granted")
 @pytest.mark.parametrize("op", ["issue_gate_token", "consume_gate_token"])
 def test_the_token_ops_are_refused_without_an_allowance(op: str, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("G6_MCP_SENSITIVE", raising=False)
