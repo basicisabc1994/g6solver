@@ -42,8 +42,9 @@ def test_unrecorded_decision_cancels_dispatch_without_sending(tmp_path, sink, mo
     assert {row.data["dispatch_event"] for row in cancelled} == {row.event_id for row in sent}
     assert len(cancelled) == len(sent) == 1
     assert cancelled[0].data["reason"] == "decision_unrecorded"
-    assert typed_schema.validate("question_dispatch_cancelled", dict(
-        cancelled[0].data, w_version=1, session_id="b" * 64, seq=0, phase="repair")) == []
+    # LEAD FIX 2026-12-09 (builder test compared a tuple with []): validate returns a tuple of problems.
+    assert list(typed_schema.validate("question_dispatch_cancelled", dict(
+        cancelled[0].data, w_version=1, session_id="b" * 64, seq=0, phase="repair"))) == []
     assert rows.index(cancelled[0]) > rows.index(sent[0])
     assert not [row for row in rows if row.kind == "question_received"]
 
