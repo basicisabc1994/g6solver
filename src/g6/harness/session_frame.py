@@ -100,6 +100,11 @@ def _control(boundary, cell_inputs):
     known = control_data.competence(cell, registry)
     if not _observation_allowed():
         return "slow", assessed, None
+    # W2b part 2: an admitted, current routing policy, where the host mounts one; otherwise the cold rule as before.
+    routed = import_module("g6.harness.trained_route").select(boundary, cell, risk, known,
+                                                              competence_event=assessed.event_id)
+    if routed is not None:
+        return routed[0], assessed, routed[1]
     result = control_data.write_mode(boundary, risk, known, False, competence_event=assessed.event_id)
     return control_data.cold_mode(risk, control_data.novelty(known), False)[0], assessed, result
 
@@ -379,6 +384,14 @@ class Review:
                     self.mode = mode
         except Exception:
             self.mode_result = None
+        #: The trained route consumer's answer for this review (None when no routing policy is mounted).
+        self.route = None
+        try:
+            from importlib import import_module
+
+            self.route = import_module("g6.harness.trained_route").taken()
+        except Exception:
+            pass
         # Exactly one meter, including the fallback. No session-wide meter exists.
         self.budget = SharedBudget(FAST_REVIEW if self.mode == "fast" else SLOW_REVIEW, boundary)
 

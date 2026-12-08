@@ -2462,6 +2462,10 @@ def _reply(change, evaluated, reasons, unknowns, runs, skipped, receipts, ran, g
     from g6.harness import control
 
     assessment.update(control.review_observed(assessment, claim, artifact, question_instances=question_instances))
+    # W2b part 2: ``mode_route``, which route chose this review's mode and why, only where a routing policy is mounted.
+    from g6.harness import trained_route
+
+    assessment.update(trained_route.reply_fields())
     card = warning_card(CODE, summary, next_actions[0])
     library_block = "library_defect_detected" in codes
     return {**envelope_fields(reliability_label="blocked-escalated" if library_block else "qualified-draft",
