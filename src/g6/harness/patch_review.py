@@ -1722,14 +1722,20 @@ def _assess(root, change, stated, ids, stated_ids, norm, before, artifact, task,
                     (a["reason"] for a in proposals.activities if a.get("reason")), "no model request was sent")
     structural = list(prepared.structural) if prepared is not None else []
     mf = None
-    from g6.harness import model_free_probes
+    from g6.harness import control, model_free_probes
+    # A Stop with an explicit owned change probe already has its question-producing experiment below.
+    # Do not spend a second patch/base/repeat experiment on automatically derived probes in that review.
+    stop_change = control._STOP.get() is not None and prepared is not None and any(
+        one.template == "differential.v1" and one.intent == "change" and one.id in prepared.origins
+        for one in instances)
     if model_free_probes.enabled(config):
 
         mf = model_free_probes.stage(root, change, config=config or {}, deadline=deadline, artifact=artifact,
             session_folder=session_folder,
             before=before, roots=roots, executed=[*present, *(derived if second else ())],
             room=20-len(instances)-len(proposed)-len(retained), skip="prior non-accept" if any(
-                r["stage"] in ("integrity", "tier_1", "tier_2") for r in reasons) else "")
+                r["stage"] in ("integrity", "tier_1", "tier_2") for r in reasons) else
+            "explicit change probe in Stop review" if stop_change else "")
     search = None
     if retained:
         # Earlier reproductions run before optional formal searches and newly proposed checks.

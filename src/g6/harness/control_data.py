@@ -225,7 +225,7 @@ def decision(confidence, outside_scope, contradiction, *, admitted=False, transp
 
 
 def write_decision(boundary, decided, *, competence_event, confidence_event=None, self_view_event=None,
-                   contradiction_event=None) -> WriteResult:
+                   contradiction_event=None, occurrence_id=None) -> WriteResult:
     """``control_decision`` for ``decision``'s or ``advice``'s result; optional links are left out when not known."""
     try:
         data = {key: decided[key] for key in ("threshold", "action", "calibrated", "needed", "extra_continuations")}
@@ -235,6 +235,10 @@ def write_decision(boundary, decided, *, competence_event, confidence_event=None
                            ("calibration_sha256", decided.get("calibration_sha256"))):
             if accepts("H", value):
                 data[key] = value
+        if occurrence_id is not None:
+            from g6.harness import session_frame
+
+            return session_frame.write(boundary, "control_decision", data, occurrence_id=occurrence_id)
         return boundary.write("control_decision", data)
     except Exception:
         return WriteResult("missing", missing=("internal_error",))

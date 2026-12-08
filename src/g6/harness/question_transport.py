@@ -99,24 +99,50 @@ def _hex(value: str) -> bool:
     return isinstance(value, str) and len(value) == 64 and all(c in "0123456789abcdef" for c in value)
 
 
+def _restore_slots(path: Path, previous: bytes | None) -> None:
+    """Undo an unsent reservation, retaining the entire previous ledger, including any pending answer."""
+    if previous is None:
+        path.unlink(missing_ok=True)
+    elif not path.exists() or path.read_bytes() != previous:
+        restore = path.with_name(path.name + ".restore")
+        try:
+            restore.write_bytes(previous)
+            restore.replace(path)
+        finally:
+            restore.unlink(missing_ok=True)
+
+
+def _plain_reply(found) -> Reply:
+    """Snapshot and validate transport-owned values on the worker, never under its publication lock."""
+    if not isinstance(found, Reply) or not isinstance(found.result, str) or not isinstance(found.answer, bytes):
+        return Reply("error")
+    result, answer = str(found.result), bytes(found.answer)
+    if type(result) is not str or type(answer) is not bytes or result not in RESULTS or len(answer) > MAX_ANSWER_BYTES:
+        return Reply("error")
+    manifests = []
+    for key in ("custody_sha256", "body_manifest_sha256", "span_manifest_sha256"):
+        value = getattr(found, key)
+        value = str(value) if isinstance(value, str) else ""
+        manifests.append(value if type(value) is str and _hex(value) else "")
+    return Reply(result, answer, *manifests)
+
+
 def dispatch(boundary, folder, question: str, *, candidate_event: str, pre_checkpoint_sha256: str,
              clock=None, _before_dispatch=None) -> Dispatch:
     """Use one slot and send ``question`` through the mounted transport, recording ``question_dispatched`` before the
     send and ``question_received`` after it. Wait at most ``MAX_SECONDS`` on the worker; a timeout spends the slot
     and records an error. A late worker cannot publish its reply. With no transport: ``unavailable``, no send.
-    ``_before_dispatch`` is the Stop's final decision writer: called with availability under the mount lock,
-    returning the decision event id. An unavailable Stop or an unrecorded decision spends no slot."""
+    ``_before_dispatch`` is the Stop's final decision writer: called under the mount lock after reservation and
+    dispatch writes succeed, or with False on withdrawal. ``candidate_event`` names its reserved occurrence.
+    An unavailable Stop or an unrecorded dispatch spends no slot and cannot record an ask."""
     from g6.harness import session_frame
 
     folder = Path(folder)
     with _MOUNT_LOCK:
         transport = mounted()
-        if _before_dispatch is not None:
-            # A Stop finalises its ask/defer here, after selection and the fresh checkpoint, under the
-            # same lock as mount/withdrawal and slot reservation. Direct dispatch keeps its unavailable slot rule.
-            candidate_event = _before_dispatch(transport is not None)
-            if transport is None or not candidate_event:
-                return Dispatch("unavailable", used(folder))
+        if _before_dispatch is not None and transport is None:
+            _before_dispatch(False)
+            return Dispatch("unavailable", used(folder))
         slots = _slots(folder)
         ordinal = slots["used"] + 1
         channel = "scripted" if transport is not None else "unavailable"
@@ -124,17 +150,31 @@ def dispatch(boundary, folder, question: str, *, candidate_event: str, pre_check
                     channel=channel, pre_checkpoint_sha256=pre_checkpoint_sha256, candidate_event=candidate_event)
         if ordinal > MAX_QUESTIONS:
             sent = session_frame.write(boundary, "question_dispatched", dict(head, status="cap_refused"))
+            if _before_dispatch is not None and _id(sent):
+                _before_dispatch(True)
             return Dispatch("cap_refused", ordinal, dispatch_event=_id(sent))
         folder.mkdir(parents=True, exist_ok=True, mode=0o700)
-        (folder / SLOTS).write_bytes(json.dumps({"used": ordinal}).encode("utf-8"))   # used before any send
-        sent = session_frame.write(boundary, "question_dispatched", dict(
-            head, status="sent" if transport is not None else "unavailable"))
+        slot_path = folder / SLOTS
+        previous = slot_path.read_bytes() if slot_path.exists() else None
+        try:
+            slot_path.write_bytes(json.dumps({"used": ordinal}).encode("utf-8"))
+            sent = session_frame.write(boundary, "question_dispatched", dict(
+                head, status="sent" if transport is not None else "unavailable"))
+            if not _id(sent):
+                _restore_slots(slot_path, previous)
+                return Dispatch("unavailable", slots["used"])
+            if _before_dispatch is not None and not _before_dispatch(True):
+                _restore_slots(slot_path, previous)
+                return Dispatch("unavailable", slots["used"])
+        except Exception:
+            _restore_slots(slot_path, previous)
+            raise
     # Production uses the high-resolution monotonic counter (Windows monotonic_ns is too coarse).
     # Keep the historical seconds-clock seam for callers supplying a deterministic clock explicitly.
     clock_ns = time.perf_counter_ns if clock is None else lambda: int(clock() * 1_000_000_000)
     began = clock_ns()
     deadline = began + int(MAX_SECONDS * 1_000_000_000)
-    seconds = 0.0
+    arrived = began
     reply = Reply("unavailable")
     if transport is not None:
         # The worker and waiter arbitrate once under this lock. Only the waiter writes files/events.
@@ -143,18 +183,16 @@ def dispatch(boundary, folder, question: str, *, candidate_event: str, pre_check
         binding = digest_binding(boundary, ordinal)
 
         def ask():
-            nonlocal reply, seconds, closed
+            nonlocal reply, arrived, closed
             try:
-                found = transport.ask(question, binding)
+                found = _plain_reply(transport.ask(question, binding))
             except Exception:  # noqa: BLE001 - a failing transport leaves an error and its slot stays used
                 found = Reply("error")
             with reply_lock:
                 if closed:
                     return
                 arrived = clock_ns()
-                seconds = max(0.0, (arrived - began) / 1_000_000_000)
-                if (arrived <= deadline and isinstance(found, Reply) and found.result in RESULTS
-                        and isinstance(found.answer, bytes) and len(found.answer) <= MAX_ANSWER_BYTES):
+                if arrived <= deadline:
                     reply = found
                 closed = True
 
@@ -170,7 +208,7 @@ def dispatch(boundary, folder, question: str, *, candidate_event: str, pre_check
                         break
                     ended = clock_ns()
                     if ended >= deadline:
-                        seconds = max(0.0, (ended - began) / 1_000_000_000)
+                        arrived = ended
                         closed = True
                         break
                     # A coarse/early relative wait is not a timeout until the same counter reaches the deadline.
@@ -178,10 +216,11 @@ def dispatch(boundary, folder, question: str, *, candidate_event: str, pre_check
         except Exception:  # noqa: BLE001 - a worker that cannot start or join is also an error result
             with reply_lock:
                 if not closed:
-                    seconds = max(0.0, (clock_ns() - began) / 1_000_000_000)
+                    arrived = clock_ns()
                     reply, closed = Reply("error"), True
     else:
-        seconds = max(0.0, (clock_ns() - began) / 1_000_000_000)
+        arrived = clock_ns()
+    seconds = max(0.0, (arrived - began) / 1_000_000_000)
     data = dict(result=reply.result, sentence_count=0, seconds=seconds)
     answer, answer_sha256 = b"", ""
     if reply.result == "answered":

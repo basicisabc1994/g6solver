@@ -537,10 +537,12 @@ def _continuable(session: Path) -> bool:
     return spent < loop.MAX_REPAIRS
 
 
-def _finish_decision(session: Path, state: dict, boundary, status: str, *, continued=False) -> str:
+def _finish_decision(session: Path, state: dict, boundary, status: str, *, continued=False, occurrence_id=None) -> str:
     """Write the final reply's continuation count, then consume or expire its review-bound pending state."""
     decided = dict(state.get("decided") or {}, extra_continuations=1 if continued else 0)
-    event = _id(control_data.write_decision(boundary, decided, **state.get("links", {}))) if boundary else None
+    links = {"competence_event": None, **state.get("links", {})}
+    options = {"occurrence_id": occurrence_id} if occurrence_id is not None else {}
+    event = _id(control_data.write_decision(boundary, decided, **links, **options)) if boundary else None
     state.update(pending=False, status=status, decision_event=event or "", decided=decided)
     _save(session, state)
     return event or ""
@@ -577,10 +579,11 @@ def stop_or_ask(session, step):
         loop._save(Path(session), held)
         state["used"] += 1
 
-        def finish(sendable):
+        def finish(sendable, *, occurrence_id=None):
             if state["action"] == "ask" and not sendable:
                 state["action"] = state["decided"]["action"] = "defer"
-            return _finish_decision(Path(session), state, owner.get("boundary"), "consumed", continued=True)
+            return _finish_decision(Path(session), state, owner.get("boundary"), "consumed", continued=True,
+                                    occurrence_id=occurrence_id)
 
         if state["action"] == "ask":
             try:
@@ -601,14 +604,23 @@ def _ask(session: Path, state: dict, owner: dict, *, before_dispatch) -> None:
     if frame is None:
         return
     from g6.harness import completion_loop, question_transport
+    from g6.harness.workflow.record import event_id
 
     review = owner["review"]
     checkpoint = completion_loop._patch_now(review["root"], review["base"])
     if not checkpoint:
         return
+    # Name the decision before either write, but append it only once reservation and dispatch are durable.
+    # The typed writer derives this same id from the occurrence, even though the decision is appended later.
+    occurrence = digest(["g6.control.ask.v1", frame.boundary.session_id, state["review_event"]])
+    candidate_event = event_id(getattr(frame.boundary, "run", ""), "control_decision", occurrence)
+
+    def record(sendable):
+        return before_dispatch(sendable, occurrence_id=occurrence if sendable else None)
+
     question_transport.ask_selected(frame.boundary, session, owner.get("candidates", []), artifact=state["artifact"],
-                                    candidate_event="", pre_checkpoint_sha256=checkpoint,
-                                    _before_dispatch=before_dispatch)
+                                    candidate_event=candidate_event, pre_checkpoint_sha256=checkpoint,
+                                    _before_dispatch=record)
 
 
 # --- diagnosis: predict, then one discriminator, then read it -----------------------------------------------------------
