@@ -102,7 +102,9 @@ def test_lead_e2e_payload_is_accepted_as_a_request():
     one = vt.TemplateInstance(id="D1", template="differential.v1", requirement_id="R", intent="change",
         bindings={"function": "calc.add", "mode": "outputs", "calls": [{"args": [-2, -3]}]})
     # This is precisely the serialization used by repair 2's advertised end-to-end test.
-    accepted = vt.template_instances([one.model_dump()], {"R"})
+    # LEAD NOTE 2026-12-09 (w2b fu, ruling b): the wire payload excludes producer-owned provenance;
+    # production keeps rejecting caller-supplied provenance.
+    accepted = vt.template_instances([one.model_dump(exclude={"provenance"})], {"R"})
     assert len(accepted) == 1
 
 
