@@ -182,10 +182,11 @@ def test_the_home_pages_quick_start_first_makes_g6s_own_environment_and_links_ge
 def test_the_release_notes_say_what_ships_what_does_not_and_name_the_version_the_owner_set():
     import g6
     notes = shipped()["docs/releases/launch.md"]
-    assert notes.startswith(f"# G6 {g6.__version__}: ")   # the owner set it, 2026-10-29; 0.3.0 on 2026-11-16
+    assert notes.startswith(f"# G6 {g6.__version__}: ")   # the owner set it, 2026-10-29; 0.4.0 on 2026-12-03
     assert "VERSION-TO-BE-SET" not in notes
+    # LEAD NOTE 2026-12-08: the launch notes now introduce 0.4.0 and point to its own notes and known limits; the
+    # 0.3.0-only parts (its consent tools, Section 15, Venture) are described in v0.3.0.md, which they link.
     for part in ("## What ships", "## What does not ship", "## Limits", "## Not yet measured",
-                 "Consent before any cloud model", "G6's own model calls", "V9 and V10", "Section 15",
-                 "Venture", "continuous integration check", "macOS", "Python first", "not yet tagged",
-                 "(v0.3.0.md)", "(v0.3.0-known-limits.md)"):
+                 "Everything 0.3.0 shipped still ships", "V9 and V10", "continuous integration check", "macOS",
+                 "Python first", "not yet tagged", "(v0.4.0.md)", "(v0.4.0-known-limits.md)", "(v0.3.0.md)"):
         assert part in notes, part
