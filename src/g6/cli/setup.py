@@ -74,6 +74,14 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
                         help="offer to remove G6's Codex hooks using its rollback receipt; no client is started")
     parser.add_argument("--model", choices=("claude_code", "codex"),
                         help="host model provider for registered servers; uses the client's existing sign-in")
+    parser.add_argument("--statusline", action="store_true",
+                        help="install G6's allowance observer around your existing Claude Code status line (opt-in)")
+    parser.add_argument("--remove-statusline", action="store_true",
+                        help="put back the Claude Code status line setup replaced; nothing else changes")
+    parser.add_argument("--statusline-shell", choices=("powershell", "cmd", "sh"),
+                        help="the shell your status line command is written for (default: powershell on Windows, else sh)")
+    parser.add_argument("--statusline-invocation-shell", choices=("powershell", "cmd", "sh"),
+                        help="the shell Claude Code runs the status line with (default: cmd on Windows, else sh)")
 
 
 def isolation(args: argparse.Namespace, ask: Ask, say: Say) -> int:
@@ -114,6 +122,8 @@ STEPS: tuple[Callable[[argparse.Namespace, Ask, Say], int], ...] = (isolation,)
 def main(args: argparse.Namespace, *, ask: Ask = input, say: Say = print) -> int:
     if getattr(args, "remove_codex_hooks", False):
         return 0 if codex_hooks(ask, say, remove=True) else 2
+    if getattr(args, "remove_statusline", False):
+        return remove_statusline(say)
     from pathlib import Path
     from g6.skills.install import recover_installs
 
@@ -150,11 +160,119 @@ def main(args: argparse.Namespace, *, ask: Ask = input, say: Say = print) -> int
         "the report names missing consent and how to turn independent review on. "
         "A reproduced defect goes back to the agent within the repair limit; notes and unestablished checks do not. "
         "Put G6_LOOP_BLOCK=off in the key file to turn blocking off; the report says when it is off.")
-    clients = list(dict.fromkeys(getattr(args, "client", [])))
+    statusline(args, ask, say)
+    say(STATUSLINE_CLOSING)
+    clients =list(dict.fromkeys(getattr(args, "client", [])))
     if clients:
         code = register_clients(args, clients, say, ask)
         if code:
             return code
+    return 0
+
+
+STATUSLINE_PROMPT = ("Install G6's allowance observer around your Claude Code status line? It runs your command as "
+                     "before and records only its rate-limit block. [y/N] ")
+STATUSLINE_CLOSING = ("Status line (opt-in, off unless you choose it): g6 setup --statusline wraps your existing Claude "
+                      "Code status line so g6_allowances can read Claude's rate limits; g6 setup --remove-statusline "
+                      "puts the original back.")
+
+
+def _claude_settings():
+    from pathlib import Path
+    return Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude") / "settings.json"
+
+
+def _write_json(target, value) -> None:
+    import json
+    import tempfile
+    target.parent.mkdir(parents=True, exist_ok=True)
+    fd, name = tempfile.mkstemp(dir=target.parent, prefix=".g6-settings-")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as stream:
+            stream.write(json.dumps(value, indent=2) + "\n")
+        os.replace(name, target)
+    finally:
+        if os.path.exists(name):
+            os.unlink(name)
+
+
+def statusline(args, ask: Ask, say: Say) -> None:
+    """Opt-in: wrap the person's existing Claude Code ``statusLine`` command with G6's observer
+    (``g6._allowance.statusline.preview``), keeping the original for ``--remove-statusline``. Off unless ``--statusline``
+    or a yes at setup's question, which is asked only at a terminal and only when there is a command to wrap."""
+    import json
+    from g6._allowance.statusline import preview
+    from g6.core.storage import state_path
+
+    target = _claude_settings()
+    try:
+        seen = _read(target)
+        config = json.loads(seen[2].decode("utf-8-sig")) if seen else None
+    except (_LeftAlone, ValueError) as why:
+        if args.statusline:
+            say(f"Status line: G6 left {target} as it was: {why}.")
+        return
+    status = config.get("statusLine") if isinstance(config, dict) else None
+    if not isinstance(status, dict) or status.get("type") != "command" or not isinstance(status.get("command"), str):
+        if args.statusline:
+            say(f"Status line: {target} has no statusLine command for G6 to wrap, so nothing was installed.")
+        return
+    if "g6._allowance.statusline" in status["command"]:
+        say("Status line: G6's observer is already installed; g6 setup --remove-statusline puts the original back.")
+        return
+    if not args.statusline:
+        if ask is input and not _terminal():
+            return
+        try:
+            reply = ask(STATUSLINE_PROMPT)
+        except (EOFError, OSError):
+            reply = ""
+        if (reply or "").strip().lower() not in ("y", "yes"):
+            return
+    windows = os.name == "nt"
+    try:
+        allowances = state_path("allowances", "settings.json")
+        known = json.loads(allowances.read_text(encoding="utf-8")) if allowances.exists() else {}
+        if not isinstance(known, dict) or not isinstance(known.get("profiles", {}), dict):
+            raise ValueError("its allowance settings are not a JSON object")
+        profile = known.get("profiles", {}).get("claude") or "claude"
+        made = preview(config, python=sys.executable, profile=profile,
+                       shell=args.statusline_shell or ("powershell" if windows else "sh"),
+                       invocation_shell=args.statusline_invocation_shell or ("cmd" if windows else "sh"))
+        if _read(target) != seen:
+            raise ValueError("it changed while setup read it")
+        _write_json(state_path("setup", "statusline.json"), {"settings": str(target), "original": status})
+        if known.get("profiles", {}).get("claude") != profile:
+            _write_json(allowances, {**known, "profiles": {**known.get("profiles", {}), "claude": profile}})
+        _write_json(target, json.loads(made["settings_line"]))
+    except (_LeftAlone, ValueError, OSError) as why:
+        say(f"Status line: nothing was installed ({why}).")
+        return
+    say(f"Status line: G6's observer now wraps your status line in {target} (profile {profile}). {made['support']} "
+        "Restart Claude Code to load it; g6 setup --remove-statusline puts the original back.")
+
+
+def remove_statusline(say: Say) -> int:
+    """Put back the ``statusLine`` setup replaced, keeping every other setting as it now is."""
+    import json
+    from g6._allowance.statusline import rollback
+    from g6.core.storage import state_path
+
+    record = state_path("setup", "statusline.json")
+    target = _claude_settings()
+    try:
+        saved = json.loads(record.read_text(encoding="utf-8"))
+        seen = _read(target)
+        current = json.loads(seen[2].decode("utf-8-sig")) if seen else {}
+        _write_json(target, rollback(current, {"statusLine": saved["original"]}))
+        record.unlink()
+    except FileNotFoundError:
+        say("Status line: setup has no record of installing G6's observer, so nothing was changed.")
+        return 0
+    except (_LeftAlone, ValueError, KeyError, OSError) as why:
+        say(f"Status line: nothing was changed ({why}).")
+        return 2
+    say(f"Status line: the original command is back in {target}. Restart Claude Code to load it.")
     return 0
 
 
