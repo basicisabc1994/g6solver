@@ -18,13 +18,13 @@ from typing import Any, Callable
 from g6.completion_certificate import LEAN_VERSION, SCHEMA
 from g6.lean import runner
 from g6.lean.envelope import (ELABORATION_FAILED, IMPORT_REFUSED, INPUT_TOO_LARGE, NONSTANDARD_AXIOM,
-                              OUTPUT_UNRECOGNISED, RUN_FAILED, SORRY, STANDARD_AXIOMS, Refusal)
+                              OUTPUT_UNRECOGNISED, RUN_FAILED, SORRY, STANDARD_AXIOMS, VERSION_MISMATCH, Refusal)
 from g6.lean.lean_output import FILE_NAME, parse_axioms, parse_messages, parse_version, parse_version_flag
 from g6.lean.screen import screen
 
 PRELUDE = Path(__file__).parent / "lean" / "Prelude.lean"
 MAX_LINES = 20_000
-LEAN_VERSION_MISMATCH = "G6_E_LEAN_VERSION_MISMATCH"
+LEAN_VERSION_MISMATCH = VERSION_MISMATCH
 _C = "G6_E_CERTIFICATE_"
 BOM, CRLF, MALFORMED, DIGEST, LAYOUT = _C + "BOM", _C + "CRLF", _C + "MALFORMED", _C + "DIGEST", _C + "LAYOUT"
 BINDING, STRENGTH, DISAGREEMENT = _C + "BINDING", _C + "STRENGTH", _C + "DISAGREEMENT"

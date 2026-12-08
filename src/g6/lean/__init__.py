@@ -113,6 +113,7 @@ __g6_refusals__ = {
     "G6_E_LEAN_INPUT_INVALID": "input",
     "G6_E_LEAN_INPUT_TOO_LARGE": "person",
     "G6_E_LEAN_LEAN_MISSING": "person",
+    "G6_E_LEAN_VERSION_MISMATCH": "person",
     "G6_E_LEAN_MARKER_IN_SOURCE": "person",
     "G6_E_LEAN_MODEL_FAILED": "person",
     "G6_E_LEAN_NONSTANDARD_AXIOM": "person",
