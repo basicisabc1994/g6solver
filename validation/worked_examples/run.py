@@ -1107,7 +1107,7 @@ print(json.dumps({{"decision": "block", "reason": "The scout probes fail on your
 
 def scout_tree(raw: str) -> dict[str, Any]:
     """The scout's ``tree.json`` as PR #5's ``GoalTree``: its text, how many shapes, and which have no probe."""
-    from g6.goal_engine.goal_tree import GoalTree
+    from g6.goal_engine.decomposition import GoalTree
 
     try:
         data = json.loads(raw)
