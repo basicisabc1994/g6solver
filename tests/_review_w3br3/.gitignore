@@ -1,0 +1,4 @@
+snapshot-*/
+scratch/
+__pycache__/
+results-*.txt
