@@ -77,10 +77,10 @@ def test_a_check_whose_symbols_are_gone_is_stale_and_is_not_run(rig):
     (rig.repo / "other.py").write_text("def bound(value):\n    return value\n", encoding="utf-8", newline="\n")
     runs = len(rig.runs)
     done = rig.review(files=("other.py",))
-    assert list(done.retained) == [] and len(rig.runs) == runs
-    [skipped] = done.retained.skipped
-    assert (skipped["result"], skipped["reason"]) == ("stale", h.UNBOUND)
-    assert [(c["admitted"], c["reason"]) for c in done.retained.candidates] == [(False, "stale")]
+    # LEAD NOTE 2026-12-09 (w3b repair 2, ruling 1; repair 1 note 1 accepted): an absent guarded symbol never makes a
+    # retained check stale by itself. The check is rerun within budget and its activity names what is absent.
+    assert len(done.retained) == 1 and len(rig.runs) > runs, done.retained.skipped
+    assert done.search.activities[0]["missing_symbols"] == ["other.py::clamp"]
 
 
 def test_reuse_counts_only_a_completed_current_receipt(rig):
