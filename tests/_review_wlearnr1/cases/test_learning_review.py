@@ -59,10 +59,17 @@ def activate(wf):
         cl.approve(probes, decision, lambda lines: "Ada")
 
 
-@pytest.mark.parametrize("grant", ["none", "wrong_digest", "matching_digest"])
+@pytest.mark.parametrize("grant", ["none", "wrong_digest", "matching_digest", "baseline_only"])
 @pytest.mark.parametrize("scratch", ["native", "ordinary_permissions"])
 def test_replay_requires_the_exact_content_a_person_allowed(world, monkeypatch, grant, scratch, tmp_path_factory):
     wf, mid, standard, root = world
+    files = {"policy.py": "def accepts(x):\n    return True\n"}
+    if grant == "matching_digest":
+        # LEAD NOTE 2026-12-09 (wire-learn r2, rulings F1/F4): a grant covers exactly the bytes that run, so the
+        # matching grant is for the digest of the variant that actually runs; "baseline_only" is the inverse.
+        variant = tmp_path_factory.mktemp("variant")
+        (variant / "policy.py").write_bytes(files["policy.py"].encode("utf-8"))
+        standard = {**standard, "baseline_digest": bench._digest(variant)}
     if grant != "none":
         permit(wf, standard, "0" * 64 if grant == "wrong_digest" else standard["baseline_digest"])
     calls = []
@@ -78,13 +85,15 @@ def test_replay_requires_the_exact_content_a_person_allowed(world, monkeypatch, 
         monkeypatch.setattr(cl.tempfile, "TemporaryDirectory", directory)
     # The copy is real; only executing its code is stood in for.
     try:
-        result = cl._replay(wf, standard, PROBE, {"policy.py": "def accepts(x):\n    return True\n"})
+        result = cl._replay(wf, standard, PROBE, files)
     except PermissionError as exc:
         if scratch == "native" and getattr(exc, "winerror", None) == 5:
             pytest.skip("sandbox stopped native replay scratch: " + str(exc))
         raise
     assert bool(calls) == (grant == "matching_digest"), (grant, calls, result)
     assert result["executed"] == (grant == "matching_digest")
+    if grant == "baseline_only":  # LEAD NOTE 2026-12-09 (wire-learn r2, rulings F1/F4)
+        assert result["reason"].startswith("G6_E_WORKFORCE_PROBE_CONTENT_CHANGED"), result
 
 
 def test_concurrent_close_replays_once_and_records_one_row(world, monkeypatch):

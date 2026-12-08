@@ -204,9 +204,18 @@ def test_f3_nested_keyword_parameter_and_call_are_alpha_equivalent(tmp_path, mon
     assert step.run(mission, replace(candidate, source=renamed)).code == codes.CANDIDATE_REPEATED
 
 
-def test_f4_compiler_scopes_keep_globals_out_of_lambda_walrus():
+def test_f4_compiler_scopes_keep_globals_out_of_lambda_walrus(tmp_path, monkeypatch):
+    # LEAD NOTE 2026-12-09 (wire-learn r2, rulings F1/F4): an unresolvable construct fingerprints as "unknown", which
+    # counts as a distinct attempt and never as a repeat; so check behaviour, not that two fingerprints differ.
+    mission = r1._mission(tmp_path, monkeypatch)
+    monkeypatch.setattr(step, "RUNNER", r1.Runner)
     source = "def double(x):\n    callbacks = [(lambda: (max := 0)) for item in [x]]\n    return max([x, 3])+2\n"
-    assert autonomous._candidate_sha(source) != autonomous._candidate_sha(source.replace("max", "min"))
+    candidate = autonomous.PatchProposal(mission.target_path, source, "swe_refactor")
+    assert step.run(mission, candidate).code != codes.CANDIDATE_REPEATED
+    assert step.run(mission, replace(candidate, source=source.replace("max", "min"))).code != codes.CANDIDATE_REPEATED
+    plain = "def double(x):\n    return max([x, 3])+2\n"
+    assert autonomous._candidate_sha(plain) != "unknown"
+    assert autonomous._candidate_sha(plain) != autonomous._candidate_sha(plain.replace("max", "min"))
 
 
 def test_f3_unresolved_scope_is_unknown_and_never_a_repeat(tmp_path, monkeypatch):
