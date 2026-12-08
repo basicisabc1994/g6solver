@@ -2858,6 +2858,8 @@ _RAISED = re.compile(r"^(?:E\s+)?((?:[A-Za-z_]\w*\.)*[A-Za-z_]\w*(?:Error|Except
 #: The module an import error names: missing, a name it lacks, or a binary part that would not load.
 _MODULE = re.compile(r"No module named '([\w.]+)'|cannot import name .*? from (?:partially initialized module )?"
                      r"'([\w.]+)'|while importing ([\w.]+)")
+#: Python's ImportError includes the resolved module's origin when it knows it.
+_IMPORT_ORIGIN = re.compile(r"cannot import name .*? from .*? \(([^\n]+)\)$")
 #: A source location in a traceback: native style (and a syntax error's), or pytest's ``path:line: ...``.
 _PLACE = re.compile(r'File "([^"\n]+\.py)", line \d+|^(\S[^\n]*?\.py):\d+: ', re.MULTILINE)
 #: Folders inside a repository that hold other people's code: an installed package is not the repository's own.
@@ -2866,15 +2868,25 @@ _ENVIRONMENTS = frozenset({".venv", "venv", ".tox", ".nox"})
 
 
 def _module_here(name: str, roots: tuple[Path, ...]) -> bool:
-    """Whether module ``name``'s top package is the repository's own: a ``.py`` file or a package folder in one of the
-    folders the run puts on the import path (the top, ``src``, the roots named)."""
-    top = name.partition(".")[0]
-    for root in roots:
-        folder = root / top
-        if (root / f"{top}.py").is_file() or (folder / "__init__.py").is_file() or (
-                folder.is_dir() and any(folder.glob("*.py"))):
-            return True
-    return False
+    """Resolve the complete name under this run's import roots, without importing repository code.
+
+    A top-level namesake does not own a missing dotted dependency. Walk each package's spec search locations;
+    use a local component name so namespace resolution does not require executing its parents into sys.modules.
+    """
+    if not re.fullmatch(r"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*", name):
+        return False
+    paths = [str(root) for root in roots]
+    try:
+        for part in name.split('.'):
+            spec = importlib.machinery.PathFinder.find_spec(part, paths)
+            if spec is None:
+                return False
+            paths = list(spec.submodule_search_locations or ())
+            if spec.origin and not any(_file_here(spec.origin, root.resolve()) for root in roots):
+                return False
+        return bool(spec.origin or paths)
+    except (OSError, ValueError, ImportError):
+        return False
 
 
 def _file_here(name: str, repo: Path) -> bool:
@@ -2898,6 +2910,10 @@ def _blame(problem: ElementTree.Element, repo: Path, roots: tuple[Path, ...], *,
     raised = _RAISED.findall(text)
     kind = raised[-1][0].rpartition(".")[2] if raised else ""
     if kind in ("ModuleNotFoundError", "ImportError"):
+        origin = _IMPORT_ORIGIN.search(raised[-1][1]) if kind == "ImportError" else None
+        if origin:
+            # The exception's resolved origin outranks a repository module with the same name.
+            return "inside" if Path(origin[1]).is_absolute() and _file_here(origin[1], repo) else "outside"
         named = _MODULE.search(raised[-1][1])
         module = next((group for group in named.groups() if group), "") if named else ""
         if module:

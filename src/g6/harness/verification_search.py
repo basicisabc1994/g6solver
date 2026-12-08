@@ -880,30 +880,15 @@ def _module_reason(reason: str, origin: Origin) -> str:
             if missing else reason)
 
 
-def _repository_noncollection(found: dict, change: repo_tests.Change, roots: tuple[str, ...]) -> bool:
+def _repository_noncollection(found: dict) -> bool:
     """Retained applicability only, never defect evidence: a repository collection failure.
 
-    The runner's failed verdict already places collection in repository code. Older reports can label a broken
-    repository import collection_error too; resolve its named module by the runner's own import-root rule. Keep
-    the released short 'cannot import name' report form, which omits the module, for legacy retained checks.
-    Errors (including guarded loading and boundary refusals) can never establish staleness.
+    The runner resolves import ownership while the tested tree still exists. Keep that tree's verdict: looking
+    up a base error in the patch can borrow a module added by the patch. A collection_error, including a legacy
+    bare 'cannot import name', supplies no repository authority. Errors (guarded loading and boundary refusals
+    included) can never establish staleness. The shortened display detail is never an ownership decision.
     """
-    if found.get('result') != 'failed' or not found.get('collection'):
-        return False
-    if _to_a_result(found):
-        return True
-    if found.get('verdict') != 'collection_error':
-        return False
-    detail = found.get('detail', '').removeprefix('could not be collected: ')
-    if re.fullmatch(r"ImportError: cannot import name (?:'[A-Za-z_]\w*'|[A-Za-z_]\w*)", detail):
-        return True
-    raised = repo_tests._RAISED.findall(detail)
-    if not raised or raised[-1][0] not in ('ImportError', 'ModuleNotFoundError'):
-        return False
-    named = repo_tests._MODULE.search(raised[-1][1])
-    module = next((group for group in named.groups() if group), '') if named else ''
-    return bool(module and repo_tests._module_here(module, (change.repo, change.repo / 'src',
-                                                           *(change.repo / root for root in roots))))
+    return found.get('result') == 'failed' and bool(found.get('collection')) and _to_a_result(found)
 
 
 def _summary(found: dict) -> dict:
@@ -1016,8 +1001,8 @@ def search(change: repo_tests.Change, checks: list[ProposedCheck], placed: dict[
             activity["runs"].append({"on": "patch", **_summary(on_patch)})
             both_uncollected = (retained_base is not None and retained_base.get('collection')
                                 and on_patch.get('collection'))
-            if (both_uncollected and _repository_noncollection(retained_base, change, roots)
-                    and _repository_noncollection(on_patch, change, roots)):
+            if (both_uncollected and _repository_noncollection(retained_base)
+                    and _repository_noncollection(on_patch)):
                 # One the base cannot collect still runs on the patch (a check of an API the change adds); one
                 # neither tree can collect in repository code no longer applies. Environment failures and
                 # guarded loading errors say nothing about applicability, even if they keep collection flags.

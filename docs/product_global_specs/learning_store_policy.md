@@ -248,7 +248,9 @@ that produced it.
   stale: it still reruns, its result counts as any rerun does, and its activity names
   the absent symbols. A check is stale, with no outcome claimed, when its original
   repository test file is gone, its retained bytes or placement no longer apply,
-  or neither the base nor the patched tree can collect it. A proposed check replays
+  or both trees fail collection in repository-owned code, with import ownership
+  established by the resolved module origin or the complete dotted name under
+  the import roots of each tree actually run. A proposed check replays
   its stored bytes in an execution copy. A row with missing or nontext source is
   not admitted and is skipped with a named reason. A reproduction with no overlap
   still runs, last, inside the same limit of five: ranking orders the reruns and
