@@ -9,8 +9,8 @@ they are not evidence about any real artifact or measured performance.
 
 ## Files and canonical bytes
 
-A certificate consists of `Certificate.lean` and `certificate.json`. Lean
-4.32.0 is required, pinned by `leanprover/lean4:v4.32.0`. Discover the program
+A certificate consists of `Certificate.lean` and `certificate.json`.
+Lean 4.32.0 is required, pinned by `leanprover/lean4:v4.32.0`. Discover the program
 using `g6.lean.runner.find_lean` (`G6_LEAN`, otherwise PATH). G6 never installs
 Lean, elan, Lake, libraries or updates. Missing Lean means **not issued**.
 A different version also means not issued, rather than a weaker certificate.
