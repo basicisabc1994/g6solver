@@ -79,7 +79,12 @@ def mounted() -> Transport | None:
 
 def _slots(folder: Path) -> dict:
     try:
-        held = json.loads((Path(folder) / SLOTS).read_bytes())
+        path = Path(folder) / SLOTS
+        restore = path.with_name(path.name + ".restore")
+        if restore.exists():
+            # A failed recovery owns the previous ledger until it can be restored, never a new reservation.
+            _restore_slots(path, restore.read_bytes())
+        held = json.loads(path.read_bytes())
         return held if isinstance(held, dict) and type(held.get("used")) is int and held["used"] >= 0 else {"used": 0}
     except FileNotFoundError:
         return {"used": 0}
@@ -105,11 +110,18 @@ def _restore_slots(path: Path, previous: bytes | None) -> None:
         path.unlink(missing_ok=True)
     elif not path.exists() or path.read_bytes() != previous:
         restore = path.with_name(path.name + ".restore")
-        try:
+        # Keep this copy if either replacement or the fallback fails. In particular, a retry must not erase it.
+        if not restore.exists() or restore.read_bytes() != previous:
             restore.write_bytes(previous)
+        try:
             restore.replace(path)
-        finally:
-            restore.unlink(missing_ok=True)
+        except OSError:
+            path.write_bytes(previous)
+        if path.read_bytes() != previous:
+            raise OSError("question slot recovery did not preserve the ledger")
+        restore.unlink(missing_ok=True)
+    else:
+        path.with_name(path.name + ".restore").unlink(missing_ok=True)
 
 
 def _plain_reply(found) -> Reply:
@@ -133,7 +145,8 @@ def dispatch(boundary, folder, question: str, *, candidate_event: str, pre_check
     send and ``question_received`` after it. Wait at most ``MAX_SECONDS`` on the worker; a timeout spends the slot
     and records an error. A late worker cannot publish its reply. With no transport: ``unavailable``, no send.
     ``_before_dispatch`` is the Stop's final decision writer: called under the mount lock after reservation and
-    dispatch writes succeed, or with False on withdrawal. ``candidate_event`` names its reserved occurrence.
+    dispatch writes succeed, or with False on withdrawal or cap refusal. ``candidate_event`` names its reserved
+    occurrence. If the decision append fails, ``question_dispatch_cancelled`` corrects the pre-send dispatch record.
     An unavailable Stop or an unrecorded dispatch spends no slot and cannot record an ask."""
     from g6.harness import session_frame
 
@@ -150,25 +163,32 @@ def dispatch(boundary, folder, question: str, *, candidate_event: str, pre_check
                     channel=channel, pre_checkpoint_sha256=pre_checkpoint_sha256, candidate_event=candidate_event)
         if ordinal > MAX_QUESTIONS:
             sent = session_frame.write(boundary, "question_dispatched", dict(head, status="cap_refused"))
-            if _before_dispatch is not None and _id(sent):
-                _before_dispatch(True)
+            if _before_dispatch is not None:
+                _before_dispatch(False)
             return Dispatch("cap_refused", ordinal, dispatch_event=_id(sent))
         folder.mkdir(parents=True, exist_ok=True, mode=0o700)
         slot_path = folder / SLOTS
         previous = slot_path.read_bytes() if slot_path.exists() else None
+        sent, accepted = None, False
         try:
             slot_path.write_bytes(json.dumps({"used": ordinal}).encode("utf-8"))
             sent = session_frame.write(boundary, "question_dispatched", dict(
                 head, status="sent" if transport is not None else "unavailable"))
             if not _id(sent):
-                _restore_slots(slot_path, previous)
                 return Dispatch("unavailable", slots["used"])
-            if _before_dispatch is not None and not _before_dispatch(True):
-                _restore_slots(slot_path, previous)
+            accepted = _before_dispatch is None or bool(_before_dispatch(True))
+            if not accepted:
                 return Dispatch("unavailable", slots["used"])
-        except Exception:
-            _restore_slots(slot_path, previous)
-            raise
+        finally:
+            if not accepted:
+                try:
+                    if _id(sent) and transport is not None:
+                        cancelled = session_frame.write(boundary, "question_dispatch_cancelled", dict(
+                            dispatch_event=_id(sent), reason="decision_unrecorded"))
+                        if not _id(cancelled):
+                            raise OSError("question dispatch cancellation was not recorded")
+                finally:
+                    _restore_slots(slot_path, previous)
     # Production uses the high-resolution monotonic counter (Windows monotonic_ns is too coarse).
     # Keep the historical seconds-clock seam for callers supplying a deterministic clock explicitly.
     clock_ns = time.perf_counter_ns if clock is None else lambda: int(clock() * 1_000_000_000)

@@ -1,0 +1,126 @@
+# SPDX-License-Identifier: Apache-2.0
+# ruff: noqa: F811
+"""Follow-up repair 1: truthful cancelled dispatches, recoverable slots and cap deferrals."""
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from g6.harness import completion_loop as loop, question_transport as qt, session_frame
+from g6.harness.workflow.typed_writer import WriteResult
+from g6.harness.workflow import typed_schema
+from tests.harness.test_control_review import TASK
+from tests.harness.test_stop_ask import Respondent
+from tests.harness.test_stop_ask_fu import pending_stop
+from tests.harness.test_stop_ask_repair3 import sink  # noqa: F401
+
+
+@pytest.mark.parametrize("failure", ["missing", "raise"])
+def test_unrecorded_decision_cancels_dispatch_without_sending(tmp_path, sink, monkeypatch, failure):
+    """A failed ask append must leave no uncorrected claim of a send in the durable events."""
+    boundary, rows = sink
+    respondent = Respondent(qt.Reply("not_stated"))
+    qt.mount(respondent)
+    pending_stop(tmp_path, boundary, monkeypatch)
+    original = boundary.write
+
+    def fail_decision(kind, data, **kwargs):
+        if kind == "control_decision":
+            if failure == "raise":
+                raise OSError(28, "injected decision append failure")
+            return WriteResult("missing", missing=("append_failed",))
+        return original(kind, data, **kwargs)
+
+    monkeypatch.setattr(boundary, "write", fail_decision)
+    assert loop.advance(tmp_path, TASK, "HEAD", tmp_path).action == loop.CONTINUE
+    assert not respondent.calls
+    assert qt.used(tmp_path) == 0
+    assert not [row for row in rows if row.kind == "control_decision"]
+    sent = [row for row in rows if row.kind == "question_dispatched" and row.data["status"] == "sent"]
+    cancelled = [row for row in rows if row.kind == "question_dispatch_cancelled"]
+    assert {row.data["dispatch_event"] for row in cancelled} == {row.event_id for row in sent}
+    assert len(cancelled) == len(sent) == 1
+    assert cancelled[0].data["reason"] == "decision_unrecorded"
+    assert typed_schema.validate("question_dispatch_cancelled", dict(
+        cancelled[0].data, w_version=1, session_id="b" * 64, seq=0, phase="repair")) == []
+    assert rows.index(cancelled[0]) > rows.index(sent[0])
+    assert not [row for row in rows if row.kind == "question_received"]
+
+
+def test_repeated_restore_replacement_failure_preserves_exact_pending_ledger(tmp_path, sink, monkeypatch):
+    """Both the initial restore and its exception recovery encounter the replacement fault."""
+    boundary, rows = sink
+    respondent = Respondent(qt.Reply("not_stated"))
+    qt.mount(respondent)
+    pending_stop(tmp_path, boundary, monkeypatch)
+    slot = tmp_path / qt.SLOTS
+    previous = b'{ "used": 1, "pending": {"answer_event": "' + b"9" * 64 + b'", "pre": "' + b"8" * 64 + b'"} }\n'
+    slot.write_bytes(previous)
+    original_event, original_replace = session_frame.write, Path.replace
+
+    def fail_dispatch(boundary, kind, data, **kwargs):
+        if kind == "question_dispatched":
+            return WriteResult("missing", missing=("append_failed",))
+        return original_event(boundary, kind, data, **kwargs)
+
+    def fail_replace(path, target):
+        if path == slot.with_name(slot.name + ".restore"):
+            raise OSError(5, "injected repeated restore replacement failure")
+        return original_replace(path, target)
+
+    monkeypatch.setattr(session_frame, "write", fail_dispatch)
+    monkeypatch.setattr(Path, "replace", fail_replace)
+    assert loop.advance(tmp_path, TASK, "HEAD", tmp_path).action == loop.CONTINUE
+    assert not respondent.calls
+    assert slot.read_bytes() == previous
+    assert qt.used(tmp_path) == 1
+    assert [row.data["action"] for row in rows if row.kind == "control_decision"] == ["defer"]
+
+
+def test_failed_fallback_retains_recovery_copy(tmp_path, monkeypatch):
+    """If replacement and the byte recovery both fail, the sole intact copy must survive."""
+    slot = tmp_path / qt.SLOTS
+    previous = b'{"used": 1, "pending": {"retained": "exact prior bytes"}}\n'
+    slot.write_bytes(b'{"used": 2}')
+    original_write, original_replace = Path.write_bytes, Path.replace
+
+    def fail_replace(path, target):
+        if path == slot.with_name(slot.name + ".restore"):
+            raise OSError(5, "injected restore replacement failure")
+        return original_replace(path, target)
+
+    def fail_recovery(path, data):
+        if path == slot:
+            raise OSError(28, "injected recovery write failure")
+        return original_write(path, data)
+
+    monkeypatch.setattr(Path, "replace", fail_replace)
+    monkeypatch.setattr(Path, "write_bytes", fail_recovery)
+    with pytest.raises(OSError):
+        qt._restore_slots(slot, previous)
+    assert slot.with_name(slot.name + ".restore").read_bytes() == previous
+    # Reads fail closed while recovery remains impossible, then restore the exact prior bytes on the next read.
+    assert qt.used(tmp_path) == qt.MAX_QUESTIONS
+    monkeypatch.setattr(Path, "replace", original_replace)
+    monkeypatch.setattr(Path, "write_bytes", original_write)
+    assert qt.used(tmp_path) == 1
+    assert slot.read_bytes() == previous
+    assert not slot.with_name(slot.name + ".restore").exists()
+
+
+def test_cap_reached_via_dispatch_defers_stop_without_spending_slot(tmp_path, sink, monkeypatch):
+    boundary, rows = sink
+    respondent = Respondent(*(qt.Reply("not_stated") for _ in range(3)))
+    qt.mount(respondent)
+    for _ in range(3):
+        assert qt.dispatch(boundary, tmp_path, "prior question", candidate_event="7" * 64,
+                           pre_checkpoint_sha256="a" * 64).status == "sent"
+    previous = (tmp_path / qt.SLOTS).read_bytes()
+    pending_stop(tmp_path, boundary, monkeypatch)
+    assert loop.advance(tmp_path, TASK, "HEAD", tmp_path).action == loop.CONTINUE
+    assert len(respondent.calls) == qt.used(tmp_path) == 3
+    assert (tmp_path / qt.SLOTS).read_bytes() == previous
+    assert [row.data["action"] for row in rows if row.kind == "control_decision"] == ["defer"]
+    assert [row.data["status"] for row in rows if row.kind == "question_dispatched"] == [
+        "sent", "sent", "sent", "cap_refused"]
