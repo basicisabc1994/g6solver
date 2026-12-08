@@ -309,6 +309,15 @@ Minted assumptions require non-null receipt, proposition and minter fields
 and one of the five leaf strengths. The `basis`, `checker` and `subject`
 are resolved metadata, never a caller's authority to mint an axiom.
 
+For a native-evaluation axiom, `claim_sha256` is SHA-256 of the UTF-8 text
+of the axiom's type as Lean 4.32.0 prints it with `set_option pp.fullNames true`
+and all other options at their defaults, elaborated from the root namespace
+with no `open`. Take only the type (exclude the `axiom <name> : ` prefix),
+collapse every run of whitespace, including line breaks, to one ASCII space,
+and trim whitespace from both ends before encoding and hashing. Recompute
+this text from the checked Lean declaration, never from JSON `subject` or a
+stored proposition literal.
+
 `unknown_unknowns` is always present, with all four entries:
 
 | Key | Object or literal |

@@ -5,6 +5,7 @@ import hashlib
 import json
 import re
 import subprocess
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -43,12 +44,35 @@ DECLARATIONS = {
     },
 }
 NATIVE_AXIOM = "Change.native_zero._native.native_decide.ax_1_1"
-NATIVE_PROPOSITION = "decide (Change.discount 0 0 = 0) = true"
 DEFAULT_ARM = "  | _ => @default _ ⟨.notEstablished .noCheck⟩\n"
 
 
 def load(case: str, name: str) -> dict:
     return json.loads((GOLDEN / case / name).read_bytes())
+
+
+def native_proposition(source: str, axiom: str) -> str:
+    """Probe the checked source at root, using the format's pinned printer."""
+    program = lean432_program()
+    # The generated source closes its namespaces and scoped opens before the
+    # trailer. Append a scoped option so every other printer option is default.
+    probe = source + f"set_option pp.fullNames true in\n#print _root_.{axiom}\n"
+    line = len(source.splitlines()) + 2
+    with tempfile.TemporaryDirectory(prefix="certificate-proposition-") as scratch:
+        path = Path(scratch) / "Probe.lean"
+        path.write_bytes(probe.encode("utf-8"))
+        run = subprocess.run([program, "--json", path.name], cwd=scratch,
+                             capture_output=True, encoding="utf-8", timeout=60)
+    messages, other = parse_messages(run.stdout)
+    assert run.returncode == 0 and not other, run.stdout
+    assert not any(m["severity"] == "error" for m in messages), run.stdout
+    answers = [m["text"] for m in messages if m["line"] == line and m["severity"] == "information"]
+    assert len(answers) == 1, answers
+    prefix = f"axiom {axiom} : "
+    assert answers[0].startswith(prefix), answers
+    proposition = " ".join(answers[0].removeprefix(prefix).split())
+    assert proposition
+    return proposition
 
 
 @pytest.mark.parametrize("case", sorted(folder.name for folder in GOLDEN.iterdir() if folder.is_dir()))
@@ -73,7 +97,7 @@ def test_golden_derived_digests(case):
     for assumption in document["known_unknowns"]["assumptions"]:
         if assumption["claim_sha256"] is not None:
             if assumption["receipt_id"] is None:
-                expression = {NATIVE_AXIOM: NATIVE_PROPOSITION}[assumption["axiom"]]
+                expression = native_proposition(source, assumption["axiom"])
             else:
                 expression = receipt_claims[assumption["axiom"].removeprefix("Change.")]
             assert assumption["claim_sha256"] == hashlib.sha256(expression.encode("utf-8")).hexdigest(), assumption["axiom"]
@@ -85,8 +109,7 @@ def test_golden_derived_digests(case):
     assert document["second_checker"]["replay_result_digest"] == hashlib.sha256(canonical).hexdigest()
 
 
-@pytest.fixture(scope="module")
-def lean432() -> str:
+def lean432_program() -> str:
     try:
         lean = find_lean()
     except Refusal:
@@ -96,6 +119,11 @@ def lean432() -> str:
     if not version or version["version"] != "4.32.0":
         pytest.skip("Found Lean is not 4.32.0; no completion certificate can be issued with it")
     return lean
+
+
+@pytest.fixture(scope="module")
+def lean432() -> str:
+    return lean432_program()
 
 
 @pytest.mark.parametrize("case", CASES)
@@ -185,7 +213,9 @@ def test_native_assumption_has_bounded_ceiling():
     native = assumptions[NATIVE_AXIOM]
     assert native["strength"] == "bounded-checked"
     assert native["receipt_id"] is None and native["minter_version"] is None
-    assert native["claim_sha256"] == hashlib.sha256(NATIVE_PROPOSITION.encode("utf-8")).hexdigest()
+    source = (GOLDEN / "native_decide/Certificate.lean").read_text(encoding="utf-8")
+    proposition = native_proposition(source, native["axiom"])
+    assert native["claim_sha256"] == hashlib.sha256(proposition.encode("utf-8")).hexdigest()
     assert "compiled evaluation" in native["basis"]
     row = next(r for r in document["known_discharged"] if r["obligation"] == "n1_model")
     assert row["strength"] == "proved" and row["evidence"]["receipt_ids"] == []
