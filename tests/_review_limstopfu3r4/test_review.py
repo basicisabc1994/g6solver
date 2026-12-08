@@ -79,6 +79,7 @@ def test_snapshot_is_named_revision():
 
 @pytest.mark.parametrize('failure', ['negative', 'overcount', 'float', 'bool', 'str', 'zero', 'none',
                                    'EINTR', 'EAGAIN', 'broken', 'flush', 'closed_fd'])
+# LEAD NOTE 2026-12-09 (lim-stop fu4, ruling 2): the pre-write flush now precedes the reply bytes; receipt checks move to the post-write flush
 def test_uncertain_descriptor_delivery_never_publishes(delivery, monkeypatch, failure):
     h, _ = delivery
     wire = h.root / 'wire'
@@ -107,7 +108,7 @@ def test_uncertain_descriptor_delivery_never_publishes(delivery, monkeypatch, fa
 
         class Output(DescriptorOutput):
             def flush(self):
-                if failure == 'flush':
+                if failure == 'flush' and raw.tell():
                     raise OSError('injected flush failure after all bytes accepted')
 
         output = Output(fd)
@@ -123,6 +124,7 @@ def test_uncertain_descriptor_delivery_never_publishes(delivery, monkeypatch, fa
         assert 'OLD REPORT' in json.loads(wire.read_bytes())['systemMessage']
 
 
+# LEAD NOTE 2026-12-09 (lim-stop fu4, ruling 2): the pre-write flush now precedes the reply bytes; receipt checks move to the post-write flush
 @pytest.mark.parametrize('chunk_size', [1, 7, 100000])
 def test_descriptor_counts_complete_reply_and_flush_before_receipt(delivery, monkeypatch, chunk_size):
     h, _ = delivery
@@ -139,12 +141,16 @@ def test_descriptor_counts_complete_reply_and_flush_before_receipt(delivery, mon
             def flush(self):
                 flushed.append(True)
                 assert 'produced_sequence' not in hook._prompt_handoffs(h.run)[0]
-                assert 'OLD REPORT' in json.loads(wire.read_bytes())['systemMessage']
+                if len(flushed) == 1:
+                    assert wire.read_bytes() == b''
+                else:
+                    assert len(flushed) == 2
+                    assert 'OLD REPORT' in json.loads(wire.read_bytes())['systemMessage']
 
         with monkeypatch.context() as patches:
             patches.setattr(os, 'write', writer)
             assert run_stop(delivery, patches, Output(fd)) == 0
-    assert flushed == [True]
+    assert flushed == [True, True]
     assert_delivered(h)
 
 
@@ -179,6 +185,7 @@ Path({str(h.root / 'child-state.json')!r}).write_text(json.dumps(dict(status=sta
     assert_delivered(h)
 
 
+# LEAD NOTE 2026-12-09 (lim-stop fu4, ruling 2): the pre-write flush now precedes the reply bytes; receipt checks move to the post-write flush
 def test_two_stops_paused_at_flush_do_not_resurrect_retired_handoff(tmp_path, monkeypatch):
     h = Delivery(tmp_path, monkeypatch)
     h.finish()
@@ -195,7 +202,7 @@ def test_two_stops_paused_at_flush_do_not_resurrect_retired_handoff(tmp_path, mo
             return local.raw.write(text.encode())
 
         def flush(self):
-            if getattr(local, 'pause', False):
+            if getattr(local, 'pause', False) and local.raw.tell():
                 ready.set()
                 assert release.wait(15), 'second Stop did not finish'
             local.raw.flush()
@@ -219,7 +226,7 @@ def test_two_stops_paused_at_flush_do_not_resurrect_retired_handoff(tmp_path, mo
                 finally:
                     release.set()
                 future.result(timeout=15)
-    assert len(flushed) == 2
+    assert len(flushed) == 4
     assert 'OLD REPORT' in json.loads((h.root / 'first').read_bytes())['systemMessage']
     assert 'OLD REPORT' in json.loads((h.root / 'second').read_bytes())['systemMessage']
     assert not hook._prompt_handoffs(h.run)
@@ -264,12 +271,15 @@ def test_stdout_wrapper_uses_its_declared_descriptor(delivery, monkeypatch):
     assert_delivered(h)
 
 
+# LEAD NOTE 2026-12-09 (lim-stop fu4, ruling 2): the pre-write flush now precedes the reply bytes; receipt checks move to the post-write flush
 def test_descriptor_receipt_contention_after_flush_keeps_route_live(delivery, monkeypatch):
     h, _ = delivery
     held = []
     with (h.root / 'wire').open('w+b') as raw:
         class Output(DescriptorOutput):
             def flush(self):
+                if not raw.tell():
+                    return  # pre-write synchronization; mutation belongs to the second flush
                 assert b'OLD REPORT' in (h.root / 'wire').read_bytes()
                 lock = hook._one_prompt(h.run)
                 lock.__enter__()
@@ -284,12 +294,15 @@ def test_descriptor_receipt_contention_after_flush_keeps_route_live(delivery, mo
     assert_live(h)
 
 
+# LEAD NOTE 2026-12-09 (lim-stop fu4, ruling 2): the pre-write flush now precedes the reply bytes; receipt checks move to the post-write flush
 def test_prompt_receipt_updated_during_descriptor_flush_is_preserved(delivery, monkeypatch):
     h, _ = delivery
     flushed = []
     with (h.root / 'wire').open('w+b') as raw:
         class Output(DescriptorOutput):
             def flush(self):
+                if not raw.tell():
+                    return  # pre-write synchronization; mutation belongs to the second flush
                 assert b'OLD REPORT' in (h.root / 'wire').read_bytes()
                 assert 'OLD REPORT' in str(h.prompt('durable instruction'))
                 flushed.append(True)
@@ -301,6 +314,7 @@ def test_prompt_receipt_updated_during_descriptor_flush_is_preserved(delivery, m
     assert 'OLD REPORT' in str(h.prompt('durable instruction'))
 
 
+# LEAD NOTE 2026-12-09 (lim-stop fu4, ruling 2): the pre-write flush now precedes the reply bytes; receipt checks move to the post-write flush
 @pytest.mark.parametrize('boundary', ['write', 'flush', 'receipt'])
 def test_killed_process_at_descriptor_boundary_preserves_delivery_state(delivery, boundary):
     """Pause the actual descriptor writer, not an unused text write method or shutdown flush."""
@@ -325,12 +339,14 @@ def write(fd, data):
     return result
 p.setattr(os, 'write', write)
 class Output:
+    flushes = 0
     def fileno(self):
         return output.fileno()
     def write(self, text):
         return output.write(text)
     def flush(self):
-        if {boundary!r} == 'flush':
+        self.flushes += 1
+        if {boundary!r} == 'flush' and self.flushes == 2:
             pause()
         output.flush()
 sys.stdout = Output()

@@ -67,6 +67,7 @@ def assert_live(h):
     assert 'OLD REPORT' in str(hook.on_stop(h.event)), 'next Stop lost the report'
 
 
+# LEAD NOTE 2026-12-09 (lim-stop fu4, ruling 2): the pre-write flush now precedes the reply bytes; receipt checks move to the post-write flush
 def test_short_descriptor_writes_complete_before_receipt(delivery, monkeypatch, tmp_path):
     """Ignoring a positive short count must not acknowledge a truncated reply."""
     h, _ = delivery
@@ -80,9 +81,14 @@ def test_short_descriptor_writes_complete_before_receipt(delivery, monkeypatch, 
 
         class Output(DescriptorOutput):
             def flush(self):
-                # A successful flush still cannot precede full delivery.
+                # The first flush synchronizes pending text; the second proves delivery.
+                self.flushes = getattr(self, 'flushes', 0) + 1
                 assert 'produced_sequence' not in hook._prompt_handoffs(h.run)[0]
-                assert 'OLD REPORT' in json.loads(wire.read_bytes())['systemMessage']
+                if self.flushes == 1:
+                    assert wire.read_bytes() == b''
+                else:
+                    assert self.flushes == 2
+                    assert 'OLD REPORT' in json.loads(wire.read_bytes())['systemMessage']
 
         with monkeypatch.context() as patches:
             patches.setattr(os, 'write', short_write)
@@ -211,6 +217,7 @@ def test_output_exception_keeps_report_live(delivery, monkeypatch, tmp_path, fai
     assert_live(h)
 
 
+# LEAD NOTE 2026-12-09 (lim-stop fu4, ruling 2): the pre-write flush now precedes the reply bytes; receipt checks move to the post-write flush
 def test_complete_reply_reaches_os_before_flush_and_receipt(delivery, monkeypatch, tmp_path):
     """Successful descriptor delivery publishes, and the next Stop retires."""
     h, _ = delivery
@@ -221,8 +228,13 @@ def test_complete_reply_reaches_os_before_flush_and_receipt(delivery, monkeypatc
                 raise AssertionError('text writes do not prove OS delivery')
 
             def flush(self):
-                assert 'OLD REPORT' in json.loads(wire.read_bytes())['systemMessage']
+                self.flushes = getattr(self, 'flushes', 0) + 1
                 assert 'produced_sequence' not in hook._prompt_handoffs(h.run)[0]
+                if self.flushes == 1:
+                    assert wire.read_bytes() == b''
+                else:
+                    assert self.flushes == 2
+                    assert 'OLD REPORT' in json.loads(wire.read_bytes())['systemMessage']
 
         with monkeypatch.context() as patches:
             assert run_stop(delivery, patches, Output(raw.fileno())) == 0
