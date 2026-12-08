@@ -176,7 +176,10 @@ def test_receipt_admitted_nonobject_custody_never_crashes(monkeypatch, tmp_path,
     change = SimpleNamespace(repo=tmp_path, files=["calc.py"], base_commit="b" * 40)
     assert len(rm.rank(loaded, change)) == 1
     checks, origins, skipped = h.retained_checks(change, "R")
-    assert len(checks) == 1, skipped
+    # LEAD NOTE 2026-12-09 (w3b fu, ruling 2): custody that is not an object is read as no custody,
+    # so the row is skipped with a reason that names custody, not retained.
+    assert checks == [] and skipped and skipped[0]["result"] == "skipped", skipped
+    assert "custody" in skipped[0]["reason"], skipped
 
 
 def bind_receipt(value):
