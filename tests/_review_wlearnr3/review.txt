@@ -1,0 +1,252 @@
+G6 wire-learn adversarial review 3
+Range: 991bb2d606ccc46c32045b7134a02e6021c32e6f..beb477588aab54c9eea2f3f9fcbdc51de4efc87b
+
+1. Verdict
+
+CHANGES REQUESTED: six must-close findings, plus four explicitly bounded limits.
+Every item in section 2 has a reviewer-written test run and observed failing on beb47758.
+Three limits deliberately test stronger properties than the production adapter/privacy contract;
+the fourth describes live work surviving the explicitly allowed expiry-based abandonment. They are
+not presented as reachable production exploits or additional repair requirements.
+
+Reproduce from the worktree root:
+  python tests/_review_wlearnr3/run_review.py beb47758 --tb=short
+  python tests/_review_wlearnr3/run_review.py 991bb2d6 --tb=short
+
+Observed final own-suite results:
+  beb47758: 11 failed, 14 passed, 2 skipped.
+  991bb2d6: 13 failed, 9 passed, 5 skipped.
+The baseline's five deliberate-unknown controls fail because it refuses the second candidate
+as a repeat; these are the changed semantics the lead expressly allowed, not five findings.
+The baseline also skips three tests requiring repair 2's journal/expiry APIs (not sandbox skips).
+
+Regression evidence only, not reviewer 3's findings:
+  python tests/_review_wlearnr3/run_review.py beb47758 --suite=r1 --tb=short
+    24 passed, 2 skipped.
+  python tests/_review_wlearnr3/run_review.py beb47758 --suite=r2 --tb=short
+    20 passed, 2 skipped.
+  python tests/_review_wlearnr3/run_review.py beb47758 --suite=repairs --tb=short
+    36 passed.
+Logs: results_r3_beb47758.txt, results_r3_991bb2d6.txt,
+results_r1_beb47758.txt, results_r2_beb47758.txt, results_repairs_beb47758.txt.
+
+The runner extracts git archive REV src tests pyproject.toml under this directory, copies reviewer
+cases into the snapshot, and sets cwd and PYTHONPATH to that snapshot. Runtime roots, archives and
+logs stay under tests/_review_wlearnr3/. Production imports are asserted against snapshot/src.
+MCP calls are in-process FastMCP clients using the existing g6_invoke/autonomous_step and
+g6_mission_status tools. Grants are fixture consent, not network requests. Execution adapters are
+synthetic; their reviewer-owned Python sources are actually compiled/executed where stated.
+Close tests use real stores, a real child process for a crash, and separate SQLite connections for
+concurrency. The patch lookup is a fixture; the frozen acceptance, grants and close journal are real.
+No production edits, commits, network, model calls, codex/claude programs or ACL changes were made.
+
+Node prefixes below are relative to the execution snapshot:
+  P = tests/_review_wlearnr3_cases/test_replay.py
+  R = tests/_review_wlearnr3_cases/test_recovery.py
+  C = tests/_review_wlearnr3_cases/test_canonical.py
+  A = tests/_review_wlearnr3_cases/test_attempts.py
+  M = tests/_review_wlearnr3_cases/test_masking.py
+Editable originals are under tests/_review_wlearnr3/cases/, with identical line numbers.
+Production cause lines below refer to beb47758.
+
+2. Findings
+
+F1 [P1, must-close] A changed patch with its own exact grant cannot replay through a frozen mission.
+  Node: P::test_close_uses_approved_patch_digest_without_rewriting_frozen_baseline
+  Failure: test_replay.py:76, calls == [patch_digest]; actual calls is [].
+  Cause: src/g6/workforce/coding_learning.py:341-343 checks only the frozen baseline digest's grant;
+         :368 compares the patched capture to that SAME baseline digest, rather than checking an
+         exact grant for the capture. at_close at :622 necessarily uses the frozen standard.
+  Evidence: a persisted frozen mission has an active probe and a changed patch. BOTH the baseline
+         digest and the patch digest have actual execution-allowed evidence at its repository/revision.
+         The frozen acceptance is not changed. at_close records the probe as not_run with
+         G6_E_WORKFORCE_PROBE_CONTENT_CHANGED; the actual g6_mission_status reply exposes that row.
+         The approved patch digest is 0e2138a958ce281958237d619139657d15ab5e04b7303b7e564ce41afa1a25e5.
+         Replacing standard['baseline_digest'] in a direct _replay test, as the lead's matching-grant
+         example does, cannot demonstrate this production path: the mission supplies its original
+         frozen value. The fix must retain refusal under baseline-only permission, while making the
+         separately approved changed content usable through the existing mission surface.
+  991bb2d6: PASSES this test (both grants present). This does not vindicate its baseline-only grant bug.
+
+F2 [P2, must-close] Replay and permission creation hash an unchanged tree in different orders.
+  Nodes: P::test_matching_grant_for_unchanged_multifile_tree_replays[directory_prefix]
+         P::test_matching_grant_for_unchanged_multifile_tree_replays[mixed_case]
+  Failure: test_replay.py:36, executed is True; actual False with G6_E_WORKFORCE_PROBE_CONTENT_CHANGED.
+  Cause: src/g6/workforce/coding_learning.py:366 sorts relative name STRINGS, while
+         src/g6/workforce/bench.py:453 sorts Path objects when constructing the approved digest.
+  Evidence: extra/helper.py sorts before extra.py by Path components, but after it as a slash-joined
+         string. On Windows, Z_extra.py/policy.py also differs because WindowsPath sorting folds case.
+         A grant for bench._digest(root), an unchanged tree and an empty patch are wrongly refused.
+         The directory-prefix example does not depend on Windows case folding.
+  991bb2d6: BOTH PASS. No scratch ACL or isolation issue is involved; ordinary mkdir is used.
+
+F3 [P1, must-close] Reopening through MCP never recovers a crashed close's intent.
+  Node: R::test_mcp_status_recovers_dead_close_owner_on_reopen
+  Failure: test_recovery.py:23, len(close_rows) == 1; actual 0.
+  Cause: src/g6/workforce/api.py:60 opens stores without recovery, :167 calls only
+         coding_learning.closed; src/g6/workforce/coding_learning.py:635-640 only reads final rows.
+         The recovery implementation at :539 is reached only by another at_close acquire.
+  Evidence: an actual child acquires the atomic journal intent and immediately os._exit(73)s before
+         learning/replay. A new in-process MCP server calls g6_mission_status, verifies the same
+         mission id, and still gets no final learning row. Recovery exists in Python but is absent
+         from the ordinary MCP reopen/status path. This fails the next-open ruling and the surface
+         accessibility direction; it does not dispute that an explicit second acquire recovers.
+  991bb2d6: FAILS too, same missing outcome, using its legacy file-claim crash path.
+
+F4 [limit, expiry policy] Abandoning an expired live close fences its final row but not its remaining effects.
+  Node: R::test_expired_live_owner_cannot_replay_after_abandonment
+  Failure: test_recovery.py:58, replays == []; actual ['replayed after abandonment'].
+  Cause: src/g6/workforce/coding_learning.py:555-561 abandons solely on wall-clock expiry even when
+         the pid remains alive; :621-622 continues learning/review without another ownership check.
+         Only _close_finish at :592 checks the fence, AFTER replay, and :632 discards the result.
+  Evidence: a real thread/connection holds the close in learn, with _owner_alive(pid) actually True.
+         A deterministic forward clock correction takes a second acquire beyond expiry; it writes an
+         abandoned outcome. Resuming the first owner nevertheless reaches _replay. Its final result is
+         then discarded. No second replay or second final row is claimed: the defect is further effects
+         after abandonment and loss of their outcome, not duplicate execution by a replacement owner.
+  991bb2d6: NOT APPLICABLE; test skips because no expiring journal claim exists.
+  Boundary: the ruling explicitly permits abandonment on expiry. No cancellation or side-effect
+         fence is implemented or claimed by _close_finish, which fences only the final result. This
+         test's stronger no-further-effects expectation therefore records a limit, rather than
+         making the permitted expiry policy itself a must-close defect.
+
+F5 [P2, must-close] Positional-only call keywords are renamed as parameter bindings.
+  Node: C::test_observably_distinct_candidate_is_not_refused_as_repeat[posonly_keyword]
+  Failure: test_canonical.py:52, got G6_E_ALGO_CANDIDATE_REPEATED for the distinct repair.
+  Cause: src/g6/algorithm_design/autonomous.py:248-249 renames any is_parameter keyword without
+         distinguishing positional-only parameters. Python sends that keyword into **kw instead.
+  Evidence: inner(amount, /, **kw) reads kw.get('amount', 0); the call supplies amount=x.
+         Renaming the positional parameter and call keyword to total leaves that string lookup
+         unchanged and changes double(2) from 6 to 4. The fixed candidate is refused by MCP before run.
+  991bb2d6: PASSES (its unnormalised keyword strings keep these candidates distinct).
+
+F6 [P2, must-close] Dotted imports with and without an alias bind different module objects but collide.
+  Node: C::test_observably_distinct_candidate_is_not_refused_as_repeat[dotted_import]
+  Failure: test_canonical.py:52, got G6_E_ALGO_CANDIDATE_REPEATED for the distinct repair.
+  Cause: src/g6/algorithm_design/autonomous.py:278-282 adds a canonical asname to bare dotted imports.
+         import os.path binds os, while import os.path as item binds os.path. Adding an alias changes
+         which module is bound; retaining only the dotted import name plus a placeholder loses this fact.
+  Evidence: x+2+hasattr(os, 'path') vs x+2+hasattr(item, 'path') evaluates to 5 vs 4 at x=2.
+         Their normalized forms collide and MCP refuses the passing repair.
+  991bb2d6: PASSES; its bare-import form stays distinct.
+
+F7 [P2, must-close, pre-existing] eval observes renamed locals, but normalization claims a known identity.
+  Node: C::test_observably_distinct_candidate_is_not_refused_as_repeat[eval_local]
+  Failure: test_canonical.py:52, got G6_E_ALGO_CANDIDATE_REPEATED for the distinct repair.
+  Cause: src/g6/algorithm_design/autonomous.py:183-187 renames bindings, :226 handles only call keyword
+         dispatch uncertainty, and :322 returns a known hash even when eval observes original names.
+  Evidence: both candidates eval the exact string "locals().get('value', 2)" and add 2. One binds
+         value=x+x, the other total=x+x. Actual results at x=2 are 6 and 4, but MCP rejects the repair.
+         The unresolved reflective binding should not supply evidence of a repeat.
+  991bb2d6: FAILS identically. This is not behavioural-equivalence detection being requested: the
+         demonstrated programs have DIFFERENT behaviour and the known canonical collision blocks repair.
+
+L1 [limit, synthetic adapter boundary] A postlaunch isolation-coded exception refunds real starts.
+  Node: A::test_postlaunch_isolation_coded_exception_still_spends_attempt
+  Failure: test_attempts.py:26, len(started) == 1; actual 3 with max_attempts=1.
+  Cause: src/g6/algorithm_design/autonomous.py:723 treats the exception class/code alone as proof of
+         non-start, disregarding its isolation payload; step.py:115-126 excludes that refusal id forever.
+  Evidence: the stand-in actually executes each fixture candidate, then raises RepoRefused with
+         G6_E_ISOLATION_UNAVAILABLE and isolation={'backend':'fixture','started':True}. Three successive
+         MCP calls run it three times and report zero spent attempts. Ordinary postlaunch ValueError
+         retains the attempt in our passing control, as does the prior hard-exit regression.
+  991bb2d6: PASSES; it conservatively retains the first start.
+  Boundary: production repo_tests.py:4278 raises this code before its launch. No production path that
+         raises it after launch, nor any MCP-client ability to forge a ledger/refusal, was reproduced.
+         This exposes reliance on the trusted adapter's contract, not a demonstrated production bypass.
+
+L2 [limit, documented suffix retention] A home-relative diagnostic retains directory names.
+  Node: M::test_refusal_path_is_not_in_any_reply_field[home_relative]
+  Failure: test_masking.py:31; r3-private survives in warning/degradation fields as ~/r3-private.
+  Cause: src/g6/algorithm_design/step.py:43 explicitly exempts a slash after ~;
+         src/g6/context/redact.py:149-159 deliberately retains content below a masked home root.
+  991bb2d6: FAILS too.
+  Boundary: this is NOT an unmasked absolute root or a failure to call mask_paths. The test imposes
+         stronger whole-path privacy to make the remaining disclosure explicit; the documented mask
+         hides home identity, not all potentially sensitive directory names.
+
+L3 [limit, synthetic observation field] Withholding the exception does not sanitize observation fields.
+  Node: M::test_withheld_refusal_is_not_echoed_in_observation_fields
+  Failure: test_masking.py:51; r3-private remains in result.observations[0].failed_tests, while
+         the assertion on :50 confirms the refusal's own 'cannot read' diagnostic was withheld.
+  Cause: src/g6/algorithm_design/step.py:134 copies failed_tests without masking; :183 includes these
+         observations even in the isolation-refusal branch at :188.
+  Evidence: the baseline adapter supplies a synthetic absolute failed-test identity and the next
+         candidate adapter refuses isolation. The actual MCP response keeps the baseline's path.
+  991bb2d6: FAILS earlier at :50 because its diagnostic is also raw; its observation remains raw too.
+  Boundary: no production report with this synthetic absolute failed id was established. This is an
+         output-field coverage limit, not a demonstrated production host-path disclosure. It also does
+         not show that the exact withheld exception is echoed elsewhere.
+
+3. Answers to (a)-(d)
+
+(a) Ordinary fresh-acquire recovery at before_learn, after_replay and before_row passes in the prior
+    reviewer suite and repair acceptance tests; real two-live-process closes learn/replay once. Intent
+    transaction rollback and the legacy-claim migration also pass. Own dead-owner tests recover even
+    with a far-future expiry and reject a late final result. MCP reopen recovery is missing (F3).
+    Forward wall-clock expiry while a live owner is paused permits further unrecorded replay (F4).
+    No abandoned close replayed twice or lost its abandonment row in these runs. The terminal claim
+    tombstone prevents reacquisition; F4 is not evidence that another owner receives that claim.
+    Actual OS PID reuse and backward-clock effects are not established.
+
+(b) Deliberately forcing unknown with a class, indirect keyword dispatch, a star import, a lambda/walrus
+    comprehension, or a decorator does NOT evade max_attempts on beb47758: two attempts spend two,
+    and the third MCP call is refused before baseline/candidate execution. Nonlocal and match-capture
+    renames are repeats in own controls. Prior nested keyword-only, ordinary global, defaults,
+    attribute and parse-error controls pass. Known false collisions remain (F5-F7).
+    No symtable-vs-executed-source mismatch was reproduced. The production mutant bootstrap reads
+    its supplied source explicitly as UTF-8 and compiles that string (repo_tests.py:2320-2330), so a
+    coding-cookie difference alone is not evidence of such a mismatch. Real confined execution is
+    unavailable here. Byte capture / single-read acceptance passes, but usable exact grants fail as
+    F1-F2 describe. Drift's stable refusal is declared in workforce and the regenerated corpus; its
+    acceptance test passes. No unapproved replay execution on beb47758 was reproduced.
+
+(c) Ordinary loss after launch and real child hard-exit retain attempts. Prelaunch isolation refusals
+    spend zero and carry started=False/reason code, as the previous regression and repair tests show.
+    L1 demonstrates what a misbehaving trusted adapter can mislabel, not that candidate code or an
+    MCP caller can forge that classification. Unknown candidates stay bounded as above. No direct
+    ledger forgery or reachable production postlaunch refund was established.
+
+(d) UNC, extended-length Windows, forward-slash drive and absolute POSIX diagnostics in own tests
+    are masked or withheld across the whole reply. Earlier encoded-path/home-path regression controls
+    pass too. The original diagnostic is not echoed in L3; independent observation fields can retain
+    adapter-supplied paths. Home-relative suffixes remain by design (L2).
+    Every step reply in our helper is recursively checked for verified=True and completion_state=
+    verified: none occurred. Synthetic passes stay qualified-draft; refusals stay blocked-escalated.
+
+4. Unreproduced suspicions (NOT findings)
+
+- Actual PID reuse by an unrelated process, especially together with a clock rollback or a future
+  persisted expiry. No real reuse was forced. The test with a dead-owner reading and future expiry
+  passes and does not test reused-live-PID identity.
+- Simultaneous autonomous_step writers and ChainLedger's head-check/append race window. Serial
+  budgets, normal crashes and two concurrent learning closes are not proof about that window.
+- Production candidate-controlled forging of a refused-not-started row or a postlaunch isolation
+  exception. L1 requires a substituted runner and is intentionally classified as a limit.
+- A production-established absolute failed-test id like L3's fixture. No end-to-end private host-path
+  leak through that exact observation field is claimed.
+- Other reflective exec/eval forms, complicated annotation scopes and OS-level source/link races.
+  F7 establishes the one eval/locals collision only; unknown controls do not prove all scopes sound.
+
+5. Tests the sandbox stopped
+
+Own tests on both revisions, retained in cases/:
+- P::test_symlink_setup_when_permitted, test_replay.py:97: WinError 1314 creating a reviewer-owned link.
+  This is only a privilege/setup check; no symlink mutation result is claimed.
+- P::test_real_isolation_availability, test_replay.py:85: no usable AppContainer, because it cannot
+  read snapshot/src. No ACL or permission changes were attempted.
+
+Prior-review regression evidence on beb47758:
+- tests/_review_wlearnr1_cases/test_learning_review.py::test_replay_requires_the_exact_content_a_person_allowed
+  [native-matching_digest], line 91: WinError 5 creating native TemporaryDirectory replay scratch.
+  The ordinary-permissions counterpart passes. Ordinary mkdir fixtures do not establish confinement.
+- tests/_review_wlearnr1_cases/test_step_review.py::test_real_boundary_available, line 149:
+  same unavailable AppContainer read boundary.
+- tests/_review_wlearnr2_cases/test_learning_review2.py::test_changed_symlink_target_never_replays_under_the_original_grant,
+  line 75: WinError 1314.
+- tests/_review_wlearnr2_cases/test_learning_review2.py::test_real_isolation_backend, line 151:
+  same unavailable AppContainer read boundary.
+
+Final tracked-tree checks: git diff --exit-code, git diff --check and git status --short are clean.
+Review artifacts are ignored by the repository's tests/_review_*/ exclude; they remain on disk here.
+No stated lane-base or platform limitation is counted as a finding.
