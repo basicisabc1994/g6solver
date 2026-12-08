@@ -164,8 +164,10 @@ def test_gap_default_has_no_independent_extra_command(lean):
                         "  | .caller_export => .notEstablished .noCheck\n"
                         "  | .calibration   => .discharged .tested ev_calibration\n")
     path = save_case("default_inventory_repaired", text, {
-        "verdict": "refused", "reason_code": "G6_E_CERTIFICATE_LAYOUT",
-        "basis": "Extra Inhabited instance outside the fixed generated layout (format layout ownership rule).",
+        # LEAD NOTE 2026-12-08 (review 3 finding 3): the restored text is the valid source byte for byte, so the
+        # format prescribes acceptance; the earlier refusal verdict described the pre-repair instance.
+        "verdict": "accepted", "reason_code": "",
+        "basis": "Restoring the omitted branch and removing the catch-all arm yields the valid source.",
     })
     actual = checked(lean, path)
     baseline = json.loads((GOLDEN / "valid/expected.json").read_bytes())["axioms"]
