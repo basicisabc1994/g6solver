@@ -2526,9 +2526,12 @@ def test_a_prompt_while_a_loop_runs_arms_nothing_and_moves_nothing(world, monkey
     prompted(world, "fix double")
     world.edit()
     stopped(world)
-    before = (hook.folder("s1") / "task.json").read_text(encoding="utf-8")
+    before = json.loads((hook.folder("s1") / "task.json").read_text(encoding="utf-8"))
     prompted(world, "and one more thing")
-    assert (hook.folder("s1") / "task.json").read_text(encoding="utf-8") == before
+    # LEAD NOTE 2026-12-08 (follow-up repair 2, ruling 5): only a same-prompt retry skips accumulation, started run or
+    # not, so a different prompt joins the unfinished task; nothing else in the task record moves.
+    after = json.loads((hook.folder("s1") / "task.json").read_text(encoding="utf-8"))
+    assert after == {**before, "task": before["task"] + "\n\nand one more thing"}
 
 def test_a_review_that_failed_read_nothing_so_the_next_prompt_may_review_the_same_patch(world, monkeypatch):
     Reviewed(monkeypatch)
