@@ -386,7 +386,7 @@ def _events(frame, assessment: dict, text: str, read: dict | None, stop, artifac
     decided = decide(session_state(view), confidence, outcome,
                      admitted=_admitted(boundary, "uncertainty", artifact, family),
                      used=_load(stop[0]).get("used", 0) if stop is not None else 0,
-                     continuable=stop is not None and _continuable(stop[0]))
+                     continuable=stop is not None and _continuable(stop[0]), candidates=candidates)
     links = dict(competence_event=competence.event_id, confidence_event=confidence_event, self_view_event=viewed)
     if stop is None or not review or not review["event"]:
         control_data.write_decision(boundary, dict(decided, extra_continuations=0), **links)
@@ -402,14 +402,18 @@ def _events(frame, assessment: dict, text: str, read: dict | None, stop, artifac
                     "pre_checkpoint": review["checkpoint"]})
 
 
-def decide(state: dict, confidence, outcome: str, *, admitted=None, used: int = 0, continuable: bool = False) -> dict:
+def decide(state: dict, confidence, outcome: str, *, admitted=None, used: int = 0, continuable: bool = False,
+           candidates=()) -> dict:
     """The threshold's decision from a session state (``session_state`` of the self-view, or the same three values
-    read one by one from the events: the result is the same), the confidence and the review's outcome."""
-    from g6.harness import question_transport
+    read one by one from the events: the result is the same), the confidence and the review's outcome.
+    An ask needs both a mounted transport and a candidate the shared selector can choose."""
+    from g6.harness import behaviour_question, question_transport
 
     contradiction = state["contradiction"] or outcome in ("defect_detected", "test_integrity_compromised")
+    # The selector only ranks supplied candidates. A failed check never supplies a question by itself.
+    sendable = question_transport.mounted() is not None and behaviour_question.select(candidates)[0] is not None
     decided = control_data.decision(confidence, state["outside_scope"], contradiction, admitted=admitted is not None,
-                                    transport=question_transport.mounted() is not None, used=used,
+                                    transport=sendable, used=used,
                                     continuable=continuable)
     if admitted is not None:
         decided["calibration_sha256"] = admitted.calibration_sha256

@@ -307,9 +307,10 @@ another model family than the session's client is not recorded and admits nothin
 where `advice` says `slow`: a measured confidence under 0.80, a change outside the demonstrated scope, or a
 contradiction (an open finding, or a review that found a defect or an integrity problem). An installation with
 nothing measured has an unknown scope, which is not "outside". With an admission, where the threshold is not met
-the action is `proceed`; where it is met the action is `ask` when a scripted transport is mounted and `defer`
-otherwise, and `completion_loop.advance` continues the stop once, as one of the loop's own repairs; the next
-decision is `cannot_complete` and the stop ends. The decision's `continuable` input includes blocking and the loop's
+the action is `proceed`; where it is met the action is `ask` when a scripted transport is mounted and
+`behaviour_question.select` returns a candidate, and `defer` otherwise. `completion_loop.advance` continues the
+stop once, as one of the loop's own repairs; the next decision is `cannot_complete` and the stop ends.
+The decision's `continuable` input includes blocking and the loop's
 remaining repair allowance. At the threshold, no available continuation means `cannot_complete` immediately, with
 `extra_continuations: 0`. A Stop decision stays pending under its producing `review_invoked` event id until that step
 returns; only that step can consume it. A failed step expires its pending decision and records zero continuations.
@@ -322,14 +323,16 @@ a stop to deliver the summary: it is delivered only inside a block G6 already ma
 (`question_transport.mount`); none is mounted by any setting, tool or file. A session has three question slots,
 counted in its folder: a repeat, a `not_stated` reply, a late reply (over 10 seconds), an error and an unavailable
 transport each use one, a continuation resets nothing, and a fourth dispatch records `cap_refused` and sends
-nothing. `question_dispatched` is written before the send, `question_received` after it, and `answer_checkpoint`
+nothing. The transport runs on a daemon worker joined only until the 10-second deadline. A timeout records an
+`error` with its slot spent and releases the Stop session lock; a late worker reply cannot publish an answer.
+`question_dispatched` is written before the send, `question_received` after it, and `answer_checkpoint`
 at the next review with the checkpoints before the question and after the answer. `ask_selected` sends the
 question that `behaviour_question.select` picks, the same selection `g6_confirm_behaviour` uses, as plain text. An
 admitted Stop ask carries the current review's differential instances and owned probe activities into that selection.
-No selectable candidate means no send and no question slot spent; no fallback question or competing outcomes are
-invented. The one-step continuation still lets the author supply what is missing. The pre-answer checkpoint is a
-fresh tree reading when asking, and the post-answer checkpoint is a fresh tree reading at the first review after
-the answer. The asking Stop's own `resumed` binding is never used as the post-answer reading. An
+No selectable candidate means a recorded `defer`, no dispatch and no question slot spent; no fallback question or
+competing outcomes are invented. The one-step continuation still lets the author supply what is missing. The
+pre-answer checkpoint is a fresh tree reading when asking, and the post-answer checkpoint is a fresh tree reading at
+the first review after the answer. The asking Stop's own `resumed` binding is never used as the post-answer reading. An
 answer is inert bytes kept under their own digest: it is never a person's confirmation, never an expectation the
 review enforces, and nothing reaches the question store or a learning store from it. No path here opens a dialog.
 

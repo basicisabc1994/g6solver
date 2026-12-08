@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -97,7 +98,8 @@ def _hex(value: str) -> bool:
 def dispatch(boundary, folder, question: str, *, candidate_event: str, pre_checkpoint_sha256: str,
              clock=time.monotonic) -> Dispatch:
     """Use one slot and send ``question`` through the mounted transport, recording ``question_dispatched`` before the
-    send and ``question_received`` after it. With no transport: ``unavailable``, and nothing is sent anywhere."""
+    send and ``question_received`` after it. Wait at most ``MAX_SECONDS`` on the worker; a timeout spends the slot
+    and records an error. A late worker cannot publish its reply. With no transport: ``unavailable``, no send."""
     from g6.harness import session_frame
 
     folder = Path(folder)
@@ -117,11 +119,27 @@ def dispatch(boundary, folder, question: str, *, candidate_event: str, pre_check
     began = clock()
     reply = Reply("unavailable")
     if transport is not None:
+        # Only the waiting thread owns the ledger and events. A late worker may return, but cannot publish an answer.
+        replies = []
+        binding = digest_binding(boundary, ordinal)
+
+        def ask():
+            try:
+                replies.append(transport.ask(question, binding))
+            except Exception:  # noqa: BLE001 - a failing transport leaves an error and its slot stays used
+                replies.append(Reply("error"))
+
+        reply = Reply("error")
         try:
-            reply = transport.ask(question, digest_binding(boundary, ordinal))
+            deadline = time.monotonic() + MAX_SECONDS
+            worker = threading.Thread(target=ask, daemon=True)
+            worker.start()
+            worker.join(max(0.0, deadline - time.monotonic()))
+            if not worker.is_alive() and replies:
+                reply = replies[0]
             if not isinstance(reply, Reply) or reply.result not in RESULTS or not isinstance(reply.answer, bytes):
                 reply = Reply("error")
-        except Exception:  # noqa: BLE001 - a failing transport is an error result; its slot stays used
+        except Exception:  # noqa: BLE001 - a worker that cannot start or join is also an error result
             reply = Reply("error")
     seconds = max(0.0, clock() - began)
     if seconds > MAX_SECONDS or len(reply.answer) > MAX_ANSWER_BYTES:   # late or oversized: the slot is spent, no answer

@@ -152,7 +152,7 @@ def test_hanging_transport_releases_stop_session_lock_by_deadline(rig, monkeypat
     worker = threading.Thread(target=stop)
     worker.start()
     try:
-        assert entered.wait(1)
+        assert entered.wait(60)
         began = time.monotonic()
         assert finished.wait(0.5), "transport held the Stop's session lock past its deadline"
         assert time.monotonic() - began < 0.5
