@@ -56,8 +56,11 @@ def retained_repo(monkeypatch, tmp_path):
     return SimpleNamespace(repo=tmp_path, files=["calc.py"], base_commit="b" * 40)
 
 
+# LEAD NOTE 2026-12-09 (w3b fu r1, ruling 1: stale needs import-system evidence): a bare legacy 'cannot import
+# name' with no module or origin is check_error (was stale); repository-stale keeps stale, from a real per-tree
+# runner collection (below).
 @pytest.mark.parametrize("failure,expected", [
-    ("repository", "stale"), ("legacy_short", "stale"),
+    ("repository", "stale"), ("legacy_short", "check_error"),
     ("missing_package", "check_error"), ("package_import", "check_error"),
     ("guarded", "check_error"), ("access", "check_error"), ("timed_out", "check_error"),
 ])
@@ -78,10 +81,34 @@ def test_two_tree_noncollection_keeps_repository_and_environment_distinct(monkey
            "guarded": "ImportError: cannot import name 'added' from 'calc'",
            "access": "PermissionError: refused", "timed_out": "time limit"}[failure]
     calls = []
+    # LEAD NOTE 2026-12-09 (w3b fu r1, ruling 1: stale needs import-system evidence): the repository case gets its
+    # verdict from the runner's own collection on each tree it ran (the base tree and the patch tree), not a label.
+    trees = {}
+    if failure == "repository":
+        import xml.etree.ElementTree as ET
+        from g6.workforce import repo_tests
+        for side, name in ((True, "lead-base-tree"), (False, "lead-patch-tree")):
+            tree = change.repo / name
+            tree.mkdir()
+            (tree / "calc.py").write_text("def existing():\n    return 1\n", encoding="utf-8")
+            trees[side] = tree
+
+    def verdict(at_base):
+        if failure == "timed_out":
+            return "timed_out"
+        if failure != "repository":
+            return "collection_error"
+        tree = trees[at_base]
+        suite = ET.Element("testsuite")
+        case = ET.SubElement(suite, "testcase", classname="", name=node.partition("::")[0])
+        ET.SubElement(case, "error", message="collection failure").text = why
+        junit = tree / "lead-junit.xml"
+        ET.ElementTree(suite).write(junit, encoding="utf-8")
+        return repo_tests._judge(2, repo_tests._counts(junit, tree, (tree, tree / "src")), "", [])
 
     def run(*args, at_base, **kwargs):
         calls.append(at_base)
-        return {**report(FAILED), "verdict": "timed_out" if failure == "timed_out" else "collection_error",
+        return {**report(FAILED), "verdict": verdict(at_base),
                 "test_outcomes": {}, "collected_ids": [], "failed_ids": [], "completed": False,
                 "failure_messages": {node.partition("::")[0]: why},
                 **({"missing_modules": ["external_dependency"]} if failure == "missing_package" else {}),

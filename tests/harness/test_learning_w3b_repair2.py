@@ -62,8 +62,10 @@ def test_retained_staleness_keeps_the_lane_base_exceptions(monkeypatch, tmp_path
     assert calls == [True, False]
     assert [run["on"] for run in activity["runs"]] == ["base commit", "patch"]
     if case == "neither_collects":
-        assert activity["result"] == "stale", activity
-        assert done.outcomes == [] and done.defects == []
+        # LEAD NOTE 2026-12-09 (w3b fu r1, ruling 1: stale needs import-system evidence): a bare 'cannot import
+        # name' on both trees carries no import-system evidence: check_error with its one outcome (was stale).
+        assert activity["result"] == "check_error", activity
+        assert len(done.outcomes) == 1 and done.outcomes[0][4] == "check_error" and done.defects == []
     else:
         assert activity["result"] == "fails_on_base_too", activity
         assert len(done.outcomes) == 1
