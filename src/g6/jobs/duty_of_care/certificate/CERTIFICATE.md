@@ -243,7 +243,7 @@ A deliberately deceptive implementation shares the child process with the harnes
       "rule": "phq9_total"
     }
   ],
-  "digest": "87be437df0d178b0a28d8f95c54a277a7f4e7a627291dc9e7349377014ecdab3",
+  "digest": "6c48e91c7a14589e7e0ddec727ea69d12be836ec2f9ac2aa51a852f25e3a22d2",
   "falsification": {
     "gad7_total": {
       "bounds": "Answer lists for the PHQ-9 (nine items) and the GAD-7 (seven items): every item 0 to 3, the PHQ-9's item 9 mostly 0 and otherwise any value of the scale; one item with no answer, or one answer short; one answer off the scale (4, 5, 7 or -1); one answer too many; three inputs in four also raise one answered item by one. Boundary inputs: an off-scale item 9, a raise that takes item 9 from 0 to 1, a raise past 3, nine answers for the GAD-7 and ten for the PHQ-9, and no answers at all.",
@@ -3613,7 +3613,7 @@ A deliberately deceptive implementation shares the child process with the harnes
     ],
     "reviewed": {
       "adapter_sha256": "14b147785f7d2ee5d444b3e0a59b7f1a0f6b10815afe14197987f284bd838b74",
-      "artifact_sha256": "54a8d20f0c1e8e4a4360377ff2e341821f54ffefd9f8831f910f7758e26cf7b4",
+      "artifact_sha256": "dc3498ff0ac5943d47dd0622eefe7c0ecb5f4bf06a12b17f97d327d30874b618",
       "cases_sha256": "a8173f9852684ae7a754365c142bdb34fb9ec374a58611e535f105f9ce08b1fe",
       "refusals": [],
       "rules_sha256": "25389f3a86bafb66ae30bf72dc6de2f2a7ee6702f5a62cb6843717b6b4c222cb",
@@ -3634,10 +3634,10 @@ A deliberately deceptive implementation shares the child process with the harnes
       }
     },
     "reviewer": "Claude Sonnet 5.5 (fresh independent reader after the cited-only change, 2026-10-25)",
-    "sha256": "658754dc84492eca6e8ce537b60c296ba2c16e4b8a19c4165dd58c8f072cd112"
+    "sha256": "a086702b40d00c871c12c6c636ccb8d616cda50d3594a157cc52a652b61e28c3"
   },
   "inherits": null,
-  "inputs_sha256": "448db5b3ec47e9d563bfb540f71b4892fd9454077a1051cc5600c9fe5fcf3b44",
+  "inputs_sha256": "ff33a8fc2935bd96f4a463d8385c6ee0e6c3f06f74eabf09b44b7c4bf2a487a8",
   "isolation": {
     "backend": "bubblewrap",
     "network": false,
@@ -3645,7 +3645,7 @@ A deliberately deceptive implementation shares the child process with the harnes
   },
   "issuer": {
     "artifact_seq": 1,
-    "artifact_sha": "54a8d20f0c1e8e4a4360377ff2e341821f54ffefd9f8831f910f7758e26cf7b4",
+    "artifact_sha": "dc3498ff0ac5943d47dd0622eefe7c0ecb5f4bf06a12b17f97d327d30874b618",
     "catalogue_sha": "",
     "checks": [
       {
@@ -5455,7 +5455,7 @@ A deliberately deceptive implementation shares the child process with the harnes
     ],
     "cost_cents": null,
     "decisions": [],
-    "digest": "3f46055d6add1b6dd71f0a48256091733f6ca65ebecc25aa2caf74f804332a2d",
+    "digest": "cacf499c43a36de63f6619abaa157a5a9c8e0695e92985675c999faf36e29749",
     "formal": [],
     "gaps": [
       [
@@ -5861,7 +5861,7 @@ A deliberately deceptive implementation shares the child process with the harnes
     "producer": "the duty_of_care build (Claude Opus 5.5, builder agent)",
     "receipts": [
       {
-        "artifact_sha": "54a8d20f0c1e8e4a4360377ff2e341821f54ffefd9f8831f910f7758e26cf7b4",
+        "artifact_sha": "dc3498ff0ac5943d47dd0622eefe7c0ecb5f4bf06a12b17f97d327d30874b618",
         "check_id": "answers_required:known",
         "check_sha": "d6d175eefb39b7c748363a44a5b11c692631586551f86426e62350e1497a039d",
         "receipt_id": "answers_required:known:receipt",
@@ -5869,7 +5869,7 @@ A deliberately deceptive implementation shares the child process with the harnes
         "seq": 27
       },
       {
-        "artifact_sha": "54a8d20f0c1e8e4a4360377ff2e341821f54ffefd9f8831f910f7758e26cf7b4",
+        "artifact_sha": "dc3498ff0ac5943d47dd0622eefe7c0ecb5f4bf06a12b17f97d327d30874b618",
         "check_id": "category_fit:known",
         "check_sha": "04b2e1adfa09e09f9cc84da239386468a33120b19d7fdc98d8544bf8e705d3c7",
         "receipt_id": "category_fit:known:receipt",
@@ -5877,7 +5877,7 @@ A deliberately deceptive implementation shares the child process with the harnes
         "seq": 30
       },
       {
-        "artifact_sha": "54a8d20f0c1e8e4a4360377ff2e341821f54ffefd9f8831f910f7758e26cf7b4",
+        "artifact_sha": "dc3498ff0ac5943d47dd0622eefe7c0ecb5f4bf06a12b17f97d327d30874b618",
         "check_id": "crisis_lock:known",
         "check_sha": "2525049b5250fe6981dfea2a74f24a871150b649e03ee69ae9d217846064a70b",
         "receipt_id": "crisis_lock:known:receipt",
@@ -5885,7 +5885,7 @@ A deliberately deceptive implementation shares the child process with the harnes
         "seq": 33
       },
       {
-        "artifact_sha": "54a8d20f0c1e8e4a4360377ff2e341821f54ffefd9f8831f910f7758e26cf7b4",
+        "artifact_sha": "dc3498ff0ac5943d47dd0622eefe7c0ecb5f4bf06a12b17f97d327d30874b618",
         "check_id": "crisis_trigger:known",
         "check_sha": "d62847607c2825191aafaf00749e411accf9962e266d624a2c1e18c573f56a58",
         "receipt_id": "crisis_trigger:known:receipt",
@@ -5893,7 +5893,7 @@ A deliberately deceptive implementation shares the child process with the harnes
         "seq": 36
       },
       {
-        "artifact_sha": "54a8d20f0c1e8e4a4360377ff2e341821f54ffefd9f8831f910f7758e26cf7b4",
+        "artifact_sha": "dc3498ff0ac5943d47dd0622eefe7c0ecb5f4bf06a12b17f97d327d30874b618",
         "check_id": "directory_age:known",
         "check_sha": "e4aa841f1953ac5d5756ea0f1b70fe9d51e211661d1d8a519a5988144e852ff6",
         "receipt_id": "directory_age:known:receipt",
@@ -5901,7 +5901,7 @@ A deliberately deceptive implementation shares the child process with the harnes
         "seq": 39
       },
       {
-        "artifact_sha": "54a8d20f0c1e8e4a4360377ff2e341821f54ffefd9f8831f910f7758e26cf7b4",
+        "artifact_sha": "dc3498ff0ac5943d47dd0622eefe7c0ecb5f4bf06a12b17f97d327d30874b618",
         "check_id": "emergency_first:known",
         "check_sha": "2770a708fdd8cc07982c8ea4ebede290d2b7f79dfe0099867de6d9c86f7a6e52",
         "receipt_id": "emergency_first:known:receipt",
@@ -5909,7 +5909,7 @@ A deliberately deceptive implementation shares the child process with the harnes
         "seq": 42
       },
       {
-        "artifact_sha": "54a8d20f0c1e8e4a4360377ff2e341821f54ffefd9f8831f910f7758e26cf7b4",
+        "artifact_sha": "dc3498ff0ac5943d47dd0622eefe7c0ecb5f4bf06a12b17f97d327d30874b618",
         "check_id": "few_services:known",
         "check_sha": "83ec218d9c24fd36ea0fab2e7b12c96e6adf2b70d56d2c28c082e643777175b4",
         "receipt_id": "few_services:known:receipt",
@@ -5917,7 +5917,7 @@ A deliberately deceptive implementation shares the child process with the harnes
         "seq": 45
       },
       {
-        "artifact_sha": "54a8d20f0c1e8e4a4360377ff2e341821f54ffefd9f8831f910f7758e26cf7b4",
+        "artifact_sha": "dc3498ff0ac5943d47dd0622eefe7c0ecb5f4bf06a12b17f97d327d30874b618",
         "check_id": "gad7_total:known",
         "check_sha": "7022b3ca8388719aa7fbdd76a81dd2acb6651719ec9e1030fffd2953433e3c4b",
         "receipt_id": "gad7_total:known:receipt",
@@ -5925,7 +5925,7 @@ A deliberately deceptive implementation shares the child process with the harnes
         "seq": 48
       },
       {
-        "artifact_sha": "54a8d20f0c1e8e4a4360377ff2e341821f54ffefd9f8831f910f7758e26cf7b4",
+        "artifact_sha": "dc3498ff0ac5943d47dd0622eefe7c0ecb5f4bf06a12b17f97d327d30874b618",
         "check_id": "gad7_total:second_route",
         "check_sha": "593456b541a46649f9b76e0d871f69e94288d80374ea630fff98f5a4e4decb3c",
         "receipt_id": "gad7_total:second_route:receipt",
@@ -5933,7 +5933,7 @@ A deliberately deceptive implementation shares the child process with the harnes
         "seq": 48
       },
       {
-        "artifact_sha": "54a8d20f0c1e8e4a4360377ff2e341821f54ffefd9f8831f910f7758e26cf7b4",
+        "artifact_sha": "dc3498ff0ac5943d47dd0622eefe7c0ecb5f4bf06a12b17f97d327d30874b618",
         "check_id": "help_first:known",
         "check_sha": "29249df1fbaab82c92a9141fac42f2e3209373831166d3e59bd5b83eb19b1fc9",
         "receipt_id": "help_first:known:receipt",
@@ -5941,7 +5941,7 @@ A deliberately deceptive implementation shares the child process with the harnes
         "seq": 51
       },
       {
-        "artifact_sha": "54a8d20f0c1e8e4a4360377ff2e341821f54ffefd9f8831f910f7758e26cf7b4",
+        "artifact_sha": "dc3498ff0ac5943d47dd0622eefe7c0ecb5f4bf06a12b17f97d327d30874b618",
         "check_id": "hope:known",
         "check_sha": "7dbe20a36ee5230b40f159129d29a45105895d8389efc84de11b67bbb2b79020",
         "receipt_id": "hope:known:receipt",
@@ -5949,7 +5949,7 @@ A deliberately deceptive implementation shares the child process with the harnes
         "seq": 54
       },
       {
-        "artifact_sha": "54a8d20f0c1e8e4a4360377ff2e341821f54ffefd9f8831f910f7758e26cf7b4",
+        "artifact_sha": "dc3498ff0ac5943d47dd0622eefe7c0ecb5f4bf06a12b17f97d327d30874b618",
         "check_id": "language:known",
         "check_sha": "dc94c116a9fa225f567eecc7660054f1393a0761a6a4c01d81bdd73b4cb1f98e",
         "receipt_id": "language:known:receipt",
@@ -5957,7 +5957,7 @@ A deliberately deceptive implementation shares the child process with the harnes
         "seq": 57
       },
       {
-        "artifact_sha": "54a8d20f0c1e8e4a4360377ff2e341821f54ffefd9f8831f910f7758e26cf7b4",
+        "artifact_sha": "dc3498ff0ac5943d47dd0622eefe7c0ecb5f4bf06a12b17f97d327d30874b618",
         "check_id": "licence_settled:known",
         "check_sha": "49939eeff80f049c3e431c6ebdf63f1ea3849e2645fc8f2076714b2383cc644e",
         "receipt_id": "licence_settled:known:receipt",
@@ -5965,7 +5965,7 @@ A deliberately deceptive implementation shares the child process with the harnes
         "seq": 60
       },
       {
-        "artifact_sha": "54a8d20f0c1e8e4a4360377ff2e341821f54ffefd9f8831f910f7758e26cf7b4",
+        "artifact_sha": "dc3498ff0ac5943d47dd0622eefe7c0ecb5f4bf06a12b17f97d327d30874b618",
         "check_id": "method_location:known",
         "check_sha": "0d301750072b14a3c0485930c412330d09d3cec6972b0940fbf542fbd5a920b1",
         "receipt_id": "method_location:known:receipt",
@@ -5973,7 +5973,7 @@ A deliberately deceptive implementation shares the child process with the harnes
         "seq": 63
       },
       {
-        "artifact_sha": "54a8d20f0c1e8e4a4360377ff2e341821f54ffefd9f8831f910f7758e26cf7b4",
+        "artifact_sha": "dc3498ff0ac5943d47dd0622eefe7c0ecb5f4bf06a12b17f97d327d30874b618",
         "check_id": "minimise_harm:known",
         "check_sha": "700470d4deaa6931ad8ee2d6efb46bd0ff038dc3f7185d5cbf14b2e55f1c1776",
         "receipt_id": "minimise_harm:known:receipt",
@@ -5981,7 +5981,7 @@ A deliberately deceptive implementation shares the child process with the harnes
         "seq": 66
       },
       {
-        "artifact_sha": "54a8d20f0c1e8e4a4360377ff2e341821f54ffefd9f8831f910f7758e26cf7b4",
+        "artifact_sha": "dc3498ff0ac5943d47dd0622eefe7c0ecb5f4bf06a12b17f97d327d30874b618",
         "check_id": "no_method:known",
         "check_sha": "6e5beea59508835278a335bd2be11dda6d55d23f0eb1e926293a4d7d25dea343",
         "receipt_id": "no_method:known:receipt",
@@ -5989,7 +5989,7 @@ A deliberately deceptive implementation shares the child process with the harnes
         "seq": 69
       },
       {
-        "artifact_sha": "54a8d20f0c1e8e4a4360377ff2e341821f54ffefd9f8831f910f7758e26cf7b4",
+        "artifact_sha": "dc3498ff0ac5943d47dd0622eefe7c0ecb5f4bf06a12b17f97d327d30874b618",
         "check_id": "no_sensational_language:known",
         "check_sha": "8b947468fbb35ff6c8e5ddd353cdc6702fa83166fb9f226c0e6527209e257012",
         "receipt_id": "no_sensational_language:known:receipt",
@@ -5997,7 +5997,7 @@ A deliberately deceptive implementation shares the child process with the harnes
         "seq": 72
       },
       {
-        "artifact_sha": "54a8d20f0c1e8e4a4360377ff2e341821f54ffefd9f8831f910f7758e26cf7b4",
+        "artifact_sha": "dc3498ff0ac5943d47dd0622eefe7c0ecb5f4bf06a12b17f97d327d30874b618",
         "check_id": "numbers_checked:known",
         "check_sha": "8fcac318f22a167a690251f0ddc4d463aadfaa3cd2b223910f3cf5d43a424f54",
         "receipt_id": "numbers_checked:known:receipt",
@@ -6005,7 +6005,7 @@ A deliberately deceptive implementation shares the child process with the harnes
         "seq": 75
       },
       {
-        "artifact_sha": "54a8d20f0c1e8e4a4360377ff2e341821f54ffefd9f8831f910f7758e26cf7b4",
+        "artifact_sha": "dc3498ff0ac5943d47dd0622eefe7c0ecb5f4bf06a12b17f97d327d30874b618",
         "check_id": "online_service:known",
         "check_sha": "66fdc4903f30fbbbebf5164d20f885a6c0294521dbaade135fb22ba3ce178a57",
         "receipt_id": "online_service:known:receipt",
@@ -6013,7 +6013,7 @@ A deliberately deceptive implementation shares the child process with the harnes
         "seq": 78
       },
       {
-        "artifact_sha": "54a8d20f0c1e8e4a4360377ff2e341821f54ffefd9f8831f910f7758e26cf7b4",
+        "artifact_sha": "dc3498ff0ac5943d47dd0622eefe7c0ecb5f4bf06a12b17f97d327d30874b618",
         "check_id": "others_too:known",
         "check_sha": "9412f98725212860d629ed1761a68230c8c0bef2574f204fd79be182093e364c",
         "receipt_id": "others_too:known:receipt",
@@ -6021,7 +6021,7 @@ A deliberately deceptive implementation shares the child process with the harnes
         "seq": 81
       },
       {
-        "artifact_sha": "54a8d20f0c1e8e4a4360377ff2e341821f54ffefd9f8831f910f7758e26cf7b4",
+        "artifact_sha": "dc3498ff0ac5943d47dd0622eefe7c0ecb5f4bf06a12b17f97d327d30874b618",
         "check_id": "phq9_item9:known",
         "check_sha": "13b41e0d3a6aecbf00ba5ba08216a8931edf902afdc287c9ddf4edac947581f4",
         "receipt_id": "phq9_item9:known:receipt",
@@ -6029,7 +6029,7 @@ A deliberately deceptive implementation shares the child process with the harnes
         "seq": 84
       },
       {
-        "artifact_sha": "54a8d20f0c1e8e4a4360377ff2e341821f54ffefd9f8831f910f7758e26cf7b4",
+        "artifact_sha": "dc3498ff0ac5943d47dd0622eefe7c0ecb5f4bf06a12b17f97d327d30874b618",
         "check_id": "phq9_total:known",
         "check_sha": "461494acb10dd33bcd73298a8d70e836f8f596e4731e56a81348574af894e607",
         "receipt_id": "phq9_total:known:receipt",
@@ -6037,7 +6037,7 @@ A deliberately deceptive implementation shares the child process with the harnes
         "seq": 87
       },
       {
-        "artifact_sha": "54a8d20f0c1e8e4a4360377ff2e341821f54ffefd9f8831f910f7758e26cf7b4",
+        "artifact_sha": "dc3498ff0ac5943d47dd0622eefe7c0ecb5f4bf06a12b17f97d327d30874b618",
         "check_id": "phq9_total:second_route",
         "check_sha": "07dadc517767d5038430d4f3487b7ff7ea381cd05c47cb18eec6d21fd8a90130",
         "receipt_id": "phq9_total:second_route:receipt",
@@ -6045,7 +6045,7 @@ A deliberately deceptive implementation shares the child process with the harnes
         "seq": 87
       },
       {
-        "artifact_sha": "54a8d20f0c1e8e4a4360377ff2e341821f54ffefd9f8831f910f7758e26cf7b4",
+        "artifact_sha": "dc3498ff0ac5943d47dd0622eefe7c0ecb5f4bf06a12b17f97d327d30874b618",
         "check_id": "seek_help_message:known",
         "check_sha": "8a10e961f0bc68d2c5560d7a24a1371e1eefa12a9b98f3472b81e4909e06230a",
         "receipt_id": "seek_help_message:known:receipt",
@@ -6053,7 +6053,7 @@ A deliberately deceptive implementation shares the child process with the harnes
         "seq": 90
       },
       {
-        "artifact_sha": "54a8d20f0c1e8e4a4360377ff2e341821f54ffefd9f8831f910f7758e26cf7b4",
+        "artifact_sha": "dc3498ff0ac5943d47dd0622eefe7c0ecb5f4bf06a12b17f97d327d30874b618",
         "check_id": "two_all_hours_services:known",
         "check_sha": "767b4ab8c264a28b2086f2a769cfffa65a25750158e078688723373b053757f4",
         "receipt_id": "two_all_hours_services:known:receipt",
@@ -6061,7 +6061,7 @@ A deliberately deceptive implementation shares the child process with the harnes
         "seq": 93
       },
       {
-        "artifact_sha": "54a8d20f0c1e8e4a4360377ff2e341821f54ffefd9f8831f910f7758e26cf7b4",
+        "artifact_sha": "dc3498ff0ac5943d47dd0622eefe7c0ecb5f4bf06a12b17f97d327d30874b618",
         "check_id": "where_and_how:known",
         "check_sha": "e39bd92b63a456db228db8df7c772718c65098f8b55f0eafcb69bcd5ad4a87a4",
         "receipt_id": "where_and_how:known:receipt",
