@@ -208,7 +208,7 @@ def _queue_join(session: Path, asked: dict, task: str, sequence: int) -> None:
         _join_write(session / 'prompt_pending.json', pending)
 
 
-def _prepare_joins(event: dict, session: Path, *, prompt: str | None = None) -> bool:
+def _prepare_joins(event: dict, session: Path) -> bool:
     """Drain accepted prompts before dispatch, under prompt then step locks.
 
     task.json carries the applied ticket in the same write as the joined task.
@@ -222,11 +222,9 @@ def _prepare_joins(event: dict, session: Path, *, prompt: str | None = None) -> 
     if not (session / 'task.json').exists():
         return True
     pending = _pending_joins(session)
-    if pending or prompt is not None:
-        # _again writes the route before moving task.json. Recover that switch
-        # first, including an interrupted legacy task/checksum projection. Only
-        # the incoming prompt or a retained pending input can admit recovery.
-        _resume_prompt_handoff(event, session, pending[0]['prompt'] if pending else prompt)
+    # The checked route is itself the accepted switch intent. Recover it even
+    # on Stop with no pending input, before a different prompt can replace it.
+    _resume_prompt_handoff(event, session)
     while True:
         asked = _task(session)
         run = current(event['session_id'], asked)
@@ -427,7 +425,8 @@ def _retire_prompt_handoffs(event: dict, sequence: int, *, prompt: str | None = 
         for one in handoffs:
             if ('produced_sequence' not in one or one['produced_sequence'] > _HOOK_ORDER_LIMIT
                     or one['produced_sequence'] >= sequence
-                    or one.get('produced_for') == prompt or not one.get('produced_digest')):
+                    or (prompt is not None and one.get('produced_for') == prompt)
+                    or not one.get('produced_digest')):
                 retained.append(one)
                 continue
             previous = one['previous']
@@ -448,7 +447,7 @@ def _retire_prompt_handoffs(event: dict, sequence: int, *, prompt: str | None = 
             _write_prompt_handoffs(session, retained)
 
 
-def _resume_prompt_handoff(event: dict, session: Path, task: str) -> tuple[dict, dict] | None:
+def _resume_prompt_handoff(event: dict, session: Path) -> tuple[dict, dict] | None:
     """Recover the latest switch without dropping any earlier undelivered route."""
     from g6.harness import completion_loop as loop
 
@@ -465,8 +464,6 @@ def _resume_prompt_handoff(event: dict, session: Path, task: str) -> tuple[dict,
     except ValueError:
         asked = None  # Only the checked handoff may recover an interrupted switch.
     if asked is not None and asked not in (previous, fresh):
-        return None
-    if asked != fresh and handoff['incoming'] != loop._task_binding(here[0], task, here[1]):
         return None
     prior_run = current(event['session_id'], previous)
     binding = loop._task_binding(previous['repo'], previous['task'], previous['base'])
@@ -761,16 +758,24 @@ def on_prompt(event: dict, *, client: str = "claude") -> dict:
     # Context construction and every exit handler succeeded. Keep the routes
     # through this return; only a later event may retire the produced reply.
     if delivered:
-        with _one_prompt(session):
-            handoffs = _prompt_handoffs(session)
-            produced_sequence = _hook_sequence(event)
-            for handoff in handoffs:
-                for carried, digest in delivered:
-                    if handoff == carried:
-                        handoff['produced_for'] = task
-                        handoff['produced_sequence'] = produced_sequence
-                        handoff['produced_digest'] = digest
-            _write_prompt_handoffs(session, handoffs)
+        from g6.workspace._envelope import BUSY as WORKSPACE_BUSY, WorkspaceRefused
+
+        try:
+            with _one_prompt(session):
+                handoffs = _prompt_handoffs(session)
+                produced_sequence = _hook_sequence(event)
+                for handoff in handoffs:
+                    for carried, digest in delivered:
+                        if handoff == carried:
+                            handoff['produced_for'] = task
+                            handoff['produced_sequence'] = produced_sequence
+                            handoff['produced_digest'] = digest
+                _write_prompt_handoffs(session, handoffs)
+        except WorkspaceRefused as exc:
+            if exc.code != WORKSPACE_BUSY:
+                raise
+            # Dispatch already prepared context and did durable work. Keep its
+            # reply; without a produced receipt the routes remain owed.
     return result
 
 
@@ -778,8 +783,8 @@ def _prompt_dispatch(event, session, task, known, observed, entry, delivered, *,
     armed = False
     prepared_reports: dict[Path, Any] = {}
     with _one_prompt(session):
-        ready = _prepare_joins(event, session, prompt=task)
-        resumed = _resume_prompt_handoff(event, session, task)
+        ready = _prepare_joins(event, session)
+        resumed = _resume_prompt_handoff(event, session)
 
         def context(found, *, starting=False, current_report=False):
             reports = []
@@ -901,33 +906,41 @@ def on_stop(event: dict, *, client: str = "claude", provider: str = "anthropic:c
         # Draining a busy prompt can switch away from a finished owner here,
         # before any prompt reply has had a chance to carry its report.
         session = folder(event['session_id'])
-        with _one_prompt(session):
-            handoffs = _prompt_handoffs(session)
-            if handoffs:
-                reports = []
-                receipts = []
-                current_report = bool(reported)
-                for handoff in handoffs:
-                    previous, receipt = handoff['previous'], {}
-                    report = _prompt_finish_report(current(event['session_id'], previous), previous, receipt=receipt)
-                    if not report:
-                        continue
-                    digest = receipt['digest']
-                    if digest not in reported:
-                        reports.append(f"Previous task's report:\nTask: {previous['task']}\n\n{report}")
-                        reported.add(digest)
-                    receipts.append((handoff, digest))
-                key = 'reason' if result.get('decision') == 'block' else 'systemMessage'
-                found = result.get(key, '')
-                if reports and current_report and found:
-                    found = f"Current task's report:\n\n{found}"
-                result = {**result, key: '\n\n'.join((*reports, *([found] if found else [])))}
-                if receipts:
-                    produced_sequence = _hook_sequence(event)
-                    for handoff, digest in receipts:
-                        handoff.pop('produced_for', None)
-                        handoff.update(produced_sequence=produced_sequence, produced_digest=digest)
-                    _write_prompt_handoffs(session, handoffs)
+        from g6.workspace._envelope import BUSY as WORKSPACE_BUSY, WorkspaceRefused
+
+        try:
+            with _one_prompt(session):
+                handoffs = _prompt_handoffs(session)
+                if handoffs:
+                    reports = []
+                    receipts = []
+                    current_report = bool(reported)
+                    for handoff in handoffs:
+                        previous, receipt = handoff['previous'], {}
+                        report = _prompt_finish_report(current(event['session_id'], previous), previous, receipt=receipt)
+                        if not report:
+                            continue
+                        digest = receipt['digest']
+                        if digest not in reported:
+                            reports.append(f"Previous task's report:\nTask: {previous['task']}\n\n{report}")
+                            reported.add(digest)
+                        receipts.append((handoff, digest))
+                    key = 'reason' if result.get('decision') == 'block' else 'systemMessage'
+                    found = result.get(key, '')
+                    if reports and current_report and found:
+                        found = f"Current task's report:\n\n{found}"
+                    result = {**result, key: '\n\n'.join((*reports, *([found] if found else [])))}
+                    if receipts:
+                        produced_sequence = _hook_sequence(event)
+                        for handoff, digest in receipts:
+                            handoff.pop('produced_for', None)
+                            handoff.update(produced_sequence=produced_sequence, produced_digest=digest)
+                        _write_prompt_handoffs(session, handoffs)
+        except WorkspaceRefused as exc:
+            if exc.code != WORKSPACE_BUSY:
+                raise
+            # The Stop reply is already prepared. Defer only handoff delivery
+            # bookkeeping; its retained routes can be retried on a later call.
         return result
 
 
