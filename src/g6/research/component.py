@@ -122,7 +122,7 @@ class _Refused(ValueError):
 
 
 def _validate_echa_records(text: str) -> None:
-    """Screen hash-bearing bodies before ECHA gathers their hashes into sets."""
+    """Screen hash-bearing bodies and episode event shapes before ECHA reads them."""
     from g6.research.echa.records import StandardRef, hex64_of
 
     for line in text.splitlines():
@@ -136,6 +136,20 @@ def _validate_echa_records(text: str) -> None:
                 StandardRef.from_dict(entry["body"])
             elif entry.get("kind") == "vault":
                 hex64_of("digest", entry["body"].get("digest"))
+            elif entry.get("kind") == "episode":
+                events = entry["body"].get("events")
+                if not isinstance(events, list):
+                    raise ValueError("episode events must be a list")
+                for i, event in enumerate(events):
+                    if not isinstance(event, Mapping):
+                        raise ValueError(f"episode event {i}: must be a mapping")
+                    for name, expected in (("seq", int), ("kind", str), ("detail", Mapping),
+                                           ("prev", str), ("sha256", str)):
+                        if name not in event:
+                            raise ValueError(f"episode event {i}: {name} is required")
+                        value = event[name]
+                        if not isinstance(value, expected) or (name == "seq" and isinstance(value, bool)):
+                            raise ValueError(f"episode event {i}: {name} must be {expected.__name__}")
         except (TypeError, ValueError, RecursionError) as exc:
             reason = f"the ledger does not read: {exc}"
             raise _Refused(LEDGER_BROKEN, reason, problems=[reason]) from None
@@ -190,7 +204,10 @@ def _ledger_file(text: str) -> Iterator[Path]:
     if not text.strip():
         raise _Refused(INPUT_INVALID, "ledger_jsonl is required: the ledger's JSON lines, one entry a line")
     folder = state_path("research", "scratch")
-    folder.mkdir(parents=True, exist_ok=True)
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        raise PathRefused(f"scratch directory could not be created: {exc}") from None
     handle, name = tempfile.mkstemp(suffix=".jsonl", dir=folder)
     path = Path(name)
     try:
