@@ -511,6 +511,7 @@ Patch review and the completion loop refuse on macOS.
 | `using-g6` routing to every tool | `implemented`. No routing session run yet |
 | Learning from failures: the library of learned checking methods and G6's model of itself (`g6_failure_record`, `g6_distill_*`, `g6_library*`, `g6_self_model`) | `implemented`. Not yet measured: the distillation study has not run |
 | Research runner (`g6_research_*`) | `wired-but-inert`: off until research authority is turned on and a host runner is attached |
+| Multi-agent debate and the staged solver (`debate`, `solver`, through `g6_invoke`) | `experimental`, research: no benefit has been measured. Nothing measures whether a debate answers better than one call, or than self-consistency at the same number of calls |
 | G6 maintains its own repository through its self-improvement loop | `aspirational`: the loop runs but pushes nothing; opening pull requests is designed |
 
 Application-level improvements remain unestablished. The published studies and their limits are on the

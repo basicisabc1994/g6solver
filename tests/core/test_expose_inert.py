@@ -168,9 +168,8 @@ def test_each_op_runs_through_g6_invoke(component: str, op: str, params: dict[st
     _answered(component, op, reply)
 
 
-@pytest.mark.usefixtures("granted")
 @pytest.mark.parametrize(("component", "op", "params"), CALLS)
-def test_each_op_runs_through_mcp_g6_invoke(component: str, op: str, params: dict[str, Any]) -> None:
+def test_each_op_runs_through_mcp_g6_invoke(component: str, op: str, params: dict[str, Any], granted: None) -> None:
     reply = _mcp("g6_invoke", {"component": component, "op": op, "params_json": json.dumps(params)})
     _answered(component, op, reply)
 
@@ -250,9 +249,9 @@ def test_the_token_ops_are_listed_and_sensitive() -> None:
 
 
 @tokens_pending
-@pytest.mark.usefixtures("granted")
 @pytest.mark.parametrize("op", ["issue_gate_token", "consume_gate_token"])
-def test_the_token_ops_are_refused_without_an_allowance(op: str, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_the_token_ops_are_refused_without_an_allowance(op: str, monkeypatch: pytest.MonkeyPatch,
+                                                        granted: None) -> None:
     monkeypatch.delenv("G6_MCP_SENSITIVE", raising=False)
     params = {"token": _token(gate_token="agt-none")}
     assert g6.invoke("action_gating", op, params)["warning_card"]["code"] == "G6_E_SENSITIVE_COMPONENT_DENIED"
