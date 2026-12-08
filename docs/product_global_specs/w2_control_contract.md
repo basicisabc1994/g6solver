@@ -325,6 +325,9 @@ counted in its folder: a repeat, a `not_stated` reply, a late reply (over 10 sec
 transport each use one, a continuation resets nothing, and a fourth dispatch records `cap_refused` and sends
 nothing. The transport runs on a daemon worker joined only until the 10-second deadline. A timeout records an
 `error` with its slot spent and releases the Stop session lock; a late worker reply cannot publish an answer.
+If the final ask decision cannot be recorded or the worker cannot start,
+`question_dispatch_cancelled` corrects the dispatch with reason `decision_unrecorded` or `worker_not_started`,
+respectively; no question is sent or slot spent.
 `question_dispatched` is written before the send, `question_received` after it, and `answer_checkpoint`
 at the next review with the checkpoints before the question and after the answer. `ask_selected` sends the
 question that `behaviour_question.select` picks, the same selection `g6_confirm_behaviour` uses, as plain text. An

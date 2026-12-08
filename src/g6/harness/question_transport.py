@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import threading
 import time
 from dataclasses import dataclass
@@ -81,11 +82,23 @@ def _slots(folder: Path) -> dict:
     try:
         path = Path(folder) / SLOTS
         restore = path.with_name(path.name + ".restore")
-        if restore.exists():
-            # A failed recovery owns the previous ledger until it can be restored, never a new reservation.
-            _restore_slots(path, restore.read_bytes())
-        held = json.loads(path.read_bytes())
-        return held if isinstance(held, dict) and type(held.get("used")) is int and held["used"] >= 0 else {"used": 0}
+        # Snapshot without the lock: a suspended status reader cannot block a dispatch. Its copy is
+        # usable only if the current primary's generation still owns that exact recovery copy.
+        try:
+            backup = restore.read_bytes()
+        except FileNotFoundError:
+            backup = None
+        with _MOUNT_LOCK:
+            state = _slot_state(path)
+            if state["mid_write"]:
+                if backup is None or hashlib.sha256(backup).hexdigest() != state.get("restore_sha256"):
+                    return {"used": MAX_QUESTIONS}
+                _restore_slots(path, None if state.get("absent") else backup)
+            else:
+                _discard_slots_backup(path)  # unbound, partial or older than the primary
+            held = json.loads(path.read_bytes())
+            return (held if isinstance(held, dict) and type(held.get("used")) is int and held["used"] >= 0
+                    else {"used": MAX_QUESTIONS})
     except FileNotFoundError:
         return {"used": 0}
     except (OSError, ValueError):
@@ -104,24 +117,106 @@ def _hex(value: str) -> bool:
     return isinstance(value, str) and len(value) == 64 and all(c in "0123456789abcdef" for c in value)
 
 
+def _atomic_slot_file(path: Path, data: bytes) -> None:
+    """Publish a complete, fsynced file; never expose a partial backup as recovery evidence."""
+    temporary = path.with_name(path.name + ".tmp")
+    try:
+        with temporary.open("wb") as stream:
+            if stream.write(data) != len(data):
+                raise OSError("short question ledger write")
+            stream.flush()
+            os.fsync(stream.fileno())
+        if temporary.read_bytes() != data:
+            raise OSError("incomplete question ledger copy")
+        temporary.replace(path)
+        if path.read_bytes() != data:
+            raise OSError("incomplete question ledger publication")
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def _slot_state(path: Path) -> dict:
+    """The primary's generation marker is separate so rollback preserves legacy ledger bytes exactly."""
+    try:
+        state = json.loads(path.with_name(path.name + ".state").read_bytes())
+    except FileNotFoundError:
+        return {"generation": 0, "mid_write": False}
+    if (not isinstance(state, dict) or type(state.get("generation")) is not int or state["generation"] < 0
+            or type(state.get("mid_write")) is not bool):
+        raise ValueError("invalid question ledger generation")
+    return state
+
+
+def _mark_slots(path: Path, state: dict) -> None:
+    _atomic_slot_file(path.with_name(path.name + ".state"), json.dumps(state).encode("utf-8"))
+
+
+def _prepare_slots(path: Path, previous: bytes | None) -> None:
+    state = _slot_state(path)
+    backup = previous if previous is not None else b""
+    _atomic_slot_file(path.with_name(path.name + ".restore"), backup)
+    # This durable marker binds the backup to the primary's mid-write generation. It is published
+    # only after the entire backup is checked, and before any byte of the primary is touched.
+    state = dict(generation=state["generation"] + 1, mid_write=True,
+                 restore_sha256=hashlib.sha256(backup).hexdigest(), absent=previous is None)
+    _atomic_slot_file(path.with_name(path.name + ".restore.state"), json.dumps(state).encode("utf-8"))
+    _mark_slots(path, state)
+
+
+def _discard_slots_backup(path: Path) -> None:
+    path.with_name(path.name + ".restore").unlink(missing_ok=True)
+    path.with_name(path.name + ".restore.state").unlink(missing_ok=True)
+
+
+def _finish_slots(path: Path) -> None:
+    state = _slot_state(path)
+    _mark_slots(path, dict(generation=state["generation"], mid_write=False))
+    _discard_slots_backup(path)
+
+
+def _publish_slots(path: Path, slots: dict) -> None:
+    previous = path.read_bytes() if path.exists() else None
+    if _slot_state(path)["mid_write"]:
+        raise OSError("question ledger recovery remains incomplete")
+    _prepare_slots(path, previous)
+    try:
+        path.write_bytes(json.dumps(slots).encode("utf-8"))
+        _finish_slots(path)
+    except Exception:
+        _restore_slots(path, previous)
+        raise
+
+
 def _restore_slots(path: Path, previous: bytes | None) -> None:
-    """Undo an unsent reservation, retaining the entire previous ledger, including any pending answer."""
-    if previous is None:
-        path.unlink(missing_ok=True)
-    elif not path.exists() or path.read_bytes() != previous:
+    """Undo only the primary's current mid-write generation, preserving the exact prior ledger."""
+    with _MOUNT_LOCK:
+        state = _slot_state(path)
+        if not state["mid_write"]:
+            if (not path.exists() and previous is None) or (path.exists() and path.read_bytes() == previous):
+                _discard_slots_backup(path)
+                return
+            _prepare_slots(path, previous)
+            state = _slot_state(path)
         restore = path.with_name(path.name + ".restore")
-        # Keep this copy if either replacement or the fallback fails. In particular, a retry must not erase it.
-        if not restore.exists() or restore.read_bytes() != previous:
-            restore.write_bytes(previous)
         try:
-            restore.replace(path)
-        except OSError:
-            path.write_bytes(previous)
-        if path.read_bytes() != previous:
-            raise OSError("question slot recovery did not preserve the ledger")
-        restore.unlink(missing_ok=True)
-    else:
-        path.with_name(path.name + ".restore").unlink(missing_ok=True)
+            backup = restore.read_bytes()
+            recorded = json.loads(path.with_name(path.name + ".restore.state").read_bytes())
+        except (FileNotFoundError, ValueError) as exc:
+            raise OSError("question slot recovery metadata is incomplete") from exc
+        if (recorded != state or hashlib.sha256(backup).hexdigest() != state.get("restore_sha256")
+                or backup != (previous if previous is not None else b"")):
+            raise OSError("question slot recovery does not match its generation")
+        if previous is None:
+            path.unlink(missing_ok=True)
+        else:
+            # Retain the complete backup even when replacement and the fallback both fail.
+            try:
+                restore.replace(path)
+            except OSError:
+                path.write_bytes(previous)
+            if path.read_bytes() != previous:
+                raise OSError("question slot recovery did not preserve the ledger")
+        _finish_slots(path)
 
 
 def _plain_reply(found) -> Reply:
@@ -146,11 +241,32 @@ def dispatch(boundary, folder, question: str, *, candidate_event: str, pre_check
     and records an error. A late worker cannot publish its reply. With no transport: ``unavailable``, no send.
     ``_before_dispatch`` is the Stop's final decision writer: called under the mount lock after reservation and
     dispatch writes succeed, or with False on withdrawal or cap refusal. ``candidate_event`` names its reserved
-    occurrence. If the decision append fails, ``question_dispatch_cancelled`` corrects the pre-send dispatch record.
+    occurrence. If the decision append fails or the worker cannot start, ``question_dispatch_cancelled`` corrects
+    the pre-send dispatch record and the slot is restored.
     An unavailable Stop or an unrecorded dispatch spends no slot and cannot record an ask."""
     from g6.harness import session_frame
 
     folder = Path(folder)
+    # Only the waiter writes files/events. Validation runs on the worker outside the publication lock.
+    clock_ns = time.perf_counter_ns if clock is None else lambda: int(clock() * 1_000_000_000)
+    reply_lock = threading.Lock()
+    closed = False
+    reply = Reply("unavailable")
+
+    def ask():
+        nonlocal reply, arrived, closed
+        try:
+            found = _plain_reply(transport.ask(question, binding))
+        except Exception:  # noqa: BLE001 - a failing transport leaves an error and its slot stays used
+            found = Reply("error")
+        with reply_lock:
+            if closed:
+                return
+            arrived = clock_ns()
+            if arrived <= deadline:
+                reply = found
+            closed = True
+
     with _MOUNT_LOCK:
         transport = mounted()
         if _before_dispatch is not None and transport is None:
@@ -170,56 +286,41 @@ def dispatch(boundary, folder, question: str, *, candidate_event: str, pre_check
         slot_path = folder / SLOTS
         previous = slot_path.read_bytes() if slot_path.exists() else None
         sent, accepted = None, False
+        cancellation_reason = "decision_unrecorded"
         try:
+            _prepare_slots(slot_path, previous)
             slot_path.write_bytes(json.dumps({"used": ordinal}).encode("utf-8"))
             sent = session_frame.write(boundary, "question_dispatched", dict(
                 head, status="sent" if transport is not None else "unavailable"))
             if not _id(sent):
                 return Dispatch("unavailable", slots["used"])
-            accepted = _before_dispatch is None or bool(_before_dispatch(True))
-            if not accepted:
+            if _before_dispatch is not None and not _before_dispatch(True):
                 return Dispatch("unavailable", slots["used"])
+            cancellation_reason = "worker_not_started"
+            _finish_slots(slot_path)
+            began = arrived = clock_ns()
+            deadline = began + int(MAX_SECONDS * 1_000_000_000)
+            if transport is not None:
+                binding = digest_binding(boundary, ordinal)
+                reply = Reply("error")
+                try:
+                    worker = threading.Thread(target=ask, daemon=True)
+                    worker.start()
+                except Exception:  # noqa: BLE001 - no worker started, so no send or spent slot
+                    return Dispatch("unavailable", slots["used"], dispatch_event=_id(sent))
+            accepted = True
         finally:
             if not accepted:
                 try:
                     if _id(sent) and transport is not None:
                         cancelled = session_frame.write(boundary, "question_dispatch_cancelled", dict(
-                            dispatch_event=_id(sent), reason="decision_unrecorded"))
+                            dispatch_event=_id(sent), reason=cancellation_reason))
                         if not _id(cancelled):
                             raise OSError("question dispatch cancellation was not recorded")
                 finally:
                     _restore_slots(slot_path, previous)
-    # Production uses the high-resolution monotonic counter (Windows monotonic_ns is too coarse).
-    # Keep the historical seconds-clock seam for callers supplying a deterministic clock explicitly.
-    clock_ns = time.perf_counter_ns if clock is None else lambda: int(clock() * 1_000_000_000)
-    began = clock_ns()
-    deadline = began + int(MAX_SECONDS * 1_000_000_000)
-    arrived = began
-    reply = Reply("unavailable")
     if transport is not None:
-        # The worker and waiter arbitrate once under this lock. Only the waiter writes files/events.
-        reply_lock = threading.Lock()
-        closed = False
-        binding = digest_binding(boundary, ordinal)
-
-        def ask():
-            nonlocal reply, arrived, closed
-            try:
-                found = _plain_reply(transport.ask(question, binding))
-            except Exception:  # noqa: BLE001 - a failing transport leaves an error and its slot stays used
-                found = Reply("error")
-            with reply_lock:
-                if closed:
-                    return
-                arrived = clock_ns()
-                if arrived <= deadline:
-                    reply = found
-                closed = True
-
-        reply = Reply("error")
         try:
-            worker = threading.Thread(target=ask, daemon=True)
-            worker.start()
             remaining = MAX_SECONDS
             while True:
                 worker.join(remaining)
@@ -233,7 +334,7 @@ def dispatch(boundary, folder, question: str, *, candidate_event: str, pre_check
                         break
                     # A coarse/early relative wait is not a timeout until the same counter reaches the deadline.
                     remaining = (deadline - ended) / 1_000_000_000
-        except Exception:  # noqa: BLE001 - a worker that cannot start or join is also an error result
+        except Exception:  # noqa: BLE001 - a worker that cannot join is also an error result
             with reply_lock:
                 if not closed:
                     arrived = clock_ns()
@@ -262,8 +363,11 @@ def dispatch(boundary, folder, question: str, *, candidate_event: str, pre_check
     if _id(sent):
         received = _id(session_frame.write(boundary, "question_received", dict(data, dispatch_event=_id(sent))))
     if received and answer_sha256:
-        slots = {"used": ordinal, "pending": {"answer_event": received, "pre": pre_checkpoint_sha256}}
-        (folder / SLOTS).write_bytes(json.dumps(slots).encode("utf-8"))
+        with _MOUNT_LOCK:
+            slots = _slots(folder)
+            slots.update(used=max(slots["used"], ordinal),
+                         pending={"answer_event": received, "pre": pre_checkpoint_sha256})
+            _publish_slots(folder / SLOTS, slots)
     return Dispatch("sent" if transport is not None else "unavailable", ordinal, reply.result, answer, answer_sha256,
                     _id(sent), received)
 
@@ -296,15 +400,16 @@ def checkpoint(boundary, folder, post_checkpoint_sha256: str | None) -> str:
     from g6.harness import session_frame
 
     folder = Path(folder)
-    slots = _slots(folder)
-    pending = slots.get("pending")
-    if not isinstance(pending, dict) or not _hex(pending.get("answer_event")) or not _hex(pending.get("pre")):
-        return ""
-    status = ("missing" if not _hex(post_checkpoint_sha256) else
-              "changed" if post_checkpoint_sha256 != pending["pre"] else "no_change")
-    data = dict(answer_event=pending["answer_event"], pre_checkpoint_sha256=pending["pre"], status=status)
-    if status != "missing":
-        data["post_checkpoint_sha256"] = post_checkpoint_sha256
-    session_frame.write(boundary, "answer_checkpoint", data)
-    (folder / SLOTS).write_bytes(json.dumps({"used": slots["used"]}).encode("utf-8"))
-    return status
+    with _MOUNT_LOCK:
+        slots = _slots(folder)
+        pending = slots.get("pending")
+        if not isinstance(pending, dict) or not _hex(pending.get("answer_event")) or not _hex(pending.get("pre")):
+            return ""
+        status = ("missing" if not _hex(post_checkpoint_sha256) else
+                  "changed" if post_checkpoint_sha256 != pending["pre"] else "no_change")
+        data = dict(answer_event=pending["answer_event"], pre_checkpoint_sha256=pending["pre"], status=status)
+        if status != "missing":
+            data["post_checkpoint_sha256"] = post_checkpoint_sha256
+        session_frame.write(boundary, "answer_checkpoint", data)
+        _publish_slots(folder / SLOTS, {"used": slots["used"]})
+        return status

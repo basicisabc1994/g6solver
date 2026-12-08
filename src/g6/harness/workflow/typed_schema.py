@@ -38,7 +38,7 @@ overclaim_observed|claim_sha256:H? current_receipt_events:H[] signal:B input_mis
 control_decision|self_view_event:H? threshold:P confidence_event:H? competence_event:H contradiction_event:H? action:E[proceed,slow,advise,ask,defer,cannot_complete] calibrated:B calibration_sha256:H? needed:E[none,scope,expected_behavior,execution,environment,approval,unknown] extra_continuations:U
 check_observed|hypothesis:H observable:E[accepted_check_at_base_commit,next_run_after_setup_is_changed,next_review_after_answer,next_round_after_intent_stated] result:E[passes,fails,completes,refused_again,ends_otherwise,insufficient_evidence_again,open_test_passes,same_test_rejected_again,another_test_fails,unknown] receipt_event:H?
 question_dispatched|question_sha256:H ordinal:U channel:E[scripted,unavailable] pre_checkpoint_sha256:H candidate_event:H status:E[sent,cap_refused,unavailable]
-question_dispatch_cancelled|dispatch_event:H reason:E[decision_unrecorded]
+question_dispatch_cancelled|dispatch_event:H reason:E[decision_unrecorded,worker_not_started]
 question_received|dispatch_event:H answer_sha256:H? result:E[answered,not_stated,refused,unavailable,error] sentence_count:U body_manifest_sha256:H? span_manifest_sha256:H? seconds:N custody_sha256:H?
 answer_checkpoint|answer_event:H pre_checkpoint_sha256:H post_checkpoint_sha256:H? status:E[changed,no_change,missing]
 failure_captured|source_event:H failure_sha256:H? check_sha256:H? receipt_sha256:H? origin_task_id:H? source_class:E[executed_public,untrusted_report,setup,crash,gap] finding_class:E[symptom,variant,sibling,kept,structural,other] status:E[saved,duplicate,rejected,error] build_sha256:H

@@ -20,6 +20,9 @@ It returns no offending value. These kinds are registered:
 The registry lists every kind's exact extra fields and literal sets; the independent test fixture pins all five
 tables. No behaviour of the owning packages is installed by registering their kinds.
 
+`question_dispatch_cancelled` corrects a pre-send dispatch with reason `decision_unrecorded` or
+`worker_not_started`; neither cancellation represents a transport send.
+
 | Type | Accepted value |
 |---|---|
 | H | 64 lowercase hexadecimal characters |
