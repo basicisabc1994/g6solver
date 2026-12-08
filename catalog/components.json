@@ -1311,10 +1311,14 @@
   {
     "name": "debate",
     "summary": "g6.debate \u2014 role-named agents answer a question in turn through one model, with two readings of how far they agree.",
-    "maturity": "beta",
-    "maturity_reason": "",
-    "surface": "python",
-    "ops": [],
+    "maturity": "experimental",
+    "maturity_reason": "research: no benefit has been measured. Nothing measures whether a debate answers better than one call, or than self-consistency at the same number of calls (audit 029, DBT-012)",
+    "surface": "python + cli + mcp",
+    "ops": [
+      "run_debate",
+      "overlap_agreement",
+      "judge_agreement"
+    ],
     "requires": [],
     "sensitive_ops": [],
     "vetting": null
@@ -1957,10 +1961,18 @@
   {
     "name": "solver",
     "summary": "g6.solver \u2014 run a goal through a fixed 15-step table of step functions you supply.",
-    "maturity": "beta",
-    "maturity_reason": "",
-    "surface": "python",
-    "ops": [],
+    "maturity": "experimental",
+    "maturity_reason": "research: whether a 15-step run beats one direct model call is not established (audit 028, SV-008); every step returning a value is not a check",
+    "surface": "python + cli + mcp",
+    "ops": [
+      "steps",
+      "classify_task",
+      "profile_for",
+      "plan_run",
+      "evaluate_constraints",
+      "red_flags",
+      "solve"
+    ],
     "requires": [],
     "sensitive_ops": [],
     "vetting": null
