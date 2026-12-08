@@ -1,0 +1,165 @@
+"""Fault-injected persistence through the real Stop/advance and dispatch paths."""
+from pathlib import Path
+from types import SimpleNamespace
+import hashlib
+import json
+
+import pytest
+
+from g6.harness import completion_loop as loop, control, question_transport as qt, session_frame
+from g6.harness.workflow.typed_writer import WriteResult
+from tests.harness.test_stop_ask import ADMITTED, Respondent
+from tests.harness.test_stop_ask_repair1 import candidate
+from tests.harness.test_control_review import TASK
+
+
+@pytest.fixture
+def stop(tmp_path, monkeypatch):
+    rows = []
+
+    class Boundary:
+        session_id = "b" * 64
+        task = "c" * 64
+        run = "1" * 32
+
+        def write(self, kind, data, **kwargs):
+            from g6.harness.workflow.record import event_id
+            occurrence = kwargs.get("occurrence_id", hashlib.sha256(str(len(rows)).encode()).hexdigest())
+            ident = event_id(self.run, kind, occurrence)
+            rows.append(SimpleNamespace(kind=kind, data=dict(data), event_id=ident))
+            return WriteResult("written", ident)
+
+    boundary = Boundary()
+    monkeypatch.setattr(session_frame, "write", lambda boundary, kind, data, **kw: boundary.write(kind, data, **kw))
+    monkeypatch.setattr(control, "_frame", lambda: SimpleNamespace(boundary=boundary))
+    monkeypatch.setattr(loop, "settle", lambda: None)
+    monkeypatch.setattr(loop, "_patch_now", lambda *args: "a" * 64)
+    respondent = Respondent(qt.Reply("not_stated"))
+    qt.mount(respondent)
+
+    def advance(*args):
+        chosen = candidate()
+        decided = control.decide({"outside_scope": True, "contradiction": True}, None, "defect_detected",
+                                 admitted=ADMITTED, continuable=True, candidates=[chosen])
+        assert decided["action"] == "ask"
+        control._STOP.get()[2].update(review_event="d" * 64, boundary=boundary, candidates=[chosen],
+                                    review={"root": tmp_path, "base": "HEAD"})
+        control._save(tmp_path, {"action": "ask", "calibrated": True, "used": 0, "pending": True,
+                                "review_event": "d" * 64, "decided": decided, "artifact": "e" * 64,
+                                "links": {"competence_event": "f" * 64}})
+        return loop.Step(loop.STOP, "report")
+
+    monkeypatch.setattr(loop, "_advance", advance)
+    yield SimpleNamespace(folder=tmp_path, rows=rows, respondent=respondent, boundary=boundary,
+                          advance=lambda: loop.advance(tmp_path, TASK, "HEAD", tmp_path))
+    qt.mount(None)
+
+
+def test_failed_decision_append_leaves_no_sent_event(stop, monkeypatch):
+    """The reserved ask cannot be appended although the preceding dispatch write succeeds."""
+    original = stop.boundary.write
+
+    def fail_decision(kind, data, **kwargs):
+        if kind == "control_decision":
+            return WriteResult("missing", missing=("append_failed",))
+        return original(kind, data, **kwargs)
+
+    monkeypatch.setattr(stop.boundary, "write", fail_decision)
+    step = stop.advance()
+    assert step.action == loop.CONTINUE
+    assert not stop.respondent.calls
+    assert qt.used(stop.folder) == 0
+    sent = [r.data for r in stop.rows if r.kind == "question_dispatched" and r.data["status"] == "sent"]
+    assert sent == [], f"durable sent event without a send or recorded ask: {sent}"
+
+
+def test_slot_restore_failure_does_not_spend_unsent_slot(stop, monkeypatch):
+    """Dispatch persistence and atomic replacement of the old ledger both fail."""
+    slot = stop.folder / qt.SLOTS
+    previous = json.dumps({"used": 1, "pending": {"answer_event": "9" * 64, "pre": "8" * 64}}).encode()
+    slot.write_bytes(previous)
+    original_event = session_frame.write
+    original_replace = Path.replace
+
+    def no_dispatch(boundary, kind, data, **kwargs):
+        if kind == "question_dispatched":
+            return WriteResult("missing", missing=("append_failed",))
+        return original_event(boundary, kind, data, **kwargs)
+
+    def no_restore(path, target):
+        if path == slot.with_name(slot.name + ".restore"):
+            raise OSError(5, "injected restore replacement failure")
+        return original_replace(path, target)
+
+    monkeypatch.setattr(session_frame, "write", no_dispatch)
+    monkeypatch.setattr(Path, "replace", no_restore)
+    step = stop.advance()
+    assert step.action == loop.CONTINUE
+    assert not stop.respondent.calls
+    assert [r.data["action"] for r in stop.rows if r.kind == "control_decision"] == ["defer"]
+    assert slot.read_bytes() == previous, f"unsent reservation overwrote prior ledger: {slot.read_bytes()!r}"
+
+
+def test_question_cap_records_defer_instead_of_unsent_ask(stop):
+    # Reach the cap through public dispatch rather than planting an impossible Stop state.
+    for _ in range(qt.MAX_QUESTIONS):
+        dispatched = qt.dispatch(stop.boundary, stop.folder, "prior question", candidate_event="7" * 64,
+                                 pre_checkpoint_sha256="a" * 64)
+        assert dispatched.status == "sent"
+    calls_before = len(stop.respondent.calls)
+    step = stop.advance()
+    assert step.action == loop.CONTINUE
+    assert len(stop.respondent.calls) == calls_before
+    assert qt.used(stop.folder) == qt.MAX_QUESTIONS
+    actions = [r.data["action"] for r in stop.rows if r.kind == "control_decision"]
+    assert actions == ["defer"], f"cap-refused Stop recorded an ask without sending: {actions}"
+
+
+@pytest.mark.parametrize("when", ["after-review", "checkpoint"])
+def test_withdrawal_defers_without_slot_or_dispatch(stop, monkeypatch, when):
+    original = loop._advance
+
+    def advance(*args):
+        result = original(*args)
+        if when == "after-review":
+            qt.mount(None)
+        return result
+
+    monkeypatch.setattr(loop, "_advance", advance)
+    if when == "checkpoint":
+        def checkpoint(*args):
+            qt.mount(None)
+            return "a" * 64
+        monkeypatch.setattr(loop, "_patch_now", checkpoint)
+    assert stop.advance().action == loop.CONTINUE
+    assert not stop.respondent.calls and qt.used(stop.folder) == 0
+    assert [r.data["action"] for r in stop.rows if r.kind == "control_decision"] == ["defer"]
+    assert not [r for r in stop.rows if r.kind == "question_dispatched"]
+
+
+@pytest.mark.parametrize("failure", ["slot-partial", "dispatch-missing", "dispatch-raise"])
+def test_normal_write_failure_restores_ledger(stop, monkeypatch, failure):
+    slot = stop.folder / qt.SLOTS
+    previous = b'{"used": 1, "retained": "prior ledger"}'
+    slot.write_bytes(previous)
+    original_bytes, original_event = Path.write_bytes, session_frame.write
+
+    def write(path, data):
+        if path == slot and failure == "slot-partial":
+            original_bytes(path, data[:4])
+            raise OSError(28, "injected partial write")
+        return original_bytes(path, data)
+
+    def event(boundary, kind, data, **kwargs):
+        if kind == "question_dispatched" and failure.startswith("dispatch"):
+            if failure == "dispatch-raise":
+                raise OSError(28, "injected append failure")
+            return WriteResult("missing", missing=("append_failed",))
+        return original_event(boundary, kind, data, **kwargs)
+
+    monkeypatch.setattr(Path, "write_bytes", write)
+    monkeypatch.setattr(session_frame, "write", event)
+    assert stop.advance().action == loop.CONTINUE
+    assert not stop.respondent.calls
+    assert slot.read_bytes() == previous
+    assert [r.data["action"] for r in stop.rows if r.kind == "control_decision"] == ["defer"]
