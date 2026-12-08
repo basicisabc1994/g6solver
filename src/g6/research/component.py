@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 import tempfile
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import ExitStack, contextmanager
@@ -32,13 +33,14 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from g6.core.ai_block import AIBlock
 from g6.core.block_contract import BlockContract
 from g6.core.maturity import component_maturity
 from g6.core.reliability_envelope import warning_card
 from g6.core.result import Result
+from g6.core.storage import PathRefused
 
 RESEARCH_ONLY = "G6_E_RESEARCH_ONLY"
 INPUT_INVALID = "G6_E_RESEARCH_INPUT_INVALID"
@@ -47,6 +49,8 @@ MISSION_FINDINGS = "G6_E_RESEARCH_MISSION_FINDINGS"
 NOT_VALIDATED = "G6_E_RESEARCH_NOT_VALIDATED"
 #: The most ledger text an op reads, in characters.
 MAX_LEDGER_CHARS = 2_000_000
+#: Refuse before the underlying proposal converts to float (including oversized integers).
+MAX_COST_CAP = sys.float_info.max
 FIXTURES = ("medico_legal", "engineering", "coding")
 
 _OPS: dict[str, str] = {
@@ -115,6 +119,43 @@ class _Refused(ValueError):
     def __init__(self, code: str, reason: str, **fields: Any) -> None:
         super().__init__(reason)
         self.code, self.reason, self.fields = code, reason, fields
+
+
+def _validate_echa_records(text: str) -> None:
+    """Screen hash-bearing bodies before ECHA gathers their hashes into sets."""
+    from g6.research.echa.records import StandardRef, hex64_of
+
+    for line in text.splitlines():
+        if not line.strip():
+            continue
+        try:
+            entry = json.loads(line)
+            if not isinstance(entry, dict) or not isinstance(entry.get("body"), dict):
+                raise ValueError("a ledger entry and its body must be objects")
+            if entry.get("kind") == "standard":
+                StandardRef.from_dict(entry["body"])
+            elif entry.get("kind") == "vault":
+                hex64_of("digest", entry["body"].get("digest"))
+        except (TypeError, ValueError, RecursionError) as exc:
+            reason = f"the ledger does not read: {exc}"
+            raise _Refused(LEDGER_BROKEN, reason, problems=[reason]) from None
+
+
+def _validate_params(d: ResearchInput) -> None:
+    """Check nested adapter inputs before calling research code."""
+    if d.op == "ahi_validate_locally":
+        if d.proposal is None:
+            raise _Refused(INPUT_INVALID, "proposal is required")
+        cost = d.proposal.get("cost_cap")
+        if type(cost) not in (int, float) or not 0 < cost <= MAX_COST_CAP:
+            raise _Refused(INPUT_INVALID, "proposal.cost_cap must be a finite positive number no greater than "
+                           f"{MAX_COST_CAP}")
+        for name in ("source_case_ids", "falsifiers", "touched_paths"):
+            if name in d.proposal and not isinstance(d.proposal[name], (list, tuple)):
+                raise _Refused(INPUT_INVALID, f"proposal.{name} must be a list of non-empty texts")
+        for condition in d.guard:
+            if condition.op == "in" and not isinstance(condition.value, list):
+                raise _Refused(INPUT_INVALID, "an 'in' guard condition's value must be a list")
 
 
 def _answer(op: str, d: ResearchInput, *, code: str = "", reason: str = "", **fields: Any) -> dict[str, Any]:
@@ -189,6 +230,7 @@ def _echa_verify(d: ResearchInput) -> dict[str, Any]:
     from g6.research.echa import Ledger
 
     with _ledger_file(d.ledger_jsonl) as path:
+        _validate_echa_records(d.ledger_jsonl)
         problems = list(Ledger.audit(path, expect_head=d.expect_head))
         head = "" if problems else Ledger(path).head()
     if problems:
@@ -201,6 +243,7 @@ def _echa_claims(d: ResearchInput) -> dict[str, Any]:
     from g6.research.echa import evaluate_claim
 
     with _ledger_file(d.ledger_jsonl) as path:
+        _validate_echa_records(d.ledger_jsonl)
         ledger = _echa_open(d, path)
         ids = d.claim_ids or [e["id"] for e in ledger.entries() if e["kind"] == "claim"]
         try:
@@ -376,6 +419,29 @@ class ResearchBlock(AIBlock[ResearchInput, dict, dict]):
     def __init__(self, name: str = "research", state: dict | None = None) -> None:
         super().__init__(name=name, state=state or {})
 
+    def screen_raw(self, raw: dict[str, Any]) -> Result[dict] | None:
+        """Give known ops' ill-typed parameters the same research envelope as other input refusals.
+
+        Unknown ops/fields and invalid Unicode keep the door's existing validation refusal. A successful screen
+        never feeds raw input to infer: the registry still builds ResearchInput in the usual way.
+        """
+        op = raw.get("op")
+        if op not in _RUN:
+            return None
+        try:
+            ResearchInput.model_validate(raw, strict=True)
+        except ValidationError as exc:
+            errors = exc.errors(include_input=False, include_context=False, include_url=False)
+            if any(error["type"] in ("extra_forbidden", "string_unicode") for error in errors):
+                return None
+            ids = {name: raw[name] for name in ("request_id", "run_id")
+                   if isinstance(raw.get(name), str) and len(raw[name]) <= 100}
+            data = ResearchInput(op=op, **ids)
+            first = errors[0]
+            field = ".".join(str(part) for part in first["loc"])
+            return Result.ok(_answer(op, data, code=INPUT_INVALID, reason=f"{field}: {first['msg']}"))
+        return None
+
     def infer(self, data: ResearchInput) -> Result[dict]:
         if data.op == "ops":
             return Result.ok({**_answer("ops", data), "ops": list(_OPS), "sensitive": []})
@@ -383,9 +449,16 @@ class ResearchBlock(AIBlock[ResearchInput, dict, dict]):
             return Result.ok({**_answer("help", data), "help": [*_OPS.values(), _HOW]})
         with _opted_in():
             try:
+                _validate_params(data)
                 return Result.ok(_RUN[data.op](data))
             except _Refused as refused:
                 return Result.ok(_answer(data.op, data, code=refused.code, reason=refused.reason, **refused.fields))
+            except PathRefused as exc:
+                return Result.ok(_answer(data.op, data, code=INPUT_INVALID,
+                                         reason=f"research scratch storage refused: {exc}"))
+            except (TypeError, ValueError, OverflowError) as exc:
+                code = LEDGER_BROKEN if data.op in ("echa_verify_ledger", "echa_evaluate_claims") else INPUT_INVALID
+                return Result.ok(_answer(data.op, data, code=code, reason=f"the research input does not read: {exc}"))
 
 
 __all__ = ["FIXTURES", "INPUT_INVALID", "LEDGER_BROKEN", "MISSION_FINDINGS", "NOT_VALIDATED", "RESEARCH_ONLY",

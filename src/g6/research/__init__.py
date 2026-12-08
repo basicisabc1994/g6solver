@@ -8,10 +8,12 @@ One component, ``research``, reaches them through the existing doors (``g6_find`
 ``g6.invoke``): its ops are thin adapters (:mod:`g6.research.component`), every answer is labelled research and is
 ``qualified-draft`` at most, and AHI's promotion gate is not an op. Calling the component is the explicit opt-in for
 that call, so it needs neither ``G6_ECHA_RESEARCH`` nor ``G6_MISSION_BRIDGE``; a direct Python import of
-``g6.research.ahi`` or ``g6.research.mission_bridge`` keeps its flag, unchanged. The block is imported only when the
-registry asks for it, so importing a research package loads nothing more than before.
+``g6.research.ahi`` or ``g6.research.mission_bridge`` keeps its flag, unchanged. The lightweight adapter is exported
+here so static discovery sees its block; research implementations are still imported only inside its operations.
 """
-from typing import Any
+from .component import ResearchBlock, ResearchInput
+
+__all__ = ["ResearchBlock", "ResearchInput"]
 
 __g6_component__ = True
 __g6_block__ = "ResearchBlock"
@@ -32,11 +34,3 @@ __g6_refusals__ = {
     "G6_E_RESEARCH_NOT_VALIDATED": "person",
     "G6_E_RESEARCH_ONLY": "person",
 }
-
-
-def __getattr__(name: str) -> Any:
-    if name in ("ResearchBlock", "ResearchInput"):
-        from g6.research import component
-
-        return getattr(component, name)
-    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
