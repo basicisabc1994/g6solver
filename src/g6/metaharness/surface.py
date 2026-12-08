@@ -25,7 +25,8 @@ from typing import Any
 
 from g6.metaharness.api import MetaHarness, _blocked, adapt
 from g6.metaharness.gate import GateDecision
-from g6.metaharness.propose import SearchStrategy
+from g6.metaharness import level2
+from g6.metaharness.propose import RecoveryStrategy, SearchStrategy
 from g6.metaharness.schema import APPROVAL_REQUIRED, CONSENT_DIALOG_ONLY, PROTECTED, SCHEMA, WORKFLOW_CHANGED
 
 ENV = "G6_METAHARNESS"
@@ -257,15 +258,26 @@ class Surface:
         mh = self.harness(workflow)
         if isinstance(mh, dict):
             return mh
+        choice = None
         if profile is not None:
             got = mh.candidate(profile, proposer=proposer or f"mcp:{session}", strategy="mcp")
             made = [got["proposal"]] if "proposal" in got else []
         else:
             entry = (self._load() or {}).get(workflow, {})
             space, strategy = entry.get("space"), entry.get("strategy")
-            if strategy is None and not space:
+            arms = list(entry.get("strategies") or ())
+            if not arms and (strategy is not None or space):
+                # the declared proposer first, so a first call is what it was; recovery beside it, as tuning has it
+                arms = [strategy if strategy is not None else SearchStrategy(space), RecoveryStrategy(mh.workflow)]
+            if not arms:
                 return _blocked(SCHEMA, "no search space or strategy is declared for this workflow: pass a profile")
-            got = mh.propose(strategy if strategy is not None else SearchStrategy(space))
+            arms = [a for i, a in enumerate(arms) if all(b.name != a.name for b in arms[:i])]
+            # Level 2 (level2.choose): untried first, then the best bound on the share a person approved
+            chosen = level2.choose(arms, mh)
+            credit = level2.credit(mh)
+            choice = {"chosen": chosen.name, "rule": "level2: untried first, then UCB1 on changes a person approved",
+                      "credit": {a.name: credit.get(a.name, {"proposed": 0, "approved": 0}) for a in arms}}
+            got = mh.propose(chosen)
             made = list(got.get("proposals", []))
         for proposal in made:
             key = f"{proposal.digest()}:{session}"
@@ -274,7 +286,10 @@ class Surface:
                     mh.ledger.append(PROPOSED_BY, key, {"proposal_digest": proposal.digest(), "session": session})
                 except (RecursionError, MemoryError):
                     raise json.JSONDecodeError("a JSON record exceeds decoder limits", "", 0) from None
-        return as_json(got)
+        out = as_json(got)
+        if choice is not None:
+            out["strategy_choice"] = choice
+        return out
 
     @_surface_operation
     def evaluate(self, workflow: str, proposal_digest: str) -> dict[str, Any]:
@@ -301,7 +316,12 @@ class Surface:
     def diagnose(self, workflow: str) -> dict[str, Any]:
         """Recovery and root cause: why the active version fails on dev, and what can be done next."""
         mh = self.harness(workflow)
-        return mh if isinstance(mh, dict) else as_json(mh.diagnose())
+        if isinstance(mh, dict):
+            return mh
+        out = as_json(mh.diagnose())
+        if out.get("completion_state") != "blocked-escalated" and mh.ledger is not None:
+            out["method_diagnosis"] = method_diagnosis(mh.ledger.rows("tuning_run"))
+        return out
 
     @_surface_operation
     def approval_check(self, workflow: str, decision_digest: str, *, session: str) -> tuple[dict[str, Any] | None, str]:
@@ -374,6 +394,27 @@ class Surface:
             if refused is not None or current != binding:
                 return refused or workflow_changed(" after the rollback prompt")
         return as_json(mh.rollback(version, accepted_by=answer.strip()))
+
+
+def method_diagnosis(runs: list[dict[str, Any]]) -> dict[str, Any]:
+    """Level 2 (``method_rca``): causes in the meta-harness's own method, read from its recorded tuning runs, each with
+    the method edits that answer it, measured against the default method. Proposals only: nothing here applies one, and
+    a method has no field for what judges a change."""
+    from g6.metaharness.method import Method
+    from g6.metaharness.method_rca import diagnose_method, edits_for
+
+    rows = [{k: v for k, v in row.items() if not k.startswith("_")} for row in runs]
+    found = diagnose_method(rows)
+    base = Method()
+    causes = []
+    for cause in found.causes:
+        edits = [{"method_digest": edited.digest(),
+                  "change": {k: v for k, v in edited.model_dump().items() if getattr(base, k) != v}}
+                 for edited in edits_for(cause.code, base)]
+        causes.append({"code": cause.code, "summary": cause.summary, "evidence": dict(cause.evidence), "edits": edits})
+    return {"runs": found.runs, "causes": causes, "base_method_digest": base.digest(), "applied": False,
+            "next_action": ("A method edit is a proposal: compare it with the current method over paired tuning runs "
+                            "(method_rca.compare_methods), and a person decides; nothing was changed.")}
 
 
 def approval_question(decision: dict[str, Any], card: dict[str, Any] | None = None) -> str:
