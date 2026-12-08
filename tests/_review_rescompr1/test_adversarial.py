@@ -231,9 +231,10 @@ def test_static_scratch_link_is_not_followed(listed, tmp_path):
     outside.mkdir()
     (home / "research").mkdir(parents=True)
     junction(outside, home / "research/scratch")
-    from g6.core.storage import PathRefused
-    with pytest.raises(PathRefused):
-        invoke("echa_verify_ledger", {"ledger_jsonl": "bad"})
+    # LEAD NOTE 2026-12-09 (research-comp r1, ruling F2): the refused static link is now a research refusal
+    # envelope with a stable code, not a raised PathRefused; the not-followed check below is unchanged.
+    reply = invoke("echa_verify_ledger", {"ledger_jsonl": "bad"})
+    assert reply["warning_card"]["code"] == "G6_E_RESEARCH_INPUT_INVALID", reply
     assert not list(outside.iterdir())
 
 
