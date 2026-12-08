@@ -69,8 +69,16 @@ def test_failed_decision_append_leaves_no_sent_event(stop, monkeypatch):
     assert step.action == loop.CONTINUE
     assert not stop.respondent.calls
     assert qt.used(stop.folder) == 0
-    sent = [r.data for r in stop.rows if r.kind == "question_dispatched" and r.data["status"] == "sent"]
-    assert sent == [], f"durable sent event without a send or recorded ask: {sent}"
+    # LEAD NOTE 2026-12-09 (w2b fu r1, ruling 1): ruling (1) allows a compensating record. No recorded ask, no
+    # uncancelled sent dispatch; each question_dispatch_cancelled names its real earlier question_dispatched event
+    # with reason decision_unrecorded; no question_received is fabricated.
+    assert "ask" not in [r.data["action"] for r in stop.rows if r.kind == "control_decision"]
+    sent = {r.event_id: r.data for r in stop.rows if r.kind == "question_dispatched" and r.data["status"] == "sent"}
+    cancels = [r.data for r in stop.rows if r.kind == "question_dispatch_cancelled"]
+    assert all(c["dispatch_event"] in sent and c["reason"] == "decision_unrecorded" for c in cancels), cancels
+    uncancelled = [d for e, d in sent.items() if e not in {c["dispatch_event"] for c in cancels}]
+    assert uncancelled == [], f"durable sent event without a send or recorded ask: {uncancelled}"
+    assert not [r for r in stop.rows if r.kind == "question_received"]
 
 
 def test_slot_restore_failure_does_not_spend_unsent_slot(stop, monkeypatch):
