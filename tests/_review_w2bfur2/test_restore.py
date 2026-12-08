@@ -22,7 +22,11 @@ def test_partial_recovery_copy_does_not_destroy_the_previous_ledger(tmp_path, si
     restore = slot.with_name(slot.name + ".restore")
     previous = b'{ "used": 1, "pending": {"answer_event": "' + b"9" * 64 + b'", "pre": "' + b"8" * 64 + b'"} }\n'
     slot.write_bytes(previous)
-    original_write = Path.write_bytes
+    # LEAD NOTE 2026-12-09 (w2b fu r2, rulings 2-3): ruling (2) publishes the recovery copy through an atomic
+    # temporary file, so the injected short write now faults that temporary copy (was: a direct write_bytes of
+    # the .restore file). Every assertion below is unchanged.
+    original_open = Path.open
+    restore_copy = restore.with_name(restore.name + ".tmp")
     original_event = session_frame.write
 
     def no_dispatch(boundary, kind, data, **kwargs):
@@ -30,17 +34,32 @@ def test_partial_recovery_copy_does_not_destroy_the_previous_ledger(tmp_path, si
             return WriteResult("missing", missing=("append_failed",))
         return original_event(boundary, kind, data, **kwargs)
 
-    def partial_copy(path, data):
-        if path == restore:
-            original_write(path, data[:12])
+    class ShortCopy:
+        def __init__(self, stream):
+            self.stream = stream
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return self.stream.__exit__(*exc)
+
+        def write(self, data):
+            self.stream.write(data[:12])
             raise OSError(28, "injected short recovery-copy write")
-        return original_write(path, data)
+
+        def __getattr__(self, name):
+            return getattr(self.stream, name)
+
+    def partial_copy(path, mode="r", *args, **kwargs):
+        stream = original_open(path, mode, *args, **kwargs)
+        return ShortCopy(stream) if path == restore_copy and "w" in mode else stream
 
     monkeypatch.setattr(session_frame, "write", no_dispatch)
-    monkeypatch.setattr(Path, "write_bytes", partial_copy)
+    monkeypatch.setattr(Path, "open", partial_copy)
     with pytest.raises(OSError):
         send(sink[0], tmp_path)
-    monkeypatch.setattr(Path, "write_bytes", original_write)
+    monkeypatch.setattr(Path, "open", original_open)
     # I/O works again: the next open must recover the exact old bytes, including pending.
     qt.used(tmp_path)
     assert slot.read_bytes() == previous, f"next open retained {slot.read_bytes()!r} instead of prior ledger"
