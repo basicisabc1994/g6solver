@@ -240,14 +240,14 @@ def _pin(frame, rows: list[dict]) -> None:
             ledger.append("stop", str(len(ledger.entries()) + 1), stop)
 
 
-def _held(frame, rows: list[dict]) -> tuple[str, str] | None:
-    """Why nothing may be proposed, evaluated or recorded now, or None."""
+def _held(frame, rows: list[dict], *, pin: bool = True) -> tuple[str, str] | None:
+    """Why nothing may be proposed, evaluated or recorded now, or None; optionally record a breach's pin."""
     from g6.core import stop
 
     if stop.engaged() is not None:
         return "stopped", "none"
     breached = frame.protection()[0]
-    if breached and not _of(rows, "stop"):
+    if pin and breached and not _of(rows, "stop"):
         _pin(frame, rows)
     if breached or _of(rows, "stop"):
         return "stopped", "protected"
@@ -671,10 +671,18 @@ def approve(decision_digest: str, *, frame=None, harness=None) -> Outcome:
     frame, harness, rows, refusal = _ready(frame, harness)
     if refusal is not None:
         return refusal
+    # Approval only observes holds: even a protected hold must not append a pin row.
+    # Keep _held outside the write lock (_pin takes the same mutex for other callers).
+    held = _held(frame, rows, pin=False)
+    if held is not None:
+        return Outcome(*held)
+    if frame.learning_held():
+        return Outcome("paused", "protected")
     gated = _of(rows, "gate", decision=decision_digest)
     if not decision_digest or not gated:
         return Outcome("invalid", "unknown")   # never gated here: there is no gate event to answer
-    row, state = gated[-1], _State()
+    state = _State()
+    from g6.core import stop
     from g6.metaharness.api import judging_sha256
 
     with harness._operation():   # the client's dialog runs in another process: read what it wrote
@@ -684,24 +692,43 @@ def approve(decision_digest: str, *, frame=None, harness=None) -> Outcome:
         confirmed = harness.store.confirmed() or {}
         receipt = _consent(harness, decision) if decision is not None else None
         versions = harness.store.versions()
-    result, actor, consent_id = "invalid", "none", ""
-    # Current: the head is this decision's own activation, or still the base the decision was made against.
-    fresh = bool(row["verdict"] == "recommend" and not row["partial"] and decision is not None and ours
-                 and (ours[-1]["kind"] == "activate" and ours[-1].get("decision_digest") == decision_digest
-                      or _resolved(versions, ours[-1])["profile_digest"] == decision.base_digest)
-                 and decision.workflow_digest == harness.workflow.digest()
-                 and confirmed.get("judging_sha256") == judging_sha256())
-    if fresh and receipt is None:
-        result = "missing"
-    elif fresh and receipt[1] and not _of(rows, "approval", consent=receipt[0], result="approved"):
-        result, actor, consent_id = "approved", "person", receipt[0]
-    data = dict(gate_event=row["event"], candidate_sha256=row.get("candidate") or decision_digest, actor=actor,
-                result=result, generation=generation)
-    if consent_id:
-        data["approval_sha256"] = consent_id
-    event = _write(frame, "candidate_approval", data)
-    state.add("approval", dict(round_id=row["round_id"], decision=decision_digest, consent=consent_id,
-                               result=result, event=_event(event), at=_now()))
+    # Release the harness lock before taking the state lock, as activate does.
+    # The receipt-use check and both writes must share this one critical section.
+    with state.writing() as ledger:
+        rows = _bodies(ledger.entries())
+        if stop.engaged() is not None:
+            return Outcome("stopped", "none")
+        if _of(rows, "stop") or frame.protection()[0]:
+            return Outcome("stopped", "protected")
+        if ROUND_BOUND < 1:
+            return Outcome("draft_only", "no_round_bound")
+        if _of(rows, "unauthorized"):
+            return Outcome("stopped", "budget")
+        if frame.learning_held():
+            return Outcome("paused", "protected")
+        gated = _of(rows, "gate", decision=decision_digest)
+        if not gated:
+            return Outcome("invalid", "unknown")
+        row = gated[-1]
+        result, actor, consent_id = "invalid", "none", ""
+        # Current: the head is this decision's own activation, or still the base the decision was made against.
+        fresh = bool(row["verdict"] == "recommend" and not row["partial"] and decision is not None and ours
+                     and (ours[-1]["kind"] == "activate" and ours[-1].get("decision_digest") == decision_digest
+                          or _resolved(versions, ours[-1])["profile_digest"] == decision.base_digest)
+                     and decision.workflow_digest == harness.workflow.digest()
+                     and confirmed.get("judging_sha256") == judging_sha256())
+        if fresh and receipt is None:
+            result = "missing"
+        elif fresh and receipt[1] and not _of(rows, "approval", consent=receipt[0], result="approved"):
+            result, actor, consent_id = "approved", "person", receipt[0]
+        data = dict(gate_event=row["event"], candidate_sha256=row.get("candidate") or decision_digest, actor=actor,
+                    result=result, generation=generation)
+        if consent_id:
+            data["approval_sha256"] = consent_id
+        event = _write(frame, "candidate_approval", data)
+        ledger.append("approval", str(len(ledger.entries()) + 1), dict(
+            round_id=row["round_id"], decision=decision_digest, consent=consent_id,
+            result=result, event=_event(event), at=_now()))
     return Outcome({"approved": "approved", "missing": "waiting_person"}.get(result, "invalid"),
                    "none" if result == "approved" else "no_approval", event, {"result": result})
 

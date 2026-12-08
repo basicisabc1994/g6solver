@@ -95,6 +95,12 @@ workflow, base or judging code changed, a receipt that does not match its own di
 or the decision, an automated or empty name, the proposer's own name, and a receipt
 already used. No receipt is `missing` (`waiting_person`). Only the existing
 `client_consent` receipt of a person gives `approved`. No name enters an event.
+Stop, budget and protected or learning holds also hold approval: no approval row or
+`candidate_approval` is written, and the receipt remains usable after the hold lifts.
+After releasing the harness operation lock, approval re-reads state under the state
+write lock and re-checks holds and receipt use. Its event and approval row are written
+under that same lock, so concurrent callers record one approval and one used receipt
+(`invalid`) outcome.
 Here, invalid forged receipts means malformed or mismatched receipts. A same-user
 process can write a correctly bound `client_consent` receipt directly, without the
 dialog; that receipt is accepted as a person's approval. Same-process imitation is
