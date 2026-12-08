@@ -8,7 +8,9 @@ from pathlib import Path
 import pytest
 
 from g6.completion_certificate import checker, generator
-from tests.completion_certificate.test_checker import check, direct, lean  # noqa: F401  (fixture reused)
+from tests.completion_certificate import test_checker as base
+
+check, direct, lean = base.check, base.direct, base.lean   # lean: the shared fixture
 
 GOLDEN = Path(__file__).parent / "golden"
 NONCE = "0123456789abcdef0123456789abcdef"
