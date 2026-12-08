@@ -54,7 +54,8 @@ def _nonfinite(_):
 
 def read(path, *, clock=time.monotonic) -> tuple[str | None, dict | None, str]:
     """``(bytes digest, policy, reason)``: a bounded local read (at most 1 MiB, within one second, strict JSON);
-    ``reason`` is ``read``, ``missing``, ``unreadable`` or ``invalid``, and the policy is None unless ``read``."""
+    ``reason`` is ``read``, ``missing``, ``unreadable``, ``invalid`` or ``deadline``; the policy is None unless ``read``.
+    Decode and validation must each finish within the deadline before the policy can route a review."""
     from g6.core.storage import contained, plain_file
 
     try:
@@ -75,9 +76,14 @@ def read(path, *, clock=time.monotonic) -> tuple[str | None, dict | None, str]:
     digest = sha256(raw)
     try:
         value = json_value(raw, object_pairs_hook=_pairs, parse_constant=_nonfinite)
+        if not clock() - began < MAX_SECONDS:
+            return digest, None, "deadline"
+        validated = valid(value)
+        if not clock() - began < MAX_SECONDS:
+            return digest, None, "deadline"
     except Exception:  # noqa: BLE001
         return digest, None, "unreadable"
-    return (digest, value, "read") if valid(value) else (digest, None, "invalid")
+    return (digest, value, "read") if validated else (digest, None, "invalid")
 
 
 def valid(policy) -> bool:
@@ -164,9 +170,12 @@ def select(boundary, cell, risk, known, *, competence_event):
         if policy is not None:
             chosen, reason = _judge(boundary, policy, digest, cell, known)
             status = "used" if chosen else "rejected" if reason in ("not_admitted", "stale") else "admitted"
-            boundary.write("routing_policy", dict(policy_sha256=digest, dataset_sha256=policy["dataset_sha256"],
-                                                  version=policy["policy_version"], trials=policy["trials"],
-                                                  status=status, objective=OBJECTIVE))
+            recorded = boundary.write("routing_policy", dict(policy_sha256=digest,
+                                                              dataset_sha256=policy["dataset_sha256"],
+                                                              version=policy["policy_version"], trials=policy["trials"],
+                                                              status=status, objective=OBJECTIVE))
+            if recorded.status not in _STORED:
+                chosen, reason = None, "not_recorded"
     novelty = control_data.novelty(known)
     if chosen is not None:
         result = boundary.write("mode_selected", dict(mode=chosen["mode"], router_kind="trained", policy_sha256=digest,

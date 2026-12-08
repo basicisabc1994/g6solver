@@ -452,16 +452,20 @@ def read_state(events) -> dict:
 
 def _admitted(boundary, signal: str, artifact: str, family: str):
     """The host's admission for ``signal`` when it passes, recorded as ``signal_calibration`` before the decision that
-    depends on it; a rejected one is recorded too and admits nothing. One measured for another model family is not
-    this session's: it is not recorded and admits nothing."""
+    depends on it; a rejected one is recorded too and admits nothing. A missing artifact or an unsuccessful record
+    admits nothing. One measured for another model family is not this session's: it is not recorded and admits nothing.
+    """
     try:
         found = admission(signal)
         if found is None or found.family != family or family == "unknown":
             return None
         from g6.harness import signal_admission
 
-        if artifact:
-            signal_admission.record(boundary, found, artifact_sha256=artifact)
+        if not artifact:
+            return None
+        recorded = signal_admission.record(boundary, found, artifact_sha256=artifact)
+        if recorded.status not in _STORED:
+            return None
         return found if found.admitted is True and found.reason == "pass" and found.signal == signal else None
     except Exception:  # noqa: BLE001 - an unreadable admission admits nothing
         return None
