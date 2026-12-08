@@ -63,6 +63,8 @@ TURN_ENDED = ".turn_ended"
 HINTS_LINE = "G6_HINTS"
 #: Larger values came from repair 2's boot-relative clock, not durable session order.
 _HOOK_ORDER_LIMIT = 10**12
+#: This call did durable work even though its review step could not run.
+_STEP_DEFERRED = "Another review step is running; this review step is deferred to a later call."
 
 
 def folder(session_id: str) -> Path:
@@ -153,12 +155,12 @@ def _join_write(path: Path, payload) -> None:
         dict(payload=payload, sha256=cloud.sha256(completion_record.canonical(payload)))))
 
 
-def _recover_join_task(session: Path) -> None:
+def _recover_join_task(session: Path) -> bool:
     """Replay this journal's task and input receipt under the prompt lock."""
     path = session / 'prompt_join_task.json'
     update = _join_read(path, None)
     if update is None:
-        return
+        return False
     target = session / 'task.json'
     body = completion_record.canonical(update['next'])
     present = cloud.sha256(target.read_bytes()) if target.exists() else None
@@ -173,6 +175,7 @@ def _recover_join_task(session: Path) -> None:
         completion_record.write_retained(receipt, receipt_body)
     completion_record.write_retained(target, body)
     path.unlink()
+    return True
 
 
 def _write_join_task(session: Path, asked: dict, *, prompt: str | None = None) -> None:
@@ -208,7 +211,7 @@ def _queue_join(session: Path, asked: dict, task: str, sequence: int) -> None:
         _join_write(session / 'prompt_pending.json', pending)
 
 
-def _prepare_joins(event: dict, session: Path) -> bool:
+def _prepare_joins(event: dict, session: Path, *, progress: set[str] | None = None) -> bool:
     """Drain accepted prompts before dispatch, under prompt then step locks.
 
     task.json carries the applied ticket in the same write as the joined task.
@@ -218,13 +221,14 @@ def _prepare_joins(event: dict, session: Path) -> bool:
     from g6.harness import completion_loop as loop
     from g6.workspace._envelope import BUSY as WORKSPACE_BUSY, WorkspaceRefused
 
-    _recover_join_task(session)
+    if _recover_join_task(session) and progress is not None:
+        progress.add('recovered switch')
     if not (session / 'task.json').exists():
         return True
     pending = _pending_joins(session)
     # The checked route is itself the accepted switch intent. Recover it even
     # on Stop with no pending input, before a different prompt can replace it.
-    _resume_prompt_handoff(event, session)
+    _resume_prompt_handoff(event, session, progress=progress)
     while True:
         asked = _task(session)
         run = current(event['session_id'], asked)
@@ -243,6 +247,8 @@ def _prepare_joins(event: dict, session: Path) -> bool:
                     previous = {**asked, **record['completion']['binding']}
                     if not _again(event, previous, state, asked['task'], fresh_task=asked['task']):
                         return False
+                    if progress is not None:
+                        progress.add('published handoff')
                     continue
                 if not pending:
                     return True
@@ -252,13 +258,19 @@ def _prepare_joins(event: dict, session: Path) -> bool:
                     if record is not None or state.get('done'):
                         if not _again(event, asked, state, one['prompt'], joined_sequence=one['sequence']):
                             return False
+                        if progress is not None:
+                            progress.add('published handoff')
                     else:
                         joined = asked['task'] if _same_prompt(session, asked, one['prompt']) else _joined(
                             asked['task'], one['prompt'])
                         fresh = {**asked, 'task': joined, 'joined_sequences': [*applied, one['sequence']]}
                         _write_join_task(session, fresh, prompt=one['prompt'])
+                        if progress is not None:
+                            progress.add('joined instruction')
                 pending.pop(0)
                 _join_write(session / 'prompt_pending.json', pending)
+                if progress is not None:
+                    progress.add('acknowledged instruction')
         except WorkspaceRefused as exc:
             if exc.code != WORKSPACE_BUSY:
                 raise
@@ -408,14 +420,14 @@ def _hook_sequence(event: dict) -> int:
     raise ValueError('session hook order exhausted')
 
 
-def _retire_prompt_handoffs(event: dict, sequence: int, *, prompt: str | None = None) -> None:
+def _retire_prompt_handoffs(event: dict, sequence: int, *, prompt: str | None = None) -> bool:
     """Only a later session event acknowledges a produced reply; prompt retries do not."""
     session_id = event.get('session_id')
     if not isinstance(session_id, str) or not session_id:
-        return
+        return False
     session = folder(session_id)
     if not (session / 'prompt_handoff.json').exists():
-        return
+        return False
     from g6.harness import completion_loop as loop
     from g6.workspace._envelope import BUSY as WORKSPACE_BUSY, WorkspaceRefused
 
@@ -445,9 +457,11 @@ def _retire_prompt_handoffs(event: dict, sequence: int, *, prompt: str | None = 
                 retained.append(one)
         if retained != handoffs:
             _write_prompt_handoffs(session, retained)
+            return True
+    return False
 
 
-def _resume_prompt_handoff(event: dict, session: Path) -> tuple[dict, dict] | None:
+def _resume_prompt_handoff(event: dict, session: Path, *, progress: set[str] | None = None) -> tuple[dict, dict] | None:
     """Recover the latest switch without dropping any earlier undelivered route."""
     from g6.harness import completion_loop as loop
 
@@ -473,6 +487,8 @@ def _resume_prompt_handoff(event: dict, session: Path) -> tuple[dict, dict] | No
         raise ValueError(f'{cloud.REQUIRED}: {cloud.WITHHELD}')
     if asked != fresh:
         _write_join_task(session, fresh)
+        if progress is not None:
+            progress.add('recovered switch')
     return fresh, previous
 
 
@@ -899,21 +915,31 @@ def on_stop(event: dict, *, client: str = "claude", provider: str = "anthropic:c
     sequence = _hook_sequence(event)
     from g6.harness.workflow import adapters
 
-    _retire_prompt_handoffs(event, sequence)
+    from g6.harness import completion_loop as loop
+    from g6.workspace._envelope import BUSY as WORKSPACE_BUSY, WorkspaceRefused
+
+    progress: set[str] = set()
+    if _retire_prompt_handoffs(event, sequence):
+        progress.add('acknowledged report')
     with adapters.hook_client(client):
         reported: set[str] = set()
-        result = _on_stop(event, provider=provider, client=client, reported=reported)
+        try:
+            result = _on_stop(event, provider=provider, client=client, reported=reported, progress=progress)
+        except WorkspaceRefused as exc:
+            if exc.code != WORKSPACE_BUSY or not progress:
+                raise
+            result = {'systemMessage': _STEP_DEFERRED}
+        if reported:
+            progress.add('delivered report')
         # Draining a busy prompt can switch away from a finished owner here,
         # before any prompt reply has had a chance to carry its report.
         session = folder(event['session_id'])
-        from g6.workspace._envelope import BUSY as WORKSPACE_BUSY, WorkspaceRefused
-
+        receipts = []
         try:
             with _one_prompt(session):
                 handoffs = _prompt_handoffs(session)
                 if handoffs:
                     reports = []
-                    receipts = []
                     current_report = bool(reported)
                     for handoff in handoffs:
                         previous, receipt = handoff['previous'], {}
@@ -927,30 +953,33 @@ def on_stop(event: dict, *, client: str = "claude", provider: str = "anthropic:c
                         receipts.append((handoff, digest))
                     key = 'reason' if result.get('decision') == 'block' else 'systemMessage'
                     found = result.get(key, '')
+                    if reports:
+                        progress.add('delivered report')
+                    if progress and found == loop.ALREADY_RUNNING:
+                        found = _STEP_DEFERRED
                     if reports and current_report and found:
                         found = f"Current task's report:\n\n{found}"
                     result = {**result, key: '\n\n'.join((*reports, *([found] if found else [])))}
-                    if receipts:
-                        produced_sequence = _hook_sequence(event)
-                        for handoff, digest in receipts:
-                            handoff.pop('produced_for', None)
-                            handoff.update(produced_sequence=produced_sequence, produced_digest=digest)
-                        _write_prompt_handoffs(session, handoffs)
         except WorkspaceRefused as exc:
             if exc.code != WORKSPACE_BUSY:
                 raise
             # The Stop reply is already prepared. Defer only handoff delivery
             # bookkeeping; its retained routes can be retried on a later call.
-        return result
+        if progress and result == {'systemMessage': loop.ALREADY_RUNNING}:
+            result = {'systemMessage': _STEP_DEFERRED}
+        # Returning a dictionary is not output delivery. The process writer
+        # publishes these receipts only after its stdout write AND flush.
+        return _StopReply(result, event, receipts) if receipts else result
 
 
-def _on_stop(event: dict, *, provider: str, client: str = "claude", reported: set[str] | None = None) -> dict:
+def _on_stop(event: dict, *, provider: str, client: str = "claude", reported: set[str] | None = None,
+             progress: set[str] | None = None) -> dict:
     session = folder(event["session_id"])
     with _one_prompt(session):
         if not (session / "task.json").is_file() and _record(
                 session, event["cwd"], _prompts(event.get("transcript_path"))) is None:
             return {"systemMessage": NO_REPOSITORY}
-        if not _prepare_joins(event, session):
+        if not _prepare_joins(event, session, progress=progress):
             return {"systemMessage": "G6 is still completing this task; queued instructions will be included."}
         asked = _task(session)
     run = current(event["session_id"], asked)
@@ -1012,7 +1041,9 @@ def _stop_bound(event: dict, asked: dict, run: Path, *, provider: str, reported:
             except WorkspaceRefused as exc:
                 if exc.code != WORKSPACE_BUSY:
                     raise
-                return {'systemMessage': loop.ALREADY_RUNNING}
+                # advance already completed its step; only live delivery is
+                # deferred by this later lock, so this call did not do nothing.
+                return {'systemMessage': _STEP_DEFERRED}
         notice = consent_notice() if step.action == loop.STOP and (run / "state.json").is_file() else ""
         # A turn where no loop ran keeps its one line; only news that review is now off (a "no", a suspension, an
         # override) is still told there. The standing invitation belongs with a review's report.
@@ -1228,6 +1259,43 @@ def on_pretool(event: dict) -> dict:
 HOOKS = {"prompt": on_prompt, "stop": on_stop, "tool": on_tool, "pretool": on_pretool}
 
 
+class _StopReply(dict):
+    """Wire-compatible reply with local receipts awaiting a successful flush."""
+
+    def __init__(self, result: dict, event: dict, receipts: list[tuple[dict, str]]):
+        super().__init__(result)
+        self.event = event
+        self.receipts = receipts
+
+    def publish(self) -> None:
+        from g6.workspace._envelope import BUSY as WORKSPACE_BUSY, WorkspaceRefused
+
+        session = folder(self.event['session_id'])
+        try:
+            with _one_prompt(session):
+                handoffs = _prompt_handoffs(session)
+                # Another hook can change or acknowledge a route while stdout
+                # is being written. Never overwrite its newer receipt.
+                matched = [(one, digest) for one in handoffs for carried, digest in self.receipts if one == carried]
+                if not matched:
+                    return
+                sequence = _hook_sequence(self.event)
+                for handoff, digest in matched:
+                    handoff.pop('produced_for', None)
+                    handoff.update(produced_sequence=sequence, produced_digest=digest)
+                _write_prompt_handoffs(session, handoffs)
+        except WorkspaceRefused as exc:
+            if exc.code != WORKSPACE_BUSY:
+                raise
+            # The report is already flushed; leave its route live for a repeat.
+
+
+def _write_reply(said: dict) -> None:
+    print(json.dumps(said, ensure_ascii=True), flush=True)
+    if isinstance(said, _StopReply):
+        said.publish()
+
+
 def main(argv: list[str] | None = None) -> int:
     args = sys.argv[1:] if argv is None else argv
     if os.environ.get(CHILD) or not args or args[0] not in HOOKS:
@@ -1241,7 +1309,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"G6's completion loop stopped, so this work is not tested: {why}"[:300], file=sys.stderr)
         return 1
     if said:
-        print(json.dumps(said))
+        _write_reply(said)
     return 0
 
 
