@@ -1,4 +1,4 @@
-"""Completion certificate format constants; checking is introduced in a later phase."""
+"""Completion certificate format constants; the checker is in ``checker``."""
 
 SCHEMA = "g6.completion_certificate/1"
 VERSION = 1

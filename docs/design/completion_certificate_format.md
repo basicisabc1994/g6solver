@@ -2,8 +2,9 @@
 
 This is the normative interchange contract for `g6.completion_certificate/1`.
 The generator, receipt minter and independently authored structural replay work
-from this document and the golden corpus. Phase 0 defines the format; it does
-not implement issuance, checking, replay, or patch-review wiring. Golden data
+from this document and the golden corpus. Phase 0 defined the format; phase 1
+adds the checker (see "The phase 1 checker" below). Issuance, the minter,
+replay and patch-review wiring come later. Golden data
 are illustrative, including their digests, receipts and calibration figures;
 they are not evidence about any real artifact or measured performance.
 
@@ -312,11 +313,17 @@ are resolved metadata, never a caller's authority to mint an axiom.
 For a native-evaluation axiom, `claim_sha256` is SHA-256 of the UTF-8 text
 of the axiom's type as Lean 4.32.0 prints it with `set_option pp.fullNames true`
 and all other options at their defaults, elaborated from the root namespace
-with no `open`. Take only the type (exclude the `axiom <name> : ` prefix),
-collapse every run of whitespace, including line breaks, to one ASCII space,
-and trim whitespace from both ends before encoding and hashing. Recompute
-this text from the checked Lean declaration, never from JSON `subject` or a
-stored proposition literal.
+with no `open`. Take only the type: one header parser removes the whole
+declaration header, whatever it carries (attributes, modifiers such as
+`private`, universe parameters such as `.{u}`), up to and including the
+` : ` after the name; never strip a fixed prefix. Outside double-quoted
+string literals, collapse every run of whitespace, including line breaks,
+to one ASCII space, and trim whitespace from both ends. Inside a string
+literal (from its opening quote to the first unescaped closing quote) keep
+every character exactly, so two propositions that differ only in a
+string's spacing keep different digests. Then encode as UTF-8 and hash.
+The checker recomputes this text from the checked Lean declaration, never
+from JSON `subject` or a stored proposition literal.
 
 `unknown_unknowns` is always present, with all four entries:
 
@@ -402,6 +409,41 @@ Version 1 never silently samples obligations. The complete source must
 fit the existing Lean limit of 20,000 lines and configured resource caps;
 otherwise report not issued. No timeout, unreadable receipt or exhausted
 budget counts as a proof or a passed check.
+
+## The phase 1 checker
+
+`g6.completion_certificate.checker.check_certificate(lean_source, certificate_json)`
+takes the two files' bytes and returns `verdict`, `reason_code`, `detail`,
+the per-declaration `axioms` it read from Lean, and `issued`, which stays
+false until the minter and the replay exist. Its steps, in order:
+
+1. Byte faults: a BOM gives `G6_E_CERTIFICATE_BOM`, a CR byte gives
+   `G6_E_CERTIFICATE_CRLF`; other non-canonical bytes, a schema breach or a
+   missing or null required digest give `G6_E_CERTIFICATE_MALFORMED`. Every
+   digest the schema requires is mandatory; null is allowed only where the
+   schema allows it (standard axioms, and receipt fields of native axioms).
+2. Digests derivable from the pair (source, prelude, claims, receipt
+   propositions, replay table) are recomputed; a difference gives
+   `G6_E_CERTIFICATE_DIGEST`. A receipt axiom whose leaf or name does not
+   match its JSON entry gives `G6_E_CERTIFICATE_BINDING`.
+3. The generated layout (prelude, namespace, inventory, claim branches,
+   region markers and the exact trailer for these rows and this tier) is
+   compared; a difference gives `G6_E_CERTIFICATE_LAYOUT`. An `import`
+   gives `G6_E_LEAN_IMPORT_REFUSED`; more than 20,000 lines gives
+   `G6_E_LEAN_INPUT_TOO_LARGE`. Model regions pass the model-source screen.
+4. Lean: no program gives `G6_E_LEAN_LEAN_MISSING`, any version other than
+   4.32.0 gives `G6_E_LEAN_VERSION_MISMATCH`; both mean not issued. Errors
+   or a nonzero exit give `G6_E_LEAN_ELABORATION_FAILED`; a missing, extra
+   or unreadable trailer reply gives `G6_E_LEAN_OUTPUT_UNRECOGNISED`.
+5. Status branches must be explicit and agree with the JSON rows
+   (`G6_E_CERTIFICATE_LAYOUT`, `G6_E_CERTIFICATE_DISAGREEMENT`). Each row's
+   dependencies set its ceiling as tabled above; a ceiling breach caused by
+   a receipt gives `G6_E_CERTIFICATE_STRENGTH`.
+6. Native-evaluation digests are derived by a second Lean run that prints
+   each native axiom's type at the root, as specified above.
+
+The default runs Lean through G6's confined runner. Tests of trusted golden
+input may pass their own runner where no isolation backend exists.
 
 ## Golden corpus contract
 
