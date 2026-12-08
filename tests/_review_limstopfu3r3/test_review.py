@@ -87,39 +87,47 @@ def test_partial_write_must_not_acknowledge_missing_report(delivery, monkeypatch
         '; produced_sequence=' + str(receipt.get('produced_sequence')) + '; retry=' + str(retry))
 
 
+# LEAD NOTE 2026-12-09 (lim-stop fu4, ruling 3): failure injected at os.write or the post-write flush
 @pytest.mark.parametrize('surface', ['claude', 'codex'])
-@pytest.mark.parametrize('failure', ['closed', 'broken_write', 'partial_then_error', 'encoding', 'flush'])
+@pytest.mark.parametrize('failure', ['invalid_fd', 'broken_write', 'partial_then_error', 'invalid_count', 'flush'])
 def test_raising_output_keeps_route(delivery, monkeypatch, surface, failure):
     h = delivery
     h.finish()
     abandon_prompt(h, monkeypatch)
+    real_write = os.write
+    wire = h.root / 'failed-output'
+    with wire.open('w+b', buffering=0) as raw:
+        class Output:
+            def fileno(self):
+                return -1 if failure == 'invalid_fd' else raw.fileno()
 
-    class Output(io.StringIO):
-        def write(self, text):
+            def write(self, text):
+                raise AssertionError('descriptor failure must not fall back to text')
+
+            def flush(self):
+                if failure == 'flush' and raw.tell():
+                    raise BrokenPipeError('post-write flush failed')
+
+        def write(fd, data):
+            if fd != raw.fileno():
+                return real_write(fd, data)
             if failure == 'broken_write':
                 raise BrokenPipeError('closed pipe')
             if failure == 'partial_then_error':
-                super().write(text[:8])
+                real_write(fd, data[:8])
                 raise BrokenPipeError('pipe closed after partial output')
-            if failure == 'encoding':
-                raise UnicodeEncodeError('ascii', text, 0, 1, 'injected encoding failure')
-            return super().write(text)
+            if failure == 'invalid_count':
+                return '1'
+            return real_write(fd, data)
 
-        def flush(self):
-            if failure == 'flush':
-                raise BrokenPipeError('flush failed')
-            return super().flush()
-
-    output = Output()
-    if failure == 'closed':
-        output.close()
-    with monkeypatch.context() as p:
-        with pytest.raises((BrokenPipeError, ValueError, UnicodeEncodeError)):
-            main(h, p, output, surface)
+        with monkeypatch.context() as p:
+            p.setattr(os, 'write', write)
+            assert main(h, p, Output(), surface) == 0
     assert 'produced_sequence' not in hook._prompt_handoffs(h.run)[0]
     assert 'OLD REPORT' in str(hook.on_stop(h.event))
 
 
+# LEAD NOTE 2026-12-09 (lim-stop fu4, ruling 3): descriptor-backed success sink; the receipt needs proven OS delivery
 def test_two_stops_one_paused_before_flush_do_not_resurrect_retired_route(delivery, monkeypatch):
     h = delivery
     h.finish()
@@ -127,43 +135,44 @@ def test_two_stops_one_paused_before_flush_do_not_resurrect_retired_route(delive
     at_flush = threading.Event()
     release = threading.Event()
     local = threading.local()
-    first_output = io.StringIO()
-    second_output = io.StringIO()
 
     class Router:
+        def fileno(self):
+            return local.output.fileno()
+
         def write(self, text):
             return local.output.write(text)
 
         def flush(self):
-            if getattr(local, 'pause', False):
+            local.flushes += 1
+            if getattr(local, 'pause', False) and local.flushes == 2:
                 at_flush.set()
                 assert release.wait(10), 'second Stop never released the first writer'
             local.output.flush()
 
-    def first():
-        local.output = first_output
-        local.pause = True
+    def first(output):
+        local.output, local.pause, local.flushes = output, True, 0
         hook._write_reply(hook.on_stop(h.event))
 
-    with monkeypatch.context() as p:
-        p.setattr(sys, 'stdout', Router())
-        with ThreadPoolExecutor(max_workers=1) as executor:
-            future = executor.submit(first)
-            try:
-                assert at_flush.wait(10), 'first Stop did not reach flush'
-                assert 'produced_sequence' not in hook._prompt_handoffs(h.run)[0]
-                local.output = second_output
-                hook._write_reply(hook.on_stop(h.event))
-                produced = hook._prompt_handoffs(h.run)[0]['produced_sequence']
-                assert produced > 0
-                third = hook.on_stop(h.event)
-                assert 'OLD REPORT' not in str(third)
-                assert not hook._prompt_handoffs(h.run)
-            finally:
-                release.set()
-            future.result(timeout=10)
-    assert 'OLD REPORT' in first_output.getvalue()
-    assert 'OLD REPORT' in second_output.getvalue()
+    with (h.root / 'first-wire').open('w+', encoding='utf-8') as first_output, (
+            h.root / 'second-wire').open('w+', encoding='utf-8') as second_output:
+        with monkeypatch.context() as p:
+            p.setattr(sys, 'stdout', Router())
+            with ThreadPoolExecutor(max_workers=1) as executor:
+                future = executor.submit(first, first_output)
+                try:
+                    assert at_flush.wait(10), 'first Stop did not reach post-write flush'
+                    assert 'produced_sequence' not in hook._prompt_handoffs(h.run)[0]
+                    local.output, local.pause, local.flushes = second_output, False, 0
+                    hook._write_reply(hook.on_stop(h.event))
+                    assert hook._prompt_handoffs(h.run)[0]['produced_sequence'] > 0
+                    assert 'OLD REPORT' not in str(hook.on_stop(h.event))
+                    assert not hook._prompt_handoffs(h.run)
+                finally:
+                    release.set()
+                future.result(timeout=10)
+    assert 'OLD REPORT' in json.loads((h.root / 'first-wire').read_bytes())['systemMessage']
+    assert 'OLD REPORT' in json.loads((h.root / 'second-wire').read_bytes())['systemMessage']
     assert not hook._prompt_handoffs(h.run), 'late writer resurrected an acknowledged route'
 
 
@@ -281,18 +290,19 @@ def test_partial_queue_drain_keeps_undelivered_report(delivery):
     assert 'OLD REPORT' in str(later)
 
 
+# LEAD NOTE 2026-12-09 (lim-stop fu4, ruling 3): descriptor-backed success sink; the receipt needs proven OS delivery
 @pytest.mark.parametrize('surface', ['claude', 'codex'])
 def test_successful_cli_writers_publish_once_and_next_stop_retires(delivery, monkeypatch, surface):
     h = delivery
     h.finish()
     abandon_prompt(h, monkeypatch)
-    first_output = io.StringIO()
-    with monkeypatch.context() as p:
-        assert main(h, p, first_output, surface) == 0
-    assert 'OLD REPORT' in first_output.getvalue()
+    with (h.root / 'first-wire').open('w+', encoding='utf-8') as first_output:
+        with monkeypatch.context() as p:
+            assert main(h, p, first_output, surface) == 0
+    assert 'OLD REPORT' in json.loads((h.root / 'first-wire').read_bytes())['systemMessage']
     assert 'produced_sequence' in hook._prompt_handoffs(h.run)[0]
-    second_output = io.StringIO()
-    with monkeypatch.context() as p:
-        assert main(h, p, second_output, surface) == 0
-    assert 'OLD REPORT' not in second_output.getvalue()
+    with (h.root / 'second-wire').open('w+', encoding='utf-8') as second_output:
+        with monkeypatch.context() as p:
+            assert main(h, p, second_output, surface) == 0
+    assert 'OLD REPORT' not in (h.root / 'second-wire').read_text(encoding='utf-8')
     assert not hook._prompt_handoffs(h.run)

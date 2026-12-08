@@ -178,6 +178,7 @@ assert 'durable instruction' in hook._task(h.run)['task']
     assert recovered.returncode == 0, recovered.stderr
 
 
+# LEAD NOTE 2026-12-09 (lim-stop fu4, ruling 3): descriptor-backed success sink; the receipt needs proven OS delivery
 def test_D_later_stop_retires_stop_produced_handoff(delivery, monkeypatch):
     """Missing produced_for is a Stop receipt, never a prompt retry."""
     h = delivery
@@ -199,12 +200,13 @@ def test_D_later_stop_retires_stop_produced_handoff(delivery, monkeypatch):
     direct = hook.on_stop(h.event)
     assert str(direct).count('OLD REPORT') == 1
     assert 'produced_sequence' not in hook._prompt_handoffs(h.run)[0]
-    output = io.StringIO()
-    with monkeypatch.context() as patches:
-        patches.setattr(sys, 'stdin', io.TextIOWrapper(io.BytesIO(json.dumps(h.event).encode())))
-        patches.setattr(sys, 'stdout', output)
-        assert hook.main(['stop']) == 0
-    first = output.getvalue()
+    wire = h.root / 'stop-wire'
+    with wire.open('w+', encoding='utf-8') as output:
+        with monkeypatch.context() as patches:
+            patches.setattr(sys, 'stdin', io.TextIOWrapper(io.BytesIO(json.dumps(h.event).encode())))
+            patches.setattr(sys, 'stdout', output)
+            assert hook.main(['stop']) == 0
+    first = wire.read_text(encoding='utf-8')
     assert str(first).count('OLD REPORT') == 1
     handoffs = hook._prompt_handoffs(h.run)
     assert handoffs and 'produced_sequence' in handoffs[0]

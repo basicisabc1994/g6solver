@@ -63,6 +63,7 @@ def run_stop(h, monkeypatch, stdout):
     return hook.main(['stop'])
 
 
+# LEAD NOTE 2026-12-09 (lim-stop fu4, ruling 3): failure injected at os.write or the post-write flush
 @pytest.mark.parametrize('boundary', ['write', 'flush', 'receipt'])
 def test_stop_process_death_at_output_boundary_keeps_report(delivery, monkeypatch, boundary):
     """Killing after an OS write, before flush, cannot acknowledge a report.
@@ -81,14 +82,24 @@ control = sys.stdin
 def pause():
     marker.write_text('ready', encoding='ascii')
     control.buffer.read(1)
+real_write = os.write
+
+def write(fd, data):
+    count = real_write(fd, data)
+    if fd == real_stdout.fileno() and {boundary!r} == 'write':
+        pause()
+    return count
+patches.setattr(os, 'write', write)
+
 class Output:
+    flushes = 0
+    def fileno(self):
+        return real_stdout.fileno()
     def write(self, text):
-        if {boundary!r} == 'write':
-            os.write(real_stdout.fileno(), text.encode())
-            pause()
         return real_stdout.write(text)
     def flush(self):
-        if {boundary!r} == 'flush':
+        self.flushes += 1
+        if {boundary!r} == 'flush' and self.flushes == 2:
             pause()
         real_stdout.flush()
 sys.stdout = Output()
@@ -128,24 +139,35 @@ raise SystemExit(hook.main(['stop']))
         assert 'OLD REPORT' in str(hook.on_stop(h.event))
 
 
+# LEAD NOTE 2026-12-09 (lim-stop fu4, ruling 3): failure injected at os.write or the post-write flush
 @pytest.mark.parametrize('boundary', ['write', 'flush'])
 def test_failed_stop_output_keeps_handoff_live(delivery, monkeypatch, boundary):
+    import os
+
     h = delivery
     h.finish()
     abandon_prompt(h, monkeypatch)
+    with (h.root / 'failed-wire').open('w+b', buffering=0) as raw:
+        class BrokenOutput:
+            def fileno(self):
+                return raw.fileno()
 
-    class BrokenOutput(io.StringIO):
-        def write(self, text):
+            def write(self, text):
+                raise AssertionError('descriptor failure must not use text fallback')
+
+            def flush(self):
+                if boundary == 'flush' and raw.tell():
+                    raise BrokenPipeError('post-write flush failed')
+
+        def write(fd, data):
+            raise BrokenPipeError('output write failed')
+
+        with monkeypatch.context() as patches:
             if boundary == 'write':
-                raise BrokenPipeError('output write failed')
-            return super().write(text)
-
-        def flush(self):
-            raise BrokenPipeError('output flush failed')
-
-    with monkeypatch.context() as patches:
-        with pytest.raises(BrokenPipeError):
-            run_stop(h, patches, BrokenOutput())
+                real_write = os.write
+                patches.setattr(os, 'write', lambda fd, data: (
+                    write(fd, data) if fd == raw.fileno() else real_write(fd, data)))
+            assert run_stop(h, patches, BrokenOutput()) == 0
     assert 'produced_sequence' not in hook._prompt_handoffs(h.run)[0]
     assert 'OLD REPORT' in str(hook.on_stop(h.event))
 
@@ -253,75 +275,97 @@ def test_completed_step_then_busy_delivery_does_not_claim_no_work(delivery, monk
     assert 'deferred' in str(reply).lower()
 
 
+# LEAD NOTE 2026-12-09 (lim-stop fu4, ruling 3): descriptor-backed success sink; the receipt needs proven OS delivery
 def test_flushed_stop_receipt_missing_produced_for_retires(delivery, monkeypatch):
     h = delivery
     h.finish()
     abandon_prompt(h, monkeypatch)
-    output = io.StringIO()
-    with monkeypatch.context() as patches:
-        assert run_stop(h, patches, output) == 0
-    assert 'OLD REPORT' in output.getvalue()
+    wire = h.root / 'stop-wire'
+    with wire.open('w+', encoding='utf-8') as output:
+        with monkeypatch.context() as patches:
+            assert run_stop(h, patches, output) == 0
+    assert 'OLD REPORT' in json.loads(wire.read_bytes())['systemMessage']
     route = hook._prompt_handoffs(h.run)[0]
     assert 'produced_sequence' in route and 'produced_for' not in route
     assert 'OLD REPORT' not in str(hook.on_stop(h.event))
     assert not hook._prompt_handoffs(h.run)
 
 
+# LEAD NOTE 2026-12-09 (lim-stop fu4, ruling 3): descriptor-backed success sink; the receipt needs proven OS delivery
 def test_receipt_contention_after_flush_keeps_output_and_live_route(delivery, monkeypatch):
     h = delivery
     h.finish()
     abandon_prompt(h, monkeypatch)
     held = []
+    wire = h.root / 'contended-wire'
+    with wire.open('w+b', buffering=0) as raw:
+        class Output:
+            flushes = 0
 
-    class Output(io.StringIO):
-        def flush(self):
-            lock = hook._one_prompt(h.run)
-            lock.__enter__()
-            held.append(lock)
-            super().flush()
+            def fileno(self):
+                return raw.fileno()
 
-    output = Output()
-    try:
-        with monkeypatch.context() as patches:
-            assert run_stop(h, patches, output) == 0
-    finally:
-        for lock in held:
-            lock.__exit__(None, None, None)
-    assert 'OLD REPORT' in output.getvalue()
+            def flush(self):
+                self.flushes += 1
+                if self.flushes == 2:
+                    assert 'OLD REPORT' in json.loads(wire.read_bytes())['systemMessage']
+                    lock = hook._one_prompt(h.run)
+                    lock.__enter__()
+                    held.append(lock)
+                raw.flush()
+
+        try:
+            with monkeypatch.context() as patches:
+                assert run_stop(h, patches, Output()) == 0
+        finally:
+            for lock in reversed(held):
+                lock.__exit__(None, None, None)
+    assert 'OLD REPORT' in json.loads(wire.read_bytes())['systemMessage']
     assert 'produced_sequence' not in hook._prompt_handoffs(h.run)[0]
     assert 'OLD REPORT' in str(hook.on_stop(h.event))
 
 
+# LEAD NOTE 2026-12-09 (lim-stop fu4, ruling 3): descriptor-backed success sink; the receipt needs proven OS delivery
 def test_prompt_receipt_written_during_flush_is_not_overwritten(delivery, monkeypatch):
     h = delivery
     h.finish()
     abandon_prompt(h, monkeypatch)
+    wire = h.root / 'prompt-race-wire'
+    with wire.open('w+b', buffering=0) as raw:
+        class Output:
+            flushes = 0
 
-    class Output(io.StringIO):
-        def flush(self):
-            assert 'OLD REPORT' in str(h.prompt())
-            super().flush()
+            def fileno(self):
+                return raw.fileno()
 
-    with monkeypatch.context() as patches:
-        assert run_stop(h, patches, Output()) == 0
+            def flush(self):
+                self.flushes += 1
+                if self.flushes == 2:
+                    assert 'OLD REPORT' in json.loads(wire.read_bytes())['systemMessage']
+                    assert 'OLD REPORT' in str(h.prompt())
+                raw.flush()
+
+        with monkeypatch.context() as patches:
+            assert run_stop(h, patches, Output()) == 0
     route = hook._prompt_handoffs(h.run)[0]
     assert route['produced_for'] == 'durable instruction'
     assert 'OLD REPORT' in str(h.prompt())
 
 
+# LEAD NOTE 2026-12-09 (lim-stop fu4, ruling 3): descriptor-backed success sink; the receipt needs proven OS delivery
 def test_codex_stop_flush_publishes_receipt(delivery, monkeypatch):
     from g6.harness import codex_hooks
 
     h = delivery
     h.finish()
     abandon_prompt(h, monkeypatch)
-    # Keep the fixture's session while exercising the real adapter and writer.
     monkeypatch.setattr(codex_hooks, 'normalize', lambda *a: h.event)
     monkeypatch.setattr(sys, 'stdin', io.TextIOWrapper(io.BytesIO(b'{}')))
-    output = io.StringIO()
-    with monkeypatch.context() as patches:
-        patches.setattr(sys, 'stdout', output)
-        assert codex_hooks.main(['stop']) == 0
-    assert 'OLD REPORT' in output.getvalue()
+    wire = h.root / 'codex-wire'
+    with wire.open('w+', encoding='utf-8') as output:
+        with monkeypatch.context() as patches:
+            patches.setattr(sys, 'stdout', output)
+            assert codex_hooks.main(['stop']) == 0
+    assert 'OLD REPORT' in json.loads(wire.read_bytes())['systemMessage']
     assert 'produced_sequence' in hook._prompt_handoffs(h.run)[0]
     assert 'OLD REPORT' not in str(hook.on_stop(h.event))
