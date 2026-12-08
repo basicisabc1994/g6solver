@@ -189,6 +189,12 @@ def _write(frame, kind: str, data: Mapping) -> WriteResult:
                           else ProjectRecord(attribution["project"]))
                 original = replace(boundary, record=record,
                                    **{k: v for k, v in attribution.items() if k != "project"})
+                if isinstance(record, ProjectRecord):
+                    # The general reader treats non-directories as empty. A journal destination
+                    # needs positive readability: missing, non-folder and failed scans are unknown.
+                    tasks = record.root / "tasks"
+                    for folder in (tasks, tasks / original.task, tasks / original.task / "runs"):
+                        tuple(folder.iterdir())
                 found = _approval_events(original, data["approval_sha256"])
                 if "event" in pending or "seq" in pending:
                     # A completed reference is only a locator. Validate the named ledger event,
@@ -204,7 +210,7 @@ def _write(frame, kind: str, data: Mapping) -> WriteResult:
                     pending["boundary"].update(task=body["task"], run=body["run"])
                     write_whole(path, canonical({**pending, "event": body["event_id"], "seq": body["data"]["seq"]}))
                     return WriteResult("duplicate", body["event_id"], occurrence, body["data"]["seq"])
-                # No event exists at the pending destination: void it. Never write to that
+                # A readable destination has no event: void it. Never write to that
                 # original session, which may have closed. The current caller owns any new append.
             pending = dict(boundary=dict(project=boundary.record.project, task=boundary.task, run=boundary.run,
                 session_id=boundary.session_id, phase=boundary.phase, invocation_id=occurrence))

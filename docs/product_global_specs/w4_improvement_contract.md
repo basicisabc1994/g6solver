@@ -110,8 +110,10 @@ checks its project, task, run, sequence and receipt digest before returning dupl
 Unreadable history or a mismatched reference returns `blocked` with
 `G6_E_WORKFLOW_RECORD_UNREADABLE`, appends no approval row and consumes no receipt.
 A pending entry is settled from its project's ledger: an existing approved event
-completes it, otherwise its destination is voided and atomically replaced with the
-current caller's destination before any new event write. A closed original session
+completes it, an unknown or unreadable destination stays pending and refuses with
+`G6_E_WORKFLOW_RECORD_UNREADABLE`, and only a destination whose folders exist and
+can be read and whose scan holds no approved event is voided and atomically replaced
+with the current caller's destination before any new event write. A closed original session
 cannot strand an unused receipt or block another project's approval. A crash after
 the event but before its approval row reuses that event on retry. A missing or off
 typed write returns `blocked`, appends no approval row and leaves the receipt usable.
