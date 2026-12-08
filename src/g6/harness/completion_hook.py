@@ -42,6 +42,7 @@ import re
 import sys
 import time
 from contextlib import ExitStack, contextmanager
+from functools import wraps
 from pathlib import Path
 from typing import Any
 
@@ -153,7 +154,7 @@ def _join_write(path: Path, payload) -> None:
 
 
 def _recover_join_task(session: Path) -> None:
-    """Replay only this journal's exact before/after bytes, under the prompt lock."""
+    """Replay this journal's task and input receipt under the prompt lock."""
     path = session / 'prompt_join_task.json'
     update = _join_read(path, None)
     if update is None:
@@ -163,14 +164,27 @@ def _recover_join_task(session: Path) -> None:
     present = cloud.sha256(target.read_bytes()) if target.exists() else None
     if present not in (update['before'], cloud.sha256(body)):
         raise ValueError(f'{cloud.REQUIRED}: {cloud.WITHHELD}')
+    if 'input' in update:
+        receipt = session / 'prompt_input.json'
+        receipt_body = completion_record.canonical(update['input'])
+        present_input = cloud.sha256(receipt.read_bytes()) if receipt.exists() else None
+        if present_input not in (update['input_before'], cloud.sha256(receipt_body)):
+            raise ValueError(f'{cloud.REQUIRED}: {cloud.WITHHELD}')
+        completion_record.write_retained(receipt, receipt_body)
     completion_record.write_retained(target, body)
     path.unlink()
 
 
-def _write_join_task(session: Path, asked: dict) -> None:
+def _write_join_task(session: Path, asked: dict, *, prompt: str | None = None) -> None:
     target = session / 'task.json'
     before = cloud.sha256(target.read_bytes()) if target.exists() else None
-    _join_write(session / 'prompt_join_task.json', dict(before=before, next=asked))
+    update = dict(before=before, next=asked)
+    if prompt is not None:
+        receipt = session / 'prompt_input.json'
+        update.update(input=dict(binding=asked, prompt=prompt),
+                      input_before=cloud.sha256(receipt.read_bytes()) if receipt.exists() else None)
+    # Publish the intent before either two-file projection can be interrupted.
+    _join_write(session / 'prompt_join_task.json', update)
     _recover_join_task(session)
 
 
@@ -244,9 +258,7 @@ def _prepare_joins(event: dict, session: Path, *, prompt: str | None = None) -> 
                         joined = asked['task'] if _same_prompt(session, asked, one['prompt']) else _joined(
                             asked['task'], one['prompt'])
                         fresh = {**asked, 'task': joined, 'joined_sequences': [*applied, one['sequence']]}
-                        completion_record.write_retained(session / 'prompt_input.json',
-                            completion_record.canonical(dict(binding=fresh, prompt=one['prompt'])))
-                        _write_join_task(session, fresh)
+                        _write_join_task(session, fresh, prompt=one['prompt'])
                 pending.pop(0)
                 _join_write(session / 'prompt_pending.json', pending)
         except WorkspaceRefused:
@@ -319,10 +331,7 @@ def _again(event: dict, asked: dict, ended: dict, task: str, *, fresh_task: str 
         if not handoffs or any(handoffs[-1][key] != handoff[key] for key in ('previous', 'next', 'incoming')):
             handoffs.append(handoff)
         _write_prompt_handoffs(session, handoffs)
-    if joined_sequence is not None or fresh_task is not None:
-        _write_join_task(session, fresh)
-    else:
-        completion_record.write_retained(session / 'task.json', json.dumps(fresh).encode('utf-8'))
+    _write_join_task(session, fresh)
     return True
 
 
@@ -462,35 +471,49 @@ def _resume_prompt_handoff(event: dict, session: Path, task: str) -> tuple[dict,
     if state.get('binding_refused') or record is None or record['completion']['binding'] != binding:
         raise ValueError(f'{cloud.REQUIRED}: {cloud.WITHHELD}')
     if asked != fresh:
-        completion_record.write_retained(session / 'task.json', json.dumps(fresh).encode('utf-8'))
+        _write_join_task(session, fresh)
     return fresh, previous
 
 
 def _prompt_finish_attempt(run: Path, asked: dict):
     """Record the attempt before a switch; leave live disclosure to rendering."""
     from g6.harness import completion_loop as loop
+    from g6.workspace._envelope import WorkspaceRefused
 
     binding = loop._task_binding(asked['repo'], asked['task'], asked['base'])
     record = loop._finish_record(run)
     if record is None or record['completion']['binding'] != binding:
         raise ValueError(f'{cloud.REQUIRED}: {cloud.WITHHELD}')
-    with loop._held(run):
-        step = loop._attempt_finish(run, loop.Step(loop.STOP, record['completion']['report'],
-            record['completion']['code'], ending=record['completion']['ending']), binding,
-            expected_digest=record['digest'])
+    try:
+        with loop._held(run):
+            step = loop._attempt_finish(run, loop.Step(loop.STOP, record['completion']['report'],
+                record['completion']['code'], ending=record['completion']['ending']), binding,
+                expected_digest=record['digest'])
+    except WorkspaceRefused as exc:
+        if exc.code != loop.BUSY:
+            raise
+        return None  # No reply was produced; the route and its owed row stay put.
     return step
 
 
 def _prompt_finish_report(run: Path, asked: dict, *, prepared=None, receipt=None) -> str:
     """Render against the live patch, including changes made while switching runs."""
     from g6.harness import completion_loop as loop
+    from g6.workspace._envelope import WorkspaceRefused
 
     step = _prompt_finish_attempt(run, asked) if prepared is None else prepared
+    if step is None:
+        return ''
     binding = loop._task_binding(asked['repo'], asked['task'], asked['base'])
     latest = loop._finish_record(run)
     if latest is None or latest['completion']['binding'] != binding:
         raise ValueError(f'{cloud.REQUIRED}: {cloud.WITHHELD}')
-    step = loop.delivery_reply(run, binding, step)
+    try:
+        step = loop.delivery_reply(run, binding, step)
+    except WorkspaceRefused as exc:
+        if exc.code != loop.BUSY:
+            raise
+        return ''  # Contention after attempt preparation still owes delivery.
     if receipt is not None:
         receipt['digest'] = step.completion_digest
     return loop._repeat_report(step.text) if step.note == loop.ALREADY_ENDED else step.text
@@ -691,6 +714,24 @@ def _accepted_prompt(event, asked, frame, *, client):
         yield frame
 
 
+def _busy_hook(handler):
+    """A contended hook lock defers its work without failing the client hook."""
+    @wraps(handler)
+    def reply(*args, **kwargs):
+        from g6.harness import completion_loop as loop
+        from g6.workspace._envelope import WorkspaceRefused
+
+        try:
+            return handler(*args, **kwargs)
+        except WorkspaceRefused as exc:
+            if exc.code != loop.BUSY:
+                raise
+            return {'systemMessage': loop.ALREADY_RUNNING}
+
+    return reply
+
+
+@_busy_hook
 def on_prompt(event: dict, *, client: str = "claude") -> dict:
     sequence = _hook_sequence(event)
     session = folder(event["session_id"])
@@ -736,7 +777,7 @@ def _prompt_dispatch(event, session, task, known, observed, entry, delivered, *,
         ready = _prepare_joins(event, session, prompt=task)
         resumed = _resume_prompt_handoff(event, session, task)
 
-        def context(found, *, starting=False):
+        def context(found, *, starting=False, current_report=False):
             reports = []
             handoffs = _prompt_handoffs(session)
             receipts = []
@@ -746,10 +787,13 @@ def _prompt_dispatch(event, session, task, known, observed, entry, delivered, *,
                 receipt = {}
                 earlier = _prompt_finish_report(prior_run, previous, prepared=prepared_reports.get(prior_run),
                                                receipt=receipt)
+                if not earlier:
+                    continue
                 reports.append(f"Previous task's report:\nTask: {previous['task']}\n\n{earlier}")
                 receipts.append((handoff, receipt['digest']))
             if found:
-                reports.append(found)
+                reports.append(f"Current task's report:\nTask: {asked['task']}\n\n{found}"
+                               if current_report else found)
             result = _context('\n\n'.join(reports), task, starting=starting)
             delivered.extend(receipts)
             return result
@@ -788,11 +832,7 @@ def _prompt_dispatch(event, session, task, known, observed, entry, delivered, *,
                         if record is None and not state.get('done') and not state.get('binding_refused'):
                             if not _same_prompt(session, asked, task):
                                 asked = {**asked, 'task': _joined(asked['task'], task)}
-                                # Write the receipt first. A crash before task.json
-                                # moves leaves a receipt for a different snapshot.
-                                completion_record.write_retained(session / 'prompt_input.json',
-                                    completion_record.canonical(dict(binding=asked, prompt=task)))
-                                completion_record.write_retained(known, json.dumps(asked).encode('utf-8'))
+                                _write_join_task(session, asked, prompt=task)
                 except WorkspaceRefused:
                     # Keep the producer binding stable, but retain the accepted
                     # instruction before telling the person it will be included.
@@ -811,10 +851,14 @@ def _prompt_dispatch(event, session, task, known, observed, entry, delivered, *,
                     # An ACK cannot prove receipt. Same-binding retries retain
                     # the run, even after a crash following the ACK write.
                     with _accepted_prompt(event, asked, frame, client=client):
-                        return context(_prompt_finish_report(run, asked))
+                        return context(_prompt_finish_report(run, asked), current_report=True)
                 # Record this attempt before the switch can be interrupted, but
                 # render it only once: its own new marker is not a prior attempt.
                 prepared_reports[run] = _prompt_finish_attempt(run, asked)
+                if prepared_reports[run] is None:
+                    _queue_join(session, asked, task, sequence)
+                    with _accepted_prompt(event, asked, frame, client=client):
+                        return context('G6 is still completing this task; your instruction will be included.')
             if state.get("done") or record is not None or idle:
                 armed = _again(event, asked, state, task)
             if not armed:
@@ -838,6 +882,7 @@ def _prompt_dispatch(event, session, task, known, observed, entry, delivered, *,
         return _context("\n\n".join(part for part in (found, notice) if part), task)
 
 
+@_busy_hook
 def on_stop(event: dict, *, client: str = "claude", provider: str = "anthropic:claude_code") -> dict:
     """Both clients use the same task binding, review and stop rules."""
     sequence = _hook_sequence(event)
@@ -845,7 +890,8 @@ def on_stop(event: dict, *, client: str = "claude", provider: str = "anthropic:c
 
     _retire_prompt_handoffs(event, sequence)
     with adapters.hook_client(client):
-        result = _on_stop(event, provider=provider, client=client)
+        reported: set[str] = set()
+        result = _on_stop(event, provider=provider, client=client, reported=reported)
         # Draining a busy prompt can switch away from a finished owner here,
         # before any prompt reply has had a chance to carry its report.
         session = folder(event['session_id'])
@@ -854,22 +900,32 @@ def on_stop(event: dict, *, client: str = "claude", provider: str = "anthropic:c
             if handoffs:
                 reports = []
                 receipts = []
+                current_report = bool(reported)
                 for handoff in handoffs:
                     previous, receipt = handoff['previous'], {}
                     report = _prompt_finish_report(current(event['session_id'], previous), previous, receipt=receipt)
-                    reports.append(f"Previous task's report:\nTask: {previous['task']}\n\n{report}")
-                    receipts.append(receipt['digest'])
+                    if not report:
+                        continue
+                    digest = receipt['digest']
+                    if digest not in reported:
+                        reports.append(f"Previous task's report:\nTask: {previous['task']}\n\n{report}")
+                        reported.add(digest)
+                    receipts.append((handoff, digest))
                 key = 'reason' if result.get('decision') == 'block' else 'systemMessage'
-                result = {**result, key: '\n\n'.join((*reports, *([result[key]] if result.get(key) else [])))}
-                produced_sequence = _hook_sequence(event)
-                for handoff, digest in zip(handoffs, receipts, strict=True):
-                    handoff.pop('produced_for', None)
-                    handoff.update(produced_sequence=produced_sequence, produced_digest=digest)
-                _write_prompt_handoffs(session, handoffs)
+                found = result.get(key, '')
+                if reports and current_report and found:
+                    found = f"Current task's report:\n\n{found}"
+                result = {**result, key: '\n\n'.join((*reports, *([found] if found else [])))}
+                if receipts:
+                    produced_sequence = _hook_sequence(event)
+                    for handoff, digest in receipts:
+                        handoff.pop('produced_for', None)
+                        handoff.update(produced_sequence=produced_sequence, produced_digest=digest)
+                    _write_prompt_handoffs(session, handoffs)
         return result
 
 
-def _on_stop(event: dict, *, provider: str, client: str = "claude") -> dict:
+def _on_stop(event: dict, *, provider: str, client: str = "claude", reported: set[str] | None = None) -> dict:
     session = folder(event["session_id"])
     with _one_prompt(session):
         if not (session / "task.json").is_file() and _record(
@@ -885,7 +941,7 @@ def _on_stop(event: dict, *, provider: str, client: str = "claude") -> dict:
         from g6.harness import session_frame as frames
     except Exception:  # an optional observer's import failure must not change the Stop reply
         with loop.task_snapshot(session, asked):
-            return _stop_bound(event, asked, run, provider=provider)
+            return _stop_bound(event, asked, run, provider=provider, reported=reported)
 
     frame = _frame(event, asked, client=client)
     observed = {"event": "stop"}
@@ -900,7 +956,7 @@ def _on_stop(event: dict, *, provider: str, client: str = "claude") -> dict:
     try:
         with frames.observing_entry(frame, "stop", digest("stop"), args_sha256), frames.use(frame), \
                 loop.task_snapshot(session, asked):
-            result = _stop_bound(event, asked, run, provider=provider)
+            result = _stop_bound(event, asked, run, provider=provider, reported=reported)
             return result
     finally:
         frames.observe(frame, "snapshot", "after")
@@ -923,15 +979,21 @@ def _on_stop(event: dict, *, provider: str, client: str = "claude") -> dict:
                 pass
 
 
-def _stop_bound(event: dict, asked: dict, run: Path, *, provider: str) -> dict:
+def _stop_bound(event: dict, asked: dict, run: Path, *, provider: str, reported: set[str] | None = None) -> dict:
     from g6.harness import completion_loop as loop
     from g6.harness.completion_defaults import client_scope, consent_notice
     from g6.harness.workflow import adapters
+    from g6.workspace._envelope import WorkspaceRefused
 
     with adapters.hook_observation(), client_scope(provider, asked["repo"], asked["task"], _said(event)):
         step = loop.advance(asked["repo"], asked["task"], asked["base"], run, said=_said(event), agent=_model(event))
         if step.action == loop.STOP:
-            step = loop.delivery_reply(run, loop._task_binding(asked['repo'], asked['task'], asked['base']), step)
+            try:
+                step = loop.delivery_reply(run, loop._task_binding(asked['repo'], asked['task'], asked['base']), step)
+            except WorkspaceRefused as exc:
+                if exc.code != loop.BUSY:
+                    raise
+                return {'systemMessage': loop.ALREADY_RUNNING}
         notice = consent_notice() if step.action == loop.STOP and (run / "state.json").is_file() else ""
         # A turn where no loop ran keeps its one line; only news that review is now off (a "no", a suspension, an
         # override) is still told there. The standing invitation belongs with a review's report.
@@ -972,6 +1034,8 @@ def _stop_bound(event: dict, asked: dict, run: Path, *, provider: str) -> dict:
 
         said = view.appended(asked["repo"], asked["task"], said, provider=provider, loop={
             "ending": step.ending, "error": f"[{step.code}]" if step.code else "", "run_id": run.name, "report": step.text})
+    if said and step.action == loop.STOP and step.completion_digest and reported is not None:
+        reported.add(step.completion_digest)
     return {"systemMessage": said} if said else {}
 
 
