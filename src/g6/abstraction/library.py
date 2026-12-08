@@ -26,6 +26,7 @@ from g6.core.decoder_limits import json_value as _decode_json
 import hashlib
 import json
 import os
+import threading
 import time
 from dataclasses import dataclass, field
 from typing import Any
@@ -86,6 +87,10 @@ class Library:
         self._counter = 0
         self._evals_per_domain: dict[str, int] = {}
         self.invalid_specs: list[str] = []  # populated on load()
+        # Evaluation publication and MCP reaffirmation share this lock. Work
+        # between evaluation and reply (notably autosave) may revalidate an entry.
+        self._lock = threading.RLock()
+        self._generation = 0
         # Entries restored from a state file. Their status and evidence were read, not
         # re-established, so they never authorise pruning (audit 001, F-03); `revalidate`
         # re-evaluates the spec and produces a fresh, trusted entry.
@@ -105,6 +110,12 @@ class Library:
                  budget: int | None = None, parent: str | None = None,
                  notes: str = "", force: bool = False,
                  supersedes: str | None = None) -> LibraryEntry:
+        with self._lock:
+            return self._evaluate(abstraction, domain, budget, parent, notes, force, supersedes)
+
+    def _evaluate(self, abstraction: Abstraction, domain: ConcreteDomain,
+                  budget: int | None, parent: str | None, notes: str,
+                  force: bool, supersedes: str | None) -> LibraryEntry:
         # Dedup guard (remediation: duplicate-evaluation inflation).
         # Re-evaluating an identical spec on an unchanged trace wastes
         # budget AND inflates the Bonferroni k for every other candidate,
@@ -163,6 +174,7 @@ class Library:
             # revalidated child supersedes its parent so diagnostics audit
             # the frontier, not the graveyard. Provenance is kept.
             self.entries[supersedes].superseded_by = entry.entry_id
+        self._generation += 1
         return entry
 
     # ------------------------------------------------------------------ #

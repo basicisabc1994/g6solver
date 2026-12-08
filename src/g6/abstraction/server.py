@@ -187,6 +187,13 @@ def _verdict(operation: str, entry: Any, reply: dict[str, Any]) -> dict[str, Any
     return attach_abstraction_envelope(operation, entry, reply, request_id=ids, run_id=ids)
 
 
+def _tightening_blocked(payload: dict[str, Any], message: str) -> dict[str, Any]:
+    """A failed attempt has no entry evidence to reaffirm."""
+    reply = _verdict("tighten_abstraction", None, payload)
+    reply["warning_card"] = {**reply["warning_card"], "code": NOT_TIGHTENED, "message": message}
+    return reply
+
+
 # ---------------------------------------------------------------------- #
 @_tool()
 def load_dataset(path: str, objective: str, maximise: bool = True,
@@ -408,7 +415,9 @@ def record_evaluation(domain: str, config_json: str, objective: float) -> str:
     knows when revalidation is due."""
     try:
         dom = _dom(domain)
-        rec = dom.append(_decode_json(config_json), objective)
+        with _library._lock:
+            rec = dom.append(_decode_json(config_json), objective)
+            _library._generation += 1
         _autosave()
         stale = [e.entry_id for e in _library.entries.values()
                  if e.domain_name == domain and e.staleness(dom) > STALE_WARN]
@@ -473,26 +482,35 @@ def tighten_abstraction(entry_id: str, budget: int | None = None,
     supersedes entry_id. No-op (with explanation) for guidance-only
     mechanisms and a redirect to refine for unsound ones."""
     try:
-        entry = _library.get(entry_id)
+        library = _library
+        entry = library.get(entry_id)
         dom = _dom(entry.domain_name)
-        result = tighten_until(_library.instantiate(entry_id), dom,
+        result = tighten_until(library.instantiate(entry_id), dom,
                                budget=budget, iterations=iterations,
-                               k_permutations=_library.k_permutations)
+                               k_permutations=library.k_permutations)
         if not result.tightened:
-            reply = _verdict("tighten_abstraction", None, {"tightening": result.to_dict(), "new_entry": None})
-            reply["warning_card"] = {**reply["warning_card"], "code": NOT_TIGHTENED,
-                                     "message": "No tighter abstraction was established. Revalidate or refine "
-                                                "the entry before relying on it."}
-            return _j(reply)
-        new_entry = _library.evaluate(from_spec(result.spec_after), dom,
-                                      budget=budget, parent=entry_id,
-                                      notes="tightened", force=True,
-                                      supersedes=entry_id)
+            return _j(_tightening_blocked({"tightening": result.to_dict(), "new_entry": None},
+                                         "No tighter abstraction was established. Revalidate or refine "
+                                         "the entry before relying on it."))
+        with library._lock:
+            new_entry = library.evaluate(from_spec(result.spec_after), dom,
+                                         budget=budget, parent=entry_id,
+                                         notes="tightened", force=True,
+                                         supersedes=entry_id)
+            generation = library._generation
         _autosave()
-        return _j(_verdict("tighten_abstraction", new_entry, {"tightening": result.to_dict(),
-                                                              "new_entry": new_entry.to_dict()}))
+        with library._lock:
+            payload = {"tightening": result.to_dict(), "new_entry": new_entry.to_dict()}
+            if library is not _library or generation != library._generation or new_entry.superseded_by is not None:
+                return _j(_tightening_blocked(payload,
+                                             "Evidence changed before the tightening reply. Revalidate "
+                                             "the current entry before relying on it."))
+            return _j(_verdict("tighten_abstraction", new_entry, payload))
     except Exception as exc:
-        return _err(exc)
+        # Translate once, at this MCP tool boundary. No historical entry may
+        # stand as evidence that the failed attempt established a tightening.
+        return _j(_tightening_blocked({"error": f"{type(exc).__name__}: {exc}", "new_entry": None},
+                                     "Tightening failed. Revalidate or refine the entry before relying on it."))
 
 
 _SELF_DEBUG_SAFE = ("refine_abstraction", "tighten_abstraction", "revalidate")

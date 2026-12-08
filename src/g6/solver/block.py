@@ -142,10 +142,10 @@ def _qualify_step_output(value: Any) -> Any:
     mark changed labels with a boolean instead of retaining their original values.
     """
     if isinstance(value, dict):
-        copied = {key: _qualify_step_output(item) for key, item in value.items()}
+        copied = {key: _qualify_step_output(item) for key, item in value.items()
+                  if not key.startswith("original_") and key != "label_capped"}
         for key in ("completion_state", "reliability_label"):
             if key in value and value[key] not in ("qualified-draft", "blocked-escalated"):
-                copied.pop(f"original_{key}", None)
                 copied[key] = "qualified-draft"
                 copied["label_capped"] = True
         return copied
