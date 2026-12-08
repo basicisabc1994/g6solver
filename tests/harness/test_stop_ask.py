@@ -117,10 +117,25 @@ def test_an_admitted_ask_goes_through_the_mounted_transport_once_and_gets_both_c
     qt.mount(respondent)
     with session_frame.use(rig.frame):
         rig.frame.bind_state("a" * 64, "b" * 64, "a" * 64, "new")
+    # LEAD NOTE 2026-12-09 (w2b repair 2, ruling 1): "ask" means a question can actually be sent. A model-free Stop
+    # has no selection candidate and records defer with no dispatch (tests/harness/test_stop_ask_repair2.py), so the
+    # review here carries one caller candidate, and the Stop sends exactly that candidate's first question, once.
+    from tests.harness.test_stop_ask_repair1 import candidate
+
+    chosen, artifacts, observed = candidate(), [], control.review_observed
+
+    def with_caller_candidate(assessment, claim="", artifact="", **kwargs):
+        artifacts.append(artifact)
+        return observed(assessment, claim, artifact, **{**kwargs, "candidates": [*kwargs.get("candidates", ()), chosen]})
+
+    monkeypatch.setattr(control, "review_observed", with_caller_candidate)
     _, step = rig.observe()
     assert step.action == loop.CONTINUE and len(respondent.calls) == 1
     question, binding = respondent.calls[0]
-    assert "execution" in question and TASK not in question and len(binding) == 64
+    # LEAD NOTE 2026-12-09 (w2b repair 2, ruling 1): the sent text is the selected candidate's question, not a
+    # fixed sentence.
+    assert question == bq.question_text(chosen.questions(artifacts[0])[0])
+    assert TASK not in question and len(binding) == 64
     with session_frame.use(rig.frame):
         rig.frame.bind_state("d" * 64, "b" * 64, "d" * 64, "new")          # the author's next attempt
     _, again = rig.observe()

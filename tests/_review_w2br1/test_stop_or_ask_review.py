@@ -70,8 +70,14 @@ def test_an_admitted_ask_at_a_stop_sends_the_question_the_tools_own_selection_pi
     real = bq.select
     monkeypatch.setattr(bq, "select", lambda candidates: selected.append(candidates) or real(candidates))
     _, step = rig.observe()
-    assert step.action == loop.CONTINUE and len(respondent.calls) == 1
-    assert selected, f"the Stop's ask sent {respondent.calls[0][0]!r} without behaviour_question.select"
+    # LEAD NOTE 2026-12-09 (w2b repair 2, ruling 1): "ask" means a question can actually be sent. This Stop has no
+    # selection candidate (a failed check is never one), so the selection is consulted and finds nothing: the
+    # decision is defer, a bounded continuation with no dispatch and no slot spent. With a caller candidate the Stop
+    # sends exactly one question (tests/harness/test_stop_ask.py and the node below).
+    assert step.action == loop.CONTINUE and respondent.calls == []
+    assert selected, "the Stop's decision did not consult behaviour_question.select"
+    assert [e.data["action"] for e in of(events(rig.frame), "control_decision")] == ["defer"]
+    assert of(events(rig.frame), "question_dispatched") == []
 
 
 def test_through_the_stop_hook_an_answer_left_unused_is_recorded_as_a_changed_tree(stop_rig, monkeypatch):
@@ -84,6 +90,17 @@ def test_through_the_stop_hook_an_answer_left_unused_is_recorded_as_a_changed_tr
         control_data.feature_cell("other", "module", "no", "high", 0)))
     respondent = Respondent(qt.Reply("answered", b"Keep tabs as single spaces."))
     qt.mount(respondent)
+    # LEAD NOTE 2026-12-09 (w2b repair 2, ruling 1): "ask" means a question can actually be sent; with no selection
+    # candidate the Stop records defer and dispatches nothing. The review here carries one caller candidate, so the
+    # Stop sends exactly one question and the checkpoint assertions below stay as written.
+    from tests.harness.test_stop_ask_repair1 import candidate
+
+    chosen, observed = candidate(), control.review_observed
+
+    def with_caller_candidate(assessment, claim="", artifact="", **kwargs):
+        return observed(assessment, claim, artifact, **{**kwargs, "candidates": [*kwargs.get("candidates", ()), chosen]})
+
+    monkeypatch.setattr(control, "review_observed", with_caller_candidate)
     rig.prompt()
     rig.patch()
     stop = {**rig.event, "hook_event_name": "Stop", "stop_hook_active": False, "last_assistant_message": OVERCLAIM}
