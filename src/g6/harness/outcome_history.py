@@ -647,9 +647,9 @@ def record_stated(change, sources: dict[str, str], runs, *, artifact: str) -> No
 
 def retained_checks(change, requirement: str, *, scope_manifest: ScopeManifest | None = None):
     """Exact symbols, then module overlap, then bounded structural overlap, then recency (``review_memory.rank``).
-    No execution at preflight; only a missing original repository test file is stale. Missing guarded files or symbols
-    still rerun and are named in the activity. A reproduction with no overlap still runs, last, inside the same limit
-    of five: ranking orders the reruns and never drops a regression check.
+    No execution at preflight; a missing original repository test file or invalid replay bytes/placement is stale.
+    Missing guarded files or symbols still rerun and are named in the activity. A reproduction with no overlap still
+    runs, last, inside the same limit of five: ranking orders the reruns and never drops a regression check.
     ``scope_manifest`` (Python only): see ``read``. Being retained gives a check no authority."""
     return _retrieve(change, requirement, scope_manifest=scope_manifest)[:3]
 
@@ -695,6 +695,10 @@ def _retrieve(change, requirement: str, *, scope_manifest: ScopeManifest | None 
         missing_symbols = item.get('missing_symbols', [])
         if missing_symbols:
             activity['missing_symbols'] = missing_symbols
+        if not isinstance(check.get('source'), str):
+            skipped.append({**activity, 'result': 'skipped',
+                            'reason': 'retained check source is missing or invalid: row not admitted'})
+            continue
         original = _repository_test(row, by_digest)
         if original and not (change.repo / original).is_file():
             found['reason'] = 'stale'
@@ -723,7 +727,8 @@ def _retrieve(change, requirement: str, *, scope_manifest: ScopeManifest | None 
                                      {requirement})[0]
             vs.placements(change.repo, [one])
         except ValueError:
-            skipped.append({**activity, 'result': 'skipped', 'reason': 'retained bytes or placement no longer apply'})
+            found['reason'] = 'stale'
+            skipped.append({**activity, 'result': 'stale', 'reason': 'retained bytes or placement no longer apply'})
             continue
         checks.append(one)
         found.update(admitted=True, reason='matched')

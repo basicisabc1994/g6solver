@@ -246,12 +246,13 @@ that produced it.
   before a carried one of the same class. At most five checks and ten base and patch
   attempts per review. Missing guarded symbols or modules never make a retained check
   stale: it still reruns, its result counts as any rerun does, and its activity names
-  the absent symbols. Only disappearance of an original repository test file makes
-  a check stale; a proposed check replays its stored bytes in an execution copy.
-  Invalid bytes or unsafe placement are skipped, without a stale claim. Collection
-  failures are read by the ordinary run rules, including when both sides fail to
-  collect. A reproduction with no overlap still runs, last, inside the same limit
-  of five: ranking orders the reruns and drops no regression check.
+  the absent symbols. A check is stale, with no outcome claimed, when its original
+  repository test file is gone, its retained bytes or placement no longer apply,
+  or neither the base nor the patched tree can collect it. A proposed check replays
+  its stored bytes in an execution copy. A row with missing or nontext source is
+  not admitted and is skipped with a named reason. A reproduction with no overlap
+  still runs, last, inside the same limit of five: ranking orders the reruns and
+  drops no regression check.
 - **Scope.** A home's scope is an opaque identity made once from random bytes. A new home
   has none and starts with no history. An earlier repository's rows are read only through
   `outcome_history.ScopeManifest`, a Python-only argument the trusted bootstrap builds:
