@@ -10,7 +10,8 @@ from pathlib import Path
 
 import pytest
 
-from g6.lean.envelope import Refusal
+from g6.completion_certificate import checker  # LEAD NOTE 2026-12-09 (certificate phase 1, limits a, b, d)
+from g6.lean.envelope import STANDARD_AXIOMS, Refusal
 from g6.lean.lean_output import parse_axioms, parse_messages, parse_version_flag
 from g6.lean.runner import find_lean
 
@@ -68,10 +69,10 @@ def native_proposition(source: str, axiom: str) -> str:
     assert not any(m["severity"] == "error" for m in messages), run.stdout
     answers = [m["text"] for m in messages if m["line"] == line and m["severity"] == "information"]
     assert len(answers) == 1, answers
-    prefix = f"axiom {axiom} : "
-    assert answers[0].startswith(prefix), answers
-    proposition = " ".join(answers[0].removeprefix(prefix).split())
-    assert proposition
+    # LEAD NOTE 2026-12-09 (certificate phase 1, limits a and d): the checker's one header parser replaces the fixed
+    # prefix, and whitespace collapses outside string literals only.
+    proposition = checker.axiom_type(answers[0], axiom)
+    assert proposition, answers
     return proposition
 
 
@@ -88,14 +89,16 @@ def test_golden_derived_digests(case):
     source = raw.decode("utf-8-sig").replace("\r\n", "\n")
     claim_block = source.split("def Obl.claim :", 1)[1].split("axiom r_", 1)[0]
     claims = dict(re.findall(r"^  \| \.(\w+)\s+=> (.*)$", claim_block, re.M))
-    rows = document["known_discharged"] + document["known_unknowns"]["not_established"]
-    for row in rows:
-        if "claim_sha256" in row:
-            assert row["claim_sha256"] == hashlib.sha256(
-                claims[row["obligation"]].encode("utf-8")).hexdigest(), row["obligation"]
+    # LEAD NOTE 2026-12-09 (certificate phase 1, limit b): every required digest is mandatory; only open rows have
+    # none, and only standard axioms have a null one.
+    for row in document["known_discharged"]:
+        assert row["claim_sha256"] == hashlib.sha256(
+            claims[row["obligation"]].encode("utf-8")).hexdigest(), row["obligation"]
     receipt_claims = dict(re.findall(r"^axiom (r_\w+) : Receipt \.\w+ \((.*)\)$", source, re.M))
     for assumption in document["known_unknowns"]["assumptions"]:
-        if assumption["claim_sha256"] is not None:
+        if assumption["axiom"] in STANDARD_AXIOMS:
+            assert assumption["claim_sha256"] is None, assumption["axiom"]
+        else:
             if assumption["receipt_id"] is None:
                 expression = native_proposition(source, assumption["axiom"])
             else:

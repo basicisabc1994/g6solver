@@ -121,7 +121,13 @@ def test_independent_format_hash_recomputation(case):
             assert row["strength"] == "bounded-checked"
             # LEAD NOTE 2026-12-08 (repair 3, ruling 1): the format pins pp.fullNames at the root namespace with
             # whitespace collapsed, so the native proposition's bytes are its full-names rendering.
-            assert row["claim_sha256"] == sha(b"Decidable.decide (Change.discount 0 0 = 0) = Bool.true")
+            # LEAD NOTE 2026-12-09 (certificate phase 1, limit c): derived from Lean through the checker's parser
+            # (via the golden oracle), not a stored literal.
+            spec = importlib.util.spec_from_file_location("review2_golden",
+                                                          ROOT / "tests/completion_certificate/test_golden.py")
+            golden = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(golden)
+            assert row["claim_sha256"] == sha(golden.native_proposition(text, row["axiom"]).encode("utf-8"))
             continue
         if row["receipt_id"] is None:
             assert row["claim_sha256"] is None

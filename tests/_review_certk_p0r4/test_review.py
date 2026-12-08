@@ -100,7 +100,9 @@ def checked_type(program, folder, text, name):
     # This independent extractor also handles universe binders in the header.
     header, type_text = answer.split(' : ', 1)
     assert header.startswith('axiom ' + name)
-    return ' '.join(type_text.split()), header
+    # LEAD NOTE 2026-12-09 (certificate phase 1, limit d): collapse whitespace outside string literals only.
+    from g6.completion_certificate.checker import type_text as canonical_type
+    return canonical_type(type_text), header
 
 
 def bounded_pair():
