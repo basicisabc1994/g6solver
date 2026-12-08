@@ -14,7 +14,9 @@ code or model call of its own. At most four tuning rounds are ever opened.
    `WORKFLOWS = {improvement.WORKFLOW: improvement.review_workflow(cases, dev=..., held_out=..., optional_tests=...)}`,
    and confirms it in the client's dialog (`metaharness_confirm`). Nothing here enrols it.
 2. Between rounds, `improvement.propose(round_id, profile_delta, origin)` drafts a
-   candidate and `improvement.gate(proposal_digest)` evaluates and decides it.
+   candidate and `improvement.gate(proposal_digest)` evaluates and decides it. Stop's
+   closing observation calls both when the confirmed workflow is draft-ready and the
+   existing learning, record, monitor, stop and allowance checks permit it.
 3. The person approves in the client's dialog (`metaharness_approve`). That existing
    surface writes the bound receipt and activates; this module does neither.
 4. `improvement.approve(decision_digest)` and `improvement.activate(decision_digest)`
@@ -22,12 +24,20 @@ code or model call of its own. At most four tuning rounds are ever opened.
    monitor and records it; `improvement.rollback()` records a rollback the person made
    (`metaharness_rollback`).
 
-`improvement.check(frame)` is the only call the hooks reach. `session_frame.observe`
-calls it after the prompt hook's `before` snapshot and after Stop's `after` snapshot,
+`session_frame.observe` calls `improvement.check(frame)` after the prompt hook's
+`before` snapshot and after Stop's `after` snapshot,
 and `session_frame.reviewing("mcp")` calls it when a bound MCP review ends. A direct
 `Frame.snapshot` call does not. It reads what G6 recorded under its own state folder,
 loads no workflow code, never fails its caller, and writes `improvement_checked`,
 also when the protected monitor is off. With the record off nothing is written.
+
+After Stop's check, the draft rule adds declared optional checks not yet selected.
+When all are selected, it can append one fixed reminder to check every stated
+requirement; it never copies session prose into a prompt. The round identity binds
+the session, task and newest recorded review/state event (the run when neither
+exists). A round already opened by this rule is not drafted again. The existing
+gate runs the confirmed workflow, including its declared review executor and model
+when configured; tests use fake review execution. No dialog or activation runs.
 
 ## Standing (`improvement_checked`)
 
@@ -85,17 +95,29 @@ workflow, base or judging code changed, a receipt that does not match its own di
 or the decision, an automated or empty name, the proposer's own name, and a receipt
 already used. No receipt is `missing` (`waiting_person`). Only the existing
 `client_consent` receipt of a person gives `approved`. No name enters an event.
+Here, invalid forged receipts means malformed or mismatched receipts. A same-user
+process can write a correctly bound `client_consent` receipt directly, without the
+dialog; that receipt is accepted as a person's approval. Same-process imitation is
+outside this approval check's guarantees.
 
 `activate` records `candidate_activated` only when the approval is recorded, the
 store's head is that person's activation of exactly this decision and candidate, a
 `pre_activation` protected snapshot is stored without drift, and the limits have room.
 It is provisional and names the previous approved version and its profile digest.
+A duplicate of the same activation is checked on rows read under the count lock,
+before testing the limits, and never becomes unauthorized. Its missing event is
+completed under that lock on retry, using a stable occurrence and its original
+record attribution, even after a crash following the event but before its marker.
 
 ## Limits, durable across restarts
 
 At most 3 proposal attempts per round and per 24 hours, 1 recorded activation per
 round and per 24 hours, and 4 rounds. Counts live in a hash chain under G6's state
-folder, written under an OS lock before the work they count; a clock that moved back
+folder, with a separately retained head checked through `ChainLedger(expect_head=...)`.
+Reads and writes share an OS lock; every completed append keeps its head before the
+work it counts. A cut tail, missing checkpoint or unreadable chain fails closed.
+Existing unanchored state requires owner maintenance; it is never silently trusted
+or reset. A clock that moved back
 counts as inside the window. A fifth round is refused. An activation past the limits
 is recorded as unauthorized, gets no `candidate_activated`, and stops improvement.
 
@@ -108,11 +130,17 @@ protected snapshot event. The existing monitor's demotion is recorded as
 exactly the previous approved version and profile; history is kept by the store.
 Recorded protected drift writes `candidate_rollback` (`protected_breach`) naming the
 last approved version, once, and stops improvement. No checker byte is edited.
+The stop is rechecked under the state lock before pinning. If an activation's event
+was lost in a crash, a person's rollback uses that activation's own recorded approval
+event, or its gate event, as its trigger. A missing typed write records no completed
+rollback and returns `blocked`, allowing a later retry; `rolled_back` requires a
+stored typed record.
 
 ## Stated limits
 
-- A person's approval cannot be given in a headless session: such a session records
-  `draft_only` or `waiting_person` and nothing is activated.
+- Without an existing bound receipt, a headless session records `draft_only` or
+  `waiting_person` and nothing is activated. A same-user process's correctly bound
+  receipt is accepted even without the dialog, as stated above.
 - The activation limits are recorded, not enforced: the existing surface activates on
   the person's approval before this module sees it. Enforcing them needs one call in
   `metaharness/surface.py`, which this part does not change.
@@ -121,8 +149,13 @@ last approved version, once, and stops improvement. No checker byte is edited.
 - Nothing here clears a `stopped` standing; that is owner maintenance of the state chain.
 - `Frame.close()` has no hook caller at this base, so Stop's closing snapshot stands
   in for session close.
-- `monitor()` and the other between-round calls have no hook or MCP caller; nothing
-  drafts a candidate from round summaries by itself.
+- Only draft proposal and gating are wired to Stop. `approve`, `activate`, `monitor`
+  and `rollback` remain reachable through the existing Python surface and have no
+  new hook, CLI, MCP or REST entry. A person must use the existing approval/activation
+  surface, then call the Python recording functions. Round summaries are read by
+  `propose`; the drafting rule does not generate a prompt from them.
+- If an append's checkpoint replacement itself is interrupted, its head mismatch
+  stops improvement for owner maintenance rather than reopening a count.
 - The gate can decline a useful candidate on small evidence.
 - One gate has the shared improvement ceilings (600 seconds, 200 review runs, base and
   candidate both counted); a suite that needs more ends `block` / `resource`.

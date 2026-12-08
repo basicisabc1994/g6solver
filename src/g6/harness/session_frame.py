@@ -1,5 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Host-bound session observations, used by completion_hook and MCP dispatch; no model calls or review decisions.
+"""Host-bound observations and optional Stop draft gating, used by completion_hook and MCP dispatch.
+
+Stop uses the existing confirmed improvement workflow's gate; this module adds no model caller or approval.
 
 Record and snapshot failures are observations with missing data, never hook failures.
 Exceptions from dispatched work (including interruption and containment) still escape.
@@ -73,7 +75,7 @@ def _reset(variable, token):
 
 
 def _improvement_checked(frame):
-    """The one call into between-round improvement: an observation that never fails the hook around it."""
+    """Recorded standing: an observation that never fails the hook around it."""
     try:
         if frame is not None and _observation_allowed():
             from importlib import import_module
@@ -81,6 +83,44 @@ def _improvement_checked(frame):
             import_module("g6.harness.improvement").check(frame)
     except Exception:
         pass
+
+
+def _improvement_draft(frame):
+    """Stop's rule-based draft and existing gate; a person still approves and activates through Python."""
+    try:
+        if frame is None or not _observation_allowed():
+            return
+        from importlib import import_module
+
+        improvement = import_module("g6.harness.improvement")
+        standing = improvement._standing(frame)
+        if ((standing["status"], standing["reason"]) != ("draft_only", "no_approval")
+                or not frame.learning_allowed()):
+            return
+        harness = improvement.enrolled()
+        if harness is None:
+            return
+        with harness._operation():
+            profile = harness._head()[1]
+            checks = sorted(set(harness.workflow.optional_checks) - set(profile.extra_checks))
+        if checks:
+            delta = {"extra_checks": [*profile.extra_checks, *checks]}
+        else:
+            reminder = "Check every stated requirement and its checks before reporting the review outcome."
+            if reminder in profile.prompt:
+                return
+            delta = {"prompt": "\n\n".join(part for part in (profile.prompt, reminder) if part)}
+        events = [e for e in frame._events() if e.kind in ("review_invoked", "state_bound")
+                  and e.task == frame.boundary.task]
+        anchor = max(events, key=lambda e: e.data["seq"]).event_id if events else frame.boundary.run
+        tuning_round = improvement.round_id(digest([frame.session_id, frame.boundary.task, anchor]))
+        if improvement._of(improvement._State().rows(), "round", round_id=tuning_round):
+            return
+        proposed = improvement.propose(tuning_round, delta, "rule", frame=frame, harness=harness)
+        if proposed.status == "proposed" and _observation_allowed():
+            improvement.gate(proposed.detail["proposal_digest"], frame=frame, harness=harness)
+    except Exception:
+        pass  # Optional learning never changes the completion hook's result.
 
 
 def _control(boundary, cell_inputs):
@@ -231,6 +271,8 @@ def observe(frame, method, *args, **kwargs):
     finally:
         if method == "snapshot" and args in (("before",), ("after",)):  # the prompt hook's opening and Stop's closing
             _improvement_checked(frame)
+        if method == "snapshot" and args == ("after",):
+            _improvement_draft(frame)
 
 
 @contextmanager

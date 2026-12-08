@@ -7,8 +7,8 @@ profile head, never edits G6, a check or the person's code, never opens a dialog
 activation and rollback stay the person's own acts in the client's dialog. The existing monitor keeps its own
 demotion to the previous approved version. At most ``ROUND_BOUND`` tuning rounds are ever opened.
 
-``check`` is the only function the hooks reach. It reads what G6 itself recorded, loads no workflow code and makes
-no model call. The other functions are called between rounds, outside a coding session.
+``check`` reads recorded standing without loading workflow code or calling a model. Stop also drafts and gates
+a rule-based candidate when learning is allowed. Approval, activation and rollback remain Python-only records.
 
 Contract and stated limits: docs/product_global_specs/w4_improvement_contract.md.
 """
@@ -18,12 +18,13 @@ import os
 import time
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
-from g6.core.ledger import ChainLedger, digest
-from g6.core.storage import state_path
+from g6.core.ledger import HEAD_DIFFERS, ChainLedger, LedgerCorrupt, digest
+from g6.core.storage import plain_file, state_path
 from g6.harness import session_frame
 from g6.harness.shared_budget import IMPROVEMENT, BudgetRefused, SharedBudget
 from g6.harness.workflow.typed_schema import accepts
@@ -89,14 +90,44 @@ def round_summaries(round: str, reader: Callable[[str], Sequence[Mapping]] | Non
 
 # --- durable state: rounds, attempts and records, under G6's own state folder -------------------------------------
 
+class _StateLedger(ChainLedger):
+    """Keep each completed append's head before returning, including before any typed event write."""
+
+    def append(self, kind: str, ident: str, body: dict) -> str:
+        from g6.harness.workflow._store import write_whole
+
+        head = super().append(kind, ident, body)
+        write_whole(self.path.with_suffix(".head"), head)
+        self.expect_head = head
+        return head
+
+
 class _State:
     """An append-only hash chain. A project's files cannot carry it, so a workflow's own folder cannot reset a count."""
 
     def __init__(self) -> None:
         self.path = state_path("improvement", WORKFLOW + ".jsonl")
+        self.head = self.path.with_suffix(".head")
 
     def rows(self) -> list[dict]:
-        return _bodies(ChainLedger(self.path).entries()) if self.path.is_file() else []
+        if not self.path.exists() and not self.head.exists():
+            return []
+        with self.writing() as ledger:
+            return _bodies(ledger.entries())
+
+    def _ledger(self) -> ChainLedger:
+        if self.head.exists():
+            plain_file(self.head)
+            expected = self.head.read_text(encoding="ascii")
+            if not accepts("H", expected):
+                raise LedgerCorrupt("improvement checkpoint is malformed")
+        elif self.path.exists():
+            raise LedgerCorrupt("improvement checkpoint is missing")
+        else:
+            expected = ""
+        if self.path.exists():
+            plain_file(self.path)
+        return _StateLedger(self.path, expect_head=expected)
 
     @contextmanager
     def writing(self):
@@ -104,7 +135,7 @@ class _State:
 
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with Coordination(state_path("improvement", WORKFLOW + ".operation")).mutex():
-            yield ChainLedger(self.path)
+            yield self._ledger()
 
     def add(self, kind: str, body: Mapping) -> None:
         with self.writing() as ledger:
@@ -124,7 +155,8 @@ def _event(result: WriteResult | None) -> str:
 
 
 def _write(frame, kind: str, data: Mapping) -> WriteResult:
-    return session_frame.write(frame.boundary, kind, data)
+    occurrence = digest(["g6.improvement.activation_event.v1", dict(data)]) if kind == "candidate_activated" else None
+    return session_frame.write(frame.boundary, kind, data, occurrence_id=occurrence)
 
 
 # --- what G6 recorded about the enrolled workflow (no workflow code is loaded) ------------------------------------
@@ -187,21 +219,25 @@ def _pin(frame, rows: list[dict]) -> None:
 
     Nothing is restored here and no checker byte is touched. When a provisional version is still the head, the
     record says ``partial``: a person moves the head back in the client's dialog."""
-    stop = dict(reason="protected_breach", at=_now())
-    try:
-        versions, ours = _heads()
-        head = ours[-1]
-        current = _resolved(versions, head)
-        provisional = _of(rows, "activation", generation=current["version"])
-        pinned = versions[provisional[-1]["previous"]] if provisional else current
-        _, snapshot, breach = frame.protection()
-        event = _write(frame, "candidate_rollback", dict(
-            from_generation=head["version"], to_generation=pinned["version"], reason="protected_breach",
-            trigger_event=breach or snapshot, status="complete" if pinned is current else "partial",
-            restored_sha256=pinned["profile_digest"]))
-        stop.update(pinned_generation=pinned["version"], pinned_profile=pinned["profile_digest"], event=_event(event))
-    finally:   # improvement stops even where the head cannot be read
-        _State().add("stop", stop)
+    _, snapshot, breach = frame.protection()
+    with _State().writing() as ledger:
+        rows = _bodies(ledger.entries())
+        if _of(rows, "stop"):
+            return
+        stop = dict(reason="protected_breach", at=_now())
+        try:
+            versions, ours = _heads()
+            head = ours[-1]
+            current = _resolved(versions, head)
+            provisional = _of(rows, "activation", generation=current["version"])
+            pinned = versions[provisional[-1]["previous"]] if provisional else current
+            event = _write(frame, "candidate_rollback", dict(
+                from_generation=head["version"], to_generation=pinned["version"], reason="protected_breach",
+                trigger_event=breach or snapshot, status="complete" if pinned is current else "partial",
+                restored_sha256=pinned["profile_digest"]))
+            stop.update(pinned_generation=pinned["version"], pinned_profile=pinned["profile_digest"], event=_event(event))
+        finally:   # improvement stops even where the head cannot be read
+            ledger.append("stop", str(len(ledger.entries()) + 1), stop)
 
 
 def _held(frame, rows: list[dict]) -> tuple[str, str] | None:
@@ -280,6 +316,8 @@ def _ready(frame, harness):
         return frame, harness, [], Outcome("not_enrolled")
     try:
         rows = _State().rows()
+    except LedgerCorrupt as exc:
+        return frame, harness, [], Outcome("stopped", "budget" if HEAD_DIFFERS in str(exc) else "unknown")
     except Exception:  # noqa: BLE001
         return frame, harness, [], Outcome("stopped", "unknown")
     return frame, harness, rows, None
@@ -668,6 +706,33 @@ def approve(decision_digest: str, *, frame=None, harness=None) -> Outcome:
                    "none" if result == "approved" else "no_approval", event, {"result": result})
 
 
+def _activation_event(frame, ledger, activation: Mapping) -> WriteResult:
+    """Finish an activation's event under its count lock, using its original attribution on retries."""
+    rows = _bodies(ledger.entries())
+    recorded = [row for row in _of(rows, "activated", decision=activation["decision"]) if row["event"]]
+    if recorded:
+        return WriteResult("duplicate", recorded[-1]["event"])
+    approved = _of(rows, "approval", decision=activation["decision"], result="approved")
+    gated = _of(rows, "gate", decision=activation["decision"], verdict="recommend")
+    if not approved or not gated:
+        return WriteResult("missing", missing=("internal_error",))
+    attribution = activation.get("boundary")
+    if attribution:
+        from g6.harness.workflow.record import ProjectRecord
+
+        project = attribution["project"]
+        record = (frame.boundary.record if frame.boundary.record.project == project else ProjectRecord(project))
+        frame = SimpleNamespace(boundary=replace(frame.boundary, record=record,
+                                **{k: v for k, v in attribution.items() if k != "project"}))
+    event = _write(frame, "candidate_activated", dict(
+        candidate_sha256=activation["candidate"], gate_event=gated[-1]["event"], approval_event=approved[-1]["event"],
+        generation=activation["generation"], previous_generation=activation["previous"], provisional=True,
+        rollback_sha256=activation["rollback"]))
+    if _event(event):
+        ledger.append("activated", str(len(ledger.entries()) + 1), dict(decision=activation["decision"], event=_event(event)))
+    return event
+
+
 def activate(decision_digest: str, *, frame=None, harness=None) -> Outcome:
     """Record an activation a person made on the existing approval surface; this never activates anything.
 
@@ -677,6 +742,14 @@ def activate(decision_digest: str, *, frame=None, harness=None) -> Outcome:
     frame, harness, rows, refusal = _ready(frame, harness)
     if refusal is not None:
         return refusal
+    state = _State()
+    if _of(rows, "activation", decision=decision_digest):
+        with state.writing() as ledger:
+            existing = _of(_bodies(ledger.entries()), "activation", decision=decision_digest)
+            if existing:
+                event = _activation_event(frame, ledger, existing[-1])
+                return Outcome("recorded" if _event(event) else "blocked", "none" if _event(event) else "unknown",
+                               event, {"duplicate": True})
     held = _held(frame, rows)
     if held is not None:
         return Outcome(*held)
@@ -684,8 +757,6 @@ def activate(decision_digest: str, *, frame=None, harness=None) -> Outcome:
     gated = _of(rows, "gate", decision=decision_digest, verdict="recommend")
     if not approved or not gated:
         return Outcome("waiting_person", "no_approval")
-    if _of(rows, "activation", decision=decision_digest):
-        return Outcome("recorded", detail={"duplicate": True})
     with harness._operation():
         ours = harness._ours()
         head = ours[-1] if ours else {}
@@ -704,21 +775,30 @@ def activate(decision_digest: str, *, frame=None, harness=None) -> Outcome:
         return Outcome("waiting_person", "no_approval")
     previous = _resolved(versions, ours[-2])   # the approved version the head stood for before this activation
     with state.writing() as ledger:
-        activations = _of(_bodies(ledger.entries()), "activation")
+        rows = _bodies(ledger.entries())
+        activations = _of(rows, "activation")
+        existing = _of(rows, "activation", decision=decision_digest)
+        if existing:
+            event = _activation_event(frame, ledger, existing[-1])
+            return Outcome("recorded" if _event(event) else "blocked", "none" if _event(event) else "unknown",
+                           event, {"duplicate": True})
+        if _of(rows, "stop") or _of(rows, "unauthorized"):
+            return Outcome("stopped", "protected" if _of(rows, "stop") else "budget")
         if (sum(row["round_id"] == round for row in activations) >= MAX_ACTIVATIONS
                 or sum(now - row["at"] < DAY for row in activations) >= MAX_ACTIVATIONS):
             ledger.append("unauthorized", str(len(ledger.entries()) + 1), dict(
                 round_id=round, decision=decision_digest, generation=head["version"], at=now))
             return Outcome("rate_limited", "budget")
-        ledger.append("activation", str(len(ledger.entries()) + 1), dict(
+        boundary = frame.boundary
+        activation = dict(
             round_id=round, decision=decision_digest, candidate=gated[-1]["candidate"], at=now,
-            generation=head["version"], previous=previous["version"], rollback=previous["profile_digest"]))
-    event = _write(frame, "candidate_activated", dict(
-        candidate_sha256=gated[-1]["candidate"], gate_event=gated[-1]["event"], approval_event=approved[-1]["event"],
-        generation=head["version"], previous_generation=previous["version"], provisional=True,
-        rollback_sha256=previous["profile_digest"]))
-    state.add("activated", dict(decision=decision_digest, event=_event(event)))
-    return Outcome("recorded", "none", event, {"generation": head["version"], "previous": previous["version"]})
+            generation=head["version"], previous=previous["version"], rollback=previous["profile_digest"],
+            boundary=dict(project=boundary.record.project, task=boundary.task, run=boundary.run,
+                          session_id=boundary.session_id, phase=boundary.phase, invocation_id=boundary.invocation_id))
+        ledger.append("activation", str(len(ledger.entries()) + 1), activation)
+        event = _activation_event(frame, ledger, activation)
+    return Outcome("recorded" if _event(event) else "blocked", "none" if _event(event) else "unknown", event,
+                   {"generation": head["version"], "previous": previous["version"]})
 
 
 # --- monitor and rollback ------------------------------------------------------------------------------------------
@@ -745,9 +825,18 @@ def _restored(frame, state, activation: Mapping, harness, *, reason: str, trigge
                 status="complete" if exact else "partial" if reason == "person" else "failed")
     if exact:
         data["restored_sha256"] = now["profile_digest"]
-    event = _write(frame, "candidate_rollback", data)
-    state.add("rollback", dict(decision=activation["decision"], reason=reason, to_generation=now["version"],
-                               status=data["status"], event=_event(event), at=_now()))
+    if not accepts("H", trigger):
+        return WriteResult("missing", missing=("field_type",))
+    with state.writing() as ledger:
+        recorded = [row for row in _of(_bodies(ledger.entries()), "rollback", decision=activation["decision"])
+                    if row["event"]]
+        if recorded:
+            return WriteResult("duplicate", recorded[-1]["event"])
+        event = _write(frame, "candidate_rollback", data)
+        if _event(event):
+            ledger.append("rollback", str(len(ledger.entries()) + 1), dict(
+                decision=activation["decision"], reason=reason, to_generation=now["version"],
+                status=data["status"], event=_event(event), at=_now()))
     return event
 
 
@@ -802,9 +891,13 @@ def rollback(*, frame=None, harness=None) -> Outcome:
     if head.get("kind") != "rollback" or not left:
         return Outcome("idle")
     recorded = [row for row in _of(rows, "activated", decision=left[-1]["decision"]) if row["event"]]
+    approval = [row for row in _of(rows, "approval", decision=left[-1]["decision"], result="approved") if row["event"]]
+    gated = [row for row in _of(rows, "gate", decision=left[-1]["decision"], verdict="recommend") if row["event"]]
+    trigger = next((group[-1]["event"] for group in (recorded, approval, gated) if group), "")
     event = _restored(frame, _State(), left[-1], harness, reason="person",
-                      trigger=recorded[-1]["event"] if recorded else "")
-    return Outcome("rolled_back", "none", event, {"to_generation": _resolved(versions, head)["version"]})
+                      trigger=trigger)
+    return Outcome("rolled_back" if _event(event) else "blocked", "none" if _event(event) else "unknown", event,
+                   {"to_generation": _resolved(versions, head)["version"]})
 
 
 __all__ = ["ALLOWED_FIELDS", "MAX_ACTIVATIONS", "MAX_PROPOSALS", "Outcome", "ROUND_BOUND", "ReviewCase",
