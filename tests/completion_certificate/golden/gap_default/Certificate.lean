@@ -77,14 +77,13 @@ theorem ev_n2_refuses : Ev .tested (Obl.claim .n2_refuses) := .receipt r_5c1e
 theorem ev_caller_render : Ev .tested (Obl.claim .caller_render) := .receipt r_77aa
 theorem ev_calibration : Ev .tested (Obl.claim .calibration) := .receipt r_cal1
 
-instance (p : Prop) : Inhabited (Status p) := ⟨.notEstablished .noCheck⟩
 def certificate : (o : Obl) → Status o.claim
   | .n1_model      => .discharged .proved ev_n1_model
   | .n1_conforms   => .discharged .tested ev_n1_conforms
   | .n2_refuses    => .discharged .tested ev_n2_refuses
   | .caller_render => .discharged .tested ev_caller_render
   | .calibration   => .discharged .tested ev_calibration
-  | _ => default
+  | _ => @default _ ⟨.notEstablished .noCheck⟩
 def Obl.floor : Obl → Strength
   | _ => .tested
 def mayStayOpen (tier : Nat) : Obl → Bool

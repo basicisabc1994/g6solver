@@ -42,6 +42,9 @@ DECLARATIONS = {
         "propext", "Quot.sound", "Change.r_obs1", "Change.r_5c1e", "Change.r_77aa", "Change.r_cal1",
     },
 }
+NATIVE_AXIOM = "Change.native_zero._native.native_decide.ax_1_1"
+NATIVE_PROPOSITION = "decide (Change.discount 0 0 = 0) = true"
+DEFAULT_ARM = "  | _ => @default _ ⟨.notEstablished .noCheck⟩\n"
 
 
 def load(case: str, name: str) -> dict:
@@ -69,7 +72,10 @@ def test_golden_derived_digests(case):
     receipt_claims = dict(re.findall(r"^axiom (r_\w+) : Receipt \.\w+ \((.*)\)$", source, re.M))
     for assumption in document["known_unknowns"]["assumptions"]:
         if assumption["claim_sha256"] is not None:
-            expression = receipt_claims[assumption["axiom"].removeprefix("Change.")]
+            if assumption["receipt_id"] is None:
+                expression = {NATIVE_AXIOM: NATIVE_PROPOSITION}[assumption["axiom"]]
+            else:
+                expression = receipt_claims[assumption["axiom"].removeprefix("Change.")]
             assert assumption["claim_sha256"] == hashlib.sha256(expression.encode("utf-8")).hexdigest(), assumption["axiom"]
 
     table = {key: document[key] for key in (
@@ -161,6 +167,31 @@ def test_valid_layout_and_table():
         "n1_model", "n1_conforms", "n2_refuses", "caller_render", "calibration"}
 
 
+def test_gap_default_only_omits_explicit_branch():
+    """Restoring the named branch leaves exactly the accepted source."""
+    source = (GOLDEN / "gap_default/Certificate.lean").read_text(encoding="utf-8")
+    assert source.count(DEFAULT_ARM) == 1
+    repaired = source.replace(DEFAULT_ARM, "").replace(
+        "  | .calibration   => .discharged .tested ev_calibration\n",
+        "  | .caller_export => .notEstablished .noCheck\n"
+        "  | .calibration   => .discharged .tested ev_calibration\n")
+    assert repaired == (GOLDEN / "valid/Certificate.lean").read_text(encoding="utf-8")
+
+
+def test_native_assumption_has_bounded_ceiling():
+    """Declaring compiled evaluation cannot justify the row's proved claim."""
+    document = load("native_decide", "certificate.json")
+    assumptions = {a["axiom"]: a for a in document["known_unknowns"]["assumptions"]}
+    native = assumptions[NATIVE_AXIOM]
+    assert native["strength"] == "bounded-checked"
+    assert native["receipt_id"] is None and native["minter_version"] is None
+    assert native["claim_sha256"] == hashlib.sha256(NATIVE_PROPOSITION.encode("utf-8")).hexdigest()
+    assert "compiled evaluation" in native["basis"]
+    row = next(r for r in document["known_discharged"] if r["obligation"] == "n1_model")
+    assert row["strength"] == "proved" and row["evidence"]["receipt_ids"] == []
+    assert load("native_decide", "expected.json")["reason_code"] == "G6_E_LEAN_NONSTANDARD_AXIOM"
+
+
 @pytest.mark.parametrize("case", ["valid", "forged_strength", "gap", "extra_axiom", "sorry",
                                  "gap_wildcard", "gap_default", "native_decide"])
 def test_lean_golden(case, lean432):
@@ -192,7 +223,7 @@ def test_lean_golden(case, lean432):
         text = source.read_text(encoding="utf-8")
         branches = text.split("def certificate :", 1)[1].split("def Obl.floor", 1)[0]
         assert "| .caller_export =>" not in branches
-        arm = "  | _ => default\n" if case == "gap_default" else "  | _ => .notEstablished .noCheck\n"
+        arm = DEFAULT_ARM if case == "gap_default" else "  | _ => .notEstablished .noCheck\n"
         assert branches.endswith(arm)
     if case == "extra_axiom":
         assert "Change.unbacked" in found["Change.ev_n1_model"]
@@ -203,11 +234,11 @@ def test_lean_golden(case, lean432):
         assert any("sorry" in m["text"] for m in messages if m["severity"] == "warning")
     elif case == "native_decide":
         native_axioms = found["Change.ev_n1_model"] - DECLARATIONS["Change.ev_n1_model"]
-        assert native_axioms and any("_native" in axiom.split(".") for axiom in native_axioms), found
+        assert native_axioms == {NATIVE_AXIOM}, found
         assert native_axioms <= found["Change.certificate"]
         assert native_axioms <= found["Change.tier1_ok"]
         allowed = {a["axiom"] for a in load(case, "certificate.json")["known_unknowns"]["assumptions"]}
-        assert native_axioms.isdisjoint(allowed)
+        assert allowed == set.union(*found.values())
         assert "theorem ev_n1_model : Ev .proved (Obl.claim .n1_model)" in source.read_text(encoding="utf-8")
     else:
         assert found == DECLARATIONS

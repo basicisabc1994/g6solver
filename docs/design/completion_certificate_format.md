@@ -429,4 +429,8 @@ and the five-field replay comparison table) matches the rule above, unless
 External artifact, receipt, measurement and implementation digests remain
 illustrative. The native-evaluation mutant deliberately adds a generated
 helper theorem so its dependency is observable outside model-region screening.
+It declares that auxiliary axiom at the `bounded-checked` ceiling; only the
+row's claimed `proved` strength violates the dependency rule.
+The default-arm mutant supplies an explicit inhabitant to `default`, adding
+no instance declaration or other command to the valid layout.
 The other fixture metadata stays the same so each case isolates its stated defect.
