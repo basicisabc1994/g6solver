@@ -348,6 +348,7 @@ def rank(history, change) -> list[dict]:
     candidates; it is not a confidence that a check is right, and it claims no equivalence between renamed APIs.
     """
     rows = list(enumerate(history.retained))
+    by_digest = {digest(row): row for row in history.rows}
     changed = set(change.files)
     try:
         tree = _Tree(change.repo)
@@ -363,17 +364,28 @@ def rank(history, change) -> list[dict]:
     for index, row in rows:
         custody = row.get('custody') if isinstance(row.get('custody'), dict) else {}
         own = row.get('repository_id', history.repository) == history.repository
-        match, score, hits, stale = 'none', 0.0, 0, False
-        symbols = [one for one in custody.get('symbols', []) if isinstance(one, dict) and all(
-            type(one.get(key)) is str for key in ('key', 'module', 'qualname', 'signature'))] if tree else []
+        match, score, hits = 'none', 0.0, 0
+        # A rerun may no longer resolve its guard. Its authenticated parents still name it; keep the newest
+        # signature for each name, without rewriting any row's custody or dropping an absent guard on the next review.
+        guarded = {}
+        for ancestor in outcome_history._lineage(row, by_digest) if tree else ():
+            prior = ancestor.get('custody')
+            for one in prior.get('symbols', []) if isinstance(prior, dict) else ():
+                if isinstance(one, dict) and all(type(one.get(key)) is str
+                                                for key in ('key', 'module', 'qualname', 'signature')):
+                    guarded.setdefault((one['module'], one['qualname']), one)
+        symbols = list(guarded.values())[:MAX_SYMBOLS]
         # The modules a check is bound to: its resolved symbols' files; with none, the files its row names (which
         # for a check without a resolvable import are only the files that had changed when it last ran).
         overlap = len(({one['module'] for one in symbols} or set(row.get('modules', []))) & changed)
-        resolved = []
+        resolved, missing_symbols = [], []
         if symbols:
             present = [one for one in symbols if tree.defined(one['module']) is not None]
             resolved = [one for one in present if one['qualname'] in tree.defined(one['module'])]
-            stale = bool(present) and not resolved
+            from g6.workforce.repo_tests import shown_name
+
+            missing_symbols = sorted({shown_name(one['module']) + '::' + shown_name(one['qualname'])
+                                      for one in symbols if one not in resolved})
             hits = sum(own and one['module'] in changed and one['key'] == symbol_key(
                 history.repository, one['module'], one['qualname'],
                 tree.defined(one['module'])[one['qualname']]['signature']) for one in resolved)
@@ -387,7 +399,8 @@ def rank(history, change) -> list[dict]:
             score = round(len(theirs & current) / len(union), 6) if union else 0.0
             if score > 0:
                 match = 'structure'
-        items.append({'row': row, 'digest': digest(row), 'match': match, 'score': score, 'stale': stale,
+        items.append({'row': row, 'digest': digest(row), 'match': match, 'score': score,
+                      'missing_symbols': missing_symbols,
                       'key': (_ORDER[match], not own, -hits, -overlap, -score, -index)})
     return sorted(items, key=lambda item: (*item['key'], item['digest']))
 

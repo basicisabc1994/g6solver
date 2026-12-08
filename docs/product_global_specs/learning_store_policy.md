@@ -244,8 +244,14 @@ that produced it.
 - **Retrieval.** Order: exact symbol keys of this repository, then module overlap, then
   structural overlap, then recency, then the row digest. A row of this repository comes
   before a carried one of the same class. At most five checks and ten base and patch
-  attempts per review. A check whose symbols are gone is stale and is not run. A
-  reproduction with no overlap still runs, last, inside the same limit of five.
+  attempts per review. Missing guarded symbols or modules never make a retained check
+  stale: it still reruns, its result counts as any rerun does, and its activity names
+  the absent symbols. Only disappearance of an original repository test file makes
+  a check stale; a proposed check replays its stored bytes in an execution copy.
+  Invalid bytes or unsafe placement are skipped, without a stale claim. Collection
+  failures are read by the ordinary run rules, including when both sides fail to
+  collect. A reproduction with no overlap still runs, last, inside the same limit
+  of five: ranking orders the reruns and drops no regression check.
 - **Scope.** A home's scope is an opaque identity made once from random bytes. A new home
   has none and starts with no history. An earlier repository's rows are read only through
   `outcome_history.ScopeManifest`, a Python-only argument the trusted bootstrap builds:
@@ -281,7 +287,11 @@ Stated limits:
   confidence value.
 - The routing policy is untrained until a tuning artifact is admitted through the
   improvement gate between rounds. `core.selector.fit_mode_policy` only proposes one, from
-  paired trials an independent evaluator admits.
+  trials an independent evaluator admits for both current modes on at least 30
+  distinct paired cases, matching acceptance's `EvidencePolicy.min_cases` floor.
+  A pair shares context, cohort, case, split and frozen oracle; repeats count once
+  per cohort and case. Admission precedes pairing. Unpaired trials affect neither
+  ranking nor the trial count or dataset digest. Below that floor it returns `None`.
 - Structural overlap compares typed syntax features. It is not semantic equivalence and
   claims none between renamed APIs.
 - Reuse across repositories needs a custodian manifest and the same module paths, and may

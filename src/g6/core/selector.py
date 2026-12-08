@@ -1170,6 +1170,8 @@ def rank_library_methods(variants, trials, context, *, admit_trial=None):
 #: The two review modes a routing policy orders, with the run cost each is charged at (its ceiling of runs).
 REVIEW_MODES = (("fast", 6.0), ("slow", 30.0))
 MODE_OBJECTIVE = "cost_subject_to_catch_and_acceptance"
+#: Acceptance's EvidencePolicy.min_cases floor; kept here to avoid a core dependency on the evaluator.
+MODE_POLICY_MIN_PAIRS = 30
 
 
 def mode_variants():
@@ -1182,7 +1184,11 @@ def mode_variants():
 
 
 def fit_mode_policy(trials, context, *, admit_trial=None, feature_sha256: str = "", version: int = 1):
-    """A frozen fast-or-slow policy fitted from paired mode trials, or None when no trial is admitted (cold).
+    """A frozen fast-or-slow proposal from at least 30 paired cases, else None (cold).
+
+    Thirty is acceptance's ``EvidencePolicy.min_cases`` floor. Both current mode definitions must have admitted
+    trials in the same context, cohort, case, split and frozen oracle. Repeats count once per cohort and case;
+    unmatched trials affect neither the fit nor its dataset digest. Admission precedes pairing.
 
     The trials are authorized tuning executions of both modes with independent truth and their actual costs; only
     the independent evaluator's ``admit_trial`` can credit one, and without it nothing is learned. Operational
@@ -1195,10 +1201,25 @@ def fit_mode_policy(trials, context, *, admit_trial=None, feature_sha256: str = 
 
     variants = mode_variants()
     selector = MetacognitiveMethodSelector(trials, admit_trial=admit_trial, exploration_weight=0.)
+    definitions = {v.id: v.definition_digest for v in variants}
+    groups = {}
+    for trial in selector.trials:
+        if (definitions.get(trial.variant_id) != trial.variant_digest
+                or (trial.domain, trial.uncertainty, trial.claim_kind)
+                != (context.domain, context.uncertainty, context.claim_kind)):
+            continue
+        key = (trial.cohort_id, trial.case_id, trial.split, trial.oracle_digest)
+        groups.setdefault(key, []).append(trial)
+    paired = [trial for group in groups.values() if {t.variant_id for t in group} == set(definitions)
+              for trial in group]
+    if len({(t.cohort_id, t.case_id) for t in paired}) < MODE_POLICY_MIN_PAIRS:
+        return None
+    # These immutable copies were already admitted above; do not ask a stateful evaluator a second time.
+    selector = MetacognitiveMethodSelector(paired, admit_trial=lambda t: True, exploration_weight=0.)
     decision = selector.select(context, variants, required_methods=("review_mode",), max_optional=1)
     ranked = [row for row in decision.ordered_variants if row["training_cases"]]
     if not decision.admitted_trials or len(ranked) != len(variants):
-        return None   # a mode with no admitted paired trial is not compared: the router stays cold
+        return None   # both modes must also fit the context's budget
     admitted = sorted(trial.trial_id for trial in selector.trials)
     policy = {"schema": "g6.mode_policy/1", "objective": MODE_OBJECTIVE, "version": version,
               "order": [row["variant_id"] for row in ranked], "trials": len(admitted),
