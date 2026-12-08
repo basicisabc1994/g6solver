@@ -6,10 +6,13 @@ checker regenerates the source from the same spec and the submitted regions and 
 """
 from __future__ import annotations
 
+import json
 import re
 import secrets
 from pathlib import Path
 from typing import Any
+
+from g6.completion_certificate.canonical import canonical_json, strict_utf8
 
 PRELUDE = Path(__file__).parent / "lean" / "Prelude.lean"
 STRENGTHS = ("assumed", "opinion", "judged", "tested", "bounded", "proved")
@@ -27,7 +30,7 @@ def fresh_nonce() -> str:
 
 def _check(ok: bool, what: str) -> None:
     if not ok:
-        raise ValueError(f"generation spec refused: {what}")
+        raise ValueError(f"G6_E_CERTIFICATE_MALFORMED: generation spec refused: {what}")
 
 
 def _line(text: Any, what: str) -> str:
@@ -41,8 +44,38 @@ def _arms(names: list[str], bodies: list[str]) -> list[str]:
     return [f"  | .{name.ljust(width)} => {body}" for name, body in zip(names, bodies)]
 
 
+def _closed(value: Any, keys: set[str], what: str) -> None:
+    _check(isinstance(value, dict) and set(value) == keys, f"{what} keys")
+
+
+def _spec(spec: Any) -> None:
+    """Validate every container before use; every spec object has a closed schema."""
+    try:
+        # Round-trip first: arbitrary caller objects/cycles must not reach the
+        # iterative UTF-8 validator. Both sides use this one serialization.
+        strict_utf8(json.loads(canonical_json(spec)))
+    except (ValueError, TypeError, RecursionError) as exc:
+        raise ValueError(f"G6_E_CERTIFICATE_MALFORMED: generation spec is not canonical UTF-8 JSON: {exc}") from None
+    _closed(spec, {"namespace", "obligations", "world", "receipts", "helpers", "models", "evidence", "open",
+                   "policy", "tier"}, "spec")
+    for field in ("obligations", "world", "receipts", "helpers", "models", "evidence", "policy"):
+        _check(isinstance(spec[field], list), f"{field} must be a list")
+    for field, keys in (("obligations", {"name", "claim"}), ("receipts", {"alias", "leaf", "proposition"}),
+                        ("models", {"name", "type", "proof"}), ("evidence", {"obligation", "strength", "term"})):
+        for item in spec[field]:
+            _closed(item, keys, field)
+            _check(all(isinstance(value, str) and bool(value) for value in item.values()), f"{field} strings")
+    _check(isinstance(spec["open"], dict) and all(isinstance(k, str) and isinstance(v, str)
+                                                for k, v in spec["open"].items()), "open rows")
+    models = [m["name"] for m in spec["models"]]
+    _check(len(models) == len(set(models)), "duplicate model name")
+    for model in spec["models"]:
+        _check(not any(mark in model["type"] for mark in ("--", "/-", "-/")), "model type comments")
+
+
 def generate(spec: dict[str, Any], nonce: str) -> bytes:
     """The complete canonical source bytes for ``spec`` with trailer ``nonce``; ``ValueError`` for an unsafe spec."""
+    _spec(spec)
     _check(isinstance(nonce, str) and _NONCE.fullmatch(nonce) is not None, "nonce")
     ns = spec["namespace"]
     _check(isinstance(ns, str) and all(_IDENT.fullmatch(p) for p in ns.split(".")), "namespace")

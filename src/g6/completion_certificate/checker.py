@@ -11,11 +11,16 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import re
+from datetime import date
 from pathlib import Path
 from typing import Any, Callable
 
 from g6.completion_certificate import LEAN_VERSION, SCHEMA, generator
+from g6.completion_certificate.canonical import canonical_json as _canonical
+from g6.completion_certificate.canonical import strict_utf8
+from g6.completion_certificate.model_term import one_model_term
 from g6.lean import runner
 from g6.lean.envelope import (ELABORATION_FAILED, IMPORT_REFUSED, INPUT_TOO_LARGE, NONSTANDARD_AXIOM,
                               OUTPUT_UNRECOGNISED, RUN_FAILED, SORRY, STANDARD_AXIOMS, VERSION_MISMATCH, Refusal)
@@ -64,10 +69,6 @@ def _sha(raw: bytes) -> str:
     return hashlib.sha256(raw).hexdigest()
 
 
-def _canonical(value: Any) -> bytes:
-    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=True, allow_nan=False).encode("utf-8")
-
-
 def type_text(printed: str) -> str:
     """Collapse each whitespace run outside double-quoted string literals to one space and trim both ends. String
     literal bytes, escapes included, are kept exactly, so distinct strings keep distinct digests."""
@@ -80,6 +81,13 @@ def type_text(printed: str) -> str:
         if pending and out:
             out.append(" ")
         pending = False
+        # A quote character is a Char literal, not the start of a String. A prime
+        # in an identifier (x') is not a Char literal either.
+        literal = re.match(r"'(?:\\(?:u[0-9a-fA-F]{4}|x[0-9a-fA-F]{2}|[^\n])|[^'\\\n])'", printed[i:])
+        if literal:
+            out.append(literal.group())
+            i += literal.end()
+            continue
         if char != '"':
             out.append(char)
             i += 1
@@ -87,6 +95,8 @@ def type_text(printed: str) -> str:
         j = i + 1
         while j < len(printed) and printed[j] != '"':
             j += 2 if printed[j] == "\\" else 1
+        if j >= len(printed):
+            raise ValueError("unclosed string in Lean's printed type")
         out.append(printed[i:j + 1])
         i = j + 1
     return "".join(out)
@@ -98,7 +108,10 @@ def axiom_type(answer: str, name: str) -> str | None:
     match = _HEADER.match(answer or "")
     if not match or match.group(1) != name:
         return None
-    return type_text(answer[match.end():]) or None
+    try:
+        return type_text(answer[match.end():]) or None
+    except ValueError:
+        return None
 
 
 def _native(axiom: str) -> bool:
@@ -111,7 +124,32 @@ def _digest(value: Any) -> bool:
 
 
 def _text(value: Any) -> bool:
-    return isinstance(value, str) and bool(value)
+    if not isinstance(value, str) or not value:
+        return False
+    try:
+        value.encode("utf-8", errors="strict")
+    except UnicodeError:
+        return False
+    return True
+
+
+def _name(value: Any, *, qualified: bool = False) -> bool:
+    pattern = rf"{_IDENT}(?:\.{_IDENT})*" if qualified else _IDENT
+    return isinstance(value, str) and re.fullmatch(pattern, value) is not None
+
+
+def _integer(value: Any, low: int = 0, high: int | None = None) -> bool:
+    return type(value) is int and value >= low and (high is None or value <= high)
+
+
+def _number(value: Any, *, probability: bool = False) -> bool:
+    return (type(value) in (int, float) and value >= 0 and
+            (type(value) is int or math.isfinite(value)) and (not probability or value <= 1))
+
+
+def _strings(value: Any, *, sorted_unique: bool = False) -> bool:
+    return (isinstance(value, list) and all(map(_text, value)) and
+            (not sorted_unique or value == sorted(set(value))))
 
 
 def _need(ok: bool, code: str, detail: str) -> None:
@@ -124,6 +162,7 @@ def _closed(value: Any, keys: set[str], where: str) -> None:
 
 
 def _load(raw: bytes) -> dict[str, Any]:
+    _need(isinstance(raw, bytes), MALFORMED, "certificate.json must be bytes")
     _need(not raw.startswith(b"\xef\xbb\xbf"), BOM, "certificate.json begins with a byte order mark")
     _need(b"\r" not in raw, CRLF, "certificate.json contains CR bytes")
 
@@ -136,8 +175,9 @@ def _load(raw: bytes) -> dict[str, Any]:
 
     try:
         value = json.loads(raw.decode("utf-8"), object_pairs_hook=pairs, parse_constant=constant)
+        strict_utf8(value)
         canonical = _canonical(value)
-    except (UnicodeError, ValueError) as exc:
+    except (UnicodeError, ValueError, RecursionError) as exc:
         raise _Refused(MALFORMED, f"certificate.json is not strict canonical JSON: {exc}"[:300]) from None
     _need(canonical == raw, MALFORMED, "certificate.json is not in canonical bytes")
     return value
@@ -160,33 +200,37 @@ def _schema(doc: dict[str, Any]) -> None:
     _need(isinstance(doc["known_discharged"], list), MALFORMED, "known_discharged must be a list")
     for row in doc["known_discharged"]:
         _closed(row, _KEYS["row"], "a discharged row")
+        _need(_name(row["obligation"]), MALFORMED, "discharged obligation name")
         _need(_digest(row["claim_sha256"]), MALFORMED, f"{row['obligation']}: claim_sha256 is required")
-        _need(row["strength"] in RANK and _text(row["claim_text"]) and _text(row["minter_version"])
-              and re.fullmatch(r"C([1-9]|1[01])", str(row["class"])) is not None, MALFORMED,
+        _need(_text(row["strength"]) and row["strength"] in RANK and _text(row["claim_text"])
+              and _text(row["minter_version"]) and _class(row["class"]), MALFORMED,
               f"{row['obligation']}: strength, class, claim text or minter version")
         _closed(row["evidence"], {"receipt_ids", "lean_declaration"}, "evidence")
         receipts = row["evidence"]["receipt_ids"]
         _need(isinstance(receipts, list) and all(map(_digest, receipts)) and receipts == sorted(set(receipts))
-              and _text(row["evidence"]["lean_declaration"]), MALFORMED, f"{row['obligation']}: evidence")
+              and _name(row["evidence"]["lean_declaration"], qualified=True), MALFORMED,
+              f"{row['obligation']}: evidence")
         sens = row["sensitivity"]
         if sens != "not run":
             _closed(sens, {"killed", "total", "surviving_mutants"}, "sensitivity")
             k, n, alive = sens["killed"], sens["total"], sens["surviving_mutants"]
             _need(all(type(x) is int for x in (k, n)) and 0 <= k <= n and isinstance(alive, list)
-                  and len(alive) == n - k and alive == sorted(alive) and k >= 1, MALFORMED,
+                  and _strings(alive, sorted_unique=True) and len(alive) == n - k and k >= 1, MALFORMED,
                   f"{row['obligation']}: sensitivity")
     unknowns = doc["known_unknowns"]
     _closed(unknowns, {"not_established", "assumptions", "standing"}, "known_unknowns")
+    _need(isinstance(unknowns["not_established"], list) and isinstance(unknowns["assumptions"], list),
+          MALFORMED, "not_established and assumptions must be lists")
     for row in unknowns["not_established"]:
         _closed(row, _KEYS["open"], "an open row")
-        _need(row["reason"] in REASONS and _text(row["next_action"]), MALFORMED, f"{row['obligation']}: reason")
+        _need(_name(row["obligation"]) and _class(row["class"]) and _text(row["claim_text"])
+              and row["reason"] in REASONS and _text(row["next_action"]), MALFORMED, "open row fields")
     _need(isinstance(unknowns["standing"], list) and all(map(_text, unknowns["standing"])), MALFORMED, "standing")
-    names = [a.get("axiom") for a in unknowns["assumptions"] if isinstance(a, dict)]
-    _need(names == sorted(set(names)), MALFORMED, "assumption axioms must be unique and sorted")
     for item in unknowns["assumptions"]:
         _closed(item, _KEYS["assumption"], "an assumption")
         name, receipt = item["axiom"], item["receipt_id"]
-        _need(all(_text(item[k]) for k in ("axiom", "basis", "checker", "subject")) and item["strength"] in RANK,
+        _need(all(_text(item[k]) for k in ("axiom", "basis", "checker", "subject"))
+              and _text(item["strength"]) and item["strength"] in RANK,
               MALFORMED, f"{name}: assumption text fields")
         if name in STANDARD_AXIOMS:
             _need(receipt is None and item["claim_sha256"] is None and item["minter_version"] is None
@@ -197,7 +241,10 @@ def _schema(doc: dict[str, Any]) -> None:
         else:
             _need(_digest(receipt) and _digest(item["claim_sha256"]) and _text(item["minter_version"])
                   and item["strength"] != "proved", MALFORMED, f"{name}: minted assumption fields")
+    names = [a["axiom"] for a in unknowns["assumptions"]]
+    _need(names == sorted(set(names)), MALFORMED, "assumption axioms must be unique and sorted")
     _closed(doc["unknown_unknowns"], _KEYS["unknowns"], "unknown_unknowns")
+    _measurements(doc["unknown_unknowns"])
     _closed(doc["tier"], {"reached", "why_not_next"}, "tier")
     _need(type(doc["tier"]["reached"]) is int and 0 <= doc["tier"]["reached"] <= 3
           and _text(doc["tier"]["why_not_next"]), MALFORMED, "tier")
@@ -207,7 +254,48 @@ def _schema(doc: dict[str, Any]) -> None:
     _need(doc["completion_state"] in STATES, MALFORMED, "completion_state")
 
 
+def _class(value: Any) -> bool:
+    return isinstance(value, str) and re.fullmatch(r"C([1-9]|1[01])", value) is not None
+
+
+def _measurements(unknowns: dict[str, Any]) -> None:
+    escape = unknowns["escape_rate"]
+    if escape != "unmeasured":
+        _closed(escape, {"k", "n", "alpha", "upper_bound", "tier", "task_class", "measured_on", "record_digest"},
+                "escape_rate")
+        _need(_integer(escape["n"], 1) and _integer(escape["k"], 0, escape["n"])
+              and _number(escape["alpha"], probability=True) and 0 < escape["alpha"] < 1
+              and _number(escape["upper_bound"], probability=True) and _integer(escape["tier"], 0, 3)
+              and _text(escape["task_class"]) and _digest(escape["record_digest"]), MALFORMED, "escape_rate fields")
+        stamp = escape["measured_on"]
+        _need(isinstance(stamp, str) and re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", stamp) is not None,
+              MALFORMED, "escape_rate.measured_on")
+        try:
+            date.fromisoformat(stamp)
+        except ValueError:
+            raise _Refused(MALFORMED, "escape_rate.measured_on is not a date") from None
+    novelty = unknowns["novelty_rate"]
+    if novelty != "unmeasured":
+        _closed(novelty, {"outside", "window", "upper_bound", "record_digest"}, "novelty_rate")
+        _need(_integer(novelty["window"], 1) and _integer(novelty["outside"], 0, novelty["window"])
+              and _number(novelty["upper_bound"], probability=True) and _digest(novelty["record_digest"]),
+              MALFORMED, "novelty_rate fields")
+    capture = unknowns["capture_recapture"]
+    if capture != "not run":
+        _closed(capture, {"n1", "n2", "overlap", "estimate", "se", "unseen"}, "capture_recapture")
+        _need(_integer(capture["n1"]) and _integer(capture["n2"])
+              and _integer(capture["overlap"], 0, min(capture["n1"], capture["n2"]))
+              and all(_number(capture[k]) for k in ("estimate", "se", "unseen")),
+              MALFORMED, "capture_recapture fields")
+    distance = unknowns["distance"]
+    _closed(distance, {"in_range", "out_of_range_features", "similar_measured_tasks"}, "distance")
+    _need(type(distance["in_range"]) is bool and _strings(distance["out_of_range_features"], sorted_unique=True)
+          and _integer(distance["similar_measured_tasks"])
+          and distance["in_range"] == (not distance["out_of_range_features"]), MALFORMED, "distance fields")
+
+
 def _source(raw: bytes) -> str:
+    _need(isinstance(raw, bytes), MALFORMED, "Certificate.lean must be bytes")
     _need(not raw.startswith(b"\xef\xbb\xbf"), BOM, "Certificate.lean begins with a byte order mark")
     _need(b"\r" not in raw, CRLF, "Certificate.lean contains CR bytes")
     try:
@@ -340,7 +428,15 @@ def _answers(program: str, text: str, execute: Execute) -> dict[int, list[str]]:
     _need(code == 0 and not errors, ELABORATION_FAILED, "; ".join(errors)[:800] or f"Lean exited {code}")
     _need(not other, OUTPUT_UNRECOGNISED, "Lean printed output that is not one of its messages")
     found: dict[int, list[str]] = {}
+    trailer = text.find("\n-- G6_CERT_AXIOMS_BEGIN ")
+    first_reserved = text[:trailer].count("\n") + 2 if trailer >= 0 else text.count("\n") + 1
     for message in messages:
+        _need(message["file"] == FILE_NAME and type(message["line"]) is int
+              and 1 <= message["line"] <= text.count("\n"), OUTPUT_UNRECOGNISED,
+              "Lean reported a message for another file or outside the checked source")
+        _need(_text(message["text"]), OUTPUT_UNRECOGNISED, "Lean reported an empty or non-UTF-8 message")
+        _need(message["line"] < first_reserved or message["severity"] == "information", OUTPUT_UNRECOGNISED,
+              "Lean reported something other than an answer on a reserved trailer or probe line")
         if message["severity"] == "information":
             found.setdefault(message["line"], []).append(message["text"])
     return found
@@ -355,6 +451,8 @@ def _one(answers: dict[int, list[str]], line: int, what: str) -> str:
 def _dependencies(text: str, layout: _Layout, answers: dict[int, list[str]]) -> dict[str, list[str]]:
     start = text.count("\n") - len(layout.trailer_lines) + 1   # the 1-based line of the first trailer line
     nonce = layout.nonce
+    expected = set(range(start + 1, start + 4 + len(layout.declarations)))
+    _need(set(answers) == expected, OUTPUT_UNRECOGNISED, "Lean's reply positions differ from the generated commands")
     _need(_one(answers, start + 1, "begin print").strip() == f"G6_CERT_CHECK_{nonce}_BEGIN", OUTPUT_UNRECOGNISED,
           "begin nonce reply")
     version = parse_version(_one(answers, start + 2, "#version"))
@@ -362,7 +460,7 @@ def _dependencies(text: str, layout: _Layout, answers: dict[int, list[str]]) -> 
     deps = {}
     for offset, name in enumerate(layout.declarations, start + 3):
         axioms = parse_axioms(_one(answers, offset, name))
-        _need(axioms is not None and f"'{name}'" in " ".join(answers[offset]), OUTPUT_UNRECOGNISED,
+        _need(axioms is not None and answers[offset][0].startswith(f"'{name}' "), OUTPUT_UNRECOGNISED,
               f"{name}: unreadable axiom reply")
         deps[name] = sorted(set(axioms))
     _need(_one(answers, start + 3 + len(layout.declarations), "end print").strip() == f"G6_CERT_CHECK_{nonce}_END",
@@ -415,14 +513,19 @@ def _ceilings(doc: dict[str, Any], layout: _Layout, deps: dict[str, list[str]]) 
     return {a for a in union if _native(a)}
 
 
-def _native_digests(program: str, text: str, doc: dict[str, Any], natives: set[str], execute: Execute) -> None:
+def _native_digests(program: str, text: str, doc: dict[str, Any], natives: set[str], execute: Execute,
+                    layout: _Layout) -> None:
     """Derive each native axiom's proposition digest from Lean's printing of its type at the root."""
     if not natives:
         return
     order = sorted(natives)
     probe = text + "".join(f"set_option pp.fullNames true in\n#print _root_.{a}\n" for a in order)
     answers = _answers(program, probe, execute)
+    _dependencies(text, layout, {k: v for k, v in answers.items() if k <= text.count("\n")})
     base = text.count("\n")
+    expected = set(range(base + 2, base + 2 * len(order) + 1, 2))
+    _need({line for line in answers if line > base} == expected, OUTPUT_UNRECOGNISED,
+          "Lean's native-type reply positions differ from the generated probes")
     stated = {a["axiom"]: a["claim_sha256"] for a in doc["known_unknowns"]["assumptions"]}
     for index, axiom in enumerate(order):
         typ = axiom_type(_one(answers, base + 2 * index + 2, axiom), axiom)
@@ -441,10 +544,11 @@ def _state(doc: dict[str, Any]) -> None:
 
 def _generated(text: str, layout: _Layout, spec: dict[str, Any]) -> None:
     """Regenerate the source from G6's spec and the submitted model regions; every other byte must match."""
-    models = spec.get("models", []) if isinstance(spec, dict) else []
+    _need(isinstance(spec, dict) and isinstance(spec.get("models"), list), LAYOUT, "invalid generation spec models")
+    models = spec["models"]
     _need(len(models) == len(layout.regions), LAYOUT, "model regions differ from the generation spec")
-    regenerated = {**spec, "models": [{**m, "proof": r} for m, r in zip(models, layout.regions)]}
     try:
+        regenerated = {**spec, "models": [{**m, "proof": r} for m, r in zip(models, layout.regions)]}
         expected = generator.generate(regenerated, layout.nonce)
     except (ValueError, KeyError, TypeError) as exc:
         raise _Refused(LAYOUT, f"the generation spec cannot be regenerated: {exc}"[:300]) from None
@@ -469,16 +573,17 @@ def check_certificate(lean_source: bytes, certificate_json: bytes, *, lean: str 
             findings = screen(region)
             _need(not findings, findings[0]["code"] if findings else "", "a model region is refused: "
                   + (findings[0].get("why", "") if findings else ""))
+            _need(one_model_term(region), LAYOUT, "a model region is not one term in the closed proof grammar")
         _state(doc)
+        _statuses(doc, layout)
+        if spec is not None:
+            _generated(text, layout, spec)
         program, result["lean_sha256"] = _lean(lean, execute)
         result["lean_version"] = LEAN_VERSION
         deps = _dependencies(text, layout, _answers(program, text, execute))
         result["axioms"] = deps
-        _statuses(doc, layout)
         natives = _ceilings(doc, layout, deps)
-        _native_digests(program, text, doc, natives, execute)
-        if spec is not None:
-            _generated(text, layout, spec)
+        _native_digests(program, text, doc, natives, execute, layout)
     except _Refused as exc:
         return result | {"reason_code": exc.code, "detail": exc.detail}
     except Refusal as exc:
