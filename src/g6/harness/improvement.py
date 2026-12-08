@@ -23,7 +23,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
-from g6.core.ledger import HEAD_DIFFERS, ChainLedger, LedgerCorrupt, digest
+from g6.core.ledger import HEAD_DIFFERS, ChainLedger, LedgerCorrupt, canonical, digest
 from g6.core.storage import plain_file, state_path
 from g6.harness import session_frame
 from g6.harness.shared_budget import IMPROVEMENT, BudgetRefused, SharedBudget
@@ -163,8 +163,33 @@ def _write(frame, kind: str, data: Mapping) -> WriteResult:
         occurrence = digest(["g6.improvement.approval_event.v1", data["approval_sha256"]])
         if not policy.enabled()[0] or not session_frame._observation_allowed():
             return session_frame.write(boundary, kind, data, occurrence_id=occurrence)
-        # The state lock serializes this lookup with approval writes, including a crash retry in a later run.
+        # The state lock serializes the global receipt journal, lookup and event write.
+        # A pending destination is not consumption: only a stored event permits an approval row.
         try:
+            from g6.core.decoder_limits import json_value
+            from g6.harness.workflow._store import write_whole
+            from g6.harness.workflow.record import ProjectRecord, event_id
+
+            path = state_path("improvement", "approval_events", data["approval_sha256"] + ".json")
+            if path.exists():
+                plain_file(path)
+                pending = json_value(path.read_bytes())
+                attribution = pending["boundary"]
+                record = (boundary.record if boundary.record.project == attribution["project"]
+                          else ProjectRecord(attribution["project"]))
+                boundary = replace(boundary, record=record,
+                                   **{k: v for k, v in attribution.items() if k != "project"})
+                if pending.get("event"):
+                    if (pending["event"] != event_id(boundary.run, kind, occurrence)
+                            or type(pending["seq"]) is not int or pending["seq"] < 0):
+                        return WriteResult("missing", missing=("record_unreadable",))
+                    return WriteResult("duplicate", pending["event"], occurrence, pending["seq"])
+            else:
+                pending = dict(boundary=dict(project=boundary.record.project, task=boundary.task, run=boundary.run,
+                    session_id=boundary.session_id, phase=boundary.phase, invocation_id=occurrence))
+                # Commit the original destination before the typed append, so even a crash inside
+                # record.append can be recovered by a different project or interpreter.
+                write_whole(path, canonical(pending))
             reader = getattr(boundary.record, "events", None)
             bodies = (event.to_body() for event in reader()) if reader is not None else (
                 entry["body"] for entry in boundary.record.run_chain(boundary.task, boundary.run).entries())
@@ -172,11 +197,18 @@ def _write(frame, kind: str, data: Mapping) -> WriteResult:
                 prior = body["data"]
                 if (body["kind"] == kind and prior.get("result") == "approved"
                         and prior.get("approval_sha256") == data["approval_sha256"]):
+                    # Older events can predate this journal and carry another run's event id.
+                    pending["boundary"].update(task=body["task"], run=body["run"])
+                    write_whole(path, canonical({**pending, "event": body["event_id"], "seq": prior["seq"]}))
                     return WriteResult("duplicate", body["event_id"], occurrence, prior["seq"])
+            # A retry can enter through a different host invocation. Keep the event envelope stable too.
+            boundary = replace(boundary, invocation_id=occurrence)
+            event = session_frame.write(boundary, kind, data, occurrence_id=occurrence)
+            if _event(event):
+                write_whole(path, canonical({**pending, "event": event.event_id, "seq": event.seq}))
+            return event
         except Exception:  # noqa: BLE001 - unreadable approval history must never create another approval
             return WriteResult("missing", missing=("record_unreadable",))
-        # A retry can enter through a different host invocation. Keep the event envelope stable too.
-        boundary = replace(boundary, invocation_id=occurrence)
     return session_frame.write(boundary, kind, data, occurrence_id=occurrence)
 
 
@@ -728,7 +760,10 @@ def approve(decision_digest: str, *, frame=None, harness=None) -> Outcome:
         if not gated:
             return Outcome("invalid", "unknown")
         row = gated[-1]
-        # These are fresh file-backed reads, after waiting for the state lock. Never nest _operation here.
+        # entries()/versions() cache their ledger snapshot. Reload the store from disk only
+        # after waiting for the state lock; _ours also re-reads the recorded versions file.
+        # Never nest _operation here or retain a snapshot captured before this lock.
+        harness.store._chain.reload()
         ours, versions = harness._ours(), harness.store.versions()
         generation = ours[-1]["version"] if ours else 0
         result, actor, consent_id = "invalid", "none", ""
