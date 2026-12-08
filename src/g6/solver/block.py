@@ -136,17 +136,18 @@ def _flags(data: SolverBlockInput) -> dict[str, Any]:
 
 
 def _qualify_step_output(value: Any) -> Any:
-    """Copy supplied JSON, capping every state claim while retaining its original label.
+    """Copy dumped JSON, capping state claims without retaining their original words.
 
-    A step's own labels are claims, not checks. Preserve blocked states and keep
-    original labels under explicitly historical field names, never live state keys.
+    A step's own labels are claims, not checks. Preserve blocked and draft states;
+    mark changed labels with a boolean instead of retaining their original values.
     """
     if isinstance(value, dict):
         copied = {key: _qualify_step_output(item) for key, item in value.items()}
         for key in ("completion_state", "reliability_label"):
             if key in value and value[key] not in ("qualified-draft", "blocked-escalated"):
-                copied[f"original_{key}"] = _qualify_step_output(value[key])
+                copied.pop(f"original_{key}", None)
                 copied[key] = "qualified-draft"
+                copied["label_capped"] = True
         return copied
     if isinstance(value, (list, tuple)):
         return [_qualify_step_output(item) for item in value]
@@ -156,8 +157,7 @@ def _qualify_step_output(value: Any) -> Any:
 def _solve(data: SolverBlockInput) -> dict[str, Any]:
     runners = {name: (lambda _ctx, value=value: value) for name, value in data.step_outputs.items()}
     out = solve(_input(data), runners, request_id=data.request_id, run_id=data.run_id)
-    return {**out.to_envelope(), "steps": [
-                {**s.model_dump(), "output": _qualify_step_output(s.output)} for s in out.steps],
+    return {**out.to_envelope(), "steps": [_qualify_step_output(s.model_dump(mode="json")) for s in out.steps],
             "checks": [c.model_dump() for c in out.checks], "complexity_detected": out.complexity_detected,
             "maturity": "research"}
 

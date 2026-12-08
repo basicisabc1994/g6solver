@@ -23,9 +23,9 @@ def test_solver_step_labels_are_capped_without_mutating_supplied_values():
         "goal": "What is 2 + 2?", "step_outputs": {"code_construction": output}}).unwrap()
     actual = next(s["output"] for s in reply["steps"] if s["step_name"] == "code_construction")
     assert actual["completion_state"] == "qualified-draft"
-    assert actual["original_completion_state"] == "verified"
+    assert actual["label_capped"] is True and "original_completion_state" not in actual  # LEAD NOTE 2026-12-09 (expose-inert review 2, ruling F3)
     assert actual["nested"][0]["reliability_label"] == "qualified-draft"
-    assert actual["nested"][0]["original_reliability_label"] == "verified"
+    assert actual["nested"][0]["label_capped"] is True and "original_reliability_label" not in actual["nested"][0]  # LEAD NOTE 2026-12-09 (expose-inert review 2, ruling F3)
     assert actual["nested"][1]["completion_state"] == "blocked-escalated"
     assert actual["nested"][2]["reliability_label"] == "qualified-draft"
     assert output["completion_state"] == "verified"

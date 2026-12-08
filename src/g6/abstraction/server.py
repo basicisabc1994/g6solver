@@ -479,10 +479,10 @@ def tighten_abstraction(entry_id: str, budget: int | None = None,
                                budget=budget, iterations=iterations,
                                k_permutations=_library.k_permutations)
         if not result.tightened:
-            reply = _verdict("tighten_abstraction", entry, {"tightening": result.to_dict(), "new_entry": None})
+            reply = _verdict("tighten_abstraction", None, {"tightening": result.to_dict(), "new_entry": None})
             reply["warning_card"] = {**reply["warning_card"], "code": NOT_TIGHTENED,
-                                     "message": "No tighter abstraction was established. Review the tightening "
-                                                "explanation before relying on the existing entry."}
+                                     "message": "No tighter abstraction was established. Revalidate or refine "
+                                                "the entry before relying on it."}
             return _j(reply)
         new_entry = _library.evaluate(from_spec(result.spec_after), dom,
                                       budget=budget, parent=entry_id,
