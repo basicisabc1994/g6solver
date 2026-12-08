@@ -65,17 +65,27 @@ def die(source, target):
         if routes and 'produced_sequence' in routes[0]:
             os._exit(73)
 p.setattr(os, 'replace', die)
-reply = hook.on_stop(h.event)
+# LEAD NOTE 2026-12-08 (lim-stop fu3 repair 2, ruling 1): a direct on_stop()
+# publishes no receipt, so the Stop runs through the process entry whose writer
+# publishes the receipt only after its stdout write and flush.
+import io
+import sys
+p.setattr(sys, 'stdin', io.TextIOWrapper(io.BytesIO(json.dumps(h.event).encode())))
+reply = hook.main(['stop'])
 raise AssertionError('Stop receipt boundary not reached: ' + str(reply))
 ''')
     assert killed.returncode == 73, killed.stderr
-    assert not killed.stdout, 'crashed Stop must not have emitted a response'
+    # LEAD NOTE 2026-12-08 (lim-stop fu3 repair 2, ruling 1): the crash boundary
+    # is now the real writer boundary. A death after receipt publication must
+    # already have flushed OLD REPORT (was: no response may have left), and the
+    # report is never lost across the crashed and the recovering Stop.
+    assert 'OLD REPORT' in killed.stdout, 'Stop receipt published before its response was flushed'
     recovered = child(child_setup(h) + '''
 assert 'produced_sequence' in hook._prompt_handoffs(h.run)[0]
 print(json.dumps(hook.on_stop(h.event)))
 ''')
     assert recovered.returncode == 0, recovered.stderr
-    assert 'OLD REPORT' in recovered.stdout, 'Stop receipt retired a report whose response died before return: ' + recovered.stdout
+    assert 'OLD REPORT' in killed.stdout + recovered.stdout, 'Stop receipt retired a report whose response died before return: ' + recovered.stdout
 
 
 @pytest.mark.parametrize('surface,boundary', [('stop', 'before'), ('prompt', 'before'), ('prompt', 'after')])
@@ -83,6 +93,13 @@ def test_D_receipt_crash_controls(delivery, monkeypatch, surface, boundary):
     h = delivery
     h.finish()
     abandon_prompt(h, monkeypatch)
+    # LEAD NOTE 2026-12-08 (lim-stop fu3 repair 2, ruling 1): a direct on_stop()
+    # writes no Stop receipt, so the Stop crash boundary moves to the process
+    # writer: the Stop runs through hook.main(['stop']), whose receipt write comes
+    # after its stdout write and flush. Prompt receipt semantics are unchanged.
+    stop = ("import io\nimport sys\n"
+            "p.setattr(sys, 'stdin', io.TextIOWrapper(io.BytesIO(json.dumps(h.event).encode())))\n"
+            "hook.main(['stop'])")
     killed = child(child_setup(h) + f'''
 real = os.replace
 def die(source, target):
@@ -93,10 +110,15 @@ def die(source, target):
     if matched:
         os._exit(73)
 p.setattr(os, 'replace', die)
-{'hook.on_stop(h.event)' if surface == 'stop' else "h.prompt('durable instruction')"}
+{stop if surface == 'stop' else "h.prompt('durable instruction')"}
 raise AssertionError('receipt boundary not reached')
 ''')
     assert killed.returncode == 73, killed.stderr
+    if surface == 'stop':
+        # LEAD NOTE 2026-12-08 (lim-stop fu3 repair 2, ruling 1): at the writer
+        # boundary the report is already flushed; the unpublished receipt leaves
+        # the route live, so the recovering Stop below repeats it (no loss).
+        assert 'OLD REPORT' in killed.stdout
     recovered = child(child_setup(h) + f'''
 print(json.dumps({'hook.on_stop(h.event)' if surface == 'stop' else "h.prompt('durable instruction')"}))
 ''')

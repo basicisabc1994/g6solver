@@ -190,7 +190,21 @@ def test_D_later_stop_retires_stop_produced_handoff(delivery, monkeypatch):
         patches.setattr(hook, '_context', lost_context)
         with pytest.raises(RuntimeError, match='lost prompt context'):
             h.prompt()
-    first = hook.on_stop(h.event)
+    # LEAD NOTE 2026-12-08 (lim-stop fu3 repair 2, ruling 1): a direct on_stop()
+    # only prepares a reply, so it publishes no receipt and a later Stop repeats
+    # the report (a repeat, never a loss). The receipt is published by the
+    # process writer after its stdout write and flush, so the first Stop is now
+    # driven through hook.main(['stop']); the missing-produced_for guard stays.
+    import io
+    direct = hook.on_stop(h.event)
+    assert str(direct).count('OLD REPORT') == 1
+    assert 'produced_sequence' not in hook._prompt_handoffs(h.run)[0]
+    output = io.StringIO()
+    with monkeypatch.context() as patches:
+        patches.setattr(sys, 'stdin', io.TextIOWrapper(io.BytesIO(json.dumps(h.event).encode())))
+        patches.setattr(sys, 'stdout', output)
+        assert hook.main(['stop']) == 0
+    first = output.getvalue()
     assert str(first).count('OLD REPORT') == 1
     handoffs = hook._prompt_handoffs(h.run)
     assert handoffs and 'produced_sequence' in handoffs[0]
