@@ -114,6 +114,13 @@ def test_independent_format_hash_recomputation(case):
     for row in doc["known_discharged"]:
         assert row["claim_sha256"] == sha(claims[row["obligation"]].encode("utf-8"))
     for row in doc["known_unknowns"]["assumptions"]:
+        # LEAD NOTE 2026-12-08 (certificate phase 0 repair 2, ruling 1): the format gives a native-evaluation
+        # axiom a null receipt with its proposition digest; only standard logical axioms have a null claim
+        # digest. The native golden's one such axiom states the proposition Lean prints for it.
+        if row["receipt_id"] is None and "_native" in row["axiom"].split("."):
+            assert row["strength"] == "bounded-checked"
+            assert row["claim_sha256"] == sha(b"decide (Change.discount 0 0 = 0) = true")
+            continue
         if row["receipt_id"] is None:
             assert row["claim_sha256"] is None
             continue
@@ -148,8 +155,11 @@ def test_gap_default_has_no_independent_extra_command(lean):
     A checker rejecting every extra instance therefore passes this negative
     without implementing explicit-branch inventory at all.
     """
+    # LEAD NOTE 2026-12-08 (certificate phase 0 repair 2, ruling 2): the repair reaches `default` with an
+    # explicit inhabitant and no new instance, so restoring the omitted branch and removing the one
+    # catch-all arm must give exactly the valid source, with no extra command left.
     text = source("gap_default")
-    text = text.replace("  | _ => default\n", "")
+    text = text.replace("  | _ => @default _ \u27e8.notEstablished .noCheck\u27e9\n", "")
     text = text.replace("  | .calibration   => .discharged .tested ev_calibration\n",
                         "  | .caller_export => .notEstablished .noCheck\n"
                         "  | .calibration   => .discharged .tested ev_calibration\n")
@@ -164,8 +174,7 @@ def test_gap_default_has_no_independent_extra_command(lean):
     assert "default" not in text
     assert model_terms(text) == model_terms(source("valid"))
     extra = [line for line in text.splitlines() if line.startswith("instance (p : Prop)")]
-    assert len(extra) == 1
-    assert text.replace(extra[0] + "\n", "") == source("valid")
+    assert text == source("valid")
     assert not extra, "independent layout defect survives restoring the named inventory defect: " + repr(extra)
 
 
