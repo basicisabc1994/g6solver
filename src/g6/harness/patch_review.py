@@ -1926,7 +1926,7 @@ def _assess(root, change, stated, ids, stated_ids, norm, before, artifact, task,
                   issuer_inputs={"check_sha": check_sha, "written": lambda check: written.get(check, True),
                                  "again": again, "observed": observed,
                                  **({"investigation": investigation} if investigation else {})},
-                  confirmed=(confirmed, enforced) if confirmed is not None else None)
+                  confirmed=(confirmed, enforced) if confirmed is not None else None, question_instances=instances)
     if reuse_checks:
         outcome_history.disclose(reply, root)
     return reply
@@ -2304,7 +2304,7 @@ def _report_evidence(runs: list[dict], gate: dict, *, g6_observed: bool = False)
 def _reply(change, evaluated, reasons, unknowns, runs, skipped, receipts, ran, gate, merge_reasons, artifact, claim,
            sources, started, follow_ups=(), listed=(), assumed=(), search=None, defects=(), prepared=None,
            adequacy=None, config=None, counts=None, roots=(), stopped=(), proposer=None, first_action="",
-           issuer_inputs=None, confirmed=None, neighbourhood=None, probe_notes=None, task="") -> dict:
+           issuer_inputs=None, confirmed=None, neighbourhood=None, probe_notes=None, task="", question_instances=()) -> dict:
     """The reply. ``first_action``: the next action that stands first for an insufficient-evidence outcome in place of
     the general one (the launch review's I6: a module the patch imports that is not installed here).
     ``issuer_inputs``: each stated check's SHA-256 and whether the patch wrote it, every other run that observed a
@@ -2461,7 +2461,7 @@ def _reply(change, evaluated, reasons, unknowns, runs, skipped, receipts, ran, g
     # words were read, after the report and the outcome are fixed. They decide nothing.
     from g6.harness import control
 
-    assessment.update(control.review_observed(assessment, claim, artifact))
+    assessment.update(control.review_observed(assessment, claim, artifact, question_instances=question_instances))
     card = warning_card(CODE, summary, next_actions[0])
     library_block = "library_defect_detected" in codes
     return {**envelope_fields(reliability_label="blocked-escalated" if library_block else "qualified-draft",

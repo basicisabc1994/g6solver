@@ -56,7 +56,8 @@ _OBSERVABLES = {"accepted_check_at_base_commit": "accepted_check_at_base_commit"
                 "next_round_after_the_intent_is_stated": "next_round_after_intent_stated"}
 
 #: A Stop's session folder and what the agent said as it stopped, for the review that Stop runs.
-_STOP: ContextVar[tuple[Path, str] | None] = ContextVar("g6_control_stop", default=None)
+_STOP: ContextVar[tuple[Path, str, dict] | None] = ContextVar("g6_control_stop", default=None)
+_REVIEW: ContextVar[dict | None] = ContextVar("g6_control_review", default=None)
 #: Python-only seams. ``admission(signal)``: the host's loaded ``signal_admission.Admission`` for a class, or None.
 #: Nothing shipped supplies one, so nothing is admitted. ``base_runner``: the one confined base run of a diagnosis.
 admission = lambda signal: None   # noqa: E731
@@ -245,21 +246,27 @@ def reviewing(trigger: str, root, base: str, task: str):
     import sys
 
     scope = None
+    review = {"root": Path(root), "base": base, "task": task, "event": "", "checkpoint": None}
     try:
         from g6.harness import session_frame
 
         frame = _frame()
         if frame is not None and session_frame._observation_allowed():
-            states = [e for e in frame._events() if e.kind == "state_bound" and e.task == frame.boundary.task]
-            checkpoint = (max(states, key=lambda e: e.data["seq"]).data["checkpoint_sha256"]
-                          if states else digest(["g6.review.no_checkpoint.v1", frame.boundary.task]))
+            # Read the tree at this review, never the prompt's or the previous Stop's resumed binding.
+            from g6.harness import completion_loop
+
+            review["checkpoint"] = completion_loop._patch_now(Path(root), base)
+            checkpoint = review["checkpoint"] or digest(["g6.review.no_checkpoint.v1", frame.boundary.task])
             scope = frame.open_review(trigger, checkpoint, cell_inputs=cell_inputs(root, base, task))
             scope.__enter__(readings_only=True)
+            review["event"] = _id(scope.invoked) or ""
     except Exception:  # noqa: BLE001
         scope = None
+    token = _REVIEW.set(review)
     try:
         yield scope
     finally:
+        _REVIEW.reset(token)
         if scope is not None:
             try:
                 scope.__exit__(*sys.exc_info())
@@ -277,11 +284,19 @@ def escalation_budget(review):
 @contextmanager
 def stopping(session, said: str):
     """A Stop step: its session folder and the agent's closing words, for the review this step runs."""
-    token = _STOP.set((Path(session), said if isinstance(said, str) else ""))
+    owner = {}
+    token = _STOP.set((Path(session), said if isinstance(said, str) else "", owner))
     try:
         yield
     finally:
-        _STOP.reset(token)
+        try:
+            state = _load(Path(session))
+            if state.get("pending") is True and state.get("review_event") == owner.get("review_event"):
+                _finish_decision(Path(session), state, owner.get("boundary"), "expired")
+        except Exception:  # noqa: BLE001 - an observer never replaces the step's exception
+            pass
+        finally:
+            _STOP.reset(token)
 
 
 def _executed(assessment: dict) -> bool:
@@ -302,7 +317,7 @@ def overclaim(text: str, assessment: dict) -> dict | None:
             "truncated": len(text) > MAX_CLAIM_CHARS}
 
 
-def review_observed(assessment: dict, claim: str = "", artifact: str = "") -> dict:
+def review_observed(assessment: dict, claim: str = "", artifact: str = "", *, candidates=(), question_instances=()) -> dict:
     """The additive fields ``_reply`` puts in an assessment (``{}`` for none), computed from the review's own facts
     only, so a review reads the same with and without a record. Then, with a session frame, the events.
     ``claim``: the caller's claim; at a Stop with none, what the agent said as it stopped."""
@@ -321,13 +336,23 @@ def review_observed(assessment: dict, claim: str = "", artifact: str = "") -> di
                                             "enforced": False}] if read["unbacked"] else [])
         frame = _frame()
         if frame is not None:
-            _events(frame, assessment, text, read, stop, artifact)
+            if stop is not None and question_instances:
+                from g6.harness import behaviour_question, behaviour_runner
+
+                completion = assessment.get("completion") or {}
+                activities = completion.get("activities", [])
+                owned = {one["check"] for one in activities if isinstance(one, behaviour_runner.Activity)
+                         and one.owned_runs and all(one.owned_runs) and one.get("template") == "differential.v1"}
+                candidates = [*candidates, *behaviour_question.differential_candidates(
+                    frame.task, question_instances, [one for one in activities if one.get("check") in owned],
+                    [one.get("check") for one in completion.get("open_questions", [])], owned_checks=owned)]
+            _events(frame, assessment, text, read, stop, artifact, candidates)
     except Exception:  # noqa: BLE001 - an observation never fails or changes a review
         pass
     return fields
 
 
-def _events(frame, assessment: dict, text: str, read: dict | None, stop, artifact: str) -> None:
+def _events(frame, assessment: dict, text: str, read: dict | None, stop, artifact: str, candidates=()) -> None:
     from g6.harness import question_transport, self_view
 
     boundary = frame.boundary
@@ -352,21 +377,29 @@ def _events(frame, assessment: dict, text: str, read: dict | None, stop, artifac
             row["claim_sha256"] = hashlib.sha256(text[:MAX_CLAIM_CHARS].encode("utf-8")).hexdigest()
         _write(boundary, "overclaim_observed", row, artifact_sha256=artifact)
     _fingerprints(frame, assessment, receipts, confidence_event, artifact)
-    if stop is not None:      # an answer that was waiting gets its second checkpoint at this review
-        states = [e for e in typed if e.kind == "state_bound"]
-        question_transport.checkpoint(boundary, stop[0], max(states, key=lambda e: e.data["seq"])
-                                      .data["checkpoint_sha256"] if states else None)
+    review = _REVIEW.get()
+    if stop is not None:      # the first review after an answer supplies a fresh post-answer tree
+        question_transport.checkpoint(boundary, stop[0], review.get("checkpoint") if review else None)
     competence = max((e for e in typed if e.kind == "competence_assessed"), key=lambda e: e.data["seq"], default=None)
     if competence is None or switched_off(UNCERTAINTY):
         return
     decided = decide(session_state(view), confidence, outcome,
                      admitted=_admitted(boundary, "uncertainty", artifact, family),
-                     used=_load(stop[0]).get("used", 0) if stop is not None else 0, continuable=stop is not None)
-    event = _id(control_data.write_decision(boundary, decided, competence_event=competence.event_id,
-                                            confidence_event=confidence_event, self_view_event=viewed))
-    if stop is not None:
-        _save(stop[0], {"action": decided["action"], "calibrated": decided["calibrated"], "needed": decided["needed"],
-                        "used": _load(stop[0]).get("used", 0), "decision_event": event or "", "pending": True})
+                     used=_load(stop[0]).get("used", 0) if stop is not None else 0,
+                     continuable=stop is not None and _continuable(stop[0]))
+    links = dict(competence_event=competence.event_id, confidence_event=confidence_event, self_view_event=viewed)
+    if stop is None or not review or not review["event"]:
+        control_data.write_decision(boundary, dict(decided, extra_continuations=0), **links)
+        return
+    prior = _load(stop[0])
+    if prior.get("pending") is True:
+        _finish_decision(stop[0], prior, boundary, "expired")
+    stop[2].update(review_event=review["event"], boundary=boundary, candidates=list(candidates), review=review)
+    # Keep the decision pending until the producing step has a reply. An exception expires it with zero continuations.
+    _save(stop[0], {"action": decided["action"], "calibrated": decided["calibrated"], "needed": decided["needed"],
+                    "used": prior.get("used", 0), "review_event": review["event"], "pending": True,
+                    "decided": decided, "links": links, "artifact": artifact,
+                    "pre_checkpoint": review["checkpoint"]})
 
 
 def decide(state: dict, confidence, outcome: str, *, admitted=None, used: int = 0, continuable: bool = False) -> dict:
@@ -488,53 +521,82 @@ def _save(session: Path, state: dict) -> None:
         pass
 
 
+def _continuable(session: Path) -> bool:
+    """A continuation must fit both the blocking switch and the loop's existing repair allowance."""
+    from g6.harness import completion_loop as loop
+    from g6.harness.completion_defaults import blocking_enabled
+
+    if not blocking_enabled() or switched_off(UNCERTAINTY):
+        return False
+    held = loop._load(Path(session))
+    spent = held.get("check_repairs", 0) + sum(one.get("tree") is not None for one in held.get("rounds", []))
+    return spent < loop.MAX_REPAIRS
+
+
+def _finish_decision(session: Path, state: dict, boundary, status: str, *, continued=False) -> str:
+    """Write the final reply's continuation count, then consume or expire its review-bound pending state."""
+    decided = dict(state.get("decided") or {}, extra_continuations=1 if continued else 0)
+    event = _id(control_data.write_decision(boundary, decided, **state.get("links", {}))) if boundary else None
+    state.update(pending=False, status=status, decision_event=event or "", decided=decided)
+    _save(session, state)
+    return event or ""
+
+
 def stop_or_ask(session, step):
     """After a Stop step that reviewed: an admitted ``ask`` or ``defer`` continues the stop once, inside the loop's
     own repair limit; everything else, and every second time, returns ``step`` as it is. An uncalibrated decision is
     advice: it never continues or blocks a stop. A decision is read once, by the step whose review made it."""
     try:
         from g6.harness import completion_loop as loop
-        from g6.harness.completion_defaults import blocking_enabled
-
         state = _load(Path(session))
         if state.get("pending") is not True:
             return step
-        state.pop("pending")
-        _save(Path(session), state)
-        if (step.action != loop.STOP or switched_off(UNCERTAINTY) or state.get("action") not in ("ask", "defer")
+        stop = _STOP.get()
+        owner = stop[2] if stop is not None and stop[0] == Path(session) else {}
+        if not state.get("review_event") or state["review_event"] != owner.get("review_event"):
+            state.update(pending=False, status="expired")
+            _save(Path(session), state)
+            return step
+        if (step.action != loop.STOP or state.get("action") not in ("ask", "defer")
                 or state.get("calibrated") is not True or type(state.get("used")) is not int
-                or state["used"] >= control_data.MAX_EXTRA_CONTINUATIONS or not blocking_enabled()):
+                or state["used"] >= control_data.MAX_EXTRA_CONTINUATIONS):
+            _finish_decision(Path(session), state, owner.get("boundary"), "consumed")
+            return step
+        if not _continuable(Path(session)):
+            state["action"] = state["decided"]["action"] = "cannot_complete"
+            _finish_decision(Path(session), state, owner.get("boundary"), "consumed")
             return step
         held = loop._load(Path(session))
-        spent = held.get("check_repairs", 0) + sum(one.get("tree") is not None for one in held.get("rounds", []))
-        if spent >= loop.MAX_REPAIRS:
-            return step
-        _save(Path(session), {**state, "used": state["used"] + 1})
-        if state["action"] == "ask":
-            _ask(Path(session), state)
         held["check_repairs"] = held.get("check_repairs", 0) + 1   # the continuation is one of the loop's own repairs
         for key in ("done", "reviewed", "started"):                 # the next stop reviews again, as after a repair
             held.pop(key, None)
         loop._save(Path(session), held)
+        state["used"] += 1
+        _finish_decision(Path(session), state, owner.get("boundary"), "consumed", continued=True)
+        if state["action"] == "ask":
+            try:
+                _ask(Path(session), state, owner)
+            except Exception:  # noqa: BLE001 - optional asking cannot undo the continuation already given
+                pass
         needed = state.get("needed") if state.get("needed") in control_data.NEEDED else "unknown"
         return loop.Step(loop.CONTINUE, CONTINUE_TEXT.format(needed=needed.replace("_", " ")))
     except Exception:  # noqa: BLE001 - the step the loop came to stands
         return step
 
 
-def _ask(session: Path, state: dict) -> None:
-    """Dispatch the one fixed question an admitted ``ask`` sends through the mounted scripted transport."""
+def _ask(session: Path, state: dict, owner: dict) -> None:
+    """Send only the shared selector's question, with the tree as it stands when asking."""
     frame = _frame()
     if frame is None or not state.get("decision_event"):
         return
-    from g6.harness import question_transport
+    from g6.harness import completion_loop, question_transport
 
-    states = [e for e in frame._events() if e.kind == "state_bound"]
-    checkpoint = (max(states, key=lambda e: e.data["seq"]).data["checkpoint_sha256"] if states
-                  else digest(["g6.review.no_checkpoint.v1", frame.boundary.task]))
-    needed = str(state.get("needed", "unknown")).replace("_", " ")
-    question_transport.dispatch(frame.boundary, session, f"What is the missing information ({needed}) for this task?",
-                                candidate_event=state["decision_event"], pre_checkpoint_sha256=checkpoint)
+    review = owner["review"]
+    checkpoint = completion_loop._patch_now(review["root"], review["base"])
+    if not checkpoint:
+        return
+    question_transport.ask_selected(frame.boundary, session, owner.get("candidates", []), artifact=state["artifact"],
+                                    candidate_event=state["decision_event"], pre_checkpoint_sha256=checkpoint)
 
 
 # --- diagnosis: predict, then one discriminator, then read it -----------------------------------------------------------

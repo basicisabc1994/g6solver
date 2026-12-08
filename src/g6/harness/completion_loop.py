@@ -1971,7 +1971,7 @@ def advance(repo: str | Path, task: str, base: str, session: str | Path, *, scou
             # by default) may continue the stop once.
             with control.stopping(session, said):
                 step = _advance(repo, task, base, session, scout, critic, said, answered, agent)
-            return control.stop_or_ask(session, step)
+                return control.stop_or_ask(session, step)
     except WorkspaceRefused:
         return Step(WAIT, ALREADY_RUNNING, BUSY)
 

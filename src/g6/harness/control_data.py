@@ -210,7 +210,7 @@ def decision(confidence, outside_scope, contradiction, *, admitted=False, transp
     """The threshold's decision. Not ``admitted`` (the default; no calibration artifact is shipped): exactly
     ``advice``, uncalibrated, no continuation. ``admitted`` (the caller holds a passing admission for the class): where
     the threshold is met, ``ask`` with a non-person ``transport`` mounted and ``defer`` without one, with one extra
-    continuation where the caller can continue (``continuable``) and none was ``used``; after that one,
+    continuation where the caller can continue (``continuable``) and none was ``used``; otherwise,
     ``cannot_complete``. Where it is not met, ``proceed``. Any argument that is not exactly what it should be
     admits nothing."""
     found = advice(confidence, outside_scope, contradiction)
@@ -218,7 +218,7 @@ def decision(confidence, outside_scope, contradiction, *, admitted=False, transp
         return found
     if found["action"] != "slow":
         return dict(found, action="proceed", calibrated=True, needed="none")
-    if type(used) is not int or used < 0 or used >= MAX_EXTRA_CONTINUATIONS:
+    if type(used) is not int or used < 0 or used >= MAX_EXTRA_CONTINUATIONS or continuable is not True:
         return dict(found, action="cannot_complete", calibrated=True)
     return dict(found, action="ask" if transport is True else "defer", calibrated=True,
                 extra_continuations=1 if continuable is True else 0)

@@ -309,7 +309,13 @@ contradiction (an open finding, or a review that found a defect or an integrity 
 nothing measured has an unknown scope, which is not "outside". With an admission, where the threshold is not met
 the action is `proceed`; where it is met the action is `ask` when a scripted transport is mounted and `defer`
 otherwise, and `completion_loop.advance` continues the stop once, as one of the loop's own repairs; the next
-decision is `cannot_complete` and the stop ends. `G6_UNCERTAINTY_CONTROL=off` or blocking off continues nothing. G6 never blocks
+decision is `cannot_complete` and the stop ends. The decision's `continuable` input includes blocking and the loop's
+remaining repair allowance. At the threshold, no available continuation means `cannot_complete` immediately, with
+`extra_continuations: 0`. A Stop decision stays pending under its producing `review_invoked` event id until that step
+returns; only that step can consume it. A failed step expires its pending decision and records zero continuations.
+A later step that reviewed nothing only expires stale state; it never continues or stops on that decision.
+The continuation count is written when the step's reply is known, and is one only for an actual continuation.
+`G6_UNCERTAINTY_CONTROL=off` or blocking off continues nothing. G6 never blocks
 a stop to deliver the summary: it is delivered only inside a block G6 already makes.
 
 `question_transport` is the scripted-question contract. A custodian mounts a transport in Python
@@ -319,6 +325,11 @@ transport each use one, a continuation resets nothing, and a fourth dispatch rec
 nothing. `question_dispatched` is written before the send, `question_received` after it, and `answer_checkpoint`
 at the next review with the checkpoints before the question and after the answer. `ask_selected` sends the
 question that `behaviour_question.select` picks, the same selection `g6_confirm_behaviour` uses, as plain text. An
+admitted Stop ask carries the current review's differential instances and owned probe activities into that selection.
+No selectable candidate means no send and no question slot spent; no fallback question or competing outcomes are
+invented. The one-step continuation still lets the author supply what is missing. The pre-answer checkpoint is a
+fresh tree reading when asking, and the post-answer checkpoint is a fresh tree reading at the first review after
+the answer. The asking Stop's own `resumed` binding is never used as the post-answer reading. An
 answer is inert bytes kept under their own digest: it is never a person's confirmation, never an expectation the
 review enforces, and nothing reaches the question store or a learning store from it. No path here opens a dialog.
 
