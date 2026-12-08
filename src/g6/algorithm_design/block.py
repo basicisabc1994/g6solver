@@ -4,7 +4,9 @@
 Each op answers a proposal or one checked answer: catalogue patterns, bundled ontology metadata, cost estimates for a
 device the caller describes, a bounded search of type-correct compositions, one candidate fused with a change-impact
 map's frozen intent, the list of G6's fixed kernels, or one kernel's answer with how it was checked. A candidate is
-never approved, and the only code that runs is G6's own fixed kernels on plain data. A refusal is a
+never approved. The only code that runs is G6's own fixed kernels on plain data, except in ``autonomous_step``
+(sensitive: refused unless the person allowed it), which runs a repository's frozen tests on the calling agent's
+candidate, each run confined (``step``). A refusal is a
 ``blocked-escalated`` reply with its own code, never a raised error. What the caller declares (established properties,
 a requirement's authority, a device's limits) is kept as their word under ``evidence[0]`` with
 ``declared_by: "caller"`` and never raises a state.
@@ -30,7 +32,7 @@ from g6.algorithm_design.knowledge_bridge import catalog_plan
 from g6.algorithm_design.resources import DeviceBudget, rank_options
 from g6.algorithm_design.search import search_algorithms
 from g6.complexity.impact import impact_cone
-from g6.complexity.inputs import TreeFields, atlas_of, declared
+from g6.complexity.inputs import TreeFields, atlas_of, declared, files_problem, intent_from
 from g6.core.ai_block import AIBlock
 from g6.core.contract_decorator import block_contract
 from g6.core.maturity import component_maturity
@@ -55,6 +57,11 @@ _OPS: dict[str, str] = {
     "list_kernels": "list_kernels(): G6's 22 fixed algorithm kernels, each run through one entry point",
     "run_kernel": "run_kernel(algorithm_id, parameters): one fixed kernel on plain data (at most 16 parameters), with "
                   "its answer, its witness and how that one answer was checked; never a proof about every input",
+    "autonomous_step": "autonomous_step(repo, files, package, source_root, target_path, tests, requirements, "
+                       "obligations, environment_digest, representations, target, device, dimensions, mode, "
+                       "max_attempts, candidate): your candidate for one file run through the design mission's "
+                       "confined test, check and repair ladder: a pass, a counterexample with what the next repair "
+                       "must address, or a refusal, with the stop state; G6 writes no code and installs nothing",
 }
 _NEXT = "Treat every candidate as a proposal: check its proof obligations and your normative obligations before use."
 
@@ -79,13 +86,24 @@ class DeviceIn(BaseModel):
     allow_external_memory: bool = True
 
 
+class CandidateIn(BaseModel):
+    """The calling agent's candidate for ``autonomous_step``: the whole new text of the target file, written by the
+    agent, and the algorithm it implements (a search choice, or ``swe_refactor`` in ``swe`` mode)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    source: str = Field(..., max_length=512_000)
+    algorithm_id: str = Field(..., min_length=1, max_length=500)
+    explanation: str = Field("", max_length=2000)
+
+
 class AlgorithmDesignInput(TreeFields):
     """One op's parameters. Fields an op does not use are ignored by it; fields no op has are refused."""
 
     model_config = ConfigDict(extra="forbid")
 
-    op: Literal["primitives", "ontology", "search", "estimate", "fuse", "list_kernels", "run_kernel", "ops",
-                "help"] = "help"
+    op: Literal["primitives", "ontology", "search", "estimate", "fuse", "list_kernels", "run_kernel",
+                "autonomous_step", "ops", "help"] = "help"
     algorithms: list[Name] = Field(default_factory=list, max_length=32)
     dimensions: dict[Annotated[str, Field(max_length=20)], Size] = Field(default_factory=dict, max_length=8)
     device: DeviceIn | None = None
@@ -101,6 +119,14 @@ class AlgorithmDesignInput(TreeFields):
     max_candidates: int = Field(16, ge=1, le=500)
     limit: int = Field(20, ge=1, le=100)
     candidate_id: str = Field("", max_length=128)
+    repo: str = Field("", max_length=1000)
+    source_root: str = Field("", max_length=300)
+    target_path: str = Field("", max_length=300)
+    tests: list[Annotated[str, Field(max_length=500)]] = Field(default_factory=list, max_length=30)
+    mode: Literal["algorithm", "swe", "combined"] = "combined"
+    max_attempts: int = Field(3, ge=1, le=5)
+    timeout_per_run_s: int = Field(60, ge=1, le=300)
+    candidate: CandidateIn | None = None
     request_id: str = Field("", max_length=100)
     run_id: str = Field("", max_length=100)
 
@@ -231,11 +257,44 @@ def _run_kernel(d: AlgorithmDesignInput) -> dict[str, Any]:
     return reply
 
 
+def _autonomous_step(d: AlgorithmDesignInput) -> dict[str, Any]:
+    """The caller's candidate through the design mission's step (``step.run``): runs confined code, so it is sensitive
+    (``__g6_sensitive_ops__``); the door refuses it unless the person allowed it."""
+    from g6.algorithm_design import step
+    from g6.algorithm_design.autonomous import DesignMission, PatchProposal
+
+    problem = files_problem(d.files)
+    if problem:
+        raise ValueError(problem)
+    if d.device is None or d.candidate is None:
+        raise ValueError("autonomous_step needs device and candidate")
+    device = d.device.model_dump()
+    device["checked_accelerator_kernels"] = tuple(device["checked_accelerator_kernels"])
+    mission = DesignMission(
+        repo=d.repo, files=dict(d.files), package=d.package, source_root=d.source_root, target_path=d.target_path,
+        tests=tuple(d.tests), intent=intent_from(d.requirements, d.obligations),
+        problem=DesignProblem(tuple(d.representations), d.target, tuple(d.established_properties),
+                              tuple(d.constraints)),
+        environment_digest=d.environment_digest, device=DeviceBudget(**device), dimensions=dict(d.dimensions),
+        mode=d.mode, max_attempts=d.max_attempts, timeout_per_run_s=d.timeout_per_run_s,
+        catalog_problem_id=d.problem_id or None)
+    done = step.run(mission, PatchProposal(d.target_path, d.candidate.source, d.candidate.algorithm_id,
+                                           d.candidate.explanation))
+    reply = _reply(d, done.state, done.code, done.message, done.body)
+    reply["evidence"].append({"source": "g6.algorithm_design.step", "run_id": done.body.get("run_id", ""),
+                              "summary": "the frozen tests G6 ran, each in a confined run; the candidate is the "
+                                         "caller's and was never installed",
+                              "observations": done.body.get("observations", [])})
+    return reply
+
+
 _RUN: dict[str, Callable[[AlgorithmDesignInput], dict[str, Any]]] = {
     "primitives": _primitives, "ontology": _ontology, "search": _search_op, "estimate": _estimate, "fuse": _fuse,
-    "list_kernels": _list_kernels, "run_kernel": _run_kernel}
+    "list_kernels": _list_kernels, "run_kernel": _run_kernel, "autonomous_step": _autonomous_step}
 _NEEDS = {"search": ("representations", "target"), "fuse": ("representations", "target"),
-          "estimate": ("algorithms",)}
+          "estimate": ("algorithms",),
+          "autonomous_step": ("repo", "files", "package", "target_path", "tests", "obligations", "environment_digest",
+                              "representations", "target", "device", "candidate")}
 
 
 @block_contract(
@@ -261,7 +320,7 @@ class AlgorithmDesignBlock(AIBlock[AlgorithmDesignInput, dict, dict]):
 
     def infer(self, data: AlgorithmDesignInput) -> Result[dict]:
         if data.op == "ops":
-            return Result.ok({"component": self.name, "op": "ops", "ops": list(_OPS), "sensitive": []})
+            return Result.ok({"component": self.name, "op": "ops", "ops": list(_OPS), "sensitive": ["autonomous_step"]})
         if data.op == "help":
             return Result.ok({"component": self.name, "op": "help", "help": list(_OPS.values())})
         missing = [f for f in _NEEDS.get(data.op, ()) if not getattr(data, f)]
