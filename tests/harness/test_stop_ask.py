@@ -147,7 +147,11 @@ def test_an_admitted_ask_goes_through_the_mounted_transport_once_and_gets_both_c
     decided = of(found, "control_decision")
     assert [e.data["action"] for e in decided] == ["ask", "cannot_complete"]
     assert (sent.data["status"], sent.data["channel"], sent.data["ordinal"]) == ("sent", "scripted", 1)
-    assert sent.data["candidate_event"] == decided[0].event_id and sent.data["pre_checkpoint_sha256"] == "a" * 64
+    # LEAD NOTE 2026-12-09 (w2b r3, ruling 4): the dispatch's pre-checkpoint is the checkpoint the Stop review bound
+    # for this patch (its review_invoked event, the last one before the ask decision), not the earlier "a"*64 binding.
+    bound = max((e for e in of(found, "review_invoked") if e.data["seq"] < decided[0].data["seq"]),
+                key=lambda e: e.data["seq"]).data["checkpoint_sha256"]
+    assert sent.data["candidate_event"] == decided[0].event_id and sent.data["pre_checkpoint_sha256"] == bound
     assert received.data["dispatch_event"] == sent.event_id and received.data["result"] == "answered"
     assert received.data["custody_sha256"] == "9" * 64 and received.data["sentence_count"] == 1
     assert checked.data == {**checked.data, "answer_event": received.event_id, "pre_checkpoint_sha256": "a" * 64,
