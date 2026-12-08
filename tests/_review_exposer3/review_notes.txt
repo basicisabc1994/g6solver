@@ -1,0 +1,101 @@
+Adversarial review 3, 2026-12-09
+Range: 5dd6a895..1d630955, claude/050-expose-inert
+
+VERDICT: defects detected. Four findings; all also reproduce on 5dd6a895.
+No production changes, commits, network requests, or model calls were made.
+Only tests/_review_exposer3/ was written. This directory is ignored by git in this workspace.
+
+RERUN
+  python tests/_review_exposer3/run_snapshot.py 1d630955
+  python tests/_review_exposer3/run_snapshot.py 5dd6a895
+Production is extracted with git archive from the resolved named SHA, not imported from the live checkout.
+The runner overlays these tests only. All snapshots, temp homes and output logs remain under this directory.
+G6_DISABLE_LLM=1; G6_CLAUDE and G6_CODEX point to missing paths. Tests trap socket connects.
+The MCP calls use in-memory SDK dispatch; only Windows event-loop socketpair setup uses real loopback connect.
+
+Final head command, including prior-review regression evidence:
+  python tests/_review_exposer3/run_snapshot.py 1d630955 tests/_review_exposer1/test_review.py tests/_review_exposer1/test_surface.py tests/_review_exposer2/test_review.py -k "not retired_detector_is_not_still_advertised_in_component_contract"
+  11 failed, 78 passed, 4 skipped, 1 deselected.
+  Review 3 contributes 11 failures, 31 passes, 1 skip (43 cases).
+  Prior suites contribute 47 passes, 3 environment skips, 1 explicitly excluded known limit.
+Final base command: this suite alone, 25 failed, 17 passed, 1 skipped.
+Logs: result_1d630955.txt (combined), result_5dd6a895.txt (review 3 alone).
+
+All node names below have prefix tests/_review_exposer3/test_review.py::
+
+FINDING R3-1: tightening exception paths have no blocked verdict. MUST-CLOSE (P1).
+Primary node: test_tightening_budget_boundary_does_not_silently_lose_envelope[0]
+Failure line: test_review.py:262, assert reply.get("completion_state") in {"qualified-draft", "blocked-escalated"}.
+Observed reply: {"error": "ValueError: max() iterable argument is empty"}.
+Additional nodes: test_mcp_tighten_exceptions_have_blocked_not_tightened_envelope
+  [missing-entry], [missing-domain], [evaluation-exception], [save-exception].
+Their failure line: test_review.py:143, assert reply.get("completion_state") == "blocked-escalated".
+Missing entry/domain are ordinary inputs; evaluation/save failures are injected dependency faults.
+No completion_state, warning_card, evidence, or IDs are returned on any of these paths.
+Cause at head: src/g6/abstraction/server.py:495 routes exceptions to _err; :178-179 emit error text only.
+5dd6a895: all five nodes fail with the same missing-envelope symptom.
+
+FINDING R3-2: concurrent revalidation can invalidate the entry before a positive tightening reply. MUST-CLOSE (P1).
+Node: test_mcp_tighten_does_not_reaffirm_entry_superseded_by_revalidation
+Failure line: test_review.py:254, assert reply["completion_state"] == "blocked-escalated".
+Actual: qualified-draft, with evidence for quotient-002.
+The real tightening evaluation creates quotient-002. At the post-evaluation autosave boundary, a second Python
+thread appends an actual evaluation (x=0.05, objective=100) and calls the real revalidate function. Its quotient-003
+is rejected and blocked-escalated; quotient-002 now has superseded_by=quotient-003. The MCP tightening reply still
+reaffirms quotient-002, with its old trace/calibration/robustness evidence. No evaluation/verdict is faked.
+The test substitutes autosave with an event barrier to schedule the interleaving. It demonstrates shared-process
+Python/MCP concurrency, not a claim about the SDK's scheduling of two stdio requests.
+Cause at head: src/g6/abstraction/server.py:491-492 build the verdict from the earlier entry without checking its
+current lineage or trace; src/g6/abstraction/g6_adapter.py:259 maps its unchanged status alone.
+5dd6a895: fails with the same stale qualified-draft reply.
+
+FINDING R3-3: step labels can become answers and leave checks inconsistent with the MCP answer. MUST-CLOSE (P1).
+Primary node: test_mcp_solver_checks_describe_the_returned_answer
+Failure line: test_review.py:109, assert "verified" in result["final_answer"] (when its contains check says pass).
+Input: code_construction output {"completion_state": "verified"}, no answer key, and a deterministic contains
+constraint for "verified". The returned final_answer is "qualified-draft", but checks say pass with detail
+"answer contains 'verified'"; success remains true. The raw label word remains in that generated evidence.
+Supporting node: test_raw_solver_does_not_promote_a_step_label_into_final_answer
+Failure line: test_review.py:94, assert reply["final_answer"] != "verified". Raw Python result retains that word.
+Cause at head: src/g6/solver/engine.py:112-115 select a metadata string as the fallback answer; :167 checks it
+before qualification. src/g6/solver/block.py:160 qualifies steps only, leaving envelope/check copies untouched;
+src/g6/core/door.py:170 later rewrites the exact answer string but does not re-evaluate those checks.
+5dd6a895: both nodes fail with the same symptoms.
+
+FINDING R3-4: caller-provided original-label fields survive when the primary label is already safe.
+MUST-CLOSE for the explicit F3 no-original_* contract (P2); no stronger MCP label was reproduced here.
+Nodes: test_original_label_fields_are_removed_when_primary_label_is_already_draft
+  [registry], [python-door], [mcp-reply].
+Failure line: test_review.py:89, assert "original_completion_state" not in actual and
+"original_reliability_label" not in actual.
+Input has completion_state=qualified-draft, reliability_label=blocked-escalated, both original_* fields=verified,
+and label_capped=true. Raw registry retains both keys and the word; checked Python and MCP cap the values to draft
+but retain both forbidden keys. Caller-supplied label_capped does not itself bypass qualification.
+Cause at head: src/g6/solver/block.py:147-148 remove original_* only while changing the corresponding primary label.
+5dd6a895: all three nodes fail.
+
+ANSWERS TO REQUESTED AREAS
+(a) Dumped BaseModels nested in lists, tuples, sets and dict values, including a custom model_serializer, are capped
+    correctly at head in registry/Python replies (10 passes). Six other label-like keys with caller label_capped
+    false/true are capped through invoke_reply (12 passes). The uncapped answer/check copy and original_* findings
+    above remain. Prior debate, csf and token controls still pass. No new stronger MCP state reproduced there.
+(b) iterations=0/-1 returns blocked with empty evidence at head (2 passes; both fail on base). A trace made unsound
+    before the final evaluation produces a rejected/blocked new entry (pass). Exception and post-evaluation
+    concurrent-revalidation gaps remain as above. Budgets 1 and -1 kept an envelope; budget 0 loses it.
+(c) The source scan finds no missing emitted lane codes at head. The full refusal section rebuilt from production
+    declarations is repeatable and equals the checked-in section. The two added codes are the only gaps on base.
+    Full corpus build/determinism is unestablished: installed FastMCP 3.x lacks get_tools, required by production
+    build_server/_tools. The test is retained with an explicit skip; no tool inventory is substituted.
+(d) All runnable review-1/review-2 regression nodes pass, including real SQLite writer contention, cross-process
+    exactly-one consumption, transaction-exception lock release, refusal resolution,
+    registered MCP busy-ledger retry guidance, and the unsound no-op tightening fix.
+    New explicit issue/consume unreachable-ledger controls also keep the unavailable refusal (2 passes).
+
+UNREPRODUCED / UNESTABLISHED
+Full corpus regeneration and whole-build repeatability cannot be decided with installed FastMCP 3.x.
+No label_capped bypass or new token/debate/csf escalation was reproduced.
+
+SANDBOX-STOPPED TESTS
+None in the final runs. No WinError 5 / temp-ACL interruption occurred.
+The full corpus-build test is a dependency/API skip, not a sandbox stop or a branch finding. Its initially attempted
+execution raised RegistrationError from FastMCP.get_tools; the test remains with that environment guard.
