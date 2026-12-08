@@ -21,6 +21,9 @@ CASES = {
     "valid": ("accepted", ""),
     "forged_strength": ("refused", "G6_E_LEAN_ELABORATION_FAILED"),
     "gap": ("refused", "G6_E_LEAN_ELABORATION_FAILED"),
+    "gap_wildcard": ("refused", "G6_E_CERTIFICATE_LAYOUT"),
+    "gap_default": ("refused", "G6_E_CERTIFICATE_LAYOUT"),
+    "native_decide": ("refused", "G6_E_LEAN_NONSTANDARD_AXIOM"),
     "extra_axiom": ("refused", "G6_E_LEAN_NONSTANDARD_AXIOM"),
     "sorry": ("refused", "G6_E_LEAN_SORRY"),
     "non_canonical_bytes": ("refused", "G6_E_CERTIFICATE_CRLF"),
@@ -45,6 +48,37 @@ def load(case: str, name: str) -> dict:
     return json.loads((GOLDEN / case / name).read_bytes())
 
 
+@pytest.mark.parametrize("case", sorted(folder.name for folder in GOLDEN.iterdir() if folder.is_dir()))
+def test_golden_derived_digests(case):
+    """Catch stale internal hashes even in a fixture refused for another reason."""
+    raw = (GOLDEN / case / "Certificate.lean").read_bytes()
+    document = load(case, "certificate.json")
+    assert document["checker"]["certificate_sha256"] == hashlib.sha256(raw).hexdigest()
+    assert document["checker"]["prelude_sha256"] == hashlib.sha256(PRELUDE.read_bytes()).hexdigest()
+
+    # Byte-fault fixtures still declare claim hashes. Decode only to locate the
+    # expressions; the source digest above always covers the unmodified bytes.
+    source = raw.decode("utf-8-sig").replace("\r\n", "\n")
+    claim_block = source.split("def Obl.claim :", 1)[1].split("axiom r_", 1)[0]
+    claims = dict(re.findall(r"^  \| \.(\w+)\s+=> (.*)$", claim_block, re.M))
+    rows = document["known_discharged"] + document["known_unknowns"]["not_established"]
+    for row in rows:
+        if "claim_sha256" in row:
+            assert row["claim_sha256"] == hashlib.sha256(
+                claims[row["obligation"]].encode("utf-8")).hexdigest(), row["obligation"]
+    receipt_claims = dict(re.findall(r"^axiom (r_\w+) : Receipt \.\w+ \((.*)\)$", source, re.M))
+    for assumption in document["known_unknowns"]["assumptions"]:
+        if assumption["claim_sha256"] is not None:
+            expression = receipt_claims[assumption["axiom"].removeprefix("Change.")]
+            assert assumption["claim_sha256"] == hashlib.sha256(expression.encode("utf-8")).hexdigest(), assumption["axiom"]
+
+    table = {key: document[key] for key in (
+        "known_discharged", "known_unknowns", "unknown_unknowns", "tier", "completion_state")}
+    canonical = json.dumps(table, sort_keys=True, separators=(",", ":"),
+                           ensure_ascii=True, allow_nan=False).encode("utf-8")
+    assert document["second_checker"]["replay_result_digest"] == hashlib.sha256(canonical).hexdigest()
+
+
 @pytest.fixture(scope="module")
 def lean432() -> str:
     try:
@@ -60,6 +94,7 @@ def lean432() -> str:
 
 @pytest.mark.parametrize("case", CASES)
 def test_golden_files_and_expected_verdict(case):
+    assert set(CASES) == {folder.name for folder in GOLDEN.iterdir() if folder.is_dir()}
     folder = GOLDEN / case
     assert (folder / "Certificate.lean").is_file(), f"missing golden: {case}/Certificate.lean"
     expected = load(case, "expected.json")
@@ -126,7 +161,8 @@ def test_valid_layout_and_table():
         "n1_model", "n1_conforms", "n2_refuses", "caller_render", "calibration"}
 
 
-@pytest.mark.parametrize("case", ["valid", "forged_strength", "gap", "extra_axiom", "sorry"])
+@pytest.mark.parametrize("case", ["valid", "forged_strength", "gap", "extra_axiom", "sorry",
+                                 "gap_wildcard", "gap_default", "native_decide"])
 def test_lean_golden(case, lean432):
     source = GOLDEN / case / "Certificate.lean"
     run = subprocess.run([lean432, "--json", str(source)], cwd=source.parent,
@@ -152,6 +188,12 @@ def test_lean_golden(case, lean432):
             assert axioms is not None
             found[command.removeprefix("#print axioms ").removeprefix("_root_.")] = set(axioms)
     assert found.keys() == DECLARATIONS.keys()
+    if case in {"gap_wildcard", "gap_default"}:
+        text = source.read_text(encoding="utf-8")
+        branches = text.split("def certificate :", 1)[1].split("def Obl.floor", 1)[0]
+        assert "| .caller_export =>" not in branches
+        arm = "  | _ => default\n" if case == "gap_default" else "  | _ => .notEstablished .noCheck\n"
+        assert branches.endswith(arm)
     if case == "extra_axiom":
         assert "Change.unbacked" in found["Change.ev_n1_model"]
         assert "Change.unbacked" not in {a["axiom"] for a in load(case, "certificate.json")
@@ -159,11 +201,35 @@ def test_lean_golden(case, lean432):
     elif case == "sorry":
         assert "sorryAx" in found["Change.ev_n1_model"]
         assert any("sorry" in m["text"] for m in messages if m["severity"] == "warning")
+    elif case == "native_decide":
+        native_axioms = found["Change.ev_n1_model"] - DECLARATIONS["Change.ev_n1_model"]
+        assert native_axioms and any("_native" in axiom.split(".") for axiom in native_axioms), found
+        assert native_axioms <= found["Change.certificate"]
+        assert native_axioms <= found["Change.tier1_ok"]
+        allowed = {a["axiom"] for a in load(case, "certificate.json")["known_unknowns"]["assumptions"]}
+        assert native_axioms.isdisjoint(allowed)
+        assert "theorem ev_n1_model : Ev .proved (Obl.claim .n1_model)" in source.read_text(encoding="utf-8")
     else:
         assert found == DECLARATIONS
-        assert load(case, "expected.json")["axioms"] == {k: sorted(v) for k, v in DECLARATIONS.items()}
+        if case == "valid":
+            assert load(case, "expected.json")["axioms"] == {k: sorted(v) for k, v in DECLARATIONS.items()}
         assert {a["axiom"] for a in load(case, "certificate.json")["known_unknowns"]["assumptions"]} == set.union(
             *found.values())
+
+
+@pytest.mark.parametrize("arm", ["_", "o"])
+def test_gap_wildcard_and_variable_are_lean_total(arm, lean432, tmp_path):
+    """Both catch-all spellings conceal the same missing inventory branch."""
+    source = (GOLDEN / "gap_wildcard/Certificate.lean").read_text(encoding="utf-8")
+    source = source.replace("  | _ => .notEstablished .noCheck\n", f"  | {arm} => .notEstablished .noCheck\n")
+    path = tmp_path / "Certificate.lean"
+    path.write_bytes(source.encode("utf-8"))
+    run = subprocess.run([lean432, "--json", str(path)], cwd=tmp_path,
+                         capture_output=True, text=True, encoding="utf-8", timeout=60)
+    messages, other = parse_messages(run.stdout)
+    assert not other and run.returncode == 0, run.stdout
+    assert not any(m["severity"] == "error" for m in messages), run.stdout
+    assert "  | .caller_export => .notEstablished .noCheck\n" not in source
 
 
 def test_prelude_checks(lean432):

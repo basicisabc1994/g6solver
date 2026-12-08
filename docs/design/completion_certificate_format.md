@@ -107,6 +107,11 @@ The source has the following order:
    command in an accepted file. Close the generated namespace.
 8. G6's axiom trailer, after all source and outside any namespace.
 
+The certificate's explicit-branch inventory is mandatory: catch-all wildcard
+or variable arms and `default` cannot fill an omitted constructor branch;
+refuse such layouts with `G6_E_CERTIFICATE_LAYOUT` even if Lean accepts the
+total function and tier theorem.
+
 Lean identifiers used for obligations and model/evidence declarations are
 ASCII letters followed by ASCII letters, digits or underscores; namespace
 components obey the same rule. Fully qualified declaration names are
@@ -183,6 +188,10 @@ strength above the observed dependency ceiling is refused. Per-obligation
 checks are required; a single aggregate axiom list would incorrectly mix
 unrelated strengths. Reject unused extra receipt declarations as malformed,
 as well as undeclared assumptions or unbacked dependencies.
+
+A `proved` row reached through a `native_decide` auxiliary axiom is refused
+with `G6_E_LEAN_NONSTANDARD_AXIOM`: the auxiliary axiom is outside the allowed
+set for `proved`, including when its name contains a nested `_native` component.
 
 ## Receipt binding and claim identity
 
@@ -401,6 +410,9 @@ not resolve to real measurements. A production minter must refuse them.
 | `valid` | Empty | Worked integer-cents example, tier 1, one open caller, qualified-draft |
 | `forged_strength` | `G6_E_LEAN_ELABORATION_FAILED` | Tested receipt supplied at proved strength: type mismatch |
 | `gap` | `G6_E_LEAN_ELABORATION_FAILED` | Missing `caller_export` status branch: Missing cases |
+| `gap_wildcard` | `G6_E_CERTIFICATE_LAYOUT` | Catch-all arm hides the missing explicit `caller_export` branch; Lean and tier theorem accept |
+| `gap_default` | `G6_E_CERTIFICATE_LAYOUT` | `default` fills the missing explicit `caller_export` branch; Lean and tier theorem accept |
+| `native_decide` | `G6_E_LEAN_NONSTANDARD_AXIOM` | Proved model evidence depends on a native-evaluation auxiliary axiom through a generated helper theorem |
 | `extra_axiom` | `G6_E_LEAN_NONSTANDARD_AXIOM` | Proof depends on `Change.unbacked`, absent from the minted receipt bindings |
 | `sorry` | `G6_E_LEAN_SORRY` | Lean accepts with warning but dependency list contains `sorryAx` |
 | `non_canonical_bytes` | `G6_E_CERTIFICATE_CRLF` | Lean source uses CRLF |
@@ -411,6 +423,10 @@ model regions first (so sorry is refused), then run Lean, then inspect
 dependencies and receipt ceilings. The extra-axiom mutant deliberately
 adds generated-region corruption: compare the fixed generated layout and
 receipt bindings too. Even though Lean accepts its proof, it is refused.
-Every mutant's source hash is updated in its JSON so the named failure is
-not hidden behind an unrelated stale source digest. The other fixture
-metadata stays the same so each case isolates its stated defect.
+Every digest derivable from a fixture's own bytes (source, prelude, claims
+and the five-field replay comparison table) matches the rule above, unless
+`expected.json` names that digest mismatch as the intended reason for refusal.
+External artifact, receipt, measurement and implementation digests remain
+illustrative. The native-evaluation mutant deliberately adds a generated
+helper theorem so its dependency is observable outside model-region screening.
+The other fixture metadata stays the same so each case isolates its stated defect.
