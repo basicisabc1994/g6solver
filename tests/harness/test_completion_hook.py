@@ -385,9 +385,11 @@ def test_a_prompt_that_cannot_get_its_turn_changes_nothing_and_says_so(repo, mon
     monkeypatch.setattr(hook, "PROMPT_WAIT", 0.05)
     with hook._one_prompt(hook.folder("s1")):
         code, out, err = hooked(monkeypatch, capsys, "prompt", prompt(repo, "and more"))
-    # LEAD NOTE 2026-12-08 (lim-stop follow-up 3, ruling A): a contended hook lock, the prompt turn included,
-    # returns the ordinary reply saying this step did nothing (exit 0, which also lets the prompt go ahead)
-    # instead of exit 1 with a stderr line; that nothing recorded changes is unchanged.
+    # LEAD NOTE 2026-12-08 (lim-stop follow-up 3, ruling A as narrowed by repair 1's ruling 2): a hook that
+    # cannot get its turn before doing any durable work, the prompt turn included, returns the ordinary reply
+    # saying this step did nothing (exit 0, which also lets the prompt go ahead) instead of exit 1 with a stderr
+    # line; that nothing recorded changes is unchanged. A refusal at a later lock, after durable work, keeps the
+    # reply that work prepared (tests/harness/test_completion_delivery_fu3_repair1.py).
     assert (code, json.loads(out)) == (0, {"systemMessage": loop.ALREADY_RUNNING})
     assert recorded() == before
 
