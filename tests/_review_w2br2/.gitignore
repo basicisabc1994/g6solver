@@ -1,0 +1,5 @@
+# Named-revision snapshots and preserved local run artifacts made by run.py.
+/ab8ce492-*/
+/9bc66bcc-*/
+/6c62480c-*/
+__pycache__/
