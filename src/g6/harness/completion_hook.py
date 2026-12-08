@@ -216,7 +216,7 @@ def _prepare_joins(event: dict, session: Path, *, prompt: str | None = None) -> 
     A checked intent journal recovers a crash between task.json and its checksum.
     """
     from g6.harness import completion_loop as loop
-    from g6.workspace._envelope import WorkspaceRefused
+    from g6.workspace._envelope import BUSY as WORKSPACE_BUSY, WorkspaceRefused
 
     _recover_join_task(session)
     if not (session / 'task.json').exists():
@@ -261,7 +261,9 @@ def _prepare_joins(event: dict, session: Path, *, prompt: str | None = None) -> 
                         _write_join_task(session, fresh, prompt=one['prompt'])
                 pending.pop(0)
                 _join_write(session / 'prompt_pending.json', pending)
-        except WorkspaceRefused:
+        except WorkspaceRefused as exc:
+            if exc.code != WORKSPACE_BUSY:
+                raise
             return False
 
 
@@ -417,7 +419,7 @@ def _retire_prompt_handoffs(event: dict, sequence: int, *, prompt: str | None = 
     if not (session / 'prompt_handoff.json').exists():
         return
     from g6.harness import completion_loop as loop
-    from g6.workspace._envelope import WorkspaceRefused
+    from g6.workspace._envelope import BUSY as WORKSPACE_BUSY, WorkspaceRefused
 
     with _one_prompt(session), ExitStack() as held:
         handoffs = _prompt_handoffs(session)
@@ -432,7 +434,9 @@ def _retire_prompt_handoffs(event: dict, sequence: int, *, prompt: str | None = 
             run = current(session_id, previous)
             try:
                 held.enter_context(loop._held(run))
-            except WorkspaceRefused:
+            except WorkspaceRefused as exc:
+                if exc.code != WORKSPACE_BUSY:
+                    raise
                 retained.append(one)
                 continue
             record = loop._finish_record(run)
@@ -478,7 +482,7 @@ def _resume_prompt_handoff(event: dict, session: Path, task: str) -> tuple[dict,
 def _prompt_finish_attempt(run: Path, asked: dict):
     """Record the attempt before a switch; leave live disclosure to rendering."""
     from g6.harness import completion_loop as loop
-    from g6.workspace._envelope import WorkspaceRefused
+    from g6.workspace._envelope import BUSY as WORKSPACE_BUSY, WorkspaceRefused
 
     binding = loop._task_binding(asked['repo'], asked['task'], asked['base'])
     record = loop._finish_record(run)
@@ -490,7 +494,7 @@ def _prompt_finish_attempt(run: Path, asked: dict):
                 record['completion']['code'], ending=record['completion']['ending']), binding,
                 expected_digest=record['digest'])
     except WorkspaceRefused as exc:
-        if exc.code != loop.BUSY:
+        if exc.code != WORKSPACE_BUSY:
             raise
         return None  # No reply was produced; the route and its owed row stay put.
     return step
@@ -499,7 +503,7 @@ def _prompt_finish_attempt(run: Path, asked: dict):
 def _prompt_finish_report(run: Path, asked: dict, *, prepared=None, receipt=None) -> str:
     """Render against the live patch, including changes made while switching runs."""
     from g6.harness import completion_loop as loop
-    from g6.workspace._envelope import WorkspaceRefused
+    from g6.workspace._envelope import BUSY as WORKSPACE_BUSY, WorkspaceRefused
 
     step = _prompt_finish_attempt(run, asked) if prepared is None else prepared
     if step is None:
@@ -511,7 +515,7 @@ def _prompt_finish_report(run: Path, asked: dict, *, prepared=None, receipt=None
     try:
         step = loop.delivery_reply(run, binding, step)
     except WorkspaceRefused as exc:
-        if exc.code != loop.BUSY:
+        if exc.code != WORKSPACE_BUSY:
             raise
         return ''  # Contention after attempt preparation still owes delivery.
     if receipt is not None:
@@ -719,12 +723,12 @@ def _busy_hook(handler):
     @wraps(handler)
     def reply(*args, **kwargs):
         from g6.harness import completion_loop as loop
-        from g6.workspace._envelope import WorkspaceRefused
+        from g6.workspace._envelope import BUSY as WORKSPACE_BUSY, WorkspaceRefused
 
         try:
             return handler(*args, **kwargs)
         except WorkspaceRefused as exc:
-            if exc.code != loop.BUSY:
+            if exc.code != WORKSPACE_BUSY:
                 raise
             return {'systemMessage': loop.ALREADY_RUNNING}
 
@@ -821,7 +825,7 @@ def _prompt_dispatch(event, session, task, known, observed, entry, delivered, *,
             idle = "started" not in state and (run / TURN_ENDED).exists() and _moved(event, asked)
             record = loop._finish_record(run)
             if record is None and not state.get('done') and not idle and not retry:
-                from g6.workspace._envelope import WorkspaceRefused
+                from g6.workspace._envelope import BUSY as WORKSPACE_BUSY, WorkspaceRefused
 
                 try:
                     with loop._held(run):
@@ -833,7 +837,9 @@ def _prompt_dispatch(event, session, task, known, observed, entry, delivered, *,
                             if not _same_prompt(session, asked, task):
                                 asked = {**asked, 'task': _joined(asked['task'], task)}
                                 _write_join_task(session, asked, prompt=task)
-                except WorkspaceRefused:
+                except WorkspaceRefused as exc:
+                    if exc.code != WORKSPACE_BUSY:
+                        raise
                     # Keep the producer binding stable, but retain the accepted
                     # instruction before telling the person it will be included.
                     _queue_join(session, asked, task, sequence)
@@ -983,7 +989,7 @@ def _stop_bound(event: dict, asked: dict, run: Path, *, provider: str, reported:
     from g6.harness import completion_loop as loop
     from g6.harness.completion_defaults import client_scope, consent_notice
     from g6.harness.workflow import adapters
-    from g6.workspace._envelope import WorkspaceRefused
+    from g6.workspace._envelope import BUSY as WORKSPACE_BUSY, WorkspaceRefused
 
     with adapters.hook_observation(), client_scope(provider, asked["repo"], asked["task"], _said(event)):
         step = loop.advance(asked["repo"], asked["task"], asked["base"], run, said=_said(event), agent=_model(event))
@@ -991,7 +997,7 @@ def _stop_bound(event: dict, asked: dict, run: Path, *, provider: str, reported:
             try:
                 step = loop.delivery_reply(run, loop._task_binding(asked['repo'], asked['task'], asked['base']), step)
             except WorkspaceRefused as exc:
-                if exc.code != loop.BUSY:
+                if exc.code != WORKSPACE_BUSY:
                     raise
                 return {'systemMessage': loop.ALREADY_RUNNING}
         notice = consent_notice() if step.action == loop.STOP and (run / "state.json").is_file() else ""

@@ -85,7 +85,7 @@ from g6.harness import verification_search as vs
 from g6.harness.patch_review import _loaded_elsewhere, review_patch
 from g6.workforce import repo_tests
 from g6.workspace._coordination import Coordination
-from g6.workspace._envelope import WorkspaceRefused
+from g6.workspace._envelope import BUSY as WORKSPACE_BUSY, WorkspaceRefused
 
 HARNESS = Path(__file__).with_name("data") / "completion_harness.json"
 #: The parts of the loop harness training can add to: never the sets, the scoring, the reply forms or the stop rule.
@@ -2212,7 +2212,9 @@ def advance(repo: str | Path, task: str, base: str, session: str | Path, *, scou
                 if completion_record.canonical(_task(snapshot[0])) != completion_record.canonical(snapshot[1]):
                     return Step(WAIT, 'The task changed before this review; the next Stop will include it.', BUSY)
             return _advance(repo, task, base, session, scout, critic, said, answered, agent)
-    except WorkspaceRefused:
+    except WorkspaceRefused as exc:
+        if exc.code != WORKSPACE_BUSY:
+            raise
         return Step(WAIT, ALREADY_RUNNING, BUSY)
 
 
