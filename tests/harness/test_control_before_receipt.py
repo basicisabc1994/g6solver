@@ -207,6 +207,8 @@ def _decided(got) -> dict:
 
 @pytest.mark.parametrize("again", [[result([ADD, NEGATIVE])], [result([ADD], [NEGATIVE])]], ids=["passes", "fails"])
 def test_the_run_again_changes_no_decided_field(repo, monkeypatch, again):
+    # LEAD NOTE 2026-12-06: each review's stand-ins are scoped to their own context. monkeypatch.undo() also undid the
+    # autouse no_real_host_program guard, so the second review looked up the person's real Claude Code and Codex.
     def reviewed(rerun: bool):
         with monkeypatch.context() as scoped:
             Runs(scoped, {(ADD, NEGATIVE): [result([ADD, NEGATIVE]), *again],
@@ -215,11 +217,11 @@ def test_the_run_again_changes_no_decided_field(repo, monkeypatch, again):
                 scoped.setattr(patch_review, "_run_again", lambda *args, **kwargs: {})
             return review(repo)
 
+    from g6.core import host_models
+
     with_it = reviewed(True)
     without = reviewed(False)
+    assert host_models.find_program("claude") is None and host_models.find_program("codex") is None
     assert _decided(with_it) == _decided(without)
     assert "again" in str(with_it["assessment"]["requirement_evidence"]) and "again" not in str(
         without["assessment"]["requirement_evidence"]["certificate"]["receipts"])
-    from g6.core import host_models
-    assert host_models.find_program("claude") is None
-    assert host_models.find_program("codex") is None

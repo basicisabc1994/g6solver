@@ -58,7 +58,7 @@ def __dir__() -> list[str]:
     return sorted({*globals(), *_LAZY})
 
 
-__version__ = "0.3.0"
+__version__ = "0.4.0"
 __all__ = ["Abstraction", "Quotient", "Project", "Sufficient", "Product",
            "SpecError", "from_spec", "ConcreteDomain", "ParamSpec", "Record",
            "run_gate", "replay", "mdl_score", "find_counterexamples",

@@ -89,7 +89,15 @@ def test_development_trial_decided_fields_are_byte_identical(bwrap_backend, monk
     else:
         monkeypatch.delenv("G6_DISABLE_LLM", raising=False)
     # R-F5: override the trial opt-out to exercise the default path.
-    assert json.dumps(replies(search=None), sort_keys=True).encode() == json.dumps(_golden(), sort_keys=True).encode()
+    # LEAD NOTE 2026-12-06: as in test_patch_review_off_path (5c7ab60b), a25c1c6a lists the touched-test selection
+    # rules as one unknown in every review that selects tests, and the golden predates it. The golden file is unchanged;
+    # each case that reaches selection (all but the refused stale artifact) expects that one unknown more (seen in a
+    # bubblewrap run on Linux: the only differing field was that count).
+    expected = _golden()
+    for name, found in expected.items():
+        if name != "stale-artifact":
+            found["unknowns"] += 1
+    assert json.dumps(replies(search=None), sort_keys=True).encode() == json.dumps(expected, sort_keys=True).encode()
 
 
 @pytest.mark.parametrize("disabled", [False, True], ids=["no-model", "disabled"])
