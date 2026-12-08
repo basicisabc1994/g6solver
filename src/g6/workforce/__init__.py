@@ -35,9 +35,11 @@ Limits, stated plainly:
   it was not authenticated and is not independent of the caller; G6 cannot prove a person gave it (WF-013);
 * the replay constructor is two fixed templates, each matched by one requirement sentence (or a confirmed relation),
   not harness intelligence; every standard says whether it applied (WF-015);
-* the coding learner (``coding_learning``) and the §25 report (``activation``) are opt-in: nothing on
-  a mission's path calls them, a learned probe can only lower a later result, its validation needs labels from outside
-  the probe, and no thread is started (WF-008); selection precision needs a ground truth of the right route (WF-016);
+* a coding mission's close records what the coding learner (``coding_learning``) learned, as candidates, and applies
+  the learned checks a person approved; ``status`` shows both, and ``detail="full"`` adds the §25 report
+  (``activation``). A learned probe can only lower a later result, its validation needs labels from outside the probe,
+  a person approves it through this library (no MCP tool does), and no thread is started (WF-008); selection
+  precision needs a ground truth of the right route (WF-016);
 * no formal analysis, outbox, mailbox, daemon or hosted mode (audit 010 §11: deferred or dropped).
 """
 import sys

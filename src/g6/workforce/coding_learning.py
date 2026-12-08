@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""coding_learning — opt-in: a probe learned from a regression a coding mission caught and repaired,
+"""coding_learning — a probe learned from a regression a coding mission caught and repaired,
 which can only ever lower the result of a later mission on the same function of the same repository.
 
 Audit 010 WF-008 (§11 keeps this opt-in). The archive learned a probe (one input of a function the
@@ -7,8 +7,9 @@ differential check caught, and the output the baseline gave there), "validated" 
 probe's own replay (so a probe that always fires scored as well as one that is right: ``k_new`` was 0 by construction),
 and drained its candidates on a daemon thread after every reply, running repository code in the background. Here:
 
-* nothing runs unless the caller calls it: no thread, no drain, no hook in the mission runtime; every call returns
-  when its work is done;
+* no thread and no drain: a coding mission's close calls ``at_close`` in its own thread (``coding.advance``, owner
+  direction 2026-12-09), which learns candidates and applies approved probes, and ``g6_mission_status`` reads what it
+  recorded (``closed``); every call returns when its work is done;
 * a probe is a ``g6.learning`` ``Theory`` in a ``TheoryStore`` (``store``): ``learn`` and ``propose`` only add
   candidates;
 * ``validate`` pairs the decision with and without the probe on variants labelled by a run the probe did not produce
@@ -479,6 +480,59 @@ def retire(wf, probes: TheoryStore, mission_id: str, unit_key: str) -> dict | No
     return row
 
 
-__all__ = ["AGREES", "DISAGREES", "EXPERIMENTAL", "NOT_RUN", "PROBE_DISAGREES", "PROBE_UNMEASURED", "REGRESSION",
-           "SELF_LABELLED", "SELF_LABELS", "LabelledVariant", "Replay", "answer", "approve", "demote", "files_id", "learn",
-           "probe_of", "propose", "replayer", "retire", "review", "select", "store", "validate"]
+# -- on the mission's path (owner direction 2026-12-09: no functionality present but not accessible) ---------------------
+#: The ref of the one row a coding mission's close writes about its learning (``at_close``), read by ``closed``.
+CLOSE_REF = "coding_learning_at_close"
+# COPY: What the close's learning row says.
+AT_CLOSE = ("G6 recorded what this mission's close learned: each learned check is a candidate, used on no later "
+            "mission until a person approves it, and an approved check can only lower a later result.")
+
+
+def at_close(wf, mission_id: str) -> dict | None:
+    """At a coding mission's close (``coding.advance``): ``learn`` its candidates (runs no repository code) and, when a
+    person approved a learned check for its task, ``review`` its last patch with them (a replay runs only where a person
+    allowed the repository's code, ``_replay``). Writes one row on the mission (``CLOSE_REF``), once, and only when
+    there is something to say; None otherwise. In the caller's thread: it returns when its work is done."""
+    mission = wf.missions.get(mission_id)
+    standard = coding.frozen(wf, mission_id)
+    if mission["status"] not in FINISHED or not standard:
+        return None
+    if any(CLOSE_REF in m["refs"] for m in wf.missions.messages(mission_id, to="learning")):
+        return None
+    if not (Path(wf.db_dir) / STORE_FILE).is_file() and not coding.repaired(wf, mission_id):
+        return None
+    try:
+        with store(wf) as probes:
+            learned = [probe_of(t) for t in learn(wf, mission_id, probes)]
+            reviewed = review(wf, mission_id, probes) if select(probes, standard["task_signature"]) else None
+        row: dict = {"learned": [{"theory_id": f["theory_id"], "probe": f["probe"]} for f in learned if f],
+                     "review": None if reviewed is None else {
+                         k: reviewed[k] for k in ("mission_state", "state_with_probes", "lowered", "probes",
+                                                  "questions", "warning_card")}}
+    except Exception as exc:  # noqa: BLE001 - a mission's close is never lost to its learning; the row says why
+        row = {"learned": [], "review": None, "error": f"{type(exc).__name__}: {exc}"[:300]}
+    if not (row["learned"] or row["review"] or row.get("error")):
+        return None
+    wf.missions.record_event(mission_id, "message", actor="code", detail={
+        "from": "code", "to": "learning", "text": AT_CLOSE, "refs": {CLOSE_REF: row}},
+        idem_key=f"coding:learning_at_close:{mission_id}")
+    return row
+
+
+def closed(wf, mission_id: str) -> dict | None:
+    """What a mission's close learned and applied (``at_close``'s row), each learned check with its status now in the
+    store (candidate, active or retired); None when the close wrote no row."""
+    row = next((m["refs"][CLOSE_REF] for m in wf.missions.messages(mission_id, to="learning")
+                if CLOSE_REF in m["refs"]), None)
+    if row is None:
+        return None
+    learned = list(row.get("learned") or [])
+    if learned and (Path(wf.db_dir) / STORE_FILE).is_file():
+        with store(wf) as probes:
+            learned = [{**f, "status": getattr(probes.get(f["theory_id"]), "status", "unknown")} for f in learned]
+    return {**row, "learned": learned, "said": AT_CLOSE}
+
+
+__all__ = ["AGREES", "AT_CLOSE", "CLOSE_REF", "DISAGREES", "EXPERIMENTAL", "NOT_RUN", "PROBE_DISAGREES", "PROBE_UNMEASURED", "REGRESSION",
+           "SELF_LABELLED", "SELF_LABELS", "LabelledVariant", "Replay", "answer", "approve", "at_close", "closed", "demote",
+           "files_id", "learn", "probe_of", "propose", "replayer", "retire", "review", "select", "store", "validate"]

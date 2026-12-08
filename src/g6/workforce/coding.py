@@ -1168,6 +1168,9 @@ def advance(wf, mission_id: str) -> dict:
     wf.missions.record_event(mission_id, "message", actor="code", detail={
         "from": "code", "to": "learning", "text": "", "refs": {"coding_timing": {
             "seconds": time.perf_counter() - advanced_at, "cost": None}}})
+    from g6.workforce import coding_learning  # it imports this module
+
+    coding_learning.at_close(wf, mission_id)  # nothing unless the mission just closed (owner direction 2026-12-09)
     return service.status(wf, mission_id)
 
 

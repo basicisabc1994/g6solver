@@ -159,8 +159,17 @@ def status(wf: service.Workforce, mission_id: str, detail: str = "summary") -> d
     what it waits for; ``detail="full"`` adds every step, check, receipt and the harness pack."""
     if detail not in ("summary", "full"):
         raise ValueError('detail is "summary" or "full"')
+    from g6.workforce import activation, coding_learning
+    from g6.workforce.missions import MissionStore
+
     found = service.status(wf, mission_id, stages=detail == "full")
-    return found if detail == "full" else service.trim(found)
+    shown = found if detail == "full" else service.trim(found)
+    learned = coding_learning.closed(wf, mission_id)  # what the close learned and applied (additive)
+    if learned is not None:
+        shown["learning"] = learned
+    if detail == "full":  # §25's tracked rates for this owner's finished missions, read only (additive)
+        shown["activation"] = activation.report(MissionStore.reader(wf.missions.scope), wf.venture_id)
+    return shown
 
 
 def certificate(wf: service.Workforce, mission_id: str) -> dict:
