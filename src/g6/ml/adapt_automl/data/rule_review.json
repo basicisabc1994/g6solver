@@ -194,7 +194,7 @@
   ],
   "reviewed": {
     "adapter_sha256": "266121d6767e551c90d34fa65b6eb092a2d95815849c3de290d2919af9955ed8",
-    "artifact_sha256": "2eb05efaa5f0d26937a640a60c1f5a56ca98836f74d890bd81fabe32f9b03724",
+    "artifact_sha256": "a6d0d22403bd1f11e3b568920dc9105e295fc1ac9c814c31e53470a8acf992fa",
     "cases_sha256": "1a51d74097080e121fbb154649e437e224beb00407b1dcdc0c44b9e046db197e",
     "refusals": [
       "MLError"
@@ -1333,6 +1333,146 @@
         "independently_run": "At d177a651, each file alone with G6_CLAUDE and G6_CODEX set to a missing program: tests/ml/test_sklearn.py, tests/ml/test_automl.py, tests/ml/test_bayesian.py, tests/embodied/test_adapt_physical_ai.py, tests/embodied/test_motion_grasp.py, tests/embodied/test_embodied_merges.py, tests/jobs/test_care_guards.py, tests/jobs/test_duty_of_care_block.py, tests/core/test_consent_followup.py",
         "result": "29 passed, 11 skipped, 1 failed; 25 passed, 5 skipped, 1 failed; 45 passed, 1 failed; 23 passed; 26 passed; 11 passed; 33 passed; 119 passed, 1 skipped; 189 passed, 2 failed. The certificate-test failures are the ones the PR #12 review recorded at b14dc13: test_sklearn's g5 test refused G6_E_ISOLATION_UNAVAILABLE (the Windows AppContainer cannot read this worktree), and test_automl's d6 test and test_bayesian's vetting-state test read built, awaiting review because the certificates are not yet reissued. test_consent_followup's two failures are repository-wide inventory tests naming code none of these certificates binds: an unclassified handler in mcp/improve.py and metaharness/runner.py, and unlisted path-standing places in distill/acceptance_gate.py, distill/held_out/case_gate.py, distill/ledger.py, distill/missions.py, distill/rectify_gate.py and mcp/stdio.py. No other test failed.",
         "limits": "Static delta review and focused local tests on Windows only. scikit-learn, FLAML and PyMC are not installed (the skips) and no operating-system sandbox was available, so no confined fit ran; this reader did not rerun the certificates' cases, second routes or falsifiers, and ran nothing on Linux or macOS. The reader is a fresh Claude session, not a different model from the authors of the reviewed commits. Full held-source and quote issuance gates remain required."
+      }
+    },
+    {
+      "kind": "independent-0.4.0-release-delta-review",
+      "reviewer": "Fresh Codex certificate-renewal reader session; wrote none of 0.4.0's commits. The release builders were mostly other Codex sessions and its lead was a Claude Opus session.",
+      "date": "2026-12-07",
+      "base_commit": "d177a65153df0a0a681e5841edc8ae6c13f00e46",
+      "reviewed_commit": "4cfb7bf21c4f7929c65d8947f3542425e5544037",
+      "prior_review_sha256": "d6408b988fb86843ffaf9ab60603eabf09888f286e8d3d4228ceb30352beebb9",
+      "prior_reviewed": {
+        "adapter_sha256": "266121d6767e551c90d34fa65b6eb092a2d95815849c3de290d2919af9955ed8",
+        "artifact_sha256": "2eb05efaa5f0d26937a640a60c1f5a56ca98836f74d890bd81fabe32f9b03724",
+        "cases_sha256": "1a51d74097080e121fbb154649e437e224beb00407b1dcdc0c44b9e046db197e",
+        "refusals": [
+          "MLError"
+        ],
+        "rules_sha256": "31e363d955f4d53b866ad57d0e584e3be54d945e549be25abbf2daaa3ef407cc",
+        "sources_sha256": {
+          "sklearn-1.9-cv-3.1": "d4c2c30941f324fab1b9ed2c4aefca169ff0b5c0d04e89b5f995de7aa792476a",
+          "sklearn-1.9-cv-3.1.2.2": "3389c24d47437448581e82f54de97e8d8ad5a54cc4427517d9a6354a0601ead2",
+          "sklearn-1.9-cv-3.1.2.4": "e167928c0cc973a7162aa22760e70fb7394b8194782163f887c4bac7812035f7",
+          "sklearn-1.9-metrics-3.4.4.2": "80ba637181c0657a89c5ad9910b30e0417221b3579daac314a63f38455b5883c",
+          "sklearn-1.9-metrics-3.4.4.4": "f6551a5f445ec23e71cb8e68a65f013481285aef4aec2ea80da487bf8b61859b",
+          "sklearn-1.9-metrics-3.4.6.1": "afbc658db3bae63ac677929be082f77c91d56771ed6ec1986b60ccaa241a1665",
+          "sklearn-1.9-metrics-3.4.6.2": "69f1d814cc5a6ce88e8c4a46b3f079c8df56f3bffd3afa03da24001ce70b3795",
+          "sklearn-1.9-metrics-3.4.6.3": "2ad65ce63291a608d9fee22f226813cd38d7776d6585ff4915d38cd840fb6349",
+          "sklearn-1.9-metrics-3.4.8": "e0c420f21cd04cc11e5b6ae89bf8a01aefedbacb68070177b7600edc887e5dbd",
+          "sklearn-1.9-pitfalls-12.2": "508e0300a88426f0b3f3cc4fd5b0000beaa755ba74bf634f4e9bee9ab5d1ce62",
+          "sklearn-1.9-pitfalls-12.3.3.1": "042f4807af2a1bb38b5240f615399bcaa59ad7b71a1668bbe17470e752474a98"
+        }
+      },
+      "reviewed": {
+        "adapter_sha256": "266121d6767e551c90d34fa65b6eb092a2d95815849c3de290d2919af9955ed8",
+        "artifact_sha256": "a6d0d22403bd1f11e3b568920dc9105e295fc1ac9c814c31e53470a8acf992fa",
+        "cases_sha256": "1a51d74097080e121fbb154649e437e224beb00407b1dcdc0c44b9e046db197e",
+        "refusals": [
+          "MLError"
+        ],
+        "rules_sha256": "31e363d955f4d53b866ad57d0e584e3be54d945e549be25abbf2daaa3ef407cc",
+        "sources_sha256": {
+          "sklearn-1.9-cv-3.1": "d4c2c30941f324fab1b9ed2c4aefca169ff0b5c0d04e89b5f995de7aa792476a",
+          "sklearn-1.9-cv-3.1.2.2": "3389c24d47437448581e82f54de97e8d8ad5a54cc4427517d9a6354a0601ead2",
+          "sklearn-1.9-cv-3.1.2.4": "e167928c0cc973a7162aa22760e70fb7394b8194782163f887c4bac7812035f7",
+          "sklearn-1.9-metrics-3.4.4.2": "80ba637181c0657a89c5ad9910b30e0417221b3579daac314a63f38455b5883c",
+          "sklearn-1.9-metrics-3.4.4.4": "f6551a5f445ec23e71cb8e68a65f013481285aef4aec2ea80da487bf8b61859b",
+          "sklearn-1.9-metrics-3.4.6.1": "afbc658db3bae63ac677929be082f77c91d56771ed6ec1986b60ccaa241a1665",
+          "sklearn-1.9-metrics-3.4.6.2": "69f1d814cc5a6ce88e8c4a46b3f079c8df56f3bffd3afa03da24001ce70b3795",
+          "sklearn-1.9-metrics-3.4.6.3": "2ad65ce63291a608d9fee22f226813cd38d7776d6585ff4915d38cd840fb6349",
+          "sklearn-1.9-metrics-3.4.8": "e0c420f21cd04cc11e5b6ae89bf8a01aefedbacb68070177b7600edc887e5dbd",
+          "sklearn-1.9-pitfalls-12.2": "508e0300a88426f0b3f3cc4fd5b0000beaa755ba74bf634f4e9bee9ab5d1ce62",
+          "sklearn-1.9-pitfalls-12.3.3.1": "042f4807af2a1bb38b5240f615399bcaa59ad7b71a1668bbe17470e752474a98"
+        }
+      },
+      "scope": "Supplement to prior independent delta attestations: bound inputs from the 0.3.0 reviewed bytes to the 0.4.0 release candidate. Original source-reader attribution and earlier rule findings are retained. No held source bytes or withheld quotes were read. This is a scoped implementation delta review, not a new medical, legal, safety or domain endorsement, qualified-person approval or cryptographic signature.",
+      "method": "Read the existing delta_reviews, especially issuance-0.3 and the last 0.3.0 release entry. Extracted src, tools and tests at the base using git archive into an in-worktree temporary tree. Recomputed reviewed() and tools/issue_certificate.py --reviewed there and in the candidate: the base exactly equals the record's prior top-level reviewed. Compared both input manifests, certificate.json imported_code, all harness files and input bases against git diff; compared covered tables, implementing function ASTs and whole implementing-file bytes. Read every changed bound source diff, the prior-review appendix delta, each component's block/callers, adapter, ai_block and the door/registry paths; traced static imports to the new semantic module. Ran the certificates' own covered case inputs through their actual target functions and adapters in separate base/candidate Python processes, with a call profiler recording entry to changed modules, and compared observations. These are direct differential probes, not execution of the issuance harness. Ran each requested pytest file alone, sequentially, at both revisions; repeated them with JUnit output because pytest cleanup's access-denied exception suppressed the terminal node summary. No permissions, fixtures or test options governing isolation were changed.",
+      "finding": "Only artifact_sha256 differs in reviewed(); rules, canonical source entries, cases, adapter and refusal hashes are unchanged, as are the four harness files, the covered RULES table and the complete files implementing its rules. Eleven artifact inputs are modified and core/semantic.py is newly bound; no artifact input is removed. context/compress.py, context/fuse.py, context/retrieve.py, context/workspace.py and grounding/retrieval.py add scoped semantic selection, conflict checks, provenance and mechanism observations to context operations; these operations are not called by this component's covered implementation, adapter or block. core/semantic.py is bound through those modules' imports, including context's package initialiser; its implicit_caller returns None, and import-time decorators create wrappers without reading, choosing a provider or sending. It can send only on an explicitly supplied caller at a semantic operation, not on any covered path here. skills/__init__.py changes its package docstring only. core/cloud_consent.py changes repository identifiers on Windows, request expiry, calling-client/purpose admission, revocation/suspension and failed-negative handling. core/consent_declarations.py carries request/repository origins and declares learning history. core/consent_callers.py checks model-send settings/authority and records selection at completion boundaries; core/llm.py and core/host_models.py change default tool-less host selection to auto, retain key-file opt-out and kill-switch checks, recheck send authority, require explicit key-file selection for tool sessions and disable Anthropic SDK retries. These are real changes to shared behavior, outside the covered rules. door.person_model can now select an installed host on g6.invoke, but availability lookup launches nothing; GuardedRegistry still guards a supplied caller and ComponentRegistry still discards it when constructing these blocks, all of which declare no __g6_model__. No covered caller invokes a completion or provider resolver. door.py, registry.py and ai_block.py are byte-identical to the base; their result copying, budgets, promotion decisions and refusal handling are unchanged. AIBlock.verify's unchanged exception_text import statically binds external_data and its transitive context/grounding imports, but exception_text itself only renders the error. The independent-pass record also changed between commits, solely by the prior 0.3.0 appendix and its reviewed mapping; all earlier fields and rule findings are identical. That record is an issuance input excluded from reviewed() and artifact hashing; its input_changes row names candidate bytes before this renewal, also bound by prior_review_sha256. No covered rule, adapter, case, source, rules file or refusal set changes behavior in this delta. Prior findings retain their original historical scope and attribution; none of their covered-rule findings is invalidated. Earlier statements that consent was unchanged describe those earlier deltas and do not describe this release's shared consent changes. Review raises no label. The unchanged search block still constructs the same _fit.job for its registered backend. It inherits the unchanged sklearn cases and adapter; search_training_part targets the unchanged flaml_child.search. No model or context reader participates, and no backend selection or search refusal changes.",
+      "input_changes": [
+        {
+          "path": "g6/context/compress.py",
+          "previous_sha256": "8bb06d9da384b96df65cb941dbd85ee3046ba42e4ebd7c9078e6c6025a1dd7b8",
+          "current_sha256": "06d2760812ffb114efce9d95bd864836f7d29fe85fe0abe53dee29e6331ae30a",
+          "binding_change": "modified"
+        },
+        {
+          "path": "g6/context/fuse.py",
+          "previous_sha256": "3c26191d9300fa3f85af84ee5b70f32d45c13411172a5e9e6d23f33c1d2bfe26",
+          "current_sha256": "b7696337465952138a677a972d261ad086dd79512714ffb858e114d5e34e7fc4",
+          "binding_change": "modified"
+        },
+        {
+          "path": "g6/context/retrieve.py",
+          "previous_sha256": "2b4638c1ead1c3318f81ff6c8874b6d2f42c2e83f184bf3e7b2a260a10b34299",
+          "current_sha256": "d34b9822c0b9e5f3105c568439ce46bb8efc536123b0df573227fc275a8255ae",
+          "binding_change": "modified"
+        },
+        {
+          "path": "g6/context/workspace.py",
+          "previous_sha256": "556baca5d059d358a916a100dd6c5d02cbe1fe225d39351e5d508d65026cb67e",
+          "current_sha256": "5e4220c25e83addc367f772d4541c6591e5447fd96459004224c2f125b538944",
+          "binding_change": "modified"
+        },
+        {
+          "path": "g6/core/cloud_consent.py",
+          "previous_sha256": "f58f1b6ddc19a7afe2adf6b00ae9657d4dd6d8f6e2cc123aca92bee4454afb89",
+          "current_sha256": "28048fa54875c08fc9027e43e25af6a9170d51b5dfe8395f4ecda75c52b06b8d",
+          "binding_change": "modified"
+        },
+        {
+          "path": "g6/core/consent_callers.py",
+          "previous_sha256": "5a4c5dd7c339c6ed140473e0caa4b8a81f586b6b4cee1ab75be7c73b205f7353",
+          "current_sha256": "18a2c4e50901830ab44df8114077998e92842931d1956347f142b7d90131d59b",
+          "binding_change": "modified"
+        },
+        {
+          "path": "g6/core/consent_declarations.py",
+          "previous_sha256": "ac44bf7d6581e97ee8a6f1f4a8a64b65286c476771023a100386f4768f392e23",
+          "current_sha256": "116e01f4e9d0a9698f4640c47d6de97f6c80b1677c67d753f650dda0dce807f1",
+          "binding_change": "modified"
+        },
+        {
+          "path": "g6/core/host_models.py",
+          "previous_sha256": "e0bfa65ead42e32fccf84ec9e14efa329f59bb9bfd88225e84d0ed76f5d4e7b5",
+          "current_sha256": "f1586aaec8a03a963d9f2ec299e21d6d5c1178fa8164ddec9847f17f3a74844c",
+          "binding_change": "modified"
+        },
+        {
+          "path": "g6/core/llm.py",
+          "previous_sha256": "5127c50c96daac6ec7bd872390f9cccbe0a88285692aadeddca321324633e68b",
+          "current_sha256": "7ad0f9b2012bfc35bd4317747e0447420601e7e04a7780ef45765f2bbe0a4a9a",
+          "binding_change": "modified"
+        },
+        {
+          "path": "g6/core/semantic.py",
+          "previous_sha256": null,
+          "current_sha256": "4b34e9a2a6042a92f28d84fbf9b0ffd4bc89abd50f739a4b68fa810b80d69b8d",
+          "binding_change": "added"
+        },
+        {
+          "path": "g6/grounding/retrieval.py",
+          "previous_sha256": "0a6dd9977f2aab4d461979e05635543fb4930693d853ac775d8546c6111e06ec",
+          "current_sha256": "88727bd523de03ad9099e3c2e0507f41e79c53783b4a7697110f77d369688a4d",
+          "binding_change": "modified"
+        },
+        {
+          "path": "g6/ml/adapt_automl/data/rule_review.json",
+          "previous_sha256": "b614a3aee77662bc61bc3a119c9ab69a3a95801b73c62e59a31124513eaff2ce",
+          "current_sha256": "d6408b988fb86843ffaf9ab60603eabf09888f286e8d3d4228ceb30352beebb9",
+          "binding_change": "modified"
+        },
+        {
+          "path": "g6/skills/__init__.py",
+          "previous_sha256": "22daf329a33dfb731a33b3f49128c60cfc40ee81f61deb11e900f2768881af56",
+          "current_sha256": "ce6e036fb6e74c2b113ac9e3b07f585e2add75e0bfd09017448140973b14c02f",
+          "binding_change": "modified"
+        }
+      ],
+      "validation": {
+        "independently_run": "At both commits, each file alone: tests/ml/test_sklearn.py, tests/ml/test_automl.py, tests/ml/test_bayesian.py, tests/embodied/test_adapt_physical_ai.py, tests/embodied/test_motion_grasp.py, tests/embodied/test_embodied_merges.py, tests/jobs/test_care_guards.py, tests/jobs/test_duty_of_care_block.py; tools/issue_certificate.py for all five components with --reviewed; direct own-case adapter comparison with model calls disabled and an audit hook refusing sockets and further programs.",
+        "result": "Own case inputs: 59 numeric observations identical at both commits; 9 matching ModuleNotFoundError observations; 68 total inputs. No changed-module function was entered while evaluating them. Candidate, in requested file order: 0 passed/30 setup errors/11 skipped; 0/26 errors/5 skipped; 0/46 errors; 0/23 errors; 0/26 errors; 0/11 errors; 0/33 errors; 0/119 errors/1 skipped. All 314 candidate errors are sandbox-limited: tests/conftest.py:48 isolated_codex_home cannot create/read pytest's owner-only basetemp (PermissionError: WinError 5); no non-skipped test body ran. At the base: 28 passed/1 failed/1 error/11 skipped; 24 passed/1 failed/1 error/5 skipped; 42 passed/1 failed/3 errors; 23 passed; 26 passed; 11 passed; 33 passed; 118 passed/1 error/1 skipped. The base sklearn g5 failure is WinError 5 on its sandbox temp directory; six base setup errors are WinError 5 on pytest basetemp. Base automl test_d6_found_by_its_failure_mode_described_as_listed_on_its_certificate_and_invoked_over_mcp and bayesian test_source_register_offline_and_vetting_state expect reviewed but read built, awaiting review. Those are the only non-sandbox failures reported at the base. The candidate bodies cannot establish their outcome. Pytest cleanup also raises WinError 5 for every sandbox-limited file. Skips include absent sklearn/FLAML and the existing optional integration skip. No other test-body failure was reported; this does not establish the absence of candidate failures.",
+        "limits": "Static delta review and direct case-input comparison on Windows. Candidate pytest evidence is sandbox-limited for every requested file and establishes no regression conclusion for those files; the lead must rerun outside this sandbox and decides whether to keep these entries. Missing sklearn/FLAML case observations are errors, not numeric comparisons. No confined fit, full issuance harness, second route, falsifier, held-source/quote gate, Linux or macOS run was performed. No source text rereview, model call, network, installation or Docker run. The reader is a fresh Codex session, independent of the author sessions, not a different model family from most release builders. Full issuance remains required."
       }
     }
   ]
