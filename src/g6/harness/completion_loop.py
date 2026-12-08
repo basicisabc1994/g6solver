@@ -209,6 +209,8 @@ _PLACE = re.compile(r"^.*?g6_check_[0-9a-f]{12}/")
 #: A scout's session: what it is asked, where it starts, the one folder it may write to, and its time.
 Host = Callable[[str, Path, Path, float], str]
 _SOURCE_STATE: contextvars.ContextVar[cloud.Capture | None] = contextvars.ContextVar('g6_completion_sources', default=None)
+_TASK_SNAPSHOT: contextvars.ContextVar[tuple[Path, dict] | None] = contextvars.ContextVar(
+    'g6_completion_task_snapshot', default=None)
 _STOP_INVESTIGATION: contextvars.ContextVar[dict | None] = contextvars.ContextVar('g6_stop_investigation', default=None)
 #: One step's consent latch (``_advance``): each refusal G6's own consent guard told of (``cloud.telling_refusals``),
 #: and the count of model requests the step made. A consent refusal is read from here, never from a reviewer's error
@@ -2172,6 +2174,16 @@ def settle() -> None:
             return
 
 
+@contextmanager
+def task_snapshot(session: Path, asked: dict):
+    """A hook's lookup is provisional until advance owns the prompt join's step lock."""
+    token = _TASK_SNAPSHOT.set((session, dict(asked)))
+    try:
+        yield
+    finally:
+        _TASK_SNAPSHOT.reset(token)
+
+
 def advance(repo: str | Path, task: str, base: str, session: str | Path, *, scout: Host | None = None,
             critic: LLMCaller | None = None, said: str = "", answered: bool = True, agent: str = "") -> Step:
     """One hook of the loop, for the repository's working tree against ``base``: see the module's docstring. ``scout`` and
@@ -2191,6 +2203,14 @@ def advance(repo: str | Path, task: str, base: str, session: str | Path, *, scou
     settle()
     try:
         with _held(session):
+            snapshot = _TASK_SNAPSHOT.get()
+            if snapshot is not None:
+                from g6.harness.completion_hook import _task
+
+                # Compare the complete checked task version, including its run
+                # and applied-join ticket, while no prompt can join this step.
+                if completion_record.canonical(_task(snapshot[0])) != completion_record.canonical(snapshot[1]):
+                    return Step(WAIT, 'The task changed before this review; the next Stop will include it.', BUSY)
             return _advance(repo, task, base, session, scout, critic, said, answered, agent)
     except WorkspaceRefused:
         return Step(WAIT, ALREADY_RUNNING, BUSY)

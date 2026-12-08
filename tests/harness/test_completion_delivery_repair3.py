@@ -85,7 +85,9 @@ class DeliveryRepair3Tests(unittest.TestCase):
         self.advance(run, binding)
         text = self.prompt()['hookSpecificOutput']['additionalContext']
         self.assertIn('CURRENT REPORT', text)
-        self.assertLess(text.index('CURRENT REPORT'), text.index('OLD REPORT'))
+        # LEAD NOTE 2026-12-08 (follow-up repair 3, ruling 3): reports are delivered oldest first; an older pending
+        # handoff precedes the current run's report, delivered or pending. Both reports keep their own identities.
+        self.assertLess(text.index('OLD REPORT'), text.index('CURRENT REPORT'))
         self.assertIn("Previous task's report:", text)
 
     def test_current_pending_report_precedes_pending_earlier_handoff(self):
@@ -93,7 +95,9 @@ class DeliveryRepair3Tests(unittest.TestCase):
         self.finish(run, binding, 'CURRENT PENDING REPORT')
         text = self.prompt()['hookSpecificOutput']['additionalContext']
         self.assertIn('CURRENT PENDING REPORT', text)
-        self.assertLess(text.index('CURRENT PENDING REPORT'), text.index('OLD REPORT'))
+        # LEAD NOTE 2026-12-08 (follow-up repair 3, ruling 3): reports are delivered oldest first; an older pending
+        # handoff precedes the current run's report, delivered or pending. Both reports keep their own identities.
+        self.assertLess(text.index('OLD REPORT'), text.index('CURRENT PENDING REPORT'))
 
     def test_delivered_handoff_is_consumed_before_next_prompt(self):
         self.finish()
