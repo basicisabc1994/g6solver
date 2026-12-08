@@ -822,6 +822,13 @@ LAYERS: dict[str, tuple[str, ...]] = {
     "G6_E_COMPOSITION_STOP_CONDITION": ("person", "core"),
     "G6_E_COMPOSITION_UNMET_INPUT": ("input", "core"),
     "G6_E_EVIDENCE_BINDING_UNREADABLE": ("person", "research"),
+    # The research component's codes (g6.research.component), declared here while the registry does not yet list
+    # research as a component; once it does, research/__init__.py's __g6_refusals__ declares them and these go.
+    "G6_E_RESEARCH_INPUT_INVALID": ("input", "research"),
+    "G6_E_RESEARCH_LEDGER_BROKEN": ("person", "research"),
+    "G6_E_RESEARCH_MISSION_FINDINGS": ("person", "research"),
+    "G6_E_RESEARCH_NOT_VALIDATED": ("person", "research"),
+    "G6_E_RESEARCH_ONLY": ("person", "research"),
     # The distill MCP tools (64c4db67, 9d9ff131, 1f13bd92, 82f858ac) and the stdin handoff (4af1c617, decd7a04)
     "G6_E_DISTILL_DECISION": ("none", "mcp", "The acceptance gate refused this decision: tell the person what the "
                                             "refusal says."),
