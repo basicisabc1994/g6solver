@@ -7,7 +7,8 @@ are PRESERVATION CONTROLS, not repair evidence; they pass at the base (29641b63)
 [request_id-5], [owner-6], [prior_owner-7], [ledger-8], [ledger_id-9], [reservation-10], [backup-11],
 [generation-12], [absent-13], [restore_sha256-14], [published-15], [channel-16], [reason-17],
 [dispatch_event-18], [step-19], [reservation.used-26], [reservation.record_id-27], [owner.request_id-30] and
-[owner.nonce-31]. Every other case fails at the base, including test_question_stop_audit_inventory_old_triggers,
+[owner.nonce-31]; and test_control_audit_inventory_old_triggers (control-review emissions, untouched by fu3).
+Every other case fails at the base, including test_question_stop_audit_inventory_old_triggers,
 which now also covers the unreadable-primary cap_refused trigger and Stop after a recovery refusal.
 """
 import ast
