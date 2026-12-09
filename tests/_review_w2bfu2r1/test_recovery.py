@@ -1,0 +1,143 @@
+"""Enumerate the new open-path recovery, plus retained-copy lifetime controls."""
+import json
+import os
+import threading
+from pathlib import Path
+
+import pytest
+
+from g6.harness import question_transport as qt
+from tests.harness.test_stop_ask import Respondent
+from tests.harness.test_stop_ask_repair3 import sink  # noqa: F401
+from tests._review_w2bfu2r1.test_startup import OLD, H, ProcessCrash, send
+
+
+@pytest.fixture(autouse=True)
+def cleanup():
+    yield
+    qt.mount(None)
+
+
+@pytest.mark.parametrize("mode", ["present", "absent", "fallback"])
+@pytest.mark.parametrize("fault", [OSError, ProcessCrash], ids=["io_error", "crash"])
+def test_each_new_open_recovery_cut(tmp_path, monkeypatch, mode, fault):
+    """Start with a published rollback request but an unpublished primary rollback marker.
+
+    Enumerate before/after every successful recovery I/O, then reopen three times.
+    This adds the new completed-marker branch to review 4's mid-write recovery cuts.
+    """
+    previous = None if mode == "absent" else OLD
+
+    def seed(name):
+        folder = tmp_path / name
+        folder.mkdir()
+        slot = folder / qt.SLOTS
+        if previous is not None:
+            slot.write_bytes(previous)
+        qt._prepare_slots(slot, previous)
+        slot.write_bytes(b'{"used": 2, "interrupted": true}')
+        qt._finish_slots(slot, retain_backup=True)
+        # The real failed-start rollback writes its request first, then this
+        # marker failure leaves the exact open-path state under review.
+        with monkeypatch.context() as faults:
+            faults.setattr(qt, "_mark_slots", lambda *args: (_ for _ in ()).throw(OSError("marker unavailable")))
+            with pytest.raises(OSError):
+                qt._restore_slots(slot, previous)
+        recorded = json.loads(slot.with_name(slot.name + ".restore.state").read_bytes())
+        if recorded.get("rollback") is not True:
+            pytest.skip("revision predates published rollback requests")
+        assert qt._slot_state(slot)["mid_write"] is False
+        return folder, slot
+
+    def recover(folder, cut):
+        operations = []
+        originals = {name: getattr(Path, name) for name in ("read_bytes", "write_bytes", "replace", "unlink")}
+        original_atomic, original_fsync = qt._atomic_slot_file, os.fsync
+        fired = False
+
+        def point(label):
+            nonlocal fired
+            operations.append(label)
+            if cut == len(operations) - 1 and not fired:
+                fired = True
+                raise fault("new open recovery cut: " + label)
+
+        def invoke(label, action):
+            point("before " + label)
+            value = action()
+            point("after " + label)
+            return value
+
+        def wrap(name):
+            def operation(path, *args, **kwargs):
+                def action():
+                    if mode == "fallback" and name == "replace" and path.name == qt.SLOTS + ".restore":
+                        raise OSError("exercise recovery direct-write fallback")
+                    return originals[name](path, *args, **kwargs)
+                return invoke(name + " " + path.name, action)
+            return operation
+
+        with monkeypatch.context() as instrumentation:
+            for name in originals:
+                instrumentation.setattr(Path, name, wrap(name))
+            instrumentation.setattr(qt, "_atomic_slot_file", lambda path, data:
+                invoke("atomic " + path.name, lambda: original_atomic(path, data)))
+            instrumentation.setattr(os, "fsync", lambda fd: invoke("fsync", lambda: original_fsync(fd)))
+            try:
+                qt.used(folder)
+            except (OSError, ProcessCrash):
+                if cut is None:
+                    raise
+        return operations, fired
+
+    baseline, _ = seed("baseline")
+    operations, _ = recover(baseline, None)
+    for index, label in enumerate(operations):
+        folder, slot = seed("cut" + str(index))
+        trace, fired = recover(folder, index)
+        assert fired, (index, label, trace)
+        observations = [qt.used(folder) for _ in range(3)]
+        assert observations == ([0] * 3 if previous is None else [1] * 3), (index, label, observations)
+        assert not slot.exists() if previous is None else slot.read_bytes() == previous
+    print(f"Exercised {len(operations)} new open recovery cuts: {mode}, {fault.__name__}")
+
+
+def test_recovered_request_cannot_refund_next_workers_or_restore_consumed_pending(tmp_path, sink, monkeypatch):
+    slot = tmp_path / qt.SLOTS
+    slot.write_bytes(OLD)
+    original_mark = qt._mark_slots
+    respondent = Respondent(*(qt.Reply("not_stated") for _ in range(3)))
+    qt.mount(respondent)
+    failed_start = False
+
+    def start(worker):
+        nonlocal failed_start
+        failed_start = True
+        raise RuntimeError("worker capacity unavailable")
+
+    def mark(path, state):
+        if failed_start:
+            raise OSError("rollback marker unavailable")
+        return original_mark(path, state)
+
+    with monkeypatch.context() as faults:
+        faults.setattr(threading.Thread, "start", start)
+        faults.setattr(qt, "_mark_slots", mark)
+        with pytest.raises(OSError):
+            send(sink[0], tmp_path)
+    old_backup = slot.with_name(slot.name + ".restore").read_bytes()
+    old_request = slot.with_name(slot.name + ".restore.state").read_bytes()
+    if json.loads(old_request).get("rollback") is not True:
+        pytest.skip("revision predates published rollback requests")
+    assert qt.used(tmp_path) == 1
+    assert qt.checkpoint(sink[0], tmp_path, H) == "changed"
+    assert send(sink[0], tmp_path).ordinal == 2
+    newer = slot.read_bytes()
+    # Replay actual earlier retained bytes as a stale-copy control.
+    slot.with_name(slot.name + ".restore").write_bytes(old_backup)
+    slot.with_name(slot.name + ".restore.state").write_bytes(old_request)
+    assert [qt.used(tmp_path) for _ in range(3)] == [2, 2, 2]
+    assert slot.read_bytes() == newer and "pending" not in json.loads(newer)
+    assert send(sink[0], tmp_path).ordinal == 3
+    assert send(sink[0], tmp_path).status == "cap_refused"
+    assert len(respondent.calls) == 2

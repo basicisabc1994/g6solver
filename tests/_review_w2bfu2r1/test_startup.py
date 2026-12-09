@@ -1,0 +1,220 @@
+"""Startup ownership, request publication and correction recovery, on archived production."""
+import json
+import threading
+from pathlib import Path
+
+import pytest
+
+from g6.harness import question_transport as qt, session_frame
+from g6.harness.workflow.typed_writer import WriteResult
+from tests.harness.test_stop_ask import Respondent
+from tests.harness.test_stop_ask_repair3 import sink  # noqa: F401
+
+H = "a" * 64
+OLD = (b'{ "used": 1, "pending": {"answer_event": "' + b"9" * 64
+       + b'", "pre": "' + b"8" * 64 + b'"}, "extra": [7] }\n')
+
+
+class ProcessCrash(BaseException):
+    pass
+
+
+def send(boundary, folder, before=None):
+    return qt.dispatch(boundary, folder, "inert question", candidate_event=H,
+                       pre_checkpoint_sha256=H, _before_dispatch=before)
+
+
+@pytest.fixture(autouse=True)
+def cleanup():
+    yield
+    qt.mount(None)
+
+
+@pytest.mark.parametrize("suffix", ["restore.state", "restore"])
+@pytest.mark.parametrize("armed", [False, True], ids=["original_injection", "after_worker_start"])
+def test_cleanup_fault_is_armed_at_the_right_phase(tmp_path, sink, monkeypatch, suffix, armed):
+    """Decide whether repair-1's DID NOT RAISE is a production bug or premature fault injection."""
+    slot = tmp_path / qt.SLOTS
+    slot.write_bytes(OLD)
+    worker_started = threading.Event()
+    original_start, original_unlink = threading.Thread.start, Path.unlink
+    respondent = Respondent(qt.Reply("not_stated"))
+    qt.mount(respondent)
+    hit = []
+
+    def start(worker):
+        result = original_start(worker)
+        worker_started.set()
+        return result
+
+    def unlink(path, *args, **kwargs):
+        if path == slot.with_name(slot.name + "." + suffix) and (not armed or worker_started.is_set()):
+            hit.append((worker_started.is_set(), path.exists()))
+            raise OSError("injected cleanup failure")
+        return original_unlink(path, *args, **kwargs)
+
+    with monkeypatch.context() as faults:
+        faults.setattr(threading.Thread, "start", start)
+        faults.setattr(Path, "unlink", unlink)
+        if armed:
+            with pytest.raises(OSError, match="injected cleanup failure"):
+                send(sink[0], tmp_path)
+        else:
+            result = send(sink[0], tmp_path)
+            assert result.status == "cap_refused"
+    if not armed:
+        assert hit == [(False, False)] and not respondent.calls
+        assert slot.read_bytes() == OLD
+    else:
+        assert hit == [(True, True)]
+        assert [qt.used(tmp_path) for _ in range(3)] == [2, 2, 2]
+        ledger = json.loads(OLD)
+        ledger["used"] = 2
+        assert json.loads(slot.read_bytes()) == ledger
+        assert not [r for r in sink[1] if r.kind == "question_dispatch_cancelled"]
+
+
+@pytest.mark.parametrize("fault", [OSError, ProcessCrash], ids=["io_error", "crash"])
+@pytest.mark.parametrize("cut", ["before_request", "after_temporary_copy", "before_request_rename"])
+def test_failed_start_request_publication_cut_recovers(tmp_path, sink, monkeypatch, fault, cut):
+    """The newly introduced rollback request itself is also a fallible atomic publication."""
+    slot = tmp_path / qt.SLOTS
+    slot.write_bytes(OLD)
+    respondent = Respondent(qt.Reply("not_stated"))
+    qt.mount(respondent)
+    original_open, original_replace, original_read = Path.open, Path.replace, Path.read_bytes
+    failed_start = fired = False
+    request_tmp = slot.with_name(slot.name + ".restore.state.tmp")
+
+    def fail_start(worker):
+        nonlocal failed_start
+        failed_start = True
+        raise RuntimeError("no worker capacity")
+
+    def interrupt(point):
+        nonlocal fired
+        if failed_start and not fired and point == cut:
+            fired = True
+            raise fault("request publication cut: " + point)
+
+    def open_file(path, mode="r", *args, **kwargs):
+        if path == request_tmp and "w" in mode:
+            interrupt("before_request")
+        return original_open(path, mode, *args, **kwargs)
+
+    def read(path):
+        result = original_read(path)
+        if path == request_tmp:
+            interrupt("after_temporary_copy")
+        return result
+
+    def replace(path, target):
+        if path == request_tmp:
+            interrupt("before_request_rename")
+        return original_replace(path, target)
+
+    with monkeypatch.context() as faults:
+        faults.setattr(threading.Thread, "start", fail_start)
+        faults.setattr(Path, "open", open_file)
+        faults.setattr(Path, "read_bytes", read)
+        faults.setattr(Path, "replace", replace)
+        try:
+            send(sink[0], tmp_path)
+        except (OSError, ProcessCrash):
+            pass
+    # The parent does not publish a separate request: inject its equivalent marker cut
+    # in the sibling test below rather than mistaking a never-reached cut for evidence.
+    if not fired:
+        pytest.skip("revision predates rollback-request publication")
+    assert failed_start and not respondent.calls
+    assert not [r for r in sink[1] if r.kind == "question_received"]
+    assert len([r for r in sink[1] if r.kind == "question_dispatch_cancelled"]) == 1
+    assert slot.with_name(slot.name + ".restore").read_bytes() == OLD
+    observations = [qt.used(tmp_path) for _ in range(3)]
+    assert observations == [1, 1, 1] and slot.read_bytes() == OLD, observations
+
+
+@pytest.mark.parametrize("fault", [OSError, ProcessCrash], ids=["io_error", "crash"])
+def test_failed_start_first_ownership_publication_failure_recovers(tmp_path, sink, monkeypatch, fault):
+    """Version-neutral: fault the first attempt to record failed-start ownership after cancellation."""
+    slot = tmp_path / qt.SLOTS
+    slot.write_bytes(OLD)
+    respondent = Respondent(qt.Reply("not_stated"))
+    qt.mount(respondent)
+    original_open = Path.open
+    failed_start = fired = False
+
+    def fail_start(worker):
+        nonlocal failed_start
+        failed_start = True
+        raise RuntimeError("no worker capacity")
+
+    def open_file(path, mode="r", *args, **kwargs):
+        nonlocal fired
+        if failed_start and not fired and path.name.endswith(".tmp") and "w" in mode:
+            fired = True
+            raise fault("first failed-start ownership publication failed")
+        return original_open(path, mode, *args, **kwargs)
+
+    with monkeypatch.context() as faults:
+        faults.setattr(threading.Thread, "start", fail_start)
+        faults.setattr(Path, "open", open_file)
+        with pytest.raises(fault):
+            send(sink[0], tmp_path)
+    assert failed_start and fired and not respondent.calls
+    assert len([r for r in sink[1] if r.kind == "question_dispatch_cancelled"]) == 1
+    assert not [r for r in sink[1] if r.kind == "question_received"]
+    observations = [qt.used(tmp_path) for _ in range(3)]
+    assert observations == [1, 1, 1] and slot.read_bytes() == OLD, observations
+
+
+@pytest.mark.parametrize("failure", ["missing", "raise", "crash"], ids=["append_missing", "append_error", "crash_before_append"])
+def test_failed_start_cancellation_is_retried_after_restore(tmp_path, sink, monkeypatch, failure):
+    """A recorded ask succeeds; only its later cancellation fails (outside the double-append limit)."""
+    slot = tmp_path / qt.SLOTS
+    slot.write_bytes(OLD)
+    respondent = Respondent(qt.Reply("not_stated"))
+    qt.mount(respondent)
+    original_event, original_restore = session_frame.write, qt._restore_slots
+    crashed = False
+    asks = []
+
+    def before(proceed):
+        result = original_event(sink[0], "control_decision", {"action": "ask"})
+        asks.append((proceed, result.status))
+        return result.status == "written"
+
+    def fail_start(worker):
+        raise RuntimeError("no worker capacity")
+
+    def event(boundary, kind, data, **kwargs):
+        nonlocal crashed
+        if kind == "question_dispatch_cancelled":
+            if failure == "missing":
+                return WriteResult("missing", missing=("append_failed",))
+            if failure == "crash":
+                crashed = True
+                raise ProcessCrash("process stopped before cancellation append")
+            raise OSError("cancellation append failed")
+        return original_event(boundary, kind, data, **kwargs)
+
+    def restore(path, previous):
+        # A real process exit executes no finally body. Suppress the Python unwinder's
+        # extra disk operations once the abrupt-exit cut has been reached.
+        if not crashed:
+            return original_restore(path, previous)
+
+    with monkeypatch.context() as faults:
+        faults.setattr(threading.Thread, "start", fail_start)
+        faults.setattr(session_frame, "write", event)
+        faults.setattr(qt, "_restore_slots", restore)
+        with pytest.raises((OSError, ProcessCrash)):
+            send(sink[0], tmp_path, before)
+    assert asks == [(True, "written")] and not respondent.calls
+    assert not [r for r in sink[1] if r.kind == "question_received"]
+    observed = [qt.used(tmp_path) for _ in range(3)]
+    assert observed == [1, 1, 1] and slot.read_bytes() == OLD, observed
+    sent = [r for r in sink[1] if r.kind == "question_dispatched"]
+    cancelled = [r for r in sink[1] if r.kind == "question_dispatch_cancelled"]
+    assert len(cancelled) == 1 and cancelled[0].data == {
+        "dispatch_event": sent[0].event_id, "reason": "worker_not_started"}, cancelled
