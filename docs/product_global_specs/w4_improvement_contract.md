@@ -115,7 +115,8 @@ completes it, an unknown or unreadable destination stays pending and refuses wit
 successfully in one scan, remain readable directories with unchanged identities and types
 when re-statted after that scan, and hold no approved event is voided and atomically replaced
 with the current caller's destination before any new event write.
-The strict absence check (successful parent listing plus lstat) is confined to this settlement scan;
+The strict absence check (successful parent listing plus lstat) is confined to approval settlement and
+failed-approval withdrawal scans;
 ordinary workflow store and session operations retain their existing absence and error behavior.
 Within settlement, a file seen present and later missing is an unknown concurrent change, never empty history;
 approval refuses without changing the pending journal or consuming its receipt, and releases its mutex for retry.
@@ -125,8 +126,11 @@ approved event is allowed per (project, receipt), with the project taken from th
 retains each project's pending or completed binding; an unreadable locator or destination refuses as unknown.
 An identical approval event retried after a crash returns `False` without changing the record or locator;
 the same event id with different bytes refuses with `G6_E_WORKFLOW_EVENT_ID_CONFLICT`. A different event for
-the same (project, receipt) still refuses with `G6_E_WORKFLOW_APPROVAL_EXISTS`. A refused typed approval
-withdraws its sequence and accounting reservation under the session writer gate, so it leaves no session gap.
+the same (project, receipt) still refuses with `G6_E_WORKFLOW_APPROVAL_EXISTS`. After a typed approval fails,
+its sequence and accounting reservation is withdrawn only when a checked, readable run under the session
+writer gate proves that its event id is absent. A clean refusal, including a busy or failed receipt lock,
+restores the exact pre-reservation index and accounting bytes, including the bound current task. A stored
+event, an off record, or any unknown read retains the reservation and reports `missing` / `record_unreadable`.
 Invalid receipts refused during event construction also carry `field_type`, before any store access.
 A closed original session cannot strand an unused receipt or block another project's approval. A crash after
 the event but before its approval row reuses that event on retry. A missing or off

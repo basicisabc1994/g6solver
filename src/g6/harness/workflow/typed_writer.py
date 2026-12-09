@@ -18,7 +18,8 @@ from typing import Literal
 
 from g6.core.ledger import canonical, digest
 from g6.harness.workflow import policy, typed_schema as schema
-from g6.harness.workflow._store import OFF_CODE, RecordLockFailed, RecordOff, RecordUnreadable, admit
+from g6.harness.workflow._store import (OFF_CODE, RecordLockFailed, RecordOff, RecordUnreadable,
+                                       _settlement_seen, _settling, admit)
 from g6.harness.workflow.record import (TIME_FORMAT, Event, EventRefused, ProjectRecord, Ref, event_id, format_time,
                                        now, workflow_source)
 from g6.harness.workflow.session_store import (SessionRefused, close_session, load_accounting, load_session,
@@ -109,9 +110,14 @@ def _append(record: ProjectRecord, event: Event, usage: dict, entries: list[dict
             event.data["session_id"] + policy.SESSION_ACCOUNTING)))
         previous_state = load_session(record, event.data["session_id"], event.task)
         previous_usage = load_accounting(record, event.data["session_id"])
+        saved = tuple(path.read_bytes() if present else None for path, present in zip(
+            (index, index.with_name(event.data["session_id"] + policy.SESSION_ACCOUNTING)), existed, strict=True)
+        ) if event.kind == "candidate_approval" else None
     seq = reserve_sequence(record, event.data["session_id"], event.task, accounting=updated)
     # The gate is still held: deletion either lists this reservation, or this check withdraws it.
     if not record.run_chain(event.task, event.run).exists():
+        if event.kind == "candidate_approval":
+            raise RecordUnreadable("the reserved approval run can no longer be read")
         _withdraw_reservation(record, event, previous_state, previous_usage, existed=existed)
         raise EventRefused("the run is no longer held")
     usage.update(updated)
@@ -119,10 +125,14 @@ def _append(record: ProjectRecord, event: Event, usage: dict, entries: list[dict
     try:
         if not record.append(event):  # False must never be reported as a stored event
             raise OSError
-    except (EventRefused, RecordUnreadable, RecordOff):
+    except Exception:
         if event.kind == "candidate_approval":
-            # The writer gate is still held: a refused approval consumes no session position or accounting.
-            _withdraw_reservation(record, event, previous_state, previous_usage, existed=existed)
+            # Still under the writer gate. An exception alone says nothing about whether the line was written.
+            try:
+                _require_approval_absent(record, event)
+                _withdraw_reservation(record, event, previous_state, previous_usage, existed=existed, saved=saved)
+            except Exception:
+                raise RecordUnreadable("an approval write outcome cannot be established") from None
             usage.clear()
             usage.update(previous_usage)
         raise
@@ -130,18 +140,45 @@ def _append(record: ProjectRecord, event: Event, usage: dict, entries: list[dict
     return event
 
 
+def _require_approval_absent(record: ProjectRecord, event: Event) -> None:
+    """Only a readable, still-enabled run proves absence; a missing chain is unknown here."""
+    chain = record.run_chain(event.task, event.run)
+    admit(chain.path)
+    token = _settling.set(True)
+    seen_token = _settlement_seen.set(set())
+    try:
+        # Bypass entries()'s ordinary missing-as-empty shortcut and retain strict read/stat race checks.
+        with chain.open(write=False) as held:
+            if any(entry["id"] == event.event_id for entry in held.entries()):
+                raise RecordUnreadable("the approval event already holds its reservation")
+        admit(chain.path)
+    finally:
+        _settlement_seen.reset(seen_token)
+        _settling.reset(token)
+
+
 def _withdraw_reservation(record: ProjectRecord, event: Event, state: dict, usage: dict, *,
-                          existed: tuple[bool, bool] = (True, True)) -> None:
+                          existed: tuple[bool, bool] = (True, True),
+                          saved: tuple[bytes | None, bytes | None] | None = None) -> None:
     """Take back this writer's reservation and any prior references to runs already removed."""
     from g6.harness.workflow.lifecycle import _change_session_files, _remove
 
     session = event.data["session_id"]
     index = session_path(record, session)
     accounting = index.with_name(session + policy.SESSION_ACCOUNTING)
-    runs = [pair for pair in usage["runs"] if record.run_chain(pair[0], f"{pair[1]:032x}").exists()]
+    runs = [] if saved is not None else [
+        pair for pair in usage["runs"] if record.run_chain(pair[0], f"{pair[1]:032x}").exists()]
     with _locked(index):
         paths = [index, index.with_name(index.name + policy.PART),
                  accounting, accounting.with_name(accounting.name + policy.PART)]
+        if saved is not None:
+            # Clean approval refusal restores the exact pre-reservation files, including a prompt-only binding.
+            updates = [(path, data.decode("utf-8")) for path, data in zip((index, accounting), saved, strict=True)
+                       if data is not None]
+            missing = [path for path, data in zip((index, accounting), saved, strict=True) if data is None]
+            _change_session_files(paths, updates, preserve_time=False)
+            _remove(missing)
+            return
         if not any(existed):
             _change_session_files(paths, preserve_time=False)
             return
