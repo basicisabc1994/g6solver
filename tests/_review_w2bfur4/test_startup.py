@@ -55,12 +55,13 @@ def test_failed_worker_recovers_when_rollback_marker_cannot_be_published(tmp_pat
         with pytest.raises(fault):
             send(sink[0], tmp_path)
     assert start_failed and marker_failed and not respondent.calls
-    cancelled = [r for r in sink[1] if r.kind == "question_dispatch_cancelled"]
-    assert len(cancelled) == 1 and cancelled[0].data["reason"] == "worker_not_started"
     assert not [r for r in sink[1] if r.kind == "question_received"]
     before = {p.name: p.read_bytes() for p in tmp_path.iterdir() if p.is_file()}
     observations = [qt.used(tmp_path) for _ in range(3)]
     assert observations == [1, 1, 1] and slot.read_bytes() == OLD, (
         f"unstarted worker permanently charged a slot: used={observations}, before_reopen={before!r}, "
         f"primary={slot.read_bytes()!r}")
+    # LEAD NOTE 2026-12-09 (w2b fu2 r2, ruling 1): restore before cancel; the cancellation is selected and checked after the three recovery opens.
+    cancelled = [r for r in sink[1] if r.kind == "question_dispatch_cancelled"]
+    assert len(cancelled) == 1 and cancelled[0].data["reason"] == "worker_not_started"
     assert qt.checkpoint(sink[0], tmp_path, H) == "changed"

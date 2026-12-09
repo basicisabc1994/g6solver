@@ -141,9 +141,8 @@ def test_unstarted_worker_survives_interrupted_rollback_backup(tmp_path, sink, m
             except OSError:
                 pass
         assert start_failed and not respondent.calls
-        cancelled = [r for r in sink[1] if r.kind == "question_dispatch_cancelled"]
+        # LEAD NOTE 2026-12-09 (w2b fu2 r2, ruling 1): restore before cancel; the pre-open cancellation check moves to the existing check after the three recovery opens.
         if copy_faulted:  # Repair 2; the earlier revision never attempts this rollback.
-            assert len(cancelled) == 1 and cancelled[0].data["reason"] == "worker_not_started"
             assert not [r for r in sink[1] if r.kind == "question_received"]
         observations = [qt.used(tmp_path) for _ in range(3)]
         assert observations == [1, 1, 1] and slot.read_bytes() == previous, (

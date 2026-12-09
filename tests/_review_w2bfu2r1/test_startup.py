@@ -84,7 +84,8 @@ def test_failed_start_request_publication_cut_recovers(tmp_path, sink, monkeypat
     qt.mount(respondent)
     original_open, original_replace, original_read = Path.open, Path.replace, Path.read_bytes
     failed_start = fired = False
-    request_tmp = slot.with_name(slot.name + ".restore.state.tmp")
+    # LEAD NOTE 2026-12-09 (w2b fu2 r2, ruling 2): the cuts move to the new protocol's durable intent publication after the failed start (.intent.tmp write, temporary copy, intent rename).
+    request_tmp = slot.with_name(slot.name + ".intent.tmp")
 
     def fail_start(worker):
         nonlocal failed_start
@@ -122,16 +123,14 @@ def test_failed_start_request_publication_cut_recovers(tmp_path, sink, monkeypat
             send(sink[0], tmp_path)
         except (OSError, ProcessCrash):
             pass
-    # The parent does not publish a separate request: inject its equivalent marker cut
-    # in the sibling test below rather than mistaking a never-reached cut for evidence.
-    if not fired:
-        pytest.skip("revision predates rollback-request publication")
+    # LEAD NOTE 2026-12-09 (w2b fu2 r2, ruling 2): no skip path; a cut point never reached is a failure, and cancellation is checked after the three opens.
+    assert fired, "cut point never reached: " + cut
     assert failed_start and not respondent.calls
     assert not [r for r in sink[1] if r.kind == "question_received"]
-    assert len([r for r in sink[1] if r.kind == "question_dispatch_cancelled"]) == 1
     assert slot.with_name(slot.name + ".restore").read_bytes() == OLD
     observations = [qt.used(tmp_path) for _ in range(3)]
     assert observations == [1, 1, 1] and slot.read_bytes() == OLD, observations
+    assert len([r for r in sink[1] if r.kind == "question_dispatch_cancelled"]) == 1
 
 
 @pytest.mark.parametrize("fault", [OSError, ProcessCrash], ids=["io_error", "crash"])
@@ -162,10 +161,11 @@ def test_failed_start_first_ownership_publication_failure_recovers(tmp_path, sin
         with pytest.raises(fault):
             send(sink[0], tmp_path)
     assert failed_start and fired and not respondent.calls
-    assert len([r for r in sink[1] if r.kind == "question_dispatch_cancelled"]) == 1
     assert not [r for r in sink[1] if r.kind == "question_received"]
     observations = [qt.used(tmp_path) for _ in range(3)]
     assert observations == [1, 1, 1] and slot.read_bytes() == OLD, observations
+    # LEAD NOTE 2026-12-09 (w2b fu2 r2, ruling 1): restore before cancel; the cancellation count is checked after the three recovery opens.
+    assert len([r for r in sink[1] if r.kind == "question_dispatch_cancelled"]) == 1
 
 
 @pytest.mark.parametrize("failure", ["missing", "raise", "crash"], ids=["append_missing", "append_error", "crash_before_append"])

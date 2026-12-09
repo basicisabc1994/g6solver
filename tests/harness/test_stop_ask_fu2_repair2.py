@@ -443,3 +443,196 @@ def test_every_intent_recovery_io_cut_reopens_exact_bytes(tmp_path, sink, monkey
         assert not slot.with_name(slot.name + ".intent").exists()
     cancellations = [row for row in sink[1] if row.kind == "question_dispatch_cancelled"]
     assert len({row.data["dispatch_event"] for row in cancellations}) == len(cancellations) == len(operations) + 1
+
+
+# LEAD NOTE 2026-12-09 (w2b fu2 r2, ruling 4): Discover and cut real startup writes from public dispatch through intent clear.
+@pytest.mark.parametrize("mode", ["present", "absent", "fallback"])
+@pytest.mark.parametrize("fault", [OSError, ProcessCrash], ids=["io_error", "crash"])
+def test_every_start_protocol_write_cut_recovers(tmp_path, monkeypatch, mode, fault):
+    """A missing owner, early cleanup, or lost event acknowledgement must not spend a failed start's slot.
+
+    Discover writes by observing actual writable opens, stream writes/flushes, fsyncs,
+    replacements and removals in the question folder. Event publications use the real
+    typed ledger, observed at its append boundary (its internal storage is a separate
+    protocol). The step observer labels I/O; it does not supply the enumeration.
+    """
+    from g6.harness.workflow import record
+    from g6.harness.workflow_boundary import EventBoundary
+
+    original_open, original_replace, original_unlink = Path.open, Path.replace, Path.unlink
+    original_fsync, original_event = os.fsync, session_frame.write
+    original_advance, original_recover = qt._write_start, qt._recover_start
+
+    def exercise(name, cut):
+        folder = tmp_path / name
+        folder.mkdir()
+        monkeypatch.setenv("G6_HOME", str(tmp_path / (name + "-home")))
+        monkeypatch.setenv("G6_WORKFLOW_RECORD", "on")
+        held = record.ProjectRecord("b" * 64)
+        run = held.start_run("c" * 64, "tool_calls", "start-write-cuts", baseline_sha256=H)
+        boundary = EventBoundary(held, "c" * 64, run, "d" * 64, "repair")
+        slot = folder / qt.SLOTS
+        if mode != "absent":
+            slot.write_bytes(OLD)
+        respondent = Respondent(qt.Reply("not_stated"))
+        qt.mount(respondent)
+        operations, advances, descriptors = [], set(), {}
+        fired = start_failed = False
+        advancing = ""
+
+        def point(label):
+            nonlocal fired
+            operations.append(label)
+            if not fired and cut == len(operations) - 1:
+                fired = True
+                raise fault("start protocol cut: " + repr(label))
+
+        def invoke(label, action, abandon=None):
+            point(("before", advancing, label))
+            result = action()
+            try:
+                point(("after", advancing, label))
+            except BaseException:
+                if abandon is not None:
+                    abandon(result)  # An interrupted open must not leak its real handle.
+                raise
+            return result
+
+        class Stream:
+            def __init__(self, stream, path):
+                self.stream, self.path = stream, path
+                descriptors[stream.fileno()] = path.name
+
+            def __enter__(self):
+                self.stream.__enter__()
+                return self
+
+            def __exit__(self, *args):
+                descriptors.pop(self.stream.fileno())
+                return self.stream.__exit__(*args)
+
+            def __getattr__(self, key):
+                return getattr(self.stream, key)
+
+            def write(self, data):
+                return invoke("write " + self.path.name, lambda: self.stream.write(data))
+
+            def flush(self):
+                return invoke("flush " + self.path.name, self.stream.flush)
+
+        def open_file(path, mode="r", *args, **kwargs):
+            if path.parent != folder or not any(flag in mode for flag in "wax+"):
+                return original_open(path, mode, *args, **kwargs)
+            stream = invoke("open " + path.name + " " + mode,
+                            lambda: original_open(path, mode, *args, **kwargs),
+                            abandon=lambda opened: opened.close())
+            return Stream(stream, path)
+
+        def replace(path, target):
+            if path.parent != folder and Path(target).parent != folder:
+                return original_replace(path, target)
+
+            def action():
+                if mode == "fallback" and path == slot.with_name(slot.name + ".restore"):
+                    raise OSError("exercise terminal direct-write fallback")
+                return original_replace(path, target)
+
+            return invoke("replace " + path.name + " -> " + Path(target).name, action)
+
+        def unlink(path, *args, **kwargs):
+            if path.parent != folder or not path.exists():
+                return original_unlink(path, *args, **kwargs)
+            return invoke("unlink " + path.name, lambda: original_unlink(path, *args, **kwargs))
+
+        def fsync(fd):
+            if fd not in descriptors:
+                return original_fsync(fd)
+            return invoke("fsync " + descriptors[fd], lambda: original_fsync(fd))
+
+        def publish(boundary, kind, data, **kwargs):
+            if kind == "question_dispatch_cancelled":
+                assert not slot.exists() if mode == "absent" else slot.read_bytes() == OLD
+                assert slot.with_name(slot.name + ".restore").read_bytes() == (b"" if mode == "absent" else OLD)
+                assert json.loads(slot.with_name(slot.name + ".intent").read_bytes())["step"] == "restored"
+            return invoke("event " + kind, lambda: original_event(boundary, kind, data, **kwargs))
+
+        def advance(path, intent, step):
+            nonlocal advancing
+            previous, advancing = advancing, step
+            advances.add(step)
+            try:
+                return original_advance(path, intent, step)
+            finally:
+                advancing = previous
+
+        def recover(path):
+            # A process exit cannot run dispatch's compensating finally body.
+            if not (fired and fault is ProcessCrash):
+                return original_recover(path)
+
+        def start(worker):
+            nonlocal start_failed
+            start_failed = True
+            raise RuntimeError("worker unavailable")
+
+        with monkeypatch.context() as instrumentation:
+            instrumentation.setattr(Path, "open", open_file)
+            instrumentation.setattr(Path, "replace", replace)
+            instrumentation.setattr(Path, "unlink", unlink)
+            instrumentation.setattr(os, "fsync", fsync)
+            instrumentation.setattr(session_frame, "write", publish)
+            instrumentation.setattr(qt, "_write_start", advance)
+            instrumentation.setattr(qt, "_recover_start", recover)
+            instrumentation.setattr(threading.Thread, "start", start)
+            try:
+                result = send(boundary, folder)
+                assert result.status == "unavailable"
+            except (OSError, ProcessCrash):
+                if cut is None:
+                    raise
+
+        if cut is None:
+            assert start_failed and not fired
+        else:
+            assert fired, (cut, operations)
+        # Restore first; count corrections only after all three recovery opens.
+        assert [qt.used(folder) for _ in range(3)] == ([0] * 3 if mode == "absent" else [1] * 3)
+        assert not slot.exists() if mode == "absent" else slot.read_bytes() == OLD
+        assert not slot.with_name(slot.name + ".intent").exists()
+        assert not slot.with_name(slot.name + ".restore").exists()
+        assert not slot.with_name(slot.name + ".restore.state").exists()
+        assert not respondent.calls
+        rows = held.events(task=boundary.task)
+        sent = [row for row in rows if row.kind == "question_dispatched"]
+        cancelled = [row for row in rows if row.kind == "question_dispatch_cancelled"]
+        assert not [row for row in rows if row.kind == "question_received"]
+        # Before request publication there is no event to cancel. Every actual
+        # request, including one with a lost acknowledgement, needs exactly one.
+        assert len(cancelled) == len(sent) <= 1
+        if cut is None:
+            assert len(sent) == len(cancelled) == 1
+        if sent:
+            assert cancelled[0].data["dispatch_event"] == sent[0].event_id
+            assert cancelled[0].data["reason"] in ("decision_unrecorded", "worker_not_started")
+        return operations, advances
+
+    operations, advances = exercise("baseline", None)
+    assert advances == {"intent", "reserved", "publishing", "published", "starting", "restored", "cancelled"}
+    # Minimum semantic controls accompany discovery: removing an entire protocol
+    # step must fail even when there would otherwise be fewer writes to enumerate.
+    labels = {label for _, _, label in operations}
+    assert {"event question_dispatched", "event question_dispatch_cancelled",
+            "write " + qt.SLOTS, "write " + qt.SLOTS + ".restore.tmp",
+            "unlink " + qt.SLOTS + ".intent"} <= labels
+    for step in advances:
+        assert ("before", step, "write " + qt.SLOTS + ".intent.tmp") in operations
+        assert ("after", step, "replace " + qt.SLOTS + ".intent.tmp -> " + qt.SLOTS + ".intent") in operations
+    if mode == "fallback":
+        assert "open " + qt.SLOTS + " r+b" in labels
+    covered = set()
+    for index, label in enumerate(operations):
+        trace, _ = exercise("cut" + str(index), index)
+        assert trace[:index + 1] == operations[:index + 1], (index, label, trace)
+        covered.add(index)
+    assert covered == set(range(len(operations))), "a discovered durable-write boundary has no cut test"
+    print(f"Exercised {len(covered)} start protocol write cuts: {mode}, {fault.__name__}")

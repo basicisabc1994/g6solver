@@ -126,18 +126,25 @@ def test_recovered_request_cannot_refund_next_workers_or_restore_consumed_pendin
         with pytest.raises(OSError):
             send(sink[0], tmp_path)
     old_backup = slot.with_name(slot.name + ".restore").read_bytes()
-    old_request = slot.with_name(slot.name + ".restore.state").read_bytes()
-    if json.loads(old_request).get("rollback") is not True:
-        pytest.skip("revision predates published rollback requests")
-    assert qt.used(tmp_path) == 1
+    # LEAD NOTE 2026-12-09 (w2b fu2 r2, ruling 3): capture and replay the actual write-ahead intent (version 1, non-terminal 'starting') instead of the pre-intent rollback request; no skip.
+    old_request = slot.with_name(slot.name + ".intent").read_bytes()
+    recorded = json.loads(old_request)
+    assert recorded.get("version") == 1 and recorded.get("step") == "starting", recorded
+    observations = [qt.used(tmp_path) for _ in range(3)]
+    assert observations == [1, 1, 1] and slot.read_bytes() == OLD, observations
+    assert failed_start and not respondent.calls
+    assert not [r for r in sink[1] if r.kind == "question_received"]
+    assert len([r for r in sink[1] if r.kind == "question_dispatch_cancelled"]) == 1
     assert qt.checkpoint(sink[0], tmp_path, H) == "changed"
     assert send(sink[0], tmp_path).ordinal == 2
     newer = slot.read_bytes()
     # Replay actual earlier retained bytes as a stale-copy control.
     slot.with_name(slot.name + ".restore").write_bytes(old_backup)
-    slot.with_name(slot.name + ".restore.state").write_bytes(old_request)
+    slot.with_name(slot.name + ".intent").write_bytes(old_request)
     assert [qt.used(tmp_path) for _ in range(3)] == [2, 2, 2]
     assert slot.read_bytes() == newer and "pending" not in json.loads(newer)
+    assert len([r for r in sink[1] if r.kind == "question_dispatch_cancelled"]) == 1
+    assert len(respondent.calls) == 1
     assert send(sink[0], tmp_path).ordinal == 3
     assert send(sink[0], tmp_path).status == "cap_refused"
     assert len(respondent.calls) == 2
