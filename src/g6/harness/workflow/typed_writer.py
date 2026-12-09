@@ -149,12 +149,51 @@ def _require_approval_absent(record: ProjectRecord, event: Event) -> None:
     try:
         # Bypass entries()'s ordinary missing-as-empty shortcut and retain strict read/stat race checks.
         with chain.open(write=False) as held:
-            if any(entry["id"] == event.event_id for entry in held.entries()):
+            if any(entry["id"] == event.event_id and canonical(entry["body"]) == canonical(event.to_body())
+                   for entry in held.entries()):
                 raise RecordUnreadable("the approval event already holds its reservation")
         admit(chain.path)
     finally:
         _settlement_seen.reset(seen_token)
         _settling.reset(token)
+
+
+def _restore_approval_files(index, accounting, saved: tuple[bytes | None, bytes | None]) -> None:
+    """Under the gate and index lock, restore both files or retain their exact reserved bytes.
+
+    Move the reserved index aside before changing accounting. Keep that reversible copy until the prior pair
+    is in place; even failure to clean it up must roll back. An unchanged accounting file is never rewritten
+    during rollback, so a Windows reader that blocked its removal cannot also block restoring the index.
+    """
+    from g6.harness.workflow._store import _replace_bytes
+
+    reserved = (index.read_bytes(), accounting.read_bytes())
+    # Keep the aside out of lifecycle's session-name glob: it is not an independent session to expire or scrub.
+    aside = index.with_name(index.name + ".withdraw-" + uuid.uuid4().hex + policy.PART)
+    try:
+        os.replace(index, aside)
+        if saved[1] is None:
+            accounting.unlink()
+        else:
+            _replace_bytes(accounting, saved[1], preserve_part=True)
+        if saved[0] is not None:
+            _replace_bytes(index, saved[0], preserve_part=True)
+        aside.unlink()
+    except OSError:
+        # Restore accounting before publishing the reserved index, also when a later cleanup failed.
+        if not os.path.lexists(accounting) or accounting.read_bytes() != reserved[1]:
+            _replace_bytes(accounting, reserved[1], preserve_part=True)
+        if os.path.lexists(aside):
+            try:
+                os.replace(aside, index)
+            except OSError:
+                # The same reader that blocked aside cleanup may also block its rename. Restore the pair
+                # from bytes first; if cleanup is still blocked, the private aside is outside session scans.
+                _replace_bytes(index, reserved[0], preserve_part=True)
+                aside.unlink()
+        elif not os.path.lexists(index) or index.read_bytes() != reserved[0]:
+            _replace_bytes(index, reserved[0], preserve_part=True)
+        raise
 
 
 def _withdraw_reservation(record: ProjectRecord, event: Event, state: dict, usage: dict, *,
@@ -173,11 +212,7 @@ def _withdraw_reservation(record: ProjectRecord, event: Event, state: dict, usag
                  accounting, accounting.with_name(accounting.name + policy.PART)]
         if saved is not None:
             # Clean approval refusal restores the exact pre-reservation files, including a prompt-only binding.
-            updates = [(path, data.decode("utf-8")) for path, data in zip((index, accounting), saved, strict=True)
-                       if data is not None]
-            missing = [path for path, data in zip((index, accounting), saved, strict=True) if data is None]
-            _change_session_files(paths, updates, preserve_time=False)
-            _remove(missing)
+            _restore_approval_files(index, accounting, saved)
             return
         if not any(existed):
             _change_session_files(paths, preserve_time=False)
