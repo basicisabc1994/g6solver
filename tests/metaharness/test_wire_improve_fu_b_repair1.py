@@ -174,9 +174,14 @@ def test_over_cap_start_is_withheld_before_creation_through_mcp(tmp_path):
     reply = request(Surface(workflow_root=root), "metaharness_start",
                     {"specification_json": json.dumps(specification)})
     assert_envelope(reply)
-    assert reply["warning_card"]["code"] == "G6_E_META_WORKFLOW_INVALID"
-    assert reply.get("withheld_count") == 1
-    assert marker not in json.dumps(reply)
+    # LEAD NOTE 2026-12-09 (wimp-fu-b repair 2, own tests): repair 2's canonical-bytes boundary refusal is the
+    # ruled reply (it replaces withheld_count): blocked, stable code top-level and on the card, measured over the
+    # cap, no content, no evidence, and nothing created.
+    assert reply["completion_state"] == "blocked-escalated"
+    assert reply["code"] == reply["warning_card"]["code"] == "G6_E_META_WORKFLOW_INVALID"
+    assert reply["measured_bytes"] > reply["cap_bytes"] == 1_048_576
+    assert marker not in canonical(reply)
+    assert reply["evidence"] == []
     assert not root.exists()
 
 

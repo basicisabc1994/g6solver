@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+from g6.core.agent_guidance import GUIDANCE_FIELDS
 from g6.core.ledger import ChainLedger, canonical
 from g6.core.reliability_envelope import ReliabilityEnvelope
 from g6.invariants import check_envelope
@@ -40,7 +41,10 @@ def bounded(reply):
     assert MARKER not in canonical(reply)
     assert len(canonical(reply).encode("utf-8")) < CAP
     assert reply["evidence"] == []
-    assert set(reply) - set(ReliabilityEnvelope.model_fields) <= {
+    # LEAD NOTE 2026-12-09 (wimp-fu-b repair 2, own tests): MCP replies also carry agent-guidance fields
+    # (e.g. the repair block). The allowed key set is the documented envelope schema: the production
+    # agent-guidance field list, the standard envelope fields and the boundary's own fields. Nothing else.
+    assert set(reply) <= set(GUIDANCE_FIELDS) | set(ReliabilityEnvelope.model_fields) | {
         "code", "message", "next_action", "measured_bytes", "cap_bytes"}
 
 
@@ -170,11 +174,27 @@ def test_mcp_adapter_gates_before_handler_and_bounds_output(asynchronous):
 
 def test_registered_metaharness_boundary_inventory(tmp_path):
     # Enumerate production registrations, including future tools. No parallel maintained name list.
+    from types import SimpleNamespace
+
     from fastmcp import Client
+    from mcp.types import Implementation
+    from g6.mcp.cloud_consent import request_grant
     from g6.metaharness import surface as surface_module
 
+    # LEAD NOTE 2026-12-09 (wimp-fu-b repair 2, own tests): an unnamed, ungranted client gets the cloud-consent
+    # middleware's withheld reply on every tool, so the boundary reply never reached bounded(). Name the client
+    # and grant its sources exactly as request() does, so every tool and string argument reaches the boundary.
+    class Dialog:
+        async def elicit_form(self, **kwargs):
+            return SimpleNamespace(action="accept", content={"value": "Review fixture person"})
+
     async def inventory():
-        async with Client(server_for(surface_for(tmp_path))) as client:
+        for source in ("workflows", "component_data", "model_inputs", "jobs"):
+            grant = await request_grant(SimpleNamespace(session=Dialog(), request_id="repair2-inventory"),
+                                        source, "openai:codex")
+            assert grant["status"] == "granted"
+        async with Client(server_for(surface_for(tmp_path)),
+                          client_info=Implementation(name="codex", version="repair2")) as client:
             tools = [tool for tool in await client.list_tools() if tool.name.startswith("metaharness_")]
             assert tools
             for tool in tools:
