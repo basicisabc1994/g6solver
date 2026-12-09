@@ -198,7 +198,9 @@ def test_successful_reservations_retain_pending_answer_and_other_fields(tmp_path
     assert ledger == {"used": 2, "extra": {"retained": [7]},
                       "pending": {"answer_event": first.answer_event, "pre": H},
                       # LEAD NOTE 2026-12-09 (w2b fu3 r1, ruling B): SHA-256 of the initial legacy primary bytes.
-                      "record_id": hashlib.sha256(initial).hexdigest()}
+                      "record_id": hashlib.sha256(initial).hexdigest(),
+                      # LEAD NOTE 2026-12-09 (w2b fu3 r2, ruling 1): primary transaction generation, exactly 3 here.
+                      "generation": 3}
     assert qt.checkpoint(sink[0], tmp_path, "b" * 64) == "changed"
     checkpoints = [row for row in sink[1] if row.kind == "answer_checkpoint"]
     assert len(checkpoints) == 1 and checkpoints[0].data["answer_event"] == first.answer_event

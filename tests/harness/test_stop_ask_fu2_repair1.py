@@ -128,7 +128,9 @@ def test_started_worker_cleanup_error_keeps_spent_slot(tmp_path, sink, monkeypat
     ledger = json.loads(slot.read_bytes())
     # LEAD NOTE 2026-12-09 (w2b fu3 r1, ruling B): record_id is the SHA-256 of the initial legacy primary bytes.
     assert ledger == {"used": 2, "pending": {"answer_event": "9" * 64, "pre": "8" * 64}, "extra": [7],
-                      "record_id": hashlib.sha256(OLD).hexdigest()}
+                      "record_id": hashlib.sha256(OLD).hexdigest(),
+                      # LEAD NOTE 2026-12-09 (w2b fu3 r2, ruling 1): primary transaction generation, exactly 1 here.
+                      "generation": 1}
     assert not [row for row in sink[1] if row.kind == "question_dispatch_cancelled"]
 
 

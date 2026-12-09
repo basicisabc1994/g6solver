@@ -154,4 +154,6 @@ def test_hanging_transport_times_out_and_releases_the_real_stop_lock(rig, monkey
     assert not worker.is_alive() and not (rig.session / qt.ANSWERS).exists()
     assert len(of(events(rig.frame), "question_received")) == 1
     # LEAD NOTE 2026-12-09 (w2b fu3 r1, ruling B): record_id is the SHA-256 of the initial (absent, so empty) primary bytes.
-    assert json.loads((rig.session / qt.SLOTS).read_bytes()) == {"used": 1, "record_id": hashlib.sha256(b"").hexdigest()}
+    # LEAD NOTE 2026-12-09 (w2b fu3 r2, ruling 1): primary transaction generation, exactly 1 here.
+    assert json.loads((rig.session / qt.SLOTS).read_bytes()) == {"used": 1, "record_id": hashlib.sha256(b"").hexdigest(),
+                                                                 "generation": 1}
