@@ -2,7 +2,6 @@
 """Final wire repair: settings transactions, activation credit and bounded MCP refusals."""
 import argparse
 import asyncio
-import hashlib
 import json
 import os
 import subprocess
@@ -93,11 +92,10 @@ class ProcessDied(BaseException):
 def test_transaction_state_stays_in_g6_home_through_recovery_and_removal(monkeypatch, boundary):
     target, original = settings()
     original_bytes = target.read_bytes()
-    key = hashlib.sha256(os.path.normcase(str(target.resolve())).encode("utf-8")).hexdigest()
-    state = Path(os.environ["G6_HOME"]) / "setup" / "statusline"
-    backup = state / f"{key}.backup.json"
-    journal = state / f"{key}.journal.json"
-    record = state / f"{key}.json"
+    # LEAD NOTE 2026-12-09 (wimp-fu A fu repair 2, P1 identity keys): evidence is keyed by the settings
+    # directory's filesystem identity, not a spelling hash; take the paths from setup's own helpers. Asserts unchanged.
+    record, _ = setup._statusline_record(target)
+    backup, journal = setup._statusline_files(target)
     ordinary = setup.os.replace
 
     def die_after(source, destination):
