@@ -204,7 +204,7 @@ def _outbound_text(value: str) -> str:
         return fallback
     try:
         masked = mask_paths(decoded)
-    except (OSError, ValueError, RuntimeError):
+    except (OSError, ValueError, RuntimeError, KeyError):
         return fallback if value.startswith(_STORAGE_PREFIX) or _PATH_TEXT.search(decoded) else decoded
     return fallback if _PATH_TEXT.search(masked) else masked
 
@@ -304,39 +304,44 @@ def _scratch_io() -> Iterator[None]:
         raise PathRefused("the file system refused a scratch operation") from None
 
 
+def _scratch_folder() -> Path:
+    """Guard home resolution once for every ledger-consuming research operation."""
+    from g6.core.storage import g6_home, state_path
+
+    try:
+        raw_home = os.environ.get("G6_HOME", "")
+        if raw_home and not Path(raw_home).is_absolute():
+            raise PathRefused("home unavailable: an absolute G6_HOME is required")
+        home = g6_home()
+        if home is None or not os.fspath(home) or not Path(home).is_absolute():
+            raise PathRefused("home unavailable: an absolute state home is required")
+        return state_path("research", "scratch")
+    except PathRefused:
+        raise
+    except (OSError, ValueError, RuntimeError, KeyError, TypeError, AttributeError):
+        raise PathRefused("home unavailable: the default home could not be determined") from None
+
+
 @contextmanager
 def _ledger_file(text: str) -> Iterator[Path]:
     """``text`` in a scratch file under ``G6_HOME`` for ECHA's own file reader, removed afterwards."""
-    from g6.core.storage import state_path
-
     if not text.strip():
         raise _Refused(INPUT_INVALID, "ledger_jsonl is required: the ledger's JSON lines, one entry a line")
     fd = None
-    path = None
+    scratch_path = None
     name = None
     owned_stream = None  # Non-None is the ownership flag: never raw-close after fdopen.
     stream_closed = False
     cancelled = False
     try:
-        try:
-            raw_home = os.environ.get("G6_HOME", "")
-            if not raw_home or not Path(raw_home).is_absolute():
-                # A relative override must not silently turn cwd into the state home.
-                default_home = Path.home()
-                if not default_home.is_absolute() or raw_home:
-                    raise PathRefused("home unavailable: an absolute G6_HOME is required")
-            folder = state_path("research", "scratch")
-        except PathRefused:
-            raise
-        except (OSError, ValueError, RuntimeError):
-            raise PathRefused("home unavailable: the default home could not be determined") from None
+        folder = _scratch_folder()
         with _scratch_io():
             folder.mkdir(parents=True, exist_ok=True)
             # CPython cannot protect the bytecode gap between os.open returning
             # inside mkstemp and assignment of its result here. Once returned
             # resources are assigned, this try/finally covers every boundary.
             fd, name = tempfile.mkstemp(suffix=".jsonl", dir=folder)
-            path = Path(name)
+            scratch_path = Path(name)
         with _scratch_io():
             owned_stream = os.fdopen(fd, "w", encoding="utf-8", newline="\n")
             stream = owned_stream
@@ -344,7 +349,7 @@ def _ledger_file(text: str) -> Iterator[Path]:
             out.write(text)
             stream.__exit__(None, None, None)
             stream_closed = True
-        yield path
+        yield scratch_path
     except BaseException as exc:
         cancelled = not isinstance(exc, Exception)
         raise
@@ -362,11 +367,11 @@ def _ledger_file(text: str) -> Iterator[Path]:
                         pass  # A failing fdopen wrapper may already have closed it.
             finally:
                 with _scratch_io():
-                    if path is not None:
-                        path.unlink(missing_ok=True)
+                    if scratch_path is not None:
+                        scratch_path.unlink(missing_ok=True)
                     elif name is not None:
-                        # Path construction can itself be the cancellation point.
-                        os.unlink(name)
+                        # Use the known folder's path type if Path(name) aborted.
+                        folder.joinpath(name).unlink(missing_ok=True)
         except BaseException:
             # Cleanup refusal supersedes an ordinary answer/error. Cancellation
             # always propagates unchanged, even if cleanup independently fails.

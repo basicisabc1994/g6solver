@@ -118,6 +118,29 @@ def test_unavailable_home_is_component_storage_refusal(listed, monkeypatch, door
     assert "fu-r2-private" not in json.dumps(reply)
 
 
+@pytest.mark.parametrize("op", ["echa_verify_ledger", "echa_evaluate_claims", "echa_certificate_view"])
+@pytest.mark.parametrize("fault", [OSError, KeyError, None, "", "relative-home"],
+                         ids=["oserror", "keyerror", "none", "empty", "relative"])
+def test_default_home_fault_keeps_component_storage_refusal(listed, monkeypatch, op, fault):
+    from g6.research.component import ResearchBlock, ResearchInput
+
+    def unavailable(cls):
+        if isinstance(fault, type):
+            raise fault("cannot find home C:/fu-r2-private/home")
+        return Path(fault) if fault == "relative-home" else fault
+
+    monkeypatch.delenv("G6_HOME")
+    monkeypatch.setattr(Path, "home", classmethod(unavailable))
+    # Exercise the real component independently of the certificate-bound door's
+    # earlier provider lookup. The existing two-door test covers that boundary.
+    answer = ResearchBlock().infer(ResearchInput(
+        op=op, ledger_jsonl="bad", certificate={}, artifact_sha256="a" * 64)).value
+    assert answer["completion_state"] == "blocked-escalated"
+    assert answer["warning_card"]["code"] == "G6_E_RESEARCH_INPUT_INVALID"
+    assert answer["warning_card"]["message"].startswith("research scratch storage refused:")
+    assert "fu-r2-private" not in json.dumps(answer)
+
+
 @pytest.mark.parametrize("door", ["python", "mcp"])
 def test_masked_keys_keep_every_evidence_entry(listed, door):
     detail = {"C:/fu-r2-private/one": "first", "C:/fu-r2-private/two": "second",
