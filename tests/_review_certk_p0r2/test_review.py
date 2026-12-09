@@ -129,7 +129,8 @@ def test_independent_format_hash_recomputation(case):
                                                           ROOT / "tests/completion_certificate/test_golden.py")
             golden = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(golden)
-            assert row["claim_sha256"] == sha(golden.native_proposition(text, row["axiom"]).encode("utf-8"))
+            # LEAD NOTE 5 (certk-p1-fu): the native claim is now the fixed inspector's triple (golden oracle).
+            assert row["claim_sha256"] == sha(golden.native_claim(text, row["axiom"]).encode("utf-8"))
             continue
         if row["receipt_id"] is None:
             assert row["claim_sha256"] is None
@@ -239,10 +240,15 @@ def digest_oracle():
 def test_repair_digest_guard_rejects_each_original_golden(case, digest_oracle, monkeypatch):
     folder = HERE / "original_goldens" / case
     folder.mkdir(parents=True, exist_ok=True)
-    for name in ("Certificate.lean", "certificate.json"):
-        run = subprocess.run(["git", "show", f"a98fe3c0:tests/completion_certificate/golden/{case}/{name}"],
-                             capture_output=True, check=True, cwd=ROOT)
-        (folder / name).write_bytes(run.stdout)
+    # LEAD NOTE 5 (certk-p1-fu, ruling c): the regenerated golden pair, carrying the original (a98fe3c0) golden's
+    # replay digest; the guard must still reject it at the replay digest statement.
+    run = subprocess.run(["git", "show", f"a98fe3c0:tests/completion_certificate/golden/{case}/certificate.json"],
+                         capture_output=True, check=True, cwd=ROOT)
+    regenerated = document(case)
+    regenerated["second_checker"]["replay_result_digest"] = json.loads(run.stdout)["second_checker"][
+        "replay_result_digest"]
+    (folder / "Certificate.lean").write_bytes((GOLDEN / case / "Certificate.lean").read_bytes())
+    (folder / "certificate.json").write_bytes(canonical(regenerated))
     monkeypatch.setattr(digest_oracle, "GOLDEN", folder.parent)
     with pytest.raises(AssertionError) as failed:
         digest_oracle.test_golden_derived_digests(case)

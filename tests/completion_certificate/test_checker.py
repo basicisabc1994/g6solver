@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from g6.completion_certificate import checker
+from g6.completion_certificate import checker, generator, trusted  # LEAD NOTE 5 (certk-p1-fu)
 from g6.lean.lean_output import FILE_NAME, parse_messages
 from g6.lean.runner import find_lean
 
@@ -17,6 +17,7 @@ GOLDEN = Path(__file__).parent / "golden"
 FIELDS = ("known_discharged", "known_unknowns", "unknown_unknowns", "tier", "completion_state")
 NATIVE = "G6Cert.s22aa0f1b23eda21df232d72fd01d0348fb400ce91777afbe8eb719d151ad9a75.native_zero._native.native_decide.ax_1_1"
 BYTE_CASES = {"non_canonical_bytes", "non_canonical_bytes_bom"}
+NONCE = "0123456789abcdef0123456789abcdef"  # LEAD NOTE 5: the goldens' generation nonce
 
 
 def sha(raw: bytes) -> str:
@@ -178,14 +179,14 @@ def test_one_header_parser(answer, name, typ):
 
 def bounded_pair(helper: str = "theorem native_zero : discount 0 0 = 0",
                  use: str = "exact Nat.le_of_eq native_zero\n") -> tuple[str, dict]:
-    text = (GOLDEN / "native_decide/Certificate.lean").read_text(encoding="utf-8")
-    text = text.replace("theorem ev_n1_model : Ev .proved (Obl.claim .n1_model) := .proof n1_model_proof",
-                        "theorem ev_n1_model : Ev .bounded (Obl.claim .n1_model) := "
-                        ".weaken (by decide) (.proof n1_model_proof)")
-    text = text.replace("=> .discharged .proved ev_n1_model", "=> .discharged .bounded ev_n1_model")
-    text = text.replace("theorem native_zero : discount 0 0 = 0", helper)
-    text = text.replace("exact Nat.le_of_eq native_zero\n", use)
-    doc = json.loads((GOLDEN / "native_decide/certificate.json").read_bytes())
+    # LEAD NOTE 5 (certk-p1-fu): generated from bounded_pair's own spec, whose private namespace differs from the
+    # golden's; the golden metadata is rebased to it. Its native claim digest stays the golden's (stale) until a
+    # caller derives the fresh inspector triple with with_native_digest.
+    spec = bounded_spec(helper, use)
+    text = generator.generate(spec, NONCE).decode("utf-8")
+    golden = (GOLDEN / "native_decide/certificate.json").read_text(encoding="utf-8")
+    doc = json.loads(golden.replace(generator.private_namespace(spec_for("native_decide")),
+                                    generator.private_namespace(spec)))
     doc["known_discharged"][0]["strength"] = "bounded-checked"
     return text, doc
 
@@ -195,15 +196,20 @@ def bounded_spec(helper: str = "theorem native_zero : discount 0 0 = 0",
     return spec_for("native_decide", helper, use)   # LEAD NOTE 2026-12-09 (certk r3): bounded_pair's own spec
 
 
-def with_native_digest(doc: dict, typ: str) -> dict:
-    next(a for a in doc["known_unknowns"]["assumptions"] if a["axiom"] == NATIVE)["claim_sha256"] = sha(
-        typ.encode("utf-8"))
+def with_native_digest(doc: dict, evidence: dict) -> dict:
+    """LEAD NOTE 5 (certk-p1-fu): the native claim digest is SHA-256 of canonical JSON of the inspector triple
+    {full_name, type_expr_sha256, axioms}, recomputed here from the inspector's evidence."""
+    triple = {"full_name": evidence["full_name"], "type_expr_sha256": sha(evidence["type_expr"].encode("utf-8")),
+              "axioms": evidence["axioms"]}
+    next(a for a in doc["known_unknowns"]["assumptions"] if a["axiom"] == evidence["full_name"])["claim_sha256"] = sha(
+        canonical(triple))
     return doc
 
 
-def printed_type(lean, text: str, tmp_path) -> str:
+def printed_type(lean, text: str, tmp_path, spec: dict) -> str:
     """Independent of the checker: ask Lean, cut at the header's ' : ' and collapse (no strings here)."""
-    probe = text + f"set_option pp.fullNames true in\n#print _root_.{NATIVE}\n"
+    native = f"{generator.private_namespace(spec)}.native_zero._native.native_decide.ax_1_1"  # LEAD NOTE 5
+    probe = text + f"set_option pp.fullNames true in\n#print _root_.{native}\n"
     (tmp_path / "Probe.lean").write_bytes(probe.encode("utf-8"))
     run = subprocess.run([lean, "--json", "Probe.lean"], cwd=tmp_path, capture_output=True, encoding="utf-8",
                          timeout=120)
@@ -212,15 +218,23 @@ def printed_type(lean, text: str, tmp_path) -> str:
     return " ".join(answer.split(" : ", 1)[1].split())
 
 
+def inspected_native(lean, text: str, spec: dict, tmp_path) -> dict:
+    """LEAD NOTE 5 (certk-p1-fu): the fixed inspector's structured evidence for the one native auxiliary of
+    ``text``, compiled with real Lean under ``spec``."""
+    evidence, = trusted.inspect_environment(lean, text, spec, execute=direct(tmp_path))["native_types"].values()
+    return evidence
+
+
 def test_bounded_native_with_derived_digest_is_accepted(lean, tmp_path):
     """Limit (c): the checker derives the native digest; the golden digest is that derivation."""
     text, doc = bounded_pair()
+    doc = with_native_digest(doc, inspected_native(lean, text, bounded_spec(), tmp_path))  # LEAD NOTE 5: its triple
     assert check(text, doc, tmp_path, lean, spec=bounded_spec())["verdict"] == "accepted"
     variant = ("theorem native_zero : True ∧ discount 0 0 = 0", "exact Nat.le_of_eq native_zero.2\n")
     changed, doc = bounded_pair(*variant)
     stale = check(changed, doc, tmp_path, lean, spec=bounded_spec(*variant))
     assert (stale["verdict"], stale["reason_code"]) == ("refused", "G6_E_CERTIFICATE_DIGEST")
-    fresh = check(changed, with_native_digest(doc, printed_type(lean, changed, tmp_path)), tmp_path, lean,
+    fresh = check(changed, with_native_digest(doc, inspected_native(lean, changed, bounded_spec(*variant), tmp_path)), tmp_path, lean,
                   spec=bounded_spec(*variant))
     assert fresh["verdict"] == "accepted", fresh
 
@@ -232,7 +246,7 @@ def test_bounded_native_with_derived_digest_is_accepted(lean, tmp_path):
 ])
 def test_universe_and_private_native_headers(helper, use, lean, tmp_path):
     text, doc = bounded_pair(helper, use)
-    doc = with_native_digest(doc, printed_type(lean, text, tmp_path))
+    doc = with_native_digest(doc, inspected_native(lean, text, bounded_spec(helper, use), tmp_path))  # LEAD NOTE 5
     result = check(text, doc, tmp_path, lean, spec=bounded_spec(helper, use))
     assert result["verdict"] == "accepted", result
 
@@ -242,12 +256,15 @@ def test_native_string_whitespace_is_kept(lean, tmp_path):
     variant = (f'theorem native_zero : ("{literal}" = "{literal}") ∧ discount 0 0 = 0',
                "exact Nat.le_of_eq native_zero.2\n")
     text, doc = bounded_pair(*variant)
-    collapsed = printed_type(lean, text, tmp_path)
+    collapsed = printed_type(lean, text, tmp_path, bounded_spec(*variant))  # LEAD NOTE 5: the spec's native
     assert literal not in collapsed
-    refused = check(text, with_native_digest(copy.deepcopy(doc), collapsed), tmp_path, lean,
+    # LEAD NOTE 5 (certk-p1-fu): the claim is the inspector triple. The stale control collapses whitespace in the
+    # inspector's type Expr text as the printer collapsed it; the kept one is the inspector's own evidence.
+    kept = inspected_native(lean, text, bounded_spec(*variant), tmp_path)
+    collapsed_evidence = {**kept, "type_expr": " ".join(kept["type_expr"].split())}
+    refused = check(text, with_native_digest(copy.deepcopy(doc), collapsed_evidence), tmp_path, lean,
                     spec=bounded_spec(*variant))
     assert refused["reason_code"] == "G6_E_CERTIFICATE_DIGEST"
-    kept = collapsed.replace("alpha β", literal)
     assert check(text, with_native_digest(doc, kept), tmp_path, lean,
                  spec=bounded_spec(*variant))["verdict"] == "accepted"
 

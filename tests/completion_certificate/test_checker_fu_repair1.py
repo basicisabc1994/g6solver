@@ -64,6 +64,20 @@ def never_start(*args):
     pytest.fail("Lean started before mandatory preflight refusal, including --version")
 
 
+def native_evidence(native, typ="True"):
+    """LEAD NOTE 5 (certk-p1-fu): the fixed inspector's structured native evidence {full_name, type_expr, axioms};
+    ``typ`` stands in for the type Expr representation in these synthetic replies."""
+    return {"full_name": native, "type_expr": typ, "axioms": [native]}
+
+
+def native_claim(native, typ="True"):
+    """LEAD NOTE 5: the format's native claim digest, SHA-256 of canonical JSON {full_name, type_expr_sha256, axioms}."""
+    evidence = native_evidence(native, typ)
+    return checker._sha(json.dumps({"full_name": evidence["full_name"], "axioms": evidence["axioms"],
+                                    "type_expr_sha256": checker._sha(evidence["type_expr"].encode("utf-8"))},
+                                   sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode("utf-8"))
+
+
 def synthetic(native=None, typ="True"):
     def execute(program, arguments, text):
         if arguments == ["--version"]:
@@ -77,7 +91,7 @@ def synthetic(native=None, typ="True"):
         names += [f"{ns}.certificate", f"{ns}.tier{request['tier']}_ok"]
         return 0, json.dumps({"schema": "g6.inspect/1", "version": "4.32.0", "reason_code": "", "detail": "",
                               "axioms": {name: deps for name in names},
-                              "native_types": {native: typ} if native else {}})
+                              "native_types": {native: native_evidence(native, typ)} if native else {}})
     return execute
 
 
@@ -170,7 +184,7 @@ def test_native_axioms_need_structured_permission(enabled, native):
     doc = doc_for(spec)
     doc["known_unknowns"]["assumptions"].append({
         "axiom": native, "receipt_id": None, "minter_version": None, "strength": "bounded-checked",
-        "claim_sha256": checker._sha(b"True"), "basis": "compiled evaluation", "checker": "Lean 4.32.0",
+        "claim_sha256": native_claim(native), "basis": "compiled evaluation", "checker": "Lean 4.32.0",  # LEAD NOTE 5
         "subject": "calibration",
     })
     doc["known_unknowns"]["assumptions"].sort(key=lambda a: a["axiom"])
@@ -214,11 +228,12 @@ def test_native_auxiliary_digest_is_derived_and_strength_is_capped():
     })
     doc["known_unknowns"]["assumptions"].sort(key=lambda a: a["axiom"])
     assert check(spec, doc, execute=synthetic(native_for(spec)))["reason_code"] == checker.DIGEST
-    doc["known_unknowns"]["assumptions"][0]["claim_sha256"] = checker._sha(b"True")
     doc["known_discharged"][0]["strength"] = "proved"
     old = generator.private_namespace(spec)
     spec["evidence"][0]["strength"] = "proved"
     doc = json.loads(json.dumps(doc).replace(old, generator.private_namespace(spec)))  # LEAD NOTE 4: rebase
+    # LEAD NOTE 5 (certk-p1-fu): the fresh claim digest is the inspector triple of the rebased native name.
+    doc["known_unknowns"]["assumptions"][0]["claim_sha256"] = native_claim(native_for(spec))
     assert check(spec, doc, execute=synthetic(native_for(spec)))["reason_code"] == NONSTANDARD_AXIOM
 
 
@@ -236,7 +251,7 @@ def test_native_header_and_literal_variants(helper, typ):
     doc = doc_for(spec)
     doc["known_unknowns"]["assumptions"].append({
         "axiom": native_for(spec), "receipt_id": None, "minter_version": None, "strength": "bounded-checked",
-        "claim_sha256": checker._sha(checker.type_text(typ).encode()), "basis": "compiled evaluation",
+        "claim_sha256": native_claim(native_for(spec), typ), "basis": "compiled evaluation",  # LEAD NOTE 5
         "checker": "Lean 4.32.0", "subject": "calibration",
     })
     doc["known_unknowns"]["assumptions"].sort(key=lambda a: a["axiom"])

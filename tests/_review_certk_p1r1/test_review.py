@@ -222,7 +222,16 @@ def test_native_character_digest_uses_the_canonical_type(real_execute):
     header, typ = answer.split(' : ', 1)
     assert header == 'axiom ' + native, answer
     typ = ' '.join(typ.split())
-    next(a for a in doc['known_unknowns']['assumptions'] if a['axiom'] == native)['claim_sha256'] = checker._sha(typ.encode('utf-8'))
+    # LEAD NOTE 5 (certk-p1-fu): the native claim digest is the fixed inspector's triple; the printed type above
+    # stays a diagnostic only.
+    spec = base.base.bounded_spec("theorem native_zero : (Char.ofNat 34 = Char.ofNat 34) \u2227 discount 0 0 = 0",
+                                  'exact Nat.le_of_eq native_zero.2\n')
+    evidence = trusted.inspect_environment(os.environ['CERTK_REVIEW_LEAN'], text, spec,
+                                           execute=real_execute)['native_types'][native]
+    triple = {'full_name': evidence['full_name'], 'axioms': evidence['axioms'],
+              'type_expr_sha256': checker._sha(evidence['type_expr'].encode('utf-8'))}
+    next(a for a in doc['known_unknowns']['assumptions'] if a['axiom'] == native)['claim_sha256'] = checker._sha(
+        checker._canonical(triple))
     raw = text.encode('utf-8')
     result = checker.check_certificate(raw, encoded(raw, doc), lean=os.environ['CERTK_REVIEW_LEAN'], execute=real_execute, spec=base.base.bounded_spec("theorem native_zero : (Char.ofNat 34 = Char.ofNat 34) \u2227 discount 0 0 = 0", 'exact Nat.le_of_eq native_zero.2\n'))
     assert result['verdict'] == 'accepted', result

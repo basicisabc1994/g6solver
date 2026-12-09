@@ -43,6 +43,13 @@ def module_at(name, path):
     return module
 
 
+def native_golden_spec(oracle):
+    """LEAD NOTE 5 (certk-p1-fu): these fixtures copy the native golden's source, so every case name maps to the
+    native golden's generation spec (its private namespace) in the oracle."""
+    spec = oracle.spec_for('native_decide')
+    return lambda *_: spec
+
+
 @pytest.fixture
 def oracle():
     return module_at('review4_golden', GOLDEN.parent / 'test_golden.py')
@@ -182,6 +189,7 @@ def test_native_oracle_checks_current_source_control(change, lean, oracle, monke
     folder = save_case('current_' + change, text, doc, 'refused',
                        'Original proved-native ceiling defect persists; source/hash mutations also have stale native digests. Subject is not a hash input.')
     monkeypatch.setattr(oracle, 'GOLDEN', folder.parent)
+    monkeypatch.setattr(oracle, 'spec_for', native_golden_spec(oracle))  # LEAD NOTE 5
     if change == 'subject':
         oracle.test_golden_derived_digests('current_' + change)
     else:
@@ -209,12 +217,13 @@ def test_review2_native_oracle_accepts_correct_changed_digest(lean, oracle, monk
                        'Bounded native helper has an extra true conjunct. The digest is independently recomputed from Lean, and all floors and receipt assumptions hold.')
     typ, _ = checked_type(lean, folder, text, NATIVE)
     native = next(a for a in doc['known_unknowns']['assumptions'] if a['axiom'] == NATIVE)
-    native['claim_sha256'] = sha(typ.encode('utf-8'))
+    native['claim_sha256'] = sha(oracle.native_claim(text, NATIVE).encode('utf-8'))  # LEAD NOTE 5: inspector triple
     assert native['claim_sha256'] != document('native_decide')['known_unknowns']['assumptions'][0]['claim_sha256']
     save_case('review2_changed_native', text, doc, 'accepted',
               'Format dependency ceiling permits bounded native evaluation; native claim digest is the checked full-names type, all other internal hashes refreshed.')
     assert set.union(*dependencies(text, checked(lean, folder)).values()) == {a['axiom'] for a in doc['known_unknowns']['assumptions']}
     monkeypatch.setattr(oracle, 'GOLDEN', folder.parent)
+    monkeypatch.setattr(oracle, 'spec_for', native_golden_spec(oracle))  # LEAD NOTE 5
     oracle.test_golden_derived_digests('review2_changed_native')
     previous = module_at('review4_review2', ROOT / 'tests/_review_certk_p0r2/test_review.py')
     monkeypatch.setattr(previous, 'GOLDEN', folder.parent)
@@ -278,6 +287,7 @@ def test_review2_native_oracle_rejects_stale_changed_digest(lean, oracle, monkey
     save_case('review2_stale_native', text, doc, 'refused',
               'The stale native proposition digest causes replay disagreement; the row ceiling is bounded and every other internal digest has been refreshed.')
     monkeypatch.setattr(oracle, 'GOLDEN', folder.parent)
+    monkeypatch.setattr(oracle, 'spec_for', native_golden_spec(oracle))  # LEAD NOTE 5
     with pytest.raises(AssertionError):
         oracle.test_golden_derived_digests('review2_stale_native')
     previous = module_at('review4_review2_stale', ROOT / 'tests/_review_certk_p0r2/test_review.py')

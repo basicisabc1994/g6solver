@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import subprocess
 import tempfile
@@ -83,6 +84,30 @@ def native_proposition(source: str, axiom: str) -> str:
     return proposition
 
 
+def native_claim(source: str, axiom: str) -> str:
+    """LEAD NOTE 5 (certk-p1-fu): the native claim the format now pins, as canonical JSON text of
+    {full_name, type_expr_sha256, axioms}. The fixed inspector's own evidence function runs on the compiled source
+    (no spec, no printer); its SHA-256 is the claim digest."""
+    program = lean432_program()
+    with tempfile.TemporaryDirectory(prefix="certificate-native-claim-") as scratch:
+        (Path(scratch) / "Inspect.lean").write_bytes((PACKAGE / "lean/Inspect.lean").read_bytes())
+        (Path(scratch) / "Proof.lean").write_bytes(source.encode("utf-8"))
+        for module in ("Inspect", "Proof"):
+            subprocess.run([program, "-o", f"{module}.olean", f"{module}.lean"], cwd=scratch, capture_output=True,
+                           encoding="utf-8", timeout=120, check=True)
+        probe = ("import Proof\nimport Inspect\nopen Lean Meta in\nrun_meta do\n"
+                 f"  logInfo (← G6Inspect.nativeEvidence `{axiom}).compress\n")
+        (Path(scratch) / "Probe.lean").write_bytes(probe.encode("utf-8"))
+        run = subprocess.run([program, "--json", "Probe.lean"], cwd=scratch, capture_output=True, encoding="utf-8",
+                             timeout=120, check=True, env=dict(os.environ, LEAN_PATH=scratch))
+    messages, _ = parse_messages(run.stdout)
+    answer, = [m["text"] for m in messages if m["severity"] == "information"]
+    evidence = json.loads(answer)
+    return json.dumps({"full_name": evidence["full_name"], "axioms": evidence["axioms"],
+                       "type_expr_sha256": hashlib.sha256(evidence["type_expr"].encode("utf-8")).hexdigest()},
+                      sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+
+
 @pytest.mark.parametrize("case", sorted(folder.name for folder in GOLDEN.iterdir() if folder.is_dir()))
 def test_golden_derived_digests(case):
     """Catch stale internal hashes even in a fixture refused for another reason."""
@@ -111,7 +136,7 @@ def test_golden_derived_digests(case):
             assert assumption["claim_sha256"] is None, assumption["axiom"]
         else:
             if assumption["receipt_id"] is None:
-                expression = native_proposition(source, assumption["axiom"])
+                expression = native_claim(source, assumption["axiom"])  # LEAD NOTE 5: the inspector triple
             else:
                 expression = receipt_claims[assumption["axiom"].removeprefix(f"{ns}.")]
             assert assumption["claim_sha256"] == hashlib.sha256(expression.encode("utf-8")).hexdigest(), assumption["axiom"]
@@ -230,8 +255,10 @@ def test_native_assumption_has_bounded_ceiling():
     assert native["strength"] == "bounded-checked"
     assert native["receipt_id"] is None and native["minter_version"] is None
     source = (GOLDEN / "native_decide/Certificate.lean").read_text(encoding="utf-8")
-    proposition = native_proposition(source, native["axiom"])
+    proposition = native_claim(source, native["axiom"])  # LEAD NOTE 5: the inspector triple
     assert native["claim_sha256"] == hashlib.sha256(proposition.encode("utf-8")).hexdigest()
+    # LEAD NOTE 5 (ruled in): the generated sidecar records the same three digest components.
+    assert json.loads(proposition) == load("native_decide", "native_propositions.json")[native["axiom"]]
     assert "compiled evaluation" in native["basis"]
     row = next(r for r in document["known_discharged"] if r["obligation"] == "n1_model")
     assert row["strength"] == "proved" and row["evidence"]["receipt_ids"] == []

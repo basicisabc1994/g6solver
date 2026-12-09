@@ -216,6 +216,10 @@ def native_printings(lean):
         assert len(answers) == 1 and answers[0].startswith("axiom " + NATIVE + " : ")
         out[label] = answers[0].split(" : ", 1)[1]
         offset += len(query.splitlines())
+    # LEAD NOTE 5 (certk-p1-fu): the format now pins the fixed inspector's triple, not a printer rendering; it
+    # is recorded beside the printer probes as the "inspector" candidate.
+    out["inspector"] = module_at("review3_native_claim", GOLDEN.parent / "test_golden.py").native_claim(
+        source("native_decide"), NATIVE)
     (folder / "renderings.json").write_bytes(canonical({
         label: {"proposition": text, "sha256": sha(text.encode("utf-8"))} for label, text in out.items()
     }))
@@ -224,9 +228,10 @@ def native_printings(lean):
 
 def test_native_hash_matches_actual_default_printer(native_printings):
     native = next(r for r in doc("native_decide")["known_unknowns"]["assumptions"] if r["axiom"] == NATIVE)
+    # LEAD NOTE 5 (certk-p1-fu): superseded; the digest is of the fixed inspector's triple ("inspector").
     # LEAD NOTE 2026-12-08 (repair 3, ruling 1): the format pins pp.fullNames true at the root namespace,
     # whitespace collapsed to single spaces; the digest is of that rendering, not the default printer's.
-    assert native["claim_sha256"] == sha(" ".join(native_printings["full_names"].split()).encode("utf-8"))
+    assert native["claim_sha256"] == sha(" ".join(native_printings["inspector"].split()).encode("utf-8"))
 
 
 def test_native_proposition_digest_has_unambiguous_format_bytes(native_printings):
@@ -252,8 +257,9 @@ def test_native_proposition_digest_has_unambiguous_format_bytes(native_printings
     # LEAD NOTE 2026-12-08 (repair 3, ruling 1): the format now selects exactly one candidate (pp.fullNames
     # true, root namespace, whitespace collapsed); the stored digest must be that one. Other printer options
     # are not the format's bytes. The bounded control above keeps the golden's stored digest.
-    pinned = sha(" ".join(native_printings["full_names"].split()).encode("utf-8"))
-    assert "pp.fullNames" in (ROOT / "docs/design/completion_certificate_format.md").read_text(encoding="utf-8")
+    pinned = sha(" ".join(native_printings["inspector"].split()).encode("utf-8"))
+    # LEAD NOTE 5 (certk-p1-fu): the format pins the inspector's component encoding, not pp.fullNames.
+    assert "type_expr_sha256" in (ROOT / "docs/design/completion_certificate_format.md").read_text(encoding="utf-8")
     assert native["claim_sha256"] == pinned, (
         "format supplies receipt-source byte boundaries, but no byte rule for a generated native axiom; "
         "printer/context choices produce different proposition digests", candidates)
