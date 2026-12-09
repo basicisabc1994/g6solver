@@ -21,20 +21,20 @@ SPEC = {
     "namespace": "Change",
     "obligations": [
         {"name": "n1_model", "claim": "∀ t p : Nat, discount t p ≤ t"},
-        {"name": "n1_conforms", "claim": 'discount 1000 15 = 850 ∧ Observed "apply_discount(1000, 15) returned 850"'},
-        {"name": "n2_refuses", "claim": 'Observed "check 5c1e holds on artifact 9f2b"'},
-        {"name": "caller_render", "claim": 'Observed "check 77aa holds on artifact 9f2b"'},
-        {"name": "caller_export", "claim": 'Observed "caller reports.export.monthly_summary keeps its behaviour"'},
-        {"name": "calibration", "claim": 'Observed "escape bound for class py-small-patch is under the tier 1 bar"'},
+        {"name": "n1_conforms", "claim": 'discount 1000 15 = 850 ∧ Observed 1'},
+        {"name": "n2_refuses", "claim": 'Observed 2'},
+        {"name": "caller_render", "claim": 'Observed 3'},
+        {"name": "caller_export", "claim": 'Observed 4'},
+        {"name": "calibration", "claim": 'Observed 5'},
     ],
     # LEAD NOTE 2026-12-09 (certk-p1-fu ruling, part 2, after repair 2): Observed moves to the structured
     # world_predicates field (no free-text opaque); the goldens carry the generated form of the four migrated lines.
-    "world_predicates": [{"name": "Observed", "args": ["String"]}],
+    "world_predicates": [{"name": "Observed", "args": ["Nat"]}],
     "world": ["def discount (t p : Nat) : Nat := t - t * p / 100"],
     "receipts": [
         {"alias": "r_5c1e", "leaf": "tested", "proposition": "Obl.claim .n2_refuses"},
         {"alias": "r_77aa", "leaf": "tested", "proposition": "Obl.claim .caller_render"},
-        {"alias": "r_obs1", "leaf": "tested", "proposition": 'Observed "apply_discount(1000, 15) returned 850"'},
+        {"alias": "r_obs1", "leaf": "tested", "proposition": 'Observed 1'},
         {"alias": "r_cal1", "leaf": "tested", "proposition": "Obl.claim .calibration"},
     ],
     "helpers": [],
@@ -82,7 +82,7 @@ def test_generates_the_native_golden_with_its_helper_and_region():
 @pytest.mark.parametrize("change", [
     lambda s: s["obligations"][0].update(name="n1 model"),
     lambda s: s["obligations"][1].update(claim="x\ny"),
-    lambda s: s["models"][0].update(proof="by\n-- G6_CERT_MODEL_END Change.n1_model_proof\nrfl\n"),
+    lambda s: s["models"][0].update(proof="by\n-- G6_CERT_MODEL_END G6Cert.sf8a742671769a02dbb066465824c8ba626562409cc693c3541e4e5f28b5348e5.n1_model_proof\nrfl\n"),
     lambda s: s.update(namespace="Change;"),
     lambda s: s["open"].update(n1_model="noCheck"),
 ])

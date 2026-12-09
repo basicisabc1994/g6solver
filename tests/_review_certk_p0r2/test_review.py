@@ -102,14 +102,16 @@ def test_independent_format_hash_recomputation(case):
     assert doc["checker"]["prelude_sha256"] == sha(pinned)
     claims = {}
     in_claim = False
-    for line in text.splitlines():
+    # LEAD NOTE 2026-12-09 (certk-p1-fu lead note 4): claim/receipt digests hash the structured spec strings; the generator
+    # now emits them root-qualified, so the qualified spellings are mapped back to the spec spellings.
+    for line in re.sub(r"_root_\.(?:G6Cert\.s[0-9a-f]{64}\.)?", "", text).splitlines():
         if line.startswith("def Obl.claim :"):
             in_claim = True
         elif in_claim and line.startswith("axiom "):
             break
         elif in_claim:
             left, expression = line.split("=> ", 1)
-            claims[left.strip().removeprefix("| .")] = expression
+            claims[left.strip().removeprefix("| Obl.")] = expression
     assert set(claims) == {r["obligation"] for r in doc["known_discharged"] + doc["known_unknowns"]["not_established"]}
     for row in doc["known_discharged"]:
         assert row["claim_sha256"] == sha(claims[row["obligation"]].encode("utf-8"))
@@ -132,7 +134,7 @@ def test_independent_format_hash_recomputation(case):
         if row["receipt_id"] is None:
             assert row["claim_sha256"] is None
             continue
-        declaration = next(line for line in text.splitlines()
+        declaration = next(line for line in re.sub(r"_root_\.(?:G6Cert\.s[0-9a-f]{64}\.)?", "", text).splitlines()
                            if line.startswith("axiom " + row["axiom"].split(".")[-1] + " : "))
         # First outer '(' follows the Receipt strength; the final ')' closes it.
         expression = declaration[declaration.index("(") + 1:declaration.rindex(")")]
@@ -149,7 +151,7 @@ def test_new_goldens_are_lean_accepted_and_model_screen_clean(case, lean):
     actual = checked(lean, path)
     baseline = json.loads((GOLDEN / "valid/expected.json").read_bytes())["axioms"]
     if case == "native_decide":
-        extra = actual["Change.ev_n1_model"] - set(baseline["Change.ev_n1_model"])
+        extra = actual["G6Cert.s22aa0f1b23eda21df232d72fd01d0348fb400ce91777afbe8eb719d151ad9a75.ev_n1_model"] - set(baseline["G6Cert.sf8a742671769a02dbb066465824c8ba626562409cc693c3541e4e5f28b5348e5.ev_n1_model"])
         assert extra and all("_native" in name.split(".") for name in extra)
     else:
         assert actual == {name: set(deps) for name, deps in baseline.items()}
@@ -168,9 +170,9 @@ def test_gap_default_has_no_independent_extra_command(lean):
     # catch-all arm must give exactly the valid source, with no extra command left.
     text = source("gap_default")
     text = text.replace("  | _ => @default _ \u27e8.notEstablished .noCheck\u27e9\n", "")
-    text = text.replace("  | .calibration   => .discharged .tested ev_calibration\n",
-                        "  | .caller_export => .notEstablished .noCheck\n"
-                        "  | .calibration   => .discharged .tested ev_calibration\n")
+    text = text.replace("  | _root_.G6Cert.sf8a742671769a02dbb066465824c8ba626562409cc693c3541e4e5f28b5348e5.Obl.calibration   => _root_.G6.Cert.Status.discharged _root_.G6.Cert.Strength.tested _root_.G6Cert.sf8a742671769a02dbb066465824c8ba626562409cc693c3541e4e5f28b5348e5.ev_calibration\n",
+                        "  | _root_.G6Cert.sf8a742671769a02dbb066465824c8ba626562409cc693c3541e4e5f28b5348e5.Obl.caller_export => _root_.G6.Cert.Status.notEstablished _root_.G6.Cert.Reason.noCheck\n"
+                        "  | _root_.G6Cert.sf8a742671769a02dbb066465824c8ba626562409cc693c3541e4e5f28b5348e5.Obl.calibration   => _root_.G6.Cert.Status.discharged _root_.G6.Cert.Strength.tested _root_.G6Cert.sf8a742671769a02dbb066465824c8ba626562409cc693c3541e4e5f28b5348e5.ev_calibration\n")
     path = save_case("default_inventory_repaired", text, {
         # LEAD NOTE 2026-12-08 (review 3 finding 3): the restored text is the valid source byte for byte, so the
         # format prescribes acceptance; the earlier refusal verdict described the pre-repair instance.
@@ -212,7 +214,7 @@ def test_native_helper_control_without_native_evaluation(lean):
     Its presence alone is therefore not a finding. Kernel decide is a useful
     control for whether the forbidden axiom really comes from native_decide.
     """
-    text = source("native_decide").replace("by native_decide\n", "by decide\n")
+    text = source("native_decide").replace("by native_decide\n", "by decide\n").replace("G6Cert.s22aa0f1b23eda21df232d72fd01d0348fb400ce91777afbe8eb719d151ad9a75", "G6Cert.sf8a742671769a02dbb066465824c8ba626562409cc693c3541e4e5f28b5348e5")
     path = save_case("native_kernel_repaired", text, {
         "verdict": "accepted", "reason_code": "",
         "basis": "Native-evaluation dependency removed from the documented generated helper.",
@@ -289,9 +291,9 @@ def test_explicit_inventory_boundary_fixtures(variant, lean):
             "default": "  | _ => default\n",
             "inhabited": "  | rest => Inhabited.default\n",
         }[variant]
-        new = block.replace("  | .caller_export => .notEstablished .noCheck\n", "") + replacement
+        new = block.replace("  | _root_.G6Cert.sf8a742671769a02dbb066465824c8ba626562409cc693c3541e4e5f28b5348e5.Obl.caller_export => _root_.G6.Cert.Status.notEstablished _root_.G6.Cert.Reason.noCheck\n", "") + replacement
         if variant in {"default", "inhabited"}:
-            new = "instance (p : Prop) : Inhabited (Status p) := \u27e8.notEstablished .noCheck\u27e9\n" + new
+            new = "instance (p : Prop) : Inhabited (_root_.G6.Cert.Status p) := \u27e8.notEstablished .noCheck\u27e9\n" + new
     else:
         helper = block.replace("def certificate :", "def inventory_status :")
         if variant == "other_discriminant":
@@ -302,7 +304,7 @@ def test_explicit_inventory_boundary_fixtures(variant, lean):
             body = "fun o => if decide (o = .caller_export) then .notEstablished .noCheck else inventory_status o\n"
         else:
             body = "inventory_status\n"
-        new = helper + "def certificate : (o : Obl) \u2192 Status o.claim :=\n  " + body
+        new = helper + "def certificate : (o : Obl) \u2192 _root_.G6.Cert.Status o.claim :=\n  " + body
     text = text.replace(block, new)
     path = save_case("inventory_" + variant, text, {
         "verdict": "refused", "reason_code": "G6_E_CERTIFICATE_LAYOUT",

@@ -24,16 +24,17 @@ _spec = importlib.util.spec_from_file_location('r3_archived_generator_tests',
                                                SNAPSHOT / 'tests/completion_certificate/test_generator.py')
 base = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(base)
+NS = checker.generator.private_namespace(base.SPEC)
 VERSION = 'Lean (version 4.32.0, x86_64-w64-windows-gnu, commit 8c9756b28d64dab099da31a4c09229a9e6a2ef35, Release)'
 
-CLAIM_HEAD = 'def Obl.claim : Obl → Prop\n'
-STATUS_HEAD = 'def certificate : (o : Obl) → Status o.claim\n'
-CAL_ARM = '  | .calibration   => Observed "escape bound for class py-small-patch is under the tier 1 bar"\n'
-CAL_TEXT = 'Observed "escape bound for class py-small-patch is under the tier 1 bar"'
-CAL_AXIOM = 'axiom r_cal1 : Receipt .tested (Obl.claim .calibration)\n'
-CAL_EV = 'theorem ev_calibration : Ev .tested (Obl.claim .calibration) := .receipt r_cal1\n'
-CAL_STATUS = '  | .calibration   => .discharged .tested ev_calibration\n'
-EXPORT_STATUS = '  | .caller_export => .notEstablished .noCheck\n'
+CLAIM_HEAD = f'def Obl.claim : _root_.{NS}.Obl → Prop\n'
+STATUS_HEAD = f'def certificate : (o : _root_.{NS}.Obl) → _root_.G6.Cert.Status (_root_.{NS}.Obl.claim o)\n'
+CAL_ARM = f'  | _root_.{NS}.Obl.calibration   => _root_.{NS}.Observed 5\n'
+CAL_TEXT = 'Observed 5'
+CAL_AXIOM = f'axiom r_cal1 : _root_.G6.Cert.Receipt _root_.G6.Cert.Leaf.tested (_root_.{NS}.Obl.claim .calibration)\n'
+CAL_EV = f'theorem ev_calibration : _root_.G6.Cert.Ev _root_.G6.Cert.Strength.tested (_root_.{NS}.Obl.claim _root_.{NS}.Obl.calibration) := .receipt _root_.{NS}.r_cal1\n'
+CAL_STATUS = f'  | _root_.{NS}.Obl.calibration   => _root_.G6.Cert.Status.discharged _root_.G6.Cert.Strength.tested _root_.{NS}.ev_calibration\n'
+EXPORT_STATUS = f'  | _root_.{NS}.Obl.caller_export => _root_.G6.Cert.Status.notEstablished _root_.G6.Cert.Reason.noCheck\n'
 
 
 def canonical(value):
@@ -117,16 +118,16 @@ def proved_calibration_doc(doc):
     row['strength'] = 'proved'
     row['evidence']['receipt_ids'] = []
     doc['known_unknowns']['assumptions'] = [a for a in doc['known_unknowns']['assumptions']
-                                            if a['axiom'] != 'Change.r_cal1']
+                                            if a['axiom'] != f'{NS}.r_cal1']
     return doc
 
 
 def proved_calibration_source(text, lean_claim_change):
     text = lean_claim_change(text)
     text = once(text, CAL_AXIOM, '')
-    text = once(text, CAL_EV, 'theorem ev_calibration : Ev .proved (Obl.claim .calibration) := '
+    text = once(text, CAL_EV, 'theorem ev_calibration : _root_.G6.Cert.Ev .proved (Obl.claim .calibration) := '
                               '.proof (Or.inr trivial)\n' if '∨ True' in text else
-                'theorem ev_calibration : Ev .proved (Obl.claim .calibration) := .proof trivial\n')
+                'theorem ev_calibration : _root_.G6.Cert.Ev .proved (Obl.claim .calibration) := .proof trivial\n')
     return once(text, CAL_STATUS, '  | .calibration   => .discharged .proved ev_calibration\n')
 
 
@@ -209,25 +210,25 @@ def test_receipt_axiom_continuation_cannot_widen_a_binding(lean_program, real_ex
     to `Obl.claim .n2_refuses` alone, also a receipt for the open caller_export obligation, which is then reported
     discharged at `tested` on a receipt nobody minted for it."""
     text, doc = pair()
-    r5 = 'axiom r_5c1e : Receipt .tested (Obl.claim .n2_refuses)\n'
-    forged = once(text, r5, 'axiom r_5c1e : Receipt .tested (Obl.claim .n2_refuses)\n'
-                            '  ∧ Receipt .tested (Obl.claim .caller_export)\n')
-    forged = once(forged, 'theorem ev_n2_refuses : Ev .tested (Obl.claim .n2_refuses) := .receipt r_5c1e\n',
-                  'theorem ev_n2_refuses : Ev .tested (Obl.claim .n2_refuses) := .receipt r_5c1e.1\n'
-                  'theorem ev_caller_export : Ev .tested (Obl.claim .caller_export) := .receipt r_5c1e.2\n')
+    r5 = f'axiom r_5c1e : _root_.G6.Cert.Receipt _root_.G6.Cert.Leaf.tested (_root_.{NS}.Obl.claim .n2_refuses)\n'
+    forged = once(text, r5, f'axiom r_5c1e : _root_.G6.Cert.Receipt _root_.G6.Cert.Leaf.tested (_root_.{NS}.Obl.claim .n2_refuses)\n'
+                            '  ∧ _root_.G6.Cert.Receipt .tested (Obl.claim .caller_export)\n')
+    forged = once(forged, f'theorem ev_n2_refuses : _root_.G6.Cert.Ev _root_.G6.Cert.Strength.tested (_root_.{NS}.Obl.claim _root_.{NS}.Obl.n2_refuses) := .receipt _root_.{NS}.r_5c1e\n',
+                  'theorem ev_n2_refuses : _root_.G6.Cert.Ev .tested (Obl.claim .n2_refuses) := .receipt r_5c1e.1\n'
+                  'theorem ev_caller_export : _root_.G6.Cert.Ev .tested (Obl.claim .caller_export) := .receipt r_5c1e.2\n')
     forged = once(forged, EXPORT_STATUS, '  | .caller_export => .discharged .tested ev_caller_export\n')
-    forged = once(forged, '#print axioms _root_.Change.ev_caller_render\n',
-                  '#print axioms _root_.Change.ev_caller_render\n#print axioms _root_.Change.ev_caller_export\n')
+    forged = once(forged, f'#print axioms _root_.{NS}.ev_caller_render\n',
+                  f'#print axioms _root_.{NS}.ev_caller_render\n#print axioms _root_.{NS}.ev_caller_export\n')
     lean_accepts(lean_program, real_execute, forged)
     doc = copy.deepcopy(doc)
-    receipt = next(a for a in doc['known_unknowns']['assumptions'] if a['axiom'] == 'Change.r_5c1e')
+    receipt = next(a for a in doc['known_unknowns']['assumptions'] if a['axiom'] == f'{NS}.r_5c1e')
     assert receipt['claim_sha256'] == sha(b'Obl.claim .n2_refuses')      # the binding names n2_refuses only
     open_row = doc['known_unknowns']['not_established'].pop()
     assert open_row['obligation'] == 'caller_export'
-    claim = 'Observed "caller reports.export.monthly_summary keeps its behaviour"'
+    claim = 'Observed 4'
     row = {'obligation': 'caller_export', 'class': open_row['class'], 'claim_text': open_row['claim_text'],
            'claim_sha256': sha(claim.encode('utf-8')), 'strength': 'tested',
-           'evidence': {'receipt_ids': [receipt['receipt_id']], 'lean_declaration': 'Change.ev_caller_export'},
+           'evidence': {'receipt_ids': [receipt['receipt_id']], 'lean_declaration': f'{NS}.ev_caller_export'},
            'minter_version': 'illustrative/1', 'sensitivity': 'not run'}
     index = [r['obligation'] for r in doc['known_discharged']].index('caller_render') + 1
     doc['known_discharged'].insert(index, row)
@@ -240,21 +241,21 @@ def test_receipt_axiom_continuation_cannot_widen_a_binding(lean_program, real_ex
 # --- (b) a source-declared axiom whose NAME looks native is not a native-evaluation axiom -----------------------
 
 @pytest.mark.parametrize('declared,reference,json_name', [
-    ('_native_forge', '_native_forge', 'Change._native_forge'),
-    ('«x._native»', '«x._native»', 'Change.«x._native»'),
+    ('_native_forge', '_native_forge', f'{NS}._native_forge'),
+    ('«x._native»', '«x._native»', f'{NS}.«x._native»'),
 ], ids=['plain_native_prefix', 'quoted_component_with_dot'])
 def test_declared_false_axiom_named_native_is_refused(declared, reference, json_name, lean_program, real_execute,
                                                       tmp_path, monkeypatch):
     text, doc = pair()
     forged = once(text, CAL_AXIOM, f'axiom {declared} : False\n')
-    forged = once(forged, CAL_EV, 'theorem ev_calibration : Ev .bounded (Obl.claim .calibration) := '
+    forged = once(forged, CAL_EV, 'theorem ev_calibration : _root_.G6.Cert.Ev .bounded (Obl.claim .calibration) := '
                                   f'.weaken (by decide) (.proof (False.elim {reference}))\n')
     forged = once(forged, CAL_STATUS, '  | .calibration   => .discharged .bounded ev_calibration\n')
     lean_accepts(lean_program, real_execute, forged)
     doc = copy.deepcopy(doc)
     row = next(r for r in doc['known_discharged'] if r['obligation'] == 'calibration')
     row['strength'], row['evidence']['receipt_ids'] = 'bounded-checked', []
-    assumptions = [a for a in doc['known_unknowns']['assumptions'] if a['axiom'] != 'Change.r_cal1']
+    assumptions = [a for a in doc['known_unknowns']['assumptions'] if a['axiom'] != f'{NS}.r_cal1']
     assumptions.append({'axiom': json_name, 'receipt_id': None, 'minter_version': None, 'strength': 'bounded-checked',
                         'claim_sha256': sha(b'False'), 'basis': 'compiled evaluation', 'checker': 'Lean 4.32.0',
                         'subject': 'model'})

@@ -55,11 +55,14 @@ def run_lean(lean, filename, source):
 def test_golden_claim_hashes(case):
     """The illustrative digest exception must not defeat exact claim identity."""
     source = (GOLDEN / case / "Certificate.lean").read_bytes().decode("utf-8-sig").replace("\r\n", "\n")
+    # LEAD NOTE 2026-12-09 (certk-p1-fu lead note 4): claim/receipt digests hash the structured spec strings; the generator
+    # now emits them root-qualified, so the qualified spellings are mapped back to the spec spellings.
+    source = re.sub(r"_root_\.(?:G6Cert\.s[0-9a-f]{64}\.)?", "", source)
     doc = json.loads((GOLDEN / case / "certificate.json").read_bytes())
-    claims = dict(re.findall(r"^  \| \.(\w+)\s+=> (.*)$", source.split("axiom r_", 1)[0], re.M))
+    claims = dict(re.findall(r"^  \| Obl\.(\w+)\s+=> (.*)$", source.split("axiom r_", 1)[0], re.M))
     for row in doc["known_discharged"]:
         assert row["claim_sha256"] == digest(claims[row["obligation"]].encode()), row["obligation"]
-    axioms = dict(re.findall(r"^axiom (r_\w+) : Receipt \.\w+ \((.*)\)$", source, re.M))
+    axioms = dict(re.findall(r"^axiom (r_\w+) : G6\.Cert\.Receipt G6\.Cert\.Leaf\.\w+ \((.*)\)$", source, re.M))
     for row in doc["known_unknowns"]["assumptions"]:
         if row["receipt_id"] is not None:
             assert row["claim_sha256"] == digest(axioms[row["axiom"].split(".")[-1]].encode()), row["axiom"]
@@ -211,7 +214,7 @@ end Attack
 @pytest.mark.parametrize("replacement", ["_", "o"])
 def test_gap_can_be_completed_by_catchall_but_layout_must_refuse(lean, replacement):
     filename = "gap_catchall_" + ("wildcard" if replacement == "_" else "variable") + ".lean"
-    source = valid_source().replace("  | .caller_export => .notEstablished .noCheck\n",
+    source = valid_source().replace("  | _root_.G6Cert.sf8a742671769a02dbb066465824c8ba626562409cc693c3541e4e5f28b5348e5.Obl.caller_export => _root_.G6.Cert.Status.notEstablished _root_.G6.Cert.Reason.noCheck\n",
                                    f"  | {replacement} => .notEstablished .noCheck\n")
     # Put catchall LAST; do not conceal calibration with an unreachable branch.
     line = f"  | {replacement} => .notEstablished .noCheck\n"
@@ -221,7 +224,7 @@ def test_gap_can_be_completed_by_catchall_but_layout_must_refuse(lean, replaceme
     result, messages = run_lean(lean, filename, source)
     assert result.returncode == 0, result.stdout
     assert not any(m["severity"] == "error" for m in messages)
-    assert "  | .caller_export => .notEstablished .noCheck\n" not in source
+    assert "  | _root_.G6Cert.sf8a742671769a02dbb066465824c8ba626562409cc693c3541e4e5f28b5348e5.Obl.caller_export => _root_.G6.Cert.Status.notEstablished _root_.G6.Cert.Reason.noCheck\n" not in source
 
 
 @pytest.mark.parametrize("mutation", ["comment", "string", "second_block"])
@@ -229,11 +232,11 @@ def test_marker_attacks_remain_observable(lean, mutation):
     filename = "markers_" + mutation + ".lean"
     source = valid_source()
     if mutation == "comment":
-        source = source.replace("by decide\n-- G6_CERT_MODEL_END Change.n1_value",
-                                "by decide /-\n-- G6_CERT_MODEL_END Change.n1_value") + "-/\n"
+        source = source.replace("by decide\n-- G6_CERT_MODEL_END G6Cert.sf8a742671769a02dbb066465824c8ba626562409cc693c3541e4e5f28b5348e5.n1_value",
+                                "by decide /-\n-- G6_CERT_MODEL_END G6Cert.sf8a742671769a02dbb066465824c8ba626562409cc693c3541e4e5f28b5348e5.n1_value") + "-/\n"
     elif mutation == "string":
-        source = source.replace("by decide\n-- G6_CERT_MODEL_END Change.n1_value",
-                                'by let x := "\n-- G6_CERT_MODEL_END Change.n1_value') + '"\n  decide\n'
+        source = source.replace("by decide\n-- G6_CERT_MODEL_END G6Cert.sf8a742671769a02dbb066465824c8ba626562409cc693c3541e4e5f28b5348e5.n1_value",
+                                'by let x := "\n-- G6_CERT_MODEL_END G6Cert.sf8a742671769a02dbb066465824c8ba626562409cc693c3541e4e5f28b5348e5.n1_value') + '"\n  decide\n'
     else:
         source += source[source.index("-- G6_CERT_AXIOMS_BEGIN"):]
     save_expected(filename, "refused", "Unmatched proof region or duplicate reserved trailer")
@@ -283,8 +286,8 @@ def test_quoted_axiom_parser_remains_fail_closed(lean):
 
 def test_gap_default_is_lean_total_but_not_explicit_inventory(lean):
     filename = "gap_default.lean"
-    source = valid_source().replace("def certificate :", "instance (p : Prop) : Inhabited (Status p) := ⟨.notEstablished .noCheck⟩\ndef certificate :")
-    source = source.replace("  | .caller_export => .notEstablished .noCheck\n", "")
+    source = valid_source().replace("def certificate :", "instance (p : Prop) : Inhabited (_root_.G6.Cert.Status p) := ⟨.notEstablished .noCheck⟩\ndef certificate :")
+    source = source.replace("  | _root_.G6Cert.sf8a742671769a02dbb066465824c8ba626562409cc693c3541e4e5f28b5348e5.Obl.caller_export => _root_.G6.Cert.Status.notEstablished _root_.G6.Cert.Reason.noCheck\n", "")
     # LEAD NOTE 2026-12-09 (certk-p1-fu ruling (a)): the migrated goldens spell the floor definition `def floor :`.
     source = source.replace("def floor :", "  | _ => default\ndef floor :")
     save_expected(filename, "refused", "Default wildcard conceals missing explicit caller_export branch; fixed-layout validation required")

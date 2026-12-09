@@ -26,9 +26,9 @@ PRELUDE = ROOT / "src/g6/completion_certificate/lean/Prelude.lean"
 FORMAT = ROOT / "docs/design/completion_certificate_format.md"
 CASES = sorted(p.name for p in GOLDEN.iterdir() if p.is_dir())
 FIELDS = ("known_discharged", "known_unknowns", "unknown_unknowns", "tier", "completion_state")
-NATIVE = "Change.native_zero._native.native_decide.ax_1_1"
+NATIVE = "G6Cert.s22aa0f1b23eda21df232d72fd01d0348fb400ce91777afbe8eb719d151ad9a75.native_zero._native.native_decide.ax_1_1"
 DEFAULT_ARM = "  | _ => @default _ \u27e8.notEstablished .noCheck\u27e9\n"
-OPEN_ARM = "  | .caller_export => .notEstablished .noCheck\n"
+OPEN_ARM = "  | _root_.G6Cert.sf8a742671769a02dbb066465824c8ba626562409cc693c3541e4e5f28b5348e5.Obl.caller_export => _root_.G6.Cert.Status.notEstablished _root_.G6.Cert.Reason.noCheck\n"
 
 
 def canonical(value):
@@ -110,13 +110,16 @@ def test_independent_internal_hashes(case):
     assert document["checker"]["prelude_sha256"] == sha(PRELUDE.read_bytes())
     text = source(case)
     assert text.startswith(PRELUDE.read_bytes().decode("utf-8") + "\n")
+    # LEAD NOTE 2026-12-09 (certk-p1-fu lead note 4): claim/receipt digests hash the structured spec strings; the generator
+    # now emits them root-qualified, so the qualified spellings are mapped back to the spec spellings.
+    text = re.sub(r"_root_\.(?:G6Cert\.s[0-9a-f]{64}\.)?", "", text)
     branches = text.split("def Obl.claim :", 1)[1].split("axiom r_", 1)[0]
-    claims = dict(re.findall(r"^  \| \.(\w+)\s+=> (.*)$", branches, re.M))
+    claims = dict(re.findall(r"^  \| Obl\.(\w+)\s+=> (.*)$", branches, re.M))
     assert set(claims) == {r["obligation"] for r in document["known_discharged"] +
                           document["known_unknowns"]["not_established"]}
     for row in document["known_discharged"]:
         assert row["claim_sha256"] == sha(claims[row["obligation"]].encode("utf-8"))
-    receipts = dict(re.findall(r"^axiom (r_\w+) : Receipt \.\w+ \((.*)\)$", text, re.M))
+    receipts = dict(re.findall(r"^axiom (r_\w+) : G6\.Cert\.Receipt G6\.Cert\.Leaf\.\w+ \((.*)\)$", text, re.M))
     for row in document["known_unknowns"]["assumptions"]:
         if row["receipt_id"] is not None:
             assert row["claim_sha256"] == sha(receipts[row["axiom"].split(".")[-1]].encode("utf-8"))
@@ -147,7 +150,7 @@ def test_default_inventory_rule_is_about_the_pattern(variant, lean):
         "wildcard_value": "  | _ => .notEstablished .noCheck\n",
         "wildcard_default": DEFAULT_ARM,
         "variable_default": DEFAULT_ARM.replace("| _ =>", "| rest =>"),
-        "explicit_default": DEFAULT_ARM.replace("| _ =>", "| .caller_export =>"),
+        "explicit_default": DEFAULT_ARM.replace("| _ =>", "| _root_.G6Cert.sf8a742671769a02dbb066465824c8ba626562409cc693c3541e4e5f28b5348e5.Obl.caller_export =>"),
     }
     text = text.replace(DEFAULT_ARM, arms[variant])
     accepted = variant == "explicit_default"
@@ -158,7 +161,7 @@ def test_default_inventory_rule_is_about_the_pattern(variant, lean):
     assert code == 0 and not any(m["severity"] == "error" for m in messages)
     # LEAD NOTE 2026-12-09 (certk-p1-fu ruling (a)): the migrated goldens spell the floor definition `def floor :`.
     block = text.split("def certificate :", 1)[1].split("def floor :", 1)[0]
-    constructors = re.findall(r"^  \| \.(\w+)\s*=>", block, re.M)
+    constructors = re.findall(r"^  \| _root_\.G6Cert\.sf8a742671769a02dbb066465824c8ba626562409cc693c3541e4e5f28b5348e5\.Obl\.(\w+)\s*=>", block, re.M)
     inventory = re.search(r"inductive Obl where\n  \| (.*?)\n", text).group(1).split(" | ")
     assert (set(constructors) == set(inventory)) == accepted
     assert dependencies(text, messages) == {
@@ -168,8 +171,8 @@ def test_default_inventory_rule_is_about_the_pattern(variant, lean):
 
 def test_gap_default_repair_equals_valid_bytes():
     repaired = source("gap_default").replace(DEFAULT_ARM, "").replace(
-        "  | .calibration   => .discharged .tested ev_calibration\n",
-        OPEN_ARM + "  | .calibration   => .discharged .tested ev_calibration\n")
+        "  | _root_.G6Cert.sf8a742671769a02dbb066465824c8ba626562409cc693c3541e4e5f28b5348e5.Obl.calibration   => _root_.G6.Cert.Status.discharged _root_.G6.Cert.Strength.tested _root_.G6Cert.sf8a742671769a02dbb066465824c8ba626562409cc693c3541e4e5f28b5348e5.ev_calibration\n",
+        OPEN_ARM + "  | _root_.G6Cert.sf8a742671769a02dbb066465824c8ba626562409cc693c3541e4e5f28b5348e5.Obl.calibration   => _root_.G6.Cert.Status.discharged _root_.G6.Cert.Strength.tested _root_.G6Cert.sf8a742671769a02dbb066465824c8ba626562409cc693c3541e4e5f28b5348e5.ev_calibration\n")
     assert repaired == source("valid")
     assert rehash(doc("gap_default"), repaired.encode("utf-8")) == doc("valid")
 
@@ -196,7 +199,7 @@ def native_printings(lean):
         "full_names": f"set_option pp.fullNames true in\n#print {NATIVE}",
         "explicit": f"set_option pp.explicit true in\n#print {NATIVE}",
         "universes": f"set_option pp.universes true in\n#print {NATIVE}",
-        "namespace": f"namespace Change\n#print {NATIVE}\nend Change",
+        "namespace": f"namespace G6Cert.s22aa0f1b23eda21df232d72fd01d0348fb400ce91777afbe8eb719d151ad9a75\n#print {NATIVE}\nend G6Cert.s22aa0f1b23eda21df232d72fd01d0348fb400ce91777afbe8eb719d151ad9a75",
         "narrow": f"set_option format.width 20 in\n#print {NATIVE}",
     }
     suffix = "\n".join(queries.values()) + "\n"
@@ -235,9 +238,9 @@ def test_native_proposition_digest_has_unambiguous_format_bytes(native_printings
     evidence is allowed, so a valid bounded fixture needs a unique encoding.
     """
     text = source("native_decide").replace(
-        "theorem ev_n1_model : Ev .proved (Obl.claim .n1_model) := .proof n1_model_proof",
-        "theorem ev_n1_model : Ev .bounded (Obl.claim .n1_model) := .weaken (by decide) (.proof n1_model_proof)",
-    ).replace("=> .discharged .proved ev_n1_model", "=> .discharged .bounded ev_n1_model")
+        "theorem ev_n1_model : _root_.G6.Cert.Ev _root_.G6.Cert.Strength.proved (_root_.G6Cert.s22aa0f1b23eda21df232d72fd01d0348fb400ce91777afbe8eb719d151ad9a75.Obl.claim _root_.G6Cert.s22aa0f1b23eda21df232d72fd01d0348fb400ce91777afbe8eb719d151ad9a75.Obl.n1_model) := .proof _root_.G6Cert.s22aa0f1b23eda21df232d72fd01d0348fb400ce91777afbe8eb719d151ad9a75.n1_model_proof",
+        "theorem ev_n1_model : _root_.G6.Cert.Ev _root_.G6.Cert.Strength.bounded (_root_.G6Cert.s22aa0f1b23eda21df232d72fd01d0348fb400ce91777afbe8eb719d151ad9a75.Obl.claim _root_.G6Cert.s22aa0f1b23eda21df232d72fd01d0348fb400ce91777afbe8eb719d151ad9a75.Obl.n1_model) := .weaken (by decide) (.proof _root_.G6Cert.s22aa0f1b23eda21df232d72fd01d0348fb400ce91777afbe8eb719d151ad9a75.n1_model_proof)",
+    ).replace("=> _root_.G6.Cert.Status.discharged _root_.G6.Cert.Strength.proved _root_.G6Cert.s22aa0f1b23eda21df232d72fd01d0348fb400ce91777afbe8eb719d151ad9a75.ev_n1_model", "=> _root_.G6.Cert.Status.discharged _root_.G6.Cert.Strength.bounded _root_.G6Cert.s22aa0f1b23eda21df232d72fd01d0348fb400ce91777afbe8eb719d151ad9a75.ev_n1_model")
     document = doc("native_decide")
     document["known_discharged"][0]["strength"] = "bounded-checked"
     save_case("native_bounded_control", text, document, "accepted", "",
@@ -258,9 +261,9 @@ def test_native_proposition_digest_has_unambiguous_format_bytes(native_printings
 
 def test_native_bounded_control_compiles_and_matches_declared_ceiling(lean):
     text = source("native_decide").replace(
-        "theorem ev_n1_model : Ev .proved (Obl.claim .n1_model) := .proof n1_model_proof",
-        "theorem ev_n1_model : Ev .bounded (Obl.claim .n1_model) := .weaken (by decide) (.proof n1_model_proof)",
-    ).replace("=> .discharged .proved ev_n1_model", "=> .discharged .bounded ev_n1_model")
+        "theorem ev_n1_model : _root_.G6.Cert.Ev _root_.G6.Cert.Strength.proved (_root_.G6Cert.s22aa0f1b23eda21df232d72fd01d0348fb400ce91777afbe8eb719d151ad9a75.Obl.claim _root_.G6Cert.s22aa0f1b23eda21df232d72fd01d0348fb400ce91777afbe8eb719d151ad9a75.Obl.n1_model) := .proof _root_.G6Cert.s22aa0f1b23eda21df232d72fd01d0348fb400ce91777afbe8eb719d151ad9a75.n1_model_proof",
+        "theorem ev_n1_model : _root_.G6.Cert.Ev _root_.G6.Cert.Strength.bounded (_root_.G6Cert.s22aa0f1b23eda21df232d72fd01d0348fb400ce91777afbe8eb719d151ad9a75.Obl.claim _root_.G6Cert.s22aa0f1b23eda21df232d72fd01d0348fb400ce91777afbe8eb719d151ad9a75.Obl.n1_model) := .weaken (by decide) (.proof _root_.G6Cert.s22aa0f1b23eda21df232d72fd01d0348fb400ce91777afbe8eb719d151ad9a75.n1_model_proof)",
+    ).replace("=> _root_.G6.Cert.Status.discharged _root_.G6.Cert.Strength.proved _root_.G6Cert.s22aa0f1b23eda21df232d72fd01d0348fb400ce91777afbe8eb719d151ad9a75.ev_n1_model", "=> _root_.G6.Cert.Status.discharged _root_.G6.Cert.Strength.bounded _root_.G6Cert.s22aa0f1b23eda21df232d72fd01d0348fb400ce91777afbe8eb719d151ad9a75.ev_n1_model")
     document = doc("native_decide")
     document["known_discharged"][0]["strength"] = "bounded-checked"
     folder = save_case("native_bounded_control", text, document, "accepted", "",
@@ -268,7 +271,7 @@ def test_native_bounded_control_compiles_and_matches_declared_ceiling(lean):
     code, messages = checked(lean, folder)
     assert code == 0 and not any(m["severity"] == "error" for m in messages)
     found = dependencies(text, messages)
-    assert NATIVE in found["Change.ev_n1_model"]
+    assert NATIVE in found["G6Cert.s22aa0f1b23eda21df232d72fd01d0348fb400ce91777afbe8eb719d151ad9a75.ev_n1_model"]
     assert set.union(*found.values()) == {r["axiom"] for r in document["known_unknowns"]["assumptions"]}
     assert document["known_discharged"][0]["strength"] == "bounded-checked"
 
@@ -276,9 +279,9 @@ def test_native_bounded_control_compiles_and_matches_declared_ceiling(lean):
 def test_native_hash_guard_recomputes_changed_helper_type(lean, monkeypatch):
     """Both repaired oracles miss a changed native proposition with a stale hash."""
     text = source("native_decide").replace(
-        "theorem native_zero : discount 0 0 = 0 := by native_decide",
-        "theorem native_zero : True \u2227 discount 0 0 = 0 := by native_decide",
-    ).replace("exact Nat.le_of_eq native_zero\n", "exact Nat.le_of_eq native_zero.2\n")
+        "theorem native_zero : _root_.G6Cert.s22aa0f1b23eda21df232d72fd01d0348fb400ce91777afbe8eb719d151ad9a75.discount 0 0 = 0 := by native_decide",
+        "theorem native_zero : True \u2227 _root_.G6Cert.s22aa0f1b23eda21df232d72fd01d0348fb400ce91777afbe8eb719d151ad9a75.discount 0 0 = 0 := by native_decide",
+    ).replace("exact _root_.Nat.le_of_eq _root_.G6Cert.s22aa0f1b23eda21df232d72fd01d0348fb400ce91777afbe8eb719d151ad9a75.native_zero\n", "exact _root_.Nat.le_of_eq _root_.G6Cert.s22aa0f1b23eda21df232d72fd01d0348fb400ce91777afbe8eb719d151ad9a75.native_zero.2\n")
     corpus = HERE / "fixtures/native_stale_proposition_hash"
     for case in CASES:
         target = corpus / case
@@ -301,9 +304,9 @@ def test_native_hash_guard_recomputes_changed_helper_type(lean, monkeypatch):
     (folder / "certificate.json").write_bytes(canonical(rehash(mutated, text.encode("utf-8"))))
     assert sha(printed.encode("utf-8")) != native["claim_sha256"]
     bounded_text = text.replace(
-        "theorem ev_n1_model : Ev .proved (Obl.claim .n1_model) := .proof n1_model_proof",
-        "theorem ev_n1_model : Ev .bounded (Obl.claim .n1_model) := .weaken (by decide) (.proof n1_model_proof)",
-    ).replace("=> .discharged .proved ev_n1_model", "=> .discharged .bounded ev_n1_model")
+        "theorem ev_n1_model : _root_.G6.Cert.Ev _root_.G6.Cert.Strength.proved (_root_.G6Cert.s22aa0f1b23eda21df232d72fd01d0348fb400ce91777afbe8eb719d151ad9a75.Obl.claim _root_.G6Cert.s22aa0f1b23eda21df232d72fd01d0348fb400ce91777afbe8eb719d151ad9a75.Obl.n1_model) := .proof _root_.G6Cert.s22aa0f1b23eda21df232d72fd01d0348fb400ce91777afbe8eb719d151ad9a75.n1_model_proof",
+        "theorem ev_n1_model : _root_.G6.Cert.Ev _root_.G6.Cert.Strength.bounded (_root_.G6Cert.s22aa0f1b23eda21df232d72fd01d0348fb400ce91777afbe8eb719d151ad9a75.Obl.claim _root_.G6Cert.s22aa0f1b23eda21df232d72fd01d0348fb400ce91777afbe8eb719d151ad9a75.Obl.n1_model) := .weaken (by decide) (.proof _root_.G6Cert.s22aa0f1b23eda21df232d72fd01d0348fb400ce91777afbe8eb719d151ad9a75.n1_model_proof)",
+    ).replace("=> _root_.G6.Cert.Status.discharged _root_.G6.Cert.Strength.proved _root_.G6Cert.s22aa0f1b23eda21df232d72fd01d0348fb400ce91777afbe8eb719d151ad9a75.ev_n1_model", "=> _root_.G6.Cert.Status.discharged _root_.G6.Cert.Strength.bounded _root_.G6Cert.s22aa0f1b23eda21df232d72fd01d0348fb400ce91777afbe8eb719d151ad9a75.ev_n1_model")
     bounded_doc = copy.deepcopy(mutated)
     bounded_doc["known_discharged"][0]["strength"] = "bounded-checked"
     bounded_folder = save_case("native_stale_bounded_control", bounded_text, bounded_doc,

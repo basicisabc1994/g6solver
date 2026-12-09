@@ -15,7 +15,7 @@ from g6.lean.runner import find_lean
 
 GOLDEN = Path(__file__).parent / "golden"
 FIELDS = ("known_discharged", "known_unknowns", "unknown_unknowns", "tier", "completion_state")
-NATIVE = "Change.native_zero._native.native_decide.ax_1_1"
+NATIVE = "G6Cert.s22aa0f1b23eda21df232d72fd01d0348fb400ce91777afbe8eb719d151ad9a75.native_zero._native.native_decide.ax_1_1"
 BYTE_CASES = {"non_canonical_bytes", "non_canonical_bytes_bom"}
 
 
@@ -253,8 +253,8 @@ def test_native_string_whitespace_is_kept(lean, tmp_path):
 
 
 @pytest.mark.parametrize("mutation, code", [
-    (("#print axioms _root_.Change.tier1_ok\n", "#print axioms _root_.Change.ok\n"), "G6_E_CERTIFICATE_LAYOUT"),
-    (("-- G6_CERT_MODEL_END Change.n1_value\n", "-- G6_CERT_MODEL_END Change.n1_other\n"), "G6_E_CERTIFICATE_LAYOUT"),
+    (("#print axioms _root_.G6Cert.sf8a742671769a02dbb066465824c8ba626562409cc693c3541e4e5f28b5348e5.tier1_ok\n", "#print axioms _root_.G6Cert.sf8a742671769a02dbb066465824c8ba626562409cc693c3541e4e5f28b5348e5.ok\n"), "G6_E_CERTIFICATE_LAYOUT"),
+    (("-- G6_CERT_MODEL_END G6Cert.sf8a742671769a02dbb066465824c8ba626562409cc693c3541e4e5f28b5348e5.n1_value\n", "-- G6_CERT_MODEL_END G6Cert.sf8a742671769a02dbb066465824c8ba626562409cc693c3541e4e5f28b5348e5.n1_other\n"), "G6_E_CERTIFICATE_LAYOUT"),
     (("by decide\n-- G6_CERT_MODEL_END", "by sorry\n-- G6_CERT_MODEL_END"), "G6_E_LEAN_SORRY"),
     (("def discount", "import Lean\ndef discount"), "G6_E_LEAN_IMPORT_REFUSED"),
 ])

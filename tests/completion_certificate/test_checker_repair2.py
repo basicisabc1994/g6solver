@@ -8,7 +8,7 @@ import pytest
 
 from g6.completion_certificate import checker
 from g6.lean.lean_output import parse_axioms, parse_version_flag
-from tests.completion_certificate.test_checker_repair1 import encoded, pair, synthetic
+from tests.completion_certificate.test_checker_repair1 import NS, encoded, pair, synthetic
 from tests.completion_certificate.test_generator import SPEC  # LEAD NOTE 2026-12-09 (certk r3, ruling 1): the spec is mandatory
 
 VERSION = "Lean (version 4.32.0, x86_64-w64-windows-gnu, commit 1234, Release)"
@@ -72,11 +72,11 @@ def test_distinct_quoted_names_do_not_become_duplicate_axioms():
 @pytest.mark.parametrize("fault", ["duplicate", "missing", "reordered", "extra"])
 def test_claim_arm_inventory_refused_before_lean(fault):
     raw, doc = pair()
-    head = "def Obl.claim : Obl \u2192 Prop\n".encode()
+    head = f"def Obl.claim : _root_.{NS}.Obl \u2192 Prop\n".encode()
     before, block = raw.split(head, 1)
     arms, after = block.split(b"axiom r_", 1)
     lines = arms.splitlines(keepends=True)
-    assert len(lines) == 6 and all(line.startswith(b"  | .") for line in lines)
+    assert len(lines) == 6 and all(line.startswith(b"  | _root_.") for line in lines)
     if fault == "duplicate":
         lines.insert(1, lines[0])
     elif fault == "missing":

@@ -17,7 +17,7 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 GOLDEN = ROOT / 'tests/completion_certificate/golden'
 FIELDS = ('known_discharged', 'known_unknowns', 'unknown_unknowns', 'tier', 'completion_state')
-NATIVE = 'Change.native_zero._native.native_decide.ax_1_1'
+NATIVE = 'G6Cert.s22aa0f1b23eda21df232d72fd01d0348fb400ce91777afbe8eb719d151ad9a75.native_zero._native.native_decide.ax_1_1'
 
 
 def canonical(value):
@@ -107,9 +107,9 @@ def checked_type(program, folder, text, name):
 
 def bounded_pair():
     text = source('native_decide').replace(
-        'theorem ev_n1_model : Ev .proved (Obl.claim .n1_model) := .proof n1_model_proof',
-        'theorem ev_n1_model : Ev .bounded (Obl.claim .n1_model) := .weaken (by decide) (.proof n1_model_proof)',
-    ).replace('=> .discharged .proved ev_n1_model', '=> .discharged .bounded ev_n1_model')
+        'theorem ev_n1_model : _root_.G6.Cert.Ev _root_.G6.Cert.Strength.proved (_root_.G6Cert.s22aa0f1b23eda21df232d72fd01d0348fb400ce91777afbe8eb719d151ad9a75.Obl.claim _root_.G6Cert.s22aa0f1b23eda21df232d72fd01d0348fb400ce91777afbe8eb719d151ad9a75.Obl.n1_model) := .proof _root_.G6Cert.s22aa0f1b23eda21df232d72fd01d0348fb400ce91777afbe8eb719d151ad9a75.n1_model_proof',
+        'theorem ev_n1_model : _root_.G6.Cert.Ev _root_.G6.Cert.Strength.bounded (_root_.G6Cert.s22aa0f1b23eda21df232d72fd01d0348fb400ce91777afbe8eb719d151ad9a75.Obl.claim _root_.G6Cert.s22aa0f1b23eda21df232d72fd01d0348fb400ce91777afbe8eb719d151ad9a75.Obl.n1_model) := .weaken (by decide) (.proof _root_.G6Cert.s22aa0f1b23eda21df232d72fd01d0348fb400ce91777afbe8eb719d151ad9a75.n1_model_proof)',
+    ).replace('=> _root_.G6.Cert.Status.discharged _root_.G6.Cert.Strength.proved _root_.G6Cert.s22aa0f1b23eda21df232d72fd01d0348fb400ce91777afbe8eb719d151ad9a75.ev_n1_model', '=> _root_.G6.Cert.Status.discharged _root_.G6.Cert.Strength.bounded _root_.G6Cert.s22aa0f1b23eda21df232d72fd01d0348fb400ce91777afbe8eb719d151ad9a75.ev_n1_model')
     doc = document('native_decide')
     doc['known_discharged'][0]['strength'] = 'bounded-checked'
     return text, doc
@@ -117,9 +117,9 @@ def bounded_pair():
 
 def test_native_universe_header_can_be_hashed(lean, oracle, monkeypatch):
     text, doc = bounded_pair()
-    text = text.replace('theorem native_zero : discount 0 0 = 0 := by native_decide',
+    text = text.replace('theorem native_zero : _root_.G6Cert.s22aa0f1b23eda21df232d72fd01d0348fb400ce91777afbe8eb719d151ad9a75.discount 0 0 = 0 := by native_decide',
                         'theorem native_zero.{u} : ULift.up.{u} (0 : Nat) = ULift.up.{u} (0 : Nat) := by native_decide')
-    text = text.replace('exact Nat.le_of_eq native_zero\n',
+    text = text.replace('exact _root_.Nat.le_of_eq _root_.G6Cert.s22aa0f1b23eda21df232d72fd01d0348fb400ce91777afbe8eb719d151ad9a75.native_zero\n',
                         'exact Nat.le_of_eq (congrArg ULift.down native_zero.{0})\n')
     folder = save_case('native_universes', text, doc, 'accepted',
                        'Native dependency has bounded strength, all tested floors hold; format hashes only the printed type, excluding its universe-bearing declaration header.')
@@ -172,9 +172,9 @@ def test_native_oracle_checks_current_source_control(change, lean, oracle, monke
     text = source('native_decide')
     doc = document('native_decide')
     if change == 'source':
-        text = text.replace('theorem native_zero : discount 0 0 = 0 := by native_decide',
-                            'theorem native_zero : True \u2227 discount 0 0 = 0 := by native_decide')
-        text = text.replace('exact Nat.le_of_eq native_zero\n', 'exact Nat.le_of_eq native_zero.2\n')
+        text = text.replace('theorem native_zero : _root_.G6Cert.s22aa0f1b23eda21df232d72fd01d0348fb400ce91777afbe8eb719d151ad9a75.discount 0 0 = 0 := by native_decide',
+                            'theorem native_zero : True \u2227 _root_.G6Cert.s22aa0f1b23eda21df232d72fd01d0348fb400ce91777afbe8eb719d151ad9a75.discount 0 0 = 0 := by native_decide')
+        text = text.replace('exact _root_.Nat.le_of_eq _root_.G6Cert.s22aa0f1b23eda21df232d72fd01d0348fb400ce91777afbe8eb719d151ad9a75.native_zero\n', 'exact _root_.Nat.le_of_eq _root_.G6Cert.s22aa0f1b23eda21df232d72fd01d0348fb400ce91777afbe8eb719d151ad9a75.native_zero.2\n')
     elif change == 'subject':
         doc['known_unknowns']['assumptions'][0]['subject'] = 'unrelated subject text'
     else:
@@ -191,9 +191,9 @@ def test_native_oracle_checks_current_source_control(change, lean, oracle, monke
 
 def test_native_oracle_has_no_stale_result_cache_control(lean, oracle):
     original = source('native_decide')
-    changed = original.replace('theorem native_zero : discount 0 0 = 0 := by native_decide',
-                               'theorem native_zero : True \u2227 discount 0 0 = 0 := by native_decide')
-    changed = changed.replace('exact Nat.le_of_eq native_zero\n', 'exact Nat.le_of_eq native_zero.2\n')
+    changed = original.replace('theorem native_zero : _root_.G6Cert.s22aa0f1b23eda21df232d72fd01d0348fb400ce91777afbe8eb719d151ad9a75.discount 0 0 = 0 := by native_decide',
+                               'theorem native_zero : True \u2227 _root_.G6Cert.s22aa0f1b23eda21df232d72fd01d0348fb400ce91777afbe8eb719d151ad9a75.discount 0 0 = 0 := by native_decide')
+    changed = changed.replace('exact _root_.Nat.le_of_eq _root_.G6Cert.s22aa0f1b23eda21df232d72fd01d0348fb400ce91777afbe8eb719d151ad9a75.native_zero\n', 'exact _root_.Nat.le_of_eq _root_.G6Cert.s22aa0f1b23eda21df232d72fd01d0348fb400ce91777afbe8eb719d151ad9a75.native_zero.2\n')
     first = oracle.native_proposition(original, NATIVE)
     second = oracle.native_proposition(changed, NATIVE)
     third = oracle.native_proposition(original, NATIVE)
@@ -202,9 +202,9 @@ def test_native_oracle_has_no_stale_result_cache_control(lean, oracle):
 
 def test_review2_native_oracle_accepts_correct_changed_digest(lean, oracle, monkeypatch):
     text, doc = bounded_pair()
-    text = text.replace('theorem native_zero : discount 0 0 = 0 := by native_decide',
-                        'theorem native_zero : True \u2227 discount 0 0 = 0 := by native_decide')
-    text = text.replace('exact Nat.le_of_eq native_zero\n', 'exact Nat.le_of_eq native_zero.2\n')
+    text = text.replace('theorem native_zero : _root_.G6Cert.s22aa0f1b23eda21df232d72fd01d0348fb400ce91777afbe8eb719d151ad9a75.discount 0 0 = 0 := by native_decide',
+                        'theorem native_zero : True \u2227 _root_.G6Cert.s22aa0f1b23eda21df232d72fd01d0348fb400ce91777afbe8eb719d151ad9a75.discount 0 0 = 0 := by native_decide')
+    text = text.replace('exact _root_.Nat.le_of_eq _root_.G6Cert.s22aa0f1b23eda21df232d72fd01d0348fb400ce91777afbe8eb719d151ad9a75.native_zero\n', 'exact _root_.Nat.le_of_eq _root_.G6Cert.s22aa0f1b23eda21df232d72fd01d0348fb400ce91777afbe8eb719d151ad9a75.native_zero.2\n')
     folder = save_case('review2_changed_native', text, doc, 'accepted',
                        'Bounded native helper has an extra true conjunct. The digest is independently recomputed from Lean, and all floors and receipt assumptions hold.')
     typ, _ = checked_type(lean, folder, text, NATIVE)
@@ -248,9 +248,9 @@ def test_pinned_rendering_distinguishes_native_string_types(lean):
     for label, spaces in [('one_space', ' '), ('two_spaces', '  ')]:
         text, doc = bounded_pair()
         literal = 'alpha' + spaces + chr(0x03b2)
-        text = text.replace('theorem native_zero : discount 0 0 = 0 := by native_decide',
-                            f'theorem native_zero : ("{literal}" = "{literal}") \u2227 discount 0 0 = 0 := by native_decide')
-        text = text.replace('exact Nat.le_of_eq native_zero\n', 'exact Nat.le_of_eq native_zero.2\n')
+        text = text.replace('theorem native_zero : _root_.G6Cert.s22aa0f1b23eda21df232d72fd01d0348fb400ce91777afbe8eb719d151ad9a75.discount 0 0 = 0 := by native_decide',
+                            f'theorem native_zero : ("{literal}" = "{literal}") \u2227 _root_.G6Cert.s22aa0f1b23eda21df232d72fd01d0348fb400ce91777afbe8eb719d151ad9a75.discount 0 0 = 0 := by native_decide')
+        text = text.replace('exact _root_.Nat.le_of_eq _root_.G6Cert.s22aa0f1b23eda21df232d72fd01d0348fb400ce91777afbe8eb719d151ad9a75.native_zero\n', 'exact _root_.Nat.le_of_eq _root_.G6Cert.s22aa0f1b23eda21df232d72fd01d0348fb400ce91777afbe8eb719d151ad9a75.native_zero.2\n')
         folder = save_case('native_string_' + label, text, doc, 'accepted',
                            'Both native types are true and all rows have bounded/tested strengths. Ruling 1 collapses whitespace even inside printed string literals; this fixture records its consequent identity limit.')
         typ, _ = checked_type(lean, folder, text, NATIVE)
@@ -268,9 +268,9 @@ def test_pinned_rendering_distinguishes_native_string_types(lean):
 
 def test_review2_native_oracle_rejects_stale_changed_digest(lean, oracle, monkeypatch):
     text, doc = bounded_pair()
-    text = text.replace('theorem native_zero : discount 0 0 = 0 := by native_decide',
-                        'theorem native_zero : True \u2227 discount 0 0 = 0 := by native_decide')
-    text = text.replace('exact Nat.le_of_eq native_zero\n', 'exact Nat.le_of_eq native_zero.2\n')
+    text = text.replace('theorem native_zero : _root_.G6Cert.s22aa0f1b23eda21df232d72fd01d0348fb400ce91777afbe8eb719d151ad9a75.discount 0 0 = 0 := by native_decide',
+                        'theorem native_zero : True \u2227 _root_.G6Cert.s22aa0f1b23eda21df232d72fd01d0348fb400ce91777afbe8eb719d151ad9a75.discount 0 0 = 0 := by native_decide')
+    text = text.replace('exact _root_.Nat.le_of_eq _root_.G6Cert.s22aa0f1b23eda21df232d72fd01d0348fb400ce91777afbe8eb719d151ad9a75.native_zero\n', 'exact _root_.Nat.le_of_eq _root_.G6Cert.s22aa0f1b23eda21df232d72fd01d0348fb400ce91777afbe8eb719d151ad9a75.native_zero.2\n')
     folder = save_case('review2_stale_native', text, doc, 'refused',
                        'All floors hold; only native proposition digest is stale. Independent replay must reconstruct the changed native type and disagree.')
     typ, _ = checked_type(lean, folder, text, NATIVE)

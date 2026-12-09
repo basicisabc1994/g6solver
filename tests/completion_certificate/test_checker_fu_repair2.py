@@ -24,7 +24,7 @@ GOLDEN, lean432 = oracle.GOLDEN, oracle.lean432
 
 def migrated_spec():
     spec = copy.deepcopy(SPEC)
-    spec["world_predicates"] = [{"name": "Observed", "args": ["String"]}]
+    spec["world_predicates"] = [{"name": "Observed", "args": ["Nat"]}]
     # LEAD NOTE 2026-12-09 (certk-p1-fu ruling (a)): SPEC is already migrated, so drop only a free-text Observed
     # fragment if one is present (never `def discount`).
     spec["world"] = [w for w in spec["world"] if not w.startswith("opaque Observed")]
@@ -33,16 +33,18 @@ def migrated_spec():
 
 @pytest.mark.parametrize("args, line", [
     ([], "opaque Observed : Prop\n"),
-    (["String"], "opaque Observed : String → Prop\n"),
-    (["Nat", "Bool"], "opaque Observed : Nat → Bool → Prop\n"),
+    (["String"], "opaque Observed : _root_.String → Prop\n"),
+    (["Nat", "Bool"], "opaque Observed : _root_.Nat → _root_.Bool → Prop\n"),
 ])
 def test_predicate_emission_byte_for_byte(args, line):
     spec = spec_for()
     spec["world"] = ["def world_value : Nat := 0"]
     baseline = generator.generate(spec, NONCE)
+    old = generator.private_namespace(spec)
     spec["world_predicates"] = [{"name": "Observed", "args": args}]
-    expected = baseline.replace(b"def world_value : Nat := 0\n",
-                                (line + "def world_value : Nat := 0\n").encode())
+    baseline = baseline.replace(old.encode(), generator.private_namespace(spec).encode())  # LEAD NOTE 4: rebase
+    expected = baseline.replace(b"def world_value : _root_.Nat := 0\n",
+                                (line + "def world_value : _root_.Nat := 0\n").encode())
     assert generator.generate(spec, NONCE) == expected
 
 
@@ -52,7 +54,9 @@ def test_predicate_list_order_and_empty_default():
     spec["world_predicates"] = []
     assert generator.generate(spec, NONCE) == baseline
     spec["world_predicates"] = [{"name": "Later", "args": []}, {"name": "Earlier", "args": ["Int"]}]
-    expected = baseline.replace(b"def Obl.claim :", b"opaque Later : Prop\nopaque Earlier : Int \xe2\x86\x92 Prop\ndef Obl.claim :")
+    baseline = baseline.replace(generator.private_namespace(spec_for()).encode(),
+                                generator.private_namespace(spec).encode())  # LEAD NOTE 4: rebase
+    expected = baseline.replace(b"def Obl.claim :", b"opaque Later : Prop\nopaque Earlier : _root_.Int \xe2\x86\x92 Prop\ndef Obl.claim :")
     assert generator.generate(spec, NONCE) == expected
 
 
@@ -60,7 +64,7 @@ def test_predicate_list_order_and_empty_default():
 def test_closed_builtin_argument_types(typ):
     spec = spec_for()
     spec["world_predicates"] = [{"name": "Observed", "args": [typ]}]
-    assert f"opaque Observed : {typ} → Prop\n".encode() in generator.generate(spec, NONCE)
+    assert f"opaque Observed : {typ if typ == 'Prop' else '_root_.' + typ} → Prop\n".encode() in generator.generate(spec, NONCE)
     assert check(spec, execute=synthetic())["verdict"] == "accepted"
 
 
@@ -147,22 +151,24 @@ def test_free_text_opaque_stays_refused(field, fragment):
 def test_checker_accepts_regeneration_without_new_axiom_bindings():
     spec = spec_for()
     baseline = check(spec, execute=synthetic())
-    spec["world_predicates"] = [{"name": "Observed", "args": ["String"]}]
-    spec["obligations"][0]["claim"] = 'Observed "sample"'
+    spec["world_predicates"] = [{"name": "Observed", "args": ["Nat"]}]
+    spec["obligations"][0]["claim"] = "Observed 1"
     result = check(spec, execute=synthetic())
     assert baseline["verdict"] == result["verdict"] == "accepted", result
+    baseline = json.loads(json.dumps(baseline).replace(generator.private_namespace(spec_for()),
+                                                        generator.private_namespace(spec)))  # LEAD NOTE 4: rebase
     assert result["axioms"] == baseline["axioms"]
     assert result["issued"] is False
 
 
 @pytest.mark.parametrize("replacement", [
-    "", "opaque Observed (what : String) : Prop\n", "opaque Observed : Nat → Prop\n",
-    "opaque Observed : String → Prop \n",
+    "", "opaque Observed (what : String) : Prop\n", "opaque Observed : _root_.Nat → Prop\n",
+    "opaque Observed : _root_.String → Prop \n",
 ])
 def test_checker_refuses_changed_predicate_bytes_before_lean(replacement):
     spec = spec_for()
     spec["world_predicates"] = [{"name": "Observed", "args": ["String"]}]
-    raw = generator.generate(spec, NONCE).replace(b"opaque Observed : String \xe2\x86\x92 Prop\n", replacement.encode())
+    raw = generator.generate(spec, NONCE).replace(b"opaque Observed : _root_.String \xe2\x86\x92 Prop\n", replacement.encode())
     result = check(spec, raw=raw)
     assert (result["verdict"], result["reason_code"]) == ("refused", checker.LAYOUT), result
 
@@ -170,7 +176,7 @@ def test_checker_refuses_changed_predicate_bytes_before_lean(replacement):
 def test_predicate_does_not_become_an_allowed_axiom():
     spec = spec_for()
     spec["world_predicates"] = [{"name": "Observed", "args": []}]
-    result = check(spec, execute=synthetic("Change.Observed"))
+    result = check(spec, execute=synthetic(f"{generator.private_namespace(spec)}.Observed"))
     assert (result["verdict"], result["reason_code"]) == ("refused", NONSTANDARD_AXIOM), result
 
 
@@ -188,5 +194,5 @@ def test_generate_and_check_real_lean_preserves_certificate_axioms(lean432, tmp_
     assert result["verdict"] == "accepted" and result["issued"] is False, result
     expected = json.loads((GOLDEN / "valid/expected.json").read_bytes())["axioms"]
     assert result["axioms"] == before_deps == expected
-    assert all("Change.Observed" not in deps for deps in result["axioms"].values())
+    assert all(f"{generator.private_namespace(spec)}.Observed" not in deps for deps in result["axioms"].values())
 

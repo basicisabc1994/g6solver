@@ -27,9 +27,11 @@ from tests.completion_certificate import test_generator as gen  # noqa: E402
 assert Path(checker.__file__).resolve().is_relative_to(SNAPSHOT)
 assert Path(gen.__file__).resolve().is_relative_to(SNAPSHOT)
 GOLDEN = SNAPSHOT / 'tests/completion_certificate/golden'
+NS = generator.private_namespace(gen.SPEC)
 NONCE = '0123456789abcdef0123456789abcdef'
-CAL = 'Observed "escape bound for class py-small-patch is under the tier 1 bar"'
+CAL = 'Observed 5'
 BENIGN = 'def benign : Nat := 0'
+BENIGN_TEXT = 'def benign : _root_.Nat := 0'
 
 
 def canonical(value):
@@ -116,8 +118,9 @@ def hand_built(spec, field, index, attack):
     benign = copy.deepcopy(spec)
     benign[field][index] = BENIGN
     text = generator.generate(benign, NONCE).decode('utf-8')
-    assert text.count(BENIGN + '\n') == 1
-    raw = text.replace(BENIGN + '\n', attack + '\n').encode('utf-8')
+    assert text.count(BENIGN_TEXT + '\n') == 1
+    raw = text.replace(BENIGN_TEXT + '\n', attack + '\n').replace(generator.private_namespace(benign),
+                                                                 generator.private_namespace(spec)).encode('utf-8')
     try:
         current = generator.generate(spec, NONCE)
     except ValueError as exc:
@@ -203,7 +206,7 @@ def test_raw_string_escape_certifies_one_equals_two_as_proved(lean_program, real
                 evidence=[{'obligation': 'goal', 'strength': 'proved', 'term': '.proof goal_proof'}])
     raw = hand_built(spec, 'helpers', 0, ESCAPE)
     # Lean really declares an inhabitant of False: this probe line elaborates only if Change.bad exists.
-    lean_run(lean_program, real_execute, raw.decode('utf-8') + 'example : False := Change.bad\n')
+    lean_run(lean_program, real_execute, raw.decode('utf-8') + f'example : False := {generator.private_namespace(spec)}.bad\n')
     union = trailer_union(lean_program, real_execute, raw)
     assert union == set()            # every trailer reply now says "does not depend on any axioms"
     doc = mini_doc([row('goal', '1 = 2', 'proved')], standard_assumptions(union))
@@ -215,7 +218,7 @@ def test_raw_string_escape_certifies_one_equals_two_as_proved(lean_program, real
 
 # --- F2 (a)/(c) a spec world line redeclares `Receipt`, a name every generated receipt axiom line uses -------------
 
-SHADOW_RECEIPT = f'def Receipt (l : Leaf) (p : Prop) : Prop := G6.Cert.Receipt l ({CAL})'
+SHADOW_RECEIPT = f'def Receipt (l : _root_.G6.Cert.Leaf) (p : Prop) : Prop := G6.Cert.Receipt l ({CAL})'
 
 
 def test_receipt_shadow_lets_a_receipt_for_true_discharge_the_calibration_claim(lean_program, real_execute, tmp_path,
@@ -224,15 +227,16 @@ def test_receipt_shadow_lets_a_receipt_for_true_discharge_the_calibration_claim(
     The world line makes `Receipt .tested (True)` mean a G6 receipt for the calibration claim, so Lean's evidence
     for calibration rests on a receipt nobody minted for it, and the checker accepts."""
     spec = mini(obligations=[{'name': 'calibration', 'claim': CAL}],
-                world_predicates=[{'name': 'Observed', 'args': ['String']}],
+                world_predicates=[{'name': 'Observed', 'args': ['Nat']}],
                 world=[SHADOW_RECEIPT],
                 receipts=[{'alias': 'r_cal1', 'leaf': 'tested', 'proposition': 'True'}],
                 evidence=[{'obligation': 'calibration', 'strength': 'tested', 'term': '.receipt r_cal1'}])
-    raw = hand_built(spec, 'world', 0, SHADOW_RECEIPT)
+    raw = hand_built(spec, 'world', 0, SHADOW_RECEIPT).replace(
+        b'_root_.G6.Cert.Receipt _root_.G6.Cert.Leaf.tested (_root_.True)', b'Receipt .tested (True)')
     assert 'axiom r_cal1 : Receipt .tested (True)\n' in raw.decode('utf-8')
     union = trailer_union(lean_program, real_execute, raw)
-    assert union == {'Change.r_cal1'}
-    receipt = next(a for a in valid_doc()['known_unknowns']['assumptions'] if a['axiom'] == 'Change.r_cal1')
+    assert union == {generator.private_namespace(spec) + '.r_cal1'}
+    receipt = next(a for a in valid_doc()['known_unknowns']['assumptions'] if a['axiom'] == f'{NS}.r_cal1')
     receipt = {**receipt, 'claim_sha256': sha(b'True')}   # bound to the spec's structured proposition
     doc = mini_doc([row('calibration', CAL, 'tested', [receipt['receipt_id']])],
                    [receipt, *standard_assumptions(union)])
@@ -262,8 +266,9 @@ def test_world_predicate_named_int_proves_all_integers_equal(lean_program, real_
                 models=[{'name': 'ints_proof', 'type': claim, 'proof': 'by intro x y; rfl\n'}],
                 evidence=[{'obligation': 'ints', 'strength': 'proved', 'term': '.proof ints_proof'}])
     raw = generator.generate({**spec, 'world_predicates': []}, NONCE).decode('utf-8')
-    raw = raw.replace('inductive Obl where\n  | ints\n  deriving DecidableEq, Repr\n',
-                      'inductive Obl where\n  | ints\n  deriving DecidableEq, Repr\nopaque Int : Prop\n').encode('utf-8')
+    raw = raw.replace('inductive Obl where\n  | ints\n  deriving _root_.DecidableEq, _root_.Repr\n',
+                      'inductive Obl where\n  | ints\n  deriving _root_.DecidableEq, _root_.Repr\nopaque Int : Prop\n').replace('_root_.Int', 'Int').replace(
+        generator.private_namespace({**spec, 'world_predicates': []}), generator.private_namespace(spec)).encode('utf-8')
     try:
         assert generator.generate(spec, NONCE) == raw
     except ValueError as exc:
@@ -290,10 +295,11 @@ def test_tier_three_with_an_open_row_through_a_trivial_ok(lean_program, real_exe
     spec = copy.deepcopy(gen.SPEC)
     spec.update(policy=['def ok (tier : Nat) (o : Obl) : Bool := true'], tier=3, tier_proof='by intro o; rfl')
     raw = generator.generate(spec, NONCE)
-    assert 'theorem tier3_ok : ∀ o, ok 3 o = true := by intro o; rfl\n' in raw.decode('utf-8')
-    assert trailer_union(lean_program, real_execute, raw) == {a['axiom'] for a in
+    ns = generator.private_namespace(spec)
+    assert f'theorem tier3_ok : ∀ o : _root_.{ns}.Obl, _root_.Eq (_root_.{ns}.ok 3 o) _root_.Bool.true := by intro o; rfl\n' in raw.decode('utf-8')
+    assert trailer_union(lean_program, real_execute, raw) == {a['axiom'].replace(NS, ns) for a in
                                                              valid_doc()['known_unknowns']['assumptions']}
-    doc = valid_doc()
+    doc = json.loads(json.dumps(valid_doc()).replace(NS, ns))
     doc['tier']['reached'] = 3
     assert doc['known_unknowns']['not_established']       # caller_export stays open, tier 3 is claimed
     result = checker.check_certificate(raw, encoded(raw, doc), lean=lean_program, execute=real_execute, spec=spec)
@@ -315,7 +321,7 @@ def test_extra_axiom_golden_is_the_closed_grammar_working(tmp_path, monkeypatch)
     assert 'only def/theorem declarations' in result['detail'], result
     refused_before_lean(raw, doc, gen.SPEC, tmp_path / 'honest', monkeypatch)
     assert json.loads((GOLDEN / 'extra_axiom/expected.json').read_bytes())['reason_code'] == \
-        'G6_E_LEAN_NONSTANDARD_AXIOM'
+        'G6_E_CERTIFICATE_LAYOUT'
 
 
 # --- (d) controls: the attacks lead notes 2 and 3 restated, without the masking refusal ----------------------------
@@ -324,11 +330,11 @@ def test_control_honest_spec_and_golden_text_refuse_the_forged_receipt_binding(t
     """Lead note 3 skips the honest spec where the text equals the golden; this is that skipped combination."""
     raw = (GOLDEN / 'valid/Certificate.lean').read_bytes()
     doc = valid_doc()
-    item = next(a for a in doc['known_unknowns']['assumptions'] if a['axiom'] == 'Change.r_cal1')
+    item = next(a for a in doc['known_unknowns']['assumptions'] if a['axiom'] == f'{NS}.r_cal1')
     item['strength'], item['claim_sha256'] = 'bounded-checked', sha(b'True')
     refused_before_lean(raw, encoded(raw, doc), gen.SPEC, tmp_path / 'r', monkeypatch, codes=(checker.BINDING,))
     doc = valid_doc()
-    item = next(a for a in doc['known_unknowns']['assumptions'] if a['axiom'] == 'Change.r_cal1')
+    item = next(a for a in doc['known_unknowns']['assumptions'] if a['axiom'] == f'{NS}.r_cal1')
     item['claim_sha256'] = sha(b'True')
     refused_before_lean(raw, encoded(raw, doc), gen.SPEC, tmp_path / 'p', monkeypatch, codes=(checker.DIGEST,))
     doc = valid_doc()
@@ -341,21 +347,22 @@ def test_control_p1r3_claim_arm_forgeries_under_a_spec_that_agrees_with_the_rows
     says tested, so the row check refuses before the forged arm is looked at. Here the spec agrees with the rows,
     so only the forged claim arm separates the source from regeneration."""
     text = (GOLDEN / 'valid/Certificate.lean').read_bytes().decode('utf-8')
-    arm = f'  | .calibration   => {CAL}\n'
     spec = copy.deepcopy(gen.SPEC)
     spec['receipts'] = [r for r in spec['receipts'] if r['alias'] != 'r_cal1']
     next(e for e in spec['evidence'] if e['obligation'] == 'calibration').update(strength='proved',
                                                                                 term='.proof trivial')
+    ns = generator.private_namespace(spec)
+    arm = f'  | _root_.{ns}.Obl.calibration   => _root_.{ns}.{CAL}\n'
     honest = generator.generate(spec, NONCE).decode('utf-8')
     assert honest.count(arm) == 1
-    doc = valid_doc()
+    doc = json.loads(json.dumps(valid_doc()).replace(NS, ns))
     cal = next(r for r in doc['known_discharged'] if r['obligation'] == 'calibration')
     cal['strength'], cal['evidence']['receipt_ids'] = 'proved', []
     doc['known_unknowns']['assumptions'] = [a for a in doc['known_unknowns']['assumptions']
-                                            if a['axiom'] != 'Change.r_cal1']
-    head = text[text.index('def Obl.claim'):text.index('axiom r_5c1e')]
+                                            if a['axiom'] != f'{ns}.r_cal1']
+    head = text[text.index('def Obl.claim'):text.index('axiom r_5c1e')].replace(NS, ns)
     for number, forged in enumerate((honest.replace(arm, arm + '    ∨ True\n'),
-                                     honest.replace(head, '/-\n' + head + '-/\n' + head.replace(CAL, 'True')))):
+                                     honest.replace(head, '/-\n' + head + '-/\n' + head.replace(f'_root_.{ns}.{CAL}', '_root_.True')))):
         assert forged != honest
         raw = forged.encode('utf-8')
         result = refused_before_lean(raw, encoded(raw, doc), spec, tmp_path / f'f{number}', monkeypatch)

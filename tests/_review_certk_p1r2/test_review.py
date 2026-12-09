@@ -23,6 +23,7 @@ module_spec = importlib.util.spec_from_file_location('archived_generator_tests',
 base = importlib.util.module_from_spec(module_spec)
 module_spec.loader.exec_module(base)
 NONCE = '0123456789abcdef0123456789abcdef'
+NS = generator.private_namespace(base.SPEC)
 VERSION = 'Lean (version 4.32.0, x86_64-w64-windows-gnu, commit 1234, Release)'
 
 def canonical(value):
@@ -47,26 +48,15 @@ def never_start(*args):
 
 def transcript(text):
     deps = json.loads((GOLDEN / 'valid/expected.json').read_bytes())['axioms']
-    messages = []
-    for line, command in enumerate(text.splitlines(), 1):
-        if command.startswith('#print "'):
-            data = command[len('#print "'):-1]
-        elif command == '#version':
-            data = 'Lean 4.32.0\nTarget: x86_64-w64-windows-gnu Windows'
-        elif command.startswith('#print axioms _root_.'):
-            name = command.removeprefix('#print axioms _root_.')
-            data = f"'{name}' depends on axioms: [{', '.join(deps[name])}]"
-        else:
-            continue
-        messages.append({'fileName': FILE_NAME, 'pos': {'line': line, 'column': 0},
-                         'endPos': {'line': line, 'column': len(command)},
-                         'severity': 'information', 'data': data})
-    return messages
+    return [{'schema': 'g6.inspect/1', 'version': '4.32.0', 'reason_code': '', 'detail': '',
+             'axioms': deps, 'native_types': {}}]
 
 def synthetic(fault=None, version=VERSION):
     def execute(program, arguments, text):
         if arguments == ['--version']:
             return 0, version
+        if arguments[:1] != ['--run']:
+            return 0, ''
         messages = transcript(text)
         if fault:
             fault(messages)
@@ -125,9 +115,11 @@ def test_main_transcript_faults_are_refused(fault):
         elif fault == 'duplicate':
             messages.append(copy.deepcopy(messages[-1]))
         elif fault == 'interleaved':
-            messages[3]['data'] += '\n' + messages[4]['data']
+            keys = sorted(messages[0]['axioms'])
+            messages[0]['axioms'][keys[3] + '\n' + keys[4]] = messages[0]['axioms'].pop(keys[3])
         else:
-            messages[3]['pos']['line'] = raw[:raw.index(b'by decide')].count(b'\n') + 1
+            messages.insert(0, {'fileName': FILE_NAME, 'severity': 'information', 'data': json.dumps(messages[0]),
+                                'pos': {'line': raw[:raw.index(b'by decide')].count(b'\n') + 1, 'column': 0}})
     result = checker.check_certificate(raw, encoded(raw, doc), lean='unused', execute=synthetic(mutate), spec=base.SPEC)
     assert result['reason_code'] == 'G6_E_LEAN_OUTPUT_UNRECOGNISED', result
 
@@ -196,7 +188,7 @@ def test_embedded_tactic_boundary(proof, lean_program, real_execute):
 
 def test_duplicate_claim_branch_refused_before_lean():
     raw, doc = pair()
-    line = next(line for line in raw.splitlines(keepends=True) if b'| .n1_model' in line)
+    line = next(line for line in raw.splitlines(keepends=True) if f'| _root_.{NS}.Obl.n1_model'.encode() in line)
     raw = raw.replace(line, line + line, 1)
     result = checker.check_certificate(raw, encoded(raw, doc), lean='unused', execute=never_start, spec=base.SPEC)
     assert result['reason_code'] == checker.LAYOUT, result
@@ -216,6 +208,7 @@ def test_unsupported_or_native_syntax_precedes_lean(proof):
 def test_generator_valid_goldens_unchanged():
     assert generator.generate(base.SPEC, NONCE) == pair()[0]
     spec = copy.deepcopy(base.SPEC)
+    spec['native_decide'] = True
     spec['helpers'] = ['theorem native_zero : discount 0 0 = 0 := by native_decide']
     spec['models'][0]['proof'] = base.NATIVE_PROOF
     assert generator.generate(spec, NONCE) == pair('native_decide')[0]

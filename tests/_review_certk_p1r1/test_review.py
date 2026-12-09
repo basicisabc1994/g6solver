@@ -14,7 +14,7 @@ import pytest
 SNAPSHOT = Path(os.environ['CERTK_REVIEW_SNAPSHOT'])
 if not (SNAPSHOT / 'src/g6/completion_certificate/checker.py').is_file():
     pytest.skip('Phase 1 checker and generator do not exist at this revision (ee4433be: not applicable)', allow_module_level=True)
-from g6.completion_certificate import checker, generator
+from g6.completion_certificate import checker, generator, trusted
 from g6.lean.lean_output import FILE_NAME
 
 assert Path(checker.__file__).resolve().is_relative_to(SNAPSHOT)
@@ -23,6 +23,7 @@ spec_module = importlib.util.spec_from_file_location('archived_generator_tests',
 base = importlib.util.module_from_spec(spec_module)
 spec_module.loader.exec_module(base)
 NONCE = '0123456789abcdef0123456789abcdef'
+NS = generator.private_namespace(base.SPEC)
 
 def pair():
     return (GOLDEN / 'valid/Certificate.lean').read_bytes(), json.loads((GOLDEN / 'valid/certificate.json').read_bytes())
@@ -57,7 +58,7 @@ def test_layout_refused_before_any_lean_run(mutation):
     text = raw.decode('utf-8')
     spec = base.SPEC  # LEAD NOTE 2026-12-09 (certk r3, ruling 1): the spec is mandatory
     if mutation == 'missing_branch':
-        text = text.replace('  | .caller_export => .notEstablished .noCheck\n', '  | _ => .notEstablished .noCheck\n')
+        text = text.replace(f'  | _root_.{NS}.Obl.caller_export => _root_.G6.Cert.Status.notEstablished _root_.G6.Cert.Reason.noCheck\n', '  | _ => .notEstablished .noCheck\n')
     else:
         text = text.replace('def discount', 'def review_benign : Nat := 0\ndef discount')
         spec = base.SPEC
@@ -134,7 +135,8 @@ def test_byte_faults_are_refused_without_lean(fault):
 @pytest.fixture
 def valid_transcript(real_execute):
     raw, doc = pair()
-    code, output = real_execute(os.environ['CERTK_REVIEW_LEAN'], ['--json', FILE_NAME], raw.decode('utf-8'))
+    code, output = trusted.stages(os.environ['CERTK_REVIEW_LEAN'], raw.decode('utf-8'),
+                                  trusted.canonical_json(trusted.request(base.SPEC)).decode(), real_execute)
     assert code == 0, output
     return raw, doc, [json.loads(line) for line in output.splitlines() if line.strip()]
 
@@ -147,15 +149,16 @@ def test_malformed_transcript_is_refused(fault, valid_transcript):
             message['fileName'] = 'Different.lean'
     elif fault == 'extra_trailer_reply':
         extra = copy.deepcopy(messages[-1])
-        extra['pos']['line'] += 1
-        extra['data'] = 'unexpected answer on the reserved closing marker'
+        extra['detail'] = 'unexpected answer on the reserved closing marker'
         messages.append(extra)
     else:
-        message = next(m for m in messages if "'Change.ev_n1_model' depends on axioms:" in m['data'])
-        message['data'] = message['data'].replace(']', ', ]')
+        message = next(m for m in messages if NS + '.ev_n1_model' in m['axioms'])
+        message['axioms'][NS + '.ev_n1_model'].append('')
     def execute(lean, arguments, text):
         if arguments == ['--version']:
             return 0, 'Lean (version 4.32.0, x86_64-w64-windows-gnu, commit 1234, Release)'
+        if arguments[:1] != ['--run']:
+            return 0, ''
         return 0, '\n'.join(json.dumps(m) for m in messages)
     result = checker.check_certificate(raw, encoded(raw, doc), lean=os.environ['CERTK_REVIEW_LEAN'], execute=execute, spec=base.SPEC)
     assert (result['verdict'], result['reason_code']) == ('refused', 'G6_E_LEAN_OUTPUT_UNRECOGNISED'), result
@@ -167,15 +170,17 @@ def test_failed_transcript_never_passes(fault, valid_transcript):
     def execute(lean, arguments, text):
         if arguments == ['--version']:
             return 0, 'Lean (version 4.32.0, x86_64-w64-windows-gnu, commit 1234, Release)'
+        if arguments[:1] != ['--run']:
+            return 0, ''
         if fault == 'timeout':
             raise Refusal(TIME_LIMIT, 'test timeout')
         changed = copy.deepcopy(messages)
         if fault == 'missing_end':
-            changed = [m for m in changed if not m['data'].endswith('_END')]
+            changed = [{k: v for k, v in m.items() if k != 'version'} for m in changed]
         if fault == 'wrong_version':
             for m in changed:
-                if m['data'].startswith('Lean 4.'):
-                    m['data'] = 'Lean 4.31.0'
+                if m['version'].startswith('4.'):
+                    m['version'] = '4.31.0'
         return (1 if fault == 'nonzero' else 0), '\n'.join(json.dumps(m) for m in changed)
     result = checker.check_certificate(raw, encoded(raw, doc), lean=os.environ['CERTK_REVIEW_LEAN'], execute=execute, spec=base.SPEC)
     assert result['verdict'] == 'refused', result
@@ -203,9 +208,11 @@ def test_character_quotes_are_not_string_delimiters(real_execute):
 def test_native_character_digest_uses_the_canonical_type(real_execute):
     from g6.lean.lean_output import parse_messages
     text, doc = base.base.bounded_pair(
-        "theorem native_zero : ('\\\"' = '\\\"') \u2227 discount 0 0 = 0",
+        "theorem native_zero : (Char.ofNat 34 = Char.ofNat 34) \u2227 discount 0 0 = 0",
         'exact Nat.le_of_eq native_zero.2\n')
-    native = base.base.NATIVE
+    native = generator.private_namespace(base.base.bounded_spec(
+        "theorem native_zero : (Char.ofNat 34 = Char.ofNat 34) \u2227 discount 0 0 = 0",
+        'exact Nat.le_of_eq native_zero.2\n')) + '.native_zero._native.native_decide.ax_1_1'
     probe = text + f'set_option pp.fullNames true in\n#print _root_.{native}\n'
     code, output = real_execute(os.environ['CERTK_REVIEW_LEAN'], ['--json', FILE_NAME], probe)
     messages, other = parse_messages(output)
@@ -217,5 +224,5 @@ def test_native_character_digest_uses_the_canonical_type(real_execute):
     typ = ' '.join(typ.split())
     next(a for a in doc['known_unknowns']['assumptions'] if a['axiom'] == native)['claim_sha256'] = checker._sha(typ.encode('utf-8'))
     raw = text.encode('utf-8')
-    result = checker.check_certificate(raw, encoded(raw, doc), lean=os.environ['CERTK_REVIEW_LEAN'], execute=real_execute, spec=base.base.bounded_spec("theorem native_zero : ('\\\"' = '\\\"') \u2227 discount 0 0 = 0", 'exact Nat.le_of_eq native_zero.2\n'))
+    result = checker.check_certificate(raw, encoded(raw, doc), lean=os.environ['CERTK_REVIEW_LEAN'], execute=real_execute, spec=base.base.bounded_spec("theorem native_zero : (Char.ofNat 34 = Char.ofNat 34) \u2227 discount 0 0 = 0", 'exact Nat.le_of_eq native_zero.2\n'))
     assert result['verdict'] == 'accepted', result

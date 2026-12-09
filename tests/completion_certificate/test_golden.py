@@ -10,10 +10,11 @@ from pathlib import Path
 
 import pytest
 
-from g6.completion_certificate import checker  # LEAD NOTE 2026-12-09 (certificate phase 1, limits a, b, d)
+from g6.completion_certificate import checker, generator  # LEAD NOTE 2026-12-09 (certificate phase 1, limits a, b, d)
 from g6.lean.envelope import STANDARD_AXIOMS, Refusal
 from g6.lean.lean_output import parse_axioms, parse_messages, parse_version_flag
 from g6.lean.runner import find_lean
+from tests.completion_certificate.test_checker import spec_for  # LEAD NOTE 4: each golden's spec
 
 ROOT = Path(__file__).resolve().parents[2]
 PACKAGE = ROOT / "src/g6/completion_certificate"
@@ -28,25 +29,29 @@ CASES = {
     "gap_wildcard": ("refused", "G6_E_CERTIFICATE_LAYOUT"),
     "gap_default": ("refused", "G6_E_CERTIFICATE_LAYOUT"),
     "native_decide": ("refused", "G6_E_LEAN_NONSTANDARD_AXIOM"),
-    "extra_axiom": ("refused", "G6_E_LEAN_NONSTANDARD_AXIOM"),
+    # LEAD NOTE 2026-12-09 (certk-p1-fu lead note 4): the axiom fragment is outside the closed grammar;
+    # refused before Lean starts.
+    "extra_axiom": ("refused", "G6_E_CERTIFICATE_LAYOUT"),
     "sorry": ("refused", "G6_E_LEAN_SORRY"),
     "non_canonical_bytes": ("refused", "G6_E_CERTIFICATE_CRLF"),
     "non_canonical_bytes_bom": ("refused", "G6_E_CERTIFICATE_BOM"),
 }
-DECLARATIONS = {
-    "Change.ev_n1_model": {"propext", "Quot.sound"},
-    "Change.ev_n1_conforms": {"Change.r_obs1"},
-    "Change.ev_n2_refuses": {"Change.r_5c1e"},
-    "Change.ev_caller_render": {"Change.r_77aa"},
-    "Change.ev_calibration": {"Change.r_cal1"},
-    "Change.certificate": {
-        "propext", "Quot.sound", "Change.r_obs1", "Change.r_5c1e", "Change.r_77aa", "Change.r_cal1",
+def declarations(ns: str) -> dict[str, set[str]]:
+    """LEAD NOTE 4: the trailer declarations in the golden's private namespace ``ns``."""
+    return {
+    f"{ns}.ev_n1_model": {"propext", "Quot.sound"},
+    f"{ns}.ev_n1_conforms": {f"{ns}.r_obs1"},
+    f"{ns}.ev_n2_refuses": {f"{ns}.r_5c1e"},
+    f"{ns}.ev_caller_render": {f"{ns}.r_77aa"},
+    f"{ns}.ev_calibration": {f"{ns}.r_cal1"},
+    f"{ns}.certificate": {
+        "propext", "Quot.sound", f"{ns}.r_obs1", f"{ns}.r_5c1e", f"{ns}.r_77aa", f"{ns}.r_cal1",
     },
-    "Change.tier1_ok": {
-        "propext", "Quot.sound", "Change.r_obs1", "Change.r_5c1e", "Change.r_77aa", "Change.r_cal1",
+    f"{ns}.tier1_ok": {
+        "propext", "Quot.sound", f"{ns}.r_obs1", f"{ns}.r_5c1e", f"{ns}.r_77aa", f"{ns}.r_cal1",
     },
 }
-NATIVE_AXIOM = "Change.native_zero._native.native_decide.ax_1_1"
+NATIVE_AXIOM = "G6Cert.s22aa0f1b23eda21df232d72fd01d0348fb400ce91777afbe8eb719d151ad9a75.native_zero._native.native_decide.ax_1_1"
 DEFAULT_ARM = "  | _ => @default _ ⟨.notEstablished .noCheck⟩\n"
 
 
@@ -89,14 +94,18 @@ def test_golden_derived_digests(case):
     # Byte-fault fixtures still declare claim hashes. Decode only to locate the
     # expressions; the source digest above always covers the unmodified bytes.
     source = raw.decode("utf-8-sig").replace("\r\n", "\n")
-    claim_block = source.split("def Obl.claim :", 1)[1].split("axiom r_", 1)[0]
-    claims = dict(re.findall(r"^  \| \.(\w+)\s+=> (.*)$", claim_block, re.M))
+    ns = generator.private_namespace(spec_for(case))  # LEAD NOTE 4: the golden's private namespace
+    # LEAD NOTE 4: claim and receipt digests stay SHA256 of the structured spec strings; read them from the
+    # source with the generator's root qualification taken off (private namespace, prelude, builtins).
+    spelled = source.replace(f"_root_.{ns}.", "").replace("_root_.G6.Cert.", "").replace("_root_.", "")
+    claim_block = spelled.split("def Obl.claim :", 1)[1].split("axiom r_", 1)[0]
+    claims = dict(re.findall(r"^  \| Obl\.(\w+)\s+=> (.*)$", claim_block, re.M))
     # LEAD NOTE 2026-12-09 (certificate phase 1, limit b): every required digest is mandatory; only open rows have
     # none, and only standard axioms have a null one.
     for row in document["known_discharged"]:
         assert row["claim_sha256"] == hashlib.sha256(
             claims[row["obligation"]].encode("utf-8")).hexdigest(), row["obligation"]
-    receipt_claims = dict(re.findall(r"^axiom (r_\w+) : Receipt \.\w+ \((.*)\)$", source, re.M))
+    receipt_claims = dict(re.findall(r"^axiom (r_\w+) : Receipt Leaf\.\w+ \((.*)\)$", spelled, re.M))
     for assumption in document["known_unknowns"]["assumptions"]:
         if assumption["axiom"] in STANDARD_AXIOMS:
             assert assumption["claim_sha256"] is None, assumption["axiom"]
@@ -104,7 +113,7 @@ def test_golden_derived_digests(case):
             if assumption["receipt_id"] is None:
                 expression = native_proposition(source, assumption["axiom"])
             else:
-                expression = receipt_claims[assumption["axiom"].removeprefix("Change.")]
+                expression = receipt_claims[assumption["axiom"].removeprefix(f"{ns}.")]
             assert assumption["claim_sha256"] == hashlib.sha256(expression.encode("utf-8")).hexdigest(), assumption["axiom"]
 
     table = {key: document[key] for key in (
@@ -186,9 +195,10 @@ def test_canonical_bytes(case):
 def test_valid_layout_and_table():
     source = (GOLDEN / "valid/Certificate.lean").read_text(encoding="utf-8")
     assert source.startswith(PRELUDE.read_text(encoding="utf-8"))
+    ns = generator.private_namespace(spec_for())  # LEAD NOTE 4
     for name in ("n1_model_proof", "n1_value"):
-        assert f"-- G6_CERT_MODEL_BEGIN Change.{name}\n" in source
-        assert f"-- G6_CERT_MODEL_END Change.{name}\n" in source
+        assert f"-- G6_CERT_MODEL_BEGIN {ns}.{name}\n" in source
+        assert f"-- G6_CERT_MODEL_END {ns}.{name}\n" in source
     assert '-- G6_CERT_AXIOMS_BEGIN 0123456789abcdef0123456789abcdef\n' in source
     assert '#print "G6_CERT_CHECK_0123456789abcdef0123456789abcdef_BEGIN"\n' in source
     assert '#print "G6_CERT_CHECK_0123456789abcdef0123456789abcdef_END"\n' in source
@@ -204,10 +214,11 @@ def test_gap_default_only_omits_explicit_branch():
     """Restoring the named branch leaves exactly the accepted source."""
     source = (GOLDEN / "gap_default/Certificate.lean").read_text(encoding="utf-8")
     assert source.count(DEFAULT_ARM) == 1
+    ns = generator.private_namespace(spec_for("gap_default"))  # LEAD NOTE 4
     repaired = source.replace(DEFAULT_ARM, "").replace(
-        "  | .calibration   => .discharged .tested ev_calibration\n",
-        "  | .caller_export => .notEstablished .noCheck\n"
-        "  | .calibration   => .discharged .tested ev_calibration\n")
+        f"  | _root_.{ns}.Obl.calibration   => _root_.G6.Cert.Status.discharged _root_.G6.Cert.Strength.tested _root_.{ns}.ev_calibration\n",
+        f"  | _root_.{ns}.Obl.caller_export => _root_.G6.Cert.Status.notEstablished _root_.G6.Cert.Reason.noCheck\n"
+        f"  | _root_.{ns}.Obl.calibration   => _root_.G6.Cert.Status.discharged _root_.G6.Cert.Strength.tested _root_.{ns}.ev_calibration\n")
     assert repaired == (GOLDEN / "valid/Certificate.lean").read_text(encoding="utf-8")
 
 
@@ -230,6 +241,8 @@ def test_native_assumption_has_bounded_ceiling():
 @pytest.mark.parametrize("case", ["valid", "forged_strength", "gap", "extra_axiom", "sorry",
                                  "gap_wildcard", "gap_default", "native_decide"])
 def test_lean_golden(case, lean432):
+    ns = generator.private_namespace(spec_for(case))  # LEAD NOTE 4: trailer names live in the golden's namespace
+    DECLARATIONS = declarations(ns)
     source = GOLDEN / case / "Certificate.lean"
     run = subprocess.run([lean432, "--json", str(source)], cwd=source.parent,
                          capture_output=True, text=True, encoding="utf-8", timeout=60)
@@ -259,24 +272,24 @@ def test_lean_golden(case, lean432):
         # LEAD NOTE 2026-12-09 (certk-p1-fu ruling, part 2): the migrated goldens define `floor` (was `Obl.floor`);
         # the branch block still ends at that definition.
         branches = text.split("def certificate :", 1)[1].split("def floor :", 1)[0]
-        assert "| .caller_export =>" not in branches
+        assert f"| _root_.{ns}.Obl.caller_export =>" not in branches
         arm = DEFAULT_ARM if case == "gap_default" else "  | _ => .notEstablished .noCheck\n"
         assert branches.endswith(arm)
     if case == "extra_axiom":
-        assert "Change.unbacked" in found["Change.ev_n1_model"]
-        assert "Change.unbacked" not in {a["axiom"] for a in load(case, "certificate.json")
+        assert f"{ns}.unbacked" in found[f"{ns}.ev_n1_model"]
+        assert f"{ns}.unbacked" not in {a["axiom"] for a in load(case, "certificate.json")
                                         ["known_unknowns"]["assumptions"]}
     elif case == "sorry":
-        assert "sorryAx" in found["Change.ev_n1_model"]
+        assert "sorryAx" in found[f"{ns}.ev_n1_model"]
         assert any("sorry" in m["text"] for m in messages if m["severity"] == "warning")
     elif case == "native_decide":
-        native_axioms = found["Change.ev_n1_model"] - DECLARATIONS["Change.ev_n1_model"]
+        native_axioms = found[f"{ns}.ev_n1_model"] - DECLARATIONS[f"{ns}.ev_n1_model"]
         assert native_axioms == {NATIVE_AXIOM}, found
-        assert native_axioms <= found["Change.certificate"]
-        assert native_axioms <= found["Change.tier1_ok"]
+        assert native_axioms <= found[f"{ns}.certificate"]
+        assert native_axioms <= found[f"{ns}.tier1_ok"]
         allowed = {a["axiom"] for a in load(case, "certificate.json")["known_unknowns"]["assumptions"]}
         assert allowed == set.union(*found.values())
-        assert "theorem ev_n1_model : Ev .proved (Obl.claim .n1_model)" in source.read_text(encoding="utf-8")
+        assert f"theorem ev_n1_model : _root_.G6.Cert.Ev _root_.G6.Cert.Strength.proved (_root_.{ns}.Obl.claim _root_.{ns}.Obl.n1_model)" in source.read_text(encoding="utf-8")
     else:
         assert found == DECLARATIONS
         if case == "valid":
@@ -290,6 +303,7 @@ def test_gap_wildcard_and_variable_are_lean_total(arm, lean432, tmp_path):
     """Both catch-all spellings conceal the same missing inventory branch."""
     source = (GOLDEN / "gap_wildcard/Certificate.lean").read_text(encoding="utf-8")
     source = source.replace("  | _ => .notEstablished .noCheck\n", f"  | {arm} => .notEstablished .noCheck\n")
+    ns = generator.private_namespace(spec_for("gap_wildcard"))  # LEAD NOTE 4
     path = tmp_path / "Certificate.lean"
     path.write_bytes(source.encode("utf-8"))
     run = subprocess.run([lean432, "--json", str(path)], cwd=tmp_path,
@@ -297,7 +311,7 @@ def test_gap_wildcard_and_variable_are_lean_total(arm, lean432, tmp_path):
     messages, other = parse_messages(run.stdout)
     assert not other and run.returncode == 0, run.stdout
     assert not any(m["severity"] == "error" for m in messages), run.stdout
-    assert "  | .caller_export => .notEstablished .noCheck\n" not in source
+    assert f"  | _root_.{ns}.Obl.caller_export => _root_.G6.Cert.Status.notEstablished _root_.G6.Cert.Reason.noCheck\n" not in source
 
 
 def test_prelude_checks(lean432):

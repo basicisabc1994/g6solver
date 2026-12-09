@@ -11,10 +11,9 @@ import pytest
 
 from g6.completion_certificate import checker, generator
 from g6.lean.envelope import NONSTANDARD_AXIOM
-from tests.completion_certificate.test_checker_repair1 import encoded, message, pair
+from tests.completion_certificate.test_checker_repair1 import NS, encoded, pair
 
 NONCE = "0123456789abcdef0123456789abcdef"
-NATIVE = "Change.native_zero._native.native_decide.ax_1_1"
 
 
 def spec_for():
@@ -30,14 +29,32 @@ def spec_for():
     }
 
 
+def native_for(spec):
+    """LEAD NOTE 4 (certk-p1-fu): a native auxiliary is owned by the spec's private namespace."""
+    return generator.private_namespace(spec) + ".native_zero._native.native_decide.ax_1_1"
+
+
+def tier_statement(spec, tier):
+    """LEAD NOTE 4: the root-qualified tier statement the generator emits for ``spec``."""
+    root = f"_root_.{generator.private_namespace(spec)}"
+    return f"∀ o : {root}.Obl, _root_.Eq ({root}.ok {tier} o) _root_.Bool.true"
+
+
+NATIVE_SPEC = {**spec_for(), "native_decide": True, "helpers": ["theorem native_zero : True := by native_decide"]}
+NATIVE_NS = generator.private_namespace(NATIVE_SPEC)
+NATIVE = native_for(NATIVE_SPEC)
+
+
 def doc_for(spec):
     _, original = pair()
+    ns = generator.private_namespace(spec)  # LEAD NOTE 4: the golden metadata, rebased to this spec's namespace
+    original = json.loads(json.dumps(original).replace(NS, ns))
     doc = copy.deepcopy(original)
     row = copy.deepcopy(original["known_discharged"][-1])
     row["claim_sha256"] = checker._sha(spec["obligations"][0]["claim"].encode())
     doc["known_discharged"] = [row]
     doc["known_unknowns"]["not_established"] = []
-    receipt = next(a for a in original["known_unknowns"]["assumptions"] if a["axiom"] == "Change.r_cal1")
+    receipt = next(a for a in original["known_unknowns"]["assumptions"] if a["axiom"] == f"{ns}.r_cal1")
     doc["known_unknowns"]["assumptions"] = [copy.deepcopy(receipt)]
     doc["tier"]["reached"] = spec["tier"]
     return doc
@@ -51,19 +68,16 @@ def synthetic(native=None, typ="True"):
     def execute(program, arguments, text):
         if arguments == ["--version"]:
             return 0, "Lean (version 4.32.0, x86_64-w64-windows-gnu, commit 1234, Release)"
-        replies = []
-        for line, command in enumerate(text.splitlines(), 1):
-            if command.startswith('#print "'):
-                replies.append(message(line, command[len('#print "'):-1]))
-            elif command == "#version":
-                replies.append(message(line, "Lean 4.32.0\nTarget: x86_64-w64-windows-gnu Windows"))
-            elif command.startswith("#print axioms _root_."):
-                name = command.removeprefix("#print axioms _root_.")
-                deps = ["Change.r_cal1"] + ([native] if native else [])
-                replies.append(message(line, f"'{name}' depends on axioms: [{', '.join(deps)}]"))
-            elif native and command == f"#print _root_.{native}":
-                replies.append(message(line, f"axiom {native} : {typ}"))
-        return 0, "\n".join(json.dumps(m) for m in replies)
+        if arguments[0] != "--run":
+            return 0, ""  # LEAD NOTE 4 (certk-p1-fu): only the fixed inspector's JSON reply is evidence
+        request = json.loads(arguments[2])
+        ns = request["namespace"]
+        deps = sorted([f"{ns}.r_cal1"] + ([native] if native else []))
+        names = [f"{ns}.ev_{e['name']}" for e in request["evidence"]]
+        names += [f"{ns}.certificate", f"{ns}.tier{request['tier']}_ok"]
+        return 0, json.dumps({"schema": "g6.inspect/1", "version": "4.32.0", "reason_code": "", "detail": "",
+                              "axioms": {name: deps for name in names},
+                              "native_types": {native: typ} if native else {}})
     return execute
 
 
@@ -132,7 +146,7 @@ def test_metadata_is_bound_to_structured_spec(field, code):
 @pytest.mark.parametrize("bar", ["True", "∃ o, ok 1 o = true", "∀ o, ok 0 o = true"])
 def test_submitted_weaker_tier_statement_refused(bar):
     spec = spec_for()
-    raw = generator.generate(spec, NONCE).replace("∀ o, ok 1 o = true".encode(), bar.encode())
+    raw = generator.generate(spec, NONCE).replace(tier_statement(spec, 1).encode(), bar.encode())
     result = check(spec, raw=raw)
     assert (result["verdict"], result["reason_code"]) == ("refused", checker.LAYOUT), result
 
@@ -142,7 +156,7 @@ def test_generator_owns_tier_statement(tier):
     spec = spec_for()
     spec["tier"] = tier
     raw = generator.generate(spec, NONCE)
-    assert f"theorem tier{tier}_ok : ∀ o, ok {tier} o = true := {spec['tier_proof']}\n".encode() in raw
+    assert f"theorem tier{tier}_ok : {tier_statement(spec, tier)} := {spec['tier_proof']}\n".encode() in raw
     assert check(spec, execute=synthetic())["verdict"] == "accepted"
 
 
@@ -168,9 +182,9 @@ def test_native_axioms_need_structured_permission(enabled, native):
 
 
 @pytest.mark.parametrize("native", [
-    "Change.missing._native.native_decide.ax_1_1",
-    "Change.native_zero_forge._native.native_decide.ax_1_1",
-    "Change.Decoy.native_zero._native.native_decide.ax_1_1",
+    f"{NATIVE_NS}.missing._native.native_decide.ax_1_1",
+    f"{NATIVE_NS}.native_zero_forge._native.native_decide.ax_1_1",
+    f"{NATIVE_NS}.Decoy.native_zero._native.native_decide.ax_1_1",
     NATIVE + ".extra", NATIVE.replace("ax_1_1", "ax_x"), "Lean.ofReduceBool.extra",
 ])
 def test_native_auxiliary_requires_regenerated_owner(native):
@@ -194,16 +208,18 @@ def test_native_auxiliary_digest_is_derived_and_strength_is_capped():
     spec["helpers"] = ["private theorem native_zero.{u} : True := by native_decide"]
     doc = doc_for(spec)
     doc["known_unknowns"]["assumptions"].append({
-        "axiom": NATIVE, "receipt_id": None, "minter_version": None, "strength": "bounded-checked",
+        "axiom": native_for(spec), "receipt_id": None, "minter_version": None, "strength": "bounded-checked",
         "claim_sha256": checker._sha(b"False"), "basis": "compiled evaluation", "checker": "Lean 4.32.0",
         "subject": "calibration",
     })
     doc["known_unknowns"]["assumptions"].sort(key=lambda a: a["axiom"])
-    assert check(spec, doc, execute=synthetic(NATIVE))["reason_code"] == checker.DIGEST
+    assert check(spec, doc, execute=synthetic(native_for(spec)))["reason_code"] == checker.DIGEST
     doc["known_unknowns"]["assumptions"][0]["claim_sha256"] = checker._sha(b"True")
     doc["known_discharged"][0]["strength"] = "proved"
+    old = generator.private_namespace(spec)
     spec["evidence"][0]["strength"] = "proved"
-    assert check(spec, doc, execute=synthetic(NATIVE))["reason_code"] == NONSTANDARD_AXIOM
+    doc = json.loads(json.dumps(doc).replace(old, generator.private_namespace(spec)))  # LEAD NOTE 4: rebase
+    assert check(spec, doc, execute=synthetic(native_for(spec)))["reason_code"] == NONSTANDARD_AXIOM
 
 
 @pytest.mark.parametrize("helper, typ", [
@@ -211,7 +227,7 @@ def test_native_auxiliary_digest_is_derived_and_strength_is_capped():
     ("theorem native_zero.{u} : ULift.up.{u} (0 : Nat) = ULift.up.{u} (0 : Nat) := by native_decide",
      "ULift.up.{u} (0 : Nat) = ULift.up.{u} (0 : Nat)"),
     ('theorem native_zero : "alpha  β" = "alpha  β" := by native_decide', '"alpha  β" = "alpha  β"'),
-    ("theorem native_zero : ('\\\"' = '\\\"') := by native_decide", "'\\\"' = '\\\"'"),
+    ("theorem native_zero : (Char.ofNat 34 = Char.ofNat 34) := by native_decide", "'\\\"' = '\\\"'"),
 ])
 def test_native_header_and_literal_variants(helper, typ):
     spec = spec_for()
@@ -219,12 +235,12 @@ def test_native_header_and_literal_variants(helper, typ):
     spec["helpers"] = [helper]
     doc = doc_for(spec)
     doc["known_unknowns"]["assumptions"].append({
-        "axiom": NATIVE, "receipt_id": None, "minter_version": None, "strength": "bounded-checked",
+        "axiom": native_for(spec), "receipt_id": None, "minter_version": None, "strength": "bounded-checked",
         "claim_sha256": checker._sha(checker.type_text(typ).encode()), "basis": "compiled evaluation",
         "checker": "Lean 4.32.0", "subject": "calibration",
     })
     doc["known_unknowns"]["assumptions"].sort(key=lambda a: a["axiom"])
-    result = check(spec, doc, execute=synthetic(NATIVE, typ))
+    result = check(spec, doc, execute=synthetic(native_for(spec), typ))
     assert result["verdict"] == "accepted", result
 
 
@@ -263,6 +279,8 @@ def test_spec_metadata_takes_precedence_over_stale_submitted_text(field, code):
     else:
         spec["receipts"][0]["proposition"] = "True"
     # Bind against the spec even before byte regeneration rejects the stale source.
+    old, ns = generator.private_namespace(spec_for()), generator.private_namespace(spec)  # LEAD NOTE 4: rebase
+    raw, doc = raw.replace(old.encode(), ns.encode()), json.loads(json.dumps(doc).replace(old, ns))
     result = check(spec, doc, raw=raw)
     assert (result["verdict"], result["reason_code"]) == ("refused", code), result
 

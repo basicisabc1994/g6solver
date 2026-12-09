@@ -16,6 +16,7 @@ from g6.lean.lean_output import FILE_NAME, parse_axioms
 from tests.completion_certificate.test_generator import NONCE, SPEC
 
 GOLDEN = Path(__file__).parent / "golden/valid"
+NS = generator.private_namespace(SPEC)  # LEAD NOTE 4 (certk-p1-fu): the honest private namespace
 
 
 def canonical(value):
@@ -40,28 +41,24 @@ def message(line, data):
             "endPos": {"line": line, "column": 6}, "severity": "information", "data": data}
 
 
-def transcript(text):
-    deps = json.loads((GOLDEN / "expected.json").read_bytes())["axioms"]
-    messages = []
-    for line, command in enumerate(text.splitlines(), 1):
-        if command.startswith('#print "'):
-            messages.append(message(line, command[len('#print "'):-1]))
-        elif command == "#version":
-            messages.append(message(line, "Lean 4.32.0\nTarget: x86_64-w64-windows-gnu Windows"))
-        elif command.startswith("#print axioms _root_."):
-            name = command.removeprefix("#print axioms _root_.")
-            messages.append(message(line, f"'{name}' depends on axioms: [{', '.join(deps[name])}]"))
-    return messages
+def transcript(data):
+    # LEAD NOTE 4 (certk-p1-fu): printed `#print axioms` text is no longer evidence. The synthetic reply is the fixed
+    # inspector's JSON for the requested namespace: the golden dependencies of every generated declaration.
+    golden = (GOLDEN / "expected.json").read_text(encoding="utf-8")
+    deps = json.loads(golden.replace(NS, json.loads(data)["namespace"]))["axioms"]
+    return {"schema": "g6.inspect/1", "version": "4.32.0", "reason_code": "", "detail": "", "axioms": deps,
+            "native_types": {}}
 
 
 def synthetic(fault=None):
     def execute(lean, arguments, text):
         if arguments == ["--version"]:
             return 0, "Lean (version 4.32.0, x86_64-w64-windows-gnu, commit 1234, Release)"
-        messages = transcript(text)
-        if fault:
-            fault(messages)
-        return 0, "\n".join(json.dumps(m) for m in messages)
+        if arguments[0] != "--run":
+            return 0, ""  # LEAD NOTE 4: the compile stages print nothing; only the inspector replies
+        reply = transcript(arguments[2])
+        output = fault(reply) if fault else None
+        return 0, output if isinstance(output, str) else json.dumps(reply)
     return execute
 
 
@@ -133,7 +130,8 @@ def test_f5_character_quote_does_not_open_a_string():
 def test_f6_no_lean_start_before_layout_refusal(mutation):
     raw, doc = pair()
     if mutation == "missing_branch":
-        raw = raw.replace(b"  | .caller_export => .notEstablished .noCheck\n", b"")
+        raw = raw.replace(f"  | _root_.{NS}.Obl.caller_export => _root_.G6.Cert.Status.notEstablished "
+                          "_root_.G6.Cert.Reason.noCheck\n".encode(), b"")
         spec = SPEC  # LEAD NOTE 2026-12-09 (certk r3, ruling 1): the spec is mandatory
     else:
         raw = raw.replace(b"def discount", b"def extra : Nat := 0\ndef discount")
@@ -160,15 +158,13 @@ def test_l1_generator_refuses_model_name_reuse_and_type_comments(mutation):
 def test_l2_malformed_transcripts_are_refused(fault):
     raw, doc = pair()
 
-    def mutate(messages):
+    def mutate(reply):  # LEAD NOTE 4: the same faults, on the fixed inspector's JSON reply
         if fault == "wrong_file":
-            for item in messages:
-                item["fileName"] = "Different.lean"
+            return json.dumps({**message(1, "a foreign diagnostic"), "fileName": "Different.lean"})
         elif fault == "extra_trailer_reply":
-            messages.append(message(raw.count(b"\n"), "unexpected trailer reply"))
+            return json.dumps(reply) + "\n" + json.dumps(message(raw.count(b"\n"), "unexpected trailer reply"))
         else:
-            item = next(m for m in messages if "depends on axioms:" in m["data"])
-            item["data"] = item["data"].replace("]", ", ]")
+            return json.dumps(reply).replace("]", ", ]", 1)
 
     refused(check(raw, doc, execute=synthetic(mutate)), "G6_E_LEAN_OUTPUT_UNRECOGNISED")
 
@@ -183,20 +179,19 @@ def test_l2_shared_axiom_parser_refuses_empty_elements(items):
 def test_l2_message_envelope_is_closed_and_typed(fault):
     raw, doc = pair()
 
-    def mutate(messages):
-        item = messages[-1]
+    def mutate(item):  # LEAD NOTE 4: the same envelope faults, on the fixed inspector's JSON reply
         if fault == "unknown_key":
             item["unexpected"] = True
         elif fault == "severity_container":
-            item["severity"] = []
+            item["reason_code"] = []
         elif fault == "column_bool":
-            item["pos"]["column"] = True
+            item["axioms"][next(iter(item["axioms"]))] = True
         elif fault == "warning_at_reply":
             extra = copy.deepcopy(item)
             extra["severity"] = "warning"
-            messages.append(extra)
+            return json.dumps(item) + "\n" + json.dumps(extra)
         else:
-            item["fileName"] = [FILE_NAME]
+            item["schema"] = [item["schema"]]
 
     refused(check(raw, doc, execute=synthetic(mutate)), "G6_E_LEAN_OUTPUT_UNRECOGNISED")
 
