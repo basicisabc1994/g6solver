@@ -340,3 +340,50 @@ def test_base_optional_field_inventory_stays_optional_through_registry_validatio
     assert schema.workflow_configuration_problem({"minimal": {"workflow": minimal}}) is None
     assert schema.workflow_configuration_problem({"minimal": {
         "workflow": minimal, "strategy": FailureTraceStrategy(NoModel())}}) is None
+
+
+@pytest.mark.parametrize("explicit_workspace", [False, True])
+def test_omitted_routing_keeps_confirmed_routes_through_decision(tmp_path, explicit_workspace):
+    from g6.core.storage import state_path
+    from g6.metaharness import Profile
+
+    wf, _ = rig.build(7)
+    wf = replace(wf, models={**wf.models, "alternate": wf.models["local"]})
+    entry = {"workflow": wf}
+    if explicit_workspace:
+        entry["workspace"] = tmp_path / "ws"
+
+    def fresh():
+        return Surface({"arith": entry}, workflow_root=tmp_path / "workflows")
+
+    surface = fresh()
+    mh = surface.harness("arith")
+    workspace = tmp_path / "ws" if explicit_workspace else state_path("metaharness", "arith")
+    assert mh.workspace == workspace.resolve()
+    initial = Profile(routing={"answer": "alternate"}, retries=1)
+    assert mh.confirm("Ada", initial=initial)["code"] == "G6_E_META_CONFIRMED"
+    supplied = {"prompt": "CAREFUL"}
+    proposed = surface.propose("arith", session="correction-step2", profile=supplied)
+    assert_envelope(proposed)
+    assert proposed["code"] == "G6_E_META_PROPOSED", proposed
+    candidate = proposed["proposal"]["candidate"]
+    assert candidate["routing"] == {"answer": "alternate"}
+    assert candidate["retries"] == 0, "only omitted routing inherits from the active profile"
+    assert supplied == {"prompt": "CAREFUL"}
+    proposal_digest = proposed["proposal_digest"]
+    evaluated = fresh().evaluate("arith", proposal_digest)
+    assert_envelope(evaluated)
+    assert evaluated["code"] == "G6_E_META_EVALUATED", evaluated
+    decided = fresh().decide("arith", evaluated["report_digest"], proposal_digest)
+    assert_envelope(decided)
+    assert decided["decision"]["proposal_digest"] == proposal_digest
+
+
+@pytest.mark.parametrize("routing", [{}, {"answer": "undeclared"}])
+def test_explicit_invalid_routing_is_not_defaulted(tmp_path, routing):
+    wf, _ = rig.build(7)
+    surface = Surface({"arith": {"workflow": wf}}, workflow_root=tmp_path / "workflows")
+    assert surface.confirm("arith", wf.digest(), answer="Ada")["code"] == "G6_E_META_CONFIRMED"
+    reply = surface.propose("arith", session="correction-step2", profile={"prompt": "CAREFUL", "routing": routing})
+    assert_envelope(reply)
+    assert reply["code"] == "G6_E_META_SCHEMA"

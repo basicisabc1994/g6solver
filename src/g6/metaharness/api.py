@@ -519,19 +519,22 @@ class MetaHarness:
     def candidate(self, profile: Profile | Mapping[str, Any], *, proposer: str, strategy: str = "hand-written",
                   claim: Mapping[str, str] | None = None, source_run_ids: tuple[str, ...] = (),
                   parent_digests: tuple[str, ...] = ()) -> dict[str, Any]:
-        """A proposal from a hand-written (or agent-written) profile; Phase 2 adds proposer strategies."""
+        """A proposal from a hand-written (or agent-written) profile; omitted mapping routing keeps the active routes."""
         refused = self._refusal()
         if refused:
             return refused
         parsed, why = parse_profile(profile)
         if parsed is None:
             return _blocked(SCHEMA, f"not a profile: {why}", "Use only the profile's acting fields.")
+        _, base = self._head()
+        if isinstance(profile, Mapping) and "routing" not in profile:
+            # Resolve this optional field before validation and persistence; explicit routes still stand on their own.
+            parsed = parsed.model_copy(update={"routing": dict(base.routing)})
         problems = parsed.problems_for(self.workflow) + self._artifact_problems(parsed)
         if problems:
             return _blocked(SCHEMA, "; ".join(p for _, p in problems), "Fix the profile.")
         if not proposer.strip():
             return _blocked(SCHEMA, "a proposal needs a proposer identity")
-        _, base = self._head()
         proposal = Proposal(base.digest(), parsed, proposer, strategy, dict(claim or {}), tuple(source_run_ids),
                             profile_diff(base, parsed), parent_digests or (base.digest(),))
         self._proposals[proposal.digest()] = proposal
