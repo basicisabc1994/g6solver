@@ -215,7 +215,8 @@ def test_gap_can_be_completed_by_catchall_but_layout_must_refuse(lean, replaceme
                                    f"  | {replacement} => .notEstablished .noCheck\n")
     # Put catchall LAST; do not conceal calibration with an unreachable branch.
     line = f"  | {replacement} => .notEstablished .noCheck\n"
-    source = source.replace(line, "").replace("def Obl.floor", line + "def Obl.floor")
+    # LEAD NOTE 2026-12-09 (certk-p1-fu ruling (a)): the migrated goldens spell the floor definition `def floor :`.
+    source = source.replace(line, "").replace("def floor :", line + "def floor :")
     save_expected(filename, "refused", "Generated certificate must have an explicit branch for caller_export")
     result, messages = run_lean(lean, filename, source)
     assert result.returncode == 0, result.stdout
@@ -284,7 +285,8 @@ def test_gap_default_is_lean_total_but_not_explicit_inventory(lean):
     filename = "gap_default.lean"
     source = valid_source().replace("def certificate :", "instance (p : Prop) : Inhabited (Status p) := ⟨.notEstablished .noCheck⟩\ndef certificate :")
     source = source.replace("  | .caller_export => .notEstablished .noCheck\n", "")
-    source = source.replace("def Obl.floor", "  | _ => default\ndef Obl.floor")
+    # LEAD NOTE 2026-12-09 (certk-p1-fu ruling (a)): the migrated goldens spell the floor definition `def floor :`.
+    source = source.replace("def floor :", "  | _ => default\ndef floor :")
     save_expected(filename, "refused", "Default wildcard conceals missing explicit caller_export branch; fixed-layout validation required")
     result, messages = run_lean(lean, filename, source)
     assert result.returncode == 0, result.stdout

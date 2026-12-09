@@ -113,10 +113,34 @@ def test_regeneration_takes_only_the_submitted_model_regions():
     assert result["verdict"] == "accepted", result
 
 
+# LEAD NOTE 2026-12-09 (certk-p1-fu ruling (b)): byte-equal regeneration is the ruled authority; a forged pair whose
+# rows deviate from the spec is refused DISAGREEMENT (the row check runs before regeneration); LAYOUT is for text
+# that cannot be parsed. At 38ce14c9 the parser refused the not-yet-migrated golden lines first, which masked this.
+# Restated nodes assert: refused; before Lean (G6_LEAN names a missing program, lean=None, never_start; refusal
+# unchanged); nothing issued or written; a stable G6_E_CERTIFICATE_* code.
+MISSING_LEAN = r"C:\nonexistent\g6-no-lean.exe"
+
+
+def refused_before_lean(raw, doc_bytes, spec, code, workdir, monkeypatch):
+    monkeypatch.setenv("G6_LEAN", MISSING_LEAN)
+    monkeypatch.chdir(workdir)
+    before = sorted(p.name for p in workdir.iterdir())
+    result = checker.check_certificate(raw, doc_bytes, spec=spec, lean=None, execute=never_start)
+    assert result["verdict"] == "refused", result
+    assert result["reason_code"] == code and code.startswith("G6_E_CERTIFICATE_"), result
+    assert result["issued"] is False and sorted(p.name for p in workdir.iterdir()) == before, result
+    return result
+
+
 @pytest.mark.parametrize("kind", ["continuation_line", "decoy_block_comment", "status_decoy", "receipt_continuation"])
-def test_f1_f3_forgery_refused_with_spec_before_any_lean_run(kind):
+def test_f1_f3_forgery_refused_with_spec_before_any_lean_run(kind, tmp_path, monkeypatch):
     raw, doc = forged(kind)
     result = checker.check_certificate(raw, encoded(raw, doc), spec=SPEC, lean="unused", execute=never_start)
+    if kind in ("continuation_line", "decoy_block_comment"):
+        again = refused_before_lean(raw, encoded(raw, doc), SPEC, checker.DISAGREEMENT, tmp_path, monkeypatch)
+        assert (result["verdict"], result["reason_code"], result["detail"]) == (
+            "refused", again["reason_code"], again["detail"]), result
+        return
     assert (result["verdict"], result["reason_code"]) == ("refused", checker.LAYOUT), result
 
 

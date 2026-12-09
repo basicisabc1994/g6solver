@@ -144,9 +144,26 @@ def decoy_in_comment(text):
     return once(text, original, '/-\n' + original + '-/\n' + real)
 
 
+# LEAD NOTE 2026-12-09 (certk-p1-fu ruling (b)): byte-equal regeneration is the ruled authority; a forged pair whose
+# rows deviate from the spec is refused DISAGREEMENT (the row check runs before regeneration); LAYOUT is for text
+# that cannot be parsed. At 38ce14c9 the parser refused the not-yet-migrated golden lines first, which masked this.
+# Restated nodes assert: refused; before Lean (G6_LEAN names a missing program, lean=None, never_start; refusal
+# unchanged); nothing issued or written; a stable G6_E_CERTIFICATE_* code.
+def refused_before_lean(raw, doc_bytes, code, workdir, monkeypatch):
+    workdir.mkdir()
+    monkeypatch.setenv('G6_LEAN', r'C:\nonexistent\g6-no-lean.exe')
+    monkeypatch.chdir(workdir)
+    result = checker.check_certificate(raw, doc_bytes, lean=None, execute=never_start, spec=base.SPEC)
+    assert result['verdict'] == 'refused', result
+    assert result['reason_code'] == code and code.startswith('G6_E_CERTIFICATE_'), result
+    assert result['issued'] is False and not list(workdir.iterdir()), result
+    return result
+
+
 @pytest.mark.parametrize('lean_claim_change', [continuation, decoy_in_comment],
                          ids=['continuation_line', 'decoy_block_comment'])
-def test_claim_arm_lean_reads_differently_is_refused(lean_claim_change, lean_program, real_execute):
+def test_claim_arm_lean_reads_differently_is_refused(lean_claim_change, lean_program, real_execute, tmp_path,
+                                                     monkeypatch):
     text, doc = pair()
     forged = proved_calibration_source(text, lean_claim_change)
     lean_accepts(lean_program, real_execute, forged)        # Lean itself accepts the forged source
@@ -155,7 +172,9 @@ def test_claim_arm_lean_reads_differently_is_refused(lean_claim_change, lean_pro
                                        execute=real_execute, spec=base.SPEC)
     # Accepting would certify an opaque, unprovable proposition (by its claim digest) at strength `proved`.
     assert result['verdict'] == 'refused', result
-    assert result['reason_code'] == checker.LAYOUT, result
+    again = refused_before_lean(raw, encoded(raw, proved_calibration_doc(doc)), checker.DISAGREEMENT,
+                                tmp_path / 'cwd', monkeypatch)
+    assert (result['reason_code'], result['detail']) == (again['reason_code'], again['detail']), result
 
 
 def status_decoy_hides_wildcard(text):
@@ -224,7 +243,8 @@ def test_receipt_axiom_continuation_cannot_widen_a_binding(lean_program, real_ex
     ('_native_forge', '_native_forge', 'Change._native_forge'),
     ('«x._native»', '«x._native»', 'Change.«x._native»'),
 ], ids=['plain_native_prefix', 'quoted_component_with_dot'])
-def test_declared_false_axiom_named_native_is_refused(declared, reference, json_name, lean_program, real_execute):
+def test_declared_false_axiom_named_native_is_refused(declared, reference, json_name, lean_program, real_execute,
+                                                      tmp_path, monkeypatch):
     text, doc = pair()
     forged = once(text, CAL_AXIOM, f'axiom {declared} : False\n')
     forged = once(forged, CAL_EV, 'theorem ev_calibration : Ev .bounded (Obl.claim .calibration) := '
@@ -243,7 +263,9 @@ def test_declared_false_axiom_named_native_is_refused(declared, reference, json_
     result = checker.check_certificate(raw, encoded(raw, doc), lean=lean_program, execute=real_execute, spec=base.SPEC)
     # An axiom of type False, declared in the source, backs a bounded-checked row: not a native-evaluation axiom.
     assert result['verdict'] == 'refused', result
-    assert result['reason_code'] in ('G6_E_LEAN_NONSTANDARD_AXIOM', checker.LAYOUT), result
+    # LEAD NOTE 2026-12-09 (certk-p1-fu ruling (b)): see refused_before_lean; the rows deviate from the spec.
+    again = refused_before_lean(raw, encoded(raw, doc), checker.DISAGREEMENT, tmp_path / 'cwd', monkeypatch)
+    assert (result['reason_code'], result['detail']) == (again['reason_code'], again['detail']), result
 
 
 # --- (a) the version grammar --------------------------------------------------------------------------------------

@@ -219,8 +219,31 @@ def test_control_missing_branch_is_still_caught_by_the_parser_not_only_by_regene
         b'  | .caller_export => .notEstablished .noCheck\n', b'  | _ => .notEstablished .noCheck\n')
     doc = valid_doc()
     result = checker.check_certificate(raw, encoded(raw, doc), lean='unused', execute=never_start, spec=gen.SPEC)
-    assert (result['verdict'], result['reason_code']) == ('refused', checker.LAYOUT), result
-    assert 'differs from the generator' not in result['detail'], result
+    # LEAD NOTE 2026-12-09 (certk-p1-fu ruling (b)): byte-equal regeneration is the ruled authority, so this missing
+    # branch is refused by regeneration (at 38ce14c9 the parser refused the not-yet-migrated golden lines first,
+    # which masked it). Asserted: refused; before Lean (G6_LEAN names a missing program, lean=None, never_start;
+    # refusal unchanged); nothing issued or written; a stable G6_E_CERTIFICATE_* code.
+    assert result['verdict'] == 'refused', result
+    assert 'differs from the generator' in result['detail'], result
+    workdir = Path(os.environ['TMP'] if 'TMP' in os.environ else '.') / f'p1r4-missing-branch-{os.getpid()}'
+    workdir.mkdir(parents=True, exist_ok=False)
+    previous, lean_env = os.getcwd(), os.environ.get('G6_LEAN')
+    os.environ['G6_LEAN'] = r'C:\nonexistent\g6-no-lean.exe'
+    os.chdir(workdir)
+    try:
+        again = checker.check_certificate(raw, encoded(raw, doc), lean=None, execute=never_start, spec=gen.SPEC)
+        written = list(workdir.iterdir())
+    finally:
+        os.chdir(previous)
+        if lean_env is None:
+            os.environ.pop('G6_LEAN', None)
+        else:
+            os.environ['G6_LEAN'] = lean_env
+        workdir.rmdir()
+    assert (again['verdict'], again['reason_code'], again['detail']) == (
+        'refused', result['reason_code'], result['detail']), again
+    assert result['reason_code'] == checker.LAYOUT and result['reason_code'].startswith('G6_E_CERTIFICATE_'), result
+    assert again['issued'] is False and not written, again
 
 
 def test_control_spec_is_mandatory_before_any_lean_run():

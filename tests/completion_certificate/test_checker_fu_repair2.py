@@ -25,7 +25,9 @@ GOLDEN, lean432 = oracle.GOLDEN, oracle.lean432
 def migrated_spec():
     spec = copy.deepcopy(SPEC)
     spec["world_predicates"] = [{"name": "Observed", "args": ["String"]}]
-    spec["world"] = spec["world"][1:]
+    # LEAD NOTE 2026-12-09 (certk-p1-fu ruling (a)): SPEC is already migrated, so drop only a free-text Observed
+    # fragment if one is present (never `def discount`).
+    spec["world"] = [w for w in spec["world"] if not w.startswith("opaque Observed")]
     return spec
 
 

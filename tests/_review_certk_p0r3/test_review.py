@@ -156,7 +156,8 @@ def test_default_inventory_rule_is_about_the_pattern(variant, lean):
                        "Format lines 101-113: explicit constructor branches are mandatory; RHS default does not supply a pattern.")
     code, messages = checked(lean, folder)
     assert code == 0 and not any(m["severity"] == "error" for m in messages)
-    block = text.split("def certificate :", 1)[1].split("def Obl.floor", 1)[0]
+    # LEAD NOTE 2026-12-09 (certk-p1-fu ruling (a)): the migrated goldens spell the floor definition `def floor :`.
+    block = text.split("def certificate :", 1)[1].split("def floor :", 1)[0]
     constructors = re.findall(r"^  \| \.(\w+)\s*=>", block, re.M)
     inventory = re.search(r"inductive Obl where\n  \| (.*?)\n", text).group(1).split(" | ")
     assert (set(constructors) == set(inventory)) == accepted

@@ -280,7 +280,8 @@ def test_explicit_inventory_boundary_fixtures(variant, lean):
     These are future-checker inputs, not tests of a non-existent checker.
     """
     text = source("valid")
-    block = text[text.index("def certificate :"):text.index("def Obl.floor")]
+    # LEAD NOTE 2026-12-09 (certk-p1-fu ruling (a)): the migrated goldens spell the floor definition `def floor :`.
+    block = text[text.index("def certificate :"):text.index("def floor :")]
     if variant in {"wildcard", "variable", "default", "inhabited"}:
         replacement = {
             "wildcard": "  | _ => .notEstablished .noCheck\n",
