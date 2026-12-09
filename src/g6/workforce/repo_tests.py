@@ -2278,6 +2278,7 @@ class _Counted:
         self.subtests = {}
         self.os_errors = set()
         self.missing_modules, self.not_found_ids = set(), set()
+        self.import_context = {}
         self.session = None
         self.collection_stopped = None
     def pytest_sessionstart(self, session):
@@ -2286,6 +2287,23 @@ class _Counted:
         error, seen = getattr(getattr(call, "excinfo", None), "value", None), set()
         while error is not None and id(error) not in seen:
             seen.add(id(error))
+            if isinstance(error, ImportError):
+                context = self.import_context.setdefault(report.nodeid, {
+                    "paths": [os.path.abspath(p) for p in sys.path if isinstance(p, str)], "modules": {}})
+                name = error.name
+                parts = name.split(".") if isinstance(name, str) else []
+                for end in range(1, len(parts) + 1):
+                    prefix = ".".join(parts[:end])
+                    module = sys.modules.get(prefix)
+                    if module is None:
+                        continue
+                    # Read dictionaries, never module attributes that might execute lazy package code.
+                    attributes = object.__getattribute__(module, "__dict__")
+                    origin, locations = attributes.get("__file__"), attributes.get("__path__")
+                    context["modules"][prefix] = {
+                        "origin": os.path.abspath(origin) if isinstance(origin, str) else None,
+                        "paths": [os.path.abspath(p) for p in locations if isinstance(p, str)]
+                                 if locations is not None else []}
             if isinstance(error, ModuleNotFoundError) and type(error.name) is str:
                 self.missing_modules.add(error.name)
             if isinstance(error, OSError):
@@ -2349,6 +2367,17 @@ class _Counted:
         self.write()
     def pytest_sessionfinish(self, session):
         status = getattr(session, "exitstatus", None)
+        # A failed import prevented collection; pytest's _notfound for a descendant selector says nothing
+        # about whether that test exists. Keep genuine missing selections, including in other files.
+        broken_imports = set(self.import_context) & (set(self.messages) - set(self.test_outcomes))
+        self.not_found_ids = {node for node in self.not_found_ids
+                              if not any(node == parent or node.startswith(parent + "::")
+                                         for parent in broken_imports)}
+        xmlpath = getattr(getattr(getattr(session, "config", None), "option", None), "xmlpath", None)
+        if xmlpath:
+            with open(os.path.expanduser(os.path.expandvars(str(xmlpath))) + ".imports.json",
+                      "w", encoding="utf-8") as handle:
+                json.dump(self.import_context, handle)
         self.collection_stopped = (status in (2, 4) and bool(self.not_found_ids or
             set(self.messages) - set(self.test_outcomes))) if status is not None else None
         self.write()
@@ -2867,24 +2896,33 @@ _THEIRS = frozenset({"site-packages", "dist-packages"})
 _ENVIRONMENTS = frozenset({".venv", "venv", ".tox", ".nox"})
 
 
-def _module_here(name: str, roots: tuple[Path, ...]) -> bool:
-    """Resolve the complete name under this run's import roots, without importing repository code.
+def _module_here(name: str, roots: tuple[Path, ...], *, context: dict | None = None) -> bool:
+    """Resolve the complete name without executing packages; roots define ownership, not import precedence.
 
-    A top-level namesake does not own a missing dotted dependency. Walk each package's spec search locations;
-    use a local component name so namespace resolution does not require executing its parents into sys.modules.
+    Real collections supply the child's paths and already loaded parents at the import failure. PathFinder
+    then applies regular-package precedence over namespace portions across that whole path. Explicit roots
+    remain the search path for legacy callers that supply their own collection evidence.
     """
     if not re.fullmatch(r"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*", name):
         return False
-    paths = [str(root) for root in roots]
+    paths = context.get("paths", []) if context is not None else [str(root) for root in roots]
+    loaded = context.get("modules", {}) if context is not None else {}
     try:
-        for part in name.split('.'):
-            spec = importlib.machinery.PathFinder.find_spec(part, paths)
-            if spec is None:
+        parts = name.split('.')
+        for index, part in enumerate(parts):
+            previous = loaded.get('.'.join(parts[:index + 1]))
+            if previous is not None:
+                origin, paths = previous.get("origin"), previous.get("paths", [])
+            else:
+                spec = importlib.machinery.PathFinder.find_spec(part, paths)
+                if spec is None:
+                    return False
+                origin, paths = spec.origin, list(spec.submodule_search_locations or ())
+            if origin and not any(_file_here(origin, root.resolve()) for root in roots):
                 return False
-            paths = list(spec.submodule_search_locations or ())
-            if spec.origin and not any(_file_here(spec.origin, root.resolve()) for root in roots):
+            if index < len(parts) - 1 and not paths:
                 return False
-        return bool(spec.origin or paths)
+        return bool(origin or any(_file_here(path, root.resolve()) for path in paths for root in roots))
     except (OSError, ValueError, ImportError):
         return False
 
@@ -2900,7 +2938,8 @@ def _file_here(name: str, repo: Path) -> bool:
     return not (_THEIRS & set(rel.parts) or rel.parts[:1] and rel.parts[0] in _ENVIRONMENTS)
 
 
-def _blame(problem: ElementTree.Element, repo: Path, roots: tuple[Path, ...], *, collection: bool) -> str:
+def _blame(problem: ElementTree.Element, repo: Path, roots: tuple[Path, ...], *, collection: bool,
+           context: dict | None = None) -> str:
     """Where one failure or error in the report comes from, read from its own text: "outside" (an import of a module
     that is not the repository's: a dependency this environment lacks; or, for a collection error, a failing file that
     is not the repository's), "inside" (anything else in a test that ran; for a collection error, an import of the
@@ -2917,7 +2956,7 @@ def _blame(problem: ElementTree.Element, repo: Path, roots: tuple[Path, ...], *,
         named = _MODULE.search(raised[-1][1])
         module = next((group for group in named.groups() if group), "") if named else ""
         if module:
-            return "inside" if _module_here(module, roots) else "outside"
+            return "inside" if _module_here(module, roots, context=context) else "outside"
     if not collection:
         return "inside"
     places = list(_PLACE.finditer(text))
@@ -2937,11 +2976,38 @@ def _counts(report: Path, repo: Path, roots: tuple[Path, ...]) -> dict[str, int]
         root = ElementTree.parse(report).getroot()
     except (OSError, ElementTree.ParseError):
         return None
+    # The bootstrap captures context at each failed import, before pytest or another test can alter it.
+    # A present but unreadable/incomplete capture supplies no ownership authority. No capture is the legacy
+    # _counts API: its caller supplies the roots against which its fixture was collected.
+    try:
+        imports = _decode_json(Path(str(report) + ".imports.json").read_text(encoding="utf-8"))
+        if type(imports) is not dict or not all(
+                type(node) is str and type(context) is dict
+                and type(context.get("paths")) is list and all(type(p) is str for p in context["paths"])
+                and type(context.get("modules")) is dict and all(
+                    type(name) is str and type(module) is dict
+                    and (module.get("origin") is None or type(module["origin"]) is str)
+                    and type(module.get("paths")) is list and all(type(p) is str for p in module["paths"])
+                    for name, module in context["modules"].items())
+                for node, context in imports.items()):
+            imports = {}
+    except FileNotFoundError:
+        imports = None
+    except (OSError, ValueError):
+        imports = {}
+    contexts = {}
+    for node, context in (imports or {}).items():
+        # JUnit mangles a collector's path into its classname/name address, removing the .py suffix.
+        address = node.split("::")
+        address[0] = address[0].replace("/", ".").removesuffix(".py")
+        contexts[(".".join(address[:-1]), address[-1])] = context
+        contexts[("", node)] = context
     tests: dict[tuple[str, str], list[ElementTree.Element]] = {}
     for case in root.iter("testcase"):
-        tests.setdefault((case.get("classname") or "", case.get("name") or ""), []).extend(case)
+        key = (case.get("classname") or "", case.get("name") or "")
+        tests.setdefault(key, []).extend(case)
     total = dict.fromkeys(("tests", "passed", "failures", "errors", "skipped", "collection", "placed", "outside"), 0)
-    for children in tests.values():
+    for key, children in tests.items():
         failures = [child for child in children if child.tag == "failure"]
         errors = [child for child in children if child.tag == "error"]
         skipped = [child for child in children if child.tag == "skipped"]
@@ -2952,7 +3018,9 @@ def _counts(report: Path, repo: Path, roots: tuple[Path, ...]) -> dict[str, int]
             total["skipped" if skipped else "passed"] += 1
             continue
         total["failures" if failures else "errors"] += 1
-        blames = {_blame(problem, repo, roots, collection=collection) for problem in failures + errors}
+        blames = {_blame(problem, repo, roots, collection=collection,
+                        context=contexts.get(key, {}) if imports is not None else None)
+                  for problem in failures + errors}
         total["collection"] += collection
         total["placed"] += collection and "" not in blames
         total["outside"] += blames == {"outside"}
