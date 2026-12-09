@@ -95,7 +95,30 @@ def _slots(folder: Path) -> dict:
                     return {"used": MAX_QUESTIONS}
                 _restore_slots(path, None if state.get("absent") else backup)
             else:
-                _discard_slots_backup(path)  # unbound, partial or older than the primary
+                try:
+                    recorded = json.loads(path.with_name(path.name + ".restore.state").read_bytes())
+                except (FileNotFoundError, ValueError):
+                    recorded = None
+                # A failed startup records rollback ownership before rebinding the primary marker.
+                # A completed reservation alone cannot distinguish it from a started worker whose
+                # cleanup failed. Require the explicit request and its exact generation and copy.
+                if (isinstance(recorded, dict) and recorded.get("rollback") is True
+                        and recorded.get("mid_write") is True
+                        and type(recorded.get("generation")) is int
+                        and recorded["generation"] == state["generation"]):
+                    # The pre-lock snapshot may predate this reservation. Read its owned copy
+                    # under the lock; an unreadable or mismatched request must retain evidence.
+                    try:
+                        backup = restore.read_bytes()
+                    except FileNotFoundError:
+                        return {"used": MAX_QUESTIONS}
+                    if (type(recorded.get("absent")) is not bool
+                            or (recorded["absent"] and backup != b"")
+                            or hashlib.sha256(backup).hexdigest() != recorded.get("restore_sha256")):
+                        return {"used": MAX_QUESTIONS}
+                    _restore_slots(path, None if recorded["absent"] else backup)
+                else:
+                    _discard_slots_backup(path)  # unbound, partial or older than the primary
             held = json.loads(path.read_bytes())
             return (held if isinstance(held, dict) and type(held.get("used")) is int and held["used"] >= 0
                     else {"used": MAX_QUESTIONS})
@@ -211,6 +234,10 @@ def _restore_slots(path: Path, previous: bytes | None) -> None:
                     and backup == (previous if previous is not None else b"")
                     and hashlib.sha256(backup).hexdigest() == recorded.get("restore_sha256")
                     and recorded.get("absent") is (previous is None)):
+                # Publish the request independently first. If the primary marker cannot be
+                # rebound, reopening must still recover this unstarted worker's reservation.
+                recorded = dict(recorded, rollback=True)
+                _atomic_slot_file(recovery_state, json.dumps(recorded).encode("utf-8"))
                 _mark_slots(path, recorded)
             else:
                 _prepare_slots(path, previous)
