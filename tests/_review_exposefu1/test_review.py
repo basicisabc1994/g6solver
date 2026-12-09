@@ -336,8 +336,15 @@ def test_mcp_load_state_aba_is_guarded_by_library_identity(monkeypatch, abstract
     blocked(reply)
     assert len(server._library.entries) == 2
 
-def test_lift_domain_replacement_is_versioned_before_evaluation(monkeypatch, abstraction, tmp_path):
-    """A real MCP lift replaces _domains before acquiring its evaluation lock."""
+# LEAD NOTE 2026-12-09 (commit-point ruling): the review's original expectation (meta(toy) already replaced while
+# lift's evaluator is paused) is superseded. Every state change happens in one commit step after evaluation, so:
+# (a) while lift evaluates, meta(toy) still shows the OLD domain and the staged meta-domain is invisible;
+# (b) a competing replacement that commits first makes the lift refuse: nothing published, nothing autosaved, and
+#     the generation is not advanced by the lift;
+# (c) with no competitor, the lift commits once after evaluation and the generation advances exactly once.
+@pytest.mark.parametrize("competitor", [True, False])
+def test_lift_domain_replacement_is_versioned_before_evaluation(monkeypatch, abstraction, tmp_path, competitor):
+    """A real MCP lift publishes its meta-domain only at the commit point, after evaluation."""
     server, original, dom = abstraction
     for radius in (.12, .15, .2):
         entry = mcp_call(monkeypatch, server, "evaluate_abstraction", {
@@ -345,7 +352,9 @@ def test_lift_domain_replacement_is_versioned_before_evaluation(monkeypatch, abs
             "domain": "toy", "budget": 20})
         assert "entry_id" in entry, entry
     # Domain handles are caller-selected. Pre-existing data under a meta-domain
-    # name makes lift's implicit replacement observable without any fake domain.
+    # name makes lift's replacement observable without any fake domain.
+    state_path = tmp_path / "state.json"
+    monkeypatch.setenv(server.STATE_ENV, str(state_path))
     path = tmp_path / "meta.json"
     path.write_text(json.dumps([{**r.config, "score": r.objective} for r in dom.records]), encoding="utf-8")
     monkeypatch.setenv(server.DIR_ENV, str(tmp_path))
@@ -353,11 +362,8 @@ def test_lift_domain_replacement_is_versioned_before_evaluation(monkeypatch, abs
     loaded = mcp_call(monkeypatch, server, "load_dataset", {
         "path": str(path), "objective": "score", "name": "meta(toy)"})
     assert loaded.get("loaded") == "meta(toy)", loaded
-    parent = mcp_call(monkeypatch, server, "evaluate_abstraction", {
-        "spec_json": json.dumps({"kind": "quotient", "radius": .1, "lipschitz": 2}),
-        "domain": "meta(toy)", "budget": 20})
-    assert parent["completion_state"] == "qualified-draft", parent
     old_domain = server._domains["meta(toy)"]
+    start_generation = server._library._generation
     ready, resume = threading.Event(), threading.Event()
     evaluate = server._library.evaluate
     def held_lift(*args, **kwargs):
@@ -366,26 +372,42 @@ def test_lift_domain_replacement_is_versioned_before_evaluation(monkeypatch, abs
             assert resume.wait(15)
         return evaluate(*args, **kwargs)
     monkeypatch.setattr(server._library, "evaluate", held_lift)
-    pending = []
     with ThreadPoolExecutor(max_workers=1) as pool:
-        def start_lift():
-            if not pending:
-                pending.append(pool.submit(mcp_call, monkeypatch, server, "lift_abstraction", {
-                    "entry_id": original["entry_id"], "domain": "toy"}))
-                assert ready.wait(15)
-                assert server._domains["meta(toy)"] is not old_domain
-        monkeypatch.setattr(server, "_autosave", start_lift)
+        pending = pool.submit(mcp_call, monkeypatch, server, "lift_abstraction", {
+            "entry_id": original["entry_id"], "domain": "toy"})
         try:
-            reply = mcp_call(monkeypatch, server, "tighten_abstraction", {
-                "entry_id": parent["entry_id"], "budget": 20})
-            # The old reply was assembled while the replacement was visible
-            # and the second operation had not yet advanced generation.
-            replaced_before_reply = server._domains["meta(toy)"] is not old_domain
+            assert ready.wait(15)
+            # (a) the staged meta-domain is invisible; nothing has committed.
+            assert server._domains["meta(toy)"] is old_domain
+            assert server._library._generation == start_generation
+            if competitor:
+                other = tmp_path / "other.json"
+                other.write_text(json.dumps([{**r.config, "score": r.objective} for r in dom.records[:5]]),
+                                 encoding="utf-8")
+                won = mcp_call(monkeypatch, server, "load_dataset", {
+                    "path": str(other), "objective": "score", "name": "meta(toy)"})
+                assert won.get("loaded") == "meta(toy)", won
+                competing_domain = server._domains["meta(toy)"]
+                competing_generation = server._library._generation
+                entries_before = set(server._library.entries)
+                saved_before = state_path.read_bytes()
         finally:
             resume.set()
-        lifted = pending[0].result(timeout=15)
-    assert "lifted_entry" in lifted, lifted
-    assert replaced_before_reply
-    assert reply.get("new_entry", {}).get("trace_len") == 40, reply
-    assert len(server._domains["meta(toy)"].records) == 4
-    blocked(reply)
+        lifted = pending.result(timeout=15)
+    if competitor:
+        # (b) the lift refuses; nothing published or autosaved; generation not advanced by the lift.
+        assert "escaped" not in lifted, lifted
+        assert lifted["completion_state"] == "blocked-escalated", lifted
+        assert lifted.get("lifted_entry") is None, lifted
+        assert set(server._library.entries) == entries_before
+        assert server._domains["meta(toy)"] is competing_domain
+        assert len(competing_domain.records) == 5
+        assert server._library._generation == competing_generation
+        assert state_path.read_bytes() == saved_before
+    else:
+        # (c) one commit after evaluation: the lifted entry and meta-domain are live, generation +1 exactly.
+        assert "lifted_entry" in lifted and lifted["lifted_entry"], lifted
+        assert lifted["lifted_entry"]["entry_id"] in server._library.entries
+        assert server._domains["meta(toy)"] is not old_domain
+        assert len(server._domains["meta(toy)"].records) == 4
+        assert server._library._generation == start_generation + 1
