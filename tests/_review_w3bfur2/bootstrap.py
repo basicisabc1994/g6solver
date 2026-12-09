@@ -4,9 +4,11 @@ The native _run test is kept separately: Windows denies its TemporaryDirectory.
 This adapter changes only process/folder allocation. Verdicts, progress, collection
 ownership and module inventories all come from the snapshot's production code.
 """
+import inspect
 import json
 import os
 from pathlib import Path
+import secrets
 import subprocess
 import sys
 
@@ -25,15 +27,31 @@ def collect(tree, node, scratch, *, roots=()):
         config.write_text('[pytest]\n', encoding='utf-8')
     entries = [*(str(tree / r) for r in roots), str(tree),
                *([str(tree / 'src')] if (tree / 'src').is_dir() else [])]
-    process = subprocess.run([sys.executable, '-I', '-B', '-X', 'utf8', '-c', rt._BOOT,
+    # LEAD NOTE 2026-12-09 (w3b fu2 r2, ruling 1): a fresh per-run nonce and a Popen launch, as _run does,
+    # so the capture is read with that nonce and the parent-observed child pid.
+    nonce = secrets.token_hex(32)
+    boot = rt._BOOT
+    if hasattr(rt, '_IMPORT_NONCE'):
+        boot = boot.replace('_g6_nonce = ' + repr(rt._IMPORT_NONCE), '_g6_nonce = ' + repr(nonce), 1)
+    process = subprocess.Popen([sys.executable, '-I', '-B', '-X', 'utf8', '-c', boot,
         json.dumps(entries), '0', '', '', str(counted), str(variables), str(loaded), str(rt.LOADED_LIMIT),
         node, '-c', str(config), '--confcutdir', str(tree), '-p', 'no:cacheprovider', '-q',
-        '--junitxml=' + str(junit)], cwd=tree, capture_output=True, text=True,
-        timeout=30, env={**os.environ, 'PYTEST_DISABLE_PLUGIN_AUTOLOAD': '1'})
-    output = process.stdout + process.stderr
+        '--junitxml=' + str(junit)], cwd=tree, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        env={**os.environ, 'PYTEST_DISABLE_PLUGIN_AUTOLOAD': '1'})
+    try:
+        stdout, stderr = process.communicate(timeout=30)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        process.communicate()
+        raise
+    output = stdout + stderr
     (scratch / 'stdout.txt').write_text(output, encoding='utf-8')
     assert process.returncode in (0, 1, 2, 4), output
-    counts = rt._counts(junit, tree, tuple(Path(p) for p in entries))
+    accepted = inspect.signature(rt._counts).parameters
+    kwargs = {'capture_nonce': nonce} if 'capture_nonce' in accepted and hasattr(rt, '_IMPORT_NONCE') else {}
+    if 'capture_pid' in accepted:
+        kwargs['capture_pid'] = process.pid
+    counts = rt._counts(junit, tree, tuple(Path(p) for p in entries), **kwargs)
     assert counts is not None, output
     progress = rt._progress(counts, counted)
     verdict = rt._judge(process.returncode, progress, output, [])

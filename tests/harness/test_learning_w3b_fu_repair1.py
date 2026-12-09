@@ -168,7 +168,9 @@ def test_repository_spec_on_each_run_tree_stays_stale(monkeypatch, tmp_path, rel
     text = f"ImportError: cannot import name 'added' from '{module_name}'"
     done = _search(monkeypatch, tmp_path,
                    lambda node, side: _collection(trees[side], node, text, roots=("lib",)), roots=("lib",))
-    assert (done.activities[0]["result"], done.outcomes, done.defects) == ("stale", [], [])
+    # LEAD NOTE 2026-12-09 (w3b fu2 r1, ruling 2): roots-only XML has no parent-bound capture: check_error, not stale.
+    assert done.activities[0]["result"] != "stale", done.activities
+    _check_error(done)
 
 
 @pytest.mark.parametrize("folder", ["site-packages", "stdlib"])

@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+import secrets
 import subprocess
 import sys
 
@@ -27,21 +28,33 @@ def _collect(tree, node, scratch):
     variables.write_text("{}", encoding="utf-8")
     _write(tree / "pytest.ini", "[pytest]\n")
     _write(tree / node.partition("::")[0], SOURCE)
-    process = subprocess.run(
-        [sys.executable, "-I", "-B", "-X", "utf8", "-c", rt._BOOT,
+    # LEAD NOTE 2026-12-09 (w3b fu2 r1, ruling 1): a fresh per-run nonce and a Popen launch, as _run does,
+    # so the capture is read with that nonce and the parent-observed child pid.
+    nonce = secrets.token_hex(32)
+    boot = rt._BOOT.replace("_g6_nonce = " + repr(rt._IMPORT_NONCE), "_g6_nonce = " + repr(nonce), 1)
+    process = subprocess.Popen(
+        [sys.executable, "-I", "-B", "-X", "utf8", "-c", boot,
          json.dumps([str(tree)]), "0", "", "", str(counted), str(variables), str(loaded),
          str(rt.LOADED_LIMIT), node, "-q", "--tb=short", "--junitxml=" + str(junit),
          "--basetemp", str(scratch / "pytest-temp")],
-        cwd=tree, env=dict(os.environ), capture_output=True, text=True, timeout=30)
-    output = process.stdout + process.stderr
+        cwd=tree, env=dict(os.environ), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    try:
+        stdout, stderr = process.communicate(timeout=30)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        process.communicate()
+        raise
+    output = stdout + stderr
     assert process.returncode in (0, 1, 2, 4), output
-    counts = rt._counts(junit, tree, (tree,))
+    counts = rt._counts(junit, tree, (tree,), capture_nonce=nonce, capture_pid=process.pid)
     assert counts is not None, output
     progress = rt._progress(counts, counted)
     inventory, whole = rt._loaded(loaded)
     fields = ("test_outcomes", "collected_ids", "failed_ids", "setup_errors", "omitted_ids",
               "failure_messages", "os_errors", "missing_modules", "not_found_ids", "collection_stopped")
     ran = {key: progress[key] for key in fields}
+    # LEAD NOTE 2026-12-09 (w3b fu2 r1, ruling 1): unresolved_imports reaches the report, as in _run.
+    ran["unresolved_imports"] = list(counts.get("unresolved_imports") or [])
     ran.update(verdict=rt._judge(process.returncode, progress, output, []), said="", output=output,
                rootdir=rt._root(tree, progress.get("rootdir") or ""), seconds=0.0,
                completed=process.returncode == 0 and progress.get("expected") == progress.get("finished"),

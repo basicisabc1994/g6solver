@@ -2,6 +2,10 @@
 from contextlib import nullcontext
 from copy import deepcopy
 import hashlib
+import inspect
+import json
+import os
+import secrets
 import subprocess
 import sys
 from xml.etree import ElementTree as ET
@@ -65,17 +69,38 @@ def test_real_pytest_dependency_importerror_is_not_stale(monkeypatch, tmp_path):
     config = app / "pytest.ini"
     config.write_text("[pytest]\n", encoding="utf-8")
     junit = app / "real-junit.xml"
-    bootstrap = ("import sys, pytest; sys.path[:0] = sys.argv[1:3]; "
-                 "raise SystemExit(pytest.main(sys.argv[3:]))")
-    process = subprocess.run([sys.executable, "-I", "-B", "-c", bootstrap,
-                              str(app), str(dependency.parent), "-c", str(config),
-                              "--confcutdir", str(app), "-p", "no:cacheprovider", "-q",
-                              "--junitxml=" + str(junit), str(test_file) + "::test_added"],
-                             cwd=app, capture_output=True, text=True, timeout=30)
-    assert process.returncode in (2, 4), process.stdout + process.stderr
-    counts = repo_tests._counts(junit, app, (app,))
-    verdict = repo_tests._judge(process.returncode, counts, process.stdout, [])
-    assert verdict == "collection_error", (counts, process.stdout)
+    # LEAD NOTE 2026-12-09 (w3b fu2 r2, ruling 1): launch the revision's own _BOOT with a fresh per-run nonce
+    # by Popen, as _run does, and read the capture with that nonce and the parent-observed child pid.
+    scratch = tmp_path / "run"
+    scratch.mkdir()
+    counted, envfile, loaded = (scratch / n for n in ("counted.json", "env.json", "loaded.json"))
+    envfile.write_text("{}", encoding="utf-8")
+    nonce = secrets.token_hex(32)
+    boot = repo_tests._BOOT
+    if hasattr(repo_tests, "_IMPORT_NONCE"):
+        boot = boot.replace("_g6_nonce = " + repr(repo_tests._IMPORT_NONCE), "_g6_nonce = " + repr(nonce), 1)
+    process = subprocess.Popen([sys.executable, "-I", "-B", "-X", "utf8", "-c", boot,
+                                json.dumps([str(app), str(dependency.parent)]), "0", "", "", str(counted),
+                                str(envfile), str(loaded), str(repo_tests.LOADED_LIMIT),
+                                str(test_file) + "::test_added", "-c", str(config),
+                                "--confcutdir", str(app), "-p", "no:cacheprovider", "-q",
+                                "--junitxml=" + str(junit)],
+                               cwd=app, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                               env={**os.environ, "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1"})
+    try:
+        stdout, stderr = process.communicate(timeout=30)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        process.communicate()
+        raise
+    assert process.returncode in (2, 4), stdout + stderr
+    accepted = inspect.signature(repo_tests._counts).parameters
+    kwargs = {"capture_nonce": nonce} if "capture_nonce" in accepted and hasattr(repo_tests, "_IMPORT_NONCE") else {}
+    if "capture_pid" in accepted:
+        kwargs["capture_pid"] = process.pid
+    counts = repo_tests._counts(junit, app, (app,), **kwargs)
+    verdict = repo_tests._judge(process.returncode, counts, stdout, [])
+    assert verdict == "collection_error", (counts, stdout)
     [error] = list(ET.parse(junit).getroot().iter("error"))
     assert "third_party" in error.text and "ImportError: cannot import name added" in error.text
     done = search_pair(monkeypatch, app, lambda node, at_base: report(node, error.text, verdict=verdict))

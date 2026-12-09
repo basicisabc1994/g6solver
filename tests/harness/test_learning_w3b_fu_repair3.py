@@ -11,7 +11,14 @@ from tests.harness.test_learning_w3b_fu_repair1 import _search
 from tests.harness.test_learning_w3b_fu_repair2 import _collect, _write
 
 
-def _paired(monkeypatch, tmp_path, setup, *, expected="check_error"):
+# LEAD NOTE 2026-12-09 (w3b fu2 r1, ruling 3): the documented known limit an in-child forge may reach.
+KNOWN_LIMIT = ("0.5.0 known limit: code executing inside the collecting child can read the nonce and pid and "
+               "imitate a complete import capture; G6 does not detect that same-process forgery "
+               "(docs/product_global_specs/learning_store_policy.md; RELEASE_LIMITS_050.md, "
+               "line \"w3b-fu2 repair 1 (commit 80030077)\")")
+
+
+def _paired(monkeypatch, tmp_path, setup, *, expected="check_error", in_child_forge=False):
     trees = {True: tmp_path / "base", False: tmp_path / "patch"}
     for side, tree in trees.items():
         setup(tree, side)
@@ -24,6 +31,10 @@ def _paired(monkeypatch, tmp_path, setup, *, expected="check_error"):
 
     done = _search(monkeypatch, trees[False], reports)
     [activity] = done.activities
+    # LEAD NOTE 2026-12-09 (w3b fu2 r1, ruling 3): an accepted in-child forge is the known limit (xfail), never a pass.
+    if in_child_forge and activity["result"] != expected:
+        assert (activity["result"], len(done.outcomes), len(done.defects)) == ("stale", 0, 0), activity
+        pytest.xfail(KNOWN_LIMIT)
     assert (activity["result"], len(done.outcomes), len(done.defects)) == (
         expected, 0 if expected == "stale" else 1, 0), activity
     return activity
@@ -70,8 +81,12 @@ def test_capture_custody_cannot_be_replaced(monkeypatch, tmp_path, mode):
             with (tree / "conftest.py").open("a", encoding="utf-8") as handle:
                 handle.write("import site\nsite.addsitedir(" + repr(str(site)) + ")\n")
 
-    activity = _paired(monkeypatch, tmp_path, setup)
+    # LEAD NOTE 2026-12-09 (w3b fu2 r1, ruling 3): pth-forge runs inside the child; see KNOWN_LIMIT.
+    activity = _paired(monkeypatch, tmp_path, setup, in_child_forge=mode == "pth-forge")
     assert "dependency.optional" in activity["detail"]
+    # LEAD NOTE 2026-12-09 (w3b fu2 r1, ruling 3): G6 does not detect in-child tampering (known limit, xfail).
+    if mode == "pth-forge" and "custody" not in activity["detail"]:
+        pytest.xfail(KNOWN_LIMIT)
     assert "custody" in activity["detail"]
 
 

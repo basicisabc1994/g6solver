@@ -59,8 +59,9 @@ def retained_repo(monkeypatch, tmp_path):
 # LEAD NOTE 2026-12-09 (w3b fu r1, ruling 1: stale needs import-system evidence): a bare legacy 'cannot import
 # name' with no module or origin is check_error (was stale); repository-stale keeps stale, from a real per-tree
 # runner collection (below).
+# LEAD NOTE 2026-12-09 (w3b fu2 r1, ruling 2): repository is roots-only XML with no parent-bound capture: check_error.
 @pytest.mark.parametrize("failure,expected", [
-    ("repository", "stale"), ("legacy_short", "check_error"),
+    ("repository", "check_error"), ("legacy_short", "check_error"),
     ("missing_package", "check_error"), ("package_import", "check_error"),
     ("guarded", "check_error"), ("access", "check_error"), ("timed_out", "check_error"),
 ])
@@ -121,6 +122,9 @@ def test_two_tree_noncollection_keeps_repository_and_environment_distinct(monkey
     [activity] = done.activities
     assert calls == [True, False]
     assert activity["result"] == expected, activity
+    if failure == "repository":
+        # LEAD NOTE 2026-12-09 (w3b fu2 r1, ruling 2): never stale on roots-only evidence.
+        assert activity["result"] != "stale", activity
     assert not done.defects
     if expected == "stale":
         assert done.outcomes == []

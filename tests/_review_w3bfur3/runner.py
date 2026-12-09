@@ -1,7 +1,9 @@
 """Exercise the unchanged child bootstrap for multiple named selections, without native confinement."""
+import inspect
 import json
 import os
 from pathlib import Path
+import secrets
 import subprocess
 import sys
 
@@ -15,14 +17,30 @@ def collect_many(tree, nodes, scratch):
     envfile.write_text('{}', encoding='utf-8')
     config = tree / 'pytest.ini'
     config.write_text('[pytest]\n', encoding='utf-8')
-    process = subprocess.run([sys.executable, '-I', '-B', '-X', 'utf8', '-c', rt._BOOT,
+    # LEAD NOTE 2026-12-09 (w3b fu2 r2, ruling 1): a fresh per-run nonce and a Popen launch, as _run does,
+    # so the capture is read with that nonce and the parent-observed child pid.
+    nonce = secrets.token_hex(32)
+    boot = rt._BOOT
+    if hasattr(rt, '_IMPORT_NONCE'):
+        boot = boot.replace('_g6_nonce = ' + repr(rt._IMPORT_NONCE), '_g6_nonce = ' + repr(nonce), 1)
+    process = subprocess.Popen([sys.executable, '-I', '-B', '-X', 'utf8', '-c', boot,
         json.dumps([str(tree)]), '0', '', '', str(counted), str(envfile), str(loaded), str(rt.LOADED_LIMIT),
         *nodes, '-c', str(config), '--confcutdir', str(tree), '-p', 'no:cacheprovider', '-q',
-        '--junitxml=' + str(report)], cwd=tree, capture_output=True, text=True, timeout=30,
+        '--junitxml=' + str(report)], cwd=tree, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
         env={**os.environ, 'PYTEST_DISABLE_PLUGIN_AUTOLOAD': '1'})
-    output = process.stdout + process.stderr
+    try:
+        stdout, stderr = process.communicate(timeout=30)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        process.communicate()
+        raise
+    output = stdout + stderr
     (scratch / 'stdout.txt').write_text(output, encoding='utf-8')
-    counts = rt._counts(report, tree, (tree,))
+    accepted = inspect.signature(rt._counts).parameters
+    kwargs = {'capture_nonce': nonce} if 'capture_nonce' in accepted and hasattr(rt, '_IMPORT_NONCE') else {}
+    if 'capture_pid' in accepted:
+        kwargs['capture_pid'] = process.pid
+    counts = rt._counts(report, tree, (tree,), **kwargs)
     assert counts is not None, output
     progress = rt._progress(counts, counted)
     fields = ('test_outcomes', 'collected_ids', 'failed_ids', 'setup_errors', 'omitted_ids',
