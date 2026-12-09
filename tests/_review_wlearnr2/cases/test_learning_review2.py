@@ -100,7 +100,13 @@ def test_crashed_close_does_not_leave_learning_permanently_invisible(setup, tmp_
     activate(wf)
     killed = worker(wf, mid, crash_at, tmp_path)
     assert killed.returncode == 73, (killed.stdout, killed.stderr)
-    assert cl.closed(api.bind(db_dir=wf.db_dir), mid) is None
+    # LEAD NOTE 2026-12-09 (wire-learn r3, ruling d-3 and e: reopen runs crash recovery first). After a crash and a
+    # reopen, closed() returns the recovered record marked abandoned, no claim survives and no row is lost.
+    recovered = cl.closed(api.bind(db_dir=wf.db_dir), mid)
+    assert recovered is not None and recovered.get("abandoned") is True, recovered
+    states = [r[0] for r in wf.missions.conn.execute(
+        "SELECT state FROM coding_learning_closes WHERE mission_id=?", (mid,)).fetchall()]
+    assert "intent" not in states, states
     retried = worker(wf, mid, "normal", tmp_path)
     assert retried.returncode == 0, (retried.stdout, retried.stderr)
     rows = [m for m in wf.missions.messages(mid, to="learning") if cl.CLOSE_REF in m["refs"]]
