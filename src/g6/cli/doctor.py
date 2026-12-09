@@ -342,11 +342,17 @@ def _patch_review(setting: str | None = None) -> Check:
 def run_checks(env: dict[str, str] | None = None) -> list[Check]:
     """Every check; ``env`` replaces the environment for the settings (keys are read only from the key file)."""
     from g6.core import keys
+    from g6.cli.setup import recover_statusline
 
+    recovery_messages = []
+    recovered = recover_statusline(recovery_messages.append)
+    recovery = Check("status line", "ok" if recovered else "warn",
+                     "no interrupted status-line transaction remains" if recovered else " ".join(recovery_messages),
+                     "Run g6 setup --remove-statusline after resolving any changed settings." if not recovered else "")
     filed = keys.read()
     settings = {**filed, **(os.environ if env is None else env)}
     git = _confined_git()
-    return [_python(), _package(), _home(), _sqlite(), *_extras(), _keys(), _model(settings, filed), _isolation(),
+    return [recovery, _python(), _package(), _home(), _sqlite(), *_extras(), _keys(), _model(settings, filed), _isolation(),
             *([git] if git else []), *_components(), _names(), _codex_hook(),
             _patch_review((os.environ if env is None else env).get("G6_MCP_SENSITIVE", ""))]
 
