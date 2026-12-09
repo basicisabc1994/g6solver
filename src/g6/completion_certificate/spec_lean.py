@@ -9,7 +9,7 @@ import re
 
 _NAME = r"[A-Za-z_][A-Za-z0-9_']*"
 _QUALIFIED = rf"{_NAME}(?:\.{_NAME}|\.[0-9]+|\.\{{[A-Za-z0-9_, ]+\}})*"
-# Literals are single tokens: neither their words nor their whitespace are syntax.
+# Literals are recognised only so they can be refused as a whole.
 _TOKEN = re.compile(
     rf'"(?:[^"\\\r\n]|\\[^\r\n])*"|'
     r"'(?:\\(?:u[0-9a-fA-F]{4}|x[0-9a-fA-F]{2}|[^\r\n])|[^'\\\r\n])'|"
@@ -20,9 +20,14 @@ elab elab_rules end example export extern import inductive infix infixl infixr i
 macro_rules mutual namespace noncomputable nonrec notation opaque open partial postfix prefix prelude
 private protected register_option scoped section set_option structure syntax theorem universe universes
 unsafe variable variables where include omit termination_by decreasing_by implemented_by
-by_elab run_tac run_elab quote do sorry admit""".split())
+by_elab run_tac run_elab run_cmd run_meta quote do sorry admit seal unseal public meta simproc dsimproc
+grind_pattern add_decl_doc init_quot with_weak_namespace""".split())
 _HEADER = re.compile(rf"(?:(private) )?(def|theorem) ({_NAME})(?:\.\{{[A-Za-z0-9_, ]+\}})?(?= |:)(.*)")
 _PREDICATE_TYPES = frozenset({"Nat", "Int", "String", "Bool", "Prop"})
+# Defence in depth only. The compiled inspector also resolves EVERY declaration
+# against the actual Init + G6 prelude environment, including names absent here.
+_BASE_NAMES = frozenset({"Nat", "Int", "String", "Bool", "True", "False", "Prop", "Type", "Eq", "And", "Or",
+                         "List", "Option", "Receipt", "Ev", "Status", "Strength", "Leaf", "Reason"})
 
 
 def _refuse(what: str) -> None:
@@ -40,7 +45,7 @@ def world_predicates(value: object, reserved: set[str]) -> None:
         name, args = item["name"], item["args"]
         if not isinstance(name, str) or re.fullmatch(_NAME, name) is None or name in _FORBIDDEN:
             _refuse("world predicate identifier")
-        if name in reserved or name == "Obl" or name.startswith(("tier", "r_", "ev_")) or name in names:
+        if name in reserved | _BASE_NAMES or name == "Obl" or name.startswith(("tier", "r_", "ev_")) or name in names:
             _refuse(f"reserved or repeated world predicate {name}")
         if not isinstance(args, list) or any(not isinstance(arg, str) or arg not in _PREDICATE_TYPES for arg in args):
             _refuse("world predicate args must be a list of Nat, Int, String, Bool or Prop")
@@ -51,12 +56,16 @@ def expression(text: str, *, empty: bool = False) -> None:
     """Lex a closed term alphabet; exclude every command and metaprogram form."""
     if not isinstance(text, str) or (not text.strip() and not empty):
         _refuse("empty or non-string Lean expression")
+    if '"' in text or "`" in text:
+        _refuse("literal or backquote in Lean text")
     at, stack = 0, []
     for match in _TOKEN.finditer(text):
         if text[at:match.start()].strip(" \n"):
             _refuse("Lean text outside the closed expression alphabet")
         token = match.group()
-        if token in _FORBIDDEN:
+        if token.startswith(("'", '"')):
+            _refuse("string or character literal in Lean text")
+        if any(part in _FORBIDDEN for part in token.split(".")):
             _refuse(f"command or elaborator {token} in an expression")
         if token in ("(", "{", "[", "⟨"):
             stack.append(token)
@@ -82,7 +91,10 @@ def fragments(lines: list[str], reserved: set[str]) -> set[str]:
         match = _HEADER.fullmatch(line)
         if match:
             name, tail = match.group(3), match.group(4)
-            if name in reserved or name == "Obl" or name.startswith(("tier", "r_", "ev_")) or name in names:
+            header_words = re.findall(_NAME, line[:match.start(4)])
+            if any(word in _FORBIDDEN - {"private", "def", "theorem"} for word in header_words):
+                _refuse("command or elaborator in a declaration header")
+            if name in reserved | _BASE_NAMES | _FORBIDDEN or name == "Obl" or name.startswith(("tier", "r_", "ev_")) or name in names:
                 _refuse(f"reserved or repeated declaration {name}")
             if not tail.lstrip().startswith(("(", "{", ":")):
                 _refuse("declaration needs a typed header")

@@ -44,66 +44,65 @@ inductive Status (p : Prop) : Type where
   | notEstablished (why : Reason)
 end G6.Cert
 
-namespace Change
-open G6.Cert
+namespace G6Cert.sf8a742671769a02dbb066465824c8ba626562409cc693c3541e4e5f28b5348e5
 inductive Obl where
   | n1_model | n1_conforms | n2_refuses | caller_render | caller_export | calibration
-  deriving DecidableEq, Repr
-opaque Observed : String → Prop
-def discount (t p : Nat) : Nat := t - t * p / 100
-def Obl.claim : Obl → Prop
-  | .n1_model      => ∀ t p : Nat, discount t p ≤ t
-  | .n1_conforms   => discount 1000 15 = 850 ∧ Observed "apply_discount(1000, 15) returned 850"
-  | .n2_refuses    => Observed "check 5c1e holds on artifact 9f2b"
-  | .caller_render => Observed "check 77aa holds on artifact 9f2b"
-  | .caller_export => Observed "caller reports.export.monthly_summary keeps its behaviour"
-  | .calibration   => Observed "escape bound for class py-small-patch is under the tier 1 bar"
-axiom r_5c1e : Receipt .tested (Obl.claim .n2_refuses)
-axiom r_77aa : Receipt .tested (Obl.claim .caller_render)
-axiom r_obs1 : Receipt .tested (Observed "apply_discount(1000, 15) returned 850")
-axiom r_cal1 : Receipt .tested (Obl.claim .calibration)
-theorem n1_model_proof : ∀ t p : Nat, discount t p ≤ t :=
--- G6_CERT_MODEL_BEGIN Change.n1_model_proof
-by intro t p; unfold discount; omega
--- G6_CERT_MODEL_END Change.n1_model_proof
-theorem n1_value : discount 1000 15 = 850 :=
--- G6_CERT_MODEL_BEGIN Change.n1_value
+  deriving _root_.DecidableEq, _root_.Repr
+opaque Observed : _root_.Nat → Prop
+def discount (t p : _root_.Nat) : _root_.Nat := t - t * p / 100
+def Obl.claim : _root_.G6Cert.sf8a742671769a02dbb066465824c8ba626562409cc693c3541e4e5f28b5348e5.Obl → Prop
+  | _root_.G6Cert.sf8a742671769a02dbb066465824c8ba626562409cc693c3541e4e5f28b5348e5.Obl.n1_model      => ∀ t p : _root_.Nat, _root_.G6Cert.sf8a742671769a02dbb066465824c8ba626562409cc693c3541e4e5f28b5348e5.discount t p ≤ t
+  | _root_.G6Cert.sf8a742671769a02dbb066465824c8ba626562409cc693c3541e4e5f28b5348e5.Obl.n1_conforms   => _root_.G6Cert.sf8a742671769a02dbb066465824c8ba626562409cc693c3541e4e5f28b5348e5.discount 1000 15 = 850 ∧ _root_.G6Cert.sf8a742671769a02dbb066465824c8ba626562409cc693c3541e4e5f28b5348e5.Observed 1
+  | _root_.G6Cert.sf8a742671769a02dbb066465824c8ba626562409cc693c3541e4e5f28b5348e5.Obl.n2_refuses    => _root_.G6Cert.sf8a742671769a02dbb066465824c8ba626562409cc693c3541e4e5f28b5348e5.Observed 2
+  | _root_.G6Cert.sf8a742671769a02dbb066465824c8ba626562409cc693c3541e4e5f28b5348e5.Obl.caller_render => _root_.G6Cert.sf8a742671769a02dbb066465824c8ba626562409cc693c3541e4e5f28b5348e5.Observed 3
+  | _root_.G6Cert.sf8a742671769a02dbb066465824c8ba626562409cc693c3541e4e5f28b5348e5.Obl.caller_export => _root_.G6Cert.sf8a742671769a02dbb066465824c8ba626562409cc693c3541e4e5f28b5348e5.Observed 4
+  | _root_.G6Cert.sf8a742671769a02dbb066465824c8ba626562409cc693c3541e4e5f28b5348e5.Obl.calibration   => _root_.G6Cert.sf8a742671769a02dbb066465824c8ba626562409cc693c3541e4e5f28b5348e5.Observed 5
+axiom r_5c1e : _root_.G6.Cert.Receipt _root_.G6.Cert.Leaf.tested (_root_.G6Cert.sf8a742671769a02dbb066465824c8ba626562409cc693c3541e4e5f28b5348e5.Obl.claim .n2_refuses)
+axiom r_77aa : _root_.G6.Cert.Receipt _root_.G6.Cert.Leaf.tested (_root_.G6Cert.sf8a742671769a02dbb066465824c8ba626562409cc693c3541e4e5f28b5348e5.Obl.claim .caller_render)
+axiom r_obs1 : _root_.G6.Cert.Receipt _root_.G6.Cert.Leaf.tested (_root_.G6Cert.sf8a742671769a02dbb066465824c8ba626562409cc693c3541e4e5f28b5348e5.Observed 1)
+axiom r_cal1 : _root_.G6.Cert.Receipt _root_.G6.Cert.Leaf.tested (_root_.G6Cert.sf8a742671769a02dbb066465824c8ba626562409cc693c3541e4e5f28b5348e5.Obl.claim .calibration)
+theorem n1_model_proof : ∀ t p : _root_.Nat, _root_.G6Cert.sf8a742671769a02dbb066465824c8ba626562409cc693c3541e4e5f28b5348e5.discount t p ≤ t :=
+-- G6_CERT_MODEL_BEGIN G6Cert.sf8a742671769a02dbb066465824c8ba626562409cc693c3541e4e5f28b5348e5.n1_model_proof
+by intro t p; unfold _root_.G6Cert.sf8a742671769a02dbb066465824c8ba626562409cc693c3541e4e5f28b5348e5.discount; omega
+-- G6_CERT_MODEL_END G6Cert.sf8a742671769a02dbb066465824c8ba626562409cc693c3541e4e5f28b5348e5.n1_model_proof
+theorem n1_value : _root_.G6Cert.sf8a742671769a02dbb066465824c8ba626562409cc693c3541e4e5f28b5348e5.discount 1000 15 = 850 :=
+-- G6_CERT_MODEL_BEGIN G6Cert.sf8a742671769a02dbb066465824c8ba626562409cc693c3541e4e5f28b5348e5.n1_value
 by decide
--- G6_CERT_MODEL_END Change.n1_value
-theorem ev_n1_model : Ev .proved (Obl.claim .n1_model) := .proof n1_model_proof
-theorem ev_n1_conforms : Ev .tested (Obl.claim .n1_conforms) :=
-  .both (.weaken (by decide) (.proof n1_value)) (.receipt r_obs1)
-theorem ev_n2_refuses : Ev .tested (Obl.claim .n2_refuses) := .receipt r_5c1e
-theorem ev_caller_render : Ev .tested (Obl.claim .caller_render) := .receipt r_77aa
-theorem ev_calibration : Ev .tested (Obl.claim .calibration) := .receipt r_cal1
+-- G6_CERT_MODEL_END G6Cert.sf8a742671769a02dbb066465824c8ba626562409cc693c3541e4e5f28b5348e5.n1_value
+theorem ev_n1_model : _root_.G6.Cert.Ev _root_.G6.Cert.Strength.proved (_root_.G6Cert.sf8a742671769a02dbb066465824c8ba626562409cc693c3541e4e5f28b5348e5.Obl.claim _root_.G6Cert.sf8a742671769a02dbb066465824c8ba626562409cc693c3541e4e5f28b5348e5.Obl.n1_model) := .proof _root_.G6Cert.sf8a742671769a02dbb066465824c8ba626562409cc693c3541e4e5f28b5348e5.n1_model_proof
+theorem ev_n1_conforms : _root_.G6.Cert.Ev _root_.G6.Cert.Strength.tested (_root_.G6Cert.sf8a742671769a02dbb066465824c8ba626562409cc693c3541e4e5f28b5348e5.Obl.claim _root_.G6Cert.sf8a742671769a02dbb066465824c8ba626562409cc693c3541e4e5f28b5348e5.Obl.n1_conforms) :=
+  .both (.weaken (by decide) (.proof _root_.G6Cert.sf8a742671769a02dbb066465824c8ba626562409cc693c3541e4e5f28b5348e5.n1_value)) (.receipt _root_.G6Cert.sf8a742671769a02dbb066465824c8ba626562409cc693c3541e4e5f28b5348e5.r_obs1)
+theorem ev_n2_refuses : _root_.G6.Cert.Ev _root_.G6.Cert.Strength.tested (_root_.G6Cert.sf8a742671769a02dbb066465824c8ba626562409cc693c3541e4e5f28b5348e5.Obl.claim _root_.G6Cert.sf8a742671769a02dbb066465824c8ba626562409cc693c3541e4e5f28b5348e5.Obl.n2_refuses) := .receipt _root_.G6Cert.sf8a742671769a02dbb066465824c8ba626562409cc693c3541e4e5f28b5348e5.r_5c1e
+theorem ev_caller_render : _root_.G6.Cert.Ev _root_.G6.Cert.Strength.tested (_root_.G6Cert.sf8a742671769a02dbb066465824c8ba626562409cc693c3541e4e5f28b5348e5.Obl.claim _root_.G6Cert.sf8a742671769a02dbb066465824c8ba626562409cc693c3541e4e5f28b5348e5.Obl.caller_render) := .receipt _root_.G6Cert.sf8a742671769a02dbb066465824c8ba626562409cc693c3541e4e5f28b5348e5.r_77aa
+theorem ev_calibration : _root_.G6.Cert.Ev _root_.G6.Cert.Strength.tested (_root_.G6Cert.sf8a742671769a02dbb066465824c8ba626562409cc693c3541e4e5f28b5348e5.Obl.claim _root_.G6Cert.sf8a742671769a02dbb066465824c8ba626562409cc693c3541e4e5f28b5348e5.Obl.calibration) := .receipt _root_.G6Cert.sf8a742671769a02dbb066465824c8ba626562409cc693c3541e4e5f28b5348e5.r_cal1
 
-def certificate : (o : Obl) → Status o.claim
-  | .n1_model      => .discharged .proved ev_n1_model
-  | .n1_conforms   => .discharged .tested ev_n1_conforms
-  | .n2_refuses    => .discharged .tested ev_n2_refuses
-  | .caller_render => .discharged .tested ev_caller_render
-  | .calibration   => .discharged .tested ev_calibration
-def floor : Obl → Strength
+def certificate : (o : _root_.G6Cert.sf8a742671769a02dbb066465824c8ba626562409cc693c3541e4e5f28b5348e5.Obl) → _root_.G6.Cert.Status (_root_.G6Cert.sf8a742671769a02dbb066465824c8ba626562409cc693c3541e4e5f28b5348e5.Obl.claim o)
+  | _root_.G6Cert.sf8a742671769a02dbb066465824c8ba626562409cc693c3541e4e5f28b5348e5.Obl.n1_model      => _root_.G6.Cert.Status.discharged _root_.G6.Cert.Strength.proved _root_.G6Cert.sf8a742671769a02dbb066465824c8ba626562409cc693c3541e4e5f28b5348e5.ev_n1_model
+  | _root_.G6Cert.sf8a742671769a02dbb066465824c8ba626562409cc693c3541e4e5f28b5348e5.Obl.n1_conforms   => _root_.G6.Cert.Status.discharged _root_.G6.Cert.Strength.tested _root_.G6Cert.sf8a742671769a02dbb066465824c8ba626562409cc693c3541e4e5f28b5348e5.ev_n1_conforms
+  | _root_.G6Cert.sf8a742671769a02dbb066465824c8ba626562409cc693c3541e4e5f28b5348e5.Obl.n2_refuses    => _root_.G6.Cert.Status.discharged _root_.G6.Cert.Strength.tested _root_.G6Cert.sf8a742671769a02dbb066465824c8ba626562409cc693c3541e4e5f28b5348e5.ev_n2_refuses
+  | _root_.G6Cert.sf8a742671769a02dbb066465824c8ba626562409cc693c3541e4e5f28b5348e5.Obl.caller_render => _root_.G6.Cert.Status.discharged _root_.G6.Cert.Strength.tested _root_.G6Cert.sf8a742671769a02dbb066465824c8ba626562409cc693c3541e4e5f28b5348e5.ev_caller_render
+  | _root_.G6Cert.sf8a742671769a02dbb066465824c8ba626562409cc693c3541e4e5f28b5348e5.Obl.calibration   => _root_.G6.Cert.Status.discharged _root_.G6.Cert.Strength.tested _root_.G6Cert.sf8a742671769a02dbb066465824c8ba626562409cc693c3541e4e5f28b5348e5.ev_calibration
+def floor : _root_.G6Cert.sf8a742671769a02dbb066465824c8ba626562409cc693c3541e4e5f28b5348e5.Obl → _root_.G6.Cert.Strength
   | _ => .tested
-def mayStayOpen (tier : Nat) : Obl → Bool
+def mayStayOpen (tier : _root_.Nat) : _root_.G6Cert.sf8a742671769a02dbb066465824c8ba626562409cc693c3541e4e5f28b5348e5.Obl → _root_.Bool
   | .caller_export => tier ≤ 1
   | _ => false
-def ok (tier : Nat) (o : Obl) : Bool :=
-  match certificate o with
-  | .discharged s _ => decide (floor o ≤ s)
-  | .notEstablished _ => mayStayOpen tier o
-theorem tier1_ok : ∀ o, ok 1 o = true := by intro o; cases o <;> rfl
-end Change
+def ok (tier : _root_.Nat) (o : _root_.G6Cert.sf8a742671769a02dbb066465824c8ba626562409cc693c3541e4e5f28b5348e5.Obl) : _root_.Bool :=
+  match _root_.G6Cert.sf8a742671769a02dbb066465824c8ba626562409cc693c3541e4e5f28b5348e5.certificate o with
+  | .discharged s _ => decide (_root_.G6Cert.sf8a742671769a02dbb066465824c8ba626562409cc693c3541e4e5f28b5348e5.floor o ≤ s)
+  | .notEstablished _ => _root_.G6Cert.sf8a742671769a02dbb066465824c8ba626562409cc693c3541e4e5f28b5348e5.mayStayOpen tier o
+theorem tier1_ok : ∀ o : _root_.G6Cert.sf8a742671769a02dbb066465824c8ba626562409cc693c3541e4e5f28b5348e5.Obl, _root_.Eq (_root_.G6Cert.sf8a742671769a02dbb066465824c8ba626562409cc693c3541e4e5f28b5348e5.ok 1 o) _root_.Bool.true := by intro o; cases o <;> rfl
+end G6Cert.sf8a742671769a02dbb066465824c8ba626562409cc693c3541e4e5f28b5348e5
 
 -- G6_CERT_AXIOMS_BEGIN 0123456789abcdef0123456789abcdef
 #print "G6_CERT_CHECK_0123456789abcdef0123456789abcdef_BEGIN"
 #version
-#print axioms _root_.Change.ev_n1_model
-#print axioms _root_.Change.ev_n1_conforms
-#print axioms _root_.Change.ev_n2_refuses
-#print axioms _root_.Change.ev_caller_render
-#print axioms _root_.Change.ev_calibration
-#print axioms _root_.Change.certificate
-#print axioms _root_.Change.tier1_ok
+#print axioms _root_.G6Cert.sf8a742671769a02dbb066465824c8ba626562409cc693c3541e4e5f28b5348e5.ev_n1_model
+#print axioms _root_.G6Cert.sf8a742671769a02dbb066465824c8ba626562409cc693c3541e4e5f28b5348e5.ev_n1_conforms
+#print axioms _root_.G6Cert.sf8a742671769a02dbb066465824c8ba626562409cc693c3541e4e5f28b5348e5.ev_n2_refuses
+#print axioms _root_.G6Cert.sf8a742671769a02dbb066465824c8ba626562409cc693c3541e4e5f28b5348e5.ev_caller_render
+#print axioms _root_.G6Cert.sf8a742671769a02dbb066465824c8ba626562409cc693c3541e4e5f28b5348e5.ev_calibration
+#print axioms _root_.G6Cert.sf8a742671769a02dbb066465824c8ba626562409cc693c3541e4e5f28b5348e5.certificate
+#print axioms _root_.G6Cert.sf8a742671769a02dbb066465824c8ba626562409cc693c3541e4e5f28b5348e5.tier1_ok
 #print "G6_CERT_CHECK_0123456789abcdef0123456789abcdef_END"
 -- G6_CERT_AXIOMS_END 0123456789abcdef0123456789abcdef

@@ -8,6 +8,7 @@ submitted regions and compares bytes.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import secrets
@@ -16,6 +17,7 @@ from typing import Any
 
 from g6.completion_certificate.canonical import canonical_json, strict_utf8
 from g6.completion_certificate.spec_lean import expression, fragments, world_predicates
+from g6.completion_certificate import spec_lean
 
 PRELUDE = Path(__file__).parent / "lean" / "Prelude.lean"
 STRENGTHS = ("assumed", "opinion", "judged", "tested", "bounded", "proved")
@@ -42,9 +44,9 @@ def _line(text: Any, what: str) -> str:
     return text
 
 
-def _arms(names: list[str], bodies: list[str]) -> list[str]:
+def _arms(names: list[str], bodies: list[str], root: str) -> list[str]:
     width = max(map(len, names))
-    return [f"  | .{name.ljust(width)} => {body}" for name, body in zip(names, bodies)]
+    return [f"  | {root}.Obl.{name.ljust(width)} => {body}" for name, body in zip(names, bodies)]
 
 
 def _closed(value: Any, keys: set[str], what: str) -> None:
@@ -94,6 +96,8 @@ def _spec(spec: Any) -> None:
         _check(_ALIAS.fullmatch(receipt["alias"]) is not None and receipt["leaf"] in STRENGTHS[:5], "receipt alias")
     for model in spec["models"]:
         name = model["name"]
+        if name in spec_lean._BASE_NAMES | spec_lean._FORBIDDEN:
+            spec_lean._refuse(f"existing model name {name}")
         _check(_IDENT.fullmatch(name) is not None and not name.startswith(("tier", "r_", "ev_")), "model name")
     aliases = [r["alias"] for r in spec["receipts"]]
     _check(len(aliases) == len(set(aliases)), "duplicate receipt alias")
@@ -118,53 +122,104 @@ def _spec(spec: Any) -> None:
     expression(_line(spec["tier_proof"], "tier proof"))
 
 
+def private_namespace(spec: dict[str, Any]) -> str:
+    """Content-addressed namespace, independent of the submitted proof regions.
+
+    Regions are model input, not the G6 spec that assigns declaration identities.
+    The logical namespace remains bound by the digest, but is never opened.
+    """
+    identity = {"native_decide": False, "world_predicates": [], **spec,
+                "models": [{k: v for k, v in m.items() if k != "proof"} for m in spec["models"]]}
+    return "G6Cert.s" + hashlib.sha256(canonical_json(identity)).hexdigest()
+
+
+def owned_names(spec: dict[str, Any]) -> set[str]:
+    """Read declaration headers without trusting fragment validation (also used by the inspector)."""
+    names = {m["name"] for m in spec["models"]}
+    names.update(p["name"] for p in spec.get("world_predicates", []))
+    for field in ("world", "helpers", "policy"):
+        for line in spec[field]:
+            match = spec_lean._HEADER.fullmatch(line)
+            if match:
+                names.add(match.group(3))
+    return names
+
+
+def qualify(text: str, spec: dict[str, Any]) -> str:
+    """Root-qualify G6-owned references; declaration headers are handled separately."""
+    ns = private_namespace(spec)
+    prelude = {n: f"_root_.G6.Cert.{n}" for n in ("Receipt", "Ev", "Status", "Strength", "Leaf", "Reason")}
+    builtin = {n: f"_root_.{n}" for n in ("Nat", "Int", "String", "Bool", "Eq", "True", "False", "And", "Or")}
+    own = {n: f"_root_.{ns}.{n}" for n in owned_names(spec) | {"Obl", "certificate"}
+           | {r["alias"] for r in spec["receipts"]}}
+    mapping = builtin | prelude | {k: v for k, v in own.items() if k not in builtin | prelude}
+    def replace(match: re.Match[str]) -> str:
+        name = match.group()
+        head, _, tail = name.partition(".")
+        if head == "G6":
+            return "_root_." + name
+        return mapping.get(head, head) + ("." + tail if tail else "")
+    return re.sub(r"(?<![\w.])[A-Za-z_][A-Za-z0-9_']*(?:\.[A-Za-z_][A-Za-z0-9_']*)*", replace, text)
+
+
+def _fragment(line: str, spec: dict[str, Any]) -> str:
+    match = spec_lean._HEADER.fullmatch(line)
+    if match:
+        start = match.start(4)
+        return line[:start] + qualify(line[start:], spec)
+    return qualify(line, spec)
+
+
 def declarations(spec: dict[str, Any]) -> set[str]:
     """Names owned by validated spec declarations, including helper native owners."""
     names = {"Obl.claim", "certificate", f"tier{spec['tier']}_ok"}
     names.update(m["name"] for m in spec["models"])
     names.update(f"ev_{e['obligation']}" for e in spec["evidence"])
-    for field in ("world", "helpers", "policy"):
-        names.update(fragments(spec[field], set()))
-    return {f"{spec['namespace']}.{name}" for name in names}
+    names.update(owned_names(spec))
+    return {f"{private_namespace(spec)}.{name}" for name in names}
 
 
 def generate(spec: dict[str, Any], nonce: str) -> bytes:
     """The complete canonical source bytes for ``spec`` with trailer ``nonce``; ``ValueError`` for an unsafe spec."""
     _spec(spec)
     _check(isinstance(nonce, str) and _NONCE.fullmatch(nonce) is not None, "nonce")
-    ns = spec["namespace"]
+    ns = private_namespace(spec)
+    root = f"_root_.{ns}"
     names = [o["name"] for o in spec["obligations"]]
-    claims = [_line(o["claim"], f"claim of {o['name']}") for o in spec["obligations"]]
+    claims = [qualify(_line(o["claim"], f"claim of {o['name']}"), spec) for o in spec["obligations"]]
     evidence, opened, tier = spec["evidence"], spec["open"], spec["tier"]
-    lines = [f"namespace {ns}", "open G6.Cert", "inductive Obl where", "  | " + " | ".join(names),
-             "  deriving DecidableEq, Repr"]
-    lines += [f"opaque {p['name']} : " + " → ".join([*p["args"], "Prop"])
+    lines = [f"namespace {ns}", "inductive Obl where", "  | " + " | ".join(names),
+             "  deriving _root_.DecidableEq, _root_.Repr"]
+    lines += [f"opaque {p['name']} : " + " → ".join([*(qualify(a, spec) for a in p["args"]), "Prop"])
               for p in spec.get("world_predicates", [])]
-    lines += [_line(w, "world line") for w in spec["world"]]
-    lines += ["def Obl.claim : Obl → Prop", *_arms(names, claims)]
+    lines += [_fragment(_line(w, "world line"), spec) for w in spec["world"]]
+    lines += [f"def Obl.claim : {root}.Obl → Prop", *_arms(names, claims, root)]
     for receipt in spec["receipts"]:
-        lines.append(f"axiom {receipt['alias']} : Receipt .{receipt['leaf']} "
-                     f"({_line(receipt['proposition'], 'receipt proposition')})")
-    lines += [_line(h, "helper line") for h in spec["helpers"]]
+        lines.append(f"axiom {receipt['alias']} : _root_.G6.Cert.Receipt _root_.G6.Cert.Leaf.{receipt['leaf']} "
+                     f"({qualify(_line(receipt['proposition'], 'receipt proposition'), spec)})")
+    lines += [_fragment(_line(h, "helper line"), spec) for h in spec["helpers"]]
     for model in spec["models"]:
         proof = model["proof"]
         _check(isinstance(proof, str) and proof.endswith("\n") and proof.strip() != "" and "G6_CERT" not in proof
                and "\r" not in proof, f"region of {model['name']}")
         marker = f"{ns}.{model['name']}"
-        lines += [f"theorem {model['name']} : {_line(model['type'], 'model type')} :=",
-                  f"-- G6_CERT_MODEL_BEGIN {marker}", proof[:-1], f"-- G6_CERT_MODEL_END {marker}"]
+        lines += [f"theorem {model['name']} : {qualify(_line(model['type'], 'model type'), spec)} :=",
+                  f"-- G6_CERT_MODEL_BEGIN {marker}", qualify(proof[:-1], spec), f"-- G6_CERT_MODEL_END {marker}"]
     for item in evidence:
         term = item["term"]
         _line(term.removeprefix("\n  "), "evidence term")
         separator = "" if term.startswith("\n  ") else " "
-        lines.append(f"theorem ev_{item['obligation']} : Ev .{item['strength']} (Obl.claim .{item['obligation']}) :="
-                     f"{separator}{term}")
+        lines.append(f"theorem ev_{item['obligation']} : _root_.G6.Cert.Ev _root_.G6.Cert.Strength.{item['strength']} "
+                     f"({root}.Obl.claim {root}.Obl.{item['obligation']}) :={separator}{qualify(term, spec)}")
     strength = {e["obligation"]: e["strength"] for e in evidence}
-    bodies = [f".discharged .{strength[n]} ev_{n}" if n in strength else f".notEstablished .{opened[n]}"
+    bodies = [f"_root_.G6.Cert.Status.discharged _root_.G6.Cert.Strength.{strength[n]} {root}.ev_{n}" if n in strength
+              else f"_root_.G6.Cert.Status.notEstablished _root_.G6.Cert.Reason.{opened[n]}"
               for n in names]
-    lines += ["", "def certificate : (o : Obl) → Status o.claim", *_arms(names, bodies)]
-    lines += [_line(p, "policy line") for p in spec["policy"]]
-    lines += [f"theorem tier{tier}_ok : ∀ o, ok {tier} o = true := {spec['tier_proof']}"]
+    lines += ["", f"def certificate : (o : {root}.Obl) → _root_.G6.Cert.Status ({root}.Obl.claim o)",
+              *_arms(names, bodies, root)]
+    lines += [_fragment(_line(p, "policy line"), spec) for p in spec["policy"]]
+    lines += [f"theorem tier{tier}_ok : ∀ o : {root}.Obl, _root_.Eq ({root}.ok {tier} o) _root_.Bool.true := "
+              f"{qualify(spec['tier_proof'], spec)}"]
     lines += [f"end {ns}", ""]
     declarations = [f"{ns}.ev_{e['obligation']}" for e in evidence] + [f"{ns}.certificate", f"{ns}.tier{tier}_ok"]
     lines += [f"-- G6_CERT_AXIOMS_BEGIN {nonce}", f'#print "G6_CERT_CHECK_{nonce}_BEGIN"', "#version",

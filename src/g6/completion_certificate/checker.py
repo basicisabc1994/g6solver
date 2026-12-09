@@ -2,9 +2,10 @@
 
 Phase 1 of the certificate kernel. The checker refuses byte faults before parsing, validates the closed JSON schema
 (every required digest is mandatory), recomputes every digest derivable from the pair, compares the fixed generated
-layout, screens the model-written regions, then runs Lean 4.32.0 (``G6_LEAN``, otherwise PATH) and reads the
-per-declaration axiom replies on their exact trailer lines. A native-evaluation axiom's proposition digest is derived
-here from Lean's own printing of its type. The G6 generation spec is mandatory. ``accepted`` means structurally
+layout, screens the model-written regions, then compiles with Lean 4.32.0 (``G6_LEAN``, otherwise PATH). A separate,
+fixed Lean program reads the compiled Environment, checks structural types and calls collectAxioms. Trailer replies
+are display only. Native type digests come from that same compiled environment. The G6 generation spec is mandatory.
+``accepted`` means structurally
 accepted under the pair's stated receipt bindings; nothing is issued until the minter and the independent replay
 exist (later phases).
 """
@@ -18,7 +19,7 @@ from datetime import date
 from pathlib import Path
 from typing import Any, Callable
 
-from g6.completion_certificate import LEAN_VERSION, SCHEMA, generator
+from g6.completion_certificate import LEAN_VERSION, SCHEMA, generator, trusted
 from g6.completion_certificate.canonical import canonical_json as _canonical
 from g6.completion_certificate.canonical import strict_utf8
 from g6.completion_certificate.model_term import one_model_term
@@ -323,7 +324,7 @@ class _Layout:
         _need(not re.search(r"^\s*import\b", body, re.M), IMPORT_REFUSED, "the generated source imports a module")
         match = re.match(rf"\n*namespace ({_IDENT}(?:\.{_IDENT})*)\n", body)
         _need(match is not None, LAYOUT, "no generated namespace after the prelude")
-        self.ns = spec["namespace"]
+        self.ns = generator.private_namespace(spec)
         _need(match.group(1) == self.ns, LAYOUT, "namespace differs from the spec")
         self.obligations = [o["name"] for o in spec["obligations"]]
         self.claims = {o["name"]: o["claim"] for o in spec["obligations"]}
@@ -439,6 +440,7 @@ def _one(answers: dict[int, list[str]], line: int, what: str) -> str:
 
 
 def _dependencies(text: str, layout: _Layout, answers: dict[int, list[str]]) -> dict[str, list[str]]:
+    """Display-transcript utility retained for callers; NEVER used for certificate acceptance."""
     start = text.count("\n") - len(layout.trailer_lines) + 1   # the 1-based line of the first trailer line
     nonce = layout.nonce
     expected = set(range(start + 1, start + 4 + len(layout.declarations)))
@@ -496,26 +498,6 @@ def _ceilings(doc: dict[str, Any], layout: _Layout, deps: dict[str, list[str]], 
     return {a for a in union if layout.native_decide and _native(a, layout.native_owners)}
 
 
-def _native_digests(program: str, text: str, doc: dict[str, Any], natives: set[str], execute: Execute,
-                    layout: _Layout) -> None:
-    """Derive each native axiom's proposition digest from Lean's printing of its type at the root."""
-    if not natives:
-        return
-    order = sorted(natives)
-    probe = text + "".join(f"set_option pp.fullNames true in\n#print _root_.{a}\n" for a in order)
-    answers = _answers(program, probe, execute)
-    _dependencies(text, layout, {k: v for k, v in answers.items() if k <= text.count("\n")})
-    base = text.count("\n")
-    expected = set(range(base + 2, base + 2 * len(order) + 1, 2))
-    _need({line for line in answers if line > base} == expected, OUTPUT_UNRECOGNISED,
-          "Lean's native-type reply positions differ from the generated probes")
-    stated = {a["axiom"]: a["claim_sha256"] for a in doc["known_unknowns"]["assumptions"]}
-    for index, axiom in enumerate(order):
-        typ = axiom_type(_one(answers, base + 2 * index + 2, axiom), axiom)
-        _need(typ is not None, OUTPUT_UNRECOGNISED, f"{axiom}: unreadable type reply")
-        _need(stated[axiom] == _sha(typ.encode("utf-8")), DIGEST, f"{axiom}: claim_sha256 differs from Lean's type")
-
-
 def _state(doc: dict[str, Any]) -> None:
     state = doc["completion_state"]
     _need(state != "blocked-escalated", DISAGREEMENT, "a blocked-escalated certificate is never issued")
@@ -536,15 +518,17 @@ def _generated(text: str, layout: _Layout, spec: dict[str, Any]) -> set[str]:
     except (ValueError, KeyError, TypeError) as exc:
         raise _Refused(LAYOUT, f"the generation spec cannot be regenerated: {exc}"[:300]) from None
     _need(expected == text.encode("utf-8"), LAYOUT, "the source differs from the generator's output")
-    return {f"{spec['namespace']}.{r['alias']}" for r in spec["receipts"]}
+    return {f"{generator.private_namespace(spec)}.{r['alias']}" for r in spec["receipts"]}
 
 
 def check_certificate(lean_source: bytes, certificate_json: bytes, *, lean: str | None = None,
                       execute: Execute | None = None, spec: dict[str, Any] | None = None) -> dict[str, Any]:
     """Check the pair; return ``verdict`` (``accepted`` or ``refused``), ``reason_code`` (empty when accepted),
-    ``detail``, the per-declaration ``axioms`` read from Lean, and ``issued`` (always false in phase 1). G6's
+    ``detail``, the per-declaration ``axioms`` collected from the compiled environment, and ``issued`` (always false
+    in phase 1). G6's
     generation ``spec`` is required: the whole layout is compared byte for byte with the generator's output
     before even the Lean version runs. An omitted spec is refused with ``G6_E_CERTIFICATE_LAYOUT``."""
+    supplied_execute = execute
     execute = execute or _default_execute
     result: dict[str, Any] = {"verdict": "refused", "reason_code": "", "detail": "", "axioms": {}, "issued": False,
                               "lean_version": "", "lean_sha256": ""}
@@ -573,10 +557,18 @@ def check_certificate(lean_source: bytes, certificate_json: bytes, *, lean: str 
                       f"{item['axiom']}: no spec permission and regenerated native owner")
         program, result["lean_sha256"] = _lean(lean, execute)
         result["lean_version"] = LEAN_VERSION
-        deps = _dependencies(text, layout, _answers(program, text, execute))
+        inspection = trusted.inspect_environment(program, text, spec, execute=supplied_execute)
+        _need(not inspection["reason_code"], inspection["reason_code"], inspection["detail"])
+        deps = inspection["axioms"]
+        _need(set(deps) == set(layout.declarations), OUTPUT_UNRECOGNISED,
+              "compiled inspector declaration set differs from the spec")
         result["axioms"] = deps
         natives = _ceilings(doc, layout, deps, receipts)
-        _native_digests(program, text, doc, natives, execute, layout)
+        stated = {a["axiom"]: a["claim_sha256"] for a in doc["known_unknowns"]["assumptions"]}
+        _need(set(inspection["native_types"]) == natives, OUTPUT_UNRECOGNISED, "compiled native type set")
+        for axiom in natives:
+            typ = type_text(inspection["native_types"][axiom])
+            _need(stated[axiom] == _sha(typ.encode("utf-8")), DIGEST, f"{axiom}: compiled type digest")
     except _Refused as exc:
         return result | {"reason_code": exc.code, "detail": exc.detail}
     except Refusal as exc:

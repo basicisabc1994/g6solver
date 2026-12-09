@@ -141,5 +141,35 @@ def run(lean: str, arguments: list[str], *, file_text: str | None, seconds: floa
                 record["isolation"] = {**record["isolation"], "cleanup": left}
 
 
+def run_certificate(lean: str, certificate: str, request: str) -> tuple[int, str]:
+    """Keep compiled artifacts in one confined run; inspect in a separate process.
+
+    Sources and arguments for the trusted phases are fixed by the package.
+    Only the first compiler process elaborates the submitted certificate.
+    """
+    from g6.completion_certificate.trusted import stages
+
+    with confine.run_folder(prefix="g6-certk-", ignore_cleanup_errors=True) as tmp:
+        root = Path(tmp)
+        for sub in ("work", "tmp", "home"):
+            (root / sub).mkdir()
+        env = _environment(root, lean)
+        reads = confine.program_paths(lean, env.get("ELAN_HOME", ""))
+        plan = confine.plan(confine.Confinement(read_write=(tmp,), read_only=reads))
+        said = confine_refused(plan)
+        if said:
+            raise Refusal(ISOLATION_UNAVAILABLE, said)
+        record: dict[str, Any] = {"isolation": confine_record(plan)}
+        def execute(program: str, arguments: list[str], source: str | None) -> tuple[int, str]:
+            if source is not None:
+                (root / "work" / FILE_NAME).write_bytes(source.encode("utf-8"))
+            return _execute([program, *arguments], root / "work", env, 180.0, MAX_OUTPUT_BYTES,
+                            DEFAULT_MEMORY_MB, record, plan)
+        try:
+            return stages(lean, certificate, request, execute)
+        finally:
+            plan.release()
+
+
 __all__ = ["DEFAULT_MEMORY_MB", "DEFAULT_TIME_LIMIT_S", "MAX_MEMORY_MB", "MAX_OUTPUT_BYTES", "MAX_TIME_LIMIT_S",
            "MIN_MEMORY_MB", "OUTPUT_CAP_LIMIT", "find_lean", "run"]
