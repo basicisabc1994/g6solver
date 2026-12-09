@@ -1,5 +1,10 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Approval failures follow checked run evidence and restore only their own reservation."""
+"""Approval failures follow checked run evidence and restore only their own reservation.
+
+LEAD NOTE 2026-12-09 (w4c fu3 r1, ruling 4): the four test_pre_write_refusal_with_checked_absence_withdraws
+cases are PRESERVATION CONTROLS, not repair evidence: they pass at the base (2a026ad0) by design and guard that a
+pre-write withdrawal still works. The repair's evidence is the other nine cases, which fail at the base.
+"""
 import errno
 import os
 from pathlib import Path
