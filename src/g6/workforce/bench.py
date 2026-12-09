@@ -576,6 +576,13 @@ def _materialize(copy: Path, files) -> None:
                 directories.append(parent)
             with open(target, "xb") as stream:
                 created.append(target)
+                # Execution opens copy/name without the literal prefix. Ask the filesystem
+                # whether that ordinary open reaches this exact file, before writing its bytes.
+                written = os.fstat(stream.fileno())
+                with open(copy / name, "rb") as ordinary:
+                    opened = os.fstat(ordinary.fileno())
+                if (written.st_dev, written.st_ino) != (opened.st_dev, opened.st_ino):
+                    raise ValueError("G6_E_WORKFORCE_PROBE_CONTENT_CHANGED: The ordinary path opens a different file.")
                 stream.write(data)
         # Directory aliases can merge disjoint children without any file create failing.
         # Compare the filesystem's own names and bytes before allowing execution too.
