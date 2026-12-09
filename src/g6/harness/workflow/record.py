@@ -17,6 +17,7 @@ from __future__ import annotations
 import math
 import os
 import re
+import stat
 import uuid
 from collections.abc import Mapping
 from dataclasses import dataclass, field
@@ -53,6 +54,15 @@ _FIELDS = ("project", "task", "run", "event_id", "kind", "at", "provenance", "so
 
 class EventRefused(ValueError):
     """An event the record does not take. The message says which rule, never the value."""
+
+
+class ApprovalExists(EventRefused):
+    """The receipt already has an approved event."""
+
+    code = "G6_E_WORKFLOW_APPROVAL_EXISTS"
+
+    def __init__(self) -> None:
+        super().__init__(f"[{self.code}] a receipt can have only one approved event")
 
 
 def legacy_project_id(repo: str | os.PathLike) -> str:
@@ -287,12 +297,14 @@ class ProjectRecord:
         folder = self.root / "tasks"
         return tuple(sorted(p.name for p in folder.iterdir() if _HEX64.match(p.name))) if folder.is_dir() else ()
 
-    def _run_ids(self, task: str) -> list[str]:
+    def _run_ids(self, task: str, *, paths: tuple[Path, ...] | None = None) -> list[str]:
         folder = self._task_dir(task) / "runs"
-        if not folder.is_dir():
-            return []
+        if paths is None:
+            if not folder.is_dir():
+                return []
+            paths = tuple(folder.iterdir())
         found = []
-        for path in sorted(folder.iterdir()):
+        for path in sorted(paths):
             if path.name.endswith(policy.SIDECARS):
                 continue
             name = path.name.removesuffix(policy.RUN_SUFFIX)
@@ -310,8 +322,12 @@ class ProjectRecord:
         firsts = [(self._read(self.run_chain(task, run))[:1], run) for run in self._run_ids(task)]
         return tuple(run for first, run in sorted(firsts, key=lambda pair: (pair[0][0].at if pair[0] else "", pair[1])))
 
-    def events(self, *, task: str | None = None, run: str | None = None) -> tuple[Event, ...]:
+    def events(self, *, task: str | None = None, run: str | None = None,
+               approval_task: str | None = None) -> tuple[Event, ...]:
         """Recorded run events, by run (oldest first) and then in the order written."""
+        if approval_task is not None:
+            return tuple(event for event in self._approval_scan(task=approval_task)
+                         if (task is None or event.task == task) and (run is None or event.run == run))
         found: list[Event] = []
         for one in (task,) if task is not None else self.tasks():
             for name in self.runs(one):
@@ -321,6 +337,48 @@ class ProjectRecord:
 
     def annotations(self, task: str) -> tuple[Event, ...]:
         return self._read(self.annotation_chain(task))
+
+    def approval_events(self, receipt: str, *, task: str) -> tuple[Event, ...]:
+        """Approved events for this receipt, read through the checked event reader."""
+        return tuple(event for event in self.events(approval_task=task)
+                     if event.kind == "candidate_approval" and event.data.get("result") == "approved"
+                     and event.data.get("approval_sha256") == receipt)
+
+    def _approval_scan(self, *, task: str) -> tuple[Event, ...]:
+        """One checked scan of approval history, including the required destination.
+
+        A missing directory is unknown. Keep and use each listing, then re-stat
+        every directory before returning evidence (including evidence of absence).
+        General observation readers can still treat an unstarted record as empty.
+        """
+        folders: dict[Path, os.stat_result] = {}
+
+        def listing(folder: Path) -> tuple[Path, ...]:
+            info = folder.stat(follow_symlinks=False)
+            if not stat.S_ISDIR(info.st_mode):
+                raise RecordUnreadable("an approval destination is not a directory")
+            folders[folder] = info
+            return tuple(folder.iterdir())
+
+        try:
+            self._task_dir(task)  # Validate the required task before scanning.
+            tasks = listing(self.root / "tasks")
+            names = {path.name for path in tasks if _HEX64.match(path.name)} | {task}
+            found = []
+            for name in sorted(names):
+                folder = self._task_dir(name)
+                listing(folder)
+                paths = listing(folder / "runs")
+                for run in self._run_ids(name, paths=paths):
+                    found.extend(self._read(self.run_chain(name, run)))
+            for folder, before in folders.items():
+                after = folder.stat(follow_symlinks=False)
+                if ((before.st_dev, before.st_ino, before.st_mode)
+                        != (after.st_dev, after.st_ino, after.st_mode)):
+                    raise RecordUnreadable("an approval destination changed during its scan")
+            return tuple(found)
+        except OSError:
+            raise RecordUnreadable("an approval destination cannot be read") from None
 
     # -- writing ------------------------------------------------------------------------------------------------
     def start_run(self, task: str, origin_kind: str, origin_id: str, *, baseline_sha256: str,
@@ -357,7 +415,53 @@ class ProjectRecord:
         chain = self.run_chain(event.task, event.run)
         if event.kind != RUN_STARTED and not chain.exists():
             raise EventRefused("an event is written to a run that start_run began")
+        if event.kind == "candidate_approval" and event.data.get("result") == "approved":
+            admit(chain.path)
+            return self._append_approval(chain, event)
         return self._write(chain, event)
+
+    def _append_approval(self, chain: Chain, event: Event) -> bool:
+        """Serialize a receipt's check and append across projects, including raw record callers.
+
+        This locator is independent of improvement's recovery journal: a stopped
+        record append must remain discoverable even without an improvement call.
+        Only ledger evidence establishes an approval; a pending locator is void
+        only after a successful, empty scan of its original destination.
+        """
+        from g6.core.decoder_limits import json_value
+        from g6.core.ledger import canonical
+        from g6.harness.workflow._store import write_whole
+
+        receipt = event.data["approval_sha256"]
+        path = state_path("improvement", "record_approvals", receipt + ".json")
+        with _locked(path):
+            scanned = {}
+            if plain(path):
+                try:
+                    locator = json_value(path.read_bytes())
+                    project, task, run = (locator[key] for key in ("project", "task", "run"))
+                    record = self if project == self.project else ProjectRecord(project)
+                    record.run_chain(task, run)  # Validate the locator before using it.
+                    found = record.approval_events(receipt, task=task)
+                    scanned[project, task] = found
+                    if "event" in locator and not any(
+                            (one.run, one.event_id) == (run, locator["event"]) for one in found):
+                        raise RecordUnreadable("an approval locator has no matching event")
+                except (OSError, ValueError, KeyError, TypeError):
+                    raise RecordUnreadable("an approval locator cannot be read") from None
+                if found:
+                    raise ApprovalExists()
+            found = scanned.get((self.project, event.task))
+            if found is None:
+                found = self.approval_events(receipt, task=event.task)
+            if found:
+                raise ApprovalExists()
+            locator = dict(project=self.project, task=event.task, run=event.run)
+            write_whole(path, canonical(locator))
+            written = self._write(chain, event)
+            if written:
+                write_whole(path, canonical({**locator, "event": event.event_id}))
+            return written
 
     def annotate(self, event: Event) -> bool:
         """Write one correction (an annotation or a supersession) beside the task's runs; it changes no run entry."""
@@ -376,6 +480,6 @@ class ProjectRecord:
                 raise EventRefused(str(refused)[:300]) from None
 
 
-__all__ = ["ANNOTATION_KINDS", "CODE", "Event", "EventRefused", "ORIGINS", "PROVENANCE", "ProjectRecord",
+__all__ = ["ANNOTATION_KINDS", "ApprovalExists", "CODE", "Event", "EventRefused", "ORIGINS", "PROVENANCE", "ProjectRecord",
            "REF_KINDS", "RUN_STARTED", "RecordOff", "RecordUnreadable", "Ref", "SCHEMA", "TIME_FORMAT", "event_id", "now",
            "project_id", "workflow_source"]

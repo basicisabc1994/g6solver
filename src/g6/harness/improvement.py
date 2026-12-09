@@ -156,6 +156,10 @@ def _event(result: WriteResult | None) -> str:
 
 def _approval_events(boundary, receipt: str) -> list[dict]:
     """Read the ledger, never the journal, as evidence of this project's approved receipt."""
+    from g6.harness.workflow.record import ProjectRecord
+
+    if isinstance(boundary.record, ProjectRecord):
+        return [event.to_body() for event in boundary.record.approval_events(receipt, task=boundary.task)]
     reader = getattr(boundary.record, "events", None)
     bodies = (event.to_body() for event in reader()) if reader is not None else (
         entry["body"] for entry in boundary.record.run_chain(boundary.task, boundary.run).entries())
@@ -189,12 +193,6 @@ def _write(frame, kind: str, data: Mapping) -> WriteResult:
                           else ProjectRecord(attribution["project"]))
                 original = replace(boundary, record=record,
                                    **{k: v for k, v in attribution.items() if k != "project"})
-                if isinstance(record, ProjectRecord):
-                    # The general reader treats non-directories as empty. A journal destination
-                    # needs positive readability: missing, non-folder and failed scans are unknown.
-                    tasks = record.root / "tasks"
-                    for folder in (tasks, tasks / original.task, tasks / original.task / "runs"):
-                        tuple(folder.iterdir())
                 found = _approval_events(original, data["approval_sha256"])
                 if "event" in pending or "seq" in pending:
                     # A completed reference is only a locator. Validate the named ledger event,

@@ -326,8 +326,8 @@ def append_typed(record: ProjectRecord, task: str, run: str, kind: str, *, sessi
         code = "lock_failed"
     except RecordUnreadable:
         code = "record_unreadable"
-    except EventRefused:
-        code = "envelope_invalid"
+    except EventRefused as refused:
+        code = getattr(refused, "code", "envelope_invalid")
     except SessionRefused as refused:
         code = refused.code
     except _StorageLimit:
