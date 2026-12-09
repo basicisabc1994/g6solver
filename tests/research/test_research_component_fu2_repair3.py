@@ -51,7 +51,7 @@ def test_abort_finishes_resources(home, monkeypatch, door, abort_type, boundary)
     primary = component._Refused(component.LEDGER_BROKEN, "original refusal")
     abort = abort_type("interrupted cleanup")
     fdopen, unlink = os.fdopen, Path.unlink
-    streams, owners, exits, fired = [], [], [], []
+    streams, owners, exits, fired, closes = [], [], [], [], []
 
     def interrupt(where):
         if boundary == where and not fired:
@@ -75,6 +75,8 @@ def test_abort_finishes_resources(home, monkeypatch, door, abort_type, boundary)
             return self.raw.closed
 
         def close(self):
+            # LEAD NOTE 2026-12-09 (rescomp-fu2 repair 3 completion, precedence): count physical closes.
+            closes.append(True)
             interrupt("close-before")
             result = self.raw.close()
             interrupt("close-after")
@@ -162,8 +164,16 @@ def test_abort_finishes_resources(home, monkeypatch, door, abort_type, boundary)
     assert available == [True]
     assert len(exits) == 1
     if boundary == "cleanup-close":
-        assert escaped is None and reply["warning_card"]["code"] == component.LEDGER_BROKEN
-        assert CLEANUP in json.dumps(reply)
+        # LEAD NOTE 2026-12-09 (rescomp-fu2 repair 3 completion, precedence): a stop request outranks any ordinary
+        # error and always re-raises, so the stop request is never turned into a reply. It re-raises as the same
+        # object and type on both doors; the earlier ordinary write refusal (stable code LEDGER_BROKEN) is attached
+        # beneath it as a note coded G6_E_RESEARCH_CLEANUP_FAILED; the stream closed exactly once, scratch is gone
+        # and the owner lock is free (the asserts above).
+        assert escaped is abort and type(escaped) is abort_type and reply is None
+        assert primary.code == component.LEDGER_BROKEN
+        assert any(note.startswith(CLEANUP + ":") and type(primary).__name__ in note
+                   for note in getattr(escaped, "__notes__", [])), getattr(escaped, "__notes__", [])
+        assert closes == [True], closes
     else:
         assert escaped is abort
 

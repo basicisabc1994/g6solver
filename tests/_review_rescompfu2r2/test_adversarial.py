@@ -135,6 +135,14 @@ def test_second_cancel_before_cleanup_close_still_closes(listed, monkeypatch, ca
     abort = abort_type("secondary cancellation during cleanup")
     real_fdopen = os.fdopen
     streams, exits, fired = [], [], []
+    # LEAD NOTE 2026-12-09 (rescomp-fu2 repair 3 completion, precedence): count physical closes and capture the
+    # stream owner, so the restated node can show the resources finish while the stop request re-raises.
+    closes, owners = [], []
+    owner_init = component._OwnedStream.__init__
+
+    def initialise(self, stream):
+        owner_init(self, stream)
+        owners.append(self)
 
     class Stream:
         def __init__(self, raw):
@@ -145,6 +153,10 @@ def test_second_cancel_before_cleanup_close_still_closes(listed, monkeypatch, ca
 
         def write(self, text):
             raise primary
+
+        def close(self):
+            closes.append(True)
+            return self.raw.close()
 
         def __exit__(self, *exc):
             exits.append(exc)
@@ -165,6 +177,7 @@ def test_second_cancel_before_cleanup_close_still_closes(listed, monkeypatch, ca
     reply = escaped = None
     with monkeypatch.context() as fault:
         fault.setattr(os, "fdopen", opened)
+        fault.setattr(component._OwnedStream, "__init__", initialise)
         try:
             sys.settrace(trace)
             reply = invoke(door)
@@ -178,11 +191,30 @@ def test_second_cancel_before_cleanup_close_still_closes(listed, monkeypatch, ca
         stream.raw.close()
     for path in leftovers:
         path.unlink(missing_ok=True)
+    free = []
+
+    def acquire():
+        for owner in owners:
+            got = owner._lock.acquire(blocking=False)
+            free.append(got)
+            if got:
+                owner._lock.release()
+
+    thread = threading.Thread(target=acquire, daemon=True)
+    thread.start()
+    thread.join(2)
     assert fired, "cleanup cancellation seam did not fire"
-    assert escaped is None and reply["warning_card"]["code"] == component.LEDGER_BROKEN, (escaped, reply)
+    # LEAD NOTE 2026-12-09 (rescomp-fu2 repair 3 completion, precedence): a stop request outranks any ordinary
+    # error and always re-raises; it is never turned into a reply. It re-raises as the same object and type on
+    # both doors, and the earlier write refusal (stable code LEDGER_BROKEN) is attached beneath it as a note coded
+    # G6_E_RESEARCH_CLEANUP_FAILED. Resources still finish: one physical close, no scratch, owner lock free.
+    assert escaped is abort and type(escaped) is abort_type and reply is None, (escaped, reply)
+    assert primary.code == component.LEDGER_BROKEN
+    notes = getattr(escaped, "__notes__", [])
+    assert any(note.startswith(CLEANUP + ":") and type(primary).__name__ in note for note in notes), notes
+    assert closes == [True] and free == [True], (closes, free)
     assert closed == [True], f"second cancellation skipped stream close: closed={closed}, exits={len(exits)}, scratch={len(leftovers)}"
     assert len(exits) == 1 and not leftovers
-    assert CLEANUP in json.dumps(reply)
     assert any(getattr(record, "code", None) == CLEANUP for record in caplog.records)
 
 
