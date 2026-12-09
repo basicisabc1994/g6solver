@@ -643,7 +643,8 @@ def reading(ran: dict, node: str) -> dict:
              "tree_digest": ran.get("source_before") or "", **{key: ran[key] for key in RAN_WITH if key in ran},
              **({"unresolved_imports": ran["unresolved_imports"]} if ran.get("unresolved_imports") else {}),
              **({"loaded_inside": ran["loaded_inside"]} if ran.get("loaded_inside") else {})}
-    custody = any("import capture custody:" in text for text in ran.get("messages", {}).values())
+    custody = any("import capture custody:" in text
+                  for field in ("failure_messages", "messages") for text in ran.get(field, {}).values())
     if custody:
         found["reason"] = "check_error"
     elif ran.get("import_failure_reason") == "environment":
