@@ -164,7 +164,7 @@ body.g6 .cta:focus-visible { outline: 3px solid var(--ink); outline-offset: 3px;
 .hero .lede.strong { margin-top: 18px; }
 /* The why is a sentence, not a name: the same setting, sized so its longest word fits beside the lattice. */
 .display--why { font-size: clamp(52px, 7.2vw, 120px); line-height: .9; }
-/* What G6 is, between the why and the loop: laid out like a step, but not one, so the lattice still acts out four. */
+/* What G6 is, between the why and the loop: laid out like a step, but not one, so the lattice still plays five. */
 .answer { min-height: 88vh; display: flex; flex-direction: column; justify-content: center; max-width: 30em; }
 .stage__copy .answer > * { pointer-events: auto; }
 .answer .lede { margin-top: 28px; }
@@ -180,6 +180,13 @@ body.g6 .cta:focus-visible { outline: 3px solid var(--ink); outline-offset: 3px;
                background: var(--paper); border: 1px solid var(--ink); font-size: 14px; line-height: 1.4; }
 .lattice-tip b { display: block; font-weight: 600; font-size: 15px; margin-bottom: 2px; }
 .lattice-tip__guard { display: block; margin-top: 6px; font-size: 13px; color: var(--graphite); }
+/* The five stages under the lattice (built by lattice.js); L2 to L4, not yet released, are dashed outlines. */
+.lattice-stages { position: absolute; left: 0; right: var(--gutter); top: 66px; display: flex; flex-wrap: wrap;
+                  justify-content: flex-end; gap: 6px; list-style: none; margin: 0; padding: 0; pointer-events: none; }
+.lattice-stages li { padding: 3px 9px; border: 1px solid var(--ink); border-radius: 999px; font-size: 13px; color: var(--ink);
+                     background: var(--paper); opacity: .4; transition: opacity .3s; white-space: nowrap; }
+.lattice-stages li.is-future { border-style: dashed; border-color: var(--graphite); color: var(--graphite); }
+.lattice-stages li.is-active { opacity: 1; }
 .lattice-legend { position: absolute; right: var(--gutter); top: 20px; font-size: 13px; color: var(--graphite); margin: 0;
                   text-align: right; }
 /* A lit component's plain name, placed beside its point by lattice.js (it sets the transform). */
@@ -218,6 +225,9 @@ body.g6 .cta:focus-visible { outline: 3px solid var(--ink); outline-offset: 3px;
     .step, .answer, .limits-head { min-height: 70vh; padding-top: 52vh; justify-content: flex-start; }
     .step > *, .answer > *, .limits-head > * { background: var(--paper); }
     .lattice-legend { display: none; }
+    .lattice-stages { left: var(--gutter); justify-content: center; top: 10px; }
+    .lattice-stages li { font-size: 12px; padding: 2px 8px; }
+    .lattice-stages li span { display: none; }         /* on a phone, the stage codes only */
     /* Below the lattice the reading line sits lower, and the limits it has passed fade almost away over it. */
     .limits { padding-bottom: 46vh; }
     .stage.is-live .limit { opacity: .06; }

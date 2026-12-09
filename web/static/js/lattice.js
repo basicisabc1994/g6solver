@@ -1,11 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 // The home page's lattice: G6's components (read from the registry into #lattice-data) on a 3 x 3 x 3 grid, the
-// meta-harness at its centre and one slot left empty, drawn in ink. Scrolling through the four steps acts them out:
-//   propose  three drafts leave the centre for the empty slot;
-//   test     held-out probes fly in from outside; two drafts fail, and each traces back to a cause;
-//   gate     the two fall away and one locks into the slot;
-//   approve  one teal light reaches it and it turns teal, with its links (Gelly hears: "g6:approve").
-// Each step's action plays while its text scrolls in and is complete when the text is in place. Then, through the list
+// meta-harness at its centre and one slot left empty, drawn in ink. Scrolling through the five stages plays them in order:
+//   L0 observe                 your agent's runs fly in to the centre, which traces where the work goes wrong; one
+//                              recommended change forms beside it, an outline, since G6 changes nothing itself;
+//   L1 supervised engineering  the change is built and moves into the empty slot; your approval reaches it as one teal
+//                              light and it turns teal, with its links (Gelly hears: "g6:approve");
+//   L2 to L4                   not yet released: the lattice pales and a graphite outline ring around the centre widens
+//                              with each stage. Nothing is built or deployed in them.
+// A row under the lattice names the five stages (from the steps' own text), L2 to L4 as dashed outlines.
+// Each stage plays while its text scrolls in and is complete when the text is in place. Then, through the list
 // of limits, the lattice turns, and the limit at the reading line (or under the pointer) lights the components that
 // answer it: they grow, the rest fade, the meta-harness reaches out to each, and each is labelled in plain words. It
 // renders only while on screen, caps the pixel ratio at 2, holds still under reduced motion, and draws one 2D frame
@@ -53,7 +56,7 @@ const slotNeighbours = nodes.map((n, i) => (adjacent(n.slot, EMPTY) ? i : -1)).f
 // The drafts gather at the empty slot; the gate keeps the middle one.
 const drafts = [[-0.95, 0.5, 0.15], [0.42, 0.4, 0.38], [0.4, -0.9, 0.42]].map((o) => emptyPos.clone().add(new THREE.Vector3(...o)));
 const WINNER = 1, FAILED = [0, 2];
-const causes = [index.get("grounding") ?? 2, index.get("context") ?? 3];   // where the two failing drafts trace back to
+const causes = [index.get("grounding") ?? 2, index.get("context") ?? 3];   // where L0 traces the work going wrong
 
 function tokens() {
     const css = getComputedStyle(document.documentElement);
@@ -186,59 +189,57 @@ function start() {
         turn += (turnTarget - turn) * k;
     }
     function frame(s, a) {
-        const P = clamp(s), T = clamp(s - 1), G = clamp(s - 2), A = clamp(s - 3);
+        // O: L0, B: L1, F: 0 to 3 across L2 to L4 (not yet released); `fut` fades again once the stages have gone.
+        const O = clamp(s), B = clamp(s - 1), F = clamp(s - 2, 0, 3), fut = ease(F * 2) * (1 - clamp(s - 5));
         const now = home.map((h, i) => scatter[i].clone().lerp(h, ease(a)));
-        now.forEach((v, i) => setP(i, v, i === 0 ? CENTRE : NODE, 1, colors.ink, 1));
+        now.forEach((v, i) => setP(i, v, i === 0 ? CENTRE : NODE, 1, colors.ink, 1 - 0.5 * fut));
         gridEdges.forEach(([i, j], k) => setSeg(grid, k, now[i], now[j]));
         depEdges.forEach(([i, j], k) => setSeg(deps, k, now[i], now[j]));
         slotNeighbours.forEach((i, k) => setSeg(slot, k, now[i], emptyPos));
         slot.computeLineDistances();
-        grid.material.opacity = 0.14 * a; deps.material.opacity = 0.42 * a; slot.material.opacity = 0.4 * a * (1 - ease(G));
+        grid.material.opacity = 0.14 * a * (1 - 0.5 * fut); deps.material.opacity = 0.42 * a * (1 - 0.5 * fut);
+        slot.material.opacity = 0.4 * a * (1 - ease(B));
 
-        // The empty slot: a ring until something locks in.
-        setP(iEmpty, emptyPos, NODE, 0, colors.graphite, a * (1 - ease(G * 2)));
+        // The empty slot: a ring until the change locks in. From L2 the same ring, in graphite around the centre, marks
+        // a stage not yet released, a little wider with each one.
+        if (F > 0) setP(iEmpty, now[0], 0.5 + 0.1 * F, 0, colors.graphite, 0.4 * fut);
+        else setP(iEmpty, emptyPos, NODE, 0, colors.graphite, a * (1 - ease(B * 2)));
 
-        // Drafts: out of the centre (propose), failing (test), falling or locking in (gate), lit (approve).
-        const draftPos = drafts.map((d, k) => {
-            const p = now[0].clone().lerp(d, ease(P * 1.2 - k * 0.1));
-            if (k === WINNER) p.lerp(emptyPos, ease(G * 1.3));
-            else p.y -= ease(G * 1.3) * 3.5;
-            return p;
-        });
-        const lit01 = ease((A - 0.45) / 0.35);
-        draftPos.forEach((p, k) => {
-            const failing = k !== WINNER && T > 0.55;
-            const shown = P > 0.02 ? (k === WINNER ? 1 : 1 - ease(G * 1.3)) : 0;
-            const c = k === WINNER ? mixC.copy(colors.ink).lerp(colors.teal, lit01) : failing ? colors.graphite : colors.ink;
-            setP(iDraft + k, p, k === WINNER ? DRAFT + (NODE - DRAFT) * ease(G) : DRAFT, k === WINNER ? ease(G) : 0, c, shown);
+        // L0: one recommended change forms beside the centre, an outline. L1: it is built (filled) and moves into the
+        // slot. Only one draft plays a part; the others stay hidden.
+        const rec = now[0].clone().lerp(drafts[WINNER], ease((O - 0.55) / 0.4)).lerp(emptyPos, ease(B * 1.3));
+        const lit01 = ease((B - 0.6) / 0.3);
+        drafts.forEach((d, k) => {
+            const mine = k === WINNER;
+            setP(iDraft + k, mine ? rec : now[0], mine ? DRAFT + (NODE - DRAFT) * ease(B) : DRAFT, mine ? ease(B) : 0,
+                 mine ? mixC.copy(colors.ink).lerp(colors.teal, lit01) : colors.ink, mine ? clamp((O - 0.55) * 5) : 0);
         });
         let n = 0;
-        if (P > 0.02 && G < 1) draftPos.forEach((p) => setSeg(live, n++, now[0], p));       // each draft's tie to the centre
-        if (T > 0.6 && G < 0.7) FAILED.forEach((k, j) => setSeg(live, n++, draftPos[k], now[causes[j]]));   // the traces
-        if (G > 0.5) slotNeighbours.forEach((i) => setSeg(live, n++, draftPos[WINNER], now[i]));            // locked in
+        if (O > 0.55 && B < 1) setSeg(live, n++, now[0], rec);                                 // its tie to the centre
+        if (O > 0.3 && B < 0.5) causes.forEach((c) => setSeg(live, n++, now[0], now[c]));      // where the work goes wrong
+        if (B > 0.75) slotNeighbours.forEach((i) => setSeg(live, n++, rec, now[i]));           // locked in
         for (; n < 12; n++) setSeg(live, n, now[0], now[0]);
-        live.material.opacity = 0.75 * a;
+        live.material.opacity = 0.75 * a * (1 - 0.5 * fut);
 
-        // Probes: in from outside during the test; those aimed at failing drafts stop short and fade.
+        // L0: your agent's runs fly in from outside to the centre, which watches them, and fade as they arrive.
         probes.forEach((pr, k) => {
-            const u = clamp((T - pr.delay) / 0.45);
-            const passes = pr.draft === WINNER;
-            const p = tmp.copy(pr.from).lerp(draftPos[pr.draft], ease(u) * (passes ? 1 : 0.8));
-            const vis = T > 0 && G < 0.35 ? clamp(u * 5) * (passes ? 1 - clamp((u - 0.92) / 0.08) : 1 - clamp((u - 0.75) / 0.25) * 0.7) : 0;
-            setP(iProbe + k, p, PROBE, 1, colors.ink, vis * (1 - clamp(G / 0.35)));
+            const u = clamp((O - pr.delay) / 0.45);
+            const p = tmp.copy(pr.from).lerp(now[0], ease(u) * 0.85);
+            const vis = O > 0 ? clamp(u * 5) * (1 - clamp((u - 0.8) / 0.2)) : 0;
+            setP(iProbe + k, p, PROBE, 1, colors.ink, vis * (1 - clamp(B / 0.3)));
         });
 
-        // Approve: one teal light descends to the kept change; it turns teal with its links, and a halo marks it.
-        const fall = 1 - ease(A / 0.5);
+        // L1, your call: one teal light descends to the change; it turns teal with its links, and a halo marks it.
+        const fall = 1 - ease((B - 0.4) / 0.3);
         setP(iLight, tmp.copy(emptyPos).add(new THREE.Vector3(0.3 * fall, 5 * fall, 2.2 * fall)), 0.16, 1, colors.teal,
-             A > 0 && A < 0.52 ? 1 : 0);
+             B > 0.4 && B < 0.72 ? 1 : 0);
         setP(iHalo, emptyPos, 0.62 + 0.25 * (1 - lit01), 0, colors.teal, 0.55 * lit01);
-        const litPairs = A > 0.45 ? [[draftPos[WINNER], now[0]], ...slotNeighbours.map((i) => [draftPos[WINNER], now[i]])] : [];
+        const litPairs = B > 0.6 ? [[rec, now[0]], ...slotNeighbours.map((i) => [rec, now[i]])] : [];
         for (let k = 0; k < 8; k++) { const pr = litPairs[k] || [now[0], now[0]]; setSeg(lit, k, pr[0], pr[1]); }
         lit.material.opacity = 0.95 * lit01;
 
         if (lit01 > 0.5 && !approved) { approved = true; document.dispatchEvent(new CustomEvent("g6:approve")); }
-        if (A < 0.2) approved = false;
+        if (B < 0.2) approved = false;
 
         // A limit in focus: its components grow, everything else fades, and the meta-harness reaches out to each.
         if (dim > 0.001) {
@@ -262,6 +263,19 @@ function start() {
 
     // ---- Size, scroll, pointer ------------------------------------------------------------------------------------
     let target = 0, shown = 0, px = 0, py = 0, last = [], sceneW = 1, sceneH = 1;
+    // The five stages named under the lattice, from each step's own marker and heading; not-yet-released ones dashed.
+    const row = document.createElement("ol");
+    row.className = "lattice-stages"; row.setAttribute("aria-hidden", "true");
+    const stageRow = steps.map((el) => {
+        const li = document.createElement("li"), mark = el.querySelector(".step__n")?.textContent || "";
+        li.classList.toggle("is-future", mark.includes("not yet released"));
+        const name = document.createElement("span");
+        name.textContent = el.querySelector("h2")?.textContent.trim() || "";
+        li.append(mark.split("\u00b7")[0].trim(), " ", name);
+        row.append(li);
+        return li;
+    });
+    sceneEl.append(row);
     function resize() {
         const r = sceneEl.getBoundingClientRect(), dpr = Math.min(devicePixelRatio || 1, 2);
         sceneW = r.width; sceneH = r.height;
@@ -281,6 +295,8 @@ function start() {
             if (r.top < vh * 0.6 && r.bottom > vh * 0.4) active = i;
         });
         steps.forEach((el, i) => el.classList.toggle("is-active", i === active));
+        stageRow.forEach((el, i) => el.classList.toggle("is-active", i === active));
+        if (steps.length) s += clamp((vh * 0.35 - steps[steps.length - 1].getBoundingClientRect().bottom) / (vh * 0.35));
         // The limit whose top has passed the reading line (lower on a phone, where the lattice sits above the text),
         // none once the list has gone; and how far through the list the reader is.
         focus = -1;
