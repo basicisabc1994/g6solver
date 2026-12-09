@@ -71,6 +71,7 @@ def approval(record, run, *, receipt=True):
 
 @pytest.mark.parametrize("other_project", [False, True])
 def test_second_receipt_approval_is_refused(record, other_project):
+    # LEAD NOTE 2026-12-09 (w4c fu2 r2, ruling 3: one approval per (project, receipt))
     run = started(record)
     assert approval(record, run).status == "written"
     first = record.events()[-1]
@@ -78,6 +79,10 @@ def test_second_receipt_approval_is_refused(record, other_project):
     target_run = started(target, "second")
     second = replace(first, project=target.project, run=target_run, event_id="e" * 64,
                      sources=(workflow_source(target.project),))
+    if other_project:
+        assert target.append(second)
+        target_run = started(target, "third")
+        second = replace(second, run=target_run, event_id="f" * 64)
     before = target.run_chain(TASK, target_run).path.read_bytes()
     with pytest.raises(EventRefused) as refused:
         target.append(second)
@@ -86,6 +91,7 @@ def test_second_receipt_approval_is_refused(record, other_project):
     retry = approval(target, target_run)
     assert retry.status == "missing"
     assert retry.missing == ("G6_E_WORKFLOW_APPROVAL_EXISTS",)
+    assert target.run_chain(TASK, target_run).path.read_bytes() == before
 
 
 @pytest.mark.parametrize("receipt", [False, True])

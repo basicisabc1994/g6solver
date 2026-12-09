@@ -133,6 +133,7 @@ def test_pending_run_ledger_stat_error_is_unknown(disk_session, monkeypatch, err
 @pytest.mark.parametrize("destination", ["same_event", "same_run", "other_run", "other_task", "other_project"])
 def test_record_refuses_second_approval_of_receipt(disk_session, monkeypatch, destination):
     """Different event identities and runs cannot approve the same receipt twice."""
+    # LEAD NOTE 2026-12-09 (w4c fu2 r2, ruling 3: one approval per (project, receipt))
     s = disk_session
     pending_approval(s, monkeypatch, with_event=True)
     record = s.frame.boundary.record
@@ -146,13 +147,17 @@ def test_record_refuses_second_approval_of_receipt(disk_session, monkeypatch, de
     second = first if destination == "same_event" else replace(
         first, project=record.project, task=task, run=run, event_id="b" * 64,
         sources=(workflow_source(record.project),))
+    if destination == "other_project":
+        assert record.append(second)
+        run = record.start_run(task, "loop_session", "third-approval", baseline_sha256=T.H)
+        second = replace(second, run=run, event_id="d" * 64)
     before = record.run_chain(task, run).path.read_bytes()
     with pytest.raises(EventRefused) as refused:
         record.append(second)
     assert refused.value.code == "G6_E_WORKFLOW_APPROVAL_EXISTS"
     assert record.run_chain(task, run).path.read_bytes() == before
     records = [record] if record is s.frame.boundary.record else [s.frame.boundary.record, record]
-    assert sum(len(approvals(one)) for one in records) == 1
+    assert all(len(approvals(one)) == 1 for one in records)
 
 
 @pytest.mark.parametrize("error", [PermissionError, OSError])
