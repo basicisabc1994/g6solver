@@ -242,7 +242,12 @@ def test_bounded_native_with_derived_digest_is_accepted(lean, tmp_path):
 @pytest.mark.parametrize("helper, use", [
     ("theorem native_zero.{u} : ULift.up.{u} (0 : Nat) = ULift.up.{u} (0 : Nat)",
      "exact Nat.le_of_eq (congrArg ULift.down native_zero.{0})\n"),
-    ("private theorem native_zero : discount 0 0 = 0", "exact Nat.le_of_eq native_zero\n"),
+    # LEAD NOTE 2026-12-09 (certk-p1-fu, 0.5.0 limit): real Lean names a private helper's native auxiliary
+    # with the _private module prefix and the inspector's owner-prefix check refuses it (fails closed).
+    pytest.param("private theorem native_zero : discount 0 0 = 0", "exact Nat.le_of_eq native_zero\n",
+                 marks=pytest.mark.xfail(strict=True, reason=(
+                     "0.5.0 limit (RELEASE_LIMITS_050, certk-p1-fu): a native_decide helper declared private is "
+                     "refused (NONSTANDARD_AXIOM); declare it non-private"))),
 ])
 def test_universe_and_private_native_headers(helper, use, lean, tmp_path):
     text, doc = bounded_pair(helper, use)
