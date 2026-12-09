@@ -1,6 +1,15 @@
 # SPDX-License-Identifier: Apache-2.0
 # ruff: noqa: F811
-"""Repair 2: primary freshness, strict admission and truthful Stop refusals."""
+"""Repair 2: primary freshness, strict admission and truthful Stop refusals.
+
+LEAD NOTE 2026-12-09 (w2b fu3 r2, ruling 2): twenty test_strict_intent_schema_refuses_before_any_write cases
+are PRESERVATION CONTROLS, not repair evidence; they pass at the base (29641b63) by design: [version-4],
+[request_id-5], [owner-6], [prior_owner-7], [ledger-8], [ledger_id-9], [reservation-10], [backup-11],
+[generation-12], [absent-13], [restore_sha256-14], [published-15], [channel-16], [reason-17],
+[dispatch_event-18], [step-19], [reservation.used-26], [reservation.record_id-27], [owner.request_id-30] and
+[owner.nonce-31]. Every other case fails at the base, including test_question_stop_audit_inventory_old_triggers,
+which now also covers the unreadable-primary cap_refused trigger and Stop after a recovery refusal.
+"""
 import ast
 import inspect
 import json
@@ -175,6 +184,36 @@ def test_stop_refusal_is_terminal_and_has_no_control_decision(tmp_path, sink, mo
     assert not sink[1][count:]  # No dispatch, receive, cancellation, checkpoint or control_decision.
 
 
+def _primary_and_refusal_triggers(tmp_path, boundary, rows, monkeypatch):
+    """LEAD NOTE 2026-12-09 (w2b fu3 r2, ruling 2): the inventories also cover the two triggers fu3 changed.
+
+    An unreadable PRIMARY ledger still emits question_dispatched(status=cap_refused) (the :212 trigger), and a
+    Stop after question_recovery_refused ends with that refusal and emits no control_decision. Both fail at
+    29641b63, so the inventories are evidence, not controls.
+    """
+    unreadable = tmp_path / "unreadable-primary"
+    unreadable.mkdir()
+    qt.mount(Respondent(qt.Reply("not_stated")))
+    assert send(boundary, unreadable).status == "sent"
+    (unreadable / qt.SLOTS).write_bytes(b"not json")
+    count = len(rows)
+    assert send(boundary, unreadable).status == "cap_refused"
+    assert [(r.kind, r.data.get("status")) for r in rows[count:]] == [("question_dispatched", "cap_refused")]
+    refused = tmp_path / "refused-stop"
+    refused.mkdir()
+    qt.mount(Respondent(qt.Reply("not_stated")))
+    suspended(refused, boundary, monkeypatch, "start")
+    path = refused / (qt.SLOTS + ".intent")
+    intent = json.loads(path.read_bytes())
+    intent["owner"] = None
+    path.write_bytes(json.dumps(intent).encode())
+    count = len(rows)
+    pending_stop(refused, boundary, monkeypatch)
+    result = loop.advance(refused, TASK, "HEAD", refused)
+    assert result.action == loop.STOP and result.code == REFUSED
+    assert "control_decision" not in [r.kind for r in rows[count:]]
+
+
 def test_question_stop_audit_inventory_old_triggers(tmp_path, sink, monkeypatch):
     """cap_refused is a question_dispatched status, never a separate event kind."""
     boundary, rows = sink
@@ -223,6 +262,10 @@ def test_question_stop_audit_inventory_old_triggers(tmp_path, sink, monkeypatch)
             if isinstance(node.args[1], ast.Constant) and node.args[1].value in expected:
                 found.add(node.args[1].value)
     assert found == expected  # control_decision is emitted through control_data.write_decision.
+    # LEAD NOTE 2026-12-09 (w2b fu3 r2, ruling 2): the unreadable-primary and Stop-refusal triggers.
+    triggers = tmp_path / "fu3-triggers"
+    triggers.mkdir()
+    _primary_and_refusal_triggers(triggers, boundary, rows, monkeypatch)
 
 
 def test_control_audit_inventory_old_triggers(diagnosed, monkeypatch):
