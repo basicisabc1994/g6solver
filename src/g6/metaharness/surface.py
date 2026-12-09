@@ -424,10 +424,9 @@ class Surface:
                     mh.ledger.append(PROPOSED_BY, key, {"proposal_digest": proposal.digest(), "session": session})
                 except (RecursionError, MemoryError):
                     raise json.JSONDecodeError("a JSON record exceeds decoder limits", "", 0) from None
-        out = as_json(got)
         if choice is not None:
-            out["strategy_choice"] = choice
-        return out
+            got = {**got, "strategy_choice": choice}
+        return as_json(got)
 
     @_surface_operation
     def evaluate(self, workflow: str, proposal_digest: str) -> dict[str, Any]:
@@ -456,10 +455,10 @@ class Surface:
         mh = self.harness(workflow)
         if isinstance(mh, dict):
             return mh
-        out = as_json(mh.diagnose())
+        out = mh.diagnose()
         if out.get("completion_state") != "blocked-escalated" and mh.ledger is not None:
-            out["method_diagnosis"] = method_diagnosis(mh.ledger.rows("tuning_run"))
-        return out
+            out = {**out, "method_diagnosis": method_diagnosis(mh.ledger.rows("tuning_run"))}
+        return as_json(out)
 
     @_surface_operation
     def approval_check(self, workflow: str, decision_digest: str, *, session: str) -> tuple[dict[str, Any] | None, str]:
@@ -496,11 +495,11 @@ class Surface:
                 mh.ledger.append("client_consent", consent_id, consent)
             except (RecursionError, MemoryError):
                 raise json.JSONDecodeError("a JSON record exceeds decoder limits", "", 0) from None
-        result = as_json(mh.activate(decision_digest, accepted_by=answer.strip(),
-                                     candidate_digest=decision.candidate_digest))
+        result = mh.activate(decision_digest, accepted_by=answer.strip(),
+                             candidate_digest=decision.candidate_digest)
         if result.get("warning_card", {}).get("code") == "G6_E_META_ACTIVATED":
-            result["consent"] = consent
-        return result
+            result = {**result, "consent": consent}
+        return as_json(result)
 
     @_surface_operation
     def rollback_check(self, workflow: str, version: int) -> tuple[dict | None, str, dict]:
