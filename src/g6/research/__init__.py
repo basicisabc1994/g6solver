@@ -28,6 +28,7 @@ __g6_introduces__: tuple[str, ...] = ("overstated_certainty",)
 #: How each refusal this component writes is repaired (``g6.core.refusals``).
 __g6_refusals__ = {
     "G6_E_EVIDENCE_BINDING_UNREADABLE": "person",
+    "G6_E_RESEARCH_CLEANUP_FAILED": "person",
     "G6_E_RESEARCH_INPUT_INVALID": "input",
     "G6_E_RESEARCH_LEDGER_BROKEN": "person",
     "G6_E_RESEARCH_MISSION_FINDINGS": "person",

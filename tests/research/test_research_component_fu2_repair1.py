@@ -16,6 +16,29 @@ import pytest
 ABORTS = [KeyboardInterrupt, SystemExit, GeneratorExit, asyncio.CancelledError]
 
 
+def assert_cleanup_reported(caplog, original=None):
+    code = "G6_E_RESEARCH_CLEANUP_FAILED"
+    records = [record for record in caplog.records if record.name == "g6.research.component"]
+    assert any(record.levelname == "WARNING" and getattr(record, "code", None) == code
+               and record.getMessage().startswith(code + ":") for record in records)
+    if original is not None:
+        assert any(note.startswith(code + ":") for note in getattr(original, "__notes__", []))
+    assert "fu2-private" not in caplog.text + "".join(getattr(original, "__notes__", []))
+    assert all(getattr(record, "code", None) != "G6_E_RESEARCH_INPUT_INVALID" for record in records)
+
+
+def test_cleanup_code_is_registered_for_layer_and_component():
+    from g6.core import refusals
+    from g6.research import component
+
+    code = "G6_E_RESEARCH_CLEANUP_FAILED"
+    assert refusals.LAYERS[code] == ("person", "research")
+    declared = refusals.read_package(Path(component.__file__).with_name("__init__.py"))
+    assert declared[code] == "person"
+    row = refusals.resolve(code, declared={})
+    assert row.declared and row.fix_by == "person" and row.owner == "layer:research"
+
+
 @pytest.fixture
 def listed(monkeypatch, tmp_path):
     from g6.core import llm, registry
@@ -121,8 +144,8 @@ def test_local_home_is_normalized_and_used_once(listed, monkeypatch, extended):
 
 @pytest.mark.parametrize("abort_type", ABORTS)
 @pytest.mark.parametrize("boundary", ["home", "mkdir", "allocate", "fdopen", "enter", "write", "exit",
-                                      "reader", "unlink"])
-def test_cancellation_at_all_io_calls(listed, monkeypatch, abort_type, boundary):
+                                      "reader", "unlink", "unlink-after"])
+def test_cancellation_at_all_io_calls(listed, monkeypatch, caplog, abort_type, boundary):
     from g6.core import storage
     from g6.research import component
 
@@ -162,7 +185,10 @@ def test_cancellation_at_all_io_calls(listed, monkeypatch, abort_type, boundary)
     def removed(path, *args, **kwargs):
         if path.suffix == ".jsonl":
             interrupt("unlink")
-        return unlink(path, *args, **kwargs)
+        result = unlink(path, *args, **kwargs)
+        if path.suffix == ".jsonl":
+            interrupt("unlink-after")
+        return result
 
     def wrapped(where, ordinary):
         def call(*args, **kwargs):
@@ -190,6 +216,8 @@ def test_cancellation_at_all_io_calls(listed, monkeypatch, abort_type, boundary)
     assert all(closed)
     assert len(exits) == int(boundary not in {"home", "mkdir", "allocate", "fdopen"})
     assert not leftovers
+    if boundary in {"unlink", "unlink-after"}:
+        assert_cleanup_reported(caplog, abort)
 
 
 @pytest.mark.parametrize("abort_type", ABORTS)
@@ -344,13 +372,10 @@ def test_original_gets_note_and_stable_warning_on_cleanup_failure(listed, monkey
             assert caught.value is original
     for path in (listed / "research" / "scratch").glob("*.jsonl"):
         ordinary(path)
-    assert any("G6_E_RESEARCH_INPUT_INVALID" in note for note in original.__notes__)
-    assert any(record.levelname == "WARNING" and "G6_E_RESEARCH_INPUT_INVALID" in record.message
-               for record in caplog.records)
-    assert "fu2-private" not in caplog.text + "".join(original.__notes__)
+    assert_cleanup_reported(caplog, original)
 
 
-def test_cleanup_failure_without_original_keeps_storage_refusal(listed, monkeypatch):
+def test_cleanup_failure_without_original_keeps_storage_refusal(listed, monkeypatch, caplog):
     ordinary = Path.unlink
     example = invoke("echa_example")
 
@@ -365,3 +390,89 @@ def test_cleanup_failure_without_original_keeps_storage_refusal(listed, monkeypa
     for path in (listed / "research" / "scratch").glob("*.jsonl"):
         ordinary(path)
     assert_storage(reply)
+    assert_cleanup_reported(caplog)
+
+
+def test_ledger_refusal_survives_cleanup_failure(listed, monkeypatch, caplog):
+    from g6.research import component
+
+    original = component._Refused(component.LEDGER_BROKEN, "original broken ledger", problems=["original defect"])
+    unlink = Path.unlink
+
+    def broken_reader(text):
+        raise original
+
+    def denied(path, *args, **kwargs):
+        if path.suffix == ".jsonl":
+            raise PermissionError("cleanup failed C:/fu2-private/secret")
+        return unlink(path, *args, **kwargs)
+
+    with monkeypatch.context() as fault:
+        fault.setattr(component, "_validate_echa_records", broken_reader)
+        fault.setattr(Path, "unlink", denied)
+        reply = invoke(ledger_jsonl="bad")
+    for path in (listed / "research" / "scratch").glob("*.jsonl"):
+        unlink(path)
+    for part in (reply, reply["result"]):
+        assert part["warning_card"]["code"] == "G6_E_RESEARCH_LEDGER_BROKEN"
+        assert part["warning_card"]["message"] == "original broken ledger"
+        assert part["completion_state"] == "blocked-escalated"
+    assert reply["result"]["problems"] == ["original defect"]
+    assert original.code == "G6_E_RESEARCH_LEDGER_BROKEN" and str(original) == "original broken ledger"
+    assert_cleanup_reported(caplog, original)
+
+
+@pytest.mark.parametrize("abort_type", ABORTS)
+@pytest.mark.parametrize("retry_type", [None, PermissionError, asyncio.CancelledError])
+@pytest.mark.parametrize("primary", ["none", "ledger-broken", "cancelled"])
+def test_unlink_cancellation_and_retry_boundaries_are_reported(listed, monkeypatch, caplog,
+                                                             abort_type, retry_type, primary):
+    from g6.research import component
+
+    abort = abort_type("unlink interrupted C:/fu2-private/secret")
+    retry = retry_type("retry failed C:/fu2-private/secret") if retry_type is not None else None
+    original = {"none": None,
+                "ledger-broken": component._Refused(component.LEDGER_BROKEN, "original broken ledger"),
+                "cancelled": asyncio.CancelledError("original cancellation")}[primary]
+    unlink = Path.unlink
+    failures, attempts = [], []
+
+    def removed(path, *args, **kwargs):
+        if path.suffix == ".jsonl":
+            attempts.append(path)
+            failure = abort if len(attempts) == 1 else retry
+            if failure is not None:
+                failures.append(failure)
+                raise failure
+        return unlink(path, *args, **kwargs)
+
+    example = invoke("echa_example")
+    reader = component._validate_echa_records
+
+    def validate(text):
+        if original is not None:
+            raise original
+        return reader(text)
+
+    with monkeypatch.context() as fault:
+        fault.setattr(Path, "unlink", removed)
+        fault.setattr(component, "_validate_echa_records", validate)
+        if primary == "ledger-broken":
+            reply = invoke(ledger_jsonl=example["result"]["ledger_jsonl"])
+            assert reply["warning_card"]["code"] == "G6_E_RESEARCH_LEDGER_BROKEN"
+        else:
+            with pytest.raises(type(original if original is not None else abort)) as caught:
+                invoke(ledger_jsonl=example["result"]["ledger_jsonl"])
+            assert caught.value is (original if original is not None else abort)
+    leftovers = list((listed / "research" / "scratch").glob("*.jsonl"))
+    for path in leftovers:
+        unlink(path)
+    assert len(attempts) == 2
+    assert failures == ([abort, retry] if retry is not None else [abort])
+    assert len(leftovers) == int(retry is not None)
+    assert_cleanup_reported(caplog, abort if original is None or retry is not None else None)
+    if original is not None:
+        assert_cleanup_reported(caplog, original)
+    warnings = [record for record in caplog.records
+                if getattr(record, "code", None) == "G6_E_RESEARCH_CLEANUP_FAILED"]
+    assert len(warnings) >= (2 if retry is not None else 1), "each raised unlink failure must be reported"

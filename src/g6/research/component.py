@@ -49,6 +49,7 @@ from g6.core.storage import PathRefused
 
 RESEARCH_ONLY = "G6_E_RESEARCH_ONLY"
 INPUT_INVALID = "G6_E_RESEARCH_INPUT_INVALID"
+CLEANUP_FAILED = "G6_E_RESEARCH_CLEANUP_FAILED"
 LEDGER_BROKEN = "G6_E_RESEARCH_LEDGER_BROKEN"
 MISSION_FINDINGS = "G6_E_RESEARCH_MISSION_FINDINGS"
 NOT_VALIDATED = "G6_E_RESEARCH_NOT_VALIDATED"
@@ -367,10 +368,10 @@ class _OwnedStream:
 
 def _note_cleanup(original: BaseException, failure: BaseException) -> None:
     """Report a secondary failure in stable, path-free words; preserve the primary."""
-    note = f"{INPUT_INVALID}: research scratch cleanup failed ({type(failure).__name__})"
+    note = f"{CLEANUP_FAILED}: research scratch cleanup failed ({type(failure).__name__})"
     original.add_note(note)
     try:
-        logging.getLogger(__name__).warning(note, extra={"code": INPUT_INVALID})
+        logging.getLogger(__name__).warning(note, extra={"code": CLEANUP_FAILED})
     except BaseException:
         pass  # A logging handler cannot replace the exception being preserved.
 
@@ -383,9 +384,9 @@ def _cleanup_io() -> Iterator[None]:
         with _scratch_io():
             yield
     except BaseException as failure:
+        _note_cleanup(original if original is not None else failure, failure)
         if original is None:
             raise
-        _note_cleanup(original, failure)
 
 
 def _remove_scratch(path: Path) -> None:

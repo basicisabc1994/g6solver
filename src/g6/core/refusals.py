@@ -824,6 +824,7 @@ LAYERS: dict[str, tuple[str, ...]] = {
     "G6_E_EVIDENCE_BINDING_UNREADABLE": ("person", "research"),
     # The research component's codes (g6.research.component), declared here while the registry does not yet list
     # research as a component; once it does, research/__init__.py's __g6_refusals__ declares them and these go.
+    "G6_E_RESEARCH_CLEANUP_FAILED": ("person", "research"),
     "G6_E_RESEARCH_INPUT_INVALID": ("input", "research"),
     "G6_E_RESEARCH_LEDGER_BROKEN": ("person", "research"),
     "G6_E_RESEARCH_MISSION_FINDINGS": ("person", "research"),
