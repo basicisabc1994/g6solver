@@ -164,14 +164,15 @@ def _prepare_slots(path: Path, previous: bytes | None) -> None:
 
 
 def _discard_slots_backup(path: Path) -> None:
-    path.with_name(path.name + ".restore").unlink(missing_ok=True)
     path.with_name(path.name + ".restore.state").unlink(missing_ok=True)
+    path.with_name(path.name + ".restore").unlink(missing_ok=True)
 
 
-def _finish_slots(path: Path) -> None:
+def _finish_slots(path: Path, *, retain_backup: bool = False) -> None:
     state = _slot_state(path)
     _mark_slots(path, dict(generation=state["generation"], mid_write=False))
-    _discard_slots_backup(path)
+    if not retain_backup:
+        _discard_slots_backup(path)
 
 
 def _publish_slots(path: Path, slots: dict) -> None:
@@ -191,32 +192,66 @@ def _restore_slots(path: Path, previous: bytes | None) -> None:
     """Undo only the primary's current mid-write generation, preserving the exact prior ledger."""
     with _MOUNT_LOCK:
         state = _slot_state(path)
+        restore = path.with_name(path.name + ".restore")
+        recovery_state = path.with_name(path.name + ".restore.state")
         if not state["mid_write"]:
             if (not path.exists() and previous is None) or (path.exists() and path.read_bytes() == previous):
                 _discard_slots_backup(path)
                 return
-            _prepare_slots(path, previous)
+            # An unstarted worker still owns its completed reservation's backup. Rebind only that
+            # exact generation before refreshing the copy, so an interrupted refresh remains recoverable.
+            try:
+                backup = restore.read_bytes()
+                recorded = json.loads(recovery_state.read_bytes())
+            except (FileNotFoundError, ValueError):
+                backup, recorded = None, None
+            if (isinstance(recorded, dict) and recorded.get("mid_write") is True
+                    and type(recorded.get("generation")) is int
+                    and recorded["generation"] == state["generation"]
+                    and backup == (previous if previous is not None else b"")
+                    and hashlib.sha256(backup).hexdigest() == recorded.get("restore_sha256")
+                    and recorded.get("absent") is (previous is None)):
+                _mark_slots(path, recorded)
+            else:
+                _prepare_slots(path, previous)
             state = _slot_state(path)
-        restore = path.with_name(path.name + ".restore")
         try:
             backup = restore.read_bytes()
-            recorded = json.loads(path.with_name(path.name + ".restore.state").read_bytes())
+            recorded = json.loads(recovery_state.read_bytes())
         except (FileNotFoundError, ValueError) as exc:
             raise OSError("question slot recovery metadata is incomplete") from exc
         if (recorded != state or hashlib.sha256(backup).hexdigest() != state.get("restore_sha256")
                 or backup != (previous if previous is not None else b"")):
             raise OSError("question slot recovery does not match its generation")
+        # Atomic refresh leaves the old bound copy in place until the new copy succeeds.
+        _atomic_slot_file(restore, backup)
         if previous is None:
             path.unlink(missing_ok=True)
         else:
-            # Retain the complete backup even when replacement and the fallback both fail.
+            # Restore and sync the primary without consuming the only recovery evidence. The completed
+            # marker can then become authoritative even if the process stops before the final rename.
+            _atomic_slot_file(path, previous)
+        _mark_slots(path, dict(generation=state["generation"], mid_write=False))
+        recovery_state.unlink(missing_ok=True)
+        # Consume the backup last: every earlier cut leaves it available for a retry.
+        if previous is None:
+            restore.unlink(missing_ok=True)
+        else:
             try:
                 restore.replace(path)
             except OSError:
+                if not restore.exists():
+                    raise  # Replacement completed; the restored primary already has a completed marker.
+                # A failed rename has not consumed the backup. Rebind it before the historical direct-write
+                # fallback, so a partial fallback remains recoverable, too.
+                _atomic_slot_file(recovery_state, json.dumps(state).encode("utf-8"))
+                _mark_slots(path, state)
                 path.write_bytes(previous)
-            if path.read_bytes() != previous:
-                raise OSError("question slot recovery did not preserve the ledger")
-        _finish_slots(path)
+                with path.open("r+b") as stream:
+                    os.fsync(stream.fileno())
+                if path.read_bytes() != previous:
+                    raise OSError("question slot recovery did not preserve the ledger")
+                _finish_slots(path)
 
 
 def _plain_reply(found) -> Reply:
@@ -289,7 +324,7 @@ def dispatch(boundary, folder, question: str, *, candidate_event: str, pre_check
         cancellation_reason = "decision_unrecorded"
         try:
             _prepare_slots(slot_path, previous)
-            slot_path.write_bytes(json.dumps({"used": ordinal}).encode("utf-8"))
+            slot_path.write_bytes(json.dumps(dict(slots, used=ordinal)).encode("utf-8"))
             sent = session_frame.write(boundary, "question_dispatched", dict(
                 head, status="sent" if transport is not None else "unavailable"))
             if not _id(sent):
@@ -297,7 +332,7 @@ def dispatch(boundary, folder, question: str, *, candidate_event: str, pre_check
             if _before_dispatch is not None and not _before_dispatch(True):
                 return Dispatch("unavailable", slots["used"])
             cancellation_reason = "worker_not_started"
-            _finish_slots(slot_path)
+            _finish_slots(slot_path, retain_backup=True)
             began = arrived = clock_ns()
             deadline = began + int(MAX_SECONDS * 1_000_000_000)
             if transport is not None:
@@ -309,6 +344,7 @@ def dispatch(boundary, folder, question: str, *, candidate_event: str, pre_check
                 except Exception:  # noqa: BLE001 - no worker started, so no send or spent slot
                     return Dispatch("unavailable", slots["used"], dispatch_event=_id(sent))
             accepted = True
+            _discard_slots_backup(slot_path)
         finally:
             if not accepted:
                 try:
