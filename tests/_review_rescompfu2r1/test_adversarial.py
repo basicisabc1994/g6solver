@@ -282,11 +282,39 @@ def test_cancel_entering_cleanup_still_removes_scratch(listed, monkeypatch, door
     function = component._ledger_file.__wrapped__
     source, start = inspect.getsourcelines(function)
     yielded = next(i for i, line in enumerate(source) if "yield scratch_path" in line)
-    cleanup = next(i for i in range(yielded + 1, len(source)) if source[i].rstrip() == "    finally:")
-    target = start + cleanup + 1
+    # LEAD NOTE 2026-12-09 (rescomp-fu2 repair 2, F3 probe seam): repair 2 moved scratch cleanup
+    # into a nested cleanup() called from the finally after the yield, so the old search for a
+    # top-level "    finally:" landed on a comment line and never fired. Retarget the cancel to
+    # that cleanup() call (cleanup being entered), and assert behaviour, not only the probe:
+    # the probe fires, the scratch file is removed, the stream is closed exactly once and the
+    # original abort is re-raised.
+    finals = [i for i in range(yielded + 1, len(source)) if source[i].strip() == "finally:"]
+    assert finals and source[finals[0] + 1].strip() == "cleanup()", "cleanup seam not found"
+    target = start + finals[0] + 1
     abort = abort_type("cancellation entering scratch cleanup")
     fired = []
     previous = sys.gettrace()
+    streams, exits = [], []
+    real_fdopen = os.fdopen
+
+    class Stream:
+        def __init__(self, stream):
+            self.stream = stream
+
+        def __enter__(self):
+            return self
+
+        def write(self, value):
+            return self.stream.write(value)
+
+        def __exit__(self, *exc):
+            exits.append(exc)
+            return self.stream.__exit__(*exc)
+
+    def opened(*args, **kwargs):
+        stream = Stream(real_fdopen(*args, **kwargs))
+        streams.append(stream)
+        return stream
 
     def trace(frame, event, arg):
         if frame.f_code is function.__code__ and event == "line" and frame.f_lineno == target and not fired:
@@ -296,18 +324,26 @@ def test_cancel_entering_cleanup_still_removes_scratch(listed, monkeypatch, door
 
     example = invoke(door, "echa_example", {})["result"]["ledger_jsonl"]
     escaped = None
-    try:
-        sys.settrace(trace)
-        invoke(door, params={"ledger_jsonl": example})
-    except BaseException as exc:
-        escaped = exc
-    finally:
-        sys.settrace(previous)
+    with monkeypatch.context() as fault:
+        fault.setattr(os, "fdopen", opened)
+        try:
+            sys.settrace(trace)
+            invoke(door, params={"ledger_jsonl": example})
+        except BaseException as exc:
+            escaped = exc
+        finally:
+            sys.settrace(previous)
+    closed = [item.stream.closed for item in streams]
+    for item in streams:
+        item.stream.close()
     leftovers = list(listed.rglob("*.jsonl"))
     for path in leftovers:
         path.unlink(missing_ok=True)
-    assert fired and escaped is abort, (fired, escaped)
+    assert fired, "probe did not fire at the cleanup seam"
+    assert escaped is abort, (fired, escaped)
     assert not leftovers, "cancellation entering cleanup skipped scratch removal"
+    assert len(streams) == 1 and closed == [True], (len(streams), closed)
+    assert len(exits) == 1, f"stream closed {len(exits)} times"
 
 
 @pytest.mark.parametrize("door", ["python", "mcp"])
