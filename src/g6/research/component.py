@@ -331,6 +331,11 @@ def _scratch_folder() -> Path:
             if (not re.fullmatch(r"[A-Za-z]:\\[^\x00-\x1f\x7f:]*", normal)
                     or normal.split("\\") != parts[:end]):
                 raise PathRefused("home unavailable: the state home's spelling must remain a local path")
+        # Some Windows versions leave device names unchanged. Refuse every
+        # documented reserved stem regardless of extension, before any I/O.
+        if any(re.fullmatch(r"CON|PRN|AUX|NUL|(?:COM|LPT)[0-9\u00b9\u00b2\u00b3]",
+                            part.split(".", 1)[0].rstrip(" ").upper()) for part in parts[1:]):
+            raise PathRefused("home unavailable: a name in the state home is reserved for a Windows device")
         return text
 
     try:

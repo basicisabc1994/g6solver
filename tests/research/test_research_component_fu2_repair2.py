@@ -118,7 +118,9 @@ def test_abort_at_each_stream_and_cleanup_boundary(listed, monkeypatch, door, ab
         target = start + next(i for i, line in enumerate(source) if needle in line)
     elif boundary == "cleanup-entry":
         yielded = next(i for i, line in enumerate(source) if "yield scratch_path" in line)
-        target = start + next(i for i in range(yielded + 1, len(source)) if source[i].rstrip() == "    finally:") + 1
+        finalizer = next(i for i in range(yielded + 1, len(source)) if source[i].strip() == "finally:")
+        assert source[finalizer + 1].strip() == "cleanup()", "cleanup seam not found"
+        target = start + finalizer + 1
     elif boundary == "inner-cleanup-entry":
         target = start + next(i for i, line in enumerate(source) if line.rstrip() == "            cleanup()")
     elif boundary in {"cleanup-before-delete", "delete-before-call", "delete-after-call"}:
@@ -334,4 +336,84 @@ def test_ordinary_local_home_still_works(listed, monkeypatch, door, extended):
     reply = invoke(door, ledger_jsonl=example)
     assert reply["ok"], reply
     assert (listed / "research" / "scratch").is_dir()
+    assert not list(listed.rglob("*.jsonl"))
+
+
+@pytest.mark.parametrize("door", ["python", "mcp"])
+@pytest.mark.parametrize("extended", [False, True])
+@pytest.mark.parametrize("child", [False, True], ids=["last", "middle"])
+@pytest.mark.parametrize("extension", ["", ".txt"], ids=["bare", "extension"])
+@pytest.mark.parametrize("stem", [
+    "CON", "PRN", "AUX", "NUL",
+    "COM0", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+    "LPT0", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+    "COM\u00b9", "COM\u00b2", "COM\u00b3", "LPT\u00b9", "LPT\u00b2", "LPT\u00b3",
+])
+def test_every_reserved_home_stem_is_refused_before_io(
+        listed, monkeypatch, door, extended, child, extension, stem):
+    _assert_reserved_home_refused(listed, monkeypatch, door, extended, child, stem.swapcase() + extension)
+
+
+@pytest.mark.parametrize("door", ["python", "mcp"])
+@pytest.mark.parametrize("extended", [False, True])
+@pytest.mark.parametrize("child", [False, True], ids=["last", "middle"])
+@pytest.mark.parametrize("name", ["NuL .x", "aUx.tar.gz", "CoN  .txt"])
+def test_reserved_home_stem_ignores_spaces_case_and_extension(listed, monkeypatch, door, extended, child, name):
+    _assert_reserved_home_refused(listed, monkeypatch, door, extended, child, name)
+
+
+def _assert_reserved_home_refused(listed, monkeypatch, door, extended, child, name):
+    from g6.core import storage
+    from g6.research import component
+
+    raw = str(listed / name) + ("\\child" if child else "")
+    if extended:
+        raw = "\\\\?\\" + raw
+    monkeypatch.setenv("G6_HOME", raw)
+    calls = []
+
+    def forbidden(*args, **kwargs):
+        calls.append(True)
+        raise AssertionError("reserved home reached filesystem or home lookup")
+
+    # Stop at the component boundary: the public doors may inspect their own files.
+    with monkeypatch.context() as fault:
+        fault.setattr(storage, "g6_home", forbidden)
+        fault.setattr(storage, "contained", forbidden)
+        for attribute in ("resolve", "expanduser", "mkdir", "open"):
+            fault.setattr(Path, attribute, forbidden)
+        for attribute in ("stat", "lstat", "open", "mkdir"):
+            fault.setattr(os, attribute, forbidden)
+        fault.setattr(component.tempfile, "mkstemp", forbidden)
+        with pytest.raises(component.PathRefused):
+            component._scratch_folder()
+    assert calls == [], "reserved home was not refused lexically"
+    reply = invoke(door, ledger_jsonl="bad")
+    storage_refused(reply)
+    assert raw not in json.dumps(reply)
+    assert not listed.exists(), "reserved home wrote to storage"
+
+
+@pytest.mark.parametrize("door", ["python", "mcp"])
+@pytest.mark.parametrize("extended", [False, True])
+@pytest.mark.parametrize("child", [False, True], ids=["last", "middle"])
+@pytest.mark.parametrize("name", ["CONSOLE", "COM10", "LPT", "NULL.txt", "con1"])
+def test_near_device_home_names_still_allocate_once(listed, monkeypatch, door, extended, child, name):
+    from g6.research import component
+
+    home = listed / name / "child" if child else listed / name
+    monkeypatch.setenv("G6_HOME", "\\\\?\\" + str(home) if extended else str(home))
+    allocations = []
+    mkstemp = component.tempfile.mkstemp
+
+    def allocate(*args, **kwargs):
+        allocations.append(Path(kwargs["dir"]))
+        return mkstemp(*args, **kwargs)
+
+    monkeypatch.setattr(component.tempfile, "mkstemp", allocate)
+    example = invoke(door, "echa_example")["result"]["ledger_jsonl"]
+    reply = invoke(door, ledger_jsonl=example)
+    assert reply["ok"], reply
+    assert allocations == [home / "research" / "scratch"]
+    assert allocations[0].is_dir()
     assert not list(listed.rglob("*.jsonl"))
