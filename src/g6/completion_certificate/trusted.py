@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from g6.completion_certificate import generator
-from g6.completion_certificate.canonical import canonical_json
+from g6.completion_certificate.canonical import canonical_json, strict_utf8
 from g6.lean import runner
 from g6.lean.lean_output import FILE_NAME, parse_messages
 
@@ -125,9 +125,16 @@ def stages(program: str, text: str, data: str, execute: Execute) -> tuple[int, s
     for source, target in ((text, "Proof.olean"), (generator.PRELUDE.read_text(encoding="utf-8"), "G6Prelude.olean")):
         code, output = execute(program, ["--json", "-o", target, FILE_NAME], source)
         messages, other = parse_messages(output)
-        if code or other or any(m["severity"] == "error" for m in messages):
-            return 1, canonical_json({"schema": "g6.inspect/1", "version": "4.32.0", "reason_code": ELAB,
+        if other or any(m["file"] != FILE_NAME or not 1 <= m["line"] <= source.count("\n") for m in messages):
+            return 1, output
+        if any(m["severity"] == "error" for m in messages):
+            # The bridge successfully decoded a compiler refusal. Transport
+            # success preserves that refusal while nonzero INSPECTOR exits still
+            # fail closed below, even if their output resembles a valid reply.
+            return 0, canonical_json({"schema": "g6.inspect/1", "version": "4.32.0", "reason_code": ELAB,
                                       "detail": output[:800], "axioms": {}, "native_types": {}}).decode()
+        if code:
+            return code, output
     return execute(program, ["--run", FILE_NAME, data], PROGRAM.read_text(encoding="utf-8"))
 
 
@@ -153,15 +160,24 @@ def inspect_environment(program: str, text: str, spec: dict[str, Any], *, execut
                 raise ValueError("duplicate inspector field")
             return dict(items)
         reply = json.loads(output, object_pairs_hook=pairs)
+        strict_utf8(reply)
         if (code != 0 or not isinstance(reply, dict)
                 or set(reply) != {"schema", "version", "reason_code", "detail", "axioms", "native_types"}
                 or reply["schema"] != "g6.inspect/1" or reply["version"] != "4.32.0"
-                or not isinstance(reply["reason_code"], str) or not isinstance(reply["detail"], str)
+                or not isinstance(reply["reason_code"], str)
+                or reply["reason_code"] not in {"", LAYOUT, ELAB, "G6_E_LEAN_SORRY", "G6_E_LEAN_NONSTANDARD_AXIOM"}
+                or not isinstance(reply["detail"], str)
                 or not isinstance(reply["axioms"], dict) or not isinstance(reply["native_types"], dict)
+                or (reply["reason_code"] and (reply["axioms"] or reply["native_types"]))
                 or any(not isinstance(k, str) or not isinstance(v, list)
                        or any(not isinstance(a, str) for a in v) or v != sorted(set(v))
                        for k, v in reply["axioms"].items())
-                or any(not isinstance(k, str) or not isinstance(v, str) for k, v in reply["native_types"].items())):
+                or any(not isinstance(k, str) or not isinstance(v, dict)
+                       or set(v) != {"full_name", "type_expr", "axioms"} or v["full_name"] != k
+                       or not isinstance(v["type_expr"], str) or not v["type_expr"]
+                       or not isinstance(v["axioms"], list) or any(not isinstance(a, str) for a in v["axioms"])
+                       or v["axioms"] != sorted(set(v["axioms"]))
+                       for k, v in reply["native_types"].items())):
             raise ValueError("invalid compiled inspector reply")
         return reply
     except (ValueError, TypeError, RecursionError):

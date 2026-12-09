@@ -74,6 +74,11 @@ def _sha(raw: bytes) -> str:
     return hashlib.sha256(raw).hexdigest()
 
 
+def native_digest(evidence: dict[str, Any]) -> str:
+    """Bind the full native name, structural type hash and sorted axiom set."""
+    return _sha(_canonical(generator.native_proposition(evidence)))
+
+
 def type_text(printed: str) -> str:
     """Collapse each whitespace run outside double-quoted string literals to one space and trim both ends. String
     literal bytes, escapes included, are kept exactly, so distinct strings keep distinct digests."""
@@ -567,8 +572,8 @@ def check_certificate(lean_source: bytes, certificate_json: bytes, *, lean: str 
         stated = {a["axiom"]: a["claim_sha256"] for a in doc["known_unknowns"]["assumptions"]}
         _need(set(inspection["native_types"]) == natives, OUTPUT_UNRECOGNISED, "compiled native type set")
         for axiom in natives:
-            typ = type_text(inspection["native_types"][axiom])
-            _need(stated[axiom] == _sha(typ.encode("utf-8")), DIGEST, f"{axiom}: compiled type digest")
+            _need(stated[axiom] == native_digest(inspection["native_types"][axiom]), DIGEST,
+                  f"{axiom}: compiled native proposition digest")
     except _Refused as exc:
         return result | {"reason_code": exc.code, "detail": exc.detail}
     except Refusal as exc:

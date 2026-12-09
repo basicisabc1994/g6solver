@@ -194,6 +194,14 @@ A `proved` row reached through a `native_decide` auxiliary axiom is refused
 with `G6_E_LEAN_NONSTANDARD_AXIOM`: the auxiliary axiom is outside the allowed
 set for `proved`, including when its name contains a nested `_native` component.
 
+When the structured spec sets `native_decide` to true, an ordinary string or
+character literal is permitted in the statement of a helper theorem whose
+complete proof is `by native_decide`. Its evidence remains capped at
+`bounded-checked`. Literal contents are preserved during root qualification.
+Without that spec permission the literal is refused as `G6_E_CERTIFICATE_LAYOUT`.
+The exception does not extend to world or policy fragments, obligations,
+receipts, models, evidence terms, helper proof bodies, or raw/interpolated strings.
+
 ## Receipt binding and claim identity
 
 The minter alone declares `axiom r_<alias> : Receipt .<leaf> (<proposition>)`
@@ -310,20 +318,22 @@ Minted assumptions require non-null receipt, proposition and minter fields
 and one of the five leaf strengths. The `basis`, `checker` and `subject`
 are resolved metadata, never a caller's authority to mint an axiom.
 
-For a native-evaluation axiom, `claim_sha256` is SHA-256 of the UTF-8 text
-of the axiom's type as Lean 4.32.0 prints it with `set_option pp.fullNames true`
-and all other options at their defaults, elaborated from the root namespace
-with no `open`. Take only the type: one header parser removes the whole
-declaration header, whatever it carries (attributes, modifiers such as
-`private`, universe parameters such as `.{u}`), up to and including the
-` : ` after the name; never strip a fixed prefix. Outside double-quoted
-string literals, collapse every run of whitespace, including line breaks,
-to one ASCII space, and trim whitespace from both ends. Inside a string
-literal (from its opening quote to the first unescaped closing quote) keep
-every character exactly, so two propositions that differ only in a
-string's spacing keep different digests. Then encode as UTF-8 and hash.
-The checker recomputes this text from the checked Lean declaration, never
-from JSON `subject` or a stored proposition literal.
+For a native-evaluation axiom, the fixed Lean 4.32.0 inspector emits JSON
+evidence with `full_name` (the constant's full name), `type_expr` (Lean's
+`reprStr` of the constant's actual type Expr), and `axioms` (the sorted,
+unique full names returned by `collectAxioms` for that constant, including
+the axiom itself). Expr representation preserves constructors, names,
+universe levels and literal contents; it does not use proposition pretty
+printing or whitespace normalization.
+
+`claim_sha256` is SHA-256 of canonical JSON bytes for exactly
+`{full_name, type_expr_sha256, axioms}`, where `type_expr_sha256` is SHA-256
+of the inspector's `type_expr` string encoded as UTF-8. Canonical JSON uses
+sorted keys, compact separators, ASCII escapes and no trailing newline.
+The checker derives all three components from the compiled environment,
+never from `subject` or a stored proposition literal. The native golden's
+generator-produced `native_propositions.json` records those components
+so its `certificate.json` digest can be independently recomputed.
 
 `unknown_unknowns` is always present, with all four entries:
 

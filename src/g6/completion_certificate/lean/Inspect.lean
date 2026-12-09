@@ -91,6 +91,14 @@ def nativeAuxiliary (owners : Array String) (s : String) : Bool := owners.any fu
   start.isPrefixOf s && !suffix.isEmpty &&
     (suffix.splitOn "_").all (fun p => !p.isEmpty && p.toList.all Char.isDigit)
 
+def nativeEvidence (n : Name) : MetaM Json := do
+  let some info := (← getEnv).find? n | failure s!"missing native constant {n}"
+  let axioms ← collectAxioms n
+  -- Repr serializes the actual Expr constructors, names, levels and literals.
+  -- Pretty printing is deliberately not an input to the proposition digest.
+  return Json.mkObj [("full_name", toJson n.toString), ("type_expr", toJson (reprStr info.type)),
+    ("axioms", toJson (axioms.map Name.toString |>.qsort (· < ·)))]
+
 def inspect (base : Environment) (req : Json) : MetaM (Json × Json) := do
   let ns ← get (str req "namespace")
   let own := fun s => name (ns ++ "." ++ s)
@@ -179,10 +187,8 @@ def inspect (base : Environment) (req : Json) : MetaM (Json × Json) := do
       unless #["propext", "Classical.choice", "Quot.sound"].contains s || receipts.contains ax || (native && nativeAx) do
         failure s!"AXIOM: {n} depends on {ax}"
       if nativeAx then
-        let some info := (← getEnv).find? ax | failure "missing native axiom"
-        let printed ← withOptions (fun o => o.setBool `pp.fullNames true) (ppExpr info.type)
         if !nativeTypes.any (fun p => p.1 == s) then
-          nativeTypes := nativeTypes.push (s, toJson printed.pretty)
+          nativeTypes := nativeTypes.push (s, ← nativeEvidence ax)
     if reported.contains n then
       deps := deps.push (n.toString, toJson (axioms.map Name.toString |>.qsort (· < ·)))
   return (Json.mkObj deps.toList, Json.mkObj nativeTypes.toList)

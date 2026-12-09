@@ -9,12 +9,11 @@ import re
 
 _NAME = r"[A-Za-z_][A-Za-z0-9_']*"
 _QUALIFIED = rf"{_NAME}(?:\.{_NAME}|\.[0-9]+|\.\{{[A-Za-z0-9_, ]+\}})*"
-# Literals are recognised only so they can be refused as a whole.
-_TOKEN = re.compile(
-    rf'"(?:[^"\\\r\n]|\\[^\r\n])*"|'
-    r"'(?:\\(?:u[0-9a-fA-F]{4}|x[0-9a-fA-F]{2}|[^\r\n])|[^'\\\r\n])'|"
-    rf"{_QUALIFIED}|[0-9]+|<;>|:=|=>|->|[(){{}}\[\]⟨⟩,:;.=+*/<>≤≥∧∨¬∀∃→↔|_-]"
-)
+# Ordinary literals are opaque tokens. Only explicitly native helper statements
+# may use them; raw/interpolated strings and quotations remain outside the grammar.
+_LITERAL = (r'"(?:[^"\\\r\n]|\\[^\r\n])*"|'
+            r"'(?:\\(?:u[0-9a-fA-F]{4}|x[0-9a-fA-F]{2}|[^\r\n])|[^'\\\r\n])'")
+_TOKEN = re.compile(rf"{_LITERAL}|{_QUALIFIED}|[0-9]+|<;>|:=|=>|->|[(){{}}\[\]⟨⟩,:;.=+*/<>≤≥∧∨¬∀∃→↔|_-]")
 _FORBIDDEN = frozenset("""abbrev attribute axiom builtin_initialize class constant declare_syntax_cat def deriving
 elab elab_rules end example export extern import inductive infix infixl infixr initialize instance local macro
 macro_rules mutual namespace noncomputable nonrec notation opaque open partial postfix prefix prelude
@@ -52,11 +51,11 @@ def world_predicates(value: object, reserved: set[str]) -> None:
         names.add(name)
 
 
-def expression(text: str, *, empty: bool = False) -> None:
+def expression(text: str, *, empty: bool = False, literals: bool = False) -> None:
     """Lex a closed term alphabet; exclude every command and metaprogram form."""
     if not isinstance(text, str) or (not text.strip() and not empty):
         _refuse("empty or non-string Lean expression")
-    if '"' in text or "`" in text:
+    if (not literals and '"' in text) or "`" in text:
         _refuse("literal or backquote in Lean text")
     at, stack = 0, []
     for match in _TOKEN.finditer(text):
@@ -64,7 +63,10 @@ def expression(text: str, *, empty: bool = False) -> None:
             _refuse("Lean text outside the closed expression alphabet")
         token = match.group()
         if token.startswith(("'", '"')):
-            _refuse("string or character literal in Lean text")
+            if not literals:
+                _refuse("string or character literal in Lean text")
+            if match.start() and (text[match.start() - 1].isalnum() or text[match.start() - 1] in "_'!#"):
+                _refuse("prefixed literal in Lean text")
         if any(part in _FORBIDDEN for part in token.split(".")):
             _refuse(f"command or elaborator {token} in an expression")
         if token in ("(", "{", "[", "⟨"):
@@ -82,7 +84,7 @@ def expression(text: str, *, empty: bool = False) -> None:
         _refuse("comments in Lean fragments")
 
 
-def fragments(lines: list[str], reserved: set[str]) -> set[str]:
+def fragments(lines: list[str], reserved: set[str], *, native_helpers: bool = False) -> set[str]:
     """A sequence of single-line declarations or indented match/arm continuations."""
     names, active = set(), False
     for line in lines:
@@ -98,7 +100,15 @@ def fragments(lines: list[str], reserved: set[str]) -> set[str]:
                 _refuse(f"reserved or repeated declaration {name}")
             if not tail.lstrip().startswith(("(", "{", ":")):
                 _refuse("declaration needs a typed header")
-            expression(tail)
+            # A permission applies only to a complete theorem whose proof is
+            # exactly native_decide, never to defs, proof bodies or continuations.
+            assignment = [m for m in _TOKEN.finditer(tail) if m.group() == ":="]
+            if (native_helpers and match.group(2) == "theorem" and len(assignment) == 1
+                    and tail[assignment[0].end():].strip() == "by native_decide"):
+                expression(tail[:assignment[0].start()], literals=True)
+                expression(tail[assignment[0].end():])
+            else:
+                expression(tail)
             names.add(name)
             active = True
         elif active and (line.startswith("  | ") or line.startswith("  match ")):

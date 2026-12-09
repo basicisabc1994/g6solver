@@ -65,7 +65,8 @@ def _spec(spec: Any) -> None:
     # Unsafe fragments always get the layout refusal, including older spec shapes.
     for field in ("world", "helpers", "policy"):
         if isinstance(spec.get(field), list):
-            fragments(spec[field], {"Obl", "certificate"})
+            fragments(spec[field], {"Obl", "certificate"},
+                      native_helpers=field == "helpers" and spec.get("native_decide") is True)
     _closed({k: v for k, v in spec.items() if k not in {"native_decide", "world_predicates"}},
             {"namespace", "obligations", "world", "receipts", "helpers", "models", "evidence", "open",
              "policy", "tier", "tier_proof"}, "spec")
@@ -112,7 +113,8 @@ def _spec(spec: Any) -> None:
     reserved = {"Obl", "certificate", *models, *(f"ev_{e['obligation']}" for e in spec["evidence"]),
                 *(r["alias"] for r in spec["receipts"])}
     for field in ("world", "helpers", "policy"):
-        declared = fragments(spec[field], reserved)
+        declared = fragments(spec[field], reserved,
+                             native_helpers=field == "helpers" and spec.get("native_decide") is True)
         reserved.update(declared)
     world_predicates(spec.get("world_predicates", []), reserved)
     for field, key in (("obligations", "claim"), ("receipts", "proposition"), ("models", "type"),
@@ -155,11 +157,26 @@ def qualify(text: str, spec: dict[str, Any]) -> str:
     mapping = builtin | prelude | {k: v for k, v in own.items() if k not in builtin | prelude}
     def replace(match: re.Match[str]) -> str:
         name = match.group()
+        if name.startswith(('"', "'")):
+            return name
         head, _, tail = name.partition(".")
         if head == "G6":
             return "_root_." + name
         return mapping.get(head, head) + ("." + tail if tail else "")
-    return re.sub(r"(?<![\w.])[A-Za-z_][A-Za-z0-9_']*(?:\.[A-Za-z_][A-Za-z0-9_']*)*", replace, text)
+    return re.sub(rf"{spec_lean._LITERAL}|(?<![\w.])[A-Za-z_][A-Za-z0-9_']*(?:\.[A-Za-z_][A-Za-z0-9_']*)*",
+                  replace, text)
+
+
+def native_proposition(evidence: dict[str, Any]) -> dict[str, Any]:
+    """Digest components from the fixed inspector's structural native evidence."""
+    return {"full_name": evidence["full_name"],
+            "type_expr_sha256": hashlib.sha256(evidence["type_expr"].encode("utf-8")).hexdigest(),
+            "axioms": evidence["axioms"]}
+
+
+def native_propositions(evidence: dict[str, Any]) -> bytes:
+    """Canonical generator output for the illustrative native evidence sidecar."""
+    return canonical_json({name: native_proposition(value) for name, value in evidence.items()})
 
 
 def _fragment(line: str, spec: dict[str, Any]) -> str:
