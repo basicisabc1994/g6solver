@@ -251,7 +251,11 @@ def execution(repo: str) -> dict:
     def work() -> dict:
         wf = api.bind()
         root = repo_tests.checked_repo(repo)
-        if _changed(repo_tests.change(root, "HEAD")):
+        head = repo_tests._git(root, "rev-parse", "HEAD").decode().strip()
+        # An existing mission replays its frozen snapshot plus the submitted bytes, even after a commit.
+        # A fresh checkout may translate newlines; its digest cannot grant that different replay tree.
+        if (_changed(repo_tests.change(root, "HEAD"))
+                or any(standard["baseline_revision"] != head for _, standard in _open_coding(wf, _name(root)))):
             terms = _patch_execution(wf, root)["terms"]
             question = [f"Folder: {repo}", *terms["lines"], IN_PLACE, NAME]
             # The existing tool carries this internal value straight to create.
@@ -267,27 +271,33 @@ def execution(repo: str) -> dict:
     return _guarded(work)
 
 
-def _patch_execution(wf: Any, root: Path) -> dict:
-    """An unambiguous open mission for this folder, with the exact overlay its replay would run."""
-    coding._refuse_links(root)
-    name = _name(root)
-    head = repo_tests._git(root, "rev-parse", "HEAD").decode().strip()
-    found = repo_tests.change(root, head)
-    changed = _changed(found)
+def _open_coding(wf: Any, name: str) -> list[tuple[str, dict]]:
+    """Open frozen missions for this folder; a commit does not change the folder's identity."""
     matches = []
     for mission in wf.missions.list(wf.venture_id):
         if mission["status"] in ("done", "cancelled"):
             continue
         standard = coding.frozen(wf, mission["mission_id"])
-        if standard.get("repository") == name and standard.get("baseline_revision") == head:
+        if standard.get("repository") == name:
             matches.append((mission["mission_id"], standard))
+    return matches
+
+
+def _patch_execution(wf: Any, root: Path) -> dict:
+    """An unambiguous open mission for this folder, with the exact overlay its replay would run."""
+    coding._refuse_links(root)
+    name = _name(root)
+    matches = _open_coding(wf, name)
     if not matches:
+        changed = _changed(repo_tests.change(root, "HEAD"))
         raise repo_tests.RepoRefused("G6_E_GIT_REPO_DIRTY", DIRTY.format(
             files=", ".join(shown(rel) for rel in changed[:10])))
     if len(matches) != 1:
         raise ValueError("A patch execution grant needs exactly one open coding mission for this folder and base HEAD. "
                          "Resolve the existing missions before asking again; nothing was granted or run.")
     mid, standard = matches[0]
+    found = repo_tests.change(root, standard["baseline_revision"])
+    changed = _changed(found)
     if not changed or found.unseen or found.submodule_changes:
         raise ValueError(NO_CHANGE)
     allowed = standard["permissions"]["files"]

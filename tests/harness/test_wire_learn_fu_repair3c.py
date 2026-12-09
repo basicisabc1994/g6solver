@@ -1,13 +1,16 @@
 # SPDX-License-Identifier: Apache-2.0
 """Repair 3 correction: literal writes must identify the file ordinary execution opens."""
 import builtins
+import asyncio
+import io
 import os
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
-from g6.workforce import bench, coding_learning as cl
+from g6.learning import PromotionPolicy
+from g6.workforce import bench, coding, coding_learning as cl
 
 from . import test_wire_learn_fu_repair2 as fu2
 from . import test_wire_learn_fu_repair3 as fu3
@@ -144,3 +147,99 @@ def test_close_identity_mismatch_records_refusal_and_never_executes(world, monke
     assert finding["reason"].startswith(CHANGED)
     assert seen == []
     assert cleanup_trees == [[]]
+
+
+def test_source_is_read_once_across_capture_digest_materialization_and_replay(world, monkeypatch):
+    wf, _, standard = world
+    source = bench._repo(standard["snapshot"], wf.venture_id) / "policy.py"
+    original = source.read_bytes()
+    source_id = _identity(source.stat())
+    fu2.r1._permit(wf, standard, standard["baseline_digest"])
+    real_read, real_io_open, real_open = Path.read_bytes, io.open, builtins.open
+    reads, opens = [], []
+
+    def opening(opener, path, mode="r", *args, **kwargs):
+        if not isinstance(path, int) and mode == "rb" and _identity(os.stat(path)) == source_id:
+            opens.append(os.fspath(path))
+        return opener(path, mode, *args, **kwargs)
+
+    def read(path):
+        data = real_read(path)
+        if _identity(path.stat()) == source_id:
+            reads.append(path)
+            # A later source read would supply different bytes. Only the captured buffer may run.
+            source.write_bytes(original.replace(b">= 3", b">= 4"))
+        return data
+
+    monkeypatch.setattr(Path, "read_bytes", read)
+    monkeypatch.setattr(io, "open", lambda *a, **k: opening(real_io_open, *a, **k))
+    monkeypatch.setattr(builtins, "open", lambda *a, **k: opening(real_open, *a, **k))
+    seen = fu2._observe(monkeypatch)
+    result = cl._replay(wf, standard, fu2.r1.PROBE, {})
+    assert reads == [source], "capture must read the ordinary source once, without hiding it behind another path"
+    assert len(opens) == 1, "the source was reopened after capture"
+    assert result["executed"] is True, result
+    assert seen == [{"policy.py": original}]
+
+
+@pytest.mark.usefixtures("declared_mcp_grants")
+@pytest.mark.parametrize("committed", [False, True], ids=["uncommitted", "committed"])
+@pytest.mark.parametrize("changed_after_approval", [False, True], ids=["identical", "one_byte_changed"])
+def test_existing_mcp_door_close_uses_exact_approved_bytes(tmp_path, monkeypatch, committed, changed_after_approval):
+    core = fu2._mcp_helpers()
+    rig = core.Rig(tmp_path, monkeypatch)
+    arguments = {**rig.arguments(), "objective": "Fix the retry logic in double."}
+
+    async def call(tool, **args):
+        async with rig.client() as client:
+            return await core.finished(client, core.data(await client.call_tool(tool, args)))
+
+    made = asyncio.run(call("g6_mission_create", **arguments))
+    mid = made["mission_id"]
+    assert made["status"] == "eliciting", made
+    assert asyncio.run(call("g6_mission_clarify", mission_id=mid,
+                            replay_semantics="not_applicable"))["status"] == "awaiting_plan"
+    wf = rig.wf
+    standard = coding.frozen(wf, mid)
+    policy = PromotionPolicy(min_pairs=5, min_discordant=3, alpha=0.2)
+    key = {k: standard["task_signature"][k] for k in fu2.r1.KEY}
+    with cl.store(wf, promotion_policy=policy) as probes:
+        theory = cl.propose(probes, key, {"module": "calc.py", "function": "double", "input": [3],
+                                         "baseline_output": 7, "candidate_output": 6})
+        variants = [cl.LabelledVariant({"calc.py": str(i)}, regression=i < 3,
+                                       label_source={"kind": "hidden_evaluator", "run_id": str(i)}) for i in range(5)]
+        decision = cl.validate(probes, theory.theory_id, variants, lambda probe, files: {
+            "executed": True, "value": 6 if int(files["calc.py"]) < 3 else 7,
+            "execution_id": "labelled-variant"}, policy=policy)
+        cl.approve(probes, decision, lambda lines: "Ada")
+    asyncio.run(call("g6_mission_confirm", mission_id=mid))
+    (rig.repo / "calc.py").write_bytes(core.FIXED.encode())
+    if committed:
+        core._commit(rig.repo, {})
+    rig.asked.clear()
+    granted = asyncio.run(call("g6_mission_create", **arguments))
+    assert "mission_id" in granted, granted
+    assert len(rig.asked) == 1
+    approved = list(wf.missions.scope.evidence(wf.venture_id, kind=coding.EXECUTION_ALLOWED))
+    files = {"calc.py": core.FIXED}
+    if changed_after_approval:
+        # One byte, same path and length. No newline, filename or revision normalization can excuse it.
+        files["calc.py"] = core.FIXED.replace("x + x", "x - x")
+        (rig.repo / "calc.py").write_bytes(files["calc.py"].encode())
+    seen = fu2._observe(monkeypatch)
+    monkeypatch.setattr(type(wf.ledger), "last_artifact", lambda self, *args: {
+        "content": {"files": files}, "artifact_id": "patch", "run_id": "run"})
+    wf.missions.cancel(mid, reason="fixture closes the granted mission", actor="code")
+    row = cl.at_close(wf, mid)
+    [finding] = row["review"]["probes"]
+    if changed_after_approval:
+        assert finding["status"] == cl.NOT_RUN, finding
+        assert finding["reason"].startswith(CHANGED), finding
+        assert seen == []
+    else:
+        assert finding["status"] == cl.DISAGREES, finding
+        assert finding["actual"] == 6
+        assert len(seen) == 1 and seen[0]["calc.py"] == core.FIXED.encode()
+    assert list(wf.missions.scope.evidence(wf.venture_id, kind=coding.EXECUTION_ALLOWED)) == approved
+    status = asyncio.run(call("g6_mission_status", mission_id=mid))
+    assert status["learning"]["review"]["probes"] == [finding]

@@ -399,10 +399,9 @@ def _overlay_tree(baseline, files):
 
 def _replay_tree(source: Path, files) -> dict[str, bytes]:
     """Capture once: the frozen snapshot plus checked patch, shared by grants and replay."""
-    source = _literal_path(source)
     checked = _files(dict(files), repo=source)
     return _overlay_tree(
-        ((p.relative_to(source).as_posix(), _literal_path(p).read_bytes()) for p in source.rglob("*")
+        ((p.relative_to(source).as_posix(), p.read_bytes()) for p in source.rglob("*")
          if p.is_file() and not _IGNORED_PART.intersection(p.parts)),
         ((name, text.encode("utf-8")) for name, text in checked.items()))
 
