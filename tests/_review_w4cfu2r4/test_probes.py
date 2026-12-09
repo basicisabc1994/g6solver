@@ -81,13 +81,22 @@ def test_record_switched_off_after_reservation_withdraws_and_closes_complete(rec
         patch.setattr(ProjectRecord, "append", switch_off_then_append)
         result = typed_approval(record, run)
     monkeypatch.setenv("G6_WORKFLOW_RECORD", "on")
-    assert result.status == "off", result
-    assert load_session(record, SESSION, TASK) == state
-    assert load_accounting(record, SESSION) == usage
+    # LEAD NOTE 2026-12-09 (w4c fu3 r1, ruling 1): a record switched off at recovery cannot prove absence, so the
+    # reservation is kept and the outcome is unknown (missing/record_unreadable), never off/complete/closed. The kept
+    # position reads as reserved and unrecorded: the chain still reads and verifies (a tamper raises), holds no entry
+    # for this event, and the later close reports only sequence_gap (no count_mismatch: no event was lost).
+    assert result.status == "missing" and result.missing == ("record_unreadable",), result
+    after = load_session(record, SESSION, TASK)
+    assert after["next_seq"] == state["next_seq"] + 1 and not after["closed"], after
+    assert load_accounting(record, SESSION)["event_count"] == usage["event_count"] + 1
     assert not state_path("improvement", "record_approvals", RECEIPT + ".json").exists()
+    entries = record.run_chain(TASK, run).entries()
+    assert result.event_id and result.event_id not in {entry["id"] for entry in entries}
+    assert not [entry for entry in entries if entry["kind"] == "candidate_approval"]
     closed = close(record, run, 2)
-    assert closed.status == "written" and closed.seq == 1, closed
-    assert not INCOMPLETE & set(closed.missing), closed.missing
+    assert closed.status == "written" and closed.seq == state["next_seq"] + 1, closed
+    assert INCOMPLETE & set(closed.missing) == {"sequence_gap"}, closed.missing
+    record.run_chain(TASK, run).entries()  # still reads and verifies after the close
 
 
 # -- (a) F1: an identical retry is recognised only for identical bytes, in the typed path too ---------------------------
@@ -164,7 +173,10 @@ def test_record_switched_off_after_the_approval_line_is_written_keeps_its_positi
     monkeypatch.setenv("G6_WORKFLOW_RECORD", "on")
     stored = [e for e in record.events() if e.kind == "candidate_approval"]
     assert len(stored) == 1 and stored[0].data["seq"] == 0, "the approval is in the run's file at seq 0"
-    assert result.status in ("off", "written"), result
+    # LEAD NOTE 2026-12-09 (w4c fu3 r1, ruling 2): the line is stored but the record is off afterwards; the outcome is
+    # unknown (missing/record_unreadable), never off/written, and the stored event keeps its position.
+    assert result.status == "missing" and result.missing == ("record_unreadable",), result
+    assert not load_session(record, SESSION, TASK)["closed"]
     assert load_session(record, SESSION, TASK)["next_seq"] == 1, "the stored approval's position was withdrawn"
     closed = close(record, run, 2)
     assert closed.status == "written", closed

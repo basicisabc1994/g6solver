@@ -144,6 +144,8 @@ def test_pre_write_refusal_with_checked_absence_withdraws(record, monkeypatch, e
     assert result.status == status and result.missing == (code,)
     assert snapshot(record) == before
     assert record.run_chain(TASK, run).path.read_bytes() == chain
+    # LEAD NOTE 2026-12-09 (w4c fu3 r1, ruling 3): a pre-write refusal withdraws only because nothing was written.
+    assert not [entry for entry in record.run_chain(TASK, run).entries() if entry["kind"] == "candidate_approval"]
     assert close(record, run, 2).seq == 1
 
 
