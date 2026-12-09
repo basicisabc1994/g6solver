@@ -37,38 +37,47 @@ Copy is a draft for the owner's review in the live preview.
                 <a href="#loop" class="btn">See how it works</a>
             </div>
             <p class="visually-hidden">Beside this text, G6's components are drawn as a lattice with the meta-harness at its
-            centre. As you scroll, it acts out the four steps of G6's loop, then lights the components that answer each
-            limit.</p>
+            centre. As you scroll past the five stages, L0 to L4, it acts out G6's loop, then lights the components that answer
+            each limit.</p>
         </header>
 
         <div class="answer">
             <h2 class="display">AI builds.<br>Evidence<br>decides.</h2>
             <p class="lede">A harness is everything around a model: what it sees, how its answers are checked, what it
-            may do. Agents can propose application redesigns through four steps of controlled experimentation; iterative self-improvement is made possible through metacognition over MCP.</p>
+            may do. Agents can propose application redesigns through controlled experimentation; iterative self-improvement is made possible through metacognition over MCP.
+            G6 takes on autonomy in five stages; this release covers L0 and L1.</p>
         </div>
 
         <ol class="steps" id="loop">
             <li class="step">
-                <span class="step__n">1</span>
-                <h2 class="h2">Propose</h2>
-                <p class="lede">G6 finds where your task goes wrong and drafts fixes: a sharper prompt, an extra check, a
-                repair step.</p>
+                <span class="step__n">L0</span>
+                <h2 class="h2">Observe</h2>
+                <p class="lede">G6 knows what should change. It watches your agent's runs, failures and costs, finds where
+                the work goes wrong and recommends a fix, and changes nothing itself.</p>
             </li>
             <li class="step">
-                <span class="step__n">2</span>
-                <h2 class="h2">Test</h2>
-                <p class="lede">Each fix is compared with the baseline on registered held-out tasks. Independence depends on keeping those tasks from the proposer. When one loses, G6 says why.</p>
+                <span class="step__n">L1</span>
+                <h2 class="h2">Supervised engineering</h2>
+                <p class="lede">G6 can build the change. It drafts the code, tools and tests for a fix, and you review it
+                and decide whether it ships.</p>
             </li>
             <li class="step">
-                <span class="step__n">3</span>
-                <h2 class="h2">Gate</h2>
-                <p class="lede">A statistical gate keeps a fix only when it clearly beats what runs now.</p>
+                <span class="step__n">L2 · not yet released</span>
+                <h2 class="h2">Self-engineering</h2>
+                <p class="lede">The goal: G6 engineers and checks the change itself in a sandbox, while going live stays
+                your call.</p>
             </li>
             <li class="step">
-                <span class="step__n">4</span>
-                <h2 class="h2">Approve</h2>
-                <p class="lede">A new version goes live only when you say yes. Each version is recorded, and you can
-                roll back to one you approved.</p>
+                <span class="step__n">L3 · not yet released</span>
+                <h2 class="h2">Bounded deployment</h2>
+                <p class="lede">The goal: G6 deploys and optimises the change safely, only within the budgets, risk limits
+                and authority you set.</p>
+            </li>
+            <li class="step">
+                <span class="step__n">L4 · not yet released</span>
+                <h2 class="h2">Delegated engineering</h2>
+                <p class="lede">The goal: G6 takes responsibility for a workflow you delegate, while you keep the
+                objectives, permissions and decisions that matter.</p>
             </li>
         </ol>
 

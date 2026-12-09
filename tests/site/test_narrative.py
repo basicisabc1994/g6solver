@@ -130,7 +130,8 @@ def test_the_home_page_scopes_approval_labels_and_judging_to_what_the_code_does(
                       "can never touch the checks that judge it", "Every result carries one of three labels",
                       "Every change still needs your approval"):
         assert overclaim not in home, overclaim
-    assert "A new version goes live only when you say yes" in home
+    # owner, 2026-12-09: the stages L0 to L4 replace the four steps; the person's yes now sits in L1's line
+    assert "you review it and decide whether it ships" in home
     assert "differs from the code you confirmed" in home
     # Follow-up review 3 F5: only checks/work tools carry completion_state; discovery replies do not.
     # Keep the MCP scope from review 1; the frozen command line still prints only its result field.

@@ -137,8 +137,13 @@ def test_the_home_page_says_the_thesis(client):
     assert "AI builds.<br>Evidence<br>decides." in page
     # owner, 2026-10-23: the browser tab says what G6 does, not the thesis
     assert "<title>G6: make AI agents check their own work" in page
-    for step in ("Propose", "Test", "Gate", "Approve"):
-        assert f">{step}<" in page, step
+    # owner, 2026-12-09: the stages L0 to L4 replace the four steps; only L0 and L1 are released
+    loop = page.split('id="loop"', 1)[1].split("</ol>", 1)[0]
+    for level, stage in (("L0", "Observe"), ("L1", "Supervised engineering"), ("L2 · not yet released", "Self-engineering"),
+                         ("L3 · not yet released", "Bounded deployment"),
+                         ("L4 · not yet released", "Delegated engineering")):
+        assert f'<span class="step__n">{level}</span>' in loop and f">{stage}<" in loop, level
+    assert loop.count("not yet released") == 3 and ">Propose<" not in page
     # the launch (owner, 2026-10-29): the second command is setup, which installs the skill and allows patch review
     start = page.split('id="start"', 1)[1].split("</section>", 1)[0]
     assert ('<code id="cmd-start">git clone https://github.com/basicisabc1994/g6solver &amp;&amp; cd g6solver\n'

@@ -174,7 +174,6 @@ body.g6 .cta:focus-visible { outline: 3px solid var(--ink); outline-offset: 3px;
 .stage.is-live .step { opacity: .22; }            /* dimmed only while the lattice is acting the steps out */
 .stage.is-live .step.is-active { opacity: 1; }
 .step__n { font-size: 15px; font-weight: 600; color: var(--graphite); margin-bottom: 10px; display: block; }
-.step__n::after { content: " of 4"; font-weight: 400; }
 .step p { margin: 0; }
 .step .h2 { font-size: clamp(44px, 5.4vw, 80px); font-variation-settings: "wdth" 70; }
 .lattice-tip { position: absolute; z-index: 2; pointer-events: none; max-width: 300px; padding: 10px 12px;
