@@ -18,12 +18,14 @@ finds (a broken ledger, a mission finding, a guard that fails its controls) or i
 ``blocked-escalated`` answer with its code, never a raised error.
 
 No op reaches the network, calls a model or runs a program. Ledger text is checked through ECHA's own file reader in
-a scratch file under ``G6_HOME``. Removal is attempted before answering; a storage refusal reports any failure,
-including failed removal. Nothing else is written, and no op reads a path the caller names, so none is sensitive.
+a scratch file under ``G6_HOME``. Cleanup preserves an active exception and reports secondary failures with a
+path-free note and warning; without an active exception, failed cleanup is a storage refusal. Nothing else is
+written, and no op reads a path the caller names, so none is sensitive.
 """
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 import sys
@@ -32,6 +34,7 @@ from collections.abc import Callable, Iterator, Mapping
 from contextlib import ExitStack, contextmanager
 from dataclasses import asdict
 from pathlib import Path
+from threading import RLock
 from typing import Any, Literal
 from urllib.parse import unquote
 
@@ -307,19 +310,96 @@ def _scratch_folder() -> Path:
     """Guard home resolution once for every ledger-consuming research operation."""
     from g6.core.storage import contained, g6_home
 
+    def local_spelling(text: str) -> str:
+        """One lexical gate, before even expanduser can inspect a configured root."""
+        text = text.replace("/", "\\")
+        if text.startswith("\\\\?\\"):
+            text = text[4:]
+        if not re.fullmatch(r"[A-Za-z]:\\[^\x00-\x1f\x7f:]*", text):
+            raise PathRefused("home unavailable: a local drive-letter absolute state home is required")
+        return text
+
     try:
         raw_home = os.environ.get("G6_HOME", "")
-        if raw_home and not Path(raw_home).is_absolute():
-            raise PathRefused("home unavailable: an absolute G6_HOME is required")
+        if raw_home:
+            local_spelling(raw_home)
         home = g6_home()
-        if home is None or not os.fspath(home) or not Path(home).is_absolute():
-            raise PathRefused("home unavailable: an absolute state home is required")
+        # Check the one returned object too, including the default home, before
+        # contained or any native filesystem operation sees it.
+        text = local_spelling(str(home))
+        if str(home) != text:
+            home = Path(text)
     except PathRefused:
         raise
     except Exception:
         raise PathRefused("home unavailable: the default home could not be determined") from None
     # Use the very object checked above. state_path() would resolve home again.
     return contained(home, "research/scratch")
+
+
+class _OwnedStream:
+    """Own a stream's exit, with no suspension point in its locked transition.
+
+    A concurrent or reentrant exit observes exiting/closed and does nothing.
+    Ownership stays here even if the underlying exit raises.
+    """
+
+    def __init__(self, stream: Any) -> None:
+        self._stream = stream
+        self._lock = RLock()
+        self._state = "open"
+
+    def __enter__(self) -> Any:
+        return self._stream.__enter__()
+
+    def __exit__(self, *exc: Any) -> None:
+        with self._lock:
+            if self._state != "open":
+                return
+            try:
+                self._state = "exiting"
+            finally:
+                try:
+                    self._stream.__exit__(*exc)
+                finally:
+                    self._state = "closed"
+
+
+def _note_cleanup(original: BaseException, failure: BaseException) -> None:
+    """Report a secondary failure in stable, path-free words; preserve the primary."""
+    note = f"{INPUT_INVALID}: research scratch cleanup failed ({type(failure).__name__})"
+    original.add_note(note)
+    try:
+        logging.getLogger(__name__).warning(note, extra={"code": INPUT_INVALID})
+    except BaseException:
+        pass  # A logging handler cannot replace the exception being preserved.
+
+
+@contextmanager
+def _cleanup_io() -> Iterator[None]:
+    """Cleanup without replacing an active exception, including cancellation."""
+    original = sys.exception()
+    try:
+        with _scratch_io():
+            yield
+    except BaseException as failure:
+        if original is None:
+            raise
+        _note_cleanup(original, failure)
+
+
+def _remove_scratch(path: Path) -> None:
+    """Finish deletion if cancellation interrupts the first unlink call."""
+    try:
+        path.unlink(missing_ok=True)
+    except BaseException as failure:
+        if isinstance(failure, Exception):
+            raise
+        # No suspension points: finish cleanup before re-raising that same
+        # cancellation. Persistent removal failure is a secondary diagnostic.
+        with _cleanup_io():
+            path.unlink(missing_ok=True)
+        raise
 
 
 @contextmanager
@@ -330,18 +410,7 @@ def _ledger_file(text: str) -> Iterator[Path]:
     fd = None
     scratch_path = None
     name = None
-    owned_stream = None  # Non-None is the ownership flag: never raw-close after fdopen.
-    stream_exited = False
-    cancelled = False
-
-    def close_stream(*exc: Any) -> None:
-        """Keep the once-only exit flag with the close, including exceptional exits."""
-        nonlocal stream_exited
-        if not stream_exited:
-            try:
-                owned_stream.__exit__(*exc)
-            finally:
-                stream_exited = True
+    owned_stream = None  # The transferred descriptor belongs only to this stream.
 
     try:
         folder = _scratch_folder()
@@ -354,37 +423,29 @@ def _ledger_file(text: str) -> Iterator[Path]:
             scratch_path = Path(name)
         with _scratch_io():
             owned_stream = os.fdopen(fd, "w", encoding="utf-8", newline="\n")
+            owned_stream = _OwnedStream(owned_stream)
             stream = owned_stream
             out = stream.__enter__()
             out.write(text)
-            close_stream(None, None, None)
+            owned_stream.__exit__(None, None, None)
         yield scratch_path
-    except BaseException as exc:
-        cancelled = not isinstance(exc, Exception)
-        raise
     finally:
-        try:
+        with _cleanup_io():
             try:
                 if owned_stream is not None:
-                    with _scratch_io():
-                        close_stream(*sys.exc_info())
+                    owned_stream.__exit__(*sys.exc_info())
                 elif fd is not None:
                     try:
                         os.close(fd)
                     except OSError:
                         pass  # A failing fdopen wrapper may already have closed it.
             finally:
-                with _scratch_io():
+                with _cleanup_io():
                     if scratch_path is not None:
-                        scratch_path.unlink(missing_ok=True)
+                        _remove_scratch(scratch_path)
                     elif name is not None:
                         # Use the known folder's path type if Path(name) aborted.
-                        folder.joinpath(name).unlink(missing_ok=True)
-        except BaseException:
-            # Cleanup refusal supersedes an ordinary answer/error. Cancellation
-            # always propagates unchanged, even if cleanup independently fails.
-            if not cancelled:
-                raise
+                        _remove_scratch(folder.joinpath(name))
 
 
 def _jsonl(entries: list[dict]) -> str:
