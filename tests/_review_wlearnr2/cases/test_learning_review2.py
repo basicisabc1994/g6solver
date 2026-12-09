@@ -7,7 +7,7 @@ import sys
 import time
 import pytest
 from g6.workforce import api, bench, coding_learning as cl
-from .learning_helpers import BASE, PATCH, PROBE, world, permit, activate, patch
+from .learning_helpers import BASE, KEY, PATCH, PROBE, world, permit, activate, patch, frozen, grant_through_door
 
 
 @pytest.fixture
@@ -25,8 +25,12 @@ def ordinary_scratch(monkeypatch, tmp_path_factory):
 
 @pytest.mark.parametrize("where", ["changed_function", "second_file", "close"])
 def test_replay_grant_covers_the_content_that_actually_runs(setup, monkeypatch, tmp_path_factory, where):
-    wf, mid, standard, root = setup
-    permit(wf, standard)
+    wf, _, _, root = setup
+    # LEAD NOTE 2026-12-09 (wlearn-fu repair 3 step 3, rule 1): a real frozen mission over the same bytes, its
+    # baseline granted through the door.
+    mid, standard = frozen(wf, {"policy.py": root.joinpath("policy.py").read_bytes()})
+    root = bench._repo(standard["snapshot"], wf.venture_id)
+    assert grant_through_door(wf, mid, standard)["digest"] == standard["baseline_digest"]
     ordinary_scratch(monkeypatch, tmp_path_factory)
     files = {"policy.py": PATCH}
     if where == "second_file":
@@ -40,7 +44,7 @@ def test_replay_grant_covers_the_content_that_actually_runs(setup, monkeypatch, 
         return [ns[function](inputs[0])], {"execution_id": "fixture-observed"}
     monkeypatch.setattr(cl.patch_checks, "_observe", observe)
     if where == "close":
-        activate(wf)
+        activate(wf, {k: standard["task_signature"][k] for k in KEY})  # LEAD NOTE 2026-12-09 (rule 1): its task key
         patch(wf, monkeypatch, files)
         row = cl.at_close(wf, mid)
         result = row["review"]["probes"][0]
@@ -53,8 +57,12 @@ def test_replay_grant_covers_the_content_that_actually_runs(setup, monkeypatch, 
 
 
 def test_changed_snapshot_refuses_with_a_stable_code_and_runs_nothing(setup, monkeypatch):
-    wf, _, standard, root = setup
-    permit(wf, standard)
+    wf, _, _, root = setup
+    # LEAD NOTE 2026-12-09 (wlearn-fu repair 3 step 3, rule 1): a real frozen mission over the same bytes, its
+    # baseline granted through the door.
+    mid, standard = frozen(wf, {"policy.py": root.joinpath("policy.py").read_bytes()})
+    root = bench._repo(standard["snapshot"], wf.venture_id)
+    assert grant_through_door(wf, mid, standard)["digest"] == standard["baseline_digest"]
     (root / "policy.py").write_text(PATCH, encoding="utf-8")
     observed = []
     monkeypatch.setattr(cl.patch_checks, "_observe", lambda *a, **k: observed.append(a))

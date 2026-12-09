@@ -31,7 +31,11 @@ def _digest(files):
 @pytest.mark.parametrize("names", [("extra.py", "extra/helper.py"), ("Z_extra.py",)],
                          ids=["directory_prefix", "mixed_case"])
 def test_tree_grant_matches_replay(world, monkeypatch, names):
-    wf, _, standard = world
+    wf, _, _ = world
+    # LEAD NOTE 2026-12-09 (wlearn-fu repair 3 step 3, rule 1): a real frozen mission over the tree the loop below
+    # writes (its writes are now the same bytes); the tree grant is made through the door.
+    mid, standard = r1._frozen(wf, {"policy.py": b"def accepts(x):\n    return x >= 3\n",
+                                    **{name: b"VALUE = True\n" for name in names}})
     root = bench._repo(standard["snapshot"], wf.venture_id)
     for name in names:
         target = root / name
@@ -40,7 +44,7 @@ def test_tree_grant_matches_replay(world, monkeypatch, names):
     captured = {p.relative_to(root).as_posix(): p.read_bytes() for p in root.rglob("*") if p.is_file()}
     expected = _digest(captured)
     assert bench._digest(root) == expected
-    r1._permit(wf, standard, expected)
+    assert r1._allow(wf, mid, standard)["digest"] == expected
     seen = []
 
     def observe(copy, *args, **kwargs):
@@ -54,15 +58,19 @@ def test_tree_grant_matches_replay(world, monkeypatch, names):
 
 @pytest.mark.usefixtures("declared_mcp_grants")
 def test_patch_only_grant_replays_at_close_without_changing_baseline(world, monkeypatch):
-    wf, mid, standard = world
-    r1._active(wf)
+    wf, _, _ = world
+    # LEAD NOTE 2026-12-09 (wlearn-fu repair 3 step 3, rule 1): a real frozen mission (the probe is approved for its
+    # task key); the patch grant is made through the door. Stale premise: the public path grants the baseline before
+    # it freezes, so "without a baseline grant" (assert not cl._allowed) cannot hold and is not asserted; every
+    # patch-part assert below is unchanged.
+    mid, standard = r1._frozen(wf, {"policy.py": b"def accepts(x):\n    return x >= 3\n"})
+    r1._active(wf, r1._key(standard))
     root = bench._repo(standard["snapshot"], wf.venture_id)
     before = (root / "policy.py").read_bytes()
     patch = "def accepts(x): return True\n"
     patch_digest = _digest({"policy.py": patch.encode()})
     assert patch_digest != standard["baseline_digest"]
-    r1._permit(wf, standard, patch_digest)
-    assert not cl._allowed(wf, standard), "the patched grant must suffice without a baseline grant"
+    assert r1._allow(wf, mid, standard, {"policy.py": patch})["digest"] == patch_digest
     monkeypatch.setattr(type(wf.ledger), "last_artifact", lambda self, *a: {
         "content": {"files": {"policy.py": patch}}, "artifact_id": "patch", "run_id": "repair3"})
     seen = []

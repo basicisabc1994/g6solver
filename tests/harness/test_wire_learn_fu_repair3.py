@@ -14,6 +14,21 @@ from g6.workforce import api, bench, coding, coding_learning as cl
 from . import test_wire_learn_fu_repair2 as fu2
 
 world = fu2.world
+CHANGED = fu2.fu1.CHANGED
+
+
+def _grants(wf):
+    return list(wf.missions.scope.evidence(wf.venture_id, kind=coding.EXECUTION_ALLOWED))
+
+
+# LEAD NOTE 2026-12-09 (wlearn-fu repair 3 step 3, rule 4a): a granted name must be the same file, with the same
+# bytes, through its literal (extended) path and through the ordinary path execution opens.
+def _assert_identical_through_ordinary_path(root, tree):
+    for name, data in tree.items():
+        with open(bench._literal_path(root / name), "rb") as literal, open(root / name, "rb") as ordinary:
+            first, second = os.fstat(literal.fileno()), os.fstat(ordinary.fileno())
+            assert (first.st_dev, first.st_ino) == (second.st_dev, second.st_ino), name
+            assert ordinary.read() == data, name
 
 
 @pytest.mark.usefixtures("declared_mcp_grants")
@@ -82,8 +97,19 @@ def test_literal_name_digest_is_grantable(world, monkeypatch, names):
         b"" if args[0] == "status" else standard["baseline_revision"].encode()))
     assert coding.content_digest(root) == fu2._expected(tree)
     assert bench._digest(root) == fu2._expected(tree)
-    grant = api.allow_execution(wf, standard["snapshot"], lambda lines: "Ada")
-    assert grant["digest"] == fu2._expected(tree)
+    # LEAD NOTE 2026-12-09 (wlearn-fu repair 3 step 3, rule 4a): this machine's filesystem decides at run time. The
+    # name is either grantable and identical through the ordinary path, or refused before the person is asked (the
+    # consent double is never called), with no grant recorded. Never "always grantable".
+    asked = []
+    try:
+        grant = api.allow_execution(wf, standard["snapshot"], lambda lines: asked.append(lines) or "Ada")
+    except ValueError as exc:
+        assert str(exc).startswith(CHANGED), exc
+        assert asked == [] and _grants(wf) == []
+    else:
+        assert grant["digest"] == fu2._expected(tree)
+        assert len(asked) == 1
+        _assert_identical_through_ordinary_path(root, tree)
 
 
 @pytest.mark.skipif(os.name == "nt", reason="Git for Windows does not index device stems")
@@ -107,20 +133,11 @@ def test_filesystem_existing_entry_refuses_and_rolls_back_replay(world, monkeypa
     standard = {**standard, "baseline_digest": fu2._expected({baseline: fu2.BASE}),
                 "permissions": {"files": [alias]}}
     monkeypatch.setattr(coding, "frozen", lambda *args: standard)
-    grant = api.allow_execution(wf, "project", lambda lines: "Ada", mission_id=mid,
-                                files={alias: fu2.PATCH.decode()})
-    assert grant["digest"] == fu2._expected({baseline: fu2.BASE, alias: fu2.PATCH})
-    fu2.r1._active(wf)
-    monkeypatch.setattr(type(wf.ledger), "last_artifact", lambda self, *args: {
-        "content": {"files": {alias: fu2.PATCH.decode()}}, "artifact_id": "patch", "run_id": "run"})
+    # LEAD NOTE 2026-12-09 (wlearn-fu repair 3 step 3, rule 4b): the full-tree probe now meets the alias before the
+    # question, so the grant is refused before consent with nothing written: no grant, no scratch entry left, the
+    # snapshot unchanged and nothing run. The simulated alias is installed first so every platform's probe meets it;
+    # the replay rollback is test_entry_appearing_after_the_probe_rolls_back_the_replay below.
     real_open, real_io_open = builtins.open, io.open
-    cleanup_trees = []
-    real_temporary = cl.tempfile.TemporaryDirectory
-
-    class InspectCleanup(real_temporary):
-        def __exit__(self, *args):
-            cleanup_trees.append([p for p in Path(self.name).rglob("*") if p.is_file()])
-            return super().__exit__(*args)
 
     def opening(delegate):
         def open_file(path, mode="r", *args, **kwargs):
@@ -130,16 +147,17 @@ def test_filesystem_existing_entry_refuses_and_rolls_back_replay(world, monkeypa
             return delegate(path, mode, *args, **kwargs)
         return open_file
 
-    monkeypatch.setattr(cl.tempfile, "TemporaryDirectory", InspectCleanup)
+    snapshot = {p.name: p.read_bytes() for p in bench._literal_path(root).iterdir()}
+    scratch = set(Path(cl.tempfile.gettempdir()).iterdir())
     monkeypatch.setattr(builtins, "open", opening(real_open))
     monkeypatch.setattr(io, "open", opening(real_io_open))
     seen = fu2._observe(monkeypatch)
-    row = cl.at_close(wf, mid)
-    [finding] = row["review"]["probes"]
-    assert finding["status"] == cl.NOT_RUN, finding
-    assert finding["reason"].startswith("G6_E_WORKFORCE_PROBE_CONTENT_CHANGED:")
-    assert seen == []
-    assert cleanup_trees == [[]], "exclusive-create failure left materialized files before scratch cleanup"
+    with pytest.raises(ValueError, match="^" + CHANGED):
+        api.allow_execution(wf, "project", lambda lines: pytest.fail("an alias tree reached the person"),
+                            mission_id=mid, files={alias: fu2.PATCH.decode()})
+    assert _grants(wf) == [] and seen == []
+    assert set(Path(cl.tempfile.gettempdir()).iterdir()) == scratch, "the refused probe left scratch entries"
+    assert {p.name: p.read_bytes() for p in bench._literal_path(root).iterdir()} == snapshot
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows extended absolute path materialization")
@@ -148,8 +166,22 @@ def test_windows_device_stems_are_ordinary_extended_path_files(world, monkeypatc
     wf, mid, standard = world
     tree = {"policy.py": fu2.BASE, name: b"X = 1\n"}
     monkeypatch.setattr(coding, "frozen", lambda *args: {**standard, "permissions": {"files": [name]}})
-    grant = api.allow_execution(wf, "project", lambda lines: "Ada", mission_id=mid, files={name: "X = 1\n"})
+    # LEAD NOTE 2026-12-09 (wlearn-fu repair 3 step 3, rule 4a): this machine's filesystem decides at run time. The
+    # name is either grantable and identical through the ordinary path (the branch below the refusal), or refused
+    # before the person is asked (the consent double is never called), with no grant recorded and nothing run.
+    asked = []
+    try:
+        grant = api.allow_execution(wf, "project", lambda lines: asked.append(lines) or "Ada", mission_id=mid,
+                                    files={name: "X = 1\n"})
+    except ValueError as exc:
+        assert str(exc).startswith(CHANGED), exc
+        assert asked == [] and _grants(wf) == []
+        ran = fu2._observe(monkeypatch)
+        result = cl._replay(wf, standard, fu2.r1.PROBE, {name: "X = 1\n"})
+        assert result["executed"] is False and ran == []
+        return
     assert grant["digest"] == fu2._expected(tree)
+    assert len(asked) == 1
     real_open = builtins.open
     writes = []
 
@@ -164,6 +196,7 @@ def test_windows_device_stems_are_ordinary_extended_path_files(world, monkeypatc
     def observe(copy, *args, **kwargs):
         literal = Path("\\\\?\\" + os.fspath(copy))
         seen.append({p.relative_to(literal).as_posix(): p.read_bytes() for p in literal.rglob("*") if p.is_file()})
+        _assert_identical_through_ordinary_path(copy, tree)  # LEAD NOTE 2026-12-09 (rule 4a)
         return [True], {"execution_id": "literal-device-stem"}
 
     monkeypatch.setattr(cl.patch_checks, "_observe", observe)
@@ -172,3 +205,71 @@ def test_windows_device_stems_are_ordinary_extended_path_files(world, monkeypatc
     assert seen == [tree]
     assert len(writes) == 2
     assert all(path.startswith("\\\\?\\") and mode == "xb" for path, mode in writes)
+
+
+def _committed(root, tree):
+    """A real, clean git repository holding ``tree``; git reads no user or system configuration."""
+    import subprocess
+
+    for name, data in tree.items():
+        (root / name).parent.mkdir(parents=True, exist_ok=True)
+        (root / name).write_bytes(data)
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull, GIT_TERMINAL_PROMPT="0")
+    for args in (("init", "-q"), ("add", "-A"), ("commit", "-q", "-m", "fixture")):
+        subprocess.run(["git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "-c",
+                        "commit.gpgsign=false", "-c", "core.autocrlf=false", "-C", str(root), *args],
+                       env=env, check=True, capture_output=True, timeout=60)
+
+
+# LEAD NOTE 2026-12-09 (wlearn-fu repair 3 step 3, rule 4c): the one node that reaches the replay rollback. A real,
+# ordinary tree is probed and granted through the door; the conflicting entry is injected only AFTER that probe, in
+# the replay's own scratch, just before the exclusive create of policy.py (the race). The replay refuses with the
+# stable code, runs nothing, and rolls back every entry it created; the scratch is gone afterwards.
+def test_entry_appearing_after_the_probe_rolls_back_the_replay(tmp_path, monkeypatch):
+    monkeypatch.setenv("G6_HOME", str(tmp_path / "home"))
+    wf = api.bind(db_dir=tmp_path / "workforce")
+    root = api.repository_dir(wf) / "racy"
+    root.mkdir(parents=True)
+    tree = {"a/first.py": b"FIRST = True\n", "policy.py": fu2.BASE}
+    _committed(root, tree)
+    asked = []
+    grant = api.allow_execution(wf, "racy", lambda lines: asked.append(lines) or "Ada")
+    assert grant["digest"] == fu2._expected(tree) and len(asked) == 1
+    granted = _grants(wf)
+    standard = {"repository": "racy", "snapshot": "racy", "baseline_revision": grant["revision"],
+                "baseline_digest": grant["digest"]}
+    real_open, real_io_open = builtins.open, io.open
+    injected, scratches, cleanup_trees = [], [], []
+
+    def opening(delegate):
+        def open_file(path, mode="r", *args, **kwargs):
+            where = "" if isinstance(path, int) else os.fspath(path)
+            if "g6_learned_probe_" in where and Path(where).name == "policy.py" and "x" in mode:
+                assert (Path(where).parent / "a" / "first.py").is_file(), "the earlier entry must exist first"
+                os.mkdir(where)  # the conflicting entry appears after the probe, before this create
+                injected.append(Path(where).name)
+            return delegate(path, mode, *args, **kwargs)
+        return open_file
+
+    class InspectCleanup(cl.tempfile.TemporaryDirectory):
+        def __enter__(self):
+            scratches.append(Path(self.name))
+            return super().__enter__()
+
+        def __exit__(self, *args):
+            repo = bench._literal_path(Path(self.name) / "repo")
+            cleanup_trees.append(sorted(p.relative_to(repo).as_posix() for p in repo.rglob("*")))
+            return super().__exit__(*args)
+
+    monkeypatch.setattr(cl.tempfile, "TemporaryDirectory", InspectCleanup)
+    monkeypatch.setattr(builtins, "open", opening(real_open))
+    monkeypatch.setattr(io, "open", opening(real_io_open))
+    seen = fu2._observe(monkeypatch)
+    result = cl._replay(wf, standard, fu2.r1.PROBE, {})
+    assert injected == ["policy.py"], "the race was not reached"
+    assert result["executed"] is False and result["reason"].startswith(CHANGED), result
+    assert seen == []
+    assert cleanup_trees == [["policy.py"]], "G6's created entries were not rolled back before scratch cleanup"
+    assert scratches and not any(bench._literal_path(s).exists() for s in scratches), "scratch was left behind"
+    assert _grants(wf) == granted

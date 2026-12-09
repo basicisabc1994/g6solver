@@ -32,7 +32,15 @@ def test_short_name_alias_is_refused_before_any_materialization(tmp_path, monkey
             return  # refused before consent: the alias never reaches a grant
         assert got["digest"] == h.tree_digest(granted)
     else:
-        h.permit(wf, standard, h.tree_digest(granted))
+        # LEAD NOTE 2026-12-09 (wlearn-fu repair 3 step 3, rule 2): this digest-only grant for the alias tree is now
+        # refused with its stable code and records nothing; the replay then runs nothing (no grant exists).
+        with pytest.raises(ValueError, match="^" + h.CHANGED):
+            h.permit(wf, standard, h.tree_digest(granted))
+        assert list(wf.missions.scope.evidence(wf.venture_id, kind=coding.EXECUTION_ALLOWED)) == []
+        seen = h.executing(monkeypatch)
+        result = cl._replay(wf, standard, PROBE, files)
+        assert result["executed"] is False and seen == [] and result["reason"].startswith("G6_E_")
+        return
     seen = h.executing(monkeypatch)
     result = cl._replay(wf, standard, PROBE, files)
     if result["executed"]:
@@ -100,6 +108,8 @@ def test_grant_refuses_every_reserved_device_name(tmp_path, monkeypatch, name):
     wf = h.bind(tmp_path, monkeypatch)
     mid, standard, _ = h.frozen_world(wf, {"policy.py": h.BASE}, permitted=[name])
     before = list(wf.missions.scope.evidence(wf.venture_id, kind=coding.EXECUTION_ALLOWED))
+    # LEAD NOTE 2026-12-09 (wlearn-fu repair 3 step 3, rule 3): refused BEFORE the person is asked (the consent double
+    # fails if called), no grant recorded, no EXECUTION_ALLOWED. Same outcome and code as before step 3.
     with pytest.raises(ValueError, match="G6_E_WORKFORCE_PROBE_CONTENT_CHANGED"):
         api.allow_execution(wf, "project", lambda lines: pytest.fail("a device name reached the person"),
                             mission_id=mid, files={name: "text"})

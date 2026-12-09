@@ -125,9 +125,12 @@ def test_ordinary_open_failure_refuses_and_rolls_back(tmp_path, monkeypatch):
 
 
 def test_close_identity_mismatch_records_refusal_and_never_executes(world, monkeypatch):
-    wf, mid, standard = world
-    fu2.r1._permit(wf, standard, fu2._expected({"policy.py": fu2.BASE}))
-    fu2.r1._active(wf)
+    wf, _, _ = world
+    # LEAD NOTE 2026-12-09 (wlearn-fu repair 3 step 3, rule 1): a real frozen mission (the probe is approved for its
+    # task key), its baseline granted through the door.
+    mid, standard = fu2.r1._frozen(wf, {"policy.py": fu2.BASE})
+    assert fu2.r1._allow(wf, mid, standard)["digest"] == fu2._expected({"policy.py": fu2.BASE})
+    fu2.r1._active(wf, fu2.r1._key(standard))
     monkeypatch.setattr(type(wf.ledger), "last_artifact", lambda self, *args: {
         "content": {"files": {}}, "artifact_id": "patch", "run_id": "run"})
     _ordinary_stat_fault(monkeypatch, "policy.py", "inode")
@@ -150,11 +153,14 @@ def test_close_identity_mismatch_records_refusal_and_never_executes(world, monke
 
 
 def test_source_is_read_once_across_capture_digest_materialization_and_replay(world, monkeypatch):
-    wf, _, standard = world
+    wf, _, _ = world
+    # LEAD NOTE 2026-12-09 (wlearn-fu repair 3 step 3, rule 1): a real frozen mission, its baseline granted through
+    # the door before the read and open counters below are installed.
+    mid, standard = fu2.r1._frozen(wf, {"policy.py": fu2.BASE})
     source = bench._repo(standard["snapshot"], wf.venture_id) / "policy.py"
     original = source.read_bytes()
     source_id = _identity(source.stat())
-    fu2.r1._permit(wf, standard, standard["baseline_digest"])
+    assert fu2.r1._allow(wf, mid, standard)["digest"] == standard["baseline_digest"]
     real_read, real_io_open, real_open = Path.read_bytes, io.open, builtins.open
     reads, opens = [], []
 
@@ -261,7 +267,9 @@ def test_baseline_alias_refuses_capture_grant_and_close_without_reading(world, m
     monkeypatch.setattr(coding, "frozen", lambda *args: standard)
     fu2.r1._active(wf)
     # A previously recorded grant must not bypass capture identity checks at close.
-    fu2.r1._permit(wf, standard, standard["baseline_digest"])
+    # LEAD NOTE 2026-12-09 (wlearn-fu repair 3 step 3, rule 2): such a digest-only grant is itself now refused with
+    # its stable code and records nothing, so the close below runs nothing and reports the no-grant refusal.
+    fu2.r1._forged_grant_is_refused(wf, standard, standard["baseline_digest"])
     before = list(wf.missions.scope.evidence(wf.venture_id, kind=coding.EXECUTION_ALLOWED))
     real_io_open, real_open, real_rglob = io.open, builtins.open, Path.rglob
     alias_reads, writes = [], []
@@ -315,7 +323,7 @@ def test_baseline_alias_refuses_capture_grant_and_close_without_reading(world, m
         row = cl.at_close(wf, mid)
         [finding] = row["review"]["probes"]
         assert finding["status"] == cl.NOT_RUN, finding
-        assert finding["reason"].startswith(CHANGED), finding
+        assert finding["reason"].startswith(fu2.fu1.DENIED), finding  # LEAD NOTE 2026-12-09 (rule 2): no grant
         assert alias_reads == [], "ordinary alias content was captured before refusal"
         assert writes == [] and seen == [], "refused baseline reached materialization or execution"
         assert list(wf.missions.scope.evidence(wf.venture_id, kind=coding.EXECUTION_ALLOWED)) == before
@@ -327,11 +335,14 @@ def test_baseline_alias_refuses_capture_grant_and_close_without_reading(world, m
 
 
 def test_ordinary_baseline_control_replays_captured_tree(world, monkeypatch):
-    wf, _, standard = world
-    root = bench._repo(standard["snapshot"], wf.venture_id)
+    wf, _, _ = world
     tree = {"policy.py": fu2.BASE, "ordinary.txt": b"ordinary baseline\n"}
+    # LEAD NOTE 2026-12-09 (wlearn-fu repair 3 step 3, rule 1): a real frozen mission over this tree (the write below
+    # is now the same bytes); the snapshot's tree grant is made through the door.
+    mid, standard = fu2.r1._frozen(wf, tree)
+    root = bench._repo(standard["snapshot"], wf.venture_id)
     (root / "ordinary.txt").write_bytes(tree["ordinary.txt"])
-    fu2.r1._permit(wf, standard, fu2._expected(tree))
+    assert fu2.r1._allow(wf, mid, standard)["digest"] == fu2._expected(tree)
     seen = fu2._observe(monkeypatch)
     result = cl._replay(wf, standard, fu2.r1.PROBE, {})
     assert result["executed"] is True, result

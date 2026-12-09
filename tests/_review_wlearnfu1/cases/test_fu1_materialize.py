@@ -27,29 +27,29 @@ def test_the_tree_that_runs_is_the_granted_tree(world, monkeypatch, alias):
     granted = {"policy.py": h.BASE, alias: h.PATCH}
     from g6.workforce import coding
     from g6.workforce.decisions import principal
-    coding.allow_execution(wf, {"repository": "project", "revision": "a" * 40, "digest": h.tree_digest(granted),
-                                "lines": ["review: the tree named in this grant"]}, reason="review",
-                           decided_by="approver:Ada", principal=principal("approver:Ada", channel="approver"))
+    # LEAD NOTE 2026-12-09 (wlearn-fu repair 3 step 3, rule 2): this digest-only grant for the alias tree is now
+    # refused with its stable code and records nothing; the replay then runs nothing.
+    with pytest.raises(ValueError, match="^G6_E_WORKFORCE_PROBE_CONTENT_CHANGED:"):
+        coding.allow_execution(wf, {"repository": "project", "revision": "a" * 40, "digest": h.tree_digest(granted),
+                                    "lines": ["review: the tree named in this grant"]}, reason="review",
+                               decided_by="approver:Ada", principal=principal("approver:Ada", channel="approver"))
+    assert list(wf.missions.scope.evidence(wf.venture_id, kind=coding.EXECUTION_ALLOWED)) == []
     seen = h.executing(monkeypatch)
     result = cl._replay(wf, standard, h.PROBE, {alias: h.PATCH.decode()})
-    if result["executed"]:
-        # What ran must be what the grant named: policy.py with the baseline bytes (the probe agrees, True at 3).
-        assert seen == [granted], f"ran {seen}"
-        assert result["value"] is True
-    else:
-        assert seen == [] and result["reason"].startswith("G6_E_")
+    assert result["executed"] is False and seen == [] and result["reason"].startswith("G6_E_")
 
 
 def test_junction_in_the_snapshot_never_materializes_its_target(world, tmp_path, monkeypatch):
     """Control (question a): a junction planted in the frozen snapshot after the grant. Reading through it to hash is
     allowed (ruling b); its target's bytes must not be written into a run directory or executed."""
     import subprocess
-    from g6.workforce import bench, coding
-    from g6.workforce.decisions import principal
-    wf, standard = world
-    coding.allow_execution(wf, {"repository": "project", "revision": "a" * 40, "digest": standard["baseline_digest"],
-                                "lines": ["review: the baseline"]}, reason="review", decided_by="approver:Ada",
-                           principal=principal("approver:Ada", channel="approver"))
+    from g6.workforce import bench
+    wf, _ = world
+    # LEAD NOTE 2026-12-09 (wlearn-fu repair 3 step 3, rule 1): a real frozen mission over the same bytes, its
+    # baseline granted through the door.
+    mid, standard = h.frozen(wf, {"policy.py": h.BASE})
+    granted = h.grant_through_door(wf, mid, standard)
+    assert granted["digest"] == standard["baseline_digest"]
     outside = tmp_path / "outside"
     outside.mkdir()
     (outside / "planted.py").write_bytes(b"raise SystemExit('outside bytes ran')\n")

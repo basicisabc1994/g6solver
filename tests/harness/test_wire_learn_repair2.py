@@ -37,8 +37,11 @@ world = r1.world
     {"extra.py": "FLAG = 'unapproved'\n"},
 ])
 def test_f1_actual_replay_bytes_need_their_own_grant(world, monkeypatch, files):
-    wf, _, standard = world
-    r1._permit(wf, standard, standard["baseline_digest"])
+    wf, _, _ = world
+    # LEAD NOTE 2026-12-09 (wlearn-fu repair 3 step 3, rule 1): a real frozen mission, its baseline granted through
+    # the door.
+    mid, standard = r1._frozen(wf, {"policy.py": b"def accepts(x):\n    return x >= 3\n"})
+    assert r1._allow(wf, mid, standard)["digest"] == standard["baseline_digest"]
     observed = []
     monkeypatch.setattr(cl.patch_checks, "_observe", lambda *a, **k: observed.append(a))
     result = cl._replay(wf, standard, r1.PROBE, files)
@@ -47,8 +50,11 @@ def test_f1_actual_replay_bytes_need_their_own_grant(world, monkeypatch, files):
 
 
 def test_f1_captured_bytes_are_never_reopened(world, tmp_path, monkeypatch):
-    wf, _, standard = world
-    r1._permit(wf, standard, standard["baseline_digest"])
+    wf, _, _ = world
+    # LEAD NOTE 2026-12-09 (wlearn-fu repair 3 step 3, rule 1): a real frozen mission, its baseline granted through
+    # the door.
+    mid, standard = r1._frozen(wf, {"policy.py": b"def accepts(x):\n    return x >= 3\n"})
+    assert r1._allow(wf, mid, standard)["digest"] == standard["baseline_digest"]
     source = bench._repo(standard["snapshot"], wf.venture_id) / "policy.py"
     original = source.read_bytes()
     real_read = Path.read_bytes
@@ -82,8 +88,11 @@ def test_f1_captured_bytes_are_never_reopened(world, tmp_path, monkeypatch):
 def test_f6_snapshot_drift_has_a_registered_stable_code(world, monkeypatch):
     from g6 import workforce
 
-    wf, _, standard = world
-    r1._permit(wf, standard, standard["baseline_digest"])
+    wf, _, _ = world
+    # LEAD NOTE 2026-12-09 (wlearn-fu repair 3 step 3, rule 1): a real frozen mission, its baseline granted through
+    # the door.
+    mid, standard = r1._frozen(wf, {"policy.py": b"def accepts(x):\n    return x >= 3\n"})
+    assert r1._allow(wf, mid, standard)["digest"] == standard["baseline_digest"]
     root = bench._repo(standard["snapshot"], wf.venture_id)
     (root / "policy.py").write_text("def accepts(x): return False\n", encoding="utf-8")
     observed = []

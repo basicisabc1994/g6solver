@@ -1,12 +1,15 @@
 """Reviewer helpers (review wlearn-fu 1). Real stores, real grants through the product door, real probe promotion.
 Only the execution adapter (patch_checks._observe) and, where said, the latest-patch lookup are stood in for."""
+from contextlib import contextmanager
 import hashlib
 import os
 from pathlib import Path
 import subprocess
 
+import pytest
+
 from g6.learning import PromotionPolicy
-from g6.workforce import api, bench, coding, coding_learning as cl
+from g6.workforce import api, bench, coding, coding_learning as cl, objective, truth
 from g6.workforce.acceptance import AcceptanceContract
 
 KEY = {"repository_identity": "r" * 64, "module": "policy.py", "function": "accepts"}
@@ -56,6 +59,59 @@ def repository(wf, name, files):
 def allow(wf, name):
     """The product door a person uses (api.allow_execution: execution_terms + the approver's dialog)."""
     return api.allow_execution(wf, name, lambda lines: "Ada", reason="review: a person allows this repository")
+
+
+# LEAD NOTE 2026-12-09 (wlearn-fu repair 3 step 3, rule 1): the recorder now refuses a digest-only grant, so a node
+# that needs a grant only as setup gets a REAL frozen mission: ``tree`` committed by ``repository``, allowed at HEAD
+# through the product door (``allow``; coding.start requires it before it runs the suite), then frozen by
+# api.create_coding_mission. Only tests/core/test_mcp_mission.py's Rig stand-ins (truth.run_suite,
+# objective.preflight) are live, and only around that freeze call: ``frozen`` asserts they are gone, and refuse if
+# called, before any probe, consent or grant. The grant is then made through the door with a yes double.
+FROZEN_NODE = "policy.py::TestStoodIn::test_accepts"  # the suite stand-in's one countable node; no test file is added
+
+
+@contextmanager
+def freeze_suite_stood_in():
+    live = [True]
+
+    def run_suite(*args, **kwargs):
+        assert live[0], "the freeze's run_suite stand-in was called after the freeze"
+        return {"ran": True, "started": True, "why": "", "collect_errors": [], "collect_skipped": [], "seconds": 0.0,
+                "outcomes": {FROZEN_NODE: "passed"}}
+
+    def preflight(*args, **kwargs):
+        assert live[0], "the freeze's preflight stand-in was called after the freeze"
+        return {}
+
+    try:
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(truth, "run_suite", run_suite)
+            patch.setattr(objective, "preflight", preflight)
+            yield run_suite, preflight
+    finally:
+        live[0] = False
+
+
+def frozen(wf, tree, name="project"):
+    """(mission id, frozen standard) of a real, closed coding mission over ``tree`` ({posix name: bytes})."""
+    repository(wf, name, tree)
+    allow(wf, name)
+    real = (truth.run_suite, objective.preflight)
+    with freeze_suite_stood_in() as stand_ins:
+        mid = api.create_coding_mission(wf, "preserve accepts", name, module="policy.py",
+                                        function="accepts")["mission_id"]
+    assert (truth.run_suite, objective.preflight) == real, "a freeze stand-in outlived the freeze"
+    for stood_in in stand_ins:
+        with pytest.raises(AssertionError, match="called after the freeze"):
+            stood_in()
+    wf.missions.cancel(mid, reason="fixture closes without executing code", actor="code")
+    return mid, coding.frozen(wf, mid)
+
+
+def grant_through_door(wf, mid, standard, files=None):
+    """The product door for an existing mission: probe its frozen snapshot plus ``files``, then a yes double."""
+    return api.allow_execution(wf, standard["repository"], lambda lines: "Ada", reason="review",
+                               mission_id=mid, files=dict(files or {}))
 
 
 def frozen_copy(wf, source, name="frozen"):

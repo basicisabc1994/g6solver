@@ -5,6 +5,7 @@ Real grants, frozen acceptance, probe promotion and close journals are used. Onl
 the execution adapter and latest-patch lookup are synthetic; no host or model runs.
 """
 import hashlib
+from pathlib import Path
 
 import pytest
 
@@ -53,7 +54,7 @@ def _patch(monkeypatch, wf, data):
 @pytest.mark.parametrize("surface", ["direct", "close"])
 def test_wrong_content_grant_refuses_before_snapshot(world, monkeypatch, surface):
     wf, mid, standard = world
-    r1._permit(wf, standard, "0" * 64)
+    r1._forged_grant_is_refused(wf, standard, "0" * 64)  # LEAD NOTE 2026-12-09 (wlearn-fu repair 3 step 3, rule 2)
     if surface == "close":
         r1._active(wf)
         _patch(monkeypatch, wf, PATCH)
@@ -76,11 +77,18 @@ def test_wrong_content_grant_refuses_before_snapshot(world, monkeypatch, surface
 @pytest.mark.parametrize("grant", ["baseline", "patch_only"])
 @pytest.mark.parametrize("drift", [False, True], ids=["unchanged", "captured_drift"])
 def test_replay_checks_captured_bytes_against_the_grant(world, monkeypatch, grant, drift):
-    wf, mid, standard = world
+    wf, _, _ = world
+    # LEAD NOTE 2026-12-09 (wlearn-fu repair 3 step 3, rule 1): a real frozen mission; the grant is made through the
+    # door. Stale premise for patch_only: the public path grants the baseline before it freezes, so the baseline is
+    # allowed for both grants (asserted as "is (grant == 'baseline')" before; not restated). Patch-part asserts below
+    # are unchanged.
+    mid, standard = r1._frozen(wf, {"policy.py": BASE})
     root = bench._repo(standard["snapshot"], wf.venture_id)
     data = BASE if grant == "baseline" else PATCH
-    r1._permit(wf, standard, _digest(data))
-    assert cl._allowed(wf, standard) is (grant == "baseline")
+    granted = r1._allow(wf, mid, standard, {} if grant == "baseline" else {"policy.py": data.decode()})
+    assert granted["digest"] == _digest(data)
+    if grant == "baseline":
+        assert cl._allowed(wf, standard)
     if drift:
         # An extra unapproved file survives either patch overlay. Preflight can
         # pass, but execution must still refuse this captured tree's digest.
@@ -94,11 +102,21 @@ def test_replay_checks_captured_bytes_against_the_grant(world, monkeypatch, gran
         return [scope[function](inputs[0])], {"execution_id": "followup-replay"}
 
     monkeypatch.setattr(cl.patch_checks, "_observe", observe)
+    grants = r1._evidence(wf)
+    snapshot = {p.relative_to(root).as_posix(): p.read_bytes() for p in root.rglob("*") if p.is_file()}
+    scratch = set(Path(cl.tempfile.gettempdir()).iterdir())
     result = cl._replay(wf, standard, r1.PROBE, {} if grant == "baseline" else {"policy.py": data.decode()})
     if drift:
         assert result["executed"] is False
-        assert result["reason"].startswith(CHANGED if grant == "baseline" else DENIED)
+        # LEAD NOTE 2026-12-09 (wlearn-fu repair 3 step 3, captured drift): with the real baseline grant, drift after
+        # capture is a content change for both grants (patch_only was DENIED before). Nothing ran and nothing was
+        # written: no new EXECUTION_ALLOWED, no replay output, scratch and snapshot bytes unchanged.
+        assert result["reason"].startswith(CHANGED)
         assert observed == []
+        assert result["value"] is None and result["execution_id"] == "" and "receipt" not in result
+        assert r1._evidence(wf) == grants
+        assert set(Path(cl.tempfile.gettempdir()).iterdir()) == scratch
+        assert {p.relative_to(root).as_posix(): p.read_bytes() for p in root.rglob("*") if p.is_file()} == snapshot
     else:
         assert result["executed"] is True and result["value"] is True
         assert observed == [data]
@@ -107,8 +125,11 @@ def test_replay_checks_captured_bytes_against_the_grant(world, monkeypatch, gran
 
 
 def test_baseline_grant_does_not_authorize_changed_patch(world, monkeypatch):
-    wf, _, standard = world
-    r1._permit(wf, standard, standard["baseline_digest"])
+    wf, _, _ = world
+    # LEAD NOTE 2026-12-09 (wlearn-fu repair 3 step 3, rule 1): a real frozen mission, its baseline granted through
+    # the door.
+    mid, standard = r1._frozen(wf, {"policy.py": BASE})
+    assert r1._allow(wf, mid, standard)["digest"] == standard["baseline_digest"]
 
     def forbidden(*args, **kwargs):
         pytest.fail("baseline grant authorized different captured bytes")
@@ -120,13 +141,17 @@ def test_baseline_grant_does_not_authorize_changed_patch(world, monkeypatch):
 
 
 def test_matching_multifile_grant_keeps_the_existing_replay_contract(world, monkeypatch):
-    wf, mid, standard = world
-    root = bench._repo(standard["snapshot"], wf.venture_id)
+    wf, _, _ = world
     extra = b"FLAG = True\n"
+    # LEAD NOTE 2026-12-09 (wlearn-fu repair 3 step 3, rule 1): a real frozen mission over the two-file tree (the
+    # write below is now the same bytes); the tree grant is made through the door. Stale premise: the public path
+    # freezes the tree it granted, so its baseline IS this multi-file grant ("assert not cl._allowed" before; not
+    # restated). The replay asserts below are unchanged.
+    mid, standard = r1._frozen(wf, {"policy.py": BASE, "extra.py": extra})
+    root = bench._repo(standard["snapshot"], wf.venture_id)
     (root / "extra.py").write_bytes(extra)
     granted = hashlib.sha256(b"extra.py\0" + extra + b"\0policy.py\0" + BASE + b"\0").hexdigest()
-    r1._permit(wf, standard, granted)
-    assert not cl._allowed(wf, standard)
+    assert r1._allow(wf, mid, standard)["digest"] == granted
     observed = []
 
     def observe(copy, *args, **kwargs):
@@ -143,11 +168,15 @@ def test_matching_multifile_grant_keeps_the_existing_replay_contract(world, monk
 @pytest.mark.usefixtures("declared_mcp_grants")
 @pytest.mark.parametrize("grant", ["baseline", "patch_only"])
 def test_close_learning_is_readable_in_mcp_summary(world, monkeypatch, grant):
-    wf, mid, standard = world
-    r1._active(wf)
+    wf, _, _ = world
+    # LEAD NOTE 2026-12-09 (wlearn-fu repair 3 step 3, rule 1): a real frozen mission (the probe is approved for its
+    # task key); the grant is made through the door.
+    mid, standard = r1._frozen(wf, {"policy.py": BASE})
+    r1._active(wf, r1._key(standard))
     root = bench._repo(standard["snapshot"], wf.venture_id)
     data = BASE if grant == "baseline" else PATCH
-    r1._permit(wf, standard, _digest(data))
+    granted = r1._allow(wf, mid, standard, {} if grant == "baseline" else {"policy.py": data.decode()})
+    assert granted["digest"] == _digest(data)
     _patch(monkeypatch, wf, data)
     observed = []
 

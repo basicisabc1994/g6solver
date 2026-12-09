@@ -92,12 +92,33 @@ def test_product_grants_the_frozen_tree_with_patch_and_constructed_check(world, 
     assert seen == [{"policy.py": PATCH, "test_generated.py": generated}]
 
 
+def _trees(*roots):
+    # LEAD NOTE 2026-12-09 (wlearn-fu repair 3 step 4, real freeze): each root's file names and bytes, git metadata
+    # excluded, so an alias written beside policy.py would show as a new name or changed bytes.
+    return tuple({p.relative_to(root).as_posix(): p.read_bytes() for p in root.rglob("*")
+                  if p.is_file() and ".git" not in p.relative_to(root).parts} for root in roots)
+
+
 @pytest.mark.parametrize("alias", ["POLICY.py", "policy.py.", "policy.py ", "policy.py::$DATA"])
 def test_close_refuses_alias_tree_before_any_materialization(world, monkeypatch, alias):
     """A formerly accepted alias grant must never let writes merge two entries."""
-    wf, mid, standard = world
-    r1._active(wf)
-    r1._permit(wf, standard, _expected({"policy.py": BASE, alias: PATCH}))
+    wf, _, _ = world
+    # LEAD NOTE 2026-12-09 (wlearn-fu repair 3 step 4, real freeze): a REAL frozen mission (r1._frozen: suite and
+    # preflight stood in only during the freeze, inactive afterwards; no coding.frozen stand-in), its probe approved
+    # for its task key. Each alias is refused with the alias code BEFORE the person is asked; no grant is added to
+    # the real freeze's baseline grant, nothing runs and no alias is materialized. With that real HEAD grant the
+    # close finding is CHANGED (not DENIED).
+    mid, standard = r1._frozen(wf, {"policy.py": BASE})
+    r1._active(wf, r1._key(standard))
+    grants = r1._evidence(wf)
+    assert [g["digest"] for g in grants] == [standard["baseline_digest"]]
+    source = api.repository_dir(wf) / standard["repository"]
+    snapshot = bench._repo(standard["snapshot"], wf.venture_id)
+    trees = _trees(source, snapshot)
+    with pytest.raises(ValueError, match="^" + fu1.CHANGED):
+        api.allow_execution(wf, standard["repository"], lambda lines: pytest.fail("an alias tree reached the person"),
+                            mission_id=mid, files={alias: PATCH.decode()})
+    assert r1._evidence(wf) == grants
     monkeypatch.setattr(type(wf.ledger), "last_artifact", lambda self, *args: {
         "content": {"files": {alias: PATCH.decode()}}, "artifact_id": "patch", "run_id": "run"})
     r1._never_materialized_or_executed(monkeypatch)
@@ -106,6 +127,9 @@ def test_close_refuses_alias_tree_before_any_materialization(world, monkeypatch,
     [finding] = row["review"]["probes"]
     assert finding["status"] == cl.NOT_RUN
     assert finding["reason"].startswith(fu1.CHANGED)
+    assert r1._evidence(wf) == grants
+    assert _trees(source, snapshot) == trees and trees[1] == {"policy.py": BASE}
+    assert coding.frozen(wf, mid) == standard
 
 
 @pytest.mark.parametrize("name", ["CON", "prn.py", "Aux.txt", "NUL", "COM1.py", "com9",
@@ -114,6 +138,8 @@ def test_grant_refuses_device_and_stream_paths(world, monkeypatch, name):
     wf, mid, standard = world
     monkeypatch.setattr(coding, "frozen", lambda *args: {**standard, "permissions": {"files": [name]}})
     before = list(wf.missions.scope.evidence(wf.venture_id, kind=coding.EXECUTION_ALLOWED))
+    # LEAD NOTE 2026-12-09 (wlearn-fu repair 3 step 3, rule 3): refused BEFORE the person is asked (the consent double
+    # fails if called), no grant recorded, no EXECUTION_ALLOWED. Same outcome and code as before step 3.
     with pytest.raises(ValueError, match="G6_E_WORKFORCE_PROBE_CONTENT_CHANGED"):
         api.allow_execution(wf, "project", lambda lines: pytest.fail("unsafe grant reached the person"),
                             mission_id=mid, files={name: "text"})
@@ -129,9 +155,12 @@ def test_grant_refuses_device_and_stream_paths(world, monkeypatch, name):
 def test_patch_paths_cannot_collapse_before_the_grant(world, monkeypatch, files):
     wf, mid, standard = world
     monkeypatch.setattr(coding, "frozen", lambda *args: {**standard, "permissions": {"files": list(files)}})
+    # LEAD NOTE 2026-12-09 (wlearn-fu repair 3 step 3, rule 3): refused BEFORE the person is asked (the consent double
+    # fails if called), no grant recorded, no EXECUTION_ALLOWED. Same outcome and code as before step 3.
     with pytest.raises(ValueError, match="G6_E_WORKFORCE_PROBE_CONTENT_CHANGED"):
         api.allow_execution(wf, "project", lambda lines: pytest.fail("colliding tree reached consent"),
                             mission_id=mid, files=files)
+    assert r1._evidence(wf) == []
 
 
 @pytest.mark.usefixtures("declared_mcp_grants")

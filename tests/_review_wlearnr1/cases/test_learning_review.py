@@ -1,13 +1,15 @@
 """Learning-hook races and replay grants. No repository code or model is run."""
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
+import os
 from pathlib import Path
+import subprocess
 import threading
 
 import pytest
 
 from g6.learning import PromotionPolicy
-from g6.workforce import api, bench, coding, coding_learning as cl
+from g6.workforce import api, bench, coding, coding_learning as cl, objective, truth
 from g6.workforce.acceptance import AcceptanceContract
 from g6.workforce.decisions import principal
 
@@ -42,10 +44,81 @@ def permit(wf, standard, digest):
                            principal=principal("approver:Ada", channel="approver"))
 
 
-def activate(wf):
+# LEAD NOTE 2026-12-09 (wlearn-fu repair 3 step 3, rule 1): the recorder now refuses a digest-only grant (permit), so
+# a node that needs a grant only as setup gets a REAL frozen mission: ``tree`` committed to a real git repository
+# ``project``, allowed at HEAD through api.allow_execution (coding.start requires it before it runs the suite), then
+# frozen by api.create_coding_mission. Only tests/core/test_mcp_mission.py's Rig stand-ins (truth.run_suite,
+# objective.preflight) are live, and only around that freeze call: ``frozen`` asserts they are gone, and refuse if
+# called, before any probe, consent or grant. The grant is then made through the door with a yes double.
+FROZEN_NODE = "policy.py::TestStoodIn::test_accepts"  # the suite stand-in's one countable node; no test file is added
+
+
+@contextmanager
+def freeze_suite_stood_in():
+    live = [True]
+
+    def run_suite(*args, **kwargs):
+        assert live[0], "the freeze's run_suite stand-in was called after the freeze"
+        return {"ran": True, "started": True, "why": "", "collect_errors": [], "collect_skipped": [], "seconds": 0.0,
+                "outcomes": {FROZEN_NODE: "passed"}}
+
+    def preflight(*args, **kwargs):
+        assert live[0], "the freeze's preflight stand-in was called after the freeze"
+        return {}
+
+    try:
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(truth, "run_suite", run_suite)
+            patch.setattr(objective, "preflight", preflight)
+            yield run_suite, preflight
+    finally:
+        live[0] = False
+
+
+def frozen(wf, tree, repo="project"):
+    """(mission id, frozen standard) of a real, closed coding mission over ``tree`` ({posix name: bytes})."""
+    root = api.repository_dir(wf) / repo
+    for name, data in tree.items():
+        (root / name).parent.mkdir(parents=True, exist_ok=True)
+        (root / name).write_bytes(data)
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull, GIT_TERMINAL_PROMPT="0")
+    for args in (("init", "-q"), ("add", "-A"), ("commit", "-q", "-m", "fixture")):
+        subprocess.run(["git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "-c",
+                        "commit.gpgsign=false", "-c", "core.autocrlf=false", "-c", "core.longpaths=true", "-C", str(root),
+                        *args],
+                       env=env, check=True, capture_output=True, timeout=60)
+    api.allow_execution(wf, repo, lambda lines: "Ada", reason="review fixture")
+    real = (truth.run_suite, objective.preflight)
+    with freeze_suite_stood_in() as stand_ins:
+        mid = api.create_coding_mission(wf, "preserve accepts", repo, module="policy.py",
+                                        function="accepts")["mission_id"]
+    assert (truth.run_suite, objective.preflight) == real, "a freeze stand-in outlived the freeze"
+    for stood_in in stand_ins:
+        with pytest.raises(AssertionError, match="called after the freeze"):
+            stood_in()
+    wf.missions.cancel(mid, reason="review fixture closes without executing code", actor="code")
+    return mid, coding.frozen(wf, mid)
+
+
+def grant_through_door(wf, mid, standard, files=None):
+    """The product door for an existing mission: probe its frozen snapshot plus ``files``, then a yes double."""
+    return api.allow_execution(wf, standard["repository"], lambda lines: "Ada", reason="review fixture",
+                               mission_id=mid, files=dict(files or {}))
+
+
+# LEAD NOTE 2026-12-09 (wlearn-fu repair 3 step 3, rule 2): a forged digest-only grant is refused with its stable
+# code and records nothing.
+def forged_grant_is_refused(wf, standard, digest):
+    with pytest.raises(ValueError, match="^G6_E_WORKFORCE_PROBE_CONTENT_CHANGED:"):
+        permit(wf, standard, digest)
+    assert list(wf.missions.scope.evidence(wf.venture_id, kind=coding.EXECUTION_ALLOWED)) == []
+
+
+def activate(wf, key=KEY):
     policy = PromotionPolicy(min_pairs=5, min_discordant=3, alpha=0.2)
     with cl.store(wf, promotion_policy=policy) as probes:
-        theory = cl.propose(probes, KEY, {"module": "policy.py", "function": "accepts", "input": [3],
+        theory = cl.propose(probes, key, {"module": "policy.py", "function": "accepts", "input": [3],
                                         "baseline_output": True, "candidate_output": False})
         variants = [cl.LabelledVariant({"policy.py": f"def accepts(x):\n    return {i}\n"},
                                        regression=i < 3, label_source={"kind": "hidden_evaluator", "run_id": str(i)})
@@ -64,14 +137,22 @@ def activate(wf):
 def test_replay_requires_the_exact_content_a_person_allowed(world, monkeypatch, grant, scratch, tmp_path_factory):
     wf, mid, standard, root = world
     files = {"policy.py": "def accepts(x):\n    return True\n"}
+    if grant in ("matching_digest", "baseline_only"):
+        # LEAD NOTE 2026-12-09 (wlearn-fu repair 3 step 3, rule 1): a real frozen mission over the same bytes.
+        mid, standard = frozen(wf, {"policy.py": root.joinpath("policy.py").read_bytes()})
     if grant == "matching_digest":
         # LEAD NOTE 2026-12-09 (wire-learn r2, rulings F1/F4): a grant covers exactly the bytes that run, so the
         # matching grant is for the digest of the variant that actually runs; "baseline_only" is the inverse.
         variant = tmp_path_factory.mktemp("variant")
         (variant / "policy.py").write_bytes(files["policy.py"].encode("utf-8"))
         standard = {**standard, "baseline_digest": bench._digest(variant)}
-    if grant != "none":
-        permit(wf, standard, "0" * 64 if grant == "wrong_digest" else standard["baseline_digest"])
+    # LEAD NOTE 2026-12-09 (wlearn-fu repair 3 step 3, rule 1): rule 2 for the forged wrong digest; for the matching
+    # and baseline-only grants, the door over the real frozen mission above (their digests are unchanged).
+    if grant == "wrong_digest":
+        forged_grant_is_refused(wf, standard, "0" * 64)
+    elif grant != "none":
+        granted = grant_through_door(wf, mid, standard, files if grant == "matching_digest" else None)
+        assert granted["digest"] == standard["baseline_digest"], (granted, standard)
     calls = []
     def observe(copy, module, function, inputs, scratch, **kwargs):
         calls.append((copy / module).read_text(encoding="utf-8"))
@@ -99,9 +180,12 @@ def test_replay_requires_the_exact_content_a_person_allowed(world, monkeypatch, 
 def test_concurrent_close_replays_once_and_records_one_row(world, monkeypatch):
     if not hasattr(cl, "at_close"):
         pytest.skip("at_close introduced after base")
-    wf, mid, standard, root = world
-    activate(wf)
-    permit(wf, standard, standard["baseline_digest"])
+    wf, _, _, root = world
+    # LEAD NOTE 2026-12-09 (wlearn-fu repair 3 step 3, rule 1): a real frozen mission (the probe is approved for its
+    # task key), its baseline granted through the door.
+    mid, standard = frozen(wf, {"policy.py": root.joinpath("policy.py").read_bytes()})
+    activate(wf, {k: standard["task_signature"][k] for k in KEY})
+    assert grant_through_door(wf, mid, standard)["digest"] == standard["baseline_digest"]
     gate = threading.Barrier(2)
     learned, replays = [], []
     real_learn = cl.learn
@@ -142,7 +226,7 @@ def test_close_does_not_replay_another_content_grant(world, monkeypatch, tmp_pat
         pytest.skip("at_close introduced after base")
     wf, mid, standard, root = world
     activate(wf)
-    permit(wf, standard, "0" * 64)
+    forged_grant_is_refused(wf, standard, "0" * 64)  # LEAD NOTE 2026-12-09 (wlearn-fu repair 3 step 3, rule 2)
     monkeypatch.setattr(type(wf.ledger), "last_artifact", lambda self, *a: {
         "content": {"files": {"policy.py": "def accepts(x):\n    return True\n"}},
         "artifact_id": "fixture-patch", "run_id": "fixture-run"})

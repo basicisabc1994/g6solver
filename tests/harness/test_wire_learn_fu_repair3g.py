@@ -220,13 +220,19 @@ def test_real_mcp_frozen_alias_refuses_before_dialog(mcp_world):
                 "repo": str(root), "objective": "preserve accepts", "module": "policy.py", "function": "accepts"})))
 
     literal_alias.write_bytes(b"ALIAS_MUST_NOT_BE_EXECUTED\n")
+    # LEAD NOTE 2026-12-09 (wlearn-fu repair 3 step 4, CRLF checkout): the invariant is "unchanged by the
+    # refused call". A Windows checkout may store the frozen snapshot with CRLF line endings (the same class
+    # as the known Windows-clone CRLF defect owed in 0.5.0), so compare with the snapshot's exact bytes read
+    # just before the call instead of the LF fixture constant.
+    snapshot_bytes = (snapshot / "policy.py").read_bytes()
+    assert snapshot_bytes
     try:
         with _watch_execution():
             got = asyncio.run(call())
         assert got["completion_state"] == "blocked-escalated", got
         assert got["warning_card"]["code"] == CHANGED, got
         assert _evidence(wf) == before
-        assert (snapshot / "policy.py").read_bytes() == BASE
+        assert (snapshot / "policy.py").read_bytes() == snapshot_bytes
         assert coding.frozen(wf, mid) == standard
     finally:
         literal_alias.unlink()
