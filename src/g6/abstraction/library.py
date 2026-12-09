@@ -31,7 +31,7 @@ import time
 import uuid
 from contextlib import contextmanager
 from copy import deepcopy
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from .abstractions import Abstraction, SpecError, from_spec
@@ -102,13 +102,14 @@ class LibraryEntry:
     notes: str = ""
     superseded_by: str | None = None
     spec_hash: str = ""
+    evidence_key: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return {k: getattr(self, k) for k in
                 ("entry_id", "spec", "domain_name", "gate", "replay",
                  "robust", "mdl", "blp_score", "status", "trace_len",
                  "created", "parent", "notes", "superseded_by",
-                 "spec_hash")}
+                 "spec_hash", "evidence_key")}
 
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> "LibraryEntry":
@@ -128,11 +129,46 @@ class PreparedEvaluation:
     library: Library
     domain: ConcreteDomain
     generation: int
+    source: ConcreteDomain
+
+
+@dataclass(frozen=True)
+class Publication:
+    """One publication value. MCP only edits private forks of its contents.
+
+    The Library facade (and its instrumentation/lock) survives publication;
+    every piece of live evidence, including domains and durable tokens, moves
+    together in one reference swap. Direct Python library use remains mutable.
+    """
+
+    entries: dict[str, LibraryEntry] = field(default_factory=dict)
+    _counter: int = 0
+    _evals_per_domain: dict[str, int] = field(default_factory=dict)
+    invalid_specs: list[str] = field(default_factory=list)
+    loaded_unverified: set[str] = field(default_factory=set)
+    _generation: int = 0
+    _structure_generation: int = 0
+    _saved_generations: dict[str, int] = field(default_factory=dict)
+    domains: dict[str, ConcreteDomain] = field(default_factory=dict)
 
 
 class Library:
+    # Preserve the Python Library API while keeping MCP publication atomic.
+    # Assignments here are used only in private staging or direct Python use.
+    def __getattr__(self, name):
+        if name in Publication.__dataclass_fields__:
+            return getattr(self._publication, name)
+        raise AttributeError(name)
+
+    def __setattr__(self, name, value):
+        if name in Publication.__dataclass_fields__:
+            self._publication = replace(self._publication, **{name: value})
+        else:
+            object.__setattr__(self, name, value)
+
     def __init__(self, mu: float = 0.5, kappa: float = 0.5,
                  k_permutations: int = 12) -> None:
+        self._publication = Publication()
         self.entries: dict[str, LibraryEntry] = {}
         self.mu = mu
         self.kappa = kappa
@@ -163,7 +199,7 @@ class Library:
             staged = Library(self.mu, self.kappa, self.k_permutations)
             for name in ("entries", "_counter", "_evals_per_domain", "invalid_specs",
                          "loaded_unverified", "_generation", "_structure_generation",
-                         "_saved_generations"):
+                         "_saved_generations", "domains"):
                 setattr(staged, name, deepcopy(getattr(self, name)))
             return staged
 
@@ -173,19 +209,41 @@ class Library:
         return hashlib.sha1(
             json.dumps(spec, sort_keys=True).encode()).hexdigest()[:12]
 
+    @staticmethod
+    def evidence_key(spec: dict[str, Any], domain: ConcreteDomain) -> str:
+        """Content identity: canonical abstraction/domain specs and full trace.
+
+        Old persisted entries have no key and must be evaluated again. Names,
+        lengths and the short provenance hash never establish cache identity.
+        """
+        domain_spec = {
+            "params": {name: vars(param) for name, param in domain.params.items()},
+            "objective_name": domain.objective_name, "maximise": domain.maximise,
+            "budget": domain.budget,
+        }
+        trace = [{"config": r.config, "objective": r.objective, "index": r.index}
+                 for r in domain.records]
+        return ":".join(hashlib.sha256(json.dumps(value, sort_keys=True, separators=(",", ":"),
+                                                allow_nan=False).encode("utf-8")).hexdigest()
+                        for value in (spec, domain_spec, trace))
+
     def evaluate(self, abstraction: Abstraction, domain: ConcreteDomain,
                  budget: int | None = None, parent: str | None = None,
                  notes: str = "", force: bool = False,
                  supersedes: str | None = None,
                  expected_successor: str | None = None,
-                 publish: bool = True) -> LibraryEntry | PreparedEvaluation:
+                 publish: bool = True, read_current: bool = False) -> LibraryEntry | PreparedEvaluation:
         with self._lock:
             if not publish:
                 staged = self.fork()
+                # A supported trace append may finish before this first read.
+                # Read its new domain object without mutating the old snapshot.
+                if read_current:
+                    domain = self.domains.get(domain.name, domain)
                 snapshot = deepcopy(domain)
                 entry = staged._evaluate(abstraction, snapshot, budget, parent, notes,
                                          force, supersedes, expected_successor)
-                return PreparedEvaluation(entry, staged, snapshot, self._generation)
+                return PreparedEvaluation(entry, staged, snapshot, self._generation, domain)
             return self._evaluate(abstraction, domain, budget, parent, notes, force,
                                   supersedes, expected_successor)
 
@@ -205,10 +263,12 @@ class Library:
         # entry instead — the harness's own Tabu principle, applied to the
         # harness itself.
         h = self.spec_hash(abstraction.spec())
+        evidence_key = self.evidence_key(abstraction.spec(), domain)
         if not force:
             for e in self.entries.values():
-                if (e.spec_hash == h and e.domain_name == domain.name
-                        and e.trace_len == len(domain.records)
+                # Name only scopes the returned entry's provenance. All three
+                # full content hashes must match before any evidence is reused.
+                if (e.evidence_key == evidence_key and e.domain_name == domain.name
                         and e.superseded_by is None):
                     return e
 
@@ -249,7 +309,7 @@ class Library:
             gate=g.to_dict(), replay=r.to_dict(), robust=rob.to_dict(),
             mdl=m.to_dict(), blp_score=round(blp, 6), status=status,
             trace_len=len(domain.records), parent=parent, notes=notes,
-            spec_hash=h)
+            spec_hash=h, evidence_key=evidence_key)
         self.entries[entry.entry_id] = entry
         if supersedes and supersedes in self.entries:
             # Lineage (remediation: zombie findings). A refined/tightened/
@@ -357,6 +417,21 @@ class Library:
                 if os.path.exists(tmp):
                     os.unlink(tmp)
 
+    @contextmanager
+    def saved_current(self, path: str | None):
+        """Reaffirm a saved generation and hold its lock through publication/reply."""
+        if path is None:
+            yield
+            return
+        path = os.path.normcase(os.path.realpath(path))
+        with _state_lock(path):
+            with open(path, encoding="utf-8") as fh:
+                generation = _decode_json(fh.read()).get("generation", 0)
+            if (type(generation) is not int or generation < 0
+                    or generation != self._saved_generations.get(path)):
+                raise SupersededEvidenceError("Saved evidence changed; reload before relying on it.")
+            yield
+
     @classmethod
     def load(cls, path: str) -> tuple["Library", dict[str, ConcreteDomain]]:
         with open(path, encoding="utf-8") as fh:
@@ -401,4 +476,5 @@ class Library:
                 params=params, records=recs,
                 objective_name=ds["objective_name"],
                 maximise=ds["maximise"], name=name)
+        lib.domains = domains
         return lib, domains

@@ -42,6 +42,7 @@ import math
 import os
 import threading
 import uuid
+from collections.abc import MutableMapping
 from contextvars import ContextVar
 from copy import deepcopy
 from pathlib import Path
@@ -89,8 +90,81 @@ def _tool():
         return mcp.tool(description=inspect.cleandoc(fn.__doc__ or ""))(fn)
     return register
 
-_domains: dict[str, ConcreteDomain] = {}
 _library = Library()
+
+
+class _DomainView:
+    """A Python host's retained domain handle follows atomic trace appends.
+
+    The publication itself contains concrete, unmodified domain snapshots.
+    Replacement/restore ends a handle's lineage; MCP reads the snapshots.
+    """
+
+    def __init__(self, library, domain):
+        self.library = library
+        self.domain = domain
+        self.origin = getattr(domain, "_trace_origin", domain)
+
+    def _current(self):
+        current = self.library.domains.get(self.domain.name)
+        if current is not None and getattr(current, "_trace_origin", current) is self.origin:
+            return current
+        return self.domain
+
+    def __getattr__(self, name):
+        return getattr(self._current(), name)
+
+    def __deepcopy__(self, memo):
+        return deepcopy(self._current(), memo)
+
+
+class _LiveDomains(MutableMapping):
+    """Compatibility view; domains live in the library's single publication."""
+
+    def __init__(self):
+        self.views = {}
+        self.owner = _library
+
+    def __getitem__(self, name):
+        if self.owner is not _library:
+            self.views.clear()
+            self.owner = _library
+        domain = _library.domains[name]
+        view = self.views.get(name)
+        if view is None or view.origin is not getattr(domain, "_trace_origin", domain):
+            view = self.views[name] = _DomainView(_library, domain)
+        return view
+
+    def __setitem__(self, name, value):
+        _library.domains = {**_library.domains, name: value}
+
+    def __delitem__(self, name):
+        domains = dict(_library.domains)
+        del domains[name]
+        _library.domains = domains
+        self.views.pop(name, None)
+
+    def __iter__(self):
+        return iter(_library.domains)
+
+    def __len__(self):
+        return len(_library.domains)
+
+
+_domains = _LiveDomains()
+
+
+def _adopt_domains():
+    """Accept a Python host's explicit replacement before taking an operation.
+
+    MCP never replaces this compatibility view: all its writes are staged.
+    """
+    global _domains
+    if not isinstance(_domains, _LiveDomains):
+        _library.domains = dict(_domains)
+        _domains = _LiveDomains()
+
+
 _commit_lock = threading.RLock()
 _autosave_committed = ContextVar("abstraction_autosave_committed", default=False)
 
@@ -152,8 +226,9 @@ def _state_path() -> str | None:
     return _inside_dir(name) if name else None
 
 
-def _refused(exc: FileRefused) -> str:
-    return _j({"error": str(exc), "code": exc.code, "completion_state": "blocked-escalated"})
+def _refused(exc: FileRefused, operation: str) -> str:
+    return _guarded_reply(operation, lambda: {
+        "error": str(exc), "code": exc.code, "completion_state": "blocked-escalated"})
 
 
 def _autoload() -> None:
@@ -180,27 +255,33 @@ class _Operation:
 
     def __init__(self) -> None:
         with _commit_lock:
+            _adopt_domains()
             self.library = _library
             with self.library._lock:
                 self.generation = self.library._generation
                 self.structure_generation = self.library._structure_generation
-                self.sources = dict(_domains)
-                self.observed = deepcopy(_domains)
-                self.domains = dict(_domains)
+                self.sources = dict(self.library.domains)
+                self.observed = deepcopy(self.library.domains)
+                self.domains = dict(self.library.domains)
                 self.staged = self.library.fork()
         self.trace_update: tuple[ConcreteDomain, ConcreteDomain] | None = None
+        self.path: str | None = None
 
     def evaluate(self, abstraction, domain, **kwargs):
         # Call the real instance boundary (including host instrumentation), but
         # ask it to evaluate privately. No entry, counter or successor is live yet.
-        prepared = self.library.evaluate(abstraction, domain, publish=False, **kwargs)
+        live_source = self.sources.get(domain.name) is domain
+        prepared = self.library.evaluate(abstraction, domain, publish=False,
+                                         read_current=live_source, **kwargs)
         self.staged = prepared.library
         self.generation = prepared.generation
-        if self.sources.get(domain.name) is domain:
+        if live_source:
             # Trace appends completed before the first evaluation read are part
             # of its evidence. Later appends are caught by the revision CAS and
             # the domain-content check. Domain/lineage changes never rebase.
             self.observed[domain.name] = prepared.domain
+            self.sources[domain.name] = prepared.source
+            self.domains[domain.name] = prepared.source
         return prepared.entry
 
 
@@ -231,19 +312,21 @@ def _commit(operation: _Operation | None = None, *, target: str | None = None,
 
 def _commit_locked(operation, path, restore, prepare):
     """Commit with the server lock held; notify only after releasing both locks."""
-    global _library, _domains
+    global _library
     library = operation.library
     with library._lock:
         if (library is not _library or operation.generation != library._generation
                 or operation.structure_generation != library._structure_generation
-                or operation.sources.keys() != _domains.keys()
-                or any(_domains[name] is not source or source != operation.observed[name]
+                or operation.sources.keys() != library.domains.keys()
+                or any(library.domains[name] is not source or source != operation.observed[name]
                        for name, source in operation.sources.items())):
             raise SupersededEvidenceError("Evidence changed before publication; revalidate the current entry.")
         if restore is not None:
             # Loading is itself a publication, and library identity invalidates
             # all outstanding work even when the loaded revision has the same ids.
-            _library, _domains = restore
+            restored, domains = restore
+            restored.domains = domains
+            _library = restored
             return operation
         if prepare is not None:
             prepare(operation)
@@ -252,43 +335,44 @@ def _commit_locked(operation, path, restore, prepare):
         staged._structure_generation = library._structure_generation + (operation.trace_update is None)
         if path:
             staged.save(path, operation.domains)
-        # Within the commit, no evaluation, serialization or user callback
-        # follows the durable CAS. Keep the live instance and its lock.
-        for name in ("entries", "_counter", "_evals_per_domain", "invalid_specs",
-                     "loaded_unverified", "_generation", "_structure_generation", "_saved_generations"):
-            setattr(library, name, getattr(staged, name))
-        if operation.trace_update is not None:
-            source, updated = operation.trace_update
-            source.records = updated.records
-            operation.domains[source.name] = source
-        _domains = operation.domains
+        staged.domains = operation.domains
+        operation.path = path
+        # The durable CAS succeeded. Swap ALL live data exactly once; another
+        # writer can supersede that save, so verdict replies recheck disk too.
+        # An interrupt on either side leaves the old or new publication whole.
+        library._publication = staged._publication
     return operation
 
 
 def _committed_reply(operation: _Operation, name: str, entry: Any, payload: dict[str, Any]) -> str:
     """Reaffirm only the revision that actually committed, including at reply time."""
     library = operation.library
-    with _commit_lock, library._lock:
-        if (library is not _library or library._generation != operation.staged._generation
-                or entry.superseded_by is not None):
-            if library is _library and "new_entry" in payload and entry.entry_id in library.entries:
-                payload["new_entry"] = library.get(entry.entry_id).to_dict()
-            return _j(_evidence_blocked(name, payload, "Evidence changed before the reply; revalidate it."))
-        return _j(_verdict(name, entry, payload))
+    try:
+        with _commit_lock, library._lock:
+            if (library is not _library or library._generation != operation.staged._generation
+                    or entry.superseded_by is not None):
+                if library is _library and "new_entry" in payload and entry.entry_id in library.entries:
+                    payload["new_entry"] = library.get(entry.entry_id).to_dict()
+                return _blocked_reply(name, payload, "Evidence changed before the reply; revalidate it.")
+            with library.saved_current(operation.path):
+                return _guarded_reply(name, lambda: _verdict(name, entry, payload))
+    except (Exception, KeyboardInterrupt) as exc:
+        return _failure_reply(name, exc)
 
 
 def _dom(name: str) -> ConcreteDomain:
-    if name not in _domains:
-        raise ValueError(f"unknown domain {name!r}; loaded: {list(_domains)}")
-    return _domains[name]
+    _adopt_domains()
+    if name not in _library.domains:
+        raise ValueError(f"unknown domain {name!r}; loaded: {list(_library.domains)}")
+    return _library.domains[name]
 
 
 def _j(obj: Any) -> str:
     return json.dumps(obj, indent=2, default=str)
 
 
-def _err(exc: Exception) -> str:
-    return _j({"error": f"{type(exc).__name__}: {exc}"})
+def _err(exc: Exception, operation: str) -> str:
+    return _guarded_reply(operation, lambda: {"error": f"{type(exc).__name__}: {exc}"})
 
 
 def _verdict(operation: str, entry: Any, reply: dict[str, Any]) -> dict[str, Any]:
@@ -328,16 +412,28 @@ _MINIMAL_BLOCKED = {
         "human_review_required": True, "claims_ledger": {}, "grounding_quality": {}, "new_entry": None,
     }
     for name in ("evaluate_abstraction", "refine_abstraction", "revalidate", "lift_abstraction",
-                 "tighten_abstraction", "load_dataset", "record_evaluation", "save_state", "load_state")
+                 "tighten_abstraction", "load_dataset", "record_evaluation", "save_state", "load_state",
+                 "describe_domain", "propose_abstraction", "find_counterexamples", "advise_pruning",
+                 "self_debug", "diagnose")
 }
 _MINIMAL_BLOCKED_JSON = {name: json.dumps(reply) for name, reply in _MINIMAL_BLOCKED.items()}
 
 
 def _failure_reply(operation: str, exc: Exception | KeyboardInterrupt) -> str:
     """Formatting the exception and serializing the refusal can fail too."""
+    return _guarded_reply(operation, lambda: _evidence_blocked(
+        operation, {"error": f"{type(exc).__name__}: {exc}", "new_entry": None},
+        "Fresh evidence is unavailable for this reply. Revalidate before relying on it."))
+
+
+def _blocked_reply(operation: str, payload: dict[str, Any], message: str) -> str:
+    return _guarded_reply(operation, lambda: _evidence_blocked(operation, payload, message))
+
+
+def _guarded_reply(operation: str, build: Callable[[], dict[str, Any]]) -> str:
+    """One guard covers reply construction AND serialization, including aborts."""
     try:
-        return _j(_evidence_blocked(operation, {"error": f"{type(exc).__name__}: {exc}", "new_entry": None},
-                                   "Fresh evidence is unavailable for this reply. Revalidate before relying on it."))
+        return _j(build())
     except (Exception, KeyboardInterrupt):
         return _MINIMAL_BLOCKED_JSON[operation]
 
@@ -369,7 +465,7 @@ def load_dataset(path: str, objective: str, maximise: bool = True,
     try:
         path = _file_path("load_dataset", path)
     except FileRefused as exc:
-        return _refused(exc)
+        return _refused(exc, "load_dataset")
     try:
         operation = _Operation()
         kind = fmt if fmt != "auto" else ("json" if path.endswith(".json") else "csv")
@@ -379,9 +475,9 @@ def load_dataset(path: str, objective: str, maximise: bool = True,
         issues: list[str] = []
         scores = [dom.score(r.objective) for r in dom.records]
         if any(math.isnan(s) or math.isinf(s) for s in scores):
-            return _j({"error": "dataset contains NaN/inf objective values; "
-                                "clean them before loading (axiom A0 demands "
-                                "trustworthy measurements)"})
+            return _guarded_reply("load_dataset", lambda: {
+                "error": "dataset contains NaN/inf objective values; "
+                         "clean them before loading (axiom A0 demands trustworthy measurements)"})
         if max(scores) - min(scores) < 1e-12:
             issues.append("objective is constant: no abstraction can add "
                           "value; check the objective column")
@@ -394,9 +490,9 @@ def load_dataset(path: str, objective: str, maximise: bool = True,
         _commit(operation)
         return _j({"loaded": name, "issues": issues, **dom.describe()})
     except SupersededEvidenceError as exc:
-        return _j(_evidence_blocked("load_dataset", {"error": str(exc)}, str(exc)))
+        return _failure_reply("load_dataset", exc)
     except Exception as exc:
-        return _err(exc)
+        return _err(exc, "load_dataset")
 
 
 @_tool()
@@ -405,7 +501,7 @@ def describe_domain(name: str = "domain") -> str:
     try:
         return _j(_dom(name).describe())
     except Exception as exc:
-        return _err(exc)
+        return _err(exc, "describe_domain")
 
 
 @_tool()
@@ -441,7 +537,7 @@ def propose_abstraction(spec_json: str, domain: str = "domain") -> str:
     except (SpecError, ValueError, KeyError, RecursionError, MemoryError) as exc:
         if isinstance(exc, (RecursionError, MemoryError)):
             exc = ValueError("a JSON record exceeds decoder limits")
-        return _err(exc)
+        return _err(exc, "propose_abstraction")
 
 
 @_tool()
@@ -468,11 +564,11 @@ def evaluate_abstraction(spec_json: str, domain: str = "domain",
         _commit(operation)
         return _committed_reply(operation, "evaluate_abstraction", entry, entry.to_dict())
     except SupersededEvidenceError as exc:
-        return _j(_evidence_blocked("evaluate_abstraction", {"error": str(exc)}, str(exc)))
+        return _failure_reply("evaluate_abstraction", exc)
     except (SpecError, ValueError, KeyError, RecursionError, MemoryError) as exc:
         if isinstance(exc, (RecursionError, MemoryError)):
             exc = ValueError("a JSON record exceeds decoder limits")
-        return _err(exc)
+        return _err(exc, "evaluate_abstraction")
 
 
 @_tool()
@@ -486,7 +582,7 @@ def find_counterexamples(entry_id: str, budget: int | None = None) -> str:
                          _dom(entry.domain_name), budget=budget)
         return _j({"entry_id": entry_id, **rep.to_dict()})
     except Exception as exc:
-        return _err(exc)
+        return _err(exc, "find_counterexamples")
 
 
 @_tool()
@@ -510,9 +606,9 @@ def refine_abstraction(entry_id: str, max_iterations: int = 5,
         return _committed_reply(operation, "refine_abstraction", new_entry,
                                 {"refinement": result.to_dict(), "new_entry": new_entry.to_dict()})
     except SupersededEvidenceError as exc:
-        return _j(_evidence_blocked("refine_abstraction", {"error": str(exc), "new_entry": None}, str(exc)))
+        return _failure_reply("refine_abstraction", exc)
     except Exception as exc:
-        return _err(exc)
+        return _err(exc, "refine_abstraction")
 
 
 @_tool()
@@ -559,7 +655,7 @@ def advise_pruning(entry_id: str, candidates_json: str,
         result.pop("may_prune", None)
         return _j(result)
     except Exception as exc:
-        return _err(exc)
+        return _err(exc, "advise_pruning")
 
 
 @_tool()
@@ -575,6 +671,7 @@ def record_evaluation(domain: str, config_json: str, objective: float) -> str:
         def prepare(operation):
             source = operation.domains[domain]
             dom = deepcopy(source)
+            dom._trace_origin = getattr(source, "_trace_origin", source)
             dom.append(config, objective)
             operation.domains[domain] = dom
             operation.trace_update = source, dom
@@ -588,9 +685,9 @@ def record_evaluation(domain: str, config_json: str, objective: float) -> str:
                    "n_records": len(dom.records),
                    "entries_now_stale": stale})
     except SupersededEvidenceError as exc:
-        return _j(_evidence_blocked("record_evaluation", {"error": str(exc)}, str(exc)))
+        return _failure_reply("record_evaluation", exc)
     except Exception as exc:
-        return _err(exc)
+        return _err(exc, "record_evaluation")
 
 
 @_tool()
@@ -610,11 +707,9 @@ def revalidate(entry_id: str, budget: int | None = None) -> str:
         return _committed_reply(operation, "revalidate", fresh,
                                 {"revalidated": entry_id, "new_entry": fresh.to_dict()})
     except SupersededEvidenceError as exc:
-        return _j(_evidence_blocked("revalidate", {"error": str(exc), "new_entry": None},
-                                   "The entry was superseded before revalidation could publish. "
-                                   "Revalidate the current entry before relying on it."))
+        return _failure_reply("revalidate", exc)
     except Exception as exc:
-        return _err(exc)
+        return _err(exc, "revalidate")
 
 
 @_tool()
@@ -630,7 +725,8 @@ def lift_abstraction(entry_id: str, domain: str | None = None) -> str:
         from .lift import lift as _lift, liftable
         base = operation.library.instantiate(entry_id)
         if not liftable(base):
-            return _j({"error": "mechanism is domain-specific; Lift undefined"})
+            return _guarded_reply("lift_abstraction", lambda: {
+                "error": "mechanism is domain-specific; Lift undefined"})
         lifted, meta = _lift(base, operation.staged, domain)
         entry = operation.evaluate(from_spec(lifted.spec()), meta,
                                   parent=entry_id,
@@ -640,9 +736,9 @@ def lift_abstraction(entry_id: str, domain: str | None = None) -> str:
         return _committed_reply(operation, "lift_abstraction", entry,
                                 {"meta_domain": meta.describe(), "lifted_entry": entry.to_dict()})
     except SupersededEvidenceError as exc:
-        return _j(_evidence_blocked("lift_abstraction", {"error": str(exc), "lifted_entry": None}, str(exc)))
+        return _failure_reply("lift_abstraction", exc)
     except Exception as exc:
-        return _err(exc)
+        return _err(exc, "lift_abstraction")
 
 
 @_tool()
@@ -664,9 +760,9 @@ def tighten_abstraction(entry_id: str, budget: int | None = None,
                                budget=budget, iterations=iterations,
                                k_permutations=operation.staged.k_permutations)
         if not result.tightened:
-            return _j(_tightening_blocked({"tightening": result.to_dict(), "new_entry": None},
-                                         "No tighter abstraction was established. Revalidate or refine "
-                                         "the entry before relying on it."))
+            return _blocked_reply("tighten_abstraction", {"tightening": result.to_dict(), "new_entry": None},
+                                  "No tighter abstraction was established. Revalidate or refine "
+                                  "the entry before relying on it.")
         new_entry = operation.evaluate(from_spec(result.spec_after), dom,
                                          budget=budget, parent=entry_id,
                                          notes="tightened", force=True,
@@ -714,7 +810,7 @@ def self_debug(max_rounds: int = 3, budget: int | None = None) -> str:
         prev_fp: tuple | None = None
         outcome = "budget_exhausted"
         for rnd in range(max_rounds):
-            diag = _diagnose(_library, _domains).to_dict()
+            diag = _diagnose(_library, _library.domains).to_dict()
             fp = tuple(sorted((f["code"], f["subject"])
                               for f in diag["findings"]))
             actions: list[dict[str, Any]] = []
@@ -762,7 +858,7 @@ def self_debug(max_rounds: int = 3, budget: int | None = None) -> str:
                 outcome = "converged"
                 break
             prev_fp = fp
-        final = _diagnose(_library, _domains).to_dict()
+        final = _diagnose(_library, _library.domains).to_dict()
         return _j({"outcome": outcome, "rounds": rounds,
                    "n_actions": sum(len(r["actions"]) for r in rounds),
                    "final": {"summary": final["summary"],
@@ -770,7 +866,7 @@ def self_debug(max_rounds: int = 3, budget: int | None = None) -> str:
                                            f["subject"])
                                           for f in final["findings"]]}})
     except Exception as exc:
-        return _err(exc)
+        return _err(exc, "self_debug")
 
 
 @_tool()
@@ -786,9 +882,9 @@ def diagnose() -> str:
     try), underpowered meta-domains, and low-data domains. summary.healthy
     is False whenever any 'act'-severity finding exists."""
     try:
-        return _j(_diagnose(_library, _domains).to_dict())
+        return _j(_diagnose(_library, _library.domains).to_dict())
     except Exception as exc:
-        return _err(exc)
+        return _err(exc, "diagnose")
 
 
 @_tool()
@@ -799,16 +895,16 @@ def save_state(path: str) -> str:
     try:
         target = _file_path("save_state", path)
     except FileRefused as exc:
-        return _refused(exc)
+        return _refused(exc, "save_state")
     try:
         operation = _Operation()
         _commit(operation, target=target)
         return _j({"saved": path, "n_entries": len(_library.entries),
                    "n_domains": len(_domains)})
     except SupersededEvidenceError as exc:
-        return _j(_evidence_blocked("save_state", {"error": str(exc)}, str(exc)))
+        return _failure_reply("save_state", exc)
     except Exception as exc:
-        return _err(exc)
+        return _err(exc, "save_state")
 
 
 @_tool()
@@ -821,7 +917,7 @@ def load_state(path: str) -> str:
     try:
         source = _file_path("load_state", path)
     except FileRefused as exc:
-        return _refused(exc)
+        return _refused(exc, "load_state")
     try:
         operation = _Operation()
         restored = Library.load(source)
@@ -829,9 +925,9 @@ def load_state(path: str) -> str:
         return _j({"loaded": path, "n_entries": len(_library.entries),
                    "domains": list(_domains)})
     except SupersededEvidenceError as exc:
-        return _j(_evidence_blocked("load_state", {"error": str(exc)}, str(exc)))
+        return _failure_reply("load_state", exc)
     except Exception as exc:
-        return _err(exc)
+        return _err(exc, "load_state")
 
 
 def main() -> None:
