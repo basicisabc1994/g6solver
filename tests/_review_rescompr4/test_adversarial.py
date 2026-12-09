@@ -136,10 +136,17 @@ def test_nested_ledger_problems_are_private(listed, door, op):
 @pytest.mark.parametrize("path", PATHS, ids=PATH_IDS)
 def test_pathrefused_path_spellings_are_private(listed, monkeypatch, door, path):
     from g6.core import storage
+    fired = []
+
     def denied(*args, **kwargs):
+        fired.append(args)
         raise storage.PathRefused("refused " + path)
-    monkeypatch.setattr(storage, "state_path", denied)
+
+    # LEAD NOTE 2026-12-09 (research-comp-fu repair 3, ruling 2): the component no longer calls state_path; the fault is
+    # injected at the one storage seam it now calls (contained), and the hook must be seen to fire.
+    monkeypatch.setattr(storage, "contained", denied)
     reply = invoke(door, "echa_verify_ledger", {"ledger_jsonl": "bad"})
+    assert fired, "the injected storage refusal never fired"
     storage_refusal(reply, "echa_verify_ledger")
     private(reply)
 
@@ -148,10 +155,17 @@ def test_pathrefused_path_spellings_are_private(listed, monkeypatch, door, path)
 @pytest.mark.parametrize("detail", ["the device is busy", "retry: the device is busy", "read/write unavailable"])
 def test_ordinary_pathrefused_text_is_safe(listed, monkeypatch, door, detail):
     from g6.core import storage
+    fired = []
+
     def denied(*args, **kwargs):
+        fired.append(args)
         raise storage.PathRefused(detail)
-    monkeypatch.setattr(storage, "state_path", denied)
+
+    # LEAD NOTE 2026-12-09 (research-comp-fu repair 3, ruling 2): the component no longer calls state_path; the fault is
+    # injected at the one storage seam it now calls (contained), and the hook must be seen to fire.
+    monkeypatch.setattr(storage, "contained", denied)
     reply = invoke(door, "echa_verify_ledger", {"ledger_jsonl": "bad"})
+    assert fired, "the injected storage refusal never fired"
     storage_refusal(reply, "echa_verify_ledger")
     print("ORDINARY_DETAIL=", detail, "RETURNED=", reply["warning_card"]["message"])
 

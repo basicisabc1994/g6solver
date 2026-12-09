@@ -198,11 +198,17 @@ def test_oversize_home_is_private_storage_refusal(listed, monkeypatch, door):
 def test_pathrefused_details_fail_closed(listed, monkeypatch, door, detail):
     from g6.core import storage
 
+    fired = []
+
     def refused(*args, **kwargs):
+        fired.append(args)
         raise storage.PathRefused(detail)
 
-    monkeypatch.setattr(storage, "state_path", refused)
+    # LEAD NOTE 2026-12-09 (research-comp-fu repair 3, ruling 2): the component no longer calls state_path; the fault is
+    # injected at the one storage seam it now calls (contained), and the hook must be seen to fire.
+    monkeypatch.setattr(storage, "contained", refused)
     reply = invoke(door, "echa_verify_ledger", {"ledger_jsonl": "bad"})
+    assert fired, "the injected storage refusal never fired"
     storage_refusal(reply, "echa_verify_ledger")
     private_reply(reply, listed, detail)
 

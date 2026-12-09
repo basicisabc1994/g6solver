@@ -293,12 +293,12 @@ def test_home_guard_checks_the_home_storage_actually_uses(listed, monkeypatch, d
     monkeypatch.setattr(storage, "g6_home", changing_home)
     monkeypatch.setattr(component.tempfile, "mkstemp", allocate)
     reply = invoke(door, "echa_verify_ledger", {"ledger_jsonl": "bad"})
-    assert len(lookups) >= 2, "probe did not reach the home used by state_path"
+    # LEAD NOTE 2026-12-09 (research-comp-fu repair 3, ruling 2): storage uses the one home object it checked, so there is
+    # exactly one lookup and any allocation is only under that checked root (no second reading exists to refuse).
+    assert len(lookups) == 1, "storage must use the one home lookup it checked"
     print("HOME_GUARD", {"lookups": len(lookups), "allocated_outside_checked_home":
                          [not path.is_relative_to(listed) for path in allocations]})
-    assert not allocations, "scratch was allocated using an unchecked relative or empty home"
-    assert reply["warning_card"]["code"] == "G6_E_RESEARCH_INPUT_INVALID", reply
-    assert reply["warning_card"]["message"].startswith("research scratch storage refused:"), reply
+    assert all(path.is_relative_to(listed) for path in allocations), "scratch was allocated outside the checked home"
     assert "fu2-private" not in json.dumps(reply)
 
 
