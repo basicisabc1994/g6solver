@@ -28,6 +28,8 @@ OFF_CODE = "G6_E_WORKFLOW_RECORD_OFF"
 _HEX64 = re.compile(r"[0-9a-f]{64}\Z")
 # A removal-only caller can preserve a session clock without changing the two-argument rewrite hook.
 _rewrite_mtime: ContextVar[int | None] = ContextVar("workflow_rewrite_mtime", default=None)
+# Only the pending-approval evidence scan needs positive proof of absence.
+_settling: ContextVar[bool] = ContextVar("workflow_pending_settlement", default=False)
 
 
 class RecordOff(Exception):
@@ -69,7 +71,7 @@ class RecordLockFailed(RecordUnreadable):
 
 def plain(path: Path) -> bool:
     """Whether ``path`` holds a plain file; False when nothing is there; ``RecordUnreadable`` for anything else."""
-    if not _present(path):
+    if not (_present(path) if _settling.get() else os.path.lexists(path)):
         return False
     try:
         plain_file(path)
@@ -78,17 +80,10 @@ def plain(path: Path) -> bool:
     return True
 
 
-def _present(path: Path, *, unstarted: bool = False) -> bool:
-    """Absence needs a readable parent and an unlisted name, never a failed stat."""
+def _present(path: Path) -> bool:
+    """Settlement absence needs a readable parent and an unlisted name, never a failed stat."""
     try:
-        try:
-            names = {entry.name for entry in path.parent.iterdir()}
-        except FileNotFoundError:
-            # Existence queries also serve run creation. A demonstrably unmade
-            # ancestor means that run has not started; evidence reads stay strict.
-            if unstarted and path.parent != path and not _present(path.parent, unstarted=True):
-                return False
-            raise
+        names = {entry.name for entry in path.parent.iterdir()}
         try:
             os.lstat(path)
         except FileNotFoundError:
@@ -176,8 +171,8 @@ class Chain:
         self.head = path.with_name(path.name.removesuffix(policy.RUN_SUFFIX) + policy.HEAD)
 
     def exists(self) -> bool:
-        return (_present(self.path, unstarted=True)
-                or self.keeps_head and _present(self.head, unstarted=True))
+        present = _present if _settling.get() else os.path.lexists
+        return present(self.path) or self.keeps_head and present(self.head)
 
     def _kept(self) -> str | None:
         if not self.keeps_head or not plain(self.head):
@@ -252,10 +247,7 @@ class Chain:
     def entries(self) -> list[dict]:
         """Every entry, in order; ``[]`` when nothing is stored (and then nothing is created)."""
         if not self.exists():
-            # An unstarted-run query can resolve a missing ancestor. Evidence of
-            # an empty ledger still requires its own parent to be readable.
-            if not _present(self.path) and (not self.keeps_head or not _present(self.head)):
-                return []
+            return []
         with self.open(write=False) as held:
             return held.entries()
 

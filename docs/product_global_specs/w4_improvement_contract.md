@@ -114,8 +114,10 @@ completes it, an unknown or unreadable destination stays pending and refuses wit
 `G6_E_WORKFLOW_RECORD_UNREADABLE`, and only a destination whose folders are listed
 successfully in one scan, remain readable directories with unchanged identities and types
 when re-statted after that scan, and hold no approved event is voided and atomically replaced
-with the current caller's destination before any new event write. A closed original session
-cannot strand an unused receipt or block another project's approval. A crash after
+with the current caller's destination before any new event write.
+The strict absence check (successful parent listing plus lstat) is confined to this settlement scan;
+ordinary workflow store and session operations retain their existing absence and error behavior.
+A closed original session cannot strand an unused receipt or block another project's approval. A crash after
 the event but before its approval row reuses that event on retry. A missing or off
 typed write returns `blocked`, appends no approval row and leaves the receipt usable.
 Here, invalid forged receipts means malformed or mismatched receipts. A same-user

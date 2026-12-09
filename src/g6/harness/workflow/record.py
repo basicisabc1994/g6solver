@@ -30,7 +30,7 @@ from g6.core.ledger import LedgerError, digest
 from g6.core.storage import contained, state_path
 from g6.harness.confirmed_expectation import TIME_FORMAT
 from g6.harness.workflow import policy
-from g6.harness.workflow._store import CODE, Chain, RecordOff, RecordUnreadable, admit, plain
+from g6.harness.workflow._store import CODE, Chain, RecordOff, RecordUnreadable, _settling, admit, plain
 from g6.workforce.receipt_store import _locked
 
 SCHEMA = "workflow.event.v1"
@@ -360,6 +360,7 @@ class ProjectRecord:
             folders[folder] = info
             return tuple(folder.iterdir())
 
+        token = _settling.set(True)
         try:
             self._task_dir(task)  # Validate the required task before scanning.
             tasks = listing(self.root / "tasks")
@@ -379,6 +380,8 @@ class ProjectRecord:
             return tuple(found)
         except OSError:
             raise RecordUnreadable("an approval destination cannot be read") from None
+        finally:
+            _settling.reset(token)
 
     # -- writing ------------------------------------------------------------------------------------------------
     def start_run(self, task: str, origin_kind: str, origin_id: str, *, baseline_sha256: str,
@@ -415,8 +418,8 @@ class ProjectRecord:
         chain = self.run_chain(event.task, event.run)
         if event.kind != RUN_STARTED and not chain.exists():
             raise EventRefused("an event is written to a run that start_run began")
-        if event.kind == "candidate_approval" and event.data.get("result") == "approved":
-            admit(chain.path)
+        if (event.kind == "candidate_approval" and event.data.get("result") == "approved"
+                and event.data.get("approval_sha256")):
             return self._append_approval(chain, event)
         return self._write(chain, event)
 
@@ -432,6 +435,7 @@ class ProjectRecord:
         from g6.core.ledger import canonical
         from g6.harness.workflow._store import write_whole
 
+        admit(chain.path)
         receipt = event.data["approval_sha256"]
         path = state_path("improvement", "record_approvals", receipt + ".json")
         with _locked(path):
