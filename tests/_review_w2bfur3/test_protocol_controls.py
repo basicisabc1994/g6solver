@@ -124,7 +124,15 @@ def test_completed_primary_discards_stale_recovery(tmp_path, sink):
     slot.with_name(slot.name + ".restore.state").write_bytes(b"{")
     assert qt.used(tmp_path) == 2
     assert slot.read_bytes() == committed
-    assert qt.checkpoint(sink[0], tmp_path, "b" * 64) == "changed"
+    # LEAD NOTE 2026-12-09 (w2b fu2 r3, ruling 4): a malformed or unowned .restore.state cannot
+    # authorize deletion or a replacing checkpoint publication; was `checkpoint(...) == "changed"`.
+    evidence = {p.name: p.read_bytes() for p in tmp_path.iterdir() if p.name.startswith(qt.SLOTS)}
+    assert qt.checkpoint(sink[0], tmp_path, "b" * 64) == "question_recovery_refused"
+    assert slot.read_bytes() == committed
+    assert slot.with_name(slot.name + ".restore").read_bytes() == OLD
+    assert slot.with_name(slot.name + ".restore.state").read_bytes() == b"{"
+    assert {p.name: p.read_bytes() for p in tmp_path.iterdir() if p.name.startswith(qt.SLOTS)} == evidence
+    assert not [r for r in sink[1] if r.kind == "answer_checkpoint"]
 
 
 def test_unstarted_worker_restores_exact_pending_and_valid_cancellation(tmp_path, sink, monkeypatch):

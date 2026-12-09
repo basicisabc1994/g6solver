@@ -83,6 +83,20 @@ def test_failed_fallback_retains_recovery_copy(tmp_path, monkeypatch):
     """If replacement and the byte recovery both fail, the sole intact copy must survive."""
     slot = tmp_path / qt.SLOTS
     previous = b'{"used": 1, "pending": {"retained": "exact prior bytes"}}\n'
+    # LEAD NOTE 2026-12-09 (w2b fu2 r3, ruling 2): the original unowned fixture (primary used=2 only,
+    # no owner evidence) is refused, stays readable at used=2 and changes no bytes.
+    unowned = tmp_path / "unowned"
+    unowned.mkdir()
+    (unowned / qt.SLOTS).write_bytes(b'{"used": 2}')
+    before = {p.name: p.read_bytes() for p in unowned.iterdir()}
+    with pytest.raises(OSError, match="^question_recovery_refused$"):
+        qt._restore_slots(unowned / qt.SLOTS, previous)
+    assert qt.used(unowned) == 2
+    assert {p.name: p.read_bytes() for p in unowned.iterdir()} == before
+    # LEAD NOTE 2026-12-09 (w2b fu2 r3, ruling 2): seed authentic owner evidence through the real
+    # write path before replacing the primary with used=2 and arming the faults.
+    slot.write_bytes(previous)
+    qt._prepare_slots(slot, previous)
     slot.write_bytes(b'{"used": 2}')
     original_write, original_replace = Path.write_bytes, Path.replace
 

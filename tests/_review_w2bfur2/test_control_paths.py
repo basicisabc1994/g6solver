@@ -114,6 +114,23 @@ def test_partial_fallback_keeps_full_recovery_until_next_open(tmp_path, sink, mo
     slot = tmp_path / qt.SLOTS
     restore = slot.with_name(slot.name + ".restore")
     previous = b'{"used": 1, "pending": {"retained": "exact prior bytes"}}\n'
+    # LEAD NOTE 2026-12-09 (w2b fu2 r3, ruling 3): the original unowned fixture (primary used=2 only)
+    # is refused without creating or replacing any file.
+    unowned = tmp_path / "unowned"
+    unowned.mkdir()
+    (unowned / qt.SLOTS).write_bytes(b'{"used": 2}')
+
+    def files():
+        return {p.name: (p.read_bytes(), p.stat().st_ino, p.stat().st_mtime_ns) for p in unowned.iterdir()}
+
+    before = files()
+    with pytest.raises(OSError, match="^question_recovery_refused$"):
+        qt._restore_slots(unowned / qt.SLOTS, previous)
+    assert files() == before
+    # LEAD NOTE 2026-12-09 (w2b fu2 r3, ruling 3): seed authentic owner evidence through the real
+    # write path before writing used=2 and arming the existing fallback cuts.
+    slot.write_bytes(previous)
+    qt._prepare_slots(slot, previous)
     slot.write_bytes(b'{"used": 2}')
     original_write, original_replace = Path.write_bytes, Path.replace
 

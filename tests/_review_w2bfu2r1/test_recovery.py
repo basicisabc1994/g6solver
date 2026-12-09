@@ -141,10 +141,24 @@ def test_recovered_request_cannot_refund_next_workers_or_restore_consumed_pendin
     # Replay actual earlier retained bytes as a stale-copy control.
     slot.with_name(slot.name + ".restore").write_bytes(old_backup)
     slot.with_name(slot.name + ".intent").write_bytes(old_request)
+
+    # LEAD NOTE 2026-12-09 (w2b fu2 r3, ruling 1): the replayed attempt does not own the newer
+    # ledger, so recovery is refused read-only: the replayed intent, backup and state bytes stay.
+    def evidence():
+        return {p.name: p.read_bytes() for p in tmp_path.iterdir() if p.name.startswith(qt.SLOTS)}
+
+    replayed = evidence()
+    assert replayed[qt.SLOTS + ".intent"] == old_request
+    assert replayed[qt.SLOTS + ".restore"] == old_backup
+    assert qt.SLOTS + ".state" in replayed
     assert [qt.used(tmp_path) for _ in range(3)] == [2, 2, 2]
     assert slot.read_bytes() == newer and "pending" not in json.loads(newer)
     assert len([r for r in sink[1] if r.kind == "question_dispatch_cancelled"]) == 1
     assert len(respondent.calls) == 1
-    assert send(sink[0], tmp_path).ordinal == 3
-    assert send(sink[0], tmp_path).status == "cap_refused"
-    assert len(respondent.calls) == 2
+    assert evidence() == replayed
+    # LEAD NOTE 2026-12-09 (w2b fu2 r3, ruling 1): replaces the ordinal-3 send and fourth-send cap
+    # assertions. A new attempt cannot overwrite another owner's retained intent: it is refused as
+    # unavailable at the used ordinal, with unchanged evidence and no new transport call.
+    assert send(sink[0], tmp_path) == qt.Dispatch(status="unavailable", ordinal=2)
+    assert evidence() == replayed
+    assert len(respondent.calls) == 1
