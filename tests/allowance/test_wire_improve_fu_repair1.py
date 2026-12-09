@@ -2,10 +2,10 @@
 """Installer recovery through setup/doctor, with real process-death cuts.
 
 Breaks caught: unrecorded staging, unjournalled migration/removal, stale writers,
-and removal that treats an edited or unknown installation as its own bytes.
+and removal that owns anything beyond its evidenced installed statusLine.
 """
+import argparse
 from contextlib import redirect_stdout
-import hashlib
 import io
 import json
 import os
@@ -46,6 +46,12 @@ def install():
     return output.getvalue()
 
 
+def setup_args():
+    parser = argparse.ArgumentParser()
+    setup.add_arguments(parser)
+    return parser.parse_args([])
+
+
 def remove():
     return cli.main(["setup", "--remove-statusline"])
 
@@ -56,9 +62,7 @@ def legacy(target, original, *, known=True):
     target.write_bytes(wrapped["settings_line"].encode())
     saved = {"settings": str(target), "original": original["statusLine"]}
     if known:
-        # A historical receipt may retain the byte digest without the newer
-        # 'installed' status object. Unknown old receipts must fail closed.
-        saved["installed_digest"] = hashlib.sha256(target.read_bytes()).hexdigest()
+        saved["installed"] = json.loads(wrapped["settings_line"])["statusLine"]
     path = Path(os.environ["G6_HOME"]) / "setup" / "statusline.json"
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(json.dumps(saved).encode())
@@ -123,6 +127,8 @@ REMOVE_CUTS = ["remove_settings", "generation", "settings", "remove_receipt", "r
                "backup_delete", "remove_journal", "journal_delete"]
 
 
+@pytest.mark.parametrize("recovery", ["doctor", "setup"])
+@pytest.mark.parametrize("other_save", [False, True])
 @pytest.mark.parametrize("edge", ["before", "after"])
 @pytest.mark.parametrize("operation,cut", [
     *[("install", cut) for cut in INSTALL_CUTS],
@@ -130,7 +136,7 @@ REMOVE_CUTS = ["remove_settings", "generation", "settings", "remove_receipt", "r
     *[("remove", cut) for cut in REMOVE_CUTS],
     *[("rollback", cut) for cut in ["rollback_settings", "remove_receipt", "remove_backup", "remove_journal"]],
 ])
-def test_crash_every_step_then_doctor_and_remove(operation, cut, edge, capsys):
+def test_crash_every_step_then_doctor_and_remove(operation, cut, edge, other_save, recovery, capsys):
     target, original = settings()
     if operation == "migration":
         legacy(target, original)
@@ -140,15 +146,23 @@ def test_crash_every_step_then_doctor_and_remove(operation, cut, edge, capsys):
     child = subprocess.run([sys.executable, "-X", "utf8", "-c", CHILD], env=env,
                            capture_output=True, text=True, timeout=40)
     assert child.returncode == 77, child.stdout + child.stderr
+    if other_save:
+        current = json.loads(target.read_bytes())
+        current.update(theme="saved after crash", permissions={"allow": ["Read"]}, extra=True)
+        target.write_bytes(json.dumps(current).encode())
     capsys.readouterr()
-    cli.main(["doctor", "--json"])
-    checks = json.loads(capsys.readouterr().out)["checks"]
-    assert next(c for c in checks if c["name"] == "status line")["status"] == "ok"
+    if recovery == "doctor":
+        cli.main(["doctor", "--json"])
+        checks = json.loads(capsys.readouterr().out)["checks"]
+        assert next(c for c in checks if c["name"] == "status line")["status"] == "ok"
+    else:
+        assert setup.main(setup_args(), ask=lambda _: "no", say=lambda _: None) == 0
     assert not list(target.parent.glob(".g6-settings-*")), "doctor left a staging file"
     value = json.loads(target.read_bytes())
-    assert value == original or "g6._allowance.statusline" in value["statusLine"]["command"]
+    assert value["statusLine"] == original["statusLine"] or "g6._allowance.statusline" in value["statusLine"]["command"]
     assert remove() == 0
-    assert json.loads(target.read_bytes()) == original
+    expected = {**original, "theme": "saved after crash", "permissions": {"allow": ["Read"]}, "extra": True} if other_save else original
+    assert json.loads(target.read_bytes()) == expected
     record, _ = setup._statusline_record(target)
     backup, journal = setup._statusline_files(target)
     assert not any(p.exists() for p in [record, backup, journal,
@@ -234,7 +248,7 @@ def test_refused_cli_removal_preserves_crash_staging_and_receipts():
                            capture_output=True, text=True, timeout=40)
     assert child.returncode == 77, child.stdout + child.stderr
     assert list(target.parent.glob(".g6-settings-*")), "the real crash must leave staging for this check"
-    target.write_bytes(json.dumps({**original, "theme": "saved after crash"}).encode())
+    target.write_bytes(json.dumps({**original, "statusLine": {"type": "command", "command": "echo user after crash"}}).encode())
     config_before = {p.name: p.read_bytes() for p in target.parent.iterdir()}
     home_before = state_bytes()
     assert remove() == 2
@@ -242,27 +256,109 @@ def test_refused_cli_removal_preserves_crash_staging_and_receipts():
     assert state_bytes() == home_before
 
 
-@pytest.mark.parametrize("receipt", ["keyed", "legacy", "legacy_unknown"])
-@pytest.mark.parametrize("edit", ["command", "padding", "theme", "whitespace", "none"])
-def test_removal_refuses_changed_or_unknown_bytes_and_removes_nothing(receipt, edit):
+REFUSED = "G6_E_STATUSLINE_CHANGED"
+
+
+def operator_step(target):
+    return f"Edit statusLine in {target} by hand."
+
+
+@pytest.mark.parametrize("receipt", ["keyed", "legacy", "legacy_unknown", "legacy_digest_only"])
+@pytest.mark.parametrize("edit", ["command", "padding", "missing", "theme", "other_keys", "whitespace", "none"])
+def test_removal_compares_only_evidenced_statusline(receipt, edit, capsys):
     target, original = settings()
     if receipt == "keyed":
         install()
     else:
-        legacy(target, original, known=receipt != "legacy_unknown")
-    if edit == "none" and receipt != "legacy_unknown":
-        assert remove() == 0
-        return
+        path = legacy(target, original, known=receipt == "legacy")
+        if receipt == "legacy_digest_only":
+            import hashlib
+            saved = json.loads(path.read_bytes())
+            saved["installed_digest"] = hashlib.sha256(target.read_bytes()).hexdigest()
+            path.write_bytes(json.dumps(saved).encode())
     value = json.loads(target.read_bytes())
     if edit == "command":
         value["statusLine"]["command"] += " --profile=edited"
     elif edit == "padding":
         value["statusLine"]["padding"] = 7
+    elif edit == "missing":
+        del value["statusLine"]
     elif edit == "theme":
         value["theme"] = "light"
+    elif edit == "other_keys":
+        value.update(theme="light", permissions={"allow": ["Read"]}, extra=True)
     if edit != "none":
         target.write_bytes(json.dumps(value, indent=4 if edit == "whitespace" else None).encode())
     before, state = target.read_bytes(), state_bytes()
+    capsys.readouterr()
+    refused = edit in ("command", "padding", "missing") or receipt in ("legacy_unknown", "legacy_digest_only")
+    assert remove() == (2 if refused else 0)
+    output = capsys.readouterr().out
+    if refused:
+        assert REFUSED in output
+        assert operator_step(target) in output
+        assert target.read_bytes() == before
+        assert state_bytes() == state, "refused removal mutated its receipts or journal"
+    else:
+        assert json.loads(target.read_bytes()) == {**value, "statusLine": original["statusLine"]}
+        assert "g6._allowance.statusline" not in json.loads(target.read_bytes())["statusLine"]["command"]
+
+
+@pytest.mark.parametrize("receipt", ["keyed", "legacy_unknown"])
+def test_doctor_reports_same_refusal_and_operator_step(receipt, capsys):
+    target, original = settings()
+    if receipt == "keyed":
+        install()
+        value = json.loads(target.read_bytes())
+        value["statusLine"]["command"] += " --profile=edited"
+        target.write_bytes(json.dumps(value).encode())
+    else:
+        legacy(target, original, known=False)
+    record, _ = setup._statusline_record(target)
+    backup, journal = setup._statusline_files(target)
+    tracked = [record, backup, journal, Path(os.environ["G6_HOME"]) / "setup/statusline.json"]
+    before = target.read_bytes(), {str(p): p.read_bytes() for p in tracked if p.exists()}
+    capsys.readouterr()
+    cli.main(["doctor", "--json"])
+    checks = json.loads(capsys.readouterr().out)["checks"]
+    check = next(c for c in checks if c["name"] == "status line")
+    assert check["status"] == "warn"
+    assert REFUSED in check["detail"]
+    assert check["fix"] == operator_step(target)
+    assert remove() == 2
+    output = capsys.readouterr().out
+    assert REFUSED in output and operator_step(target) in output
+    assert (target.read_bytes(), {str(p): p.read_bytes() for p in tracked if p.exists()}) == before
+
+
+@pytest.mark.parametrize("recovery", ["doctor", "setup"])
+@pytest.mark.parametrize("edge", ["before", "after"])
+def test_crash_then_statusline_save_preserves_journal_and_refuses(recovery, edge, capsys):
+    target, _ = settings()
+    child = subprocess.run([sys.executable, "-X", "utf8", "-c", CHILD],
+                           env={**os.environ, "G6_TEST_CUT": f"settings:{edge}:install"},
+                           capture_output=True, text=True, timeout=40)
+    assert child.returncode == 77, child.stdout + child.stderr
+    value = json.loads(target.read_bytes())
+    value["statusLine"] = {"type": "command", "command": "echo saved after crash"}
+    target.write_bytes(json.dumps(value).encode())
+    before, state = target.read_bytes(), state_bytes()
+    capsys.readouterr()
+    if recovery == "doctor":
+        cli.main(["doctor", "--json"])
+        check = next(c for c in json.loads(capsys.readouterr().out)["checks"] if c["name"] == "status line")
+        assert check["status"] == "warn" and REFUSED in check["detail"]
+        assert check["fix"] == operator_step(target)
+    else:
+        messages = []
+        assert setup.main(setup_args(), say=messages.append) == 2
+        assert REFUSED in " ".join(messages) and operator_step(target) in " ".join(messages)
+    record, _ = setup._statusline_record(target)
+    _, journal = setup._statusline_files(target)
+    assert journal.exists()
+    # Doctor has unrelated durable checks; all installer state must remain byte-identical.
+    assert all((Path(os.environ["G6_HOME"]) / name).read_bytes() == data for name, data in state.items())
+    state = state_bytes()
     assert remove() == 2
     assert target.read_bytes() == before
-    assert state_bytes() == state, "refused removal mutated its receipts or journal"
+    assert state_bytes() == state

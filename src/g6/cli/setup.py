@@ -121,7 +121,7 @@ STEPS: tuple[Callable[[argparse.Namespace, Ask, Say], int], ...] = (isolation,)
 
 def main(args: argparse.Namespace, *, ask: Ask = input, say: Say = print) -> int:
     if getattr(args, "remove_statusline", False):
-        # Removal must preflight bytes before recovery can delete any staging.
+        # Removal must preflight statusLine before recovery can delete staging.
         return remove_statusline(say)
     if not recover_statusline(say):
         return 2
@@ -316,32 +316,43 @@ def _statusline_saved(target):
             or not isinstance(saved.get("original"), dict)):
         raise ValueError("the receipt does not belong to this settings file")
     saved = {**saved, "settings": settings}
-    # Old keyed receipts can borrow byte evidence only from their own journal.
-    # A wrapper-shaped current command is never evidence of installed bytes.
-    if "installed_digest" not in saved:
-        _, journal = _statusline_files(target)
-        if source == record and journal.exists():
-            entry = json.loads(journal.read_bytes())
-            if (isinstance(entry, dict) and entry.get("settings") == settings
-                    and entry.get("installed") == saved.get("installed")
-                    and entry.get("installed_digest")):
-                saved["installed_digest"] = entry["installed_digest"]
     return record, saved, source == legacy
 
 
-def _statusline_matches(target, saved):
-    import re
+STATUSLINE_CHANGED = "G6_E_STATUSLINE_CHANGED"
 
-    digest = saved.get("installed_digest")
+
+def _statusline_operator_step(target):
+    return f"Edit statusLine in {target} by hand."
+
+
+def _statusline_changed(target):
+    return ValueError(f"{STATUSLINE_CHANGED}: statusLine changed or the installed statusLine is unknown; "
+                      f"G6 kept the settings, receipts and journal. {_statusline_operator_step(target)}")
+
+
+def _statusline_config(target, seen):
+    import json
+
+    try:
+        value = json.loads(seen[2].decode("utf-8-sig")) if seen else None
+    except (ValueError, UnicodeError):
+        raise _statusline_changed(target) from None
+    if not isinstance(value, dict):
+        raise _statusline_changed(target)
+    return value
+
+
+def _statusline_matches(target, saved):
     seen = _read(target)
-    if (not isinstance(digest, str) or not re.fullmatch("[0-9a-f]{64}", digest)
-            or seen is None or _bytes_digest(seen[2]) != digest):
-        raise ValueError("settings bytes changed or the installed bytes are unknown; G6 left everything unchanged")
+    current = _statusline_config(target, seen)
+    if not isinstance(saved.get("installed"), dict) or current.get("statusLine") != saved["installed"]:
+        raise _statusline_changed(target)
     return seen
 
 
 def _statusline_receipt(target):
-    """Migrate only a matching, byte-evidenced legacy receipt, under the installer lock."""
+    """Migrate only a receipt with matching installed statusLine evidence, under the lock."""
     import json
 
     record, saved, legacy = _statusline_saved(target)
@@ -350,7 +361,7 @@ def _statusline_receipt(target):
         config = json.loads(seen[2].decode("utf-8-sig"))
         restored = {**config, "statusLine": saved["original"]}
         entry = _statusline_begin(target, operation="migration", state="migrate_receipt", receipt=saved,
-                                  installed_digest=saved["installed_digest"],
+                                  installed=saved["installed"], installed_digest=_bytes_digest(seen[2]),
                                   before_digest=_bytes_digest(_json_bytes(restored)),
                                   before_data=_statusline_encoded(_json_bytes(restored)))
         _statusline_finish_migration(target, entry)
@@ -402,25 +413,74 @@ def _statusline_before(target, entry):
     return data
 
 
-def _recover_statusline_locked(target, say):
+def _statusline_transaction(target, entry):
+    """Classify only the owned entry; digests still authenticate the saved backup."""
     import json
 
-    record, settings = _statusline_record(target)
-    _, journal = _statusline_files(target)
-    if not journal.exists():
-        return True
-    entry = json.loads(journal.read_bytes())
+    _, settings = _statusline_record(target)
     states = {"prepared", "allowances", "stage", "ready", "receipt", "installed", "migrate_receipt",
               "migrate_legacy", "remove_settings", "rollback_settings", "remove_receipt", "remove_backup",
               "remove_journal"}
     if (not isinstance(entry, dict) or entry.get("settings") != settings or entry.get("state") not in states):
         raise ValueError("the status-line journal is invalid")
     seen = _read(target)
-    digest = _bytes_digest(seen[2]) if seen else None
-    if seen is None or digest not in (entry.get("installed_digest"), entry.get("before_digest")):
-        if entry.get("staging"):
+    current = _statusline_config(target, seen)
+    before = json.loads(_statusline_before(target, entry).decode("utf-8-sig"))
+    if not isinstance(before, dict) or not isinstance(before.get("statusLine"), dict):
+        raise ValueError("the status-line backup has no original command")
+    installed = entry.get("installed", entry.get("receipt", {}).get("installed"))
+    # Repair 1 removal journals predate the explicit installed entry. Their
+    # surviving receipt is evidence; a current wrapper or digest alone is not.
+    if installed is None and entry.get("operation") == "remove":
+        try:
+            _, saved, _ = _statusline_saved(target)
+            installed = saved.get("installed")
+        except FileNotFoundError:
+            pass
+    at_installed = isinstance(installed, dict) and current.get("statusLine") == installed
+    at_before = current.get("statusLine") == before["statusLine"]
+    retiring = entry["state"] in ("remove_receipt", "remove_backup", "remove_journal")
+    before_allowed = (retiring or entry.get("operation") in ("remove", "rollback")
+                      or entry["state"] in ("prepared", "allowances", "stage", "ready"))
+    if (retiring and not at_before) or not (at_installed or (at_before and before_allowed)):
+        raise _statusline_changed(target)
+    return seen, current, before, at_installed, at_before
+
+
+def _statusline_check_receipt(target):
+    """Doctor also diagnoses receipts with no journal, without migrating them."""
+    import json
+    from pathlib import Path
+    from g6.core.storage import state_path
+
+    record, settings = _statusline_record(target)
+    legacy = state_path("setup", "statusline.json")
+    if not record.exists():
+        if not legacy.exists():
+            return
+        saved = json.loads(legacy.read_bytes())
+        if (isinstance(saved, dict) and isinstance(saved.get("settings"), str)
+                and os.path.normcase(str(Path(saved["settings"]).resolve())) != settings):
+            return
+    _, saved, _ = _statusline_saved(target)
+    _statusline_matches(target, saved)
+
+
+def _recover_statusline_locked(target, say):
+    import json
+
+    record, settings = _statusline_record(target)
+    _, journal = _statusline_files(target)
+    if not journal.exists():
+        _statusline_check_receipt(target)
+        return True
+    entry = json.loads(journal.read_bytes())
+    try:
+        seen, current, before, at_installed, at_before = _statusline_transaction(target, entry)
+    except ValueError:
+        if isinstance(entry, dict) and entry.get("staging"):
             _statusline_stage(target, entry).unlink(missing_ok=True)
-        raise ValueError("settings changed since installation; recovery left them and the receipt unchanged")
+        raise
     # A crash immediately after the first intent may precede its epoch write.
     # Preserve that generation before any retirement can erase its journal.
     if entry.get("generation"):
@@ -430,23 +490,26 @@ def _recover_statusline_locked(target, say):
     removing = entry.get("operation") in ("remove", "rollback")
     if entry["state"] in ("remove_receipt", "remove_backup", "remove_journal"):
         # A completed rollback can be retired even if it never replaced settings.
-        if digest != entry.get("before_digest"):
-            raise ValueError("settings changed during transaction retirement")
         _statusline_clean(target, entry)
         return True
     if removing:
-        if digest not in (entry.get("installed_digest"), entry.get("before_digest")):
-            raise ValueError("settings changed during removal; recovery left them unchanged")
-        if digest != entry.get("before_digest"):
-            data = _statusline_before(target, entry)
+        if not at_before:
             state = "rollback_settings" if entry["operation"] == "rollback" else "remove_settings"
             _statusline_step(target, entry, state)
             stage = _statusline_stage(target, entry)
             stage.unlink(missing_ok=True)
-            _write_bytes(target, data, expected=seen, staging=stage)
+            # Merge the current non-owned keys immediately before replacement.
+            # _write_bytes retains F1's final identity/byte/mode comparison.
+            seen, current, before, _, at_before = _statusline_transaction(target, entry)
+            if not at_before:
+                restored = {**current, "statusLine": before["statusLine"]}
+                data = _statusline_before(target, entry)
+                if restored != before:
+                    data = _json_bytes(restored)
+                _write_bytes(target, data, expected=seen, staging=stage)
         _statusline_clean(target, entry)
         return True
-    if digest == entry.get("installed_digest"):
+    if at_installed:
         if entry.get("operation") == "migration":
             if entry["state"] != "installed":
                 _statusline_finish_migration(target, entry)
@@ -462,19 +525,21 @@ def _recover_statusline_locked(target, say):
         if entry.get("staging"):
             _statusline_stage(target, entry).unlink(missing_ok=True)
         return True
-    if digest == entry.get("before_digest"):
+    if at_before:
         _statusline_clean(target, entry)
         return True
-    raise ValueError("the status-line journal has no matching settings digest")
+    raise _statusline_changed(target)
 
 
 def recover_statusline(say: Say) -> bool:
     """Doctor and setup share recovery, serialized with installs and removals."""
     from g6.cli._statusline_lock import settings_lock
+    from g6.core.storage import state_path
 
     target = _claude_settings()
     # A read-only no-op needs no lock file or new G6_HOME directory.
-    if not _statusline_files(target)[1].exists():
+    if not any(p.exists() for p in (_statusline_record(target)[0], _statusline_files(target)[1],
+                                   state_path("setup", "statusline.json"))):
         return True
     try:
         with settings_lock(target):
@@ -579,7 +644,7 @@ def statusline(args, ask: Ask, say: Say) -> None:
 
 
 def remove_statusline(say: Say) -> int:
-    """Refuse unknown/different installed bytes before any migration or deletion."""
+    """Remove the evidenced G6 statusLine, preserving every current non-owned key."""
     import json
     from g6.cli._statusline_lock import settings_lock
 
@@ -590,12 +655,9 @@ def remove_statusline(say: Say) -> int:
             _, journal = _statusline_files(target)
             if journal.exists():
                 entry = json.loads(journal.read_bytes())
-                if not isinstance(entry, dict):
-                    raise ValueError("the status-line journal is invalid")
-                seen = _read(target)
-                digest = _bytes_digest(seen[2]) if seen else None
-                if digest not in (entry.get("before_digest"), entry.get("installed_digest")):
-                    raise ValueError("settings bytes changed; G6 left everything unchanged")
+                _statusline_transaction(target, entry)
+            else:
+                _statusline_check_receipt(target)
             _recover_statusline_locked(target, say)
             try:
                 _, saved, _ = _statusline_saved(target)
@@ -604,20 +666,16 @@ def remove_statusline(say: Say) -> int:
                 current = json.loads(seen[2].decode("utf-8-sig")) if seen else {}
                 status = current.get("statusLine", {}) if isinstance(current, dict) else {}
                 if "g6._allowance.statusline" in str(status):
-                    raise ValueError("the installed bytes are unknown; G6 left everything unchanged")
+                    raise _statusline_changed(target)
                 say("Status line: no G6 observer is installed for this settings file.")
                 return 0
-            seen = _statusline_matches(target, saved)
             _, saved = _statusline_receipt(target)
+            seen = _statusline_matches(target, saved)
             current = json.loads(seen[2].decode("utf-8-sig"))
             restored = _json_bytes({**current, "statusLine": saved["original"]})
-            # Use the exact original bytes when the installer kept them.
-            if journal.exists():
-                old = json.loads(journal.read_bytes())
-                restored = _statusline_before(target, old)
             entry = _statusline_begin(target, operation="remove", state="remove_settings",
                                       before_digest=_bytes_digest(restored), before_data=_statusline_encoded(restored),
-                                      installed_digest=saved["installed_digest"])
+                                      installed=saved["installed"], installed_digest=_bytes_digest(seen[2]))
             _recover_statusline_locked(target, say)
     except (_LeftAlone, ValueError, KeyError, OSError, TypeError) as why:
         say(f"Status line: nothing was changed ({why}).")
