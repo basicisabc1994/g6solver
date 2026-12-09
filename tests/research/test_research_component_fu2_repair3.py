@@ -236,7 +236,15 @@ def test_home_links_are_checked_before_resolve(home, monkeypatch, kind, position
         import _winapi
         _winapi.CreateJunction(str(safe), str(home))
     else:
-        home.symlink_to(safe, target_is_directory=True)
+        # LEAD NOTE 2026-12-09 (rescomp-fu2 repair 3, own tests): creating a real symlink needs a privilege this
+        # host may not hold. Skip only on WinError 1314; any other creation error still fails. The gate's symlink
+        # logic is covered without the privilege by test_unc_symlink_seen_by_gate_is_refused_before_resolve.
+        try:
+            home.symlink_to(safe, target_is_directory=True)
+        except OSError as failure:
+            if getattr(failure, "winerror", None) == 1314:
+                pytest.skip("symlink privilege not held (WinError 1314)")
+            raise
     configured = home / "child" if position == "ancestor" else home
     monkeypatch.setenv("G6_HOME", str(configured))
     readlink, resolve = os.readlink, Path.resolve
@@ -269,3 +277,49 @@ def test_home_links_are_checked_before_resolve(home, monkeypatch, kind, position
             os.rmdir(home)
         else:
             home.unlink()
+
+
+# LEAD NOTE 2026-12-09 (rescomp-fu2 repair 3, own tests): a logic-level stand-in for the real symlink variants,
+# which need a privilege the host may not hold. os.lstat/os.readlink, the names the gate in component.py uses,
+# report the home as a symlink whose target is a UNC path; the home must be refused with the masked, stable
+# storage refusal before any resolve (the resolve stand-in records zero calls), at the gate and at the MCP door.
+def test_unc_symlink_seen_by_gate_is_refused_before_resolve(home, monkeypatch):
+    import stat
+    from g6.research import component
+
+    unc = r"\\repair3-private.invalid\share\private"
+    lstat, readlink = component.os.lstat, component.os.readlink
+    inspected, resolved = [], []
+
+    def linked(path, *args, **kwargs):
+        if Path(os.fspath(path)) == home:
+            inspected.append("lstat")
+            return os.stat_result((stat.S_IFLNK | 0o777, 0, 0, 1, 0, 0, 0, 0, 0, 0))
+        return lstat(path, *args, **kwargs)
+
+    def read(path, *args, **kwargs):
+        if Path(os.fspath(path)) == home:
+            inspected.append("readlink")
+            return unc
+        return readlink(path, *args, **kwargs)
+
+    def resolve(path, *args, **kwargs):
+        resolved.append(str(path))
+        raise AssertionError("the gate reached resolve")
+
+    with monkeypatch.context() as fault:
+        fault.setattr(component.os, "lstat", linked)
+        fault.setattr(component.os, "readlink", read)
+        fault.setattr(Path, "resolve", resolve)
+        with pytest.raises(component.PathRefused):
+            component._scratch_folder()
+        assert inspected == ["lstat", "readlink"] and resolved == []
+        reply = invoke("mcp")
+    assert inspected == ["lstat", "readlink"] * 2 and resolved == []
+    assert not home.exists()
+    assert not reply["ok"], reply
+    for part in (reply, reply["result"]):
+        assert part["completion_state"] == "blocked-escalated"
+        assert part["warning_card"]["code"] == "G6_E_RESEARCH_INPUT_INVALID"
+        assert part["warning_card"]["message"].startswith("research scratch storage refused:")
+    assert "repair3-private" not in json.dumps(reply)
