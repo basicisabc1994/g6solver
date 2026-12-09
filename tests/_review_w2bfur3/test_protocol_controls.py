@@ -197,6 +197,8 @@ def test_started_worker_spends_slot_and_is_never_cancelled(tmp_path, sink, monke
         assert len([r for r in sink[1] if r.kind == "question_received"]) == 1
         assert not [r for r in sink[1] if r.kind == "question_dispatch_cancelled"]
         # LEAD NOTE 2026-12-09 (w2b fu3 r1, ruling B): record_id is the SHA-256 of the initial (absent, so empty) primary bytes.
-        assert json.loads((tmp_path / qt.SLOTS).read_bytes()) == {"used": 1, "record_id": hashlib.sha256(b"").hexdigest()}
+        # LEAD NOTE 2026-12-09 (w2b fu3 r2, ruling 1): the primary records its transaction generation; exactly 1 here.
+        assert json.loads((tmp_path / qt.SLOTS).read_bytes()) == {"used": 1, "record_id": hashlib.sha256(b"").hexdigest(),
+                                                                  "generation": 1}
     finally:
         release.set()

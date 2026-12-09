@@ -74,6 +74,8 @@ def test_cleanup_fault_is_armed_at_the_right_phase(tmp_path, sink, monkeypatch, 
         # LEAD NOTE 2026-12-09 (w2b fu3 r1, ruling B): the primary also records its record_id, the SHA-256 of
         # the initial legacy primary bytes; every original key and value is kept.
         ledger["record_id"] = hashlib.sha256(OLD).hexdigest()
+        # LEAD NOTE 2026-12-09 (w2b fu3 r2, ruling 1): the primary records its transaction generation; exactly 1 here.
+        ledger["generation"] = 1
         assert json.loads(slot.read_bytes()) == ledger
         assert not [r for r in sink[1] if r.kind == "question_dispatch_cancelled"]
 
