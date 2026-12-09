@@ -313,7 +313,8 @@ def _statusline_saved(target):
     saved = json.loads(source.read_text(encoding="utf-8"))
     if (not isinstance(saved, dict) or not isinstance(saved.get("settings"), str)
             or os.path.normcase(str(Path(saved["settings"]).resolve())) != settings
-            or not isinstance(saved.get("original"), dict)):
+            or "original" not in saved
+            or (saved["original"] is not None and not isinstance(saved["original"], dict))):
         raise ValueError("the receipt does not belong to this settings file")
     saved = {**saved, "settings": settings}
     return record, saved, source == legacy
@@ -346,9 +347,25 @@ def _statusline_config(target, seen):
 def _statusline_matches(target, saved):
     seen = _read(target)
     current = _statusline_config(target, seen)
-    if not isinstance(saved.get("installed"), dict) or current.get("statusLine") != saved["installed"]:
+    if (not isinstance(saved.get("installed"), dict)
+            or not (current.get("statusLine") == saved["installed"]
+                    or _statusline_at_original(current, saved["original"]))):
         raise _statusline_changed(target)
     return seen
+
+
+def _statusline_at_original(current, original):
+    # An explicit null in the receipt records an originally absent key.
+    return "statusLine" not in current if original is None else current.get("statusLine") == original
+
+
+def _statusline_restore(current, original):
+    restored = dict(current)
+    if original is None:
+        restored.pop("statusLine", None)
+    else:
+        restored["statusLine"] = original
+    return restored
 
 
 def _statusline_receipt(target):
@@ -359,7 +376,7 @@ def _statusline_receipt(target):
     seen = _statusline_matches(target, saved)
     if legacy:
         config = json.loads(seen[2].decode("utf-8-sig"))
-        restored = {**config, "statusLine": saved["original"]}
+        restored = _statusline_restore(config, saved["original"])
         entry = _statusline_begin(target, operation="migration", state="migrate_receipt", receipt=saved,
                                   installed=saved["installed"], installed_digest=_bytes_digest(seen[2]),
                                   before_digest=_bytes_digest(_json_bytes(restored)),
@@ -393,12 +410,26 @@ def _statusline_finish_migration(target, entry):
 
 def _statusline_clean(target, entry):
     """Idempotent retirement; every delete has a durable preceding intent."""
+    import json
+    from pathlib import Path
+    from g6.core.storage import state_path
+
     record, _ = _statusline_record(target)
     backup, journal = _statusline_files(target)
     _statusline_step(target, entry, "remove_receipt")
     if entry.get("staging"):
         _statusline_stage(target, entry).unlink(missing_ok=True)
     record.unlink(missing_ok=True)
+    if entry.get("receipt") is not None:
+        legacy = state_path("setup", "statusline.json")
+        if legacy.exists():
+            old = json.loads(legacy.read_bytes())
+            if (not isinstance(old, dict) or not isinstance(old.get("settings"), str)):
+                raise ValueError("the legacy receipt changed during retirement")
+            if os.path.normcase(str(Path(old["settings"]).resolve())) == entry["settings"]:
+                if {**old, "settings": entry["settings"]} != entry["receipt"]:
+                    raise ValueError("the legacy receipt changed during retirement")
+                legacy.unlink()
     _statusline_step(target, entry, "remove_backup")
     backup.unlink(missing_ok=True)
     _statusline_step(target, entry, "remove_journal")
@@ -426,7 +457,8 @@ def _statusline_transaction(target, entry):
     seen = _read(target)
     current = _statusline_config(target, seen)
     before = json.loads(_statusline_before(target, entry).decode("utf-8-sig"))
-    if not isinstance(before, dict) or not isinstance(before.get("statusLine"), dict):
+    if (not isinstance(before, dict)
+            or ("statusLine" in before and not isinstance(before["statusLine"], dict))):
         raise ValueError("the status-line backup has no original command")
     installed = entry.get("installed", entry.get("receipt", {}).get("installed"))
     # Repair 1 removal journals predate the explicit installed entry. Their
@@ -438,17 +470,18 @@ def _statusline_transaction(target, entry):
         except FileNotFoundError:
             pass
     at_installed = isinstance(installed, dict) and current.get("statusLine") == installed
-    at_before = current.get("statusLine") == before["statusLine"]
+    at_before = _statusline_at_original(current, before.get("statusLine"))
     retiring = entry["state"] in ("remove_receipt", "remove_backup", "remove_journal")
     before_allowed = (retiring or entry.get("operation") in ("remove", "rollback")
-                      or entry["state"] in ("prepared", "allowances", "stage", "ready"))
+                      or entry["state"] in ("prepared", "allowances", "stage", "ready")
+                      or isinstance(installed, dict))
     if (retiring and not at_before) or not (at_installed or (at_before and before_allowed)):
         raise _statusline_changed(target)
     return seen, current, before, at_installed, at_before
 
 
 def _statusline_check_receipt(target):
-    """Doctor also diagnoses receipts with no journal, without migrating them."""
+    """Validate a receipt without a journal and return its evidenced snapshot."""
     import json
     from pathlib import Path
     from g6.core.storage import state_path
@@ -463,7 +496,7 @@ def _statusline_check_receipt(target):
                 and os.path.normcase(str(Path(saved["settings"]).resolve())) != settings):
             return
     _, saved, _ = _statusline_saved(target)
-    _statusline_matches(target, saved)
+    return saved, _statusline_matches(target, saved)
 
 
 def _recover_statusline_locked(target, say):
@@ -472,7 +505,16 @@ def _recover_statusline_locked(target, say):
     record, settings = _statusline_record(target)
     _, journal = _statusline_files(target)
     if not journal.exists():
-        _statusline_check_receipt(target)
+        checked = _statusline_check_receipt(target)
+        if checked is not None:
+            saved, seen = checked
+            current = _statusline_config(target, seen)
+            if _statusline_at_original(current, saved["original"]):
+                entry = _statusline_begin(target, operation="remove", state="remove_receipt", receipt=saved,
+                                          installed=saved["installed"], installed_digest=_bytes_digest(seen[2]),
+                                          before_data=_statusline_encoded(seen[2]), before_digest=_bytes_digest(seen[2]))
+                _statusline_clean(target, entry)
+                say(f"Status line: already removed from {target}; G6 retired its installation records.")
         return True
     entry = json.loads(journal.read_bytes())
     try:
@@ -487,11 +529,11 @@ def _recover_statusline_locked(target, say):
         epoch = record.with_suffix(".generation")
         if not epoch.exists() or json.loads(epoch.read_bytes()) != entry["generation"]:
             _write_json(epoch, entry["generation"])
-    removing = entry.get("operation") in ("remove", "rollback")
-    if entry["state"] in ("remove_receipt", "remove_backup", "remove_journal"):
-        # A completed rollback can be retired even if it never replaced settings.
+    if at_before:
         _statusline_clean(target, entry)
+        say(f"Status line: already removed from {target}; G6 retired its installation records.")
         return True
+    removing = entry.get("operation") in ("remove", "rollback")
     if removing:
         if not at_before:
             state = "rollback_settings" if entry["operation"] == "rollback" else "remove_settings"
@@ -502,7 +544,7 @@ def _recover_statusline_locked(target, say):
             # _write_bytes retains F1's final identity/byte/mode comparison.
             seen, current, before, _, at_before = _statusline_transaction(target, entry)
             if not at_before:
-                restored = {**current, "statusLine": before["statusLine"]}
+                restored = _statusline_restore(current, before.get("statusLine"))
                 data = _statusline_before(target, entry)
                 if restored != before:
                     data = _json_bytes(restored)
@@ -515,7 +557,7 @@ def _recover_statusline_locked(target, say):
                 _statusline_finish_migration(target, entry)
         else:
             original = json.loads(_statusline_before(target, entry).decode("utf-8-sig"))
-            saved = {"settings": settings, "original": original["statusLine"], "installed": entry["installed"],
+            saved = {"settings": settings, "original": original.get("statusLine"), "installed": entry["installed"],
                      "installed_digest": entry["installed_digest"]}
             if not record.exists() or json.loads(record.read_bytes()) != saved:
                 _statusline_step(target, entry, "receipt")
@@ -524,9 +566,6 @@ def _recover_statusline_locked(target, say):
                 _statusline_step(target, entry, "installed")
         if entry.get("staging"):
             _statusline_stage(target, entry).unlink(missing_ok=True)
-        return True
-    if at_before:
-        _statusline_clean(target, entry)
         return True
     raise _statusline_changed(target)
 
@@ -672,7 +711,7 @@ def remove_statusline(say: Say) -> int:
             _, saved = _statusline_receipt(target)
             seen = _statusline_matches(target, saved)
             current = json.loads(seen[2].decode("utf-8-sig"))
-            restored = _json_bytes({**current, "statusLine": saved["original"]})
+            restored = _json_bytes(_statusline_restore(current, saved["original"]))
             entry = _statusline_begin(target, operation="remove", state="remove_settings",
                                       before_digest=_bytes_digest(restored), before_data=_statusline_encoded(restored),
                                       installed=saved["installed"], installed_digest=_bytes_digest(seen[2]))

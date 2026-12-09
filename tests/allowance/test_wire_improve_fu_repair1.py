@@ -263,8 +263,129 @@ def operator_step(target):
     return f"Edit statusLine in {target} by hand."
 
 
+def receipt_with_original(target, original, original_present, receipt):
+    """Represent historical absence explicitly as original=null, never a missing field."""
+    import base64
+    import hashlib
+
+    install()
+    record, _ = setup._statusline_record(target)
+    backup, journal = setup._statusline_files(target)
+    saved = json.loads(record.read_bytes())
+    if not original_present:
+        saved["original"] = None
+        before = json.dumps({k: v for k, v in original.items() if k != "statusLine"}).encode()
+        backup.write_bytes(before)
+        entry = json.loads(journal.read_bytes())
+        entry.update(before_data=base64.b64encode(before).decode(), before_digest=hashlib.sha256(before).hexdigest())
+        journal.write_bytes(json.dumps(entry).encode())
+        record.write_bytes(json.dumps(saved).encode())
+    if receipt != "journal":
+        journal.unlink()
+    if receipt == "legacy":
+        path = Path(os.environ["G6_HOME"]) / "setup/statusline.json"
+        path.write_bytes(record.read_bytes())
+        record.unlink()
+
+
+def assert_retired(target):
+    record, _ = setup._statusline_record(target)
+    backup, journal = setup._statusline_files(target)
+    assert not any(p.exists() for p in (record, backup, journal,
+                                       Path(os.environ["G6_HOME"]) / "setup/statusline.json"))
+    assert not list(target.parent.glob(".g6-settings-*"))
+
+
+def test_statusline_refusal_is_registered_for_the_cli():
+    from g6.core import refusals
+
+    row = refusals.resolve(REFUSED)
+    assert row.declared and row.fix_by == "person"
+    assert refusals.LAYERS[REFUSED][1] == "cli"
+    assert "statusLine" in row.words
+
+
+@pytest.mark.parametrize("receipt", ["journal", "keyed", "legacy"])
+@pytest.mark.parametrize("original_present", [True, False])
+def test_removal_restores_receipted_original_or_deletes_absent_key(receipt, original_present):
+    target, original = settings()
+    receipt_with_original(target, original, original_present, receipt)
+    current = json.loads(target.read_bytes())
+    current.update(theme="new theme", permissions={"allow": ["Read"]}, extra=[1, 2])
+    target.write_bytes(json.dumps(current).encode())
+    assert remove() == 0
+    expected = {"theme": "new theme", "permissions": {"allow": ["Read"]}, "extra": [1, 2]}
+    if original_present:
+        expected["statusLine"] = {"type": "command", "command": "echo original", "padding": 0}
+    assert json.loads(target.read_bytes()) == expected
+    assert_retired(target)
+
+
+@pytest.mark.parametrize("recovery", ["remove", "doctor", "setup"])
+@pytest.mark.parametrize("receipt", ["journal", "keyed", "legacy"])
+@pytest.mark.parametrize("original_present", [True, False])
+def test_already_removed_retires_without_writing_settings(receipt, original_present, recovery, capsys, monkeypatch):
+    target, original = settings()
+    receipt_with_original(target, original, original_present, receipt)
+    current = {"theme": "saved later", "other": {"keep": [1, 2]}}
+    if original_present:
+        current["statusLine"] = original["statusLine"]
+    target.write_bytes(json.dumps(current, indent=4).encode() + b"\n\n")
+    os.utime(target, ns=(1_700_000_000_000_000_000, 1_700_000_000_000_000_000))
+    before = target.read_bytes(), target.stat().st_mtime_ns
+    ordinary = setup._write_bytes
+
+    def keep_settings(path, *args, **kwargs):
+        assert path != target, "already-removed recovery must never write settings"
+        return ordinary(path, *args, **kwargs)
+
+    monkeypatch.setattr(setup, "_write_bytes", keep_settings)
+    capsys.readouterr()
+    if recovery == "remove":
+        assert remove() == 0
+        assert "already removed" in capsys.readouterr().out.lower()
+    elif recovery == "doctor":
+        cli.main(["doctor", "--json"])
+        check = next(c for c in json.loads(capsys.readouterr().out)["checks"] if c["name"] == "status line")
+        assert check["status"] == "ok"
+    else:
+        assert setup.main(setup_args(), ask=lambda _: "no", say=lambda _: None) == 0
+    assert (target.read_bytes(), target.stat().st_mtime_ns) == before
+    assert_retired(target)
+    cli.main(["doctor", "--json"])
+    check = next(c for c in json.loads(capsys.readouterr().out)["checks"] if c["name"] == "status line")
+    assert check["status"] == "ok" and not check["fix"]
+    assert remove() == 0
+    assert "no G6 observer is installed" in capsys.readouterr().out
+    assert (target.read_bytes(), target.stat().st_mtime_ns) == before
+
+
+@pytest.mark.parametrize("original_present", [True, False])
+@pytest.mark.parametrize("edge", ["before", "after"])
+@pytest.mark.parametrize("cut", ["remove_receipt", "record_delete", "remove_backup", "backup_delete",
+                                  "remove_journal", "journal_delete"])
+def test_already_removed_retirement_recovers_after_crash(original_present, edge, cut, capsys):
+    target, original = settings()
+    receipt_with_original(target, original, original_present, "journal")
+    current = {"theme": "keep after crash", "extra": True}
+    if original_present:
+        current["statusLine"] = original["statusLine"]
+    target.write_bytes(json.dumps(current).encode())
+    before = target.read_bytes(), target.stat().st_mtime_ns
+    child = subprocess.run([sys.executable, "-X", "utf8", "-c", CHILD],
+                           env={**os.environ, "G6_TEST_CUT": f"{cut}:{edge}:remove"},
+                           capture_output=True, text=True, timeout=40)
+    assert child.returncode == 77, child.stdout + child.stderr
+    capsys.readouterr()
+    cli.main(["doctor", "--json"])
+    check = next(c for c in json.loads(capsys.readouterr().out)["checks"] if c["name"] == "status line")
+    assert check["status"] == "ok"
+    assert (target.read_bytes(), target.stat().st_mtime_ns) == before
+    assert_retired(target)
+
+
 @pytest.mark.parametrize("receipt", ["keyed", "legacy", "legacy_unknown", "legacy_digest_only"])
-@pytest.mark.parametrize("edit", ["command", "padding", "missing", "theme", "other_keys", "whitespace", "none"])
+@pytest.mark.parametrize("edit", ["command", "padding", "missing", "original", "theme", "other_keys", "whitespace", "none"])
 def test_removal_compares_only_evidenced_statusline(receipt, edit, capsys):
     target, original = settings()
     if receipt == "keyed":
@@ -283,6 +404,8 @@ def test_removal_compares_only_evidenced_statusline(receipt, edit, capsys):
         value["statusLine"]["padding"] = 7
     elif edit == "missing":
         del value["statusLine"]
+    elif edit == "original":
+        value["statusLine"] = original["statusLine"]
     elif edit == "theme":
         value["theme"] = "light"
     elif edit == "other_keys":
@@ -302,9 +425,12 @@ def test_removal_compares_only_evidenced_statusline(receipt, edit, capsys):
     else:
         assert json.loads(target.read_bytes()) == {**value, "statusLine": original["statusLine"]}
         assert "g6._allowance.statusline" not in json.loads(target.read_bytes())["statusLine"]["command"]
+        if edit == "original":
+            assert "already removed" in output.lower()
+            assert target.read_bytes() == before
 
 
-@pytest.mark.parametrize("receipt", ["keyed", "legacy_unknown"])
+@pytest.mark.parametrize("receipt", ["keyed", "legacy_unknown", "legacy_digest_only"])
 def test_doctor_reports_same_refusal_and_operator_step(receipt, capsys):
     target, original = settings()
     if receipt == "keyed":
@@ -313,7 +439,12 @@ def test_doctor_reports_same_refusal_and_operator_step(receipt, capsys):
         value["statusLine"]["command"] += " --profile=edited"
         target.write_bytes(json.dumps(value).encode())
     else:
-        legacy(target, original, known=False)
+        path = legacy(target, original, known=False)
+        if receipt == "legacy_digest_only":
+            import hashlib
+            saved = json.loads(path.read_bytes())
+            saved["installed_digest"] = hashlib.sha256(target.read_bytes()).hexdigest()
+            path.write_bytes(json.dumps(saved).encode())
     record, _ = setup._statusline_record(target)
     backup, journal = setup._statusline_files(target)
     tracked = [record, backup, journal, Path(os.environ["G6_HOME"]) / "setup/statusline.json"]

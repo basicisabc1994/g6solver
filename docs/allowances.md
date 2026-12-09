@@ -104,7 +104,17 @@ print(json.dumps(rollback(current_config, saved_original_config), separators=(",
 Keep the original configuration separately. Apply only the previewed status-line property through the client's normal
 settings mechanism. Rollback restores that property's saved value and preserves unrelated current settings. Preview
 prints a complete JSON object so the exact property, padding and quoting can be inspected before applying it.
-No new G6 CLI command is added.
+`g6 setup --statusline` optionally installs the observer around an existing Claude Code status line.
+`g6 setup --remove-statusline` restores the exact original `statusLine` value recorded in the receipt, or deletes
+the key if the receipt records that it was absent. Current unrelated settings survive removal. If the original
+value is already restored (including an originally absent key that is still absent), removal writes nothing to
+`settings.json`: its bytes and modification time stay unchanged. G6 retires the receipt, journal and backup,
+reports "already removed", and a following `g6 doctor` check is clean.
+
+A changed `statusLine`, or a legacy receipt with only a digest and no installed value, is refused with the stable
+code `G6_E_STATUSLINE_CHANGED`. Setup and doctor both say `Edit statusLine in <settings path> by hand.`, naming
+the actual settings path. Receipts and journal remain available; editing other settings alone does not cause this
+refusal. A receipt's explicit `original: null` records an originally absent key; a missing `original` field is invalid.
 
 The wrapper starts the original command first and hands it the original stdin bytes exactly once. The command keeps
 the caller's own stdout and stderr, so its bytes arrive as it writes them, and its exit code is the wrapper's. Every
