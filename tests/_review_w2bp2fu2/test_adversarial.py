@@ -85,12 +85,45 @@ def test_exception_boundary(rig, monkeypatch, stage, end, reason):
 @pytest.mark.parametrize("exception", [KeyboardInterrupt, asyncio.CancelledError], ids=["interrupt", "cancel"])
 @pytest.mark.parametrize("end,reason", [(10.5, "unreadable"), (11., "deadline")], ids=["before", "exact"])
 def test_baseexception_is_classified(disk, monkeypatch, door, stage, exception, end, reason):
+    # LEAD NOTE 2026-12-09 (w2b-p2-fu review 2, precedence): a non-Exception BaseException outranks any Exception
+    # and re-raises; a person's stop request is never turned into a reply or classified, so R2-F1 is not a finding.
+    # The node keeps its id and fault injection and now asserts, on both doors: the stop re-raises as the same type;
+    # no trained claim or mode route (routing_policy, signal_calibration, mode_selected) is recorded; every stored
+    # byte outside the run's own workflow record (policy, calibration and allowance stores) is identical with the
+    # same listing; and the workflow record is complete: the run chain only gains whole lines, the opened entry is
+    # finished, and the only new files are the documented session index, its usage accounting and lock files.
+    root = disk.host.root
+    chain_path = disk.held.run_chain(disk.frame.boundary.task, disk.frame.boundary.run).path
+    workflow = chain_path.parents[3].relative_to(root).as_posix() + "/"
+    chain, session = chain_path.relative_to(root).as_posix(), workflow + "sessions/" + disk.frame.session_id
+
+    def stored():
+        return {p.relative_to(root).as_posix(): p.read_bytes() if p.is_file() else None
+                for p in sorted(root.rglob("*"))}
+
+    before, events_before = stored(), {e.event_id for e in disk.events()}
+    observations = len(disk.host.observations)
     inject_failure(disk.host, monkeypatch, stage, exception, end)
-    try:
-        reply = disk.invoke(door)
-    except BaseException as escaped:
-        pytest.fail(f"policy {stage} escaped as {type(escaped).__name__}; expected {reason}")
-    assert route(reply) == dict(router="cold_rule", mode="fast", reason=reason)
+    with pytest.raises(exception) as stopped:
+        disk.invoke(door)
+    assert type(stopped.value) is exception, f"policy {stage}: the {reason} stop changed type"
+    added = [e for e in disk.events() if e.event_id not in events_before]
+    assert not [e.kind for e in added if e.kind in ("mode_selected", "routing_policy", "signal_calibration")]
+    started = {e.event_id for e in added if e.kind == "entry_started"}
+    assert started and started == {e.data["start_event"] for e in added if e.kind == "entry_finished"}
+    assert len(disk.host.observations) == observations, "a stopped review must not evaluate"
+    assert trained_route._ROUTE.get() is None
+    after = stored()
+    outside = lambda tree: {k: v for k, v in tree.items() if not k.startswith(workflow)}  # noqa: E731
+    assert outside(after) == outside(before), "a store outside the run's record changed or gained a file"
+    assert [k for k in before if after.get(k, b"") != before[k] and k != chain] == []
+    assert after[chain].startswith(before[chain]) and after[chain].endswith(b"\n"), "run chain left half-written"
+    new = sorted(set(after) - set(before))
+    assert set(new) <= {workflow + "sessions", *(session + tail for tail in (
+        ".json", ".usage.json", ".json.lock", "writer.lock"))}, new
+    for name in (session + ".json", session + ".usage.json"):
+        if name in after:
+            json.loads(after[name])
 
 
 @pytest.mark.parametrize("fault", ["clock_raises", "clock_wrong_type"])
