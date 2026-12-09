@@ -33,6 +33,7 @@ from contextlib import ExitStack, contextmanager
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any, Literal
+from urllib.parse import unquote
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
@@ -179,31 +180,95 @@ _WITHHELD = "[withheld: possible private path]"
 # Conservatively include relative paths and drive-relative names. A separator
 # may be ordinary prose; withholding that field is safer than exposing a tail.
 _PATH_TEXT = re.compile(r"[\\/]|(?<!\w)[A-Za-z]:")
+_OUTBOUND_DEPTH = 64
+_OUTBOUND_ITEMS = 100_000
+_OUTBOUND_FIELD_CHARS = 100_000
+_OUTBOUND_CHARS = 2_000_000
+_DECODE_ROUNDS = 8
+
+
+def _outbound_text(value: str) -> str:
+    """Decode to a fixed point before masking; unfinished decoding is private."""
+    from g6.context.redact import mask_paths
+
+    fallback = _STORAGE_FALLBACK if value.startswith(_STORAGE_PREFIX) else _WITHHELD
+    if len(value) > _OUTBOUND_FIELD_CHARS:
+        return fallback
+    decoded = value
+    for _ in range(_DECODE_ROUNDS):
+        plain = unquote(decoded)
+        if plain == decoded:
+            break
+        decoded = plain
+    else:
+        return fallback
+    try:
+        masked = mask_paths(decoded)
+    except (OSError, ValueError, RuntimeError):
+        return fallback if value.startswith(_STORAGE_PREFIX) or _PATH_TEXT.search(decoded) else decoded
+    return fallback if _PATH_TEXT.search(masked) else masked
 
 
 def _outbound(value: Any) -> Any:
-    """The single privacy pass at the envelope exit, including nested keys.
+    """Iterative envelope privacy pass, bounded in depth, visits and text size.
 
-    The shared masker deliberately keeps tails below a masked root. Withhold
-    the whole field if path syntax remains. Home/temp lookup failures must not
-    break the envelope: path-free text can stay, possible paths cannot.
+    Over-budget subtrees are withheld without traversing them. Tuple values
+    become JSON arrays. Changed keys receive stable, collision-free indices so
+    masking cannot overwrite evidence. Home/temp lookup is never required.
     """
-    from g6.context.redact import mask_paths
+    root: list[Any] = [None]
+    pending = [(value, 0, root, 0)]
+    remaining, chars = _OUTBOUND_ITEMS, _OUTBOUND_CHARS
 
-    if isinstance(value, str):
-        fallback = _STORAGE_FALLBACK if value.startswith(_STORAGE_PREFIX) else _WITHHELD
-        try:
-            masked = mask_paths(value)
-        except (OSError, ValueError, RuntimeError):
-            return fallback if value.startswith(_STORAGE_PREFIX) or _PATH_TEXT.search(value) else value
-        return fallback if _PATH_TEXT.search(masked) else masked
-    if isinstance(value, Mapping):
-        return {_outbound(key): _outbound(child) for key, child in value.items()}
-    if isinstance(value, list):
-        return [_outbound(child) for child in value]
-    if isinstance(value, tuple):
-        return tuple(_outbound(child) for child in value)
-    return value
+    def text(item: str) -> str:
+        nonlocal chars
+        if len(item) > min(chars, _OUTBOUND_FIELD_CHARS):
+            return _STORAGE_FALLBACK if item.startswith(_STORAGE_PREFIX) else _WITHHELD
+        chars -= len(item)
+        return _outbound_text(item)
+
+    while pending:
+        item, depth, parent, slot = pending.pop()
+        remaining -= 1
+        if depth > _OUTBOUND_DEPTH or remaining < 0:
+            parent[slot] = _WITHHELD
+        elif isinstance(item, str):
+            parent[slot] = text(item)
+        elif isinstance(item, Mapping):
+            if 2 * len(item) > remaining - len(pending):
+                parent[slot] = _WITHHELD
+                continue
+            entries = [(key, text(key) if isinstance(key, str) else _WITHHELD, child)
+                       for key, child in item.items()]
+            remaining -= len(entries)  # Keys consume visits too.
+            reserved = {masked for _, masked, _ in entries}
+            result: dict[str, Any] = {}
+            parent[slot] = result
+            children = []
+            for index, (key, masked, child) in enumerate(entries):
+                if key != masked or masked in result:
+                    stem = f"{masked}#{index}"
+                    masked = stem
+                    collision = 0
+                    while masked in reserved or masked in result:
+                        collision += 1
+                        masked = f"{stem}:{collision}"
+                result[masked] = None
+                children.append((child, depth + 1, result, masked))
+            # Visit envelope metadata before caller-controlled result fields.
+            pending.extend(reversed(children))
+        elif isinstance(item, (list, tuple)):
+            if len(item) > remaining - len(pending):
+                parent[slot] = _WITHHELD
+                continue
+            result_list: list[Any] = [None] * len(item)
+            parent[slot] = result_list
+            pending.extend((item[index], depth + 1, result_list, index) for index in range(len(item) - 1, -1, -1))
+        elif item is None or type(item) in (bool, int, float):
+            parent[slot] = item
+        else:
+            parent[slot] = _WITHHELD
+    return root[0]
 
 
 def _answer(op: str, d: ResearchInput, *, code: str = "", reason: str = "", **fields: Any) -> dict[str, Any]:
@@ -246,19 +311,39 @@ def _ledger_file(text: str) -> Iterator[Path]:
 
     if not text.strip():
         raise _Refused(INPUT_INVALID, "ledger_jsonl is required: the ledger's JSON lines, one entry a line")
-    folder = state_path("research", "scratch")
-    with _scratch_io():
-        folder.mkdir(parents=True, exist_ok=True)
-        handle, name = tempfile.mkstemp(suffix=".jsonl", dir=folder)
-    path = Path(name)
-    untransferred = True
+    fd = None
+    path = None
+    name = None
+    owned_stream = None  # Non-None is the ownership flag: never raw-close after fdopen.
+    stream_closed = False
     cancelled = False
     try:
+        try:
+            raw_home = os.environ.get("G6_HOME", "")
+            if not raw_home or not Path(raw_home).is_absolute():
+                # A relative override must not silently turn cwd into the state home.
+                default_home = Path.home()
+                if not default_home.is_absolute() or raw_home:
+                    raise PathRefused("home unavailable: an absolute G6_HOME is required")
+            folder = state_path("research", "scratch")
+        except PathRefused:
+            raise
+        except (OSError, ValueError, RuntimeError):
+            raise PathRefused("home unavailable: the default home could not be determined") from None
         with _scratch_io():
-            stream = os.fdopen(handle, "w", encoding="utf-8", newline="\n")
-            untransferred = False
-            with stream as out:
-                out.write(text)
+            folder.mkdir(parents=True, exist_ok=True)
+            # CPython cannot protect the bytecode gap between os.open returning
+            # inside mkstemp and assignment of its result here. Once returned
+            # resources are assigned, this try/finally covers every boundary.
+            fd, name = tempfile.mkstemp(suffix=".jsonl", dir=folder)
+            path = Path(name)
+        with _scratch_io():
+            owned_stream = os.fdopen(fd, "w", encoding="utf-8", newline="\n")
+            stream = owned_stream
+            out = stream.__enter__()
+            out.write(text)
+            stream.__exit__(None, None, None)
+            stream_closed = True
         yield path
     except BaseException as exc:
         cancelled = not isinstance(exc, Exception)
@@ -266,14 +351,22 @@ def _ledger_file(text: str) -> Iterator[Path]:
     finally:
         try:
             try:
-                if untransferred:
+                if owned_stream is not None:
+                    if not stream_closed:
+                        with _scratch_io():
+                            owned_stream.__exit__(*sys.exc_info())
+                elif fd is not None:
                     try:
-                        os.close(handle)
+                        os.close(fd)
                     except OSError:
                         pass  # A failing fdopen wrapper may already have closed it.
             finally:
                 with _scratch_io():
-                    path.unlink(missing_ok=True)
+                    if path is not None:
+                        path.unlink(missing_ok=True)
+                    elif name is not None:
+                        # Path construction can itself be the cancellation point.
+                        os.unlink(name)
         except BaseException:
             # Cleanup refusal supersedes an ordinary answer/error. Cancellation
             # always propagates unchanged, even if cleanup independently fails.
