@@ -108,7 +108,8 @@ def test_two_servers_preserve_saved_lineage(monkeypatch, setup, tmp_path):
     assert path.read_bytes() == saved
     restored, _ = Library.load(str(path))
     assert restored.get(original["entry_id"]).superseded_by == winner["new_entry"]["entry_id"]
-    assert other._library.get(original["entry_id"]).superseded_by is None
+    # LEAD NOTE 2026-12-09 (expose-fu2 r1, self-heal ruling): the live facade heals to the durable disk successor; the reply stays blocked (stale facade never served as current)
+    assert other._library.get(original["entry_id"]).superseded_by == winner["new_entry"]["entry_id"]
 
 
 @pytest.mark.parametrize("operation", ["revalidate", "lift_abstraction"])

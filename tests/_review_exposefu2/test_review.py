@@ -109,7 +109,8 @@ def test_disk_successor_between_save_and_live_publication_invalidates_reply(monk
     restored, _ = Library.load(str(path))
     assert restored.get(child).superseded_by == winner
     assert path.read_bytes() == saved
-    assert server._library.get(child).superseded_by is None
+    # LEAD NOTE 2026-12-09 (expose-fu2 r1, self-heal ruling): the live facade heals to the durable disk successor; the reply stays blocked (stale facade never served as current)
+    assert server._library.get(child).superseded_by == winner
     blocked(reply)
 
 
