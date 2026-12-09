@@ -29,7 +29,7 @@ from g6.metaharness import level2
 from g6.metaharness.propose import RecoveryStrategy, SearchStrategy
 from g6.metaharness.schema import (
     APPROVAL_REQUIRED, CONSENT_DIALOG_ONLY, PROTECTED, SCHEMA, WORKFLOW_CHANGED, WORKFLOW_INVALID, Workflow,
-    workflow_data_problem,
+    workflow_configuration_problem, workflow_data_problem,
 )
 
 ENV = "G6_METAHARNESS"
@@ -142,12 +142,13 @@ class Surface:
                 sys.modules[spec.name] = module
                 spec.loader.exec_module(module)
                 declared = getattr(module, "WORKFLOWS", {})
-                if not isinstance(declared, dict) or not all(isinstance(key, str) for key in declared):
+                if (not isinstance(declared, dict) or callable(declared)
+                        or not all(isinstance(key, str) for key in declared)):
                     raise TypeError("WORKFLOWS must be a mapping of names to workflow entries")
                 self._config = dict(declared)
         from g6.metaharness.declarative import discover
         from g6.core.storage import g6_home
-        if self._config is not None and (not isinstance(self._config, dict)
+        if self._config is not None and (not isinstance(self._config, dict) or callable(self._config)
                                         or not all(isinstance(key, str) for key in self._config)):
             raise TypeError("WORKFLOWS must be a mapping of names to workflow entries")
         return {**discover(g6_home() / "workflows"), **discover(self.workflow_root), **(self._config or {})} or None
@@ -163,6 +164,9 @@ class Surface:
         if config is None:
             return _blocked(NOT_CONFIGURED, "no workflows are declared",
                             f"Use metaharness_start, or set {ENV} to a Python file defining WORKFLOWS.")
+        problem = workflow_configuration_problem(config)
+        if problem:
+            return _blocked(WORKFLOW_INVALID, problem, withheld_count=len(config))
         if name not in config:
             return _blocked(NOT_CONFIGURED, f"no workflow {name!r}; declared: {sorted(config)}")
         entry = config[name]
@@ -170,9 +174,6 @@ class Surface:
             return _blocked(WORKFLOW_INVALID, "the workflow entry must declare a Workflow")
         held = self._harnesses.get(name)
         try:
-            problem = workflow_data_problem(entry["workflow"])
-            if problem:
-                return _blocked(WORKFLOW_INVALID, problem)
             if held is None or held._moved() or held.workflow.digest() != entry["workflow"].digest():
                 extra = {"clock": entry["clock"]} if "clock" in entry else {}
                 self._harnesses[name] = adapt(entry["workflow"], entry.get("factory"), workspace=entry.get("workspace"),
@@ -219,6 +220,9 @@ class Surface:
     def start(self, specification: dict) -> dict[str, Any]:
         from g6.metaharness.declarative import create
         from g6.metaharness.api import _envelope
+        problem = workflow_data_problem(specification)
+        if problem:
+            return _blocked(WORKFLOW_INVALID, problem, withheld_count=1)
         try:
             entry = create(specification, self.workflow_root)
             wf = entry["workflow"]

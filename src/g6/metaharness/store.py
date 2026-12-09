@@ -96,6 +96,7 @@ def _store_rules(kind: str, ident: str, body: dict, seen: Mapping[tuple[str, str
 
 class ProfileStore:
     def __init__(self, path: str | Path | None = None, *, expect_head: str | None = None) -> None:
+        self._workspace = Path(path).parent if path is not None else None
         try:
             self._chain = ChainLedger(path, expect_head=expect_head, validate=_store_rules)
         except (RecursionError, MemoryError):
@@ -170,8 +171,20 @@ class ProfileStore:
     def append_version(self, kind: str, profile: Profile, *, at: str, accepted_by: str = "", decision_digest: str = "",
                        proposer: str = "", target_version: int | None = None, ledger_head: str = "",
                        snapshot: str = "", reason: str = "", project_id: str = "", workflow_digest: str = "") -> int:
+        from g6.core.ledger import digest
+        from g6.metaharness import credit_ledger
+
+        versions = self.versions()
+        number = len(versions)
+        if self._workspace is not None:
+            if kind == "initial" and not versions:
+                credit_ledger.initialize(self._workspace)
+            elif kind == "demote" and versions:
+                # Persist revocation first: store replay and crashes must never resurrect approval credit.
+                activation = digest(_resolve(versions, number - 1))
+                credit_ledger.record(self._workspace, "demotion", activation, {"activation_digest": activation},
+                                     required=True)
         digest_ = self._put_profile(profile)
-        number = len(self.versions())
         body: dict[str, Any] = {"version": number, "kind": kind, "profile_digest": digest_, "at": at,
                                 "accepted_by": accepted_by, "identity": UNAUTHENTICATED if accepted_by else "",
                                 "decision_digest": decision_digest, "proposer": proposer, "ledger_head": ledger_head,
@@ -199,6 +212,7 @@ class RunLedger:
     that proposed a change (``proposed_by``), so another process can approve a decision they led to."""
 
     def __init__(self, path: str | Path | None = None, *, expect_head: str | None = None) -> None:
+        self._workspace = Path(path).parent if path is not None else None
         try:
             self._chain = ChainLedger(path, expect_head=expect_head, validate=self._rules)
         except (RecursionError, MemoryError):
@@ -246,7 +260,17 @@ class RunLedger:
 
     def append(self, kind: str, ident: str, body: dict) -> str:
         try:
-            return self._chain.append(kind, ident, body)
+            result = self._chain.append(kind, ident, body)
+            if kind == "proposal" and self._workspace is not None:
+                from g6.metaharness import credit_ledger
+
+                try:
+                    content = self._chain.get("candidate", ident)
+                except KeyError:
+                    content = {}  # absent complete proposal content earns no credit
+                credit_ledger.record(self._workspace, "proposal", ident,
+                                     credit_ledger.proposal_record(body, content))
+            return result
         except (RecursionError, MemoryError):
             raise LedgerError("a stored JSON record exceeds decoder limits") from None
 
