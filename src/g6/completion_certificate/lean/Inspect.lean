@@ -15,51 +15,6 @@ def failure (s : String) : MetaM α := throwError "{s}"
 def get (x : Except String α) : MetaM α :=
   match x with | .ok a => pure a | .error s => failure s
 
-partial def expression (j : Json) (locals : Array Expr := #[]) : MetaM Expr := do
-  let a ← get j.getArr?
-  let tag ← get (a[0]!.getStr?)
-  match tag with
-  | "const" =>
-    let n ← get a[1]!.getStr?
-    unless (← getEnv).contains (name n) do failure s!"missing expected constant {n}"
-    return c n
-  | "prop" => return mkSort .zero
-  | "nat" => return mkNatLit (← get a[1]!.getNat?)
-  | "var" =>
-    let i ← get a[1]!.getNat?
-    if i < locals.size then return locals[locals.size - 1 - i]!
-    failure "unbound expected variable"
-  | "app" => return mkApp (← expression a[1]! locals) (← expression a[2]! locals)
-  | "forall" =>
-    let n ← get a[1]!.getStr?
-    let t ← expression a[2]! locals
-    withLocalDeclD (name n) t fun v => do
-      mkForallFVars #[v] (← expression a[3]! (locals.push v))
-  | "bin" =>
-    let op ← get a[1]!.getStr?
-    let l ← expression a[2]! locals
-    let r ← expression a[3]! locals
-    match op with
-    | "=" => mkEq l r
-    | "∧" => return mkApp2 (c "And") l r
-    | "∨" => return mkApp2 (c "Or") l r
-    | "→" | "->" => mkArrow l r
-    | _ =>
-      unless (← inferType l) == c "Nat" && (← inferType r) == c "Nat" do
-        failure "expected arithmetic supports only root Nat"
-      if op == "≤" then return mkApp4 (mkConst ``LE.le [Level.zero]) (c "Nat") (c "instLENat") l r
-      if op == "<" then return mkApp4 (mkConst ``LT.lt [Level.zero]) (c "Nat") (c "instLTNat") l r
-      let (method, inst, natInst) ← match op with
-        | "+" => pure ("HAdd.hAdd", "instHAdd", "instAddNat")
-        | "-" => pure ("HSub.hSub", "instHSub", "instSubNat")
-        | "*" => pure ("HMul.hMul", "instHMul", "instMulNat")
-        | "/" => pure ("HDiv.hDiv", "instHDiv", "instDivNat")
-        | _ => failure "unknown expected operator"
-      let instExpr := mkApp2 (mkConst (name inst) [Level.zero]) (c "Nat") (c natInst)
-      return mkApp6 (mkConst (name method) [Level.zero, Level.zero, Level.zero])
-        (c "Nat") (c "Nat") (c "Nat") instExpr l r
-  | _ => failure "unknown expected expression tag"
-
 def checked (n : Name) (expected : Expr) (kind : String) : MetaM Unit := do
   let some info := (← getEnv).find? n | failure s!"missing declaration {n}"
   unless info.type == expected do failure s!"structural type mismatch: {n}"
@@ -71,8 +26,20 @@ def checked (n : Name) (expected : Expr) (kind : String) : MetaM Unit := do
     | _ => false
   unless correct do failure s!"declaration kind mismatch: {n}"
 
+-- loadExts=false intentionally does NOT populate aliasExtension.getState.
+-- Read the persistent alias entries themselves, without running import hooks
+-- or any submitted initializer. These are Lean's names, not a Python list.
+def aliases (env : Environment) : Array AliasEntry := Id.run do
+  let mut entries := #[]
+  for m in env.header.moduleNames do
+    if let some idx := env.getModuleIdx? m then
+      entries := entries ++ aliasExtension.getModuleEntries env idx
+  return entries
+
 def existing (base : Environment) (s : String) : Bool :=
-  base.contains (name s) || base.contains (name ("G6.Cert." ++ s))
+  let n := name s
+  let cert := name ("G6.Cert." ++ s)
+  base.contains n || base.contains cert || (aliases base).any (fun a => a.1 == n || a.1 == cert)
 
 def sameConstant (a b : ConstantInfo) : Bool :=
   a.type == b.type && a.levelParams == b.levelParams && a.isUnsafe == b.isUnsafe &&
@@ -84,6 +51,65 @@ def sameConstant (a b : ConstantInfo) : Bool :=
   | .axiomInfo _, .axiomInfo _ | .defnInfo _, .defnInfo _ | .thmInfo _, .thmInfo _ |
     .opaqueInfo _, .opaqueInfo _ | .quotInfo _, .quotInfo _ => true
   | _, _ => false
+
+def environmentBoundary (base env : Environment) (req : Json) : MetaM Unit := do
+  let ns := name (← get (str req "namespace"))
+  for (n, info) in base.constants.toList do
+    let some actual := env.find? n | failure s!"environment missing prelude constant {n}"
+    unless sameConstant info actual do failure s!"environment changed prelude constant {n}"
+  for (n, _) in env.constants.toList do
+    unless base.contains n do
+      let user := (privateToUserName? n).getD n
+      unless ns.isPrefixOf user do failure s!"environment declaration outside private namespace: {n}"
+      let suffix := user.replacePrefix ns .anonymous |>.toString
+      if existing base suffix then failure s!"environment existing name: {suffix}"
+  for j in (← get (arr req "names")) do
+    let n ← get j.getStr?
+    if existing base n then failure s!"environment existing name: {n}"
+  -- Exports can add aliases even when they add no constant. Check each new
+  -- module's entries (including re-exports of an already present alias).
+  -- Syntax/notation/macro commands likewise persist parser entries.
+  for m in env.header.moduleNames do
+    unless base.header.moduleNames.contains m do
+      let some idx := env.getModuleIdx? m | failure "environment missing module index"
+      unless (aliasExtension.getModuleEntries env idx).isEmpty do
+        failure s!"environment added aliases/exports: {m}"
+      unless (Parser.parserExtension.ext.getModuleEntries env idx).isEmpty do
+        failure s!"environment added parser declarations: {m}"
+
+def cleanBoundary (_base env : Environment) (req : Json) : MetaM Unit := do
+  -- Clean was compiled in its OWN Lean process. It contains only the fixed
+  -- Prelude, structural signatures and expected statements, never world bodies.
+  -- Import into a distinct Environment: Proof is never an import of Clean.
+  let clean ← importModules #[{module := `Clean}] {} (loadExts := false)
+  let ns ← get (str req "namespace")
+  let own := fun s => name (ns ++ "." ++ s)
+  let some (.defnInfo dispatcher) := env.find? (own "Obl.claim") | failure "missing submitted claim dispatcher"
+  unless dispatcher.levelParams.isEmpty do failure "polymorphic claim dispatcher"
+  let expected := fun kind i => do
+    let n := name s!"G6Expected.{kind}{i}"
+    let some info := clean.find? n | failure s!"missing clean expected type: {n}"
+    unless info.levelParams.isEmpty do failure s!"unbound clean universe: {n}"
+    return info.type
+  for (j, i) in (← get (arr req "claims")).zipIdx do
+    let n ← get (str j "name")
+    let branch := (mkApp dispatcher.value (mkConst (own ("Obl." ++ n)))).headBeta
+    -- Take the actual dispatcher's body, then reduce its generated matcher in
+    -- the CLEAN environment. Both sides normalize there, where spec functions
+    -- have signatures only. No normalization can read a submitted world body.
+    let actual ← withEnv clean (whnf branch)
+    let typ ← withEnv clean (whnf (← expected "claim" i))
+    unless actual == typ do failure s!"clean structural claim mismatch: {n}"
+  for (j, i) in (← get (arr req "models")).zipIdx do
+    let n := own (← get (str j "name"))
+    let some info := env.find? n | failure s!"missing model: {n}"
+    unless info.type == (← expected "model" i) do failure s!"clean structural model mismatch: {n}"
+  for (j, i) in (← get (arr req "receipts")).zipIdx do
+    let n := own (← get (str j "name"))
+    let leaf ← get (str j "leaf")
+    let typ := mkApp2 (c "G6.Cert.Receipt") (c ("G6.Cert.Leaf." ++ leaf)) (← expected "receipt" i)
+    let some info := env.find? n | failure s!"missing receipt: {n}"
+    unless info.type == typ do failure s!"clean structural receipt mismatch: {n}"
 
 def nativeAuxiliary (owners : Array String) (s : String) : Bool := owners.any fun owner =>
   let start := owner ++ "._native.native_decide.ax_"
@@ -99,23 +125,10 @@ def nativeEvidence (n : Name) : MetaM Json := do
   return Json.mkObj [("full_name", toJson n.toString), ("type_expr", toJson (reprStr info.type)),
     ("axioms", toJson (axioms.map Name.toString |>.qsort (· < ·)))]
 
-def inspect (base : Environment) (req : Json) : MetaM (Json × Json) := do
+def inspect (req : Json) : MetaM (Json × Json) := do
   let ns ← get (str req "namespace")
   let own := fun s => name (ns ++ "." ++ s)
   let co := fun s => mkConst (own s)
-  for (n, info) in base.constants.toList do
-    if (`G6.Cert).isPrefixOf n then
-      let some actual := (← getEnv).find? n | failure s!"missing prelude constant {n}"
-      unless sameConstant info actual do failure s!"changed prelude constant {n}"
-  for j in (← get (arr req "names")) do
-    let n ← get j.getStr?
-    if existing base n then failure s!"existing environment name: {n}"
-  -- Inspect actual declarations too: a grammar escape cannot omit a collision
-  -- from the data request and thereby hide it from the environment boundary.
-  for (n, _) in (← getEnv).constants.toList do
-    if (name ns).isPrefixOf n then
-      let suffix := n.replacePrefix (name ns) .anonymous |>.toString
-      if existing base suffix then failure s!"existing environment name: {suffix}"
   let obl := co "Obl"
   let claim := co "Obl.claim"
   let claims ← get (arr req "claims")
@@ -140,22 +153,15 @@ def inspect (base : Environment) (req : Json) : MetaM (Json × Json) := do
       t ← mkArrow typ t
     checked (own n) t "opaque"
     checkedNames := checkedNames.push (own n)
-  for j in claims do
-    let n ← get (str j "name")
-    let expected ← expression (← get (field j "type"))
-    -- Unfold only the generated claim dispatcher. No syntax is elaborated.
-    let actual ← whnf (mkApp claim (co ("Obl." ++ n)))
-    let expected ← whnf expected
-    unless actual == expected do failure s!"structural claim mismatch: {n}"
   for j in (← get (arr req "receipts")) do
     let n ← get (str j "name")
-    let leaf ← get (str j "leaf")
-    let p ← expression (← get (field j "proposition"))
-    checked (own n) (mkApp2 (c "G6.Cert.Receipt") (c ("G6.Cert.Leaf." ++ leaf)) p) "axiom"
+    let some info := (← getEnv).find? (own n) | failure s!"missing receipt {n}"
+    checked (own n) info.type "axiom"
     checkedNames := checkedNames.push (own n)
   for j in (← get (arr req "models")) do
     let n ← get (str j "name")
-    checked (own n) (← expression (← get (field j "type"))) "theorem"
+    let some info := (← getEnv).find? (own n) | failure s!"missing model {n}"
+    checked (own n) info.type "theorem"
     checkedNames := checkedNames.push (own n)
   let mut reported : Array Name := #[]
   for j in (← get (arr req "evidence")) do
@@ -206,7 +212,12 @@ def main (args : List String) : IO UInt32 := do
     -- No loadExts, plugins, initializer execution, parser, elaborator or user code.
     let base ← importModules #[{module := `G6Prelude}] {} (loadExts := false)
     let env ← importModules #[{module := `Proof}] {} (loadExts := false)
-    let ((deps, types), _) ← ((inspect base req).run' {}).toIO
+    let checks : MetaM Unit := do
+      environmentBoundary base env req
+      cleanBoundary base env req
+    let (_, _) ← (checks.run' {}).toIO
+      {fileName := "<g6-inspector>", fileMap := default} {env := env}
+    let ((deps, types), _) ← ((inspect req).run' {}).toIO
       {fileName := "<g6-inspector>", fileMap := default} {env := env}
     out.putStrLn ((reply "" "" deps types).compress)
   catch e =>

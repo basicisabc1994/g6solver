@@ -1,7 +1,7 @@
 """Data-only bridge to the fixed, out-of-process compiled-environment inspector.
 
-No spec text is interpolated into the trusted program. Expected expressions use
-an intentionally small AST; unsupported expressions fail closed as LAYOUT.
+No spec text is interpolated into the inspector program. Expected types are
+elaborated in a separate compiler process from structural declarations only.
 """
 from __future__ import annotations
 
@@ -108,6 +108,7 @@ def expected_expression(text: str, spec: dict[str, Any]) -> list:
 
 def request(spec: dict[str, Any]) -> dict[str, Any]:
     return {"namespace": generator.private_namespace(spec), "tier": spec["tier"],
+            "clean_source": clean_source(spec),
             "names": sorted(generator.owned_names(spec)), "native": spec.get("native_decide", False),
             "native_owners": sorted(generator.declarations(spec)),
             "predicates": spec.get("world_predicates", []),
@@ -119,19 +120,98 @@ def request(spec: dict[str, Any]) -> dict[str, Any]:
                        for o in spec["obligations"]]}
 
 
+def clean_source(spec: dict[str, Any]) -> str:
+    """Declare signatures, never submitted definition bodies, policy or proofs.
+
+    Executable definitions come only from the fixed Prelude and generated
+    inventory/claim machinery. We do not truncate a generated world module:
+    this module is built separately from the spec's structural fields.
+    """
+    ns = generator.private_namespace(spec)
+    root = f"_root_.{ns}"
+
+    def qualify(text: str) -> str:
+        return generator.qualify(text, spec)
+
+    lines = [generator.PRELUDE.read_text(encoding="utf-8"), "set_option autoImplicit false"]
+    # Ask the clean elaborator itself whether each name already resolves. This
+    # intentionally shares no alias-inventory logic with the environment diff.
+    # @ prevents implicit insertion/typeclass search from hiding a resolved name.
+    for n in sorted(generator.owned_names(spec)):
+        lines += [f"#check_failure @{n}", f"#check_failure @G6.Cert.{n}"]
+    # Match the generator's implicit binders in structural declarations. Only
+    # expected statements below must reject undeclared, auto-bound names.
+    lines += ["set_option autoImplicit true", f"namespace {ns}",
+             "inductive Obl where", "  | " + " | ".join(o["name"] for o in spec["obligations"]),
+             "  deriving _root_.DecidableEq, _root_.Repr"]
+    lines += [f"opaque {p['name']} : " + " → ".join([*(qualify(a) for a in p["args"]), "Prop"])
+              for p in spec.get("world_predicates", [])]
+
+    def signatures(field: str) -> None:
+        for line in spec[field]:
+            match = generator.spec_lean._HEADER.fullmatch(line)
+            if not match:
+                continue  # match arms contain no declarations
+            tail = match.group(4)
+            # A default binder value can contain :=; only a top-level := ends
+            # the signature. Literal tokens are opaque, as in the grammar.
+            depth, end = 0, len(tail)
+            for token in generator.spec_lean._TOKEN.finditer(tail):
+                value = token.group()
+                if value in ("(", "{", "[", "⟨"):
+                    depth += 1
+                elif value in (")", "}", "]", "⟩"):
+                    depth -= 1
+                elif value == ":=" and depth == 0:
+                    end = token.start()
+                    break
+            # Preserve universe parameters and privacy in the typed header.
+            header = line[:match.start(4)]
+            header = re.sub(r"\b(?:def|theorem)\b", "axiom", header, count=1)
+            lines.append(header + qualify(tail[:end].rstrip()))
+
+    signatures("world")
+    lines += [f"def Obl.claim : {root}.Obl → Prop"]
+    lines += [f"  | {root}.Obl.{o['name']} => {qualify(o['claim'])}" for o in spec["obligations"]]
+    for r in spec["receipts"]:
+        lines.append(f"axiom {r['alias']} : _root_.G6.Cert.Receipt _root_.G6.Cert.Leaf.{r['leaf']} "
+                     f"({qualify(r['proposition'])})")
+    signatures("helpers")
+    # Models are type declarations only: neither model proof regions nor any
+    # evidence term is available to this compiler process.
+    lines += [f"axiom {m['name']} : {qualify(m['type'])}" for m in spec["models"]]
+    lines += [f"end {ns}", "set_option autoImplicit false", "namespace G6Expected"]
+    for kind, field, key in (("claim", "obligations", "claim"), ("model", "models", "type"),
+                             ("receipt", "receipts", "proposition")):
+        for i, item in enumerate(spec[field]):
+            lines.append(f"axiom {kind}{i} : {qualify(item[key])}")
+    lines += ["end G6Expected", ""]
+    return "\n".join(lines)
+
+
 def stages(program: str, text: str, data: str, execute: Execute) -> tuple[int, str]:
     # Compile the submitted module first. The fixed prelude and inspector are
     # written AFTER that process exits; no certificate command can rewrite them.
-    for source, target in ((text, "Proof.olean"), (generator.PRELUDE.read_text(encoding="utf-8"), "G6Prelude.olean")):
+    payload = json.loads(data)
+    clean = payload.pop("clean_source")
+    # Compiler-only structural source is not a command-line argument to the
+    # inspector, and does not reduce the pre-existing request budget.
+    data = canonical_json(payload).decode()
+    for source, target in ((text, "Proof.olean"), (generator.PRELUDE.read_text(encoding="utf-8"), "G6Prelude.olean"),
+                           (clean, "Clean.olean")):
         code, output = execute(program, ["--json", "-o", target, FILE_NAME], source)
         messages, other = parse_messages(output)
         if other or any(m["file"] != FILE_NAME or not 1 <= m["line"] <= source.count("\n") for m in messages):
             return 1, output
-        if any(m["severity"] == "error" for m in messages):
+        errors = [m for m in messages if m["severity"] == "error"]
+        if errors:
             # The bridge successfully decoded a compiler refusal. Transport
             # success preserves that refusal while nonzero INSPECTOR exits still
             # fail closed below, even if their output resembles a valid reply.
-            return 0, canonical_json({"schema": "g6.inspect/1", "version": "4.32.0", "reason_code": ELAB,
+            guard_lines = {i for i, line in enumerate(source.splitlines(), 1)
+                           if target == "Clean.olean" and line.startswith("#check_failure @")}
+            reason = LAYOUT if any(m["line"] in guard_lines for m in errors) else ELAB
+            return 0, canonical_json({"schema": "g6.inspect/1", "version": "4.32.0", "reason_code": reason,
                                       "detail": output[:800], "axioms": {}, "native_types": {}}).decode()
         if code:
             return code, output
@@ -145,9 +225,10 @@ def inspect_environment(program: str, text: str, spec: dict[str, Any], *, execut
     the grammar and regeneration first, and offers no bypass setting.
     """
     try:
-        data = canonical_json(request(spec)).decode()
-        if len(data) > 24_000:
+        payload = request(spec)
+        if len(canonical_json({k: v for k, v in payload.items() if k != "clean_source"})) > 24_000:
             raise ValueError("compiled inspector request exceeds the data limit")
+        data = canonical_json(payload).decode()
     except (ValueError, TypeError, KeyError, RecursionError) as exc:
         return {"reason_code": LAYOUT, "detail": str(exc), "axioms": {}, "native_types": {}}
     if execute is None:

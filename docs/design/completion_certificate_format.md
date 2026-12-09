@@ -204,6 +204,36 @@ receipts, models, evidence terms, helper proof bodies, or raw/interpolated strin
 
 ## Receipt binding and claim identity
 
+The phase 1 inspector enforces two independent, fail-closed boundaries. It
+imports the fixed Prelude alone and compares it with the compiled submitted
+environment. Every added constant must belong to the content-addressed
+`G6Cert.s<digest>` namespace (private names are checked by their Lean user name).
+Existing Prelude constants must remain identical. Lean's persistent
+`aliasExtension` entries, including exported names, also participate in name
+collision checks; `Environment.contains` alone is insufficient. Any new alias,
+export or parser declaration is refused. This inventory comes from Lean, not a
+list of reserved Python names. Violations use `G6_E_CERTIFICATE_LAYOUT`.
+
+Independently, expected obligation statements, model types and receipt
+propositions are compiled in a separate Lean process. Its source contains the
+fixed Prelude, the generated obligation inventory/claim dispatcher, opaque
+world predicate declarations, and typed structural signatures represented as
+axioms. It receives no world definition bodies, helper proofs, model regions,
+evidence terms or policy definitions. Those axioms are placeholders in the
+clean environment only; they never provide submitted certificate evidence.
+The inspector imports this clean module into a separate environment and
+compares its fully qualified `Expr` types structurally with the submitted
+types. Before declaring structural signatures, the clean compiler independently
+uses Lean's `#check_failure @name` to require that each owned name does not
+already resolve in the Prelude, including aliases. It shares no alias-inventory
+code with the environment diff. No submitted definition can supply a meaning for
+an otherwise unknown expected name. Clean compilation errors, missing names,
+malformed replies and resource limits refuse under the existing layout,
+elaboration, output and runner codes.
+
+These boundaries do not change the existing limit on a policy's own
+definitions (the L1 residual), or the phase 1 refusal of a private native helper.
+
 The minter alone declares `axiom r_<alias> : Receipt .<leaf> (<proposition>)`
 inside the generated namespace. Each fully qualified axiom name has exactly
 one JSON assumption entry with its full receipt id, leaf strength, exact
