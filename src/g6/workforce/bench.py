@@ -61,6 +61,7 @@ import importlib.util
 import os
 import re
 import shutil
+import stat
 import sys
 import threading
 import time
@@ -401,8 +402,8 @@ def _replay_tree(source: Path, files) -> dict[str, bytes]:
     """Capture once: the frozen snapshot plus checked patch, shared by grants and replay."""
     checked = _files(dict(files), repo=source)
     return _overlay_tree(
-        ((p.relative_to(source).as_posix(), p.read_bytes()) for p in source.rglob("*")
-         if p.is_file() and not _IGNORED_PART.intersection(p.parts)),
+        ((p.relative_to(source).as_posix(), _ReplaySource(p).read_bytes()) for p in source.rglob("*")
+         if not _IGNORED_PART.intersection(p.parts) and not _literal_path(p).is_dir()),
         ((name, text.encode("utf-8")) for name, text in checked.items()))
 
 
@@ -551,6 +552,28 @@ def _literal_path(path: Path) -> Path:
     if os.name != "nt" or absolute.startswith("\\\\?\\"):
         return Path(absolute)
     return Path("\\\\?\\UNC\\" + absolute[2:] if absolute.startswith("\\\\") else "\\\\?\\" + absolute)
+
+
+class _ReplaySource(Path):
+    """Let Path.read_bytes consume one ordinary handle only after checking its literal identity."""
+
+    def open(self, *args, **kwargs):
+        stream = None
+        try:
+            literal = os.stat(_literal_path(self))
+            if not stat.S_ISREG(literal.st_mode):
+                raise ValueError("The literal source is not a regular file.")
+            stream = super().open(*args, **kwargs)
+            ordinary = os.fstat(stream.fileno())
+            if (not stat.S_ISREG(ordinary.st_mode)
+                    or (literal.st_dev, literal.st_ino) != (ordinary.st_dev, ordinary.st_ino)):
+                raise ValueError("The ordinary source opens a different file.")
+            return stream
+        except (OSError, ValueError) as exc:
+            if stream is not None:
+                stream.close()
+            raise ValueError("G6_E_WORKFORCE_PROBE_CONTENT_CHANGED: The ordinary source could not identify the literal "
+                             "regular file; nothing was granted, written or run.") from exc
 
 
 def _materialize(copy: Path, files) -> None:

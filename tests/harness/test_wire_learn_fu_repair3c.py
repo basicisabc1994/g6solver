@@ -10,7 +10,7 @@ from types import SimpleNamespace
 import pytest
 
 from g6.learning import PromotionPolicy
-from g6.workforce import bench, coding, coding_learning as cl
+from g6.workforce import api, bench, coding, coding_learning as cl
 
 from . import test_wire_learn_fu_repair2 as fu2
 from . import test_wire_learn_fu_repair3 as fu3
@@ -243,3 +243,97 @@ def test_existing_mcp_door_close_uses_exact_approved_bytes(tmp_path, monkeypatch
     assert list(wf.missions.scope.evidence(wf.venture_id, kind=coding.EXECUTION_ALLOWED)) == approved
     status = asyncio.run(call("g6_mission_status", mission_id=mid))
     assert status["learning"]["review"]["probes"] == [finding]
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows literal baseline aliases")
+@pytest.mark.parametrize("name", ["x.", "x ", "aux"])
+def test_baseline_alias_refuses_capture_grant_and_close_without_reading(world, monkeypatch, name):
+    wf, mid, standard = world
+    root = bench._repo(standard["snapshot"], wf.venture_id)
+    # x. and x<space> open the sibling x; aux opens a device rather than this literal entry.
+    sibling = "aux.txt" if name == "aux" else "x"
+    alias_bytes = b"ALIAS_BYTES_MUST_NOT_BE_CAPTURED_OR_EXECUTED\n"
+    tree = {"policy.py": fu2.BASE, sibling: alias_bytes, name: b"LITERAL_BASELINE\n"}
+    (root / sibling).write_bytes(alias_bytes)
+    literal = bench._literal_path(root / name)
+    literal.write_bytes(tree[name])
+    standard = {**standard, "baseline_digest": fu2._expected(tree), "permissions": {"files": ["policy.py"]}}
+    monkeypatch.setattr(coding, "frozen", lambda *args: standard)
+    fu2.r1._active(wf)
+    # A previously recorded grant must not bypass capture identity checks at close.
+    fu2.r1._permit(wf, standard, standard["baseline_digest"])
+    before = list(wf.missions.scope.evidence(wf.venture_id, kind=coding.EXECUTION_ALLOWED))
+    real_io_open, real_open, real_rglob = io.open, builtins.open, Path.rglob
+    alias_reads, writes = [], []
+
+    def rglob(path, pattern, *args, **kwargs):
+        entries = real_rglob(path, pattern, *args, **kwargs)
+        if path == root:
+            # Check the hazardous entry first, then prove refusal reads nothing further.
+            return iter(sorted(entries, key=lambda p: p.name != name))
+        return entries
+
+    class WatchAliasRead:
+        def __init__(self, stream):
+            self.stream = stream
+
+        def __getattr__(self, attr):
+            return getattr(self.stream, attr)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return self.stream.__exit__(*args)
+
+        def read(self, *args):
+            alias_reads.append(name)
+            # Never actually read a console/device, even on the unfixed implementation.
+            return alias_bytes
+
+    def opening(delegate, path, mode="r", *args, **kwargs):
+        stream = delegate(path, mode, *args, **kwargs)
+        if (not isinstance(path, int) and mode == "rb"
+                and os.fspath(path) in (os.fspath(root / name), os.fspath(root / sibling))):
+            return WatchAliasRead(stream)
+        return stream
+
+    monkeypatch.setattr(Path, "rglob", rglob)
+    monkeypatch.setattr(io, "open", lambda *a, **k: opening(real_io_open, *a, **k))
+    monkeypatch.setattr(builtins, "open", lambda *a, **k: opening(real_open, *a, **k))
+    monkeypatch.setattr(bench, "_materialize", lambda *a, **k: writes.append(a))
+    seen = fu2._observe(monkeypatch)
+    monkeypatch.setattr(type(wf.ledger), "last_artifact", lambda self, *args: {
+        "content": {"files": {}}, "artifact_id": "patch", "run_id": "run"})
+    try:
+        with pytest.raises(ValueError, match=CHANGED):
+            bench._replay_tree(root, {})
+        with pytest.raises(ValueError, match=CHANGED):
+            api.allow_execution(
+                wf, "project", lambda lines: pytest.fail("an alias reached the consent dialog"),
+                mission_id=mid, files={})
+        row = cl.at_close(wf, mid)
+        [finding] = row["review"]["probes"]
+        assert finding["status"] == cl.NOT_RUN, finding
+        assert finding["reason"].startswith(CHANGED), finding
+        assert alias_reads == [], "ordinary alias content was captured before refusal"
+        assert writes == [] and seen == [], "refused baseline reached materialization or execution"
+        assert list(wf.missions.scope.evidence(wf.venture_id, kind=coding.EXECUTION_ALLOWED)) == before
+        assert {p.relative_to(bench._literal_path(root)).as_posix(): p.read_bytes()
+                for p in bench._literal_path(root).iterdir()} == tree
+    finally:
+        # pytest's ordinary-path cleanup cannot reliably remove trailing-dot/space entries.
+        literal.unlink()
+
+
+def test_ordinary_baseline_control_replays_captured_tree(world, monkeypatch):
+    wf, _, standard = world
+    root = bench._repo(standard["snapshot"], wf.venture_id)
+    tree = {"policy.py": fu2.BASE, "ordinary.txt": b"ordinary baseline\n"}
+    (root / "ordinary.txt").write_bytes(tree["ordinary.txt"])
+    fu2.r1._permit(wf, standard, fu2._expected(tree))
+    seen = fu2._observe(monkeypatch)
+    result = cl._replay(wf, standard, fu2.r1.PROBE, {})
+    assert result["executed"] is True, result
+    assert result["value"] is True
+    assert seen == [tree]
