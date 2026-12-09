@@ -1333,6 +1333,7 @@
       "if not isinstance(assessment, dict)",
       "if one.get('check')",
       "if 'card' in assessment",
+      "if 'mode_route' in assessment",
       "if references",
       "if 'card' in reply",
       "if saved",
