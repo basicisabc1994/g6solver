@@ -22,7 +22,8 @@ GOLDEN = Path(__file__).parent / "golden"
 CASES = {
     "valid": ("accepted", ""),
     "forged_strength": ("refused", "G6_E_LEAN_ELABORATION_FAILED"),
-    "gap": ("refused", "G6_E_LEAN_ELABORATION_FAILED"),
+    # LEAD NOTE 2026-12-09 (certk-p1 r1, ruling F6): the missing explicit branch is refused before Lean starts.
+    "gap": ("refused", "G6_E_CERTIFICATE_LAYOUT"),
     "gap_wildcard": ("refused", "G6_E_CERTIFICATE_LAYOUT"),
     "gap_default": ("refused", "G6_E_CERTIFICATE_LAYOUT"),
     "native_decide": ("refused", "G6_E_LEAN_NONSTANDARD_AXIOM"),
