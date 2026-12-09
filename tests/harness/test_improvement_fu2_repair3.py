@@ -133,7 +133,9 @@ def test_refused_approval_withdraws_reservation_and_session_closes_complete(reco
                           data=dict(turn_count=0, entry_count=0, event_count=2, inventories_complete=True,
                                     meter_complete=True, end="normal"))
     assert closed.status == "written" and closed.seq == 1
-    assert closed.missing == ()
+    # LEAD NOTE 2026-12-09 (w4c fu2 r3, review 3): absent OPTIONAL names may be listed; no required name and no
+    # writer code (sequence_gap, count_mismatch, storage_limit, ...) may be missing.
+    assert set(closed.missing) <= {"invocation_id", "elapsed_ms", "terminal_event"}, closed.missing
 
 
 @pytest.mark.parametrize("typed_shape", [False, True])
