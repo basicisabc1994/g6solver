@@ -130,11 +130,15 @@ def workflow_configuration_problem(config: Mapping[str, Any]) -> str | None:
     Factories, clocks and theory/model clients are trusted execution objects. Strategy data is not:
     all declared attributes (including names and search spaces) participate in the JSON budget.
     """
+    from g6.metaharness.failure_strategy import FailureTraceStrategy
     from g6.metaharness.propose import HintStrategy, ModelStrategy
 
     def strategy_data(arm: Any) -> Any:
-        if callable(arm) or not callable(getattr(arm, "propose", None)):
-            raise ValueError("invalid strategy")
+        if callable(arm):
+            raise ValueError("callable strategy")
+        if not callable(getattr(arm, "propose", None)):
+            # Bound malformed JSON too; shape errors belong to the harness's operation.
+            return arm
         attributes = ({f.name: getattr(arm, f.name) for f in fields(arm)}
                       if is_dataclass(arm) else dict(getattr(arm, "__dict__", {})))
         for cls in type(arm).__mro__:
@@ -148,7 +152,10 @@ def workflow_configuration_problem(config: Mapping[str, Any]) -> str | None:
         if type(arm) is ModelStrategy:
             attributes.pop("llm", None)
             attributes.pop("prompts", None)
-        attributes["name"] = arm.name
+        if type(arm) is FailureTraceStrategy:
+            attributes.pop("llm", None)
+            attributes.pop("usage", None)
+        attributes["name"] = getattr(arm, "name", None)
         return attributes
 
     try:
@@ -162,13 +169,29 @@ def workflow_configuration_problem(config: Mapping[str, Any]) -> str | None:
             if "strategy" in data and data["strategy"] is not None:
                 data["strategy"] = strategy_data(data["strategy"])
             if "strategies" in data and data["strategies"] is not None:
-                if not isinstance(data["strategies"], (list, tuple)) or callable(data["strategies"]):
-                    raise ValueError("invalid strategies")
-                data["strategies"] = [strategy_data(arm) for arm in data["strategies"]]
+                if callable(data["strategies"]):
+                    raise ValueError("callable strategies")
+                if isinstance(data["strategies"], (list, tuple)):
+                    data["strategies"] = [strategy_data(arm) for arm in data["strategies"]]
             declared[name] = data
         return workflow_data_problem(declared)
     except (AttributeError, TypeError, ValueError, RecursionError, MemoryError):
         return "workflow data is not bounded JSON; content withheld"
+
+
+def workflow_strategy_problem(config: Mapping[str, Any]) -> str | None:
+    """Check strategy shape after the registry's data cap, without changing lookup's handle type."""
+    for entry in config.values():
+        declared = entry.get("strategies")
+        if declared is not None and not isinstance(declared, (list, tuple)):
+            return "strategies must be a sequence of proposer strategies"
+        arms = list(declared or ())
+        if entry.get("strategy") is not None:
+            arms.append(entry["strategy"])
+        if any(not isinstance(getattr(arm, "name", None), str) or not arm.name
+               or not callable(getattr(arm, "propose", None)) for arm in arms):
+            return "each strategy needs a non-empty name and a callable propose"
+    return None
 
 
 def _source_sha(fn: Callable[..., Any]) -> str:

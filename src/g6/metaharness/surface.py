@@ -18,6 +18,7 @@ import importlib.util
 import os
 import sys
 import threading
+import time
 from functools import wraps
 from dataclasses import asdict, is_dataclass
 from pathlib import Path
@@ -29,7 +30,7 @@ from g6.metaharness import level2
 from g6.metaharness.propose import RecoveryStrategy, SearchStrategy
 from g6.metaharness.schema import (
     APPROVAL_REQUIRED, CONSENT_DIALOG_ONLY, PROTECTED, SCHEMA, WORKFLOW_CHANGED, WORKFLOW_INVALID, Workflow,
-    workflow_configuration_problem, workflow_data_problem,
+    workflow_configuration_problem, workflow_data_problem, workflow_strategy_problem,
 )
 
 ENV = "G6_METAHARNESS"
@@ -70,6 +71,12 @@ def _surface_operation(method):
             if isinstance(mh, dict):
                 # The method preserves its own return shape for missing or invalid workflows.
                 return method(self, workflow, *args, **kwargs)
+            if mh._problems:
+                if method.__name__ == "approval_check":
+                    return as_json(mh.envelope), ""
+                if method.__name__ == "rollback_check":
+                    return as_json(mh.envelope), "", {}
+                return as_json(mh.envelope)
             with mh._operation():
                 return method(self, workflow, *args, **kwargs)
         except WorkspaceRefused:
@@ -167,13 +174,28 @@ class Surface:
         problem = workflow_configuration_problem(config)
         if problem:
             return _blocked(WORKFLOW_INVALID, problem, withheld_count=len(config))
+        strategy_problem = workflow_strategy_problem(config)
         if name not in config:
+            if strategy_problem:
+                return _blocked(WORKFLOW_INVALID, strategy_problem, withheld_count=len(config))
             return _blocked(NOT_CONFIGURED, f"no workflow {name!r}; declared: {sorted(config)}")
         entry = config[name]
         if not isinstance(entry, dict) or not isinstance(entry.get("workflow"), Workflow):
             return _blocked(WORKFLOW_INVALID, "the workflow entry must declare a Workflow")
         held = self._harnesses.get(name)
         try:
+            if strategy_problem:
+                from g6.core.storage import state_path
+
+                # An invalid strategy must not replace the harness handle with a dict, nor initialize state.
+                # Do not cache this refusal: a repaired declaration can use the existing valid harness again.
+                folder = (Path(entry["workspace"]) if entry.get("workspace") is not None
+                          else state_path("metaharness", entry["workflow"].name)).resolve()
+                mh = MetaHarness(entry["workflow"], entry.get("factory"), folder,
+                                 theories=entry.get("theories"), clock=entry.get("clock", time.monotonic),
+                                 problems=[(WORKFLOW_INVALID, strategy_problem)])
+                mh.envelope = _blocked(WORKFLOW_INVALID, strategy_problem, withheld_count=len(config))
+                return mh
             if held is None or held._moved() or held.workflow.digest() != entry["workflow"].digest():
                 extra = {"clock": entry["clock"]} if "clock" in entry else {}
                 self._harnesses[name] = adapt(entry["workflow"], entry.get("factory"), workspace=entry.get("workspace"),

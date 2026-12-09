@@ -1,5 +1,6 @@
 """Repair 1: MCP credit survives neither content edits nor demotion replay; data caps precede echo."""
-from dataclasses import replace
+from dataclasses import MISSING, fields, is_dataclass, replace
+import asyncio
 import json
 import os
 
@@ -10,7 +11,7 @@ from g6.invariants import check_envelope
 from g6.metaharness.surface import Surface
 from tests.metaharness import _rig as rig
 from tests._review_wimprover2 import test_credit as credit_rig
-from tests._review_wimprover2.test_malformed import OPS, request
+from tests._review_wimprover2.test_malformed import OPS, request, server_for
 
 
 approved = credit_rig.approved
@@ -184,3 +185,158 @@ def test_ordinary_approval_credit_unchanged_through_mcp(approved):
     assert_envelope(reply)
     assert reply["strategy_choice"]["credit"]["careful"]["approved"] == 1
     assert reply["strategy_choice"]["credit"]["brief"]["approved"] == 0
+
+
+MALFORMED_STRATEGIES = [[None], ["invalid"], {"careful": {}}, 42]
+
+
+def malformed_surface(tmp_path, strategies):
+    wf, _ = rig.build(7)
+    return Surface({"arith": {"workflow": wf, "workspace": tmp_path / "ws", "strategies": strategies}},
+                   workflow_root=tmp_path / "workflows")
+
+
+@pytest.mark.parametrize("strategies", MALFORMED_STRATEGIES)
+def test_malformed_strategies_preserve_the_harness_handle(tmp_path, strategies):
+    from g6.metaharness.api import MetaHarness
+
+    surface = malformed_surface(tmp_path, strategies)
+    assert isinstance(surface.harness("arith"), MetaHarness)
+
+
+@pytest.mark.parametrize("strategies", MALFORMED_STRATEGIES)
+@pytest.mark.parametrize("operation", ["confirm", "propose", "inspect", "run"])
+def test_malformed_strategies_are_refused_on_the_harness_operation(tmp_path, strategies, operation):
+    mh = malformed_surface(tmp_path, strategies).harness("arith")
+    if operation == "confirm":
+        reply = mh.confirm("Ada")
+    elif operation == "propose":
+        reply = mh.propose(credit_rig.Fixed("careful", "CAREFUL"))
+    elif operation == "run":
+        reply = mh.run("What is 1+1?")
+    else:
+        reply = mh.inspect()
+    assert_envelope(reply)
+    assert reply["warning_card"]["code"] == "G6_E_META_WORKFLOW_INVALID"
+    assert not (tmp_path / "ws").exists(), "refused operations must not initialize a workspace"
+
+
+@pytest.mark.parametrize("strategies", MALFORMED_STRATEGIES)
+@pytest.mark.parametrize("tool,extra", OPS, ids=[op[0] for op in OPS])
+@pytest.mark.usefixtures("declared_mcp_grants")
+def test_malformed_strategies_are_refused_on_every_mcp_operation(tmp_path, strategies, tool, extra):
+    surface = malformed_surface(tmp_path, strategies)
+    arguments = {"workflow": "arith", **extra}
+    if tool == "metaharness_confirm":
+        from fastmcp import Client
+
+        # Exercise confirmation of the actual workflow, through the client's digest check.
+        arguments["workflow_digest"] = surface._config["arith"]["workflow"].digest()
+        async def answer(message, response_type, params, context):
+            return response_type(value="Ada")
+
+        async def flow():
+            async with Client(server_for(surface), elicitation_handler=answer) as client:
+                result = await client.call_tool(tool, arguments, raise_on_error=False)
+                assert not result.is_error
+                return result.data if isinstance(result.data, dict) else result.structured_content
+
+        reply = asyncio.run(flow())
+    else:
+        reply = request(surface, tool, arguments)
+    assert_envelope(reply)
+    assert reply["warning_card"]["code"] == "G6_E_META_WORKFLOW_INVALID"
+
+
+def test_workspace_less_entry_keeps_the_default_workspace(tmp_path):
+    from g6.core.storage import state_path
+    from g6.metaharness.api import MetaHarness
+
+    wf, _ = rig.build(7)
+    surface = Surface({"arith": {"workflow": wf}}, workflow_root=tmp_path / "workflows")
+    mh = surface.harness("arith")
+    assert isinstance(mh, MetaHarness)
+    assert mh.workspace == state_path("metaharness", "arith").resolve()
+    reply = surface.confirm("arith", wf.digest(), answer="Ada")
+    assert_envelope(reply)
+    assert reply["warning_card"]["code"] == "G6_E_META_CONFIRMED"
+    reply = surface.propose("arith", session="correction", profile={"prompt": "CAREFUL"})
+    assert_envelope(reply)
+    assert reply["warning_card"]["code"] == "G6_E_META_PROPOSED"
+
+
+def test_workspace_less_missing_model_keeps_its_code_and_remedy(tmp_path):
+    from g6.core.llm import NoModel
+    from g6.metaharness import FailureTraceStrategy
+    from tests.metaharness._merge_rig import harness
+
+    mh, _ = harness(tmp_path / "measures", missing=True)
+    surface = Surface({"measures": {"workflow": mh.workflow, "strategy": FailureTraceStrategy(NoModel())}},
+                      workflow_root=tmp_path / "workflows")
+    surface._harnesses["measures"] = mh
+    reply = surface.propose("measures", session="correction")
+    assert_envelope(reply)
+    assert reply["code"] == reply["warning_card"]["code"] == "G6_E_NO_MODEL"
+    remedy = "set G6_LLM_PROVIDER or pass an LLMCaller"
+    assert remedy in reply["message"]
+    assert remedy in reply["next_action"]
+    assert len(mh.store.versions()) == 1
+
+
+# Frozen from schema.py at 8fbc8bd1: optional means a constructor default/default factory,
+# not merely a nullable annotation. The entry's only required field was workflow.
+BASE_OPTIONAL_FIELDS = {
+    "Objective": "tolerance bound unit reference provenance confirmed weight",
+    "EvidencePolicy": ("min_cases min_discordant alpha max_evaluations call_tolerance max_eval_model_calls "
+                       "demote_alpha looks false_accept_margin staged_evaluation cost_margin"),
+    "SuiteCase": "meta",
+    "Suite": "provenance selection",
+    "Capability": "loss_scale confirmed_by description",
+    "Model": "max_calls_per_run paid adapter_loader usage",
+    "PipelineStep": "authority effect mandatory args",
+    "PatchEvidence": "safety_violations injection_resilience_not_worse evaluator_confidence checked_by",
+    "Workflow": ("objectives policy optional_checks steps audit_floor version capabilities held_out_vault "
+                 "pipeline_steps code_root accept_risky examples feedback promotion_policy patch_evaluator"),
+    "Budgets": "max_model_calls max_wall_clock_s max_output_chars",
+    "Profile": ("routing budgets prompt skill_text hints context_budget_chars extra_checks pipeline retries "
+                "prompt_layout distillates code adapter exemplars"),
+    "Proposal": "strategy claim source_run_ids diff parent_digests",
+}
+BASE_REQUIRED_FIELDS = {
+    "Objective": "name direction",
+    "EvidencePolicy": "",
+    "SuiteCase": "case_id input expected",
+    "Suite": "dev held_out",
+    "Capability": "name effect",
+    "Model": "caller",
+    "PipelineStep": "name component op run",
+    "PatchEvidence": "base_digest candidate_digest",
+    "Workflow": "name task checks oracle suite models",
+    "Budgets": "",
+    "Profile": "",
+    "Proposal": "base_digest candidate proposer",
+}
+
+
+def test_base_optional_field_inventory_stays_optional_through_registry_validation():
+    from g6.core.llm import NoModel
+    from g6.metaharness import FailureTraceStrategy, schema
+
+    for name, optional in BASE_OPTIONAL_FIELDS.items():
+        cls = getattr(schema, name)
+        if is_dataclass(cls):
+            actual = {f.name for f in fields(cls) if f.default is not MISSING or f.default_factory is not MISSING}
+            all_fields = {f.name for f in fields(cls)}
+        else:
+            actual = {name for name, f in cls.model_fields.items() if not f.is_required()}
+            all_fields = set(cls.model_fields)
+        assert actual == set(optional.split()), name
+        assert all_fields - actual == set(BASE_REQUIRED_FIELDS[name].split()), name
+    # Exercise omission, including all runtime slots' defaults, at the new validation boundary.
+    minimal = schema.Workflow(
+        "minimal", "Compute {input}", (rig.NUMBER,), rig.oracle,
+        schema.Suite((schema.SuiteCase("d", "1+1", "2"),), (schema.SuiteCase("h", "2+2", "4"),)),
+        {"local": schema.Model(NoModel())})
+    assert schema.workflow_configuration_problem({"minimal": {"workflow": minimal}}) is None
+    assert schema.workflow_configuration_problem({"minimal": {
+        "workflow": minimal, "strategy": FailureTraceStrategy(NoModel())}}) is None
