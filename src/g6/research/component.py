@@ -28,13 +28,14 @@ import json
 import logging
 import os
 import re
+import stat
 import sys
 import tempfile
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import ExitStack, contextmanager
 from dataclasses import asdict
 from pathlib import Path
-from threading import RLock
+from threading import Lock
 from typing import Any, Literal
 from urllib.parse import unquote
 
@@ -333,10 +334,32 @@ def _scratch_folder() -> Path:
                 raise PathRefused("home unavailable: the state home's spelling must remain a local path")
         # Some Windows versions leave device names unchanged. Refuse every
         # documented reserved stem regardless of extension, before any I/O.
-        if any(re.fullmatch(r"CON|PRN|AUX|NUL|(?:COM|LPT)[0-9\u00b9\u00b2\u00b3]",
+        if any(re.fullmatch(r"CON|CONIN\$|CONOUT\$|PRN|AUX|NUL|(?:COM|LPT)[0-9\u00b9\u00b2\u00b3]",
                             part.split(".", 1)[0].rstrip(" ").upper()) for part in parts[1:]):
             raise PathRefused("home unavailable: a name in the state home is reserved for a Windows device")
         return text
+
+    def local_links(text: str, seen: frozenset[str] = frozenset(), depth: int = 0) -> None:
+        """Inspect each parent before traversing it, including every local link target.
+
+        lstat/readlink open the reparse point itself. Resolving even a locally
+        spelled junction first could open a remote share or a device. Relative,
+        unknown and cyclic targets are refused rather than resolved to find out.
+        """
+        text = local_spelling(text)
+        key = text.casefold()
+        if depth >= 32 or key in seen:
+            raise PathRefused("home unavailable: the state home's links could not be checked")
+        path = Path(text)
+        for part in (*reversed(path.parents), path):
+            try:
+                found = os.lstat(part)
+            except FileNotFoundError:
+                return
+            if (stat.S_ISLNK(found.st_mode)
+                    or getattr(found, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+                target = os.readlink(part)
+                local_links(target, seen | {key}, depth + 1)
 
     try:
         raw_home = os.environ.get("G6_HOME", "")
@@ -348,6 +371,7 @@ def _scratch_folder() -> Path:
         text = local_spelling(str(home))
         if str(home) != text:
             home = Path(text)
+        local_links(text)
     except PathRefused:
         raise
     except Exception:
@@ -357,28 +381,42 @@ def _scratch_folder() -> Path:
 
 
 class _StreamExit:
-    """The exit action owns its completion, separately from the caller's transition."""
+    """Synchronous exit and physical close, with completion recorded afterwards.
+
+    An exceptional exit is never evidence of a closed handle. If it was
+    invoked, finish through close rather than invoking user exit a second time.
+    Once fdopen transfers ownership, never close its numeric descriptor again:
+    another thread could already have reused that descriptor.
+    """
 
     def __init__(self, stream: Any, owner: _OwnedStream) -> None:
         self._stream, self._owner = stream, owner
         self._pending = object()
         self._result: Any = self._pending
         self._failed = False
+        self._closed = False
+        # Keep the physical object, not its reusable descriptor number. A
+        # wrapping stream may expose that object through raw or stream.
+        physical = stream
+        if not callable(getattr(physical, "close", None)):
+            physical = getattr(stream, "raw", getattr(stream, "stream", None))
+        self._close = getattr(physical, "close", None)
 
     def __enter__(self) -> Any:
         return self._stream.__enter__()
 
     def __exit__(self, *exc: Any) -> None:
+        original: BaseException | None = None
         try:
             if self._result is self._pending and not self._failed:
                 try:
                     self._result = self._stream.__exit__(*exc)
                 except BaseException as failure:
-                    # A Python abort at this call site has not invoked exit.
-                    # An exceptional return from the stream itself has: retain
-                    # that completion so recovery never invokes it twice.
-                    self._failed = isinstance(failure, Exception)
+                    original = failure
+                    # Distinguish an abort before the call from an invoked exit,
+                    # solely to avoid repeating exit, never to infer closure.
                     exit_code = getattr(self._stream.__exit__, "__code__", None)
+                    self._failed = exit_code is None
                     trace = failure.__traceback__
                     while trace is not None:
                         if trace.tb_frame.f_code is exit_code:
@@ -387,8 +425,34 @@ class _StreamExit:
                         trace = trace.tb_next
                     raise
         finally:
-            if self._result is not self._pending or self._failed:
-                self._owner._state = "closed"
+            try:
+                # Hook completion and physical closure are separate obligations.
+                # An invoked hook (successful or failed) always reaches close.
+                # There are no await points, worker tasks or deferred releases.
+                if (self._result is not self._pending or self._failed) and not self._closed:
+                    with _cleanup_io(original, []):
+                        if self._close is not None:
+                            try:
+                                self._close()
+                            except BaseException as interrupted:
+                                if isinstance(interrupted, Exception):
+                                    raise
+                                # Finish the synchronous operation first; retain
+                                # this abort even if its recovery also fails.
+                                with _cleanup_io(interrupted, []):
+                                    self._close()
+                                    self._closed = True
+                                raise
+                            self._closed = True
+                        elif self._result is not self._pending:
+                            # A close-only context manager may have no separate
+                            # close method. Only its successful return completes
+                            # that resource; an exceptional return never does.
+                            self._closed = True
+            finally:
+                if self._result is not self._pending or self._closed:
+                    if self._closed:
+                        self._owner._state = "closed"
 
 
 class _OwnedStream:
@@ -399,7 +463,7 @@ class _OwnedStream:
     """
 
     def __init__(self, stream: Any) -> None:
-        self._lock = RLock()
+        self._lock = Lock()
         self._state = "open"
         self._stream = _StreamExit(stream, self)
 
@@ -407,17 +471,34 @@ class _OwnedStream:
         return self._stream.__enter__()
 
     def __exit__(self, *exc: Any) -> None:
-        with self._lock:
-            if self._state != "open":
-                return
-            try:
-                self._state = "closing"
-            finally:
+        # Reentrant/concurrent completion cannot acquire the nonrecursive lock.
+        # No async work or suspension occurs anywhere in this owner/finalizer.
+        if self._state != "open":
+            return
+        release_pending = interrupted_exit = False
+        try:
+            with self._lock:
+                if self._state != "open":
+                    return
                 try:
-                    self._stream.__exit__(*exc)
+                    self._state = "closing"
                 finally:
-                    if self._state != "closed":
+                    try:
                         self._stream.__exit__(*exc)
+                    finally:
+                        if self._state != "closed":
+                            self._stream.__exit__(*exc)
+                release_pending = True
+        except BaseException:
+            interrupted_exit = release_pending
+            raise
+        finally:
+            # Also covers an abort at the native context-manager exit boundary,
+            # before Lock.__exit__ runs. Closing/closed owners admit no new work.
+            # A normal exit or an exception in the body already released it;
+            # never release a lock another caller acquired after that handoff.
+            if interrupted_exit and self._lock.locked():
+                self._lock.release()
 
 
 def _note_cleanup(original: BaseException, failure: BaseException) -> None:
@@ -510,12 +591,17 @@ def _ledger_file(text: str) -> Iterator[Path]:
                     if owned_stream is not None:
                         exc = ((type(original), original, original.__traceback__)
                                if original is not None else (None, None, None))
-                        owned_stream.__exit__(*exc)
-                    elif fd is not None:
                         try:
-                            os.close(fd)
-                        except OSError:
-                            pass  # A failing fdopen wrapper may already have closed it.
+                            owned_stream.__exit__(*exc)
+                        except BaseException as failure:
+                            if not isinstance(failure, Exception):
+                                # The call itself can be interrupted before the
+                                # owner starts. Complete it synchronously before
+                                # _cleanup_io records/preserves the primary.
+                                owned_stream.__exit__(*exc)
+                            raise
+                    elif fd is not None:
+                        os.close(fd)
             finally:
                 with _cleanup_io(original, failures):
                     try:
