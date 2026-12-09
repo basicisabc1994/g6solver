@@ -38,6 +38,7 @@ from g6.core.decoder_limits import json_value as _decode_json
 
 import inspect
 import json
+import logging
 import math
 import os
 import threading
@@ -235,7 +236,14 @@ def _autoload() -> None:
     """Load the state file at start. A state file outside the declared directory stops the server starting."""
     path = _state_path()
     if path and os.path.exists(path):
-        _commit(_Operation(), target=path, restore=Library.load(path))
+        try:
+            _commit(_Operation(), target=path, restore=Library.load(path))
+        except SupersededEvidenceError:
+            # _Operation already healed the facade. Keep that successor and
+            # its loaded/unverified status; startup must still reach transport.
+            logging.getLogger(__name__).warning(
+                "[%s] Saved evidence was superseded; serving the healed successor. "
+                "Revalidate before relying on it.", NOT_TIGHTENED)
 
 
 def _autosave() -> str | None:
@@ -267,15 +275,23 @@ def _read_reply(name: str, build: Callable[[Library], dict[str, Any]], *,
     for attempt in range(2):
         def guarded_build():
             try:
-                return build(view)
+                return {**build(view), "generation_used": view._generation}
             except Exception as exc:
                 return {"error": f"{type(exc).__name__}: {exc}"}
 
         result = _guarded_reply(name, guarded_build)
         with _commit_lock:
-            library.refresh_from_disk(path if path is not None else _state_path())
-        if library is _library and library._publication is view._publication:
-            return result
+            reply_path = path if path is not None else _state_path()
+            library.refresh_from_disk(reply_path)
+            try:
+                # Re-read the captured generation AFTER building/serializing.
+                # Hold the durable lock through the final return decision so
+                # another process cannot publish between check and decision.
+                with view.saved_current(reply_path):
+                    if library is _library and library._publication is view._publication:
+                        return result
+            except SupersededEvidenceError:
+                pass
         if not rebuild:
             return _superseded_reply(name, view._generation)
         if not attempt:
@@ -396,21 +412,31 @@ def _commit_locked(operation, path, restore, prepare):
         known = library._saved_generations.get(key)
         staged = library
         try:
-            if path:
-                try:
+            try:
+                if path:
                     candidate.save(path, operation.domains)
-                finally:
+                else:
+                    staged = candidate
+                operation.path = path
+            finally:
+                if path:
                     # A save wrapper can interrupt after the real CAS returned.
                     # A losing CAS leaves its token unchanged and publishes nothing.
                     if candidate._saved_generations.get(key) != known:
                         staged = candidate
-            else:
-                staged = candidate
-            operation.path = path
         finally:
-            # Disk is the commit point. No builder, I/O or callback belongs in
-            # this final swap, including when the successful save was interrupted.
-            library._publication = staged._publication
+            try:
+                # Disk is the commit point. Finish the swap on ANY exception,
+                # including a fault while selecting the committed candidate.
+                library._publication = staged._publication
+            finally:
+                # A finite fault can hit token bookkeeping or the swap itself.
+                # save() finalizes its durable receipt on ANY exception. Use
+                # that receipt to finish publication without I/O or healing
+                # on a losing CAS (whose token is unchanged).
+                if (path and candidate._saved_generations.get(key) != known
+                        and library._publication is not candidate._publication):
+                    library._publication = candidate._publication
     return operation
 
 
@@ -425,7 +451,8 @@ def _committed_reply(operation: _Operation, name: str, entry: Any, payload: dict
                     or entry.superseded_by is not None):
                 return _superseded_reply(name, operation.staged._generation, entry.entry_id)
             with library.saved_current(operation.path):
-                result = _guarded_reply(name, lambda: _verdict(name, entry, payload))
+                result = _guarded_reply(name, lambda: _verdict(
+                    name, entry, {**payload, "generation_used": view._generation}))
                 # The RLocks allow a builder/serializer to re-enter a real tool.
                 # Its publication must invalidate the already serialized result.
                 if library is not _library or library._publication is not view._publication:
@@ -497,13 +524,6 @@ _MINIMAL_BLOCKED_JSON = {name: json.dumps(reply) for name, reply in _MINIMAL_BLO
 
 def _failure_reply(operation: str, exc: Exception | KeyboardInterrupt) -> str:
     """Formatting the exception and serializing the refusal can fail too."""
-    # Also repairs the live view if a Python-delivered interrupt arrived on
-    # the final assignment itself. The durable publication remains authoritative.
-    if isinstance(exc, KeyboardInterrupt):
-        try:
-            _read_library()
-        except (Exception, KeyboardInterrupt):
-            pass
     return _guarded_reply(operation, lambda: _evidence_blocked(
         operation, {"error": f"{type(exc).__name__}: {exc}", "new_entry": None},
         "Fresh evidence is unavailable for this reply. Revalidate before relying on it."))

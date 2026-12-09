@@ -231,8 +231,11 @@ class Library:
             # Reuse this exact atomic-file read. Public load instrumentation
             # belongs outside server locks and must not be re-entered by healing.
             restored, _ = type(self)._from_state(state, path)
+            tokens = dict(self._saved_generations)
+            tokens[path] = generation
             publication = replace(
                 restored._publication,
+                _saved_generations=tokens,
                 _generation=max(self._generation + 1, restored._saved_generations[path]),
                 _structure_generation=self._structure_generation + 1)
             self.mu, self.kappa = restored.mu, restored.kappa
@@ -463,8 +466,19 @@ class Library:
             try:
                 with open(tmp, "x", encoding="utf-8", newline="\n") as fh:
                     json.dump(state, fh)
-                os.replace(tmp, path)
-                self._saved_generations[path] = generation
+                try:
+                    os.replace(tmp, path)
+                finally:
+                    # Rename is the commit point, even if a wrapper raises
+                    # after completing it. Keep this path's durable token.
+                    try:
+                        if not os.path.exists(tmp):
+                            self._saved_generations[path] = generation
+                    finally:
+                        # The bookkeeping assignment can itself be interrupted.
+                        # Repeat only this key's update in the unwinding path.
+                        if not os.path.exists(tmp):
+                            self._saved_generations.update({path: generation})
             finally:
                 if os.path.exists(tmp):
                     os.unlink(tmp)
@@ -477,12 +491,18 @@ class Library:
             return
         path = os.path.normcase(os.path.realpath(path))
         with _state_lock(path):
-            with open(path, encoding="utf-8") as fh:
-                generation = _decode_json(fh.read()).get("generation", 0)
-            if (type(generation) is not int or generation < 0
-                    or generation != self._saved_generations.get(path)):
-                raise SupersededEvidenceError("Saved evidence changed; reload before relying on it.")
+            def check():
+                with open(path, encoding="utf-8") as fh:
+                    generation = _decode_json(fh.read()).get("generation", 0)
+                if (type(generation) is not int or generation < 0
+                        or generation != self._saved_generations.get(path)):
+                    raise SupersededEvidenceError("Saved evidence changed; reload before relying on it.")
+
+            check()
             yield
+            # A reply builder/serializer may re-enter host code. Re-read even
+            # while holding the lock before reaffirming its captured generation.
+            check()
 
     @classmethod
     def load(cls, path: str) -> tuple["Library", dict[str, ConcreteDomain]]:
