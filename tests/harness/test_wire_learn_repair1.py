@@ -6,6 +6,7 @@ SQLite connections and threads. These tests do not establish OS confinement.
 """
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
+from pathlib import Path
 import threading
 
 import pytest
@@ -74,17 +75,39 @@ def _patch(monkeypatch, wf):
         "artifact_id": "fixture-patch", "run_id": "fixture-run"})
 
 
-def test_wrong_content_grant_refuses_before_snapshot_or_execution(world, monkeypatch):
+# LEAD NOTE 2026-12-09 (wire-learn-fu ruling b): reading the snapshot to compute digests is allowed. The guarantee is
+# that bytes the grant does not cover are never EXECUTED or MATERIALIZED: a refusal with the stable code, no run
+# directory or file written, nothing executed, and the ledger unchanged apart from a refusal row if one is written.
+def _never_materialized_or_executed(monkeypatch):
+    def executed(*args, **kwargs):
+        pytest.fail("bytes outside the grant were executed")
+
+    def materialized(*args, **kwargs):
+        pytest.fail("bytes outside the grant were materialized in a run directory")
+
+    monkeypatch.setattr(cl.patch_checks, "_observe", executed)
+    monkeypatch.setattr(cl.tempfile, "TemporaryDirectory", materialized)
+
+
+def _files_outside_ledger(wf, root):
+    return {p for p in root.rglob("*") if Path(wf.db_dir) not in p.parents and p != Path(wf.db_dir)}
+
+
+def _evidence(wf):
+    return [e["detail"] for e in wf.missions.scope.evidence(wf.venture_id, kind=coding.EXECUTION_ALLOWED,
+                                                            limit=100_000)]
+
+
+def test_wrong_content_grant_refuses_before_snapshot_or_execution(world, monkeypatch, tmp_path):
     wf, _, standard = world
     _permit(wf, standard, "0" * 64)
-
-    def forbidden(*args):
-        pytest.fail("wrong-content permission reached the replay snapshot")
-
-    monkeypatch.setattr(bench, "_repo", forbidden)
+    _never_materialized_or_executed(monkeypatch)
+    files, grants = _files_outside_ledger(wf, tmp_path), _evidence(wf)
     got = cl._replay(wf, standard, PROBE, {"policy.py": "def accepts(x): return True"})
     assert got["executed"] is False
     assert got["reason"].startswith("G6_E_WORKFORCE_PROBE_EXECUTION_NOT_ALLOWED:")
+    assert _files_outside_ledger(wf, tmp_path) == files
+    assert _evidence(wf) == grants
 
 
 def test_matching_content_grant_is_recognized(world):
@@ -95,17 +118,16 @@ def test_matching_content_grant_is_recognized(world):
     assert not cl._allowed(wf, {**standard, "baseline_digest": "0" * 64})
 
 
-def test_close_never_replays_a_wrong_content_grant(world, monkeypatch):
+def test_close_never_replays_a_wrong_content_grant(world, monkeypatch, tmp_path):
     wf, mid, standard = world
     _active(wf)
     _permit(wf, standard, "0" * 64)
     _patch(monkeypatch, wf)
-
-    def forbidden(*args):
-        pytest.fail("close reached replay snapshot under another content's grant")
-
-    monkeypatch.setattr(bench, "_repo", forbidden)
+    _never_materialized_or_executed(monkeypatch)   # LEAD NOTE 2026-12-09 (wire-learn-fu ruling b)
+    files, grants = _files_outside_ledger(wf, tmp_path), _evidence(wf)
     row = cl.at_close(wf, mid)
+    assert _files_outside_ledger(wf, tmp_path) == files
+    assert _evidence(wf) == grants
     assert row and "error" not in row
     [finding] = row["review"]["probes"]
     assert finding["status"] == cl.NOT_RUN
