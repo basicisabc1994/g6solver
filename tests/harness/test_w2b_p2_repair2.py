@@ -139,12 +139,17 @@ def test_bad_clock_uses_slow_default_with_deadline(mounted, monkeypatch, ticks):
     clock = iter(ticks)
     monkeypatch.setattr(trained_route, "read", lambda path: read(path, clock=lambda: next(clock)))
     with mounted.opened() as (scope, reply):
-        assert scope.mode == "slow"
-        assert scope.budget.ceilings == SLOW_REVIEW
-        assert reply["assessment"].get("mode_route") == dict(router="cold_rule", mode="slow", reason="deadline")
+        # ruling 2026-12-09e: default route = cold rule
+        assert scope.mode == "fast"
+        # ruling 2026-12-09e: default route = cold rule
+        assert scope.budget.ceilings == session_frame.FAST_REVIEW and scope.budget.ceilings != SLOW_REVIEW
+        # ruling 2026-12-09e: default route = cold rule
+        assert reply["assessment"].get("mode_route") == dict(router="cold_rule", mode="fast",
+            reason="deadline" if all(float("-inf") < tick < float("inf") for tick in ticks) else "unreadable")
     assert not [e for e in mounted.stored if e.kind in ("signal_calibration", "routing_policy")]
     mode, = [e for e in mounted.stored if e.kind == "mode_selected"]
-    assert mode.data["mode"] == "slow" and mode.data["router_kind"] == "cold_rule"
+    # ruling 2026-12-09e: default route = cold rule
+    assert mode.data["mode"] == "fast" and mode.data["router_kind"] == "cold_rule"
 
 
 def test_none_policy_acknowledgement_uses_slow_default_with_not_recorded(mounted, monkeypatch):
@@ -155,11 +160,14 @@ def test_none_policy_acknowledgement_uses_slow_default_with_not_recorded(mounted
 
     monkeypatch.setattr(typed_writer, "append_typed", write)
     with mounted.opened() as (scope, reply):
-        assert scope.mode == "slow" and scope.budget.ceilings == SLOW_REVIEW
+        # ruling 2026-12-09e: default route = cold rule
+        assert scope.mode == "fast" and scope.budget.ceilings == session_frame.FAST_REVIEW
+        # ruling 2026-12-09e: default route = cold rule
         assert reply["assessment"].get("mode_route") == dict(
-            router="cold_rule", mode="slow", reason="not_recorded")
+            router="cold_rule", mode="fast", reason="not_recorded")
     mode, = [e for e in mounted.stored if e.kind == "mode_selected"]
-    assert mode.data["mode"] == "slow" and mode.data["router_kind"] == "cold_rule"
+    # ruling 2026-12-09e: default route = cold rule
+    assert mode.data["mode"] == "fast" and mode.data["router_kind"] == "cold_rule"
 
 
 def test_mode_route_schema_closes_reasons_and_shape():
