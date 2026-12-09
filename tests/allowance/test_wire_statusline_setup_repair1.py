@@ -88,10 +88,13 @@ def test_receipt_arming_failure_restores_settings_and_cannot_undo_a_later_edit(t
     target, original = settings(tmp_path / "claude-a", "echo original")
     ordinary = setup.os.replace
     settings_were_written = []
+    # LEAD NOTE 2026-12-09 (wire-improve repair 3 correction): backup and journal now live under G6_HOME/setup too,
+    # so the fault targets the receipt record path exactly (receipt arming), not the first replace under that folder.
+    receipt = Path(setup._statusline_record(target)[0])
 
     def fail_receipt(source, destination):
         destination = Path(destination)
-        if destination.is_relative_to(tmp_path / "home" / "setup"):
+        if destination == receipt:
             settings_were_written.append("g6._allowance.statusline" in target.read_text(encoding="utf-8"))
             raise OSError("injected receipt replace failure")
         return ordinary(source, destination)
