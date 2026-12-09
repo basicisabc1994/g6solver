@@ -8,12 +8,13 @@ failures; never change permissions or substitute approval history.
 from __future__ import annotations
 
 import os
+from contextlib import contextmanager
 from dataclasses import replace
 from pathlib import Path
 
 import pytest
 
-from g6.harness.workflow._store import Chain, RecordUnreadable
+from g6.harness.workflow._store import Chain, RecordUnreadable, _settling
 from g6.harness.workflow.record import EventRefused, ProjectRecord, workflow_source
 from tests.harness import test_improvement as T
 from tests.harness.test_improvement_fu import disk_session  # noqa: F401
@@ -167,7 +168,7 @@ def test_chain_stat_error_is_unknown_even_when_name_is_missing(tmp_path, monkeyp
 
     with monkeypatch.context() as patch:
         patch.setattr(os, "lstat", failing_stat)
-        with pytest.raises(RecordUnreadable) as refused:
+        with pytest.raises(RecordUnreadable) as refused, _settlement():
             Chain(path).entries()
     assert refused.value.code == "G6_E_WORKFLOW_RECORD_UNREADABLE"
 
@@ -179,5 +180,17 @@ def test_missing_ledger_under_readable_parent_is_empty(tmp_path):
 
 
 def test_missing_ledger_under_missing_parent_is_unknown(tmp_path):
-    with pytest.raises(RecordUnreadable):
+    with pytest.raises(RecordUnreadable), _settlement():
         Chain(tmp_path / "missing-parent" / "run.jsonl").entries()
+
+
+# LEAD NOTE 2026-12-09 (w4c fu2 repair 1, lead note 2): the strict "unknown, not absent" rule applies only
+# on the pending-settlement path; ordinary reads keep their fab1d726 behaviour. The two tests above now read
+# inside that settlement scope; their intent is unchanged: a stat error or a missing parent there is unknown.
+@contextmanager
+def _settlement():
+    token = _settling.set(True)
+    try:
+        yield
+    finally:
+        _settling.reset(token)

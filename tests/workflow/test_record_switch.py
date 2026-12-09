@@ -139,6 +139,8 @@ WRITERS = {
     ("_store", "_Open.append"): "admitted",          # only a chain Chain.open admitted for writing appends
     ("_store", "Chain.open"): "admitted",
     ("record", "ProjectRecord.start_run"): "admitted",
+    # LEAD NOTE 2026-12-09 (w4c fu2 repair 1, lead note 1): the receipt writer calls admit() itself.
+    ("record", "ProjectRecord._append_approval"): "admitted",
     ("lifecycle", "_write_receipts"): "admitted",   # receipts: written with the record off too, by name
     ("lifecycle", "export"): "admitted",            # the inspection file: likewise
     ("session_store", "reserve_sequence"): "admitted",   # the session index: a position is kept before an event
