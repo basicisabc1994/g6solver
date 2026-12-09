@@ -13,7 +13,7 @@ from pathlib import Path
 import pytest
 
 from g6.harness.workflow import policy
-from g6.harness.workflow._store import _settlement_seen, _settling
+from g6.harness.workflow._store import RecordUnreadable, _settlement_seen, _settling
 from g6.harness.workflow.record import EventRefused, ProjectRecord
 from g6.harness.workflow.session_store import load_accounting, load_session, session_path
 from g6.harness.workflow.typed_writer import append_typed
@@ -250,6 +250,10 @@ def test_held_aside_at_cleanup_keeps_exact_reserved_pair(record, monkeypatch):
             held.append((path, path.open("rb")))
         return unlink(path, *args, **kwargs)
 
+    # LEAD NOTE 2026-12-09 (w4c fu3 repair 3, ruling (b)): while the aside is held the restore is unresolved, so
+    # reads and typed writes give unknown with the stable code; once released, the next open recovers the exact
+    # whole reserved pair, the aside and the restore marker are gone, and writing and closing go on.
+    marker = index.with_name(index.name + ".restore-intent")
     try:
         with monkeypatch.context() as patch:
             patch.setattr(record, "append", refuse)
@@ -259,7 +263,25 @@ def test_held_aside_at_cleanup_keeps_exact_reserved_pair(record, monkeypatch):
         assert snapshot(record) in (before, reserved[0]), "aside reader left a half withdrawn session"
         assert snapshot(record) == reserved[0]
         assert result.status == "missing" and result.missing == ("record_unreadable",)
+        assert marker.exists(), "an unresolved restore keeps its marker"
+        for read in (lambda: load_session(record, SESSION, TASK), lambda: load_accounting(record, SESSION)):
+            with pytest.raises(RecordUnreadable) as unknown:
+                read()
+            assert unknown.value.code == "G6_E_WORKFLOW_RECORD_UNREADABLE"
+        blocked = hook(record, run)
+        assert blocked.status == "missing" and blocked.missing == ("record_unreadable",), blocked
+        assert snapshot(record) == reserved[0]
+        for path, handle in held:
+            handle.close()
+        load_session(record, SESSION, TASK)
+        assert snapshot(record) == reserved[0], "the next open recovers the exact whole reserved pair"
+        assert not marker.exists()
+        assert [p for p in index.parent.iterdir() if ".withdraw-" in p.name] == []
         assert_next_write(record, run, 2)
+        closed = append_typed(record, TASK, run, "session_close", session_id=SESSION, phase="unknown",
+                              data=dict(turn_count=0, entry_count=0, event_count=3, inventories_complete=True,
+                                        meter_complete=True, end="normal"))
+        assert closed.status == "written", closed
     finally:
         for path, handle in held:
             handle.close()
