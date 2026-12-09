@@ -868,7 +868,9 @@ def tighten_abstraction(entry_id: str, budget: int | None = None,
         operation = _Operation()
         entry = operation.staged.get(entry_id)
         dom = operation.domains[entry.domain_name]
-        result = tighten_until(operation.staged.instantiate(entry_id), dom,
+        # Keep host exceptions at the facade boundary, while all reads use the
+        # operation's captured view. Failures share the refusal handler below.
+        result = tighten_until(operation.library.instantiate(entry_id, _snapshot=operation.staged), dom,
                                budget=budget, iterations=iterations,
                                k_permutations=operation.staged.k_permutations)
         if not result.tightened:

@@ -20,6 +20,88 @@ def setup(monkeypatch):
     return _setup.__wrapped__(monkeypatch)
 
 
+@pytest.mark.parametrize("point", [
+    "missing-entry", "missing-domain", "snapshot", "instantiate", "search", "search-dump",
+    "from-spec", "evaluate", "entry-dump", "commit", "autosave", "verdict", "envelope",
+    "serialize", "zero-budget",
+])
+def test_tighten_exception_points_use_one_mcp_refusal(monkeypatch, setup, point):
+    """Bypassing a facade exception must never turn a failed attempt into evidence."""
+    server, original, _ = setup
+    arguments = {"entry_id": original["entry_id"], "budget": 20}
+    fired = []
+
+    def fail(*args, **kwargs):
+        fired.append(point)
+        raise RuntimeError("injected tightening failure")
+
+    if point == "missing-entry":
+        arguments["entry_id"] = "missing"
+    elif point == "missing-domain":
+        monkeypatch.setattr(server, "_domains", {})
+    elif point == "zero-budget":
+        arguments["budget"] = 0
+    elif point in {"snapshot", "instantiate", "evaluate"}:
+        monkeypatch.setattr(server._library, "fork" if point == "snapshot" else point, fail)
+    elif point in {"search", "from-spec", "commit", "autosave"}:
+        monkeypatch.setattr(server, {"search": "tighten_until", "from-spec": "from_spec",
+                                    "commit": "_commit", "autosave": "_autosave"}[point], fail)
+    elif point == "entry-dump":
+        from g6.abstraction.library import LibraryEntry
+        monkeypatch.setattr(LibraryEntry, "to_dict", fail)
+    elif point == "search-dump":
+        search = server.tighten_until
+
+        def bad_dump(*args, **kwargs):
+            result = search(*args, **kwargs)
+            monkeypatch.setattr(type(result), "to_dict", fail)
+            return result
+
+        monkeypatch.setattr(server, "tighten_until", bad_dump)
+    else:
+        name = {"verdict": "_verdict", "envelope": "attach_abstraction_envelope", "serialize": "_j"}[point]
+        ordinary = getattr(server, name)
+
+        def fail_once(*args, **kwargs):
+            if not fired:
+                fail()
+            return ordinary(*args, **kwargs)
+
+        monkeypatch.setattr(server, name, fail_once)
+
+    reply = call(monkeypatch, server, "tighten_abstraction", arguments)
+    blocked(reply, "tighten_abstraction")
+    if point not in {"missing-entry", "missing-domain", "zero-budget"}:
+        assert fired, f"{point} boundary was bypassed"
+    assert reply["new_entry"] is None
+    assert reply["verification_report"]["module_status"] == ""
+
+
+def test_tighten_facade_instantiates_only_its_captured_snapshot(monkeypatch, setup):
+    server, original, _ = setup
+    library = server._library
+    instantiate = library.instantiate
+    observed = []
+
+    def advance_live(entry_id, **kwargs):
+        replacement = library.fork()
+        replacement.entries[entry_id].spec["radius"] = .9
+        replacement.invalid_specs.append(entry_id)
+        library._publication = replacement._publication
+        return instantiate(entry_id, **kwargs)
+
+    def stop_search(abstraction, *args, **kwargs):
+        observed.append(abstraction.spec())
+        raise RuntimeError("stop after observing the captured spec")
+
+    monkeypatch.setattr(library, "instantiate", advance_live)
+    monkeypatch.setattr(server, "tighten_until", stop_search)
+    reply = call(monkeypatch, server, "tighten_abstraction", {"entry_id": original["entry_id"], "budget": 20})
+    blocked(reply, "tighten_abstraction")
+    assert original["entry_id"] in library.invalid_specs
+    assert observed == [original["spec"]]
+
+
 @pytest.mark.parametrize("point", ["after_cas_before_swap", "before_swap"])
 def test_interrupt_finishes_durable_publication(monkeypatch, setup, tmp_path, point):
     server, original, _ = setup

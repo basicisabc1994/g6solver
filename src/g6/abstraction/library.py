@@ -374,10 +374,12 @@ class Library:
                            f"known: {sorted(self.entries)}")
         return self.entries[entry_id]
 
-    def instantiate(self, entry_id: str) -> Abstraction:
-        if entry_id in self.invalid_specs:
+    def instantiate(self, entry_id: str, *, _snapshot: Library | None = None) -> Abstraction:
+        """Use a captured view without bypassing the live facade's call boundary."""
+        view = self if _snapshot is None else _snapshot
+        if entry_id in view.invalid_specs:
             raise SpecError(f"entry {entry_id} has a spec that fails current validation; it cannot be used")
-        return from_spec(self.get(entry_id).spec)
+        return from_spec(view.get(entry_id).spec)
 
     def leaderboard(self, domain_name: str | None = None,
                     include_superseded: bool = True, *,
