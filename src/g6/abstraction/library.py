@@ -25,6 +25,7 @@ from g6.core.decoder_limits import json_value as _decode_json
 
 import hashlib
 import json
+import math
 import os
 import threading
 import time
@@ -149,6 +150,8 @@ class Publication:
     _generation: int = 0
     _structure_generation: int = 0
     _saved_generations: dict[str, int] = field(default_factory=dict)
+    _saved_digests: dict[str, str] = field(default_factory=dict)
+    _loaded_from_disk: bool = False
     domains: dict[str, ConcreteDomain] = field(default_factory=dict)
     _disk_error: str | None = None
 
@@ -200,7 +203,7 @@ class Library:
             staged = Library(self.mu, self.kappa, self.k_permutations)
             for name in ("entries", "_counter", "_evals_per_domain", "invalid_specs",
                          "loaded_unverified", "_generation", "_structure_generation",
-                         "_saved_generations", "domains", "_disk_error"):
+                         "_saved_generations", "_saved_digests", "_loaded_from_disk", "domains", "_disk_error"):
                 setattr(staged, name, deepcopy(getattr(self, name)))
             return staged
 
@@ -209,6 +212,23 @@ class Library:
         view = Library(self.mu, self.kappa, self.k_permutations)
         view._publication = self._publication
         return view
+
+    @staticmethod
+    def _state_digest(state: dict[str, Any]) -> str:
+        return hashlib.sha256(json.dumps(state, sort_keys=True, separators=(",", ":"),
+                                         allow_nan=False).encode("utf-8")).hexdigest()
+
+    def _check_saved_state(self, state: dict[str, Any], path: str) -> None:
+        """A path's generation identifies exactly one immutable durable record."""
+        generation = state.get("generation", 0)
+        if type(generation) is not int or generation < 0:
+            raise ValueError("invalid saved library generation")
+        known = self._saved_generations.get(path)
+        if known is not None and generation < known:
+            raise SupersededEvidenceError("Saved library generation went backwards; restore the current state file.")
+        if (generation == known and path in self._saved_digests
+                and self._state_digest(state) != self._saved_digests[path]):
+            raise ValueError("Saved library content changed without a new generation; restore the current state file.")
 
     def refresh_from_disk(self, path: str | None) -> bool:
         try:
@@ -243,11 +263,8 @@ class Library:
                 return False
             with open(path, encoding="utf-8") as fh:
                 state = _decode_json(fh.read())
+            self._check_saved_state(state, path)
             generation = state.get("generation", 0)
-            if type(generation) is not int or generation < 0:
-                raise ValueError("invalid saved library generation")
-            if known is not None and generation < known:
-                raise SupersededEvidenceError("Saved library generation went backwards; restore the current state file.")
             # Validate the whole record even at a known generation. Damaged
             # evidence must not hide behind an otherwise unchanged token.
             restored, _ = type(self)._from_state(state, path)
@@ -257,9 +274,11 @@ class Library:
             # belongs outside server locks and must not be re-entered by healing.
             tokens = dict(self._saved_generations)
             tokens[path] = generation
+            digests = {**self._saved_digests, **restored._saved_digests}
             publication = replace(
                 restored._publication,
                 _saved_generations=tokens,
+                _saved_digests=digests,
                 _generation=max(self._generation + 1, restored._saved_generations[path]),
                 _structure_generation=self._structure_generation + 1)
             self.mu, self.kappa = restored.mu, restored.kappa
@@ -284,10 +303,7 @@ class Library:
                     with open(path, encoding="utf-8") as fh:
                         state = _decode_json(fh.read())
                     restored, domains = type(self)._from_state(state, path)
-                    known = self._saved_generations.get(path)
-                    if known is not None and restored._saved_generations[path] < known:
-                        raise SupersededEvidenceError(
-                            "Saved library generation went backwards; restore the current state file.")
+                    self._check_saved_state(state, path)
                     tokens = dict(self._saved_generations)
                     tokens[path] = restored._saved_generations[path]
                     # A failed rename can leave the exact previous publication.
@@ -301,6 +317,7 @@ class Library:
                     publication = replace(
                         self._publication if same else restored._publication,
                         _saved_generations=tokens,
+                        _saved_digests={**self._saved_digests, **restored._saved_digests},
                         _generation=self._generation if same else max(self._generation + 1, restored._generation),
                         _structure_generation=(self._structure_generation if same
                                                else self._structure_generation + 1))
@@ -402,7 +419,8 @@ class Library:
             for e in self.entries.values():
                 # Name only scopes the returned entry's provenance. All three
                 # full content hashes must match before any evidence is reused.
-                if (e.evidence_key == evidence_key and e.domain_name == domain.name
+                if (e.entry_id not in self.loaded_unverified
+                        and e.evidence_key == evidence_key and e.domain_name == domain.name
                         and e.superseded_by is None):
                     return e
 
@@ -531,20 +549,29 @@ class Library:
             },
         }
 
-    def save(self, path: str, domains: dict[str, ConcreteDomain]) -> None:
+    def save(self, path: str, domains: dict[str, ConcreteDomain], *, restore: bool = False) -> None:
         """CAS the durable file; every fault reconciles from disk before escape."""
         try:
             path = os.path.normcase(os.path.realpath(path))
             with self._lock, _state_lock(path):
                 current = None
                 if os.path.exists(path):
-                    with open(path, encoding="utf-8") as fh:
-                        current = _decode_json(fh.read()).get("generation", 0)
-                    if type(current) is not int or current < 0:
-                        raise ValueError("invalid saved library generation")
-                if current != self._saved_generations.get(path):
+                    try:
+                        with open(path, encoding="utf-8") as fh:
+                            disk = _decode_json(fh.read())
+                        current = disk.get("generation", 0)
+                        if type(current) is not int or current < 0:
+                            raise ValueError("invalid saved library generation")
+                        if not restore:
+                            self._check_saved_state(disk, path)
+                            type(self)._from_state(disk, path)
+                    except (ValueError, TypeError, KeyError, AttributeError):
+                        if not restore:
+                            raise
+                        current = None
+                if not restore and current != self._saved_generations.get(path):
                     raise SupersededEvidenceError("Saved library changed; reload before retrying.")
-                generation = (current or 0) + 1
+                generation = max(current or 0, self._saved_generations.get(path, 0)) + 1
                 state = self.to_state(domains)
                 state["generation"] = generation
                 tmp = f"{path}.tmp.{uuid.uuid4().hex}"
@@ -562,11 +589,13 @@ class Library:
                         try:
                             if not os.path.exists(tmp):
                                 if committed:
+                                    self._saved_digests[path] = self._state_digest(state)
                                     self._saved_generations[path] = generation
                         finally:
                             # Receipt faults still escape through save's disk reread.
                             if not os.path.exists(tmp):
                                 if committed:
+                                    self._saved_digests.update({path: self._state_digest(state)})
                                     self._saved_generations.update({path: generation})
                 finally:
                     if os.path.exists(tmp):
@@ -588,7 +617,10 @@ class Library:
         with _state_lock(path):
             def check():
                 with open(path, encoding="utf-8") as fh:
-                    generation = _decode_json(fh.read()).get("generation", 0)
+                    state = _decode_json(fh.read())
+                self._check_saved_state(state, path)
+                type(self)._from_state(state, path)
+                generation = state.get("generation", 0)
                 if (type(generation) is not int or generation < 0
                         or generation != self._saved_generations.get(path)):
                     raise SupersededEvidenceError("Saved evidence changed; reload before relying on it.")
@@ -611,22 +643,59 @@ class Library:
     @classmethod
     def _from_state(cls, state: dict[str, Any], path: str) -> tuple["Library", dict[str, ConcreteDomain]]:
         """Decode one already-read state for explicit loads and disk self-heal."""
-        if state.get("version") != 1:
+        if not isinstance(state, dict):
+            raise ValueError("invalid saved library state")
+        if type(state.get("version")) is not int or state.get("version") != 1:
             raise ValueError(f"unsupported state version "
                              f"{state.get('version')!r}; expected 1")
         lib_s = state["library"]
+        if not isinstance(lib_s, dict):
+            raise ValueError("invalid saved library fields")
+        for name in ("mu", "kappa"):
+            if type(lib_s.get(name)) not in (int, float) or not math.isfinite(lib_s[name]):
+                raise ValueError("invalid saved evaluator settings")
+        if type(lib_s.get("k_permutations", 12)) is not int or lib_s.get("k_permutations", 12) < 1:
+            raise ValueError("invalid saved permutation count")
+        if type(lib_s.get("counter")) is not int or lib_s["counter"] < 0:
+            raise ValueError("invalid saved library counter")
+        counts = lib_s.get("evals_per_domain", {})
+        if not isinstance(counts, dict) or any(
+                not isinstance(name, str) or type(count) is not int or count < 0
+                for name, count in counts.items()):
+            raise ValueError("invalid saved evaluation counters")
+        if not isinstance(lib_s.get("entries"), list):
+            raise ValueError("invalid saved entries")
         lib = cls(mu=lib_s["mu"], kappa=lib_s["kappa"],
                   k_permutations=lib_s.get("k_permutations", 12))
         generation = state.get("generation", 0)
         if type(generation) is not int or generation < 0:
             raise ValueError("invalid saved library generation")
-        lib._saved_generations[os.path.normcase(os.path.realpath(path))] = generation
+        key = os.path.normcase(os.path.realpath(path))
+        lib._saved_generations[key] = generation
+        lib._saved_digests[key] = cls._state_digest(state)
+        lib._loaded_from_disk = True
         lib._generation = generation
         lib._structure_generation = generation
         lib._counter = lib_s["counter"]
         lib._evals_per_domain = dict(lib_s.get("evals_per_domain", {}))
         for ed in lib_s["entries"]:
             e = LibraryEntry.from_dict(ed)
+            if (not isinstance(e.entry_id, str) or not e.entry_id
+                    or e.entry_id in lib.entries or not isinstance(e.spec, dict)
+                    or not isinstance(e.domain_name, str)
+                    or not isinstance(e.status, str)
+                    or e.status not in {"verified", TOP_STATUS, "provisional", "degenerate", "rejected"}
+                    or type(e.trace_len) is not int or e.trace_len < 0
+                    or any(not isinstance(value, dict) for value in (e.gate, e.replay, e.robust, e.mdl))
+                    or any(type(value) not in (int, float) or not math.isfinite(value)
+                           for value in (e.blp_score, e.created))
+                    or any(not isinstance(value, str) for value in (e.notes, e.spec_hash, e.evidence_key))
+                    or any(value is not None and not isinstance(value, str) for value in (e.parent, e.superseded_by))
+                    or e.parent == e.entry_id or e.superseded_by == e.entry_id):
+                raise ValueError("invalid saved entry fields or lineage")
+            suffix = e.entry_id.rsplit("-", 1)[-1]
+            if suffix.isdecimal() and int(suffix) > lib._counter:
+                raise ValueError("saved counter precedes an existing entry")
             if e.status == "verified":  # the top status's name before the rename
                 e.status = TOP_STATUS  # and, like every loaded entry, untrusted below
             lib.entries[e.entry_id] = e
@@ -639,7 +708,27 @@ class Library:
             except SpecError:
                 lib.invalid_specs.append(e.entry_id)
         domains: dict[str, ConcreteDomain] = {}
+        if not isinstance(state.get("domains", {}), dict):
+            raise ValueError("invalid saved domains")
         for name, ds in state.get("domains", {}).items():
+            if (not isinstance(ds, dict) or not isinstance(ds.get("params"), dict)
+                    or not isinstance(ds.get("records"), list)
+                    or not isinstance(ds.get("objective_name"), str)
+                    or type(ds.get("maximise")) is not bool
+                    or (ds.get("budget") is not None
+                        and (type(ds["budget"]) is not int or ds["budget"] < 0))):
+                raise ValueError("invalid saved domain fields")
+            for param in ds["params"].values():
+                if (not isinstance(param, dict) or not isinstance(param.get("kind"), str)
+                        or param["kind"] not in {"float", "int", "categorical"}
+                        or any(value is not None and (type(value) not in (int, float) or not math.isfinite(value))
+                               for value in (param.get("low"), param.get("high")))
+                        or (param.get("choices") is not None and not isinstance(param["choices"], list))):
+                    raise ValueError("invalid saved parameter fields")
+            for record in ds["records"]:
+                if (not isinstance(record, dict) or not isinstance(record.get("config"), dict)
+                        or type(record.get("objective")) not in (int, float)):
+                    raise ValueError("invalid saved trace fields")
             params = {p: ParamSpec(name=p, kind=v["kind"], low=v["low"],
                                    high=v["high"],
                                    choices=tuple(v["choices"]) if v["choices"] else None)

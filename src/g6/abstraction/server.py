@@ -46,6 +46,8 @@ import uuid
 from collections.abc import MutableMapping
 from contextvars import ContextVar
 from copy import deepcopy
+from dataclasses import replace
+from functools import wraps
 from pathlib import Path
 from typing import Any, Callable
 
@@ -88,7 +90,14 @@ def _tool():
     """``mcp.tool()``, described by the function's cleaned docstring: from Python 3.13 the compiler strips a
     docstring's shared indentation, so the raw docstring would show an agent other text on 3.13 than on 3.12."""
     def register(fn):
-        return mcp.tool(description=inspect.cleandoc(fn.__doc__ or ""))(fn)
+        @wraps(fn)
+        def guarded(*args, **kwargs):
+            try:
+                return fn(*args, **kwargs)
+            except Exception as exc:
+                return _failure_reply(fn.__name__, exc)
+
+        return mcp.tool(description=inspect.cleandoc(fn.__doc__ or ""))(guarded)
     return register
 
 _library = Library()
@@ -291,7 +300,7 @@ def _read_reply(name: str, build: Callable[[Library], dict[str, Any]], *,
                 if view._disk_error is not None:
                     return _evidence_blocked(
                         name, payload, "Saved evidence is unavailable; repair the state file before retrying.")
-                if view.loaded_unverified and "completion_state" not in payload:
+                if (view.loaded_unverified or view._loaded_from_disk) and "completion_state" not in payload:
                     # Readable restored evidence is served with a caveat. This
                     # labels the read, without reaffirming any entry's verdict
                     # or upgrading an existing refusal (e.g. superseded work).
@@ -316,15 +325,26 @@ def _read_reply(name: str, build: Callable[[Library], dict[str, Any]], *,
         with _commit_lock:
             reply_path = path if path is not None else _state_path()
             library.refresh_from_disk(reply_path)
+            current = False
             try:
                 # Re-read the captured generation AFTER building/serializing.
                 # Hold the durable lock through the final return decision so
                 # another process cannot publish between check and decision.
                 with view.saved_current(reply_path):
                     if library is _library and library._publication is view._publication:
-                        return result
+                        current = True
             except SupersededEvidenceError:
                 pass
+            finally:
+                # Also covers a failure acquiring or releasing the final lock.
+                # Reconciliation retains trust only for the identical record.
+                if reply_path:
+                    try:
+                        library.reconcile_from_disk(reply_path)
+                    finally:
+                        library.reconcile_from_disk(reply_path)
+            if current and library._publication is view._publication and library._disk_error is None:
+                return result
         if not rebuild:
             return _superseded_reply(name, view._generation)
         if not attempt:
@@ -357,20 +377,11 @@ class _Operation:
             _adopt_domains()
             self.library = _library
             with self.library._lock:
-                path = _state_path()
-                if path is None:
-                    path = load_path
-                refreshed = self.library.refresh_from_disk(path)
-                # An explicit legacy load can use generation zero just adopted
-                # by a fresh facade. refresh still rejects rollback and corrupt
-                # state; other operations retry after adopting new evidence.
-                load_key = os.path.normcase(os.path.realpath(load_path)) if load_path is not None else None
-                loading_legacy = (load_key is not None and path is not None
-                                  and os.path.normcase(os.path.realpath(path)) == load_key
-                                  and self.library._saved_generations.get(load_key) == 0)
-                if refreshed and not loading_legacy:
+                # Explicit restore reads its requested source before consulting
+                # autosave. A damaged active file must leave this door usable.
+                if load_path is None and self.library.refresh_from_disk(_state_path()):
                     raise SupersededEvidenceError("Saved evidence was reloaded; retry on the current publication.")
-                if self.library._disk_error is not None:
+                if self.library._disk_error is not None and load_path is None:
                     raise ValueError(self.library._disk_error)
                 self.generation = self.library._generation
                 self.structure_generation = self.library._structure_generation
@@ -437,11 +448,10 @@ def _commit(operation: _Operation | None = None, *, target: str | None = None,
 
 def _commit_locked(operation, path, restore, prepare):
     """Commit with the server lock held; notify only after releasing both locks."""
-    global _library
     library = operation.library
     try:
         with library._lock:
-            if library.refresh_from_disk(path):
+            if restore is None and library.refresh_from_disk(path):
                 raise SupersededEvidenceError("Saved evidence was reloaded before publication; retry the operation.")
             if (library is not _library or operation.generation != library._generation
                     or operation.structure_generation != library._structure_generation
@@ -450,13 +460,65 @@ def _commit_locked(operation, path, restore, prepare):
                            for name, source in operation.sources.items())):
                 raise SupersededEvidenceError("Evidence changed before publication; revalidate the current entry.")
             if restore is not None:
-                # Loading is itself a publication, and library identity invalidates
-                # all outstanding work even when the loaded revision has the same ids.
+                # A new publication invalidates outstanding work even when the
+                # loaded revision has the same ids. Keep the facade's path tokens.
                 restored, domains = restore
                 restored.domains = domains
-                operation.staged = restored.snapshot()
-                _library = restored
-                return operation
+                source = next(iter(restored._saved_generations))
+                # Validate the exact requested record against this facade's
+                # path-specific high-water marks before any restore write.
+                with open(source, encoding="utf-8") as fh:
+                    state = _decode_json(fh.read())
+                library._check_saved_state(state, source)
+                if restored._saved_digests[source] != Library._state_digest(state):
+                    if state.get("generation", 0) <= restored._saved_generations[source]:
+                        # The decoded source is already an observed path receipt,
+                        # even on a fresh facade. Recovery must not reinterpret
+                        # an equal-generation replacement as an unseen import.
+                        library._publication = replace(
+                            library._publication,
+                            _saved_generations={**library._saved_generations,
+                                                source: restored._saved_generations[source]},
+                            _saved_digests={**library._saved_digests, source: restored._saved_digests[source]})
+                        library._check_saved_state(state, source)
+                    # A public load callback may have raced a newer disk save.
+                    library.refresh_from_disk(source)
+                    raise SupersededEvidenceError("Restore source changed after decoding; retry the load.")
+                restored._saved_generations = {**library._saved_generations, **restored._saved_generations}
+                restored._saved_digests = {**library._saved_digests, **restored._saved_digests}
+                operation.staged = restored
+                operation.domains = domains
+                target_key = os.path.normcase(os.path.realpath(path)) if path else None
+                reading_current = target_key is None or target_key == source
+                if not reading_current and os.path.exists(path):
+                    try:
+                        with open(path, encoding="utf-8") as fh:
+                            active_state = _decode_json(fh.read())
+                        active, active_domains = Library._from_state(active_state, path)
+                        library._check_saved_state(active_state, target_key)
+                    except (ValueError, TypeError, KeyError, AttributeError):
+                        # Only the explicit backup-content write below can repair
+                        # corrupt active bytes, at a strictly newer generation.
+                        pass
+                    else:
+                        if active.to_state(active_domains) == restored.to_state(domains):
+                            # An identical-content import performs no disk write.
+                            # Bind both paths without manufacturing a generation.
+                            restored._saved_generations.update(active._saved_generations)
+                            restored._saved_digests.update(active._saved_digests)
+                            reading_current = True
+                if reading_current:
+                    # Loading the current file (including a fresh legacy import)
+                    # is a read, not a rollback or a backup-content restore.
+                    restored._generation = max(library._generation + 1, restored._generation)
+                    if not library._saved_generations and state.get("generation", 0) == 0:
+                        restored._generation = 0
+                    restored._structure_generation = library._structure_generation + 1
+                    library.mu, library.kappa = restored.mu, restored.kappa
+                    library.k_permutations = restored.k_permutations
+                    library._publication = restored._publication
+                    operation.path = path
+                    return operation
             if prepare is not None:
                 prepare(operation)
             staged = operation.staged
@@ -472,7 +534,10 @@ def _commit_locked(operation, path, restore, prepare):
             try:
                 try:
                     if path:
-                        candidate.save(path, operation.domains)
+                        if restore is not None:
+                            candidate.save(path, operation.domains, restore=True)
+                        else:
+                            candidate.save(path, operation.domains)
                     else:
                         staged = candidate
                     operation.path = path
@@ -487,6 +552,9 @@ def _commit_locked(operation, path, restore, prepare):
                     # Disk is the commit point. Finish the swap on ANY exception,
                     # including a fault while selecting the committed candidate.
                     library._publication = staged._publication
+                    if restore is not None and staged is candidate:
+                        library.mu, library.kappa = candidate.mu, candidate.kappa
+                        library.k_permutations = candidate.k_permutations
                 finally:
                     # A finite fault can hit token bookkeeping or the swap itself.
                     # save() finalizes its durable receipt on ANY exception. Use
@@ -511,20 +579,32 @@ def _committed_reply(operation: _Operation, name: str, entry: Any, payload: dict
     """Reaffirm only the revision that actually committed, including at reply time."""
     library = operation.library
     try:
-        with _commit_lock, library._lock:
-            library.refresh_from_disk(operation.path)
-            view = library.snapshot()
-            if (library is not _library or view._publication is not operation.staged._publication
-                    or entry.superseded_by is not None):
-                return _superseded_reply(name, operation.staged._generation, entry.entry_id)
-            with library.saved_current(operation.path):
-                result = _guarded_reply(name, lambda: _verdict(
-                    name, entry, {**payload, "generation_used": view._generation}))
-                # The RLocks allow a builder/serializer to re-enter a real tool.
-                # Its publication must invalidate the already serialized result.
-                if library is not _library or library._publication is not view._publication:
-                    return _superseded_reply(name, view._generation, entry.entry_id)
-                return result
+        result = None
+        try:
+            with _commit_lock, library._lock:
+                library.refresh_from_disk(operation.path)
+                view = library.snapshot()
+                if (library is _library and view._publication is operation.staged._publication
+                        and entry.superseded_by is None and view._disk_error is None):
+                    with library.saved_current(operation.path):
+                        if entry.entry_id in view.loaded_unverified:
+                            result = _blocked_reply(
+                                name, {**payload, "generation_used": view._generation},
+                                "Saved evidence was reloaded; revalidate before relying on it.")
+                        else:
+                            result = _guarded_reply(name, lambda: _verdict(
+                                name, entry, {**payload, "generation_used": view._generation}))
+        finally:
+            # The finally covers lock acquisition as well as its body/exit.
+            if operation.path:
+                try:
+                    library.reconcile_from_disk(operation.path)
+                finally:
+                    library.reconcile_from_disk(operation.path)
+        if (result is not None and library is _library and library._publication is view._publication
+                and library._disk_error is None):
+            return result
+        return _superseded_reply(name, operation.staged._generation, entry.entry_id)
     except (Exception, KeyboardInterrupt) as exc:
         return _failure_reply(name, exc)
 
@@ -1126,10 +1206,11 @@ def load_state(path: str) -> str:
     try:
         operation = _Operation(load_path=source)
         restored = Library.load(source)
-        _commit(operation, target=source, restore=restored)
+        target = _state_path() or source
+        _commit(operation, target=target, restore=restored)
         return _read_reply("load_state", lambda view: {
             "loaded": path, "n_entries": len(view.entries), "domains": list(view.domains)},
-            snapshot=(restored[0], operation.staged), rebuild=False, path=source)
+            snapshot=(operation.library, operation.staged), rebuild=False, path=target)
     except SupersededEvidenceError as exc:
         return _failure_reply("load_state", exc)
     except Exception as exc:
