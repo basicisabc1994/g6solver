@@ -1967,6 +1967,10 @@ def advance(repo: str | Path, task: str, base: str, session: str | Path, *, scou
 
     try:
         with _held(session):
+            if (control._load(session).get("status") == "question_recovery_refused"
+                    and control._question_recovery_refused(session)):
+                return Step(STOP, "Archive the session and reconcile question recovery evidence before retrying.",
+                            "question_recovery_refused")
             # W2: the review this step runs reads what the agent said; an admitted ask or defer (none is admitted
             # by default) may continue the stop once.
             with control.stopping(session, said):

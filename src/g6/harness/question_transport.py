@@ -168,7 +168,13 @@ def owned_by(artifact, ledger: Path, owner):
         intent_keys = {"version", "request_id", "owner", "prior_owner", "ledger", "ledger_id", "reservation",
                        "backup", "generation", "absent", "restore_sha256", "boundary", "channel", "reason",
                        "published", "dispatch_event", "step"}
-        if (set(intent) != intent_keys or type(intent.get("version")) is not int or intent["version"] != 1
+        required_types = {"version": int, "request_id": str, "owner": dict, "ledger": str, "ledger_id": dict,
+                          "reservation": dict, "backup": str, "generation": int, "absent": bool,
+                          "restore_sha256": str, "boundary": dict, "channel": str, "reason": str,
+                          "published": bool, "dispatch_event": str, "step": str}
+        if (set(intent) != intent_keys
+                or any(type(intent.get(key)) is not kind for key, kind in required_types.items())
+                or intent["version"] != 1
                 or intent.get("ledger") != os.path.normcase(os.path.abspath(ledger))
                 or intent.get("request_id") != intent["owner"]["request_id"]
                 or type(intent.get("generation")) is not int or intent["generation"] < 1
@@ -186,7 +192,9 @@ def owned_by(artifact, ledger: Path, owner):
                 or intent["reservation"].get("record_id") != binding["record_id"]
                 or not isinstance(intent.get("boundary"), dict)
                 or set(intent["boundary"]) != boundary_keys
-                or any(value is not None and type(value) is not str for value in intent["boundary"].values())
+                or any(type(intent["boundary"][key]) is not str for key in boundary_keys - {"invocation_id"})
+                or (intent["boundary"]["invocation_id"] is not None
+                    and type(intent["boundary"]["invocation_id"]) is not str)
                 or "prior_owner" not in intent
                 or (intent["prior_owner"] is not None and not _owner(intent["prior_owner"]))
                 or intent.get("step") not in ("intent", "reserved", "publishing", "published", "starting",
@@ -286,7 +294,8 @@ def owned_by(artifact, ledger: Path, owner):
         if artifact == "identity":
             return dict(binding)
         if artifact == "inventory":
-            return dict(records, state=state, previous=previous)
+            return dict(records, state=state, previous=previous,
+                        present=tuple(kind for kind, record in records.items() if record is not None))
         result = previous if artifact == "backup" else records[artifact]
         if result is not None and owner is not None:
             actor = marker if artifact == "backup" else result
@@ -730,9 +739,11 @@ def dispatch(boundary, folder, question: str, *, candidate_event: str, pre_check
         previous = slot_path.read_bytes() if slot_path.exists() else None
         sent = None
         request_id = hashlib.sha256(uuid.uuid4().bytes).hexdigest()
-        attribution = {key: getattr(boundary, key, None)
-                       for key in ("task", "run", "session_id", "phase", "invocation_id")}
-        attribution["project"] = getattr(getattr(boundary, "record", None), "project", None)
+        # Observer-only boundaries may omit attribution; encode that absence as
+        # text, never as a null required field in a durable recovery intent.
+        attribution = {key: getattr(boundary, key, "") for key in ("task", "run", "session_id", "phase")}
+        attribution["invocation_id"] = getattr(boundary, "invocation_id", None)
+        attribution["project"] = getattr(getattr(boundary, "record", None), "project", "")
         from g6.harness.workflow.typed_writer import event_id
 
         intent = dict(version=1, request_id=request_id,
@@ -746,8 +757,8 @@ def dispatch(boundary, folder, question: str, *, candidate_event: str, pre_check
                       backup=slot_path.name + ".restore", generation=_slot_state(slot_path)["generation"] + 1,
                       absent=previous is None, restore_sha256=hashlib.sha256(previous or b"").hexdigest(),
                       boundary=attribution, channel=channel, reason="decision_unrecorded", published=False,
-                      dispatch_event=event_id(boundary.run, "question_dispatched", request_id)
-                      if attribution["run"] is not None else "")
+                      dispatch_event=event_id(attribution["run"], "question_dispatched", request_id)
+                      if attribution["run"] else "")
         _START_BOUNDARIES[slot_path] = boundary
         try:
             _write_start(slot_path, intent, "intent")

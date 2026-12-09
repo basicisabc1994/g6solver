@@ -548,6 +548,37 @@ def _finish_decision(session: Path, state: dict, boundary, status: str, *, conti
     return event or ""
 
 
+def _question_recovery_refused(session: Path) -> bool:
+    """A terminal refusal lasts until the operator removes the reconciled sidecars.
+
+    Check through the one ownership gate, before a review can replace Stop state.
+    A previously refused set is never automatically recovered or cleaned up.
+    """
+    from g6.harness import question_transport
+
+    session = Path(session)
+    state = _load(session)
+    refused = "question_recovery_refused"
+    try:
+        held = question_transport.owned_by("inventory", session / question_transport.SLOTS, None)
+        if state.get("status") == refused:
+            blocked = bool(held["present"])
+        else:
+            # Valid owned evidence may still await a retry of a failed restore.
+            # Admission alone must not turn that I/O failure into a refusal.
+            blocked = False
+    except (OSError, ValueError):
+        blocked = True
+    if blocked:
+        state.setdefault("used", 0)
+        state.update(pending=False, status=refused, decision_event="")
+        _save(session, state)
+    elif state.get("status") == refused:
+        state["status"] = "reconciled"
+        _save(session, state)
+    return blocked
+
+
 def stop_or_ask(session, step):
     """After a Stop step that reviewed: an admitted ``ask`` or ``defer`` continues the stop once, inside the loop's
     own repair limit; everything else, and every second time, returns ``step`` as it is. An uncalibrated decision is
@@ -555,10 +586,19 @@ def stop_or_ask(session, step):
     try:
         from g6.harness import completion_loop as loop
         state = _load(Path(session))
-        if state.get("pending") is not True:
-            return step
         stop = _STOP.get()
         owner = stop[2] if stop is not None and stop[0] == Path(session) else {}
+        # An eligible first ask reaches dispatch's admission gate. All paths
+        # that would otherwise consume/expire a decision must check here too.
+        asking = (state.get("pending") is True and state.get("action") == "ask"
+                  and bool(state.get("review_event")) and state["review_event"] == owner.get("review_event")
+                  and state.get("calibrated") is True and type(state.get("used")) is int
+                  and state["used"] < control_data.MAX_EXTRA_CONTINUATIONS and _continuable(Path(session)))
+        if (step.action == loop.STOP and (not asking or state.get("status") == "question_recovery_refused")
+                and _question_recovery_refused(Path(session))):
+            return replace(step, code="question_recovery_refused")
+        if state.get("pending") is not True:
+            return step
         if not state.get("review_event") or state["review_event"] != owner.get("review_event"):
             state.update(pending=False, status="expired")
             _save(Path(session), state)
@@ -572,14 +612,14 @@ def stop_or_ask(session, step):
             state["action"] = state["decided"]["action"] = "cannot_complete"
             _finish_decision(Path(session), state, owner.get("boundary"), "consumed")
             return step
-        held = loop._load(Path(session))
-        held["check_repairs"] = held.get("check_repairs", 0) + 1   # the continuation is one of the loop's own repairs
-        for key in ("done", "reviewed", "started"):                 # the next stop reviews again, as after a repair
-            held.pop(key, None)
-        loop._save(Path(session), held)
-        state["used"] += 1
-
         def finish(sendable, *, occurrence_id=None):
+            # Recovery refusal never reaches this continuation callback.
+            held = loop._load(Path(session))
+            held["check_repairs"] = held.get("check_repairs", 0) + 1
+            for key in ("done", "reviewed", "started"):
+                held.pop(key, None)
+            loop._save(Path(session), held)
+            state["used"] += 1
             if state["action"] == "ask" and not sendable:
                 state["action"] = state["decided"]["action"] = "defer"
             return _finish_decision(Path(session), state, owner.get("boundary"), "consumed", continued=True,
@@ -592,9 +632,11 @@ def stop_or_ask(session, step):
                     state.update(pending=False, status=result.result, decision_event="")
                     _save(Path(session), state)
                     return replace(step, code=result.result)
-            except Exception:  # noqa: BLE001 - optional asking cannot undo the continuation already given
+            except Exception:  # noqa: BLE001 - optional asking still permits a deferral
                 pass
         if state.get("pending") is True:
+            if _question_recovery_refused(Path(session)):
+                return replace(step, code="question_recovery_refused")
             finish(False)  # no selected question, frame or checkpoint reached dispatch: only a deferral
         needed = state.get("needed") if state.get("needed") in control_data.NEEDED else "unknown"
         return loop.Step(loop.CONTINUE, CONTINUE_TEXT.format(needed=needed.replace("_", " ")))
