@@ -11,7 +11,7 @@ cell (eligibility, no greater false decline and no lower catch rate, was fixed w
 take fast, then the lower variant digest. Nothing is fitted or learned here, and no model is called. The mode only
 picks the review's existing fast or slow allowance: no check is waived and no cap is raised. Every other case keeps the
 cold rule, and the reply's ``mode_route`` says which route ran and why. ``G6_LEARNED_ROUTER=off`` reads nothing.
-The calibration and policy acknowledgements must name schema-valid records read back from this session and review;
+The calibration, policy and trained mode acknowledgements must name schema-valid records read back from this review;
 status alone never establishes that a policy was recorded. A finite read timeout is ``deadline`` at every stage.
 """
 from __future__ import annotations
@@ -60,25 +60,35 @@ def read(path, *, clock=time.monotonic) -> tuple[str | None, dict | None, str]:
     ``reason`` is ``read``, ``missing``, ``unreadable``, ``invalid`` or ``deadline``; the policy is None unless ``read``.
     Decode and validation must each finish within the deadline before the policy can route a review.
     Non-finite clocks are ``unreadable``; finite backward clocks are ``deadline``. Both keep the cold rule;
-    finite elapsed deadlines are ``deadline`` at every stage and keep the cold rule."""
+    finite elapsed deadlines are ``deadline`` at every stage, including exceptions, and keep the cold rule."""
     from g6.core.storage import contained, plain_file
 
     try:
         began = clock()
         if not math.isfinite(began):
             return None, None, "unreadable"
-        previous, clock_reason = began, None
+    except Exception:  # noqa: BLE001 - without a start clock no deadline can be established
+        return None, None, "unreadable"
+    previous, clock_reason = began, None
 
-        def timely():
-            nonlocal previous, clock_reason
-            now = clock()
-            if not math.isfinite(now):
-                clock_reason = "unreadable"
-            elif now < previous:
-                clock_reason = "deadline"
-            previous = now
-            return clock_reason is None and now - began < MAX_SECONDS
+    def timely():
+        nonlocal previous, clock_reason
+        now = clock()
+        if not math.isfinite(now):
+            clock_reason = "unreadable"
+        elif now < previous:
+            clock_reason = "deadline"
+        previous = now
+        return clock_reason is None and now - began < MAX_SECONDS
 
+    def failed():
+        # The same captured monotonic deadline governs returns and exceptions.
+        try:
+            return "unreadable" if timely() else clock_reason or "deadline"
+        except Exception:  # noqa: BLE001 - a failed clock cannot establish elapsed time
+            return "unreadable"
+
+    try:
         target = Path(path).absolute()
         target = contained(Path(target.anchor), target, refuse_links=True)
         if not target.exists():
@@ -93,10 +103,8 @@ def read(path, *, clock=time.monotonic) -> tuple[str | None, dict | None, str]:
             return None, None, "deadline"
         if len(raw) > MAX_POLICY_BYTES:
             return None, None, "unreadable"
-    except FileNotFoundError:
-        return None, None, "missing"
     except Exception:  # noqa: BLE001 - an unreadable policy routes nothing
-        return None, None, "unreadable"
+        return None, None, failed()
     digest = sha256(raw)
     try:
         value = json_value(raw, object_pairs_hook=_pairs, parse_constant=_nonfinite)
@@ -110,7 +118,7 @@ def read(path, *, clock=time.monotonic) -> tuple[str | None, dict | None, str]:
                 return None, None, clock_reason
             return digest, None, "deadline"
     except Exception:  # noqa: BLE001
-        return digest, None, "unreadable"
+        return digest, None, failed()
     return (digest, value, "read") if validated else (digest, None, "invalid")
 
 
@@ -262,14 +270,18 @@ def select(boundary, cell, risk, known, *, competence_event):
                 chosen, reason = None, "not_recorded"
     novelty = control_data.novelty(known)
     if chosen is not None:
-        result = boundary.write("mode_selected", dict(mode=chosen["mode"], router_kind="trained", policy_sha256=digest,
-                                                      risk=risk, novelty=novelty, competence_event=competence_event,
-                                                      choice_reason="measured_cost"))
-        if getattr(result, "status", None) in _STORED:
+        data = dict(mode=chosen["mode"], router_kind="trained", policy_sha256=digest,
+                    risk=risk, novelty=novelty, competence_event=competence_event, choice_reason="measured_cost")
+        before = _record_ids(boundary)
+        try:
+            result = boundary.write("mode_selected", data)
+        except Exception:  # noqa: BLE001 - an unrecorded mode changes no allowance
+            result = None
+        if _recorded(boundary, result, "mode_selected", data, before) is not None:
             _set_route(dict(router="trained", mode=chosen["mode"], reason="measured_cost", policy_sha256=digest))
             return chosen["mode"], result
         _set_route(dict(router="cold_rule", mode="slow", reason="not_recorded"))
-        return "slow", result
+        return "slow", None
     result = control_data.write_mode(boundary, risk, known, False, competence_event=competence_event)
     mode = control_data.cold_mode(risk, novelty, False)[0]
     stored = getattr(result, "status", None) in _STORED
