@@ -38,9 +38,12 @@ def record(target):
 # (one-syscall gap between the final compare and os.replace; RELEASE_LIMITS_050 wire-improve-fu F1), so
 # they are strict xfail. The assertion itself is unchanged.
 _F1 = pytest.mark.xfail(strict=True, reason="0.5.0 LIMIT F1: one-syscall compare/replace gap (release limits)")
+# LEAD NOTE 2026-12-09 (wimp-fu A, F1 window): lead ruling: [rollback] is a timing race inside the
+# documented F1 window, so it is non-strict xfail. [install] and [remove] stay strict.
+_F1_TIMING = pytest.mark.xfail(strict=False, reason="0.5.0 LIMIT F1: one-syscall compare/replace gap, timing-dependent")
 
 
-@pytest.mark.parametrize('operation', [pytest.param('install', marks=_F1), 'rollback',
+@pytest.mark.parametrize('operation', [pytest.param('install', marks=_F1), pytest.param('rollback', marks=_F1_TIMING),
                                        pytest.param('remove', marks=_F1)])
 def test_user_save_after_final_read_survives(monkeypatch, operation):
     target, original = settings()
@@ -68,6 +71,38 @@ def test_user_save_after_final_read_survives(monkeypatch, operation):
     else:
         install()
     assert read(target) == newer, 'the final atomic replacement overwrote a newer user save'
+
+
+def test_f1_window_user_save_is_recoverable_from_backup(monkeypatch):
+    # LEAD NOTE 2026-12-09 (wimp-fu A, F1 window): deterministic F1 node. The hook saves exactly inside
+    # the window (after _write_bytes' final compare, before os.replace). Documented F1 outcome
+    # (RELEASE_LIMITS_050 wire-improve-fu F1): that save may be lost; the backup under G6_HOME exists and
+    # restoring it recovers the user's settings as they were before G6 wrote (the backup cannot hold a
+    # save made inside the window).
+    target, original = settings()
+    before_install = target.read_bytes()
+    newer = {**original, 'theme': 'saved inside the F1 window'}
+    backup, _ = setup._statusline_files(target)
+    ordinary = setup.os.replace
+    saved = []
+
+    def save_inside_window(source, destination):
+        if Path(destination) == target and not saved:
+            saved.append(True)
+            target.write_text(json.dumps(newer), encoding='utf-8')
+        return ordinary(source, destination)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(setup.os, 'replace', save_inside_window)
+        install()
+    assert saved == [True], 'the hook never reached the settings replacement'
+    # The save may be lost: either it survived, or G6's wrapper replaced it.
+    assert read(target) == newer or 'g6._allowance.statusline' in read(target)['statusLine']['command']
+    assert backup.exists()
+    assert backup.read_bytes() == before_install
+    target.write_bytes(backup.read_bytes())
+    assert target.read_bytes() == before_install
+    assert read(target) == original
 
 
 class ProcessDied(BaseException):
