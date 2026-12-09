@@ -14,6 +14,7 @@ This assumes a trusted client and host. Python callers and a same-user shell are
 from __future__ import annotations
 
 import json
+import inspect
 import importlib.util
 import os
 import sys
@@ -30,6 +31,7 @@ from g6.metaharness import level2
 from g6.metaharness.propose import RecoveryStrategy, SearchStrategy
 from g6.metaharness.schema import (
     APPROVAL_REQUIRED, CONSENT_DIALOG_ONLY, PROTECTED, SCHEMA, WORKFLOW_CHANGED, WORKFLOW_INVALID, Workflow,
+    DATA_CAP_BYTES, canonical_bytes_size,
     workflow_configuration_problem, workflow_data_problem, workflow_strategy_problem,
 )
 
@@ -37,6 +39,84 @@ ENV = "G6_METAHARNESS"
 NOT_CONFIGURED = "G6_E_META_NOT_CONFIGURED"
 #: The run-ledger rows that name the MCP session that proposed a change.
 PROPOSED_BY = "proposed_by"
+
+
+def wire_boundary(value: Any) -> dict[str, Any] | None:
+    """Check an entire inbound argument set or outbound JSON reply before using it.
+
+    Refusals contain counts and a stable code, never any of the supplied value.
+    This function is also used before validating discovered workflow data.
+    """
+    try:
+        measured = canonical_bytes_size(value)
+    except (TypeError, ValueError, OverflowError, RecursionError, MemoryError):
+        return _blocked(WORKFLOW_INVALID, "wire data is not bounded JSON; content withheld")
+    if measured > DATA_CAP_BYTES:
+        return _blocked(WORKFLOW_INVALID, f"wire data: {measured} bytes exceeds cap {DATA_CAP_BYTES}",
+                        measured_bytes=measured, cap_bytes=DATA_CAP_BYTES)
+    return None
+
+
+class WireRefused(ValueError):
+    """Carry only the boundary's safe envelope through workflow discovery."""
+
+    def __init__(self, reply: dict[str, Any]) -> None:
+        super().__init__(reply["code"])
+        self.reply = reply
+
+
+def wire_tool(handler):
+    """Wrap a registered MCP handler before decoding, lookup, consent or job creation.
+
+    Context is host-injected, not an MCP argument. Preserve the handler's signature
+    and async nature for MCP's schema and Context injection.
+    """
+    signature = inspect.signature(handler)
+
+    def inbound(args, kwargs):
+        bound = signature.bind(*args, **kwargs)
+        return wire_boundary({key: value for key, value in bound.arguments.items() if key != "ctx"})
+
+    if inspect.iscoroutinefunction(handler):
+        @wraps(handler)
+        async def invoke(*args, **kwargs):
+            refused = inbound(args, kwargs)
+            if refused is not None:
+                return refused
+            result = await handler(*args, **kwargs)
+            return wire_boundary(result) or result
+    else:
+        @wraps(handler)
+        def invoke(*args, **kwargs):
+            refused = inbound(args, kwargs)
+            if refused is not None:
+                return refused
+            result = handler(*args, **kwargs)
+            return wire_boundary(result) or result
+    return invoke
+
+
+def _surface_boundary(method):
+    @wraps(method)
+    def invoke(self, *args, **kwargs):
+        def refusal_shape(reply):
+            if method.__name__ == "approval_check":
+                return reply, ""
+            if method.__name__ == "rollback_check":
+                return reply, "", {}
+            return reply
+
+        refused = wire_boundary({"args": args, "kwargs": kwargs})
+        if refused is not None:
+            return refusal_shape(refused)
+        result = method(self, *args, **kwargs)
+        # harness() retains its MetaHarness return type; only its refusals are wire data.
+        if isinstance(result, (dict, tuple)):
+            refused = wire_boundary(result)
+            if refused is not None:
+                return refusal_shape(refused)
+        return result
+    return invoke
 
 
 def _lookup_serialized(method):
@@ -48,7 +128,7 @@ def _lookup_serialized(method):
             return method(self, *args, **kwargs)
         finally:
             self._surface_lock.release()
-    return invoke
+    return _surface_boundary(invoke)
 
 
 def _surface_operation(method):
@@ -83,7 +163,7 @@ def _surface_operation(method):
             return refused()
         finally:
             self._surface_lock.release()
-    return invoke
+    return _surface_boundary(invoke)
 
 
 def _json(value: Any) -> Any:
@@ -109,7 +189,7 @@ def as_json(envelope: dict[str, Any]) -> dict[str, Any]:
         if key == "proposals":
             out["proposal_digests"] = [p.digest() for p in value]
         out[key] = _json(value)
-    return out
+    return wire_boundary(out) or out
 
 
 def in_the_dialog(tool: str) -> str:
@@ -164,6 +244,8 @@ class Surface:
     def harness(self, name: str) -> MetaHarness | dict[str, Any]:
         try:
             config = self._load()
+        except WireRefused as exc:
+            return exc.reply
         except TypeError:
             return _blocked(WORKFLOW_INVALID, "WORKFLOWS must be a mapping of names to workflow entries")
         except (ValueError, OSError) as exc:
@@ -239,6 +321,7 @@ class Surface:
         return mh, decision, None
 
     # --- the tools ---------------------------------------------------------------------------------------------
+    @_surface_boundary
     def start(self, specification: dict) -> dict[str, Any]:
         from g6.metaharness.declarative import create
         from g6.metaharness.api import _envelope

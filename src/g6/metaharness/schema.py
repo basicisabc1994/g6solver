@@ -67,6 +67,14 @@ MEASURES = ("success", "model_calls", "wall_clock_s", "cost_usd")
 DIRECTIONS = ("max", "min", "bound")
 
 
+DATA_CAP_BYTES = 1_048_576
+
+
+def canonical_bytes_size(value: Any) -> int:
+    """The single wire/declaration byte measure, including JSON keys and delimiters."""
+    return len(canonical(value).encode("utf-8"))
+
+
 def workflow_data_problem(value: Any) -> str | None:
     """Validate declared data, then measure its canonical JSON bytes, including keys and delimiters.
 
@@ -117,7 +125,7 @@ def workflow_data_problem(value: Any) -> str | None:
 
     try:
         data = walk(value)
-        if len(canonical(data).encode("utf-8")) > 1_048_576:
+        if canonical_bytes_size(data) > DATA_CAP_BYTES:
             return "workflow data exceeds the size limit; content withheld"
     except (AttributeError, TypeError, ValueError, OverflowError, RecursionError, MemoryError):
         return "workflow data is not bounded JSON; content withheld"

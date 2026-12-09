@@ -1094,11 +1094,16 @@ class MetaHarness:
             return _envelope("qualified-draft", "G6_E_META_MONITOR", "no live drift detected", audit=summary, observations=observations, promotion=promotion,
                              next_action="Keep running; the monitor compares a share of runs with the previous version.")
         target = self.store.versions()[previous]
+        from g6.metaharness.credit_ledger import CreditHistoryUnavailable
+
         try:
             number = self._append("demote", self.store.profile(target["profile_digest"]), at=_now(),
                                   accepted_by="monitor", target_version=previous, ledger_head=self.ledger.head(),
                                   reason=f"drift: mean difference {verdict.mean_difference} over "
                                          f"{verdict.pairs} audited runs > {verdict.threshold}")
+        except (CreditHistoryUnavailable, OSError):
+            return _blocked(WORKFLOW_INVALID, "demotion history could not be fully recorded; approval credit is unavailable",
+                            "Restore readable host credit history before retrying; unknown history earns no credit.")
         except (RecursionError, MemoryError):
             raise json.JSONDecodeError("a JSON record exceeds decoder limits", "", 0) from None
         try:

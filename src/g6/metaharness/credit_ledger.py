@@ -12,7 +12,11 @@ from pathlib import Path
 from typing import Any
 
 from g6.core.decoder_limits import json_value
-from g6.core.ledger import ChainLedger, digest
+from g6.core.ledger import ChainLedger, LedgerError, digest
+
+
+class CreditHistoryUnavailable(LedgerError):
+    """A required revocation cannot be persisted; no store demotion may follow."""
 
 
 def paths(workspace: Path) -> tuple[Path, Path]:
@@ -77,7 +81,8 @@ def record(workspace: Path, kind: str, ident: str, body: dict, *, required: bool
         _checkpoint(workspace, chain)
     except (OSError, ValueError, TypeError, RecursionError, MemoryError):
         if required:
-            raise OSError("demotion credit history could not be recorded; no store demotion was appended") from None
+            raise CreditHistoryUnavailable(
+                "demotion credit history could not be recorded; no store demotion was appended") from None
 
 
 def history(workspace: Path) -> tuple[dict[str, dict], set[str]] | None:

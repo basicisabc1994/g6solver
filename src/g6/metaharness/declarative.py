@@ -106,6 +106,8 @@ def create(payload: dict, root: Path) -> dict:
 
 
 def discover(root: Path) -> dict:
+    from g6.metaharness.surface import WireRefused, wire_boundary
+
     found = {}
     if not root.is_dir():
         return found
@@ -113,7 +115,11 @@ def discover(root: Path) -> dict:
         if not file.resolve().is_relative_to(root.resolve()):
             continue
         try:
-            spec = WorkflowInput.model_validate(_decode_json(file.read_text(encoding="utf-8")))
+            payload = _decode_json(file.read_text(encoding="utf-8"))
+            refused = wire_boundary(payload)
+            if refused is not None:
+                raise WireRefused(refused)
+            spec = WorkflowInput.model_validate(payload)
         except (RecursionError, MemoryError):
             raise json.JSONDecodeError("a JSON record exceeds decoder limits", "", 0) from None
         if spec.name != file.parent.name:
