@@ -2220,7 +2220,7 @@ loaded, limit = sys.argv[7], int(sys.argv[8])
 args = sys.argv[9:]
 del sys.argv[1:9]
 _g6_nonce = _G6_CAPTURE_NONCE
-_g6_owner = {"nonce": _g6_nonce, "pid": os.getpid()}
+_g6_owner = {"nonce": _g6_nonce, "pid": os.getpid(), "ppid": os.getppid()}
 # A separate startup receipt distinguishes a real child from legacy fixture-only readers.
 # It precedes repository code, including executable .pth files loaded by conftest.
 for index, arg in enumerate(args):
@@ -3039,7 +3039,8 @@ def _blame(problem: ElementTree.Element, repo: Path, roots: tuple[Path, ...], *,
 def _import_capture(report: Path, nonce: str | None, pid: int | None) -> tuple[dict, str]:
     """Bind both child artifacts to the parent's nonce and observed process identity.
 
-    Same-process code can imitate both values; this is not protection against that known limit.
+    A Windows venv launcher starts the interpreter as its direct child. Accept that one hop only.
+    Same-process code can imitate these values; this is not protection against that known limit.
     Fixture readers have no roots-only exemption.
     """
     if type(nonce) is not str or not nonce or type(pid) is not int or pid <= 0:
@@ -3052,7 +3053,12 @@ def _import_capture(report: Path, nonce: str | None, pid: int | None) -> tuple[d
     except (OSError, ValueError):
         return {}, "startup receipt unreadable"
     if (type(owner) is not dict or owner.get("nonce") != nonce
-            or type(owner.get("pid")) is not int or owner["pid"] != pid):
+            or type(owner.get("pid")) is not int or owner["pid"] <= 0):
+        return {}, "startup owner does not match this run"
+    owner_ppid = owner.get("ppid")
+    if type(owner_ppid) is not int or owner_ppid <= 0:
+        owner_ppid = None
+    if owner["pid"] != pid and owner_ppid != pid:
         return {}, "startup owner does not match this run"
     try:
         envelope = _decode_json(capture.read_text(encoding="utf-8"))
@@ -3061,6 +3067,11 @@ def _import_capture(report: Path, nonce: str | None, pid: int | None) -> tuple[d
     if (type(envelope) is not dict or envelope.get("nonce") != owner["nonce"]
             or type(envelope.get("pid")) is not int or envelope["pid"] != owner["pid"]):
         return {}, "capture nonce or child pid does not match this run"
+    capture_ppid = envelope.get("ppid")
+    if type(capture_ppid) is not int or capture_ppid <= 0:
+        capture_ppid = None
+    if capture_ppid != owner_ppid:
+        return {}, "capture parent pid does not match startup receipt"
     imports = envelope.get("contexts")
     if type(imports) is not dict or not all(
             type(node) is str and type(context) is dict and context.get("complete") is True
