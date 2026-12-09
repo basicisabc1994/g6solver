@@ -73,17 +73,29 @@ def test_crash_during_legacy_migration_does_not_leave_live_global_receipt(monkey
     legacy = legacy_install(target, original)
     record = setup._statusline_record(target)[0]
     ordinary = setup.os.replace
+    hit = []
     def crash(source, destination):
         ordinary(source, destination)
         if Path(destination) == record:
+            hit.append(True)
             raise ProcessDied()
+    # LEAD NOTE 2026-12-09 (wimp-fu A, item 3): ruling R-A, per the builder's proposed restatement of
+    # lines 82/85. This fixture's legacy receipt has no installed-value evidence (unknown legacy
+    # evidence), so setup and removal refuse with G6_E_STATUSLINE_CHANGED plus the operator step before
+    # any migration starts: the injected migration crash is never reached and nothing changes. Was: the
+    # crash fires mid-migration, then removal succeeds and restores the original.
+    installed, receipt = target.read_bytes(), legacy.read_bytes()
+    step = f'Edit statusLine in {target} by hand.'
     with monkeypatch.context() as patch:
         patch.setattr(setup.os, 'replace', crash)
-        with pytest.raises(ProcessDied):
-            install()
-    assert legacy.exists() and record.exists()
-    assert setup.remove_statusline(lambda _: None) == 0
-    assert read(target) == original
+        said = install()
+    assert hit == [], 'migration started from unknown legacy evidence'
+    assert any('G6_E_STATUSLINE_CHANGED' in line and step in line for line in said), said
+    assert not record.exists()
+    refused = []
+    assert setup.remove_statusline(refused.append) == 2, refused
+    assert any('G6_E_STATUSLINE_CHANGED' in line and step in line for line in refused), refused
+    assert target.read_bytes() == installed and legacy.read_bytes() == receipt and not record.exists()
     # A later wrapper installed outside G6 setup must not resurrect that retired receipt.
     from g6._allowance.statusline import preview
     newer_original = {**original, 'statusLine': {'type': 'command', 'command': 'echo later original', 'padding': 9}}

@@ -88,8 +88,18 @@ def test_pre_repair_global_receipt_remains_removable(tmp_path):
     setup._write_json(target, json.loads(wrapped['settings_line']))
     legacy = Path(os.environ['G6_HOME']) / 'setup/statusline.json'
     setup._write_json(legacy, {'settings': str(target), 'original': original['statusLine']})
-    code = setup.remove_statusline(lambda _: None)
-    assert read(target) == original, f'legacy installation stranded: removal returned {code}'
+    # LEAD NOTE 2026-12-09 (wimp-fu A, item 1): ruling R-A. G6 owns only the statusLine value, and this
+    # legacy receipt carries no installed-value evidence (unknown legacy evidence). Removal now refuses
+    # with G6_E_STATUSLINE_CHANGED plus the operator step naming the key, and changes nothing. Was:
+    # removal restores the original.
+    installed, receipt = target.read_bytes(), legacy.read_bytes()
+    said = []
+    code = setup.remove_statusline(said.append)
+    assert code == 2, said
+    assert any('G6_E_STATUSLINE_CHANGED' in line and f'Edit statusLine in {target} by hand.' in line
+               for line in said), said
+    assert target.read_bytes() == installed
+    assert legacy.read_bytes() == receipt
 
 class ProcessDied(BaseException):
     pass

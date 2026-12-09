@@ -53,12 +53,28 @@ def test_remove_is_bound_to_the_settings_file_that_was_installed(tmp_path, monke
     install(setup)
     assert 'g6._allowance.statusline' in json.loads(a.read_text())['statusLine']['command']
     b, original_b = settings(tmp_path / 'other-claude', 'echo project-B')
+    # LEAD NOTE 2026-12-09 (wimp-fu A, item a): ruling 2026-12-09 (a). A remove under B's
+    # CLAUDE_CONFIG_DIR finds nothing of G6's in B, so it returns 0 with a "nothing installed here" note
+    # and writes nothing; A's settings, receipt and journal stay byte-identical, and a later remove under
+    # A's CLAUDE_CONFIG_DIR restores A's original. Was: code 0 required A to be restored by B's remove.
+    a_record = setup._statusline_record(a)[0]
+    a_files = (a, a_record, *setup._statusline_files(a))
+    a_bytes = [path.read_bytes() if path.exists() else None for path in a_files]
+    assert a_record.exists()
+    b_bytes = b.read_bytes()
     monkeypatch.setenv('CLAUDE_CONFIG_DIR', str(b.parent))
-    code = setup.remove_statusline(lambda _: None)
+    said = []
+    code = setup.remove_statusline(said.append)
     assert json.loads(b.read_text()) == original_b, 'remove overwrote an unrelated configuration with A\'s command'
-    # A refusal is acceptable, but a successful removal must actually restore A.
-    if code == 0:
-        assert json.loads(a.read_text()) == original_a
+    assert code == 0, said
+    assert any('no G6 observer is installed for this settings file' in line for line in said), said
+    assert b.read_bytes() == b_bytes
+    assert not setup._statusline_record(b)[0].exists()
+    assert not any(path.exists() for path in setup._statusline_files(b))
+    assert [path.read_bytes() if path.exists() else None for path in a_files] == a_bytes
+    monkeypatch.setenv('CLAUDE_CONFIG_DIR', str(a.parent))
+    assert setup.remove_statusline(lambda _: None) == 0
+    assert json.loads(a.read_text()) == original_a
 
 
 def test_installing_two_config_dirs_retains_both_originals(tmp_path, monkeypatch):

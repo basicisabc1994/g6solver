@@ -92,6 +92,7 @@ class ProcessDied(BaseException):
 @pytest.mark.parametrize("boundary", ["installed", "prepared", "settings"])
 def test_transaction_state_stays_in_g6_home_through_recovery_and_removal(monkeypatch, boundary):
     target, original = settings()
+    original_bytes = target.read_bytes()
     key = hashlib.sha256(os.path.normcase(str(target.resolve())).encode("utf-8")).hexdigest()
     state = Path(os.environ["G6_HOME"]) / "setup" / "statusline"
     backup = state / f"{key}.backup.json"
@@ -115,9 +116,26 @@ def test_transaction_state_stays_in_g6_home_through_recovery_and_removal(monkeyp
             with pytest.raises(ProcessDied):
                 install()
     assert {path.name for path in target.parent.iterdir()} == {"settings.json"}
-    assert read(backup) == original
+    if boundary == "prepared":
+        # LEAD NOTE 2026-12-09 (wimp-fu A, item c): ruling 2026-12-09 (c). Under the journalled design
+        # nothing is mutated at "prepared", so there is no backup yet: settings stay byte-identical, and
+        # recovery (doctor, then the next setup) clears the journal. The same node also checks the order
+        # backup-then-mutate: at the first crash point after the settings write a backup exists. Was: a
+        # backup of the original exists at "prepared".
+        assert not backup.exists()
+        assert target.read_bytes() == original_bytes
+    else:
+        assert read(backup) == original
     assert read(journal)["state"] == {"settings": "ready"}.get(boundary, boundary)
     assert read(journal)["settings"] == os.path.normcase(str(target.resolve()))
+    if boundary == "prepared":
+        from g6.cli import doctor
+        monkeypatch.setattr(doctor, "_isolation", lambda: doctor.Check("isolation", "ok", "fixture"))
+        monkeypatch.setattr(doctor, "_confined_git", lambda: None)
+        checks = {check.name: check for check in doctor.run_checks()}
+        assert checks["status line"].status == "ok", checks["status line"]
+        assert not journal.exists()
+        assert target.read_bytes() == original_bytes
 
     parser = argparse.ArgumentParser()
     setup.add_arguments(parser)
@@ -127,6 +145,23 @@ def test_transaction_state_stays_in_g6_home_through_recovery_and_removal(monkeyp
         assert read(target) == original
         assert not journal.exists()
         assert not record.exists()
+        backed_up = []
+
+        def die_after_settings(source, destination):
+            destination = Path(destination)
+            if destination == target:
+                backed_up.append(backup.exists())
+            ordinary(source, destination)
+            if destination == target:
+                raise ProcessDied()
+
+        with monkeypatch.context() as patch:
+            patch.setattr(setup.os, "replace", die_after_settings)
+            with pytest.raises(ProcessDied):
+                install()
+        assert backed_up == [True], "settings were replaced before the backup existed"
+        assert "g6._allowance.statusline" in read(target)["statusLine"]["command"]
+        assert read(backup) == original
         install()
     assert read(journal)["state"] == "installed"
     assert read(record)["original"] == original["statusLine"]
@@ -225,11 +260,19 @@ def test_legacy_global_receipt_can_be_removed(monkeypatch, retry):
     target.write_text(made["settings_line"], encoding="utf-8")
     legacy = Path(os.environ["G6_HOME"]) / "setup/statusline.json"
     setup._write_json(legacy, {"settings": str(target), "original": original["statusLine"]})
+    # LEAD NOTE 2026-12-09 (wimp-fu A, item b): ruling R-A, as item 1. This legacy receipt has no
+    # installed-value evidence, so (with or without a setup retry first) removal refuses with
+    # G6_E_STATUSLINE_CHANGED plus the operator step and changes nothing: settings bytes and the legacy
+    # receipt stay as they were. Was: removal restores the original and retires the legacy receipt.
+    installed, receipt = target.read_bytes(), legacy.read_bytes()
     if retry:
         install()
-    assert setup.remove_statusline(lambda _: None) == 0
-    assert read(target) == original
-    assert not legacy.exists()
+    said = []
+    assert setup.remove_statusline(said.append) == 2, said
+    assert any("G6_E_STATUSLINE_CHANGED" in line and f"Edit statusLine in {target} by hand." in line
+               for line in said), said
+    assert target.read_bytes() == installed
+    assert legacy.read_bytes() == receipt
 
 
 def test_parallel_directories_keep_independent_originals(tmp_path, monkeypatch):

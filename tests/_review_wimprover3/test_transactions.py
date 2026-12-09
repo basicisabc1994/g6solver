@@ -34,7 +34,14 @@ def record(target):
     return setup._statusline_record(target)[0]
 
 
-@pytest.mark.parametrize('operation', ['install', 'rollback', 'remove'])
+# LEAD NOTE 2026-12-09 (wimp-fu A, item 4): [install] and [remove] demonstrate the ruled 0.5.0 LIMIT F1
+# (one-syscall gap between the final compare and os.replace; RELEASE_LIMITS_050 wire-improve-fu F1), so
+# they are strict xfail. The assertion itself is unchanged.
+_F1 = pytest.mark.xfail(strict=True, reason="0.5.0 LIMIT F1: one-syscall compare/replace gap (release limits)")
+
+
+@pytest.mark.parametrize('operation', [pytest.param('install', marks=_F1), 'rollback',
+                                       pytest.param('remove', marks=_F1)])
 def test_user_save_after_final_read_survives(monkeypatch, operation):
     target, original = settings()
     newer = {**original, 'theme': 'user saved last',
@@ -158,6 +165,7 @@ def test_crash_matrix_next_setup_preserves_user_bytes(monkeypatch, edge, boundar
         if user_edit == 'command':
             before['statusLine'] = {'type': 'command', 'command': 'echo user after crash'}
         target.write_text(json.dumps(before), encoding='utf-8')
+    edited = target.read_bytes()
     said = []
     parser = argparse.ArgumentParser()
     setup.add_arguments(parser)
@@ -172,6 +180,21 @@ def test_crash_matrix_next_setup_preserves_user_bytes(monkeypatch, edge, boundar
         after = read(target)
         assert after['statusLine'] == original['statusLine']
         assert after['theme'] == before['theme']
+    elif user_edit == 'command' and (boundary, edge) != ('prepared', 'before'):
+        # LEAD NOTE 2026-12-09 (wimp-fu A, item 2): ruling R-A. A statusLine edit by the person after a
+        # crash means G6 no longer owns that value: recovery keeps the journal (and any receipt), and
+        # removal refuses with G6_E_STATUSLINE_CHANGED plus the operator step, leaving the person's
+        # settings bytes exactly as edited. Was: the journal is retired. The prepared-before cut dies
+        # before any journal exists, so it keeps the original assertion below.
+        assert journal.exists(), said
+        assert target.read_bytes() == edited
+        kept = journal.read_bytes(), receipt.read_bytes() if receipt.exists() else None
+        refused = []
+        assert setup.remove_statusline(refused.append) == 2, refused
+        assert any('G6_E_STATUSLINE_CHANGED' in line and f'Edit statusLine in {target} by hand.' in line
+                   for line in refused), refused
+        assert target.read_bytes() == edited
+        assert (journal.read_bytes(), receipt.read_bytes() if receipt.exists() else None) == kept
     else:
         assert not journal.exists()
 
