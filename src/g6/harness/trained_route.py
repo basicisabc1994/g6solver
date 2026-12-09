@@ -103,9 +103,9 @@ def read(path, *, clock=time.monotonic) -> tuple[str | None, dict | None, str]:
             return None, None, "deadline"
         if len(raw) > MAX_POLICY_BYTES:
             return None, None, "unreadable"
-    except Exception:  # noqa: BLE001 - an unreadable policy routes nothing
+        digest = sha256(raw)
+    except Exception:  # noqa: BLE001 - an unreadable policy routes nothing, including a failed digest
         return None, None, failed()
-    digest = sha256(raw)
     try:
         value = json_value(raw, object_pairs_hook=_pairs, parse_constant=_nonfinite)
         if not timely():
@@ -269,6 +269,12 @@ def select(boundary, cell, risk, known, *, competence_event):
             if _recorded(boundary, recorded, "routing_policy", data, before) is None:
                 chosen, reason = None, "not_recorded"
     novelty = control_data.novelty(known)
+    if digest is None and reason in ("unreadable", "deadline"):
+        # No policy identity was established. Keep the read's stable classification
+        # and cold-rule answer, but acknowledge no mode or change to the allowance.
+        mode = control_data.cold_mode(risk, novelty, False)[0]
+        _set_route(dict(router="cold_rule", mode=mode, reason=reason))
+        return mode, None
     if chosen is not None:
         data = dict(mode=chosen["mode"], router_kind="trained", policy_sha256=digest,
                     risk=risk, novelty=novelty, competence_event=competence_event, choice_reason="measured_cost")

@@ -624,7 +624,7 @@ class Frame:
         except BaseException as exc:
             state.status, state.code = "error", "internal"
             named = {cls.__name__ for cls in type(exc).__mro__}
-            if (isinstance(exc, (KeyboardInterrupt, SystemExit))
+            if (not isinstance(exc, Exception)
                     or "ExecutionInterrupted" in named and getattr(exc, "stopped", False) is True):
                 state.status, state.code = "cancelled", "stopped"
             elif "ContainmentFailure" in named:
