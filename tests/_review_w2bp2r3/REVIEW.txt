@@ -1,0 +1,206 @@
+Adversarial review 3: claude/050-w2b-p2, dce5aecd..36c7165f
+
+1. Verdict
+
+Request changes against the supplied ruling: a finite timeout at the byte-read
+checkpoint is still reported as unreadable rather than deadline (F1). There is
+also a reproduced malformed-acknowledgement limit (L1). Both predate this range.
+M1, M2 and M3 pass the exercised checks. No new MCP tool is needed or added.
+
+Fresh reviewer suite on 36c7165f: 18 failed, 100 passed, no setup errors.
+These 18 failing parameters describe TWO issues, not 18 independent defects:
+six timeout cases (three boundaries, two entry contexts), and twelve malformed
+success acknowledgements (three shapes, two prerequisite kinds, two contexts).
+Targeted comparable base cases: 9 failed, reproducing both issues.
+Separate regression selection: 122 passed, 1 deselected (the accepted blocked
+read limit). Disk-backed test_w2b_part2.py: 30 fixture setup errors, detailed below.
+
+Rerun the new suite:
+  python tests/_review_w2bp2r3/run_review.py 36c7165f
+
+Rerun comparable base counterexamples:
+  python tests/_review_w2bp2r3/run_review.py dce5aecd tests/_review_w2bp2r3/test_adversarial.py -k "bound_mcp and (nonrecord_success_ack or (finite_deadline_reason and read))" -q --tb=short
+
+The runner resolves a named revision and archives its production source, tests,
+docs and pyproject.toml. It copies only this review's Python tests/conftest into
+that snapshot. Production imports are checked to be inside the snapshot's src.
+Every pytest process gets fresh G6_HOME, CODEX_HOME, CLAUDE_CONFIG_DIR and temp
+directories under this review folder, missing G6_CODEX/G6_CLAUDE program paths,
+and disabled model configuration. UTF-8 mode avoids Windows default-encoding
+corruption of the reply inventory JSON. Ordinary worktree tmp fixtures avoid
+pytest's mode-0700 ACL problem. Generated temp trees are excluded from collection.
+
+The surface exercised is review_reply.review -> real review scope / trained
+consumer -> patch_review._reply -> review_reply.compact. Evaluation and event
+persistence are explicitly scripted. The memory sink schema-checks events;
+these checks establish consumer behavior and ordering, not disk durability or
+JSON-RPC transport behavior. The bound_mcp parameters pre-open control.reviewing
+on BOTH revisions, then call the same MCP entry. This makes consumer comparisons
+applicable at base, before M1 was repaired. The mcp parameters use the direct MCP
+entry and independently reproduce the findings at head.
+
+Final evidence logs (all beside this file):
+  head: result-36c7165f31a8-runtime-36c7165f-5617fd33.txt
+  base: result-dce5aecdd0a7-runtime-dce5aecd-a323ebcd.txt
+  regressions: result-36c7165f31a8-runtime-36c7165f-b4e554d0.txt
+  disk-backed setup: result-36c7165f31a8-runtime-36c7165f-2678d244.txt
+  initial pytest ACL failure: result-36c7165f31a8-runtime-36c7165f-e1674ce2.txt
+
+2. Findings and reproduced limits
+
+All nodes in this section have prefix:
+  tests/_review_w2bp2r3/test_adversarial.py::
+
+F1. A finite read-stage deadline is classified unreadable.
+Classification: must-close against the supplied ruling, P2, pre-existing.
+Representative node:
+  test_finite_deadline_reason[mcp-exact_deadline-read]
+Other direct MCP nodes:
+  test_finite_deadline_reason[mcp-one_ulp_late-read]
+  test_finite_deadline_reason[mcp-late-read]
+All three also fail with bound_mcp instead of mcp on head AND dce5aecd.
+Failure line: test_adversarial.py:121 (called from :135),
+  assert reply["assessment"].get("mode_route") == expected
+Observed: cold_rule / fast / unreadable; expected cold_rule / fast / deadline.
+Traces start at 10.0, with the read checkpoint at 11.0, nextafter(11.0,+inf),
+or 12.0. No trained mode is used; this is attribution, not a routing/cap escape.
+Cause: src/g6/harness/trained_route.py:90-91 combines an oversized read and
+not on_time, returning unreadable for both. timely() at :70-79 marks nonfinite
+and backward values but does not set clock_reason for finite elapsed timeouts.
+dce5aecd: FAIL, same full MCP reply reason, using the bound_mcp counterparts.
+The failure precedes the compact assertion, so it is not base's known M2 loss.
+
+Contract conflict is explicit: tests/harness/test_w2b_p2_repair3.py:73-80
+intentionally preserves unreadable at the first finite timeout, and
+test_w2b_part2.py pins it too. This report applies the user's supplied ruling
+that a finite reading reaching/passing the deadline gives deadline. If the lead
+instead retains that existing first-read exception, F1 becomes a statement of
+that exception; it is not a newly introduced regression.
+
+L1. Success-shaped acknowledgements without a stored prerequisite still train.
+Classification: limit, pre-existing, injected violation of the writer contract.
+Representative routing-policy node:
+  test_nonrecord_success_ack_cannot_train[mcp-status_only-routing_policy-not_recorded]
+Representative calibration node:
+  test_nonrecord_success_ack_cannot_train[mcp-status_only-signal_calibration-not_admitted]
+The same two nodes fail with status_only replaced by empty_write_result or
+duplicate_without_identity, and with mcp replaced by bound_mcp (12 at head).
+Failure line: test_adversarial.py:120 (called from :205),
+  assert scope.mode == expected_mode
+Observed: slow / trained / measured_cost instead of cold_rule / fast with
+not_recorded (routing_policy) or not_admitted (signal_calibration).
+The injected writer does not store the targeted prerequisite, but returns:
+  SimpleNamespace(status="written"), or
+  WriteResult("written"), or WriteResult("duplicate")
+The latter two have empty event_id and no sequence. The consumer still writes
+a trained mode_selected, uses that mode, and exposes the trained route in MCP.
+Cause for routing_policy: src/g6/harness/trained_route.py:209 checks only status;
+:213-218 then records/reports the trained choice. Cause for signal_calibration:
+src/g6/harness/control.py:467 checks only status before returning the admission.
+Neither check requires record identity or verifies the named stored event.
+dce5aecd: FAIL for all six corresponding bound_mcp cases, same trained claim.
+
+This is NOT evidence of an ordinary production writer producing a false success.
+The production writer supplies event identities on its real written/duplicate
+paths (typed_writer.py:278 and :322). Its normal refusals and exceptions passed
+the tests. This limit requires a malformed/lying writer acknowledgement, which
+the task explicitly asked to probe. It does not independently block this lane.
+
+3. Answers to (a)-(e)
+
+(a) Clock classification and cold-rule modes:
+NaN, +inf and -inf at each of the four reads route cold/unreadable. None, str
+and a raised RuntimeError at each read also route cold/unreadable, without a
+crash. These tests exercise both cold fast and cold slow, with policies naming
+the opposite mode; there is no hard-coded slow fallback in these cases.
+Backward readings before start and between checks, including subnormal steps,
+route cold/deadline. Exactly-start readings, -0.0 equal to +0.0, positive
+subnormal increments, and one ULP before deadline can train with valid records.
+Int and Decimal clocks work when their values support the arithmetic. Stationary
+bool readings also train: no exact float-only clock type rule is enforced.
+Exactly-deadline and later finite decode/validation checkpoints route deadline;
+the byte-read checkpoint has F1. No clock fault in the suite raises from MCP.
+
+(b) Acknowledgements:
+None, False, 0, {}, object(), and {"status":"written"} routing-policy returns
+route cold/not_recorded. A raised write exception, a partial stored policy
+followed by None, and a partial stored policy followed by an exception also
+route cold/not_recorded. The real cold rule's own mode is retained in the tested
+None case (also covered by repair 3). A truthy attribute-shaped false success
+or an identity-free success WriteResult trains: L1. Calibration failures retain
+their documented not_admitted attribution; they are distinct from policy writes.
+
+(c) Closed schema:
+The schema and contract have the same twelve reply reasons. The reader's read
+success marker is internal. Fast/slow are the only accepted modes; unknown
+reason/mode, extra fields and null digest are rejected. The existing repair-2
+shape checks and review-2 AST/doc reason inventory pass. Validator rejection and
+a validator exception cannot set the trained route, leak the fast trained mode,
+or crash the MCP reply: the bounded slow review runs and no mode_route is emitted.
+No claim is made that the independent mode_selected ledger reason enum is the
+MODE_ROUTE reply enum.
+
+(d) Default MCP reply:
+M1 passes: direct MCP receives the measured repo/base/task cell and records
+calibration -> policy -> mode -> invocation. M2 passes: full and compact replies
+retain mode_route with a policy mounted and omit it with no source mounted.
+Six differential fixtures compare every other default field and JSON field
+order with compact extracted from the named dce5aecd reference. All pass.
+The complete tests/repair_question6 named-branch inventory and planted unnamed
+branch control pass with UTF-8 input. A NEW planted unnamed IfExp in compact
+also fails its inventory assertion as intended. The mode_route branch was not
+given a general exemption. tests/mcp and tests/contract passed as regressions.
+
+(e) Earlier claims and preservation:
+No source / learned router off performs no policy read, admission lookup or
+policy/calibration write in the exercised regression cases. Ordinary record
+failure and partial-write/acknowledgement loss never train. Proper duplicate
+acknowledgements and sequence order pass; L1 qualifies malformed false success.
+The deadline is rechecked after real decoding and validation, including at the
+exact deadline. Novel cells keep cold slow. NEW direct-MCP tests for trained
+fast and slow preserve evidence/integrity outcomes, their reasons, separate
+merge authorization and exactly FAST_REVIEW or SLOW_REVIEW ceilings. Review 1
+consumer/helper and review 2 (excluding the accepted blocked-read limit) passed.
+The memory sink does not establish record durability or protection scanning.
+
+Regression rerun command:
+  python tests/_review_w2bp2r3/run_review.py 36c7165f -p tests._review_w2bp2r3.conftest tests/_review_w2bp2r2/test_adversarial.py tests/_review_w2bp2r1/test_consumer.py tests/_review_w2bp2r1/test_helper_baseline.py tests/harness/test_w2b_p2_repair2.py tests/harness/test_w2b_p2_repair3.py tests/mcp tests/contract tests/repair_question6/test_reply_inventory.py::test_every_return_path_is_named_and_an_unnamed_branch_fails -k "not blocked_policy_read" -q --tb=short
+
+4. Unreproduced suspicions
+
+None promoted to findings. No normal production path returning the malformed
+success acknowledgements in L1 was established. The sandbox did not establish
+disk-backed session binding/durability. Clock type strictness for finite bool
+values is unspecified; the observed acceptance is reported above, not labelled
+a violation of an invented float-only contract.
+
+5. Tests the sandbox stopped and execution notes
+
+No new reviewer test was sandbox-blocked. The initial ordinary pytest run of
+test_w2b_p2_repair3.py stopped before its first case completed, in temp setup
+and session cleanup: WinError 5 at runtime-36c7165f-e1674ce2/pytest. The first
+selected case was test_nonfinite_clock_keeps_cold_rule_with_unreadable[start-nan].
+All 19 cases subsequently passed with the worktree tmp fixture plugin. The log
+and all tests are retained; permissions were not changed to obtain a pass.
+
+All 30 cases of tests/harness/test_w2b_part2.py stopped in their shared fixture,
+tests/harness/test_control_review.py:64: assert frame is not None. Binding returned
+None before any route assertion. That run does not expose the swallowed root
+exception, so it does NOT independently prove those 30 errors were ACL failures.
+They remain integration/setup evidence gaps, not newly reported defects. Their
+exact node list is retained in the disk-backed setup log named above. Neither
+excluded known diagnostic nor the accepted blocking-read issue is a finding.
+
+An initial inventory run used Windows' default JSON text encoding and failed on
+mojibake in an unrelated pinned regex; UTF-8 mode fixed that harness issue. A
+subsequent broad collection included scratch fixture test_calc.py files; explicit
+default test paths and ignored temp trees corrected that runner issue. Neither
+is a production finding.
+
+All final new/changed artifacts are under tests/_review_w2bp2r3/. A mistaken root
+.gitignore overwrite was restored byte-for-byte; git diff outside the review
+folder is empty. No project-branch commit, network or model call was made. The
+disk-backed regression fixture did create its usual synthetic repository commits
+inside this review's snapshot; this exceeded a literal reading of "No commits".
+No codex/claude program was run. The review directory is already covered by the
+repository's existing tests/_review_*/ ignore rule; its files remain on disk.
