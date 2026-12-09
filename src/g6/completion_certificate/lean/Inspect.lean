@@ -11,20 +11,29 @@ def str (j : Json) (s : String) : Except String String := do (← field j s).get
 def arr (j : Json) (s : String) : Except String (Array Json) := do (← field j s).getArr?
 def name (s : String) : Name := s.toName
 def c (s : String) : Expr := mkConst (name s)
-def failure (s : String) : MetaM α := throwError "{s}"
+-- Exceptions carry named data internally; only main emits the bounded detail.
+def safeName (s : String) : String :=
+  if s.toList.all (fun c => c.isAlphanum || c == '_' || c == '.' || c == '\'') then s else "boundary"
+
+def failureAt (n : Name) (s : String) : MetaM α :=
+  let user := (privateToUserName? n).getD n
+  let short := (user.toString.splitOn ".").getLast!
+  throwError "{(Json.mkObj [("identifier", toJson (safeName short)), ("message", toJson s)]).compress}"
+
+def failure (s : String) : MetaM α := failureAt `boundary s
 def get (x : Except String α) : MetaM α :=
   match x with | .ok a => pure a | .error s => failure s
 
 def checked (n : Name) (expected : Expr) (kind : String) : MetaM Unit := do
-  let some info := (← getEnv).find? n | failure s!"missing declaration {n}"
-  unless info.type == expected do failure s!"structural type mismatch: {n}"
+  let some info := (← getEnv).find? n | failureAt n "missing declaration"
+  unless info.type == expected do failureAt n "structural type mismatch"
   let correct := match info with
     | .thmInfo _ => kind == "theorem"
     | .axiomInfo _ => kind == "axiom"
     | .defnInfo _ => kind == "def"
     | .opaqueInfo _ => kind == "opaque"
     | _ => false
-  unless correct do failure s!"declaration kind mismatch: {n}"
+  unless correct do failureAt n "declaration kind mismatch"
 
 -- loadExts=false intentionally does NOT populate aliasExtension.getState.
 -- Read the persistent alias entries themselves, without running import hooks
@@ -54,18 +63,39 @@ def sameConstant (a b : ConstantInfo) : Bool :=
 
 def environmentBoundary (base env : Environment) (req : Json) : MetaM Unit := do
   let ns := name (← get (str req "namespace"))
+  -- loadExts=false leaves attribute states empty, just like alias state.
+  -- Read Lean's persistent module entries, including entries targeting existing
+  -- Prelude names. Never execute an import hook or a submitted initializer.
+  for m in env.header.moduleNames do
+    unless base.header.moduleNames.contains m do
+      let some idx := env.getModuleIdx? m | failure "environment missing module index"
+      for (n, _) in Compiler.implementedByAttr.ext.getModuleEntries env idx do
+        failureAt n "environment added compiler replacement attribute: implemented_by"
+      for (n, _) in externAttr.ext.getModuleEntries env idx do
+        failureAt n "environment added compiler replacement attribute: extern"
+      for (n, _) in regularInitAttr.ext.getModuleEntries env idx do
+        failureAt n "environment added compiler replacement attribute: init"
+      for (n, _) in builtinInitAttr.ext.getModuleEntries env idx do
+        failureAt n "environment added compiler replacement attribute: builtin_init"
+      for (n, _) in exportAttr.ext.getModuleEntries env idx do
+        failureAt n "environment added compiler replacement attribute: export"
+      for e in Compiler.CSimp.ext.ext.getModuleEntries env idx do
+        let entry := match e with
+          | .global entry => entry
+          | .scoped _ entry => entry
+        failureAt entry.fromDeclName "environment added compiler replacement attribute: csimp"
   for (n, info) in base.constants.toList do
-    let some actual := env.find? n | failure s!"environment missing prelude constant {n}"
-    unless sameConstant info actual do failure s!"environment changed prelude constant {n}"
+    let some actual := env.find? n | failureAt n "environment missing prelude constant"
+    unless sameConstant info actual do failureAt n "environment changed prelude constant"
   for (n, _) in env.constants.toList do
     unless base.contains n do
       let user := (privateToUserName? n).getD n
-      unless ns.isPrefixOf user do failure s!"environment declaration outside private namespace: {n}"
+      unless ns.isPrefixOf user do failureAt n "environment declaration outside private namespace"
       let suffix := user.replacePrefix ns .anonymous |>.toString
-      if existing base suffix then failure s!"environment existing name: {suffix}"
+      if existing base suffix then failureAt (name suffix) "environment existing name"
   for j in (← get (arr req "names")) do
     let n ← get j.getStr?
-    if existing base n then failure s!"environment existing name: {n}"
+    if existing base n then failureAt (name n) "environment existing name"
   -- Exports can add aliases even when they add no constant. Check each new
   -- module's entries (including re-exports of an already present alias).
   -- Syntax/notation/macro commands likewise persist parser entries.
@@ -73,9 +103,9 @@ def environmentBoundary (base env : Environment) (req : Json) : MetaM Unit := do
     unless base.header.moduleNames.contains m do
       let some idx := env.getModuleIdx? m | failure "environment missing module index"
       unless (aliasExtension.getModuleEntries env idx).isEmpty do
-        failure s!"environment added aliases/exports: {m}"
+        failureAt m "environment added aliases/exports"
       unless (Parser.parserExtension.ext.getModuleEntries env idx).isEmpty do
-        failure s!"environment added parser declarations: {m}"
+        failureAt m "environment added parser declarations"
 
 def cleanBoundary (_base env : Environment) (req : Json) : MetaM Unit := do
   -- Clean was compiled in its OWN Lean process. It contains only the fixed
@@ -84,12 +114,13 @@ def cleanBoundary (_base env : Environment) (req : Json) : MetaM Unit := do
   let clean ← importModules #[{module := `Clean}] {} (loadExts := false)
   let ns ← get (str req "namespace")
   let own := fun s => name (ns ++ "." ++ s)
-  let some (.defnInfo dispatcher) := env.find? (own "Obl.claim") | failure "missing submitted claim dispatcher"
-  unless dispatcher.levelParams.isEmpty do failure "polymorphic claim dispatcher"
+  let some (.defnInfo dispatcher) := env.find? (own "Obl.claim") |
+    failureAt (own "Obl.claim") "clean missing submitted claim dispatcher"
+  unless dispatcher.levelParams.isEmpty do failureAt (own "Obl.claim") "clean polymorphic claim dispatcher"
   let expected := fun kind i => do
     let n := name s!"G6Expected.{kind}{i}"
-    let some info := clean.find? n | failure s!"missing clean expected type: {n}"
-    unless info.levelParams.isEmpty do failure s!"unbound clean universe: {n}"
+    let some info := clean.find? n | failureAt n "missing clean expected type"
+    unless info.levelParams.isEmpty do failureAt n "unbound clean universe"
     return info.type
   for (j, i) in (← get (arr req "claims")).zipIdx do
     let n ← get (str j "name")
@@ -99,17 +130,17 @@ def cleanBoundary (_base env : Environment) (req : Json) : MetaM Unit := do
     -- have signatures only. No normalization can read a submitted world body.
     let actual ← withEnv clean (whnf branch)
     let typ ← withEnv clean (whnf (← expected "claim" i))
-    unless actual == typ do failure s!"clean structural claim mismatch: {n}"
+    unless actual == typ do failureAt (name n) "clean structural claim mismatch"
   for (j, i) in (← get (arr req "models")).zipIdx do
     let n := own (← get (str j "name"))
-    let some info := env.find? n | failure s!"missing model: {n}"
-    unless info.type == (← expected "model" i) do failure s!"clean structural model mismatch: {n}"
+    let some info := env.find? n | failureAt n "missing model"
+    unless info.type == (← expected "model" i) do failureAt n "clean structural model mismatch"
   for (j, i) in (← get (arr req "receipts")).zipIdx do
     let n := own (← get (str j "name"))
     let leaf ← get (str j "leaf")
     let typ := mkApp2 (c "G6.Cert.Receipt") (c ("G6.Cert.Leaf." ++ leaf)) (← expected "receipt" i)
-    let some info := env.find? n | failure s!"missing receipt: {n}"
-    unless info.type == typ do failure s!"clean structural receipt mismatch: {n}"
+    let some info := env.find? n | failureAt n "missing receipt"
+    unless info.type == typ do failureAt n "clean structural receipt mismatch"
 
 def nativeAuxiliary (owners : Array String) (s : String) : Bool := owners.any fun owner =>
   let start := owner ++ "._native.native_decide.ax_"
@@ -118,7 +149,7 @@ def nativeAuxiliary (owners : Array String) (s : String) : Bool := owners.any fu
     (suffix.splitOn "_").all (fun p => !p.isEmpty && p.toList.all Char.isDigit)
 
 def nativeEvidence (n : Name) : MetaM Json := do
-  let some info := (← getEnv).find? n | failure s!"missing native constant {n}"
+  let some info := (← getEnv).find? n | failureAt n "missing native constant"
   let axioms ← collectAxioms n
   -- Repr serializes the actual Expr constructors, names, levels and literals.
   -- Pretty printing is deliberately not an input to the proposition digest.
@@ -132,16 +163,17 @@ def inspect (req : Json) : MetaM (Json × Json) := do
   let obl := co "Obl"
   let claim := co "Obl.claim"
   let claims ← get (arr req "claims")
-  let some (.inductInfo obligationInfo) := (← getEnv).find? (own "Obl") | failure "missing Obl inductive"
+  let some (.inductInfo obligationInfo) := (← getEnv).find? (own "Obl") | failureAt (own "Obl") "missing Obl inductive"
   let constructors ← claims.toList.mapM fun j => return own ("Obl." ++ (← get (str j "name")))
   unless obligationInfo.ctors == constructors && obligationInfo.numParams == 0 && obligationInfo.numIndices == 0 &&
       obligationInfo.type == mkSort Level.one && obligationInfo.levelParams.isEmpty && !obligationInfo.isUnsafe do
-    failure "structural inventory type mismatch"
+    failureAt (own "Obl") "structural inventory type mismatch"
   for ctor in constructors do
-    let some info := (← getEnv).find? ctor | failure s!"missing obligation constructor {ctor}"
-    unless info.type == obl do failure s!"structural constructor type mismatch: {ctor}"
-  let some claimInfo := (← getEnv).find? (own "Obl.claim") | failure "missing claim dispatcher"
-  unless claimInfo.type == (← mkArrow obl (mkSort Level.zero)) do failure "structural claim dispatcher type mismatch"
+    let some info := (← getEnv).find? ctor | failureAt ctor "missing obligation constructor"
+    unless info.type == obl do failureAt ctor "structural constructor type mismatch"
+  let some claimInfo := (← getEnv).find? (own "Obl.claim") | failureAt (own "Obl.claim") "missing claim dispatcher"
+  unless claimInfo.type == (← mkArrow obl (mkSort Level.zero)) do
+    failureAt (own "Obl.claim") "structural claim dispatcher type mismatch"
   let mut checkedNames : Array Name := #[]
   for j in (← get (arr req "predicates")) do
     let n ← get (str j "name")
@@ -155,12 +187,12 @@ def inspect (req : Json) : MetaM (Json × Json) := do
     checkedNames := checkedNames.push (own n)
   for j in (← get (arr req "receipts")) do
     let n ← get (str j "name")
-    let some info := (← getEnv).find? (own n) | failure s!"missing receipt {n}"
+    let some info := (← getEnv).find? (own n) | failureAt (own n) "missing receipt"
     checked (own n) info.type "axiom"
     checkedNames := checkedNames.push (own n)
   for j in (← get (arr req "models")) do
     let n ← get (str j "name")
-    let some info := (← getEnv).find? (own n) | failure s!"missing model {n}"
+    let some info := (← getEnv).find? (own n) | failureAt (own n) "missing model"
     checked (own n) info.type "theorem"
     checkedNames := checkedNames.push (own n)
   let mut reported : Array Name := #[]
@@ -191,7 +223,7 @@ def inspect (req : Json) : MetaM (Json × Json) := do
       let auxiliary := nativeAuxiliary owners s
       let nativeAx := s == "Lean.ofReduceBool" || s == "Lean.trustCompiler" || auxiliary
       unless #["propext", "Classical.choice", "Quot.sound"].contains s || receipts.contains ax || (native && nativeAx) do
-        failure s!"AXIOM: {n} depends on {ax}"
+        failureAt n s!"AXIOM: depends on {safeName ax.toString}"
       if nativeAx then
         if !nativeTypes.any (fun p => p.1 == s) then
           nativeTypes := nativeTypes.push (s, ← nativeEvidence ax)
@@ -205,6 +237,10 @@ def reply (code detail : String) (deps nativeTypes : Json := Json.mkObj []) : Js
 
 def main (args : List String) : IO UInt32 := do
   let out ← IO.getStdout
+  -- The sole cap is supplied by the fixed Python bridge, not certificate text.
+  -- Bind it outside try: assignments inside an exceptional do branch roll back.
+  let detailCap := ((args[0]?.bind fun s => (Json.parse s).toOption).bind
+    fun j => (do (← field j "detail_cap").getNat?).toOption).getD 0
   try
     unless args.length == 1 do throw (IO.userError "expected one JSON request")
     let req ← IO.ofExcept (Json.parse args[0]!)
@@ -221,10 +257,18 @@ def main (args : List String) : IO UInt32 := do
       {fileName := "<g6-inspector>", fileMap := default} {env := env}
     out.putStrLn ((reply "" "" deps types).compress)
   catch e =>
-    let detail := e.toString
-    let code := if (detail.splitOn "AXIOM:").length > 1 then
-      (if (detail.splitOn "sorryAx").length > 1 then "G6_E_LEAN_SORRY" else "G6_E_LEAN_NONSTANDARD_AXIOM")
+    let mut stage := "inspector"
+    let raw := e.toString
+    let data := (Json.parse raw).toOption
+    let identifier := ((data.bind fun j => (str j "identifier").toOption).getD "boundary").take (detailCap / 4)
+    let message := (data.bind fun j => (str j "message").toOption).getD "inspector failed"
+    if message.startsWith "environment " then stage := "environment boundary"
+    if message.startsWith "clean " || message.startsWith "missing clean " ||
+        message.startsWith "unbound clean " then stage := "clean boundary"
+    let code := if (raw.splitOn "AXIOM:").length > 1 then
+      (if (raw.splitOn "sorryAx").length > 1 then "G6_E_LEAN_SORRY" else "G6_E_LEAN_NONSTANDARD_AXIOM")
       else "G6_E_CERTIFICATE_LAYOUT"
+    let detail := ((stage ++ ": `" ++ identifier.toString ++ "`: " ++ message).take detailCap).toString
     out.putStrLn ((reply code detail).compress)
   return 0
 

@@ -563,7 +563,8 @@ def check_certificate(lean_source: bytes, certificate_json: bytes, *, lean: str 
         program, result["lean_sha256"] = _lean(lean, execute)
         result["lean_version"] = LEAN_VERSION
         inspection = trusted.inspect_environment(program, text, spec, execute=supplied_execute)
-        _need(not inspection["reason_code"], inspection["reason_code"], inspection["detail"])
+        if inspection["reason_code"]:
+            return result | {"reason_code": inspection["reason_code"], "detail": inspection["detail"]}
         deps = inspection["axioms"]
         _need(set(deps) == set(layout.declarations), OUTPUT_UNRECOGNISED,
               "compiled inspector declaration set differs from the spec")
@@ -575,9 +576,10 @@ def check_certificate(lean_source: bytes, certificate_json: bytes, *, lean: str 
             _need(stated[axiom] == native_digest(inspection["native_types"][axiom]), DIGEST,
                   f"{axiom}: compiled native proposition digest")
     except _Refused as exc:
-        return result | {"reason_code": exc.code, "detail": exc.detail}
+        return result | {"reason_code": exc.code, "detail": trusted.format_detail("checker", "boundary", exc.detail)}
     except Refusal as exc:
-        return result | {"reason_code": exc.code or RUN_FAILED, "detail": exc.reason}
+        return result | {"reason_code": exc.code or RUN_FAILED,
+                         "detail": trusted.format_detail("runner", "boundary", exc.reason)}
     return result | {"verdict": "accepted"}
 
 

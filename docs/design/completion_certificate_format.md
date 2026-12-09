@@ -214,6 +214,25 @@ collision checks; `Environment.contains` alone is insufficient. Any new alias,
 export or parser declaration is refused. This inventory comes from Lean, not a
 list of reserved Python names. Violations use `G6_E_CERTIFICATE_LAYOUT`.
 
+The same diff reads the persistent module entries of Lean 4.32.0's
+`Compiler.implementedByAttr`, `externAttr`, `Compiler.CSimp.ext`,
+`regularInitAttr`, `builtinInitAttr`, and `exportAttr`. Added compiler
+replacement, initialization or exported-symbol entries are forbidden on every
+target, including existing Prelude names and private declarations. The check
+reads the extensions even with `loadExts := false`; it never runs submitted
+initializers. There is no target-name allow-list. These forbidden entries also
+use `G6_E_CERTIFICATE_LAYOUT`, including on the test-only inspector entry.
+
+Every refusal detail uses the bridge's single `format_detail` function and
+`DETAIL_CAP = 400`: stage first, then the quoted identifier (a bounded prefix
+for a long identifier), then the explanation. Compiler diagnostics select an
+actual error and its source declaration or clean guard, ignoring informational
+messages. The whole detail, including its prefix, is capped after escaping;
+escape sequences are never split and file paths are removed. The fixed Lean
+inspector also caps its detail at the source using that same bridge-supplied
+cap. The checker passes inspector details through unchanged. Diagnostic text
+does not change refusal codes or certificate acceptance.
+
 Independently, expected obligation statements, model types and receipt
 propositions are compiled in a separate Lean process. Its source contains the
 fixed Prelude, the generated obligation inventory/claim dispatcher, opaque

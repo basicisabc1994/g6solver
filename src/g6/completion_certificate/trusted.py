@@ -19,11 +19,69 @@ PROGRAM = Path(__file__).parent / "lean" / "Inspect.lean"
 LAYOUT = "G6_E_CERTIFICATE_LAYOUT"
 OUTPUT = "G6_E_LEAN_OUTPUT_UNRECOGNISED"
 ELAB = "G6_E_LEAN_ELABORATION_FAILED"
+DETAIL_CAP = 400
 Execute = Callable[[str, list[str], str | None], tuple[int, str]]
 _TOKENS = re.compile(r"_root_\.[A-Za-z_][A-Za-z0-9_'.]*|[A-Za-z_][A-Za-z0-9_'.]*|\.[A-Za-z_][A-Za-z0-9_']*|"
                      r"[0-9]+|->|[∀→∧∨≤=+*/<(),:-]")
 _OPS = {"→": 1, "->": 1, "∨": 2, "∧": 3, "=": 4, "≤": 4, "<": 4,
         "+": 5, "-": 5, "*": 6, "/": 6}
+
+
+def format_detail(stage: str, identifier: str, message: str) -> str:
+    """One public diagnostic format: context first, path-free, escaped, then capped.
+
+    Reserve space for the explanation even for arbitrarily long legal names.
+    The cap applies to the escaped *whole* string, not the raw compiler output.
+    """
+    def escape(value: str, budget: int) -> str:
+        value = re.sub(r"(?:[A-Za-z]:[\\/]|[/\\])[^\r\n`\"']*", "<path>", value)
+        units, size = [], 0
+        for char in value:
+            unit = json.dumps(char, ensure_ascii=True)[1:-1]
+            if size + len(unit) > budget:
+                break
+            units.append(unit)
+            size += len(unit)
+        return "".join(units)
+
+    identifier = identifier.rsplit(".", 1)[-1]
+    ident = escape(identifier, DETAIL_CAP // 4)
+    prefix = f"{escape(stage, DETAIL_CAP // 4)}: `{ident}`: "
+    return prefix + escape(message, DETAIL_CAP - len(prefix))
+
+
+def inspector_detail(detail: str) -> str:
+    match = re.fullmatch(r"(compiler|environment boundary|clean boundary|inspector): `([^`]+)`: (.*)",
+                         detail, re.DOTALL)
+    if not match:
+        return format_detail("inspector", "boundary", detail)
+    stage, identifier, message = match.groups()
+    # Compiler refusals are formatted in stages, before transport. Decode their
+    # escaped units before the common final validation/formatting, so there is
+    # no double escaping. Lean's clean-boundary messages contain plain labels.
+    if stage in {"compiler", "clean boundary"}:
+        try:
+            identifier, message = (json.loads('"' + value + '"') for value in (identifier, message))
+        except ValueError:
+            pass
+    return format_detail(stage, identifier, message)
+
+
+def compiler_detail(source: str, error: dict, clean: bool) -> str:
+    lines = source.splitlines()
+    line = lines[error["line"] - 1]
+    if clean and line.startswith("#check_failure @"):
+        return format_detail("clean boundary", line.removeprefix("#check_failure @"), "unexpected success")
+    # Select the declaration owning the error position, not informational
+    # messages (which can precede the actual error by an arbitrary amount).
+    identifier = "boundary"
+    for candidate in reversed(lines[:error["line"]]):
+        header = generator.spec_lean._HEADER.fullmatch(candidate)
+        if header:
+            identifier = header.group(3)
+            break
+    stage = "clean boundary" if clean else "compiler"
+    return format_detail(stage, identifier, error["text"])
 
 
 class _Expression:
@@ -108,6 +166,7 @@ def expected_expression(text: str, spec: dict[str, Any]) -> list:
 
 def request(spec: dict[str, Any]) -> dict[str, Any]:
     return {"namespace": generator.private_namespace(spec), "tier": spec["tier"],
+            "detail_cap": DETAIL_CAP,
             "clean_source": clean_source(spec),
             "names": sorted(generator.owned_names(spec)), "native": spec.get("native_decide", False),
             "native_owners": sorted(generator.declarations(spec)),
@@ -210,9 +269,11 @@ def stages(program: str, text: str, data: str, execute: Execute) -> tuple[int, s
             # fail closed below, even if their output resembles a valid reply.
             guard_lines = {i for i, line in enumerate(source.splitlines(), 1)
                            if target == "Clean.olean" and line.startswith("#check_failure @")}
-            reason = LAYOUT if any(m["line"] in guard_lines for m in errors) else ELAB
+            guard_error = next((m for m in errors if m["line"] in guard_lines), None)
+            reason = LAYOUT if guard_error else ELAB
+            detail = compiler_detail(source, guard_error or errors[0], target == "Clean.olean")
             return 0, canonical_json({"schema": "g6.inspect/1", "version": "4.32.0", "reason_code": reason,
-                                      "detail": output[:800], "axioms": {}, "native_types": {}}).decode()
+                                      "detail": detail, "axioms": {}, "native_types": {}}).decode()
         if code:
             return code, output
     return execute(program, ["--run", FILE_NAME, data], PROGRAM.read_text(encoding="utf-8"))
@@ -226,11 +287,12 @@ def inspect_environment(program: str, text: str, spec: dict[str, Any], *, execut
     """
     try:
         payload = request(spec)
-        if len(canonical_json({k: v for k, v in payload.items() if k != "clean_source"})) > 24_000:
+        if len(canonical_json({k: v for k, v in payload.items() if k not in {"clean_source", "detail_cap"}})) > 24_000:
             raise ValueError("compiled inspector request exceeds the data limit")
         data = canonical_json(payload).decode()
     except (ValueError, TypeError, KeyError, RecursionError) as exc:
-        return {"reason_code": LAYOUT, "detail": str(exc), "axioms": {}, "native_types": {}}
+        return {"reason_code": LAYOUT, "detail": format_detail("inspector", "request", str(exc)),
+                "axioms": {}, "native_types": {}}
     if execute is None:
         code, output = runner.run_certificate(program, text, data)
     else:
@@ -260,6 +322,9 @@ def inspect_environment(program: str, text: str, spec: dict[str, Any], *, execut
                        or v["axioms"] != sorted(set(v["axioms"]))
                        for k, v in reply["native_types"].items())):
             raise ValueError("invalid compiled inspector reply")
+        if reply["reason_code"]:
+            reply["detail"] = inspector_detail(reply["detail"])
         return reply
     except (ValueError, TypeError, RecursionError):
-        return {"reason_code": OUTPUT, "detail": output[:800], "axioms": {}, "native_types": {}}
+        return {"reason_code": OUTPUT, "detail": format_detail("inspector", "reply", "invalid compiled inspector reply"),
+                "axioms": {}, "native_types": {}}
