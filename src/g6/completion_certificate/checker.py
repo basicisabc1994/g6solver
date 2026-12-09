@@ -323,8 +323,10 @@ class _Layout:
         self.obligations = [c.strip().removeprefix(".") for c in found.group(1).replace("\n", "").split("|")[1:]]
         _need(all(re.fullmatch(_IDENT, o) for o in self.obligations) and len(set(self.obligations)) ==
               len(self.obligations), LAYOUT, "Obl constructors")
-        self.claims = dict(self._arms(body, "def Obl.claim : Obl → Prop\n", r"\.(\w+)\s+=> (.*)"))
-        _need(list(self.claims) == self.obligations, LAYOUT, "Obl.claim must have one explicit branch per obligation")
+        claims = self._arms(body, "def Obl.claim : Obl → Prop\n", r"\.(\w+)\s+=> (.*)")
+        _need([name for name, _ in claims] == self.obligations, LAYOUT,
+              "Obl.claim must have one explicit branch per obligation in inventory order")
+        self.claims = dict(claims)
         self.receipts = {m.group(1): (m.group(2), m.group(3)) for m in
                          re.finditer(r"^axiom (r_[A-Za-z0-9_]+) : Receipt \.(\w+) \((.*)\)$", body, re.M)}
         self.declared = {f"{self.ns}.{n}" for n in re.findall(r"^(?:private )?axiom (\S+?)(?:\.\{[^}]*\})? :", body,

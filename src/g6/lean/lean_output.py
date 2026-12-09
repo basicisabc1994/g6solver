@@ -156,10 +156,11 @@ _KIND = re.compile(r"\A(?:@\[[^\]\n]*\]\s*)*(?:(?:private|protected|noncomputabl
                    r"(\S+?)(?:\.\{[^}]*\})?\s+:", re.DOTALL)
 _NAME_PART = r"(?:[^\W\d][\w'!?]*|[0-9]+|«[^«»\r\n]+»)"
 _AXIOM_NAME = rf"{_NAME_PART}(?:\.{_NAME_PART})*"
-_AXIOMS = re.compile(rf"\A'({_AXIOM_NAME})' (?:does not depend on any axioms|depends on axioms: \[(.*)\])\Z")
+_AXIOMS = re.compile(rf"\A\s*'({_AXIOM_NAME})'\s+(?:does\s+not\s+depend\s+on\s+any\s+axioms|"
+                     rf"depends\s+on\s+axioms:\s+\[(.*)\])\s*\Z", re.DOTALL)
 _AXIOM_ELEMENT = re.compile(rf"\s*({_AXIOM_NAME})\s*(,|\Z)")
 _VERSION = re.compile(r"\ALean (\d+\.\d+\.\d+\S*)(?:\s*\nTarget: (.+?))?\s*\Z")
-_VERSION_FLAG = re.compile(r"Lean \(version (\d+\.\d+\.\d+\S*), ([^,]+), commit ([0-9a-f]+), (\w+)\)")
+_VERSION_FLAG = re.compile(r"Lean \(version (\d+\.\d+\.\d+\S*), ([^,\r\n]+), commit ([0-9a-f]+), (\w+)\)(?:\r?\n)?")
 
 
 def parse_check(text: str) -> str | None:
@@ -175,8 +176,8 @@ def parse_kind(text: str) -> tuple[str, str] | None:
 
 
 def parse_axioms(text: str) -> list[str] | None:
-    """The axioms in a ``#print axioms name`` answer (``[]`` for none), or ``None`` when it is not one."""
-    match = _AXIOMS.match(normalise(text or ""))
+    """The axioms in a ``#print axioms name`` answer, preserving quoted names; ``None`` when unreadable."""
+    match = _AXIOMS.match(text or "")
     if not match:
         return None
     body = match.group(2)
@@ -203,8 +204,8 @@ def parse_version(text: str) -> tuple[str, str] | None:
 
 
 def parse_version_flag(text: str) -> dict[str, str] | None:
-    """What ``lean --version`` prints, read, or ``None``."""
-    match = _VERSION_FLAG.search(text or "")
+    """One complete ``lean --version`` reply, with an optional line ending, or ``None``."""
+    match = _VERSION_FLAG.fullmatch(text or "")
     if not match:
         return None
     return dict(zip(("version", "target", "commit", "build"), match.groups()))
