@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import sys
+import threading
 from urllib.parse import quote, unquote
 
 import pytest
@@ -72,7 +73,16 @@ def test_close_helper_cancellation_boundaries(listed, monkeypatch, door, abort_t
     source, start = inspect.getsourcelines(component._ledger_file.__wrapped__)
     helper = next((code for code in ledger_code.co_consts
                    if inspect.iscode(code) and code.co_name == "close_stream"), None)
-    if helper is not None:
+    # LEAD NOTE 2026-12-09 (rescomp-fu2 repair 1, item 1): the once-only exit moved from the nested close_stream
+    # helper into the owning object _OwnedStream (idempotent exit under a lock). The after-exit probe now fires at
+    # that seam's bookkeeping line, right after the underlying exit, as "stream_exited = True" did in the helper;
+    # revisions without the seam keep the original probe. Behaviour asserts were added below (lock released).
+    seam = getattr(component, "_OwnedStream", None)
+    if boundary == "after-exit" and seam is not None:
+        source, start = inspect.getsourcelines(seam.__exit__)
+        target = start + next(i for i, line in enumerate(source) if 'self._state = "closed"' in line)
+        target_code = seam.__exit__.__code__
+    elif helper is not None:
         needle = "owned_stream.__exit__" if boundary == "before-exit" else "stream_exited = True"
         target = start + next(i for i, line in enumerate(source) if needle in line)
         target_code = helper
@@ -80,7 +90,7 @@ def test_close_helper_cancellation_boundaries(listed, monkeypatch, door, abort_t
         needle = "stream.__exit__(None" if boundary == "before-exit" else "stream_closed = True"
         target = start + next(i for i, line in enumerate(source) if needle in line)
         target_code = ledger_code
-    streams, exits, fired = [], [], []
+    streams, exits, fired, owners = [], [], [], []
     abort = abort_type("cancel at close bookkeeping boundary")
 
     class Stream:
@@ -106,6 +116,8 @@ def test_close_helper_cancellation_boundaries(listed, monkeypatch, door, abort_t
     def trace(frame, event, arg):
         if frame.f_code is target_code and event == "line" and frame.f_lineno == target and not fired:
             fired.append(frame.f_lineno)
+            if "self" in frame.f_locals:
+                owners.append(frame.f_locals["self"])
             raise abort
         return trace
 
@@ -135,6 +147,23 @@ def test_close_helper_cancellation_boundaries(listed, monkeypatch, door, abort_t
     assert all(closed), f"owning stream left open: exits={len(exits)}, closed={closed}"
     assert len(exits) == 1, f"stream exit count={len(exits)}; expected exactly one"
     assert not leftovers, "scratch survived cancellation despite no injected unlink refusal"
+    if boundary == "after-exit":
+        # LEAD NOTE 2026-12-09 (rescomp-fu2 repair 1, item 1): behaviour at the new seam, beside the probe: the
+        # original abort type propagates, the stream was exited and closed once (above), no scratch is left (above),
+        # and the owner's lock is free again (checked from another thread, since the lock is reentrant).
+        assert type(escaped) is abort_type, escaped
+        assert owners, "the cancel did not fire inside the owned stream's exit"
+        got = []
+
+        def attempt():
+            got.append(owners[0]._lock.acquire(blocking=False))
+            if got[0]:
+                owners[0]._lock.release()
+
+        worker = threading.Thread(target=attempt)
+        worker.start()
+        worker.join(5)
+        assert got == [True], "owned stream's exit lock was left held after the cancel"
 
 
 @pytest.mark.parametrize("door", ["python", "mcp"])

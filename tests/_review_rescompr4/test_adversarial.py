@@ -336,7 +336,7 @@ def test_masker_expected_failure_has_safe_fallback(listed, monkeypatch, door, er
 
 
 @pytest.mark.parametrize("door", ["python", "mcp"])
-def test_cleanup_refusal_supersedes_real_ledger_refusal(listed, monkeypatch, door):
+def test_cleanup_refusal_supersedes_real_ledger_refusal(listed, monkeypatch, caplog, door):
     text = "not JSON"
     scratch = listed / "research" / "scratch"
     real_unlink = Path.unlink
@@ -348,7 +348,17 @@ def test_cleanup_refusal_supersedes_real_ledger_refusal(listed, monkeypatch, doo
         with monkeypatch.context() as fault:
             fault.setattr(Path, "unlink", denied)
             reply = invoke(door, "echa_verify_ledger", {"ledger_jsonl": text})
-        storage_refusal(reply, "echa_verify_ledger")
+        # LEAD NOTE 2026-12-09 (rescomp-fu2 repair 1, item 2): the original exception now propagates and cleanup
+        # failure is secondary. The reply keeps the ORIGINAL G6_E_RESEARCH_LEDGER_BROKEN (was: the cleanup storage
+        # refusal, G6_E_RESEARCH_INPUT_INVALID); the cleanup failure is carried as a coded, path-free warning
+        # G6_E_RESEARCH_CLEANUP_FAILED, never as INPUT_INVALID.
+        refusal(reply, "echa_verify_ledger", "G6_E_RESEARCH_LEDGER_BROKEN")
+        cleanup = [record for record in caplog.records
+                   if record.name == "g6.research.component" and getattr(record, "code", None) is not None]
+        assert any(record.levelname == "WARNING" and record.code == "G6_E_RESEARCH_CLEANUP_FAILED"
+                   and record.getMessage().startswith("G6_E_RESEARCH_CLEANUP_FAILED:") for record in cleanup), cleanup
+        assert all(record.code != "G6_E_RESEARCH_INPUT_INVALID" for record in cleanup), cleanup
+        private({"warnings": [record.getMessage() for record in cleanup]})
         private(reply)
         assert len(list(scratch.glob("*.jsonl"))) == 1
     finally:

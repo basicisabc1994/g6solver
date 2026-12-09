@@ -90,12 +90,22 @@ def private_reply(reply, *paths):
 @pytest.mark.parametrize("door", ["python", "mcp"])
 @pytest.mark.parametrize("op", ["echa_verify_ledger", "echa_evaluate_claims", "echa_certificate_view"])
 @pytest.mark.parametrize("stage", ["mkstemp", "fdopen", "write", "read", "unlink"])
-def test_scratch_oserror_uses_private_storage_envelope(listed, monkeypatch, door, op, stage):
+def test_scratch_oserror_uses_private_storage_envelope(listed, monkeypatch, caplog, door, op, stage):
     from g6.research import component
 
     text = invoke("python", "echa_example", {})["result"]["ledger_jsonl"]
     scratch = listed / "research" / "scratch"
     descriptors = []
+    # LEAD NOTE 2026-12-09 (rescomp-fu2 repair 1, item 5): with {} as the certificate, echa_certificate_view has
+    # its own refusal before cleanup runs. The original exception now propagates, so at the unlink stage that
+    # ORIGINAL warning_card is kept (taken here from the same call without the fault); the cleanup failure is
+    # additional (a coded G6_E_RESEARCH_CLEANUP_FAILED warning), not a replacement. Every other case is unchanged.
+    original_kept = stage == "unlink" and op == "echa_certificate_view"
+    if original_kept:
+        baseline = invoke(door, op, {"ledger_jsonl": text, "certificate": {}, "artifact_sha256": "a" * 64})
+        assert not list(scratch.glob("*.jsonl"))
+        assert not baseline["warning_card"]["message"].startswith("research scratch storage refused:"), baseline
+        caplog.clear()
 
     def denied(*args, **kwargs):
         raise PermissionError(errno.EACCES, "injected scratch denial", str(scratch))
@@ -157,7 +167,21 @@ def test_scratch_oserror_uses_private_storage_envelope(listed, monkeypatch, door
                 os.close(fd)
 
     try:
-        storage_refusal(reply, op)
+        if original_kept:
+            assert reply["ok"] is False, reply
+            for answer, before in ((reply, baseline), (reply["result"], baseline["result"])):
+                assert answer["warning_card"] == before["warning_card"], (answer, before)
+                assert answer["completion_state"] == "blocked-escalated", reply
+                assert answer["request_id"] and answer["run_id"] == "repair3-run", reply
+                assert answer["evidence"], reply
+            assert reply["result"]["request_id"] == "repair3-request", reply
+            assert reply["result"]["label"] == "research" and reply["result"]["op"] == op, reply
+            code = "G6_E_RESEARCH_CLEANUP_FAILED"
+            assert any(getattr(record, "code", None) == code and record.getMessage().startswith(code + ":")
+                       for record in caplog.records if record.name == "g6.research.component"), caplog.text
+            assert str(scratch).casefold() not in caplog.text.casefold()
+        else:
+            storage_refusal(reply, op)
         private_reply(reply, listed, scratch)
         assert not open_descriptors, "fdopen refusal leaked its scratch descriptor"
         leftovers = list(scratch.glob("*.jsonl"))

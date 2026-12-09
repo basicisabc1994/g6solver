@@ -64,9 +64,13 @@ PARAMS = {"ledger_jsonl": '{"kind":"probe","body":{}}\n',
 @pytest.mark.parametrize("door", ["python", "mcp"])
 @pytest.mark.parametrize("op", OPS)
 @pytest.mark.parametrize("source", ["environment", "default-home"])
+# LEAD NOTE 2026-12-09 (rescomp-fu2 repair 1, item 3): a local extended drive home (\\?\C:\...) is now ACCEPTED,
+# so the old "extended" case moved to test_local_extended_home_is_accepted below. The extended prefix stays covered
+# here by the forms still refused before any native call: extended UNC and an extended device root.
 @pytest.mark.parametrize("raw_home", [r"\\review.invalid\share\fu4-private", "//review.invalid/share/fu4-private",
-                                    r"\\?\C:\fu4-private", r"\\.\pipe\fu4-private"],
-                         ids=["unc", "unc-forward", "extended", "device-pipe"])
+                                    r"\\?\UNC\review.invalid\share\fu4-private",
+                                    r"\\?\GLOBALROOT\Device\fu4-private", r"\\.\pipe\fu4-private"],
+                         ids=["unc", "unc-forward", "extended-unc", "extended-device", "device-pipe"])
 def test_nonlocal_home_refused_before_native_resolution(listed, monkeypatch, door, op, source, raw_home):
     """Stop at the last Python boundary, before Windows could open a share/device.
 
@@ -103,6 +107,53 @@ def test_nonlocal_home_refused_before_native_resolution(listed, monkeypatch, doo
     storage_refusal(reply)
     assert not allocations
     assert not resolves, f"prohibited home passed to native resolver: {resolves!r}"
+
+
+@pytest.mark.parametrize("door", ["python", "mcp"])
+@pytest.mark.parametrize("op", OPS)
+@pytest.mark.parametrize("source", ["environment", "default-home"])
+def test_local_extended_home_is_accepted(listed, monkeypatch, door, op, source):
+    """The restated "extended" cases of test_nonlocal_home_refused_before_native_resolution."""
+    # LEAD NOTE 2026-12-09 (rescomp-fu2 repair 1, item 3): was "extended" (\\?\C:\fu4-private) asserted refused.
+    # The ruling accepts a local extended drive home: the operation proceeds with that home, spelled as its local
+    # drive path, and no extended/UNC spelling reaches the native resolver. The home is this test's own temporary
+    # folder in extended spelling, so nothing is written outside it.
+    from g6.core import llm
+    from g6.research import component
+    if os.name != "nt":
+        pytest.skip("Windows extended path semantics")
+    raw_home = "\\\\?\\" + str(listed)
+    local = listed if source == "environment" else listed / ".g6"
+    assert Path(raw_home).is_absolute()
+    resolves, allocations = [], []
+    real_resolve, real_mkstemp = Path.resolve, component.tempfile.mkstemp
+
+    def resolve(path, *args, **kwargs):
+        if str(path).startswith(("\\\\", "//")):
+            resolves.append(str(path))
+            raise OSError("review stopped native network/device resolution")
+        return real_resolve(path, *args, **kwargs)
+
+    def allocate(*args, **kwargs):
+        allocations.append(Path(kwargs["dir"]))
+        return real_mkstemp(*args, **kwargs)
+
+    monkeypatch.setattr(llm, "provider_from_env", lambda: llm.NoModel())
+    if source == "environment":
+        monkeypatch.setenv("G6_HOME", raw_home)
+    else:
+        monkeypatch.delenv("G6_HOME")
+        monkeypatch.setattr(Path, "home", classmethod(lambda cls: Path(raw_home)))
+    monkeypatch.setattr(Path, "resolve", resolve)
+    monkeypatch.setattr(component.tempfile, "mkstemp", allocate)
+    reply = invoke(door, op, PARAMS)
+    assert not resolves, f"extended home passed to native resolver: {resolves!r}"
+    assert allocations == [local / "research" / "scratch"], allocations
+    for part in (reply, reply["result"]):
+        message = str((part.get("warning_card") or {}).get("message", ""))
+        assert not message.startswith("research scratch storage refused:"), reply
+    assert reply["result"]["op"] == op, reply
+    assert not list(local.rglob("*.jsonl"))
 
 
 @pytest.mark.parametrize("door", ["python", "mcp"])
@@ -192,7 +243,7 @@ ABORTS = [KeyboardInterrupt, SystemExit, GeneratorExit, asyncio.CancelledError]
 @pytest.mark.parametrize("door", ["python", "mcp"])
 @pytest.mark.parametrize("boundary", ["fdopen", "enter", "write", "reader", "unlink"])
 @pytest.mark.parametrize("abort_type", ABORTS)
-def test_cancellation_at_other_io_boundaries(listed, monkeypatch, door, boundary, abort_type):
+def test_cancellation_at_other_io_boundaries(listed, monkeypatch, caplog, door, boundary, abort_type):
     """Independent controls; the known helper-before/after-exit findings are excluded."""
     from g6.research import component
     real_fdopen, real_unlink = os.fdopen, Path.unlink
@@ -254,7 +305,17 @@ def test_cancellation_at_other_io_boundaries(listed, monkeypatch, door, boundary
     assert escaped is abort
     assert all(closed)
     assert len(exits) == int(boundary != "fdopen")
-    assert len(leftovers) == int(boundary == "unlink")
+    # LEAD NOTE 2026-12-09 (rescomp-fu2 repair 1, item 4): cleanup now finishes removal before re-raising a
+    # cancellation at the unlink boundary, so 0 scratch files are left (was: exactly 1 for "unlink"); the original
+    # abort still propagates (above), and the interrupted unlink is REPORTED with the coded
+    # G6_E_RESEARCH_CLEANUP_FAILED warning or note.
+    assert len(leftovers) == 0
+    if boundary == "unlink":
+        code = "G6_E_RESEARCH_CLEANUP_FAILED"
+        warned = any(getattr(record, "code", None) == code and record.getMessage().startswith(code + ":")
+                     for record in caplog.records if record.name == "g6.research.component")
+        noted = any(note.startswith(code + ":") for note in getattr(escaped, "__notes__", []))
+        assert warned or noted, "interrupted scratch unlink was not reported"
 
 
 def test_g6_invoke_registration_pins():
