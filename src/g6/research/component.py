@@ -405,14 +405,13 @@ class _StreamExit:
     def __enter__(self) -> Any:
         return self._stream.__enter__()
 
-    def __exit__(self, *exc: Any) -> None:
-        original: BaseException | None = None
+    def __exit__(self, *exc: Any, original: BaseException | None = None) -> None:
         try:
             if self._result is self._pending and not self._failed:
                 try:
                     self._result = self._stream.__exit__(*exc)
                 except BaseException as failure:
-                    original = failure
+                    original = _first_cleanup_failure(original, failure)
                     # Distinguish an abort before the call from an invoked exit,
                     # solely to avoid repeating exit, never to infer closure.
                     exit_code = getattr(self._stream.__exit__, "__code__", None)
@@ -423,14 +422,14 @@ class _StreamExit:
                             self._failed = True
                             break
                         trace = trace.tb_next
-                    raise
+                    raise original
         finally:
             try:
                 # Hook completion and physical closure are separate obligations.
                 # An invoked hook (successful or failed) always reaches close.
                 # There are no await points, worker tasks or deferred releases.
                 if (self._result is not self._pending or self._failed) and not self._closed:
-                    with _cleanup_io(original, []):
+                    with _cleanup_io(original, [], translate_os_error=False):
                         if self._close is not None:
                             try:
                                 self._close()
@@ -439,7 +438,7 @@ class _StreamExit:
                                     raise
                                 # Finish the synchronous operation first; retain
                                 # this abort even if its recovery also fails.
-                                with _cleanup_io(interrupted, []):
+                                with _cleanup_io(interrupted, [], translate_os_error=False):
                                     self._close()
                                     self._closed = True
                                 raise
@@ -476,6 +475,7 @@ class _OwnedStream:
         if self._state != "open":
             return
         release_pending = interrupted_exit = False
+        original: BaseException | None = None
         try:
             with self._lock:
                 if self._state != "open":
@@ -485,9 +485,15 @@ class _OwnedStream:
                 finally:
                     try:
                         self._stream.__exit__(*exc)
+                    except BaseException as failure:
+                        original = failure
+                        raise
                     finally:
                         if self._state != "closed":
-                            self._stream.__exit__(*exc)
+                            # The retry must see the first failure even when
+                            # the exit hook already returned before close failed.
+                            with _cleanup_io(original, [], translate_os_error=False):
+                                self._stream.__exit__(*exc, original=original)
                 release_pending = True
         except BaseException:
             interrupted_exit = release_pending
@@ -519,8 +525,20 @@ def _note_cleanup(original: BaseException, failure: BaseException) -> None:
         pass  # A logging handler cannot replace the exception being preserved.
 
 
+def _first_cleanup_failure(original: BaseException | None, failure: BaseException) -> BaseException:
+    """An abort outranks an ordinary error; otherwise keep the first failure."""
+    if original is None or original is failure:
+        return failure
+    if isinstance(original, Exception) and not isinstance(failure, Exception):
+        _note_cleanup(failure, original)
+        return failure
+    _note_cleanup(original, failure)
+    return original
+
+
 @contextmanager
-def _cleanup_io(original: BaseException | None, failures: list[BaseException]) -> Iterator[None]:
+def _cleanup_io(original: BaseException | None, failures: list[BaseException], *,
+                translate_os_error: bool = True) -> Iterator[None]:
     """Use this invocation's explicit primary and failure list, never ambient exception state."""
     try:
         yield
@@ -529,13 +547,18 @@ def _cleanup_io(original: BaseException | None, failures: list[BaseException]) -
             failures.append(failure)
         except BaseException:
             pass  # Failure bookkeeping must not replace a primary either.
-        reported = (PathRefused("the file system refused a scratch operation")
-                    if original is None and isinstance(failure, OSError) else failure)
-        _note_cleanup(original if original is not None else reported, failure)
+        winner = _first_cleanup_failure(original, failure)
         if original is None:
+            # Translate only at the ledger boundary, after close retries have
+            # chosen their winner and attached secondary diagnostics to it.
+            reported = (PathRefused("the file system refused a scratch operation")
+                        if translate_os_error and isinstance(failure, OSError) else failure)
+            _note_cleanup(reported, failure)
             if reported is failure:
                 raise
             raise reported from None
+        if winner is not original:
+            raise
 
 
 def _remove_scratch(path: Path, failures: list[BaseException]) -> BaseException | None:
@@ -598,10 +621,16 @@ def _ledger_file(text: str) -> Iterator[Path]:
                                 # The call itself can be interrupted before the
                                 # owner starts. Complete it synchronously before
                                 # _cleanup_io records/preserves the primary.
-                                owned_stream.__exit__(*exc)
+                                with _cleanup_io(failure, failures):
+                                    owned_stream.__exit__(*exc)
                             raise
                     elif fd is not None:
                         os.close(fd)
+            except BaseException as failure:
+                # Deletion must use the winning close failure too, so its own
+                # failure cannot displace a stop request during this finally.
+                original = _first_cleanup_failure(original, failure)
+                raise
             finally:
                 with _cleanup_io(original, failures):
                     try:
@@ -648,7 +677,9 @@ def _ledger_file(text: str) -> Iterator[Path]:
     except BaseException as failure:
         # A single abort at entry to the inner finalizer still reaches this
         # recovery boundary. Ordinary cleanup errors have already been recorded.
-        if failure is not original:
+        needs_recovery = failure is not original
+        original = _first_cleanup_failure(original, failure)
+        if needs_recovery:
             with _cleanup_io(original if original is not None else failure, failures):
                 cleanup()
         if original is not None:

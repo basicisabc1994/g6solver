@@ -60,6 +60,12 @@ def test_abort_at_each_stream_and_cleanup_boundary(listed, monkeypatch, door, ab
     from g6.core import storage
     from g6.research import component
 
+    if boundary == "action-after-exit":
+        # LEAD NOTE 2026-12-09 (rescomp-fu2 repair 3, own tests, action-after-exit): repair 3 made cleanup
+        # synchronous, so the source-line seam after the exit hook is gone and no await-point cancel exists.
+        # These 8 nodes now inject the fault at the physical close itself; see _abort_at_physical_close.
+        _abort_at_physical_close(listed, monkeypatch, door, abort_type)
+        return
     abort = abort_type("original abort")
     fired, streams, exits = [], [], []
     fdopen, unlink = os.fdopen, Path.unlink
@@ -166,6 +172,99 @@ def test_abort_at_each_stream_and_cleanup_boundary(listed, monkeypatch, door, ab
     assert all(closed), "stream left open"
     assert len(exits) == int(boundary not in {"home", "mkdir", "allocate", "fdopen"})
     assert not leftovers, "scratch survived cancellation"
+
+
+# LEAD NOTE 2026-12-09 (rescomp-fu2 repair 3, own tests, action-after-exit): fault injection at the physical
+# close (the close that _StreamExit captured from the stream's raw object), with no source-text probe. The exit
+# hook returns normally after releasing the file; the first physical close then raises the node's original abort,
+# and every later close attempt also fails (KeyboardInterrupt; OSError for the KeyboardInterrupt nodes, so the
+# follow-up differs from the original). Asserts: the injection fired; "closed" is NOT set while the close raised;
+# the scratch is still removed; the original abort propagates with the cleanup failures noted and coded; and a
+# second close attempt, once the close works, is safe (no exception, the exit hook is not repeated, then closed).
+def _abort_at_physical_close(listed, monkeypatch, door, abort_type):
+    from g6.research import component
+
+    abort = abort_type("original abort")
+    follow_up = OSError if abort_type is KeyboardInterrupt else KeyboardInterrupt
+    fdopen, unlink = os.fdopen, Path.unlink
+    files, owners, exits, closes, armed = [], [], [], [], [True]
+
+    class Physical:
+        def __init__(self, file):
+            self.file = file
+
+        def write(self, text):
+            return self.file.write(text)
+
+        def __exit__(self, *exc):
+            return self.file.__exit__(*exc)
+
+        def close(self):
+            closes.append(armed[0])
+            if armed[0]:
+                if len(closes) == 1:
+                    raise abort
+                raise follow_up("private-repair2-close")
+            return self.file.close()
+
+    class Stream:
+        def __init__(self, raw):
+            self.raw = raw
+
+        def __enter__(self):
+            return self
+
+        def write(self, text):
+            return self.raw.write(text)
+
+        def __exit__(self, *exc):
+            exits.append(exc)
+            self.raw.__exit__(*exc)
+
+    def opened(*args, **kwargs):
+        file = fdopen(*args, **kwargs)
+        files.append(file)
+        return Stream(Physical(file))
+
+    owner_init = component._OwnedStream.__init__
+
+    def initialise(self, stream):
+        owner_init(self, stream)
+        owners.append(self)
+
+    example = invoke(door, "echa_example")["result"]["ledger_jsonl"]
+    escaped = None
+    with monkeypatch.context() as fault:
+        fault.setattr(os, "fdopen", opened)
+        fault.setattr(component._OwnedStream, "__init__", initialise)
+        try:
+            invoke(door, ledger_jsonl=example)
+        except BaseException as exc:
+            escaped = exc
+    states = [(owner._state, owner._stream._closed) for owner in owners]
+    leftovers = list(listed.rglob("*.jsonl"))
+    armed[0] = False
+    second, second_failed = [], None
+    try:
+        for owner in owners:
+            second.append(owner._stream.__exit__(None, None, None))
+    except BaseException as failure:
+        second_failed = failure
+    for file in files:
+        file.close()
+    for path in leftovers:
+        unlink(path)
+    assert closes[:2] == [True, True], "the physical close fault did not fire"
+    assert len(owners) == 1 and len(exits) == 1
+    assert states == [("closing", False)], "closed was set although the physical close raised"
+    assert not leftovers, "scratch survived the close fault"
+    assert escaped is abort, f"original abort replaced by {type(escaped).__name__}"
+    assert any(note.startswith(CLEANUP) for note in getattr(abort, "__notes__", []))
+    assert getattr(abort, "_g6_research_cleanup_failed", False)
+    assert second_failed is None and second == [None]
+    assert len(exits) == 1, "the second close attempt repeated the exit hook"
+    assert [(owner._state, owner._stream._closed) for owner in owners] == [("closed", True)]
+    assert all(file.closed for file in files)
 
 
 def test_state_stays_closing_until_underlying_exit_returns():
