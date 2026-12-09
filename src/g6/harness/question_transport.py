@@ -76,9 +76,212 @@ def _owner(value) -> bool:
             and _hex(value["request_id"]) and _hex(value["nonce"]))
 
 
-def _owns(record: dict, actor: dict) -> bool:
-    return (isinstance(record, dict) and isinstance(actor, dict)
-            and _owner(actor.get("owner")) and record.get("owner") == actor["owner"])
+RECOVERY_ARTIFACTS = ("state", "backup", "marker", "intent")
+
+
+def owned_by(artifact, ledger: Path, owner):
+    """The single recovery I/O gate: validate the WHOLE evidence set before any use.
+
+    A string reads checked evidence; (kind, operation, value) requests a mutation.
+    Even terminal cleanup must pass this gate. Unpublished .tmp files are staging,
+    never recovery authority. No caller opens a recovery file itself.
+
+    Backups are envelopes so copying only the bytes (even an identical old primary)
+    cannot launder another ledger's evidence through a local marker. A legacy
+    primary's initial record id is its exact-byte digest; reservations carry that id
+    in the primary thereafter. Rollback preserves legacy bytes, including no id.
+    """
+    ledger = Path(ledger)
+    paths = {kind: ledger.with_name(ledger.name + suffix) for kind, suffix in
+             (("state", ".state"), ("backup", ".restore"),
+              ("marker", ".restore.state"), ("intent", ".intent"))}
+    records = {}
+    for kind, path in paths.items():
+        try:
+            records[kind] = json.loads(path.read_bytes())
+            if not isinstance(records[kind], dict):
+                raise OSError(_RECOVERY_REFUSED)
+        except FileNotFoundError:
+            records[kind] = None
+        except (ValueError, UnicodeError) as exc:
+            raise OSError(_RECOVERY_REFUSED) from exc
+
+    address = hashlib.sha256(os.path.normcase(os.path.abspath(ledger)).encode("utf-8")).hexdigest()
+    try:
+        primary = ledger.read_bytes()
+    except FileNotFoundError:
+        primary = b""
+    value = {}
+    try:
+        value = json.loads(primary) if primary else {}
+        if not isinstance(value, dict):
+            raise ValueError("invalid primary")
+        record_id = value.get("record_id", hashlib.sha256(primary).hexdigest())
+        if not _hex(record_id):
+            raise ValueError("invalid primary record id")
+    except (ValueError, UnicodeError):
+        record_id = None  # Only bound in-progress recovery may repair an unreadable primary.
+
+    state = records["state"]
+    if state is None:
+        state = dict(generation=0, mid_write=False)
+    if (not isinstance(state, dict) or type(state.get("generation")) is not int
+            or state["generation"] < 0 or type(state.get("mid_write")) is not bool):
+        raise OSError(_RECOVERY_REFUSED)
+    # Absence is the ONLY legacy spelling. None, partial and wrong-type owners refuse.
+    outcomes = ("ledger", "unconfirmed", "restoring", "restored", "cancelled", "started")
+    if "owner" in state and (not _owner(state["owner"]) or state.get("start_outcome") not in outcomes):
+        raise OSError(_RECOVERY_REFUSED)
+    # Older internal writers may publish a record without its id during the
+    # guarded write. _finish_slots installs the id before declaring it complete.
+    if (state["mid_write"] and isinstance(value, dict) and "record_id" not in value
+            and isinstance(state.get("ledger_id"), dict)):
+        record_id = None
+
+    binding = None
+    for kind, record in records.items():
+        if record is None:
+            continue
+        if kind == "state" and "owner" not in state:
+            continue
+        if not isinstance(record, dict) or not _owner(record.get("owner")):
+            raise OSError(_RECOVERY_REFUSED)
+        identity = record.get("ledger_id")
+        if (not isinstance(identity, dict) or set(identity) != {"path_sha256", "record_id"}
+                or identity["path_sha256"] != address or not _hex(identity["record_id"])
+                or (record_id is not None and identity["record_id"] != record_id)
+                or (binding is not None and identity != binding)):
+            raise OSError(_RECOVERY_REFUSED)
+        binding = identity
+    binding = binding or dict(path_sha256=address, record_id=record_id)
+    if record_id is None and not (state["mid_write"] or records["intent"] is not None):
+        raise OSError(_RECOVERY_REFUSED)
+
+    intent, marker, backup = (records[key] for key in ("intent", "marker", "backup"))
+    if intent is not None:
+        if (intent.get("version") != 1
+                or intent.get("ledger") != os.path.normcase(os.path.abspath(ledger))
+                or intent.get("request_id") != intent["owner"]["request_id"]
+                or type(intent.get("generation")) is not int or intent["generation"] < 1
+                or intent.get("backup") != paths["backup"].name
+                or type(intent.get("absent")) is not bool or not _hex(intent.get("restore_sha256"))
+                or type(intent.get("published")) is not bool
+                or intent.get("channel") not in ("scripted", "unavailable")
+                or intent.get("reason") not in ("decision_unrecorded", "worker_not_started")
+                or (intent.get("dispatch_event") != "" and not _hex(intent.get("dispatch_event")))
+                or not isinstance(intent.get("reservation"), dict)
+                or type(intent["reservation"].get("used")) is not int
+                or intent["reservation"].get("record_id") != binding["record_id"]
+                or not isinstance(intent.get("boundary"), dict)
+                or "prior_owner" not in intent
+                or (intent["prior_owner"] is not None and not _owner(intent["prior_owner"]))
+                or intent.get("step") not in ("intent", "reserved", "publishing", "published", "starting",
+                                              "restored", "cancelled", "started")):
+            raise OSError(_RECOVERY_REFUSED)
+        if state.get("owner") == intent["owner"]:
+            if (state["generation"] != intent["generation"]
+                    or (state.get("start_outcome") == "started" and intent.get("step") != "started")
+                    or (state.get("start_outcome") == "cancelled"
+                        and intent.get("step") not in ("restored", "cancelled"))):
+                raise OSError(_RECOVERY_REFUSED)
+        elif (intent.get("step") != "intent" or state["mid_write"]
+              or state["generation"] != intent["generation"] - 1
+              or "prior_owner" not in intent or state.get("owner") != intent["prior_owner"]
+              or hashlib.sha256(primary).hexdigest() != intent.get("restore_sha256")
+              or intent.get("absent") != (not ledger.exists())):
+            raise OSError(_RECOVERY_REFUSED)
+    if marker is not None:
+        if (type(marker.get("generation")) is not int or marker.get("mid_write") is not True
+                or type(marker.get("absent")) is not bool or not _hex(marker.get("restore_sha256"))
+                or marker.get("start_outcome") not in outcomes
+                or ("rollback" in marker and type(marker["rollback"]) is not bool)
+                or ("prior_owner" in marker and marker["prior_owner"] is not None
+                    and not _owner(marker["prior_owner"]))):
+            raise OSError(_RECOVERY_REFUSED)
+        if intent is not None:
+            if (marker["owner"] != intent["owner"] or marker["generation"] != intent["generation"]
+                    or marker["restore_sha256"] != intent["restore_sha256"]
+                    or marker["absent"] is not intent["absent"]):
+                raise OSError(_RECOVERY_REFUSED)
+        elif marker["generation"] == state["generation"] + 1 and not state["mid_write"]:
+            # Marker-before-backup cut. The untouched prior primary binds this preparation.
+            if ("prior_owner" not in marker or marker["prior_owner"] != state.get("owner")
+                    or hashlib.sha256(primary).hexdigest() != marker["restore_sha256"]
+                    or marker["absent"] != (not ledger.exists())):
+                raise OSError(_RECOVERY_REFUSED)
+        elif marker["generation"] != state["generation"] or marker["owner"] != state.get("owner"):
+            raise OSError(_RECOVERY_REFUSED)
+    if backup is not None:
+        if (marker is None or backup["owner"] != marker["owner"]
+                or type(backup.get("generation")) is not int
+                or backup.get("generation") != marker["generation"]
+                or backup.get("restore_sha256") != marker["restore_sha256"]
+                or backup.get("absent") is not marker["absent"]
+                or not isinstance(backup.get("payload"), str)):
+            raise OSError(_RECOVERY_REFUSED)
+        try:
+            previous = bytes.fromhex(backup["payload"])
+        except ValueError as exc:
+            raise OSError(_RECOVERY_REFUSED) from exc
+        if (hashlib.sha256(previous).hexdigest() != marker["restore_sha256"]
+                or (marker["absent"] and previous != b"")):
+            raise OSError(_RECOVERY_REFUSED)
+    else:
+        previous = None
+        if state["mid_write"]:
+            raise OSError(_RECOVERY_REFUSED)
+    if (marker is not None and marker.get("rollback") is True and not state["mid_write"]
+            and state.get("start_outcome") == "started"
+            and hashlib.sha256(primary).hexdigest() != marker["restore_sha256"]):
+        raise OSError(_RECOVERY_REFUSED)
+    if state["mid_write"] and marker is None:
+        raise OSError(_RECOVERY_REFUSED)
+    if state["mid_write"] and (type(state.get("absent")) is not bool or not _hex(state.get("restore_sha256"))):
+        raise OSError(_RECOVERY_REFUSED)
+    if state["mid_write"] and any(state.get(key) != marker[key] for key in
+                                   ("generation", "owner", "absent", "restore_sha256")):
+        raise OSError(_RECOVERY_REFUSED)
+    if "owner" not in state and state["mid_write"]:
+        raise OSError(_RECOVERY_REFUSED)
+
+    if isinstance(artifact, str):
+        if artifact == "identity":
+            return dict(binding)
+        if artifact == "inventory":
+            return dict(records, state=state, previous=previous)
+        result = previous if artifact == "backup" else records[artifact]
+        if result is not None and owner is not None:
+            actor = marker if artifact == "backup" else result
+            if actor.get("owner") != owner:
+                raise OSError(_RECOVERY_REFUSED)
+        return result
+
+    kind, operation, data = artifact
+    held = records[kind]
+    if held is not None and owner is not None and held.get("owner") != owner:
+        # A new attempt may replace only the completed primary state, after its intent
+        # has bound the previous owner. It cannot inherit a foreign backup or marker.
+        if not (kind == "state" and (
+                (intent is not None and intent["owner"] == owner
+                 and intent.get("prior_owner") == held.get("owner"))
+                or (marker is not None and marker["owner"] == owner
+                    and marker["generation"] == held["generation"] + 1
+                    and marker.get("prior_owner") == held.get("owner")))):
+            raise OSError(_RECOVERY_REFUSED)
+    if operation == "write":
+        _atomic_slot_file(paths[kind], json.dumps(data).encode("utf-8"))
+    elif operation == "delete":
+        if ((kind == "backup" and (state["mid_write"]
+                                   or (intent is not None and intent["step"] not in ("started", "cancelled"))))
+                or (kind == "marker" and backup is not None)
+                or (kind == "intent" and (backup is not None or marker is not None
+                                          or intent["step"] not in ("started", "cancelled")))):
+            raise OSError(_RECOVERY_REFUSED)
+        paths[kind].unlink(missing_ok=True)
+    elif operation == "path":
+        return paths[kind]
+    else:
+        raise ValueError("unknown recovery operation")
 
 
 def _read_slots(path: Path) -> dict:
@@ -102,63 +305,26 @@ def mounted() -> Transport | None:
 def _slots(folder: Path) -> dict:
     try:
         path = Path(folder) / SLOTS
-        restore = path.with_name(path.name + ".restore")
-        # Snapshot without the lock: a suspended status reader cannot block a dispatch. Its copy is
-        # usable only if the current primary's generation still owns that exact recovery copy.
+        # A suspended status reader may not block a dispatch. Admission is repeated
+        # under the lock; this initial snapshot never authorizes a mutation.
         try:
-            backup = restore.read_bytes()
-        except FileNotFoundError:
-            backup = None
+            owned_by("inventory", path, None)
+        except (OSError, ValueError):
+            return _read_slots(path)
         with _MOUNT_LOCK:
-            try:
-                refusal = _recover_start(path)
-            except FileNotFoundError as exc:
-                raise OSError("question start recovery evidence is incomplete") from exc
-            state = _slot_state(path)
-            if refusal:
-                return _read_slots(path)  # Refusal is read-only, including all recovery evidence.
-            if state["mid_write"]:
-                try:
-                    recorded = json.loads(path.with_name(path.name + ".restore.state").read_bytes())
-                except (FileNotFoundError, ValueError):
-                    recorded = {}
-                if not _owns(state, recorded):
-                    return _read_slots(path)
-                if backup is None or hashlib.sha256(backup).hexdigest() != state.get("restore_sha256"):
-                    return {"used": MAX_QUESTIONS}
-                _restore_slots(path, None if state.get("absent") else backup)
-            else:
-                try:
-                    recorded = json.loads(path.with_name(path.name + ".restore.state").read_bytes())
-                except (FileNotFoundError, ValueError):
-                    recorded = None
-                # Compatibility for pre-intent rollback requests left on disk by an earlier build.
-                # New starts are recovered above through their write-ahead intent. Ledger-only
-                # answer/checkpoint publications still use the mid-write marker and backup.
-                if (isinstance(recorded, dict) and recorded.get("rollback") is True
-                        and recorded.get("mid_write") is True
-                        and type(recorded.get("generation")) is int
-                        and recorded["generation"] == state["generation"]):
-                    if not _owns(state, recorded) or state.get("start_outcome") == "started":
-                        return _read_slots(path)
-                    # The pre-lock snapshot may predate this reservation. Read its owned copy
-                    # under the lock; an unreadable or mismatched request must retain evidence.
-                    try:
-                        backup = restore.read_bytes()
-                    except FileNotFoundError:
-                        return {"used": MAX_QUESTIONS}
-                    if (type(recorded.get("absent")) is not bool
-                            or (recorded["absent"] and backup != b"")
-                            or hashlib.sha256(backup).hexdigest() != recorded.get("restore_sha256")):
-                        return {"used": MAX_QUESTIONS}
-                    _restore_slots(path, None if recorded["absent"] else backup)
+            if _recover_start(path):
+                return _read_slots(path)
+            held = owned_by("inventory", path, None)
+            state, marker = held["state"], held["marker"]
+            if marker is not None:
+                if state["mid_write"] or (marker.get("rollback") is True and held["backup"] is not None):
+                    _restore_slots(path, None if marker["absent"] else held["previous"])
                 else:
-                    # An unowned/older copy is not ours to delete, even when it cannot apply.
-                    if isinstance(recorded, dict) and _owns(state, recorded):
-                        _discard_slots_backup(path)
-                    elif (not restore.exists()
-                          and not path.with_name(path.name + ".restore.state").exists()):
-                        _discard_slots_backup(path)  # Preserve the historical empty-cleanup boundary.
+                    # Includes marker-before-backup, completed restoration, and
+                    # backup-before-marker-removal cuts. All were admitted together.
+                    _discard_slots_backup(path)
+            else:
+                _discard_slots_backup(path)  # Preserve the historical empty-cleanup boundary.
             return _read_slots(path)
     except FileNotFoundError:
         return {"used": 0}
@@ -197,12 +363,13 @@ def _atomic_slot_file(path: Path, data: bytes) -> None:
 
 
 def _start_file(path: Path) -> Path:
-    return path.with_name(path.name + ".intent")
+    return owned_by(("intent", "path", None), path, None)
 
 
 def _write_start(path: Path, intent: dict, step: str) -> None:
     intent["step"] = step
-    _atomic_slot_file(_start_file(path), json.dumps(intent).encode("utf-8"))
+    intent.setdefault("ledger_id", owned_by("identity", path, None))
+    owned_by(("intent", "write", intent), path, intent["owner"])
 
 
 def _start_boundary(path: Path, intent: dict):
@@ -219,7 +386,8 @@ def _start_boundary(path: Path, intent: dict):
 
 def _restore_start(path: Path, intent: dict) -> None:
     """Restore a start's exact generation without consuming its write-ahead evidence."""
-    state = _slot_state(path)
+    held = owned_by("inventory", path, None)
+    state = held["state"]
     prior = path.read_bytes() if path.exists() else b""
     unchanged = (hashlib.sha256(prior).hexdigest() == intent["restore_sha256"]
                  and intent["absent"] == (not path.exists()))
@@ -229,63 +397,48 @@ def _restore_start(path: Path, intent: dict) -> None:
         if not unchanged:
             raise OSError(_RECOVERY_REFUSED)
         _mark_slots(path, dict(generation=intent["generation"], mid_write=False,
-                              owner=intent["owner"], start_outcome="restored"))
+                              owner=intent["owner"], ledger_id=intent["ledger_id"], start_outcome="restored"))
         return
-    if (not _owns(state, intent) or state["generation"] != intent["generation"]
+    if (state.get("owner") != intent["owner"] or state["generation"] != intent["generation"]
             or state.get("start_outcome") == "started"):
         raise OSError(_RECOVERY_REFUSED)
     if unchanged and state.get("start_outcome") in ("restored", "cancelled"):
         return
-    backup = path.with_name(intent["backup"])
-    previous = backup.read_bytes()
-    if (hashlib.sha256(previous).hexdigest() != intent["restore_sha256"]
+    previous = owned_by("backup", path, intent["owner"])
+    if (previous is None or hashlib.sha256(previous).hexdigest() != intent["restore_sha256"]
             or (intent["absent"] and previous != b"")):
         raise OSError("question start backup is incomplete")
     restoring = dict(generation=intent["generation"], mid_write=True,
                      restore_sha256=intent["restore_sha256"], absent=intent["absent"],
-                     owner=intent["owner"], start_outcome="restoring")
+                     owner=intent["owner"], ledger_id=intent["ledger_id"], start_outcome="restoring")
     _mark_slots(path, restoring)
-    # Retain the checked copy throughout restoration and cancellation, including retries.
-    _atomic_slot_file(backup, previous)
+    # Retain the checked envelope throughout restoration and durable cancellation.
     if intent["absent"]:
         path.unlink(missing_ok=True)
     else:
         _atomic_slot_file(path, previous)
     _mark_slots(path, dict(generation=intent["generation"], mid_write=False,
-                          owner=intent["owner"], start_outcome="restored"))
+                          owner=intent["owner"], ledger_id=intent["ledger_id"], start_outcome="restored"))
 
 
 def _clean_start(path: Path, intent: dict) -> None:
     """Consume a cancelled backup only after terminal publication; an interrupted fallback is redoable."""
     state = _slot_state(path)
-    if (not _owns(state, intent) or state["generation"] != intent["generation"]
+    if (state.get("owner") != intent["owner"] or state["generation"] != intent["generation"]
             or state.get("start_outcome") != intent["step"]):
         raise OSError(_RECOVERY_REFUSED)
     if intent["step"] == "started" or intent["absent"]:
         _discard_slots_backup(path)
         return
-    backup = path.with_name(intent["backup"])
-    try:
-        previous = backup.read_bytes()
-    except FileNotFoundError:
+    previous = owned_by("backup", path, intent["owner"])
+    if previous is None:
         _discard_slots_backup(path)
         return
     if hashlib.sha256(previous).hexdigest() != intent["restore_sha256"]:
         raise OSError("terminal question start backup is incomplete")
-    # A prior fallback may have stopped mid-write; the terminal intent still owns this redo.
+    # Keep the envelope and marker until the primary is durable; cleanup is redoable.
     _atomic_slot_file(path, previous)
-    path.with_name(path.name + ".restore.state").unlink(missing_ok=True)
-    try:
-        backup.replace(path)
-    except OSError:
-        if not backup.exists():
-            raise
-        path.write_bytes(previous)
-        with path.open("r+b") as stream:
-            os.fsync(stream.fileno())
-        if path.read_bytes() != previous:
-            raise OSError("question start cleanup did not preserve the ledger")
-        backup.unlink(missing_ok=True)
+    _discard_slots_backup(path)
 
 
 def _recover_start(path: Path) -> str | None:
@@ -293,54 +446,12 @@ def _recover_start(path: Path) -> str | None:
     from g6.harness import session_frame
 
     try:
-        intent = json.loads(_start_file(path).read_bytes())
-    except FileNotFoundError:
+        intent = owned_by("intent", path, None)
+    except (OSError, ValueError):
+        return _RECOVERY_REFUSED
+    if intent is None:
         _START_BOUNDARIES.pop(path, None)
         return
-    except ValueError:
-        return _RECOVERY_REFUSED
-    # Unknown ownership (including old-format intents) is readable, never destructive.
-    if (not isinstance(intent, dict) or not _owner(intent.get("owner"))
-            or intent.get("request_id") != intent["owner"]["request_id"]
-            or intent.get("ledger") != os.path.normcase(os.path.abspath(path))):
-        return _RECOVERY_REFUSED
-    if (not isinstance(intent, dict) or intent.get("version") != 1
-            or type(intent.get("generation")) is not int or intent["generation"] < 1
-            or intent.get("backup") != path.name + ".restore"
-            or type(intent.get("absent")) is not bool or not _hex(intent.get("restore_sha256"))
-            or not _hex(intent.get("request_id"))
-            or type(intent.get("published")) is not bool
-            or intent.get("channel") not in ("scripted", "unavailable")
-            or intent.get("reason") not in ("decision_unrecorded", "worker_not_started")
-            or (intent.get("dispatch_event") != "" and not _hex(intent.get("dispatch_event")))
-            or not isinstance(intent.get("reservation"), dict)
-            or type(intent["reservation"].get("used")) is not int
-            or not isinstance(intent.get("boundary"), dict)
-            or "prior_owner" not in intent
-            or (intent["prior_owner"] is not None and not _owner(intent["prior_owner"]))
-            or intent.get("step") not in ("intent", "reserved", "publishing", "published", "starting",
-                                          "restored", "cancelled", "started")):
-        return _RECOVERY_REFUSED
-    try:
-        state = _slot_state(path)
-    except ValueError:
-        return _RECOVERY_REFUSED
-    if _owns(state, intent):
-        if (state["generation"] != intent["generation"]
-                or (state.get("start_outcome") == "started" and intent["step"] != "started")
-                or (state.get("start_outcome") == "cancelled"
-                    and intent["step"] not in ("restored", "cancelled"))):
-            return _RECOVERY_REFUSED
-    else:
-        # Only a pristine pre-reservation ledger can admit a not-yet-bound intent.
-        # The local ledger address, prior owner and exact bytes bind this non-destructive cut.
-        prior = path.read_bytes() if path.exists() else b""
-        if (intent["step"] != "intent" or state["mid_write"]
-                or state["generation"] != intent["generation"] - 1
-                or "prior_owner" not in intent or state.get("owner") != intent["prior_owner"]
-                or hashlib.sha256(prior).hexdigest() != intent["restore_sha256"]
-                or intent["absent"] != (not path.exists())):
-            return _RECOVERY_REFUSED
     if intent["step"] not in ("started", "cancelled"):
         if intent["step"] != "restored":
             _restore_start(path, intent)
@@ -360,88 +471,93 @@ def _recover_start(path: Path) -> str | None:
                 if not _id(cancelled):
                     raise OSError("question dispatch cancellation was not recorded")
         _mark_slots(path, dict(generation=intent["generation"], mid_write=False,
-                              owner=intent["owner"], start_outcome="cancelled"))
+                              owner=intent["owner"], ledger_id=intent["ledger_id"], start_outcome="cancelled"))
         _write_start(path, intent, "cancelled")
     else:
         # Confirmation remains authoritative after the transient intent has been consumed.
         _mark_slots(path, dict(generation=intent["generation"], mid_write=False,
-                              owner=intent["owner"], start_outcome=intent["step"]))
+                              owner=intent["owner"], ledger_id=intent["ledger_id"], start_outcome=intent["step"]))
     _clean_start(path, intent)
-    _start_file(path).unlink(missing_ok=True)
+    owned_by(("intent", "delete", None), path, intent["owner"])
     _START_BOUNDARIES.pop(path, None)
 
 
 def _slot_state(path: Path) -> dict:
-    """The primary's generation marker is separate so rollback preserves legacy ledger bytes exactly."""
-    try:
-        state = json.loads(path.with_name(path.name + ".state").read_bytes())
-    except FileNotFoundError:
-        return {"generation": 0, "mid_write": False}
-    if (not isinstance(state, dict) or type(state.get("generation")) is not int or state["generation"] < 0
-            or type(state.get("mid_write")) is not bool):
-        raise ValueError("invalid question ledger generation")
-    return state
+    """Read the primary's admitted generation without changing legacy primary bytes."""
+    return owned_by("state", path, None) or {"generation": 0, "mid_write": False}
 
 
 def _mark_slots(path: Path, state: dict) -> None:
-    _atomic_slot_file(path.with_name(path.name + ".state"), json.dumps(state).encode("utf-8"))
+    state = dict(state)
+    if "owner" in state:
+        state.setdefault("ledger_id", owned_by("identity", path, None))
+    owned_by(("state", "write", state), path, state.get("owner"))
 
 
 def _prepare_slots(path: Path, previous: bytes | None) -> None:
-    state = _slot_state(path)
-    try:
-        intent = json.loads(_start_file(path).read_bytes())
-    except FileNotFoundError:
-        intent = None
+    held = owned_by("inventory", path, None)
+    state, intent = held["state"], held["intent"]
+    if state["mid_write"] or held["marker"] is not None or held["backup"] is not None:
+        raise OSError(_RECOVERY_REFUSED)
     if intent is not None:
-        if (not _owner(intent.get("owner"))
-                or intent.get("ledger") != os.path.normcase(os.path.abspath(path))
-                or state.get("owner") != intent.get("prior_owner")
+        if (state.get("owner") != intent.get("prior_owner")
                 or intent.get("generation") != state["generation"] + 1):
             raise OSError(_RECOVERY_REFUSED)
-        owner = intent["owner"]
-        outcome = "unconfirmed"
+        owner, outcome = intent["owner"], "unconfirmed"
     else:
-        if _blocked_recovery(path):
-            raise OSError(_RECOVERY_REFUSED)
         owner = state.get("owner")
-        if not _owner(owner):
+        if "owner" not in state:
             owner = dict(request_id=hashlib.sha256(uuid.uuid4().bytes).hexdigest(),
                          nonce=hashlib.sha256(uuid.uuid4().bytes).hexdigest())
         outcome = state.get("start_outcome", "ledger")
+    identity = owned_by("identity", path, None)
     backup = previous if previous is not None else b""
-    _atomic_slot_file(path.with_name(path.name + ".restore"), backup)
-    # This durable marker binds the backup to the primary's mid-write generation. It is published
-    # only after the entire backup is checked, and before any byte of the primary is touched.
-    state = dict(generation=state["generation"] + 1, mid_write=True,
-                 restore_sha256=hashlib.sha256(backup).hexdigest(), absent=previous is None,
-                 owner=owner, start_outcome=outcome)
-    _atomic_slot_file(path.with_name(path.name + ".restore.state"), json.dumps(state).encode("utf-8"))
-    _mark_slots(path, state)
+    marker = dict(generation=state["generation"] + 1, mid_write=True,
+                  restore_sha256=hashlib.sha256(backup).hexdigest(), absent=previous is None,
+                  owner=owner, prior_owner=state.get("owner"), ledger_id=identity, start_outcome=outcome)
+    # Marker FIRST. Before the state is rebound the primary is unchanged, so a
+    # marker-only or marker+backup preparation cut can be safely abandoned.
+    owned_by(("marker", "write", marker), path, owner)
+    envelope = dict(owner=owner, ledger_id=identity, generation=marker["generation"],
+                    absent=previous is None, restore_sha256=marker["restore_sha256"], payload=backup.hex())
+    owned_by(("backup", "write", envelope), path, owner)
+    _mark_slots(path, marker)
 
 
 def _discard_slots_backup(path: Path) -> None:
-    path.with_name(path.name + ".restore.state").unlink(missing_ok=True)
-    path.with_name(path.name + ".restore").unlink(missing_ok=True)
+    held = owned_by("inventory", path, None)
+    marker = held["marker"]
+    owner = marker["owner"] if marker is not None else held["state"].get("owner")
+    # Backup FIRST. The surviving marker authorizes every interrupted cleanup.
+    owned_by(("backup", "delete", None), path, owner)
+    owned_by(("marker", "delete", None), path, owner)
 
 
 def _finish_slots(path: Path, *, retain_backup: bool = False) -> None:
     state = _slot_state(path)
-    if not _owner(state.get("owner")):
+    if "owner" not in state:
         raise OSError(_RECOVERY_REFUSED)
+    if path.exists():
+        primary = path.read_bytes()
+        slots = json.loads(primary)
+        if ("record_id" not in slots
+                and hashlib.sha256(primary).hexdigest() != state["ledger_id"]["record_id"]):
+            _atomic_slot_file(path, json.dumps(dict(slots, record_id=state["ledger_id"]["record_id"])).encode("utf-8"))
     _mark_slots(path, dict(generation=state["generation"], mid_write=False,
-                          owner=state["owner"], start_outcome=state.get("start_outcome", "ledger")))
+                          owner=state["owner"], ledger_id=state["ledger_id"],
+                          start_outcome=state.get("start_outcome", "ledger")))
     if not retain_backup:
         _discard_slots_backup(path)
 
 
 def _publish_slots(path: Path, slots: dict) -> None:
+    if _blocked_recovery(path) or _slot_state(path)["mid_write"]:
+        raise OSError(_RECOVERY_REFUSED)
     previous = path.read_bytes() if path.exists() else None
-    if _start_file(path).exists() or _slot_state(path)["mid_write"]:
-        raise OSError("question ledger recovery remains incomplete")
+    identity = owned_by("identity", path, None)
     _prepare_slots(path, previous)
     try:
-        path.write_bytes(json.dumps(slots).encode("utf-8"))
+        path.write_bytes(json.dumps(dict(slots, record_id=identity["record_id"])).encode("utf-8"))
         _finish_slots(path)
     except Exception:
         _restore_slots(path, previous)
@@ -449,95 +565,43 @@ def _publish_slots(path: Path, slots: dict) -> None:
 
 
 def _blocked_recovery(path: Path) -> bool:
-    """Refused evidence remains untouched and cannot be replaced by a new publication."""
-    if _start_file(path).exists():
-        return True
+    """All evidence is checked together, including state-only malformed owners."""
     try:
-        recorded = json.loads(path.with_name(path.name + ".restore.state").read_bytes())
-    except FileNotFoundError:
-        return path.with_name(path.name + ".restore").exists()
-    except ValueError:
+        held = owned_by("inventory", path, None)
+        return held["intent"] is not None or held["marker"] is not None or held["state"]["mid_write"]
+    except (OSError, ValueError):
         return True
-    return not isinstance(recorded, dict) or not _owns(_slot_state(path), recorded)
 
 
 def _restore_slots(path: Path, previous: bytes | None) -> None:
-    """Recover ledger-only publications and pre-intent backups, preserving the exact prior ledger."""
+    """Restore ledger-only publications or an explicitly owned pre-intent rollback."""
     with _MOUNT_LOCK:
-        state = _slot_state(path)
-        restore = path.with_name(path.name + ".restore")
-        recovery_state = path.with_name(path.name + ".restore.state")
-        try:
-            actor = json.loads(recovery_state.read_bytes())
-        except (FileNotFoundError, ValueError) as exc:
-            raise OSError(_RECOVERY_REFUSED) from exc
-        if (not isinstance(actor, dict) or not _owns(state, actor)
-                or actor.get("generation") != state["generation"]
-                or (not state["mid_write"] and state.get("start_outcome") == "started")):
+        held = owned_by("inventory", path, None)
+        state, actor = held["state"], held["marker"]
+        if (actor is None or actor["generation"] != state["generation"]
+                or actor["owner"] != state.get("owner")
+                or held["previous"] != (previous if previous is not None else b"")):
             raise OSError(_RECOVERY_REFUSED)
+        unchanged = (not path.exists() and previous is None) or (path.exists() and path.read_bytes() == previous)
         if not state["mid_write"]:
-            if (not path.exists() and previous is None) or (path.exists() and path.read_bytes() == previous):
+            if unchanged:
                 _discard_slots_backup(path)
                 return
-            # An unstarted worker still owns its completed reservation's backup. Rebind only that
-            # exact generation before refreshing the copy, so an interrupted refresh remains recoverable.
-            try:
-                backup = restore.read_bytes()
-                recorded = json.loads(recovery_state.read_bytes())
-            except (FileNotFoundError, ValueError):
-                backup, recorded = None, None
-            if (isinstance(recorded, dict) and recorded.get("mid_write") is True
-                    and type(recorded.get("generation")) is int
-                    and recorded["generation"] == state["generation"]
-                    and backup == (previous if previous is not None else b"")
-                    and hashlib.sha256(backup).hexdigest() == recorded.get("restore_sha256")
-                    and recorded.get("absent") is (previous is None)):
-                # Publish the request independently first. If the primary marker cannot be
-                # rebound, reopening must still recover this unstarted worker's reservation.
-                recorded = dict(recorded, rollback=True)
-                _atomic_slot_file(recovery_state, json.dumps(recorded).encode("utf-8"))
-                _mark_slots(path, recorded)
-            else:
+            if state.get("start_outcome") == "started":
                 raise OSError(_RECOVERY_REFUSED)
-            state = _slot_state(path)
-        try:
-            backup = restore.read_bytes()
-            recorded = json.loads(recovery_state.read_bytes())
-        except (FileNotFoundError, ValueError) as exc:
-            raise OSError("question slot recovery metadata is incomplete") from exc
-        if (recorded != state or hashlib.sha256(backup).hexdigest() != state.get("restore_sha256")
-                or backup != (previous if previous is not None else b"")):
-            raise OSError("question slot recovery does not match its generation")
-        # Atomic refresh leaves the old bound copy in place until the new copy succeeds.
-        _atomic_slot_file(restore, backup)
+            # Write-ahead rollback request: preserve ownership even if rebinding
+            # the primary state is interrupted. This is the legacy rollback path.
+            actor = dict(actor, rollback=True)
+            owned_by(("marker", "write", actor), path, actor["owner"])
+            _mark_slots(path, actor)
         if previous is None:
             path.unlink(missing_ok=True)
         else:
-            # Restore and sync the primary without consuming the only recovery evidence. The completed
-            # marker can then become authoritative even if the process stops before the final rename.
             _atomic_slot_file(path, previous)
-        _mark_slots(path, dict(generation=state["generation"], mid_write=False,
-                              owner=state["owner"], start_outcome=state.get("start_outcome", "ledger")))
-        recovery_state.unlink(missing_ok=True)
-        # Consume the backup last: every earlier cut leaves it available for a retry.
-        if previous is None:
-            restore.unlink(missing_ok=True)
-        else:
-            try:
-                restore.replace(path)
-            except OSError:
-                if not restore.exists():
-                    raise  # Replacement completed; the restored primary already has a completed marker.
-                # A failed rename has not consumed the backup. Rebind it before the historical direct-write
-                # fallback, so a partial fallback remains recoverable, too.
-                _atomic_slot_file(recovery_state, json.dumps(state).encode("utf-8"))
-                _mark_slots(path, state)
-                path.write_bytes(previous)
-                with path.open("r+b") as stream:
-                    os.fsync(stream.fileno())
-                if path.read_bytes() != previous:
-                    raise OSError("question slot recovery did not preserve the ledger")
-                _finish_slots(path)
+        _mark_slots(path, dict(generation=actor["generation"], mid_write=False,
+                              owner=actor["owner"], ledger_id=actor["ledger_id"],
+                              start_outcome=state.get("start_outcome", "ledger")))
+        _discard_slots_backup(path)
 
 
 def _plain_reply(found) -> Reply:
@@ -597,10 +661,14 @@ def dispatch(boundary, folder, question: str, *, candidate_event: str, pre_check
 
     with _MOUNT_LOCK:
         transport = mounted()
+        # Refusal precedes withdrawal callbacks, cap events and every new write.
+        # Open may recover local evidence; a refused set is retained byte for byte.
+        slots = _slots(folder)
+        if _blocked_recovery(folder / SLOTS):
+            return Dispatch("unavailable", slots["used"], result=_RECOVERY_REFUSED)
         if _before_dispatch is not None and transport is None:
             _before_dispatch(False)
-            return Dispatch("unavailable", used(folder))
-        slots = _slots(folder)
+            return Dispatch("unavailable", slots["used"])
         ordinal = slots["used"] + 1
         channel = "scripted" if transport is not None else "unavailable"
         head = dict(question_sha256=hashlib.sha256(question.encode("utf-8")).hexdigest(), ordinal=ordinal,
@@ -610,10 +678,6 @@ def dispatch(boundary, folder, question: str, *, candidate_event: str, pre_check
             if _before_dispatch is not None:
                 _before_dispatch(False)
             return Dispatch("cap_refused", ordinal, dispatch_event=_id(sent))
-        if _blocked_recovery(folder / SLOTS):
-            if _before_dispatch is not None:
-                _before_dispatch(False)
-            return Dispatch("unavailable", slots["used"])
         folder.mkdir(parents=True, exist_ok=True, mode=0o700)
         slot_path = folder / SLOTS
         previous = slot_path.read_bytes() if slot_path.exists() else None
@@ -627,7 +691,10 @@ def dispatch(boundary, folder, question: str, *, candidate_event: str, pre_check
         intent = dict(version=1, request_id=request_id,
                       owner=dict(request_id=request_id, nonce=hashlib.sha256(uuid.uuid4().bytes).hexdigest()),
                       prior_owner=_slot_state(slot_path).get("owner"),
-                      ledger=os.path.normcase(os.path.abspath(slot_path)), reservation=dict(slots, used=ordinal),
+                      ledger=os.path.normcase(os.path.abspath(slot_path)),
+                      ledger_id=owned_by("identity", slot_path, None),
+                      reservation=dict(slots, used=ordinal,
+                                       record_id=owned_by("identity", slot_path, None)["record_id"]),
                       backup=slot_path.name + ".restore", generation=_slot_state(slot_path)["generation"] + 1,
                       absent=previous is None, restore_sha256=hashlib.sha256(previous or b"").hexdigest(),
                       boundary=attribution, channel=channel, reason="decision_unrecorded", published=False,
@@ -664,7 +731,7 @@ def dispatch(boundary, folder, question: str, *, candidate_event: str, pre_check
                     return Dispatch("unavailable", slots["used"], dispatch_event=_id(sent))
             _write_start(slot_path, intent, "started")
             _mark_slots(slot_path, dict(generation=intent["generation"], mid_write=False,
-                                        owner=intent["owner"], start_outcome="started"))
+                                        owner=intent["owner"], ledger_id=intent["ledger_id"], start_outcome="started"))
             accepted = True
             start_confirmed.set()
             _recover_start(slot_path)
@@ -768,5 +835,7 @@ def checkpoint(boundary, folder, post_checkpoint_sha256: str | None) -> str:
         if status != "missing":
             data["post_checkpoint_sha256"] = post_checkpoint_sha256
         session_frame.write(boundary, "answer_checkpoint", data)
-        _publish_slots(folder / SLOTS, {"used": slots["used"]})
+        remaining = dict(slots)
+        remaining.pop("pending", None)
+        _publish_slots(folder / SLOTS, remaining)
         return status
