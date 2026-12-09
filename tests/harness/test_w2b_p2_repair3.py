@@ -72,12 +72,12 @@ def test_none_routing_policy_acknowledgement_keeps_cold_rule(mounted, monkeypatc
 
 
 @pytest.mark.parametrize("ticks,reason", [
-    ((10., 15., 15., 15.), "unreadable"),
+    ((10., 15., 15., 15.), "deadline"),  # LEAD RULING 2026-12-09 (w2b-p2-fu r1): a finite read timeout is deadline
     ((10., 10.25, 15., 15.), "deadline"),
     ((10., 10.25, 10.5, 15.), "deadline"),
 ], ids=["read", "decode", "validation"])
 def test_finite_late_clock_preserves_existing_cold_route(mounted, monkeypatch, ticks, reason):
-    # The first read's finite timeout remains unreadable, as pinned by test_w2b_part2.
+    # The finite read timeout follows the restated test_w2b_part2 pin.
     script_clock(monkeypatch, ticks)
     assert_cold_mcp(mounted, monkeypatch, reason)
     assert not [e for e in mounted.stored if e.kind in ("signal_calibration", "routing_policy")]

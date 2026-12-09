@@ -210,7 +210,7 @@ def test_a_missing_unreadable_or_malformed_policy_keeps_the_cold_rule(mounted, c
 def test_a_late_or_unreadable_clock_reads_no_policy(mounted, tick):
     mounted.mount(policy([variant("slow", cost=1.0)]))
     times = iter([0.0, tick])
-    assert trained_route.read(mounted.path, clock=lambda: next(times))[1:] == (None, "unreadable")
+    assert trained_route.read(mounted.path, clock=lambda: next(times))[1:] == (None, "deadline" if tick == 5.0 else "unreadable")  # LEAD RULING 2026-12-09 (w2b-p2-fu r1): a finite read timeout is deadline
 
 
 def test_the_off_switch_reads_nothing(mounted, monkeypatch):

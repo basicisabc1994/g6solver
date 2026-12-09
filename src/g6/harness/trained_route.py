@@ -3,14 +3,16 @@
 review's feature cell, in place of the cold rule. Nothing shipped mounts a policy (``source``), so by default the cold
 rule routes every review and nothing here is read or written.
 
-A policy applies only when its calibration admission passes for this session's model family (``control._admitted``,
-recorded as ``signal_calibration`` first) and names this policy's bytes and dataset, and when the policy is current:
+A policy applies only when its calibration admission passes for this session's model family (recorded as
+``signal_calibration`` first), its stored candidate/policy binding matches, and the policy is current:
 its feature schema, candidate identity and family are this review's. A novel cell (no measured competence) keeps the
 cold rule, which routes it slow. Otherwise the review takes the cheapest variant the policy froze as eligible for the
 cell (eligibility, no greater false decline and no lower catch rate, was fixed when the policy was fitted); equal costs
 take fast, then the lower variant digest. Nothing is fitted or learned here, and no model is called. The mode only
 picks the review's existing fast or slow allowance: no check is waived and no cap is raised. Every other case keeps the
 cold rule, and the reply's ``mode_route`` says which route ran and why. ``G6_LEARNED_ROUTER=off`` reads nothing.
+The calibration and policy acknowledgements must name schema-valid records read back from this session and review;
+status alone never establishes that a policy was recorded. A finite read timeout is ``deadline`` at every stage.
 """
 from __future__ import annotations
 
@@ -22,7 +24,7 @@ from pathlib import Path
 from g6.core.cloud_consent import sha256
 from g6.core.decoder_limits import json_value
 from g6.harness import control_data
-from g6.harness.workflow.typed_schema import accepts
+from g6.harness.workflow.typed_schema import accepts, validate
 
 LEARNED_ROUTER = "G6_LEARNED_ROUTER"
 MAX_POLICY_BYTES = 1024 * 1024
@@ -58,7 +60,7 @@ def read(path, *, clock=time.monotonic) -> tuple[str | None, dict | None, str]:
     ``reason`` is ``read``, ``missing``, ``unreadable``, ``invalid`` or ``deadline``; the policy is None unless ``read``.
     Decode and validation must each finish within the deadline before the policy can route a review.
     Non-finite clocks are ``unreadable``; finite backward clocks are ``deadline``. Both keep the cold rule;
-    ordinary elapsed deadlines retain their existing digest/reason and cold-rule behavior."""
+    finite elapsed deadlines are ``deadline`` at every stage and keep the cold rule."""
     from g6.core.storage import contained, plain_file
 
     try:
@@ -87,7 +89,9 @@ def read(path, *, clock=time.monotonic) -> tuple[str | None, dict | None, str]:
         on_time = timely()
         if clock_reason:
             return None, None, clock_reason
-        if len(raw) > MAX_POLICY_BYTES or not on_time:
+        if not on_time:
+            return None, None, "deadline"
+        if len(raw) > MAX_POLICY_BYTES:
             return None, None, "unreadable"
     except FileNotFoundError:
         return None, None, "missing"
@@ -159,15 +163,60 @@ def _family(boundary) -> str:
     return {"codex": "codex", "claude_code": "claude"}.get(client, "unknown")
 
 
+def _record_ids(boundary):
+    """Snapshot before a decision's write, so an earlier review's record cannot stand in for this one."""
+    try:
+        return frozenset(e.event_id for e in boundary.record.events(task=boundary.task, run=boundary.run))
+    except Exception:  # noqa: BLE001 - no readable store means no trained decision
+        return None
+
+
+def _identity(result):
+    return (getattr(result, "status", None) in _STORED
+            and accepts("H", getattr(result, "event_id", None)) and accepts("U", getattr(result, "seq", None)))
+
+
+def _recorded(boundary, result, kind, expected, before):
+    """Read the acknowledged identity, schema and payload from this review's store; never trust status alone."""
+    if before is None or not _identity(result) or result.event_id in before:
+        return None
+    try:
+        events = [e for e in boundary.record.events(task=boundary.task, run=boundary.run)
+                  if e.event_id == result.event_id or (e.data.get("session_id") == boundary.session_id
+                                                      and e.data.get("seq") == result.seq)]
+        if len(events) != 1:
+            return None
+        event, = events
+        data = event.data
+        if (event.event_id != result.event_id or event.kind != kind or event.task != boundary.task
+                or event.run != boundary.run or data.get("seq") != result.seq
+                or data.get("session_id") != boundary.session_id or data.get("phase") != boundary.phase
+                or data.get("invocation_id") != boundary.invocation_id or validate(kind, data)
+                or any(data.get(key) != value for key, value in expected.items())):
+            return None
+        return event
+    except Exception:  # noqa: BLE001 - an unreadable or unusable record never trains
+        return None
+
+
 def _judge(boundary, policy: dict, digest: str, cell, known) -> tuple[dict | None, str]:
     """The admission first (recorded before the decision that depends on it), then currency, then the cell."""
     from g6.harness import control
 
     family = _family(boundary)
-    admitted = control._admitted(boundary, "mode_policy", digest, family)
-    if admitted is None:
+    before = _record_ids(boundary)
+    admitted, result = control._admission_record(boundary, "mode_policy", digest, family)
+    if admitted is None or not _identity(result):
         return None, "not_admitted"
-    if (admitted.policy_sha256 != digest or admitted.dataset_sha256 != policy["dataset_sha256"]
+    expected = {key: value for key, value in vars(admitted).items() if value is not None}
+    expected.update(bound_rate=.05, bound_upper=.10)
+    calibration = _recorded(boundary, result, "signal_calibration", expected, before)
+    if (calibration is None or calibration.data["candidate_sha256"] != control.CANDIDATE
+            or calibration.data["policy_sha256"] != digest):
+        return None, "not_recorded"
+    if admitted.admitted is not True or admitted.reason != "pass" or admitted.signal != "mode_policy":
+        return None, "not_admitted"
+    if (admitted.dataset_sha256 != policy["dataset_sha256"]
             or policy["schema_sha256"] != control_data.SCHEMA_SHA256 or cell[1] != control_data.SCHEMA_SHA256
             or policy["candidate_sha256"] != control.CANDIDATE or policy["family"] != family):
         return None, "stale"
@@ -201,12 +250,15 @@ def select(boundary, cell, risk, known, *, competence_event):
         digest, policy, reason = read(path)
         if policy is not None:
             chosen, reason = _judge(boundary, policy, digest, cell, known)
-            status = "used" if chosen else "rejected" if reason in ("not_admitted", "stale") else "admitted"
-            recorded = boundary.write("routing_policy", dict(policy_sha256=digest,
-                                                              dataset_sha256=policy["dataset_sha256"],
-                                                              version=policy["policy_version"], trials=policy["trials"],
-                                                              status=status, objective=OBJECTIVE))
-            if getattr(recorded, "status", None) not in _STORED:
+            status = "used" if chosen else "rejected" if reason in ("not_admitted", "not_recorded", "stale") else "admitted"
+            data = dict(policy_sha256=digest, dataset_sha256=policy["dataset_sha256"],
+                        version=policy["policy_version"], trials=policy["trials"], status=status, objective=OBJECTIVE)
+            before = _record_ids(boundary)
+            try:
+                recorded = boundary.write("routing_policy", data)
+            except Exception:  # noqa: BLE001 - a failed write keeps the cold rule
+                recorded = None
+            if _recorded(boundary, recorded, "routing_policy", data, before) is None:
                 chosen, reason = None, "not_recorded"
     novelty = control_data.novelty(known)
     if chosen is not None:
