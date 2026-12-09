@@ -180,8 +180,26 @@ def test_two_interrupts_while_reporting_real_stale_refusal(monkeypatch, setup, t
     blocked(reply, operation)
 
 
-def test_interrupt_during_live_publication_keeps_durable_and_live_state_consistent(monkeypatch, setup, tmp_path):
-    """One Python-delivered interrupt after entries assignment, before generation."""
+# LEAD NOTE 2026-12-09 (expose-fu r3, ruling FU2-2 (a)): repair 3 replaced the field-by-field publication loop
+# (frame local name == "_counter") with one snapshot swap, so the original hook could no longer be reached.
+# The injector is restated to interrupt at the new publication points: immediately after the disk
+# compare-and-set returns but before the swap, and immediately before the snapshot swap. The assertions are
+# unchanged: `fired` must be True (the hook is reached), and after the interrupt readers see the complete old
+# or the complete new snapshot, never a mix (live library == durable library, saved generation == disk).
+# Also recorded: test_expose_inert_fu_repair3.py::test_real_process_cas_loss_publishes_nothing passes at RED
+# (7e876019). It covers a real second process winning the disk compare-and-set: the loser publishes nothing
+# live and refuses blocked-escalated. That finding (one commit point, CAS before live publication) was
+# already closed by follow-up repair 2 (3d789941), before this repair.
+_PUBLICATION_POINTS = {
+    "after_cas_before_swap": "staged.domains = operation.domains",
+    "before_swap": "library._publication = staged._publication",
+}
+
+
+@pytest.mark.parametrize("point", sorted(_PUBLICATION_POINTS))
+def test_interrupt_during_live_publication_keeps_durable_and_live_state_consistent(monkeypatch, setup, tmp_path, point):
+    """One Python-delivered interrupt at a publication point between the disk CAS and the snapshot swap."""
+    import linecache
     server, original, _ = setup
     if not hasattr(server, "_commit_locked"):
         pytest.skip("baseline has no staged commit/live-publication loop")
@@ -190,11 +208,13 @@ def test_interrupt_during_live_publication_keeps_durable_and_live_state_consiste
     before_disk = json.loads(path.read_text())["generation"]
     fired = []
     code = server._commit_locked.__code__
+    source = _PUBLICATION_POINTS[point]
 
     def trace(frame, event, arg):
-        if frame.f_code is code and event == "line" and frame.f_locals.get("name") == "_counter" and not fired:
+        if (frame.f_code is code and event == "line" and not fired
+                and linecache.getline(frame.f_code.co_filename, frame.f_lineno).strip() == source):
             fired.append(frame.f_lineno)
-            raise KeyboardInterrupt("interrupt after entries, before publication revision")
+            raise KeyboardInterrupt(f"interrupt at publication point {point}")
         return trace
 
     previous = sys.gettrace()
