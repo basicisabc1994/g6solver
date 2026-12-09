@@ -58,11 +58,9 @@ def test_wrong_content_grant_refuses_before_snapshot(world, monkeypatch, surface
         r1._active(wf)
         _patch(monkeypatch, wf, PATCH)
 
-    def forbidden(*args, **kwargs):
-        pytest.fail("wrong-content grant reached snapshot read or execution")
-
-    monkeypatch.setattr(bench, "_repo", forbidden)
-    monkeypatch.setattr(cl.patch_checks, "_observe", forbidden)
+    # LEAD NOTE 2026-12-09 (wire-learn-fu ruling b): reads of the snapshot are allowed; bytes the grant does not
+    # cover are never executed or materialized.
+    r1._never_materialized_or_executed(monkeypatch)
     if surface == "direct":
         result = cl._replay(wf, standard, r1.PROBE, {"policy.py": PATCH.decode()})
         assert result["executed"] is False
