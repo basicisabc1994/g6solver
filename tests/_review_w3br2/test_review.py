@@ -110,9 +110,11 @@ def test_untrusted_loading_cannot_turn_two_errors_into_stale(monkeypatch, tmp_pa
     assert done.activities[0]["result"] == "check_error", done.activities
 
 
+# LEAD NOTE 2026-12-09 (w3b fu r3, ruling 6): a dependency missing in one tree
+# gives check_error for that tree; was fails_on_base_too and counterexample.
 @pytest.mark.parametrize("base,patch,expected", [
-    ("collection_error", "failed", "fails_on_base_too"),
-    ("passed", "collection_error", "counterexample"),
+    ("collection_error", "failed", "check_error"),
+    ("passed", "collection_error", "check_error"),
     ("timed_out", "collection_error", "check_error"),
     ("collection_error", "timed_out", "check_error"),
     ("access_error", "access_error", "check_error"),
