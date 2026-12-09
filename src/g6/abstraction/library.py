@@ -214,7 +214,8 @@ class Library:
         try:
             return self._refresh_from_disk(path)
         except BaseException:
-            # Decode, restore and publication faults all withdraw the old view.
+            # Decode, restore and publication faults withdraw the old view's
+            # authority, while retaining its entries for blocked inspection.
             # Recovery itself can fault; it has its own bounded disk rereads.
             if path is not None:
                 try:
@@ -229,22 +230,28 @@ class Library:
 
         Durable tokens are path-specific; the in-memory revision also covers
         operations with autosave disabled and must invalidate outstanding work.
-        Backwards or malformed durable generations still fail closed at the CAS.
+        Backwards or malformed durable generations quarantine the retained view.
         """
-        if path is None or not os.path.exists(path):
+        if path is None:
             return False
         path = os.path.normcase(os.path.realpath(path))
         with self._lock:
+            known = self._saved_generations.get(path)
+            if not os.path.exists(path):
+                if known is not None:
+                    raise ValueError("Saved evidence is missing; restore the state file before retrying.")
+                return False
             with open(path, encoding="utf-8") as fh:
                 state = _decode_json(fh.read())
             generation = state.get("generation", 0)
             if type(generation) is not int or generation < 0:
                 raise ValueError("invalid saved library generation")
+            if known is not None and generation < known:
+                raise SupersededEvidenceError("Saved library generation went backwards; restore the current state file.")
             # Validate the whole record even at a known generation. Damaged
             # evidence must not hide behind an otherwise unchanged token.
             restored, _ = type(self)._from_state(state, path)
-            known = self._saved_generations.get(path)
-            if known is not None and generation <= known and self._disk_error is None:
+            if generation == known and self._disk_error is None:
                 return False
             # Reuse this exact atomic-file read. Public load instrumentation
             # belongs outside server locks and must not be re-entered by healing.
@@ -277,6 +284,10 @@ class Library:
                     with open(path, encoding="utf-8") as fh:
                         state = _decode_json(fh.read())
                     restored, domains = type(self)._from_state(state, path)
+                    known = self._saved_generations.get(path)
+                    if known is not None and restored._saved_generations[path] < known:
+                        raise SupersededEvidenceError(
+                            "Saved library generation went backwards; restore the current state file.")
                     tokens = dict(self._saved_generations)
                     tokens[path] = restored._saved_generations[path]
                     # A failed rename can leave the exact previous publication.
@@ -301,14 +312,16 @@ class Library:
                     if not isinstance(exc, Exception):
                         shutdown = exc
             else:
-                tokens = dict(self._saved_generations)
-                tokens.pop(path, None)
-                # Last-resort withdrawal uses a single plain reference store:
-                # no host setter, decoding or entry evidence can block quarantine.
-                object.__setattr__(self, "_publication", Publication(
-                    _saved_generations=tokens, _generation=self._generation + 1,
-                    _structure_generation=self._structure_generation + 1,
-                    _disk_error="Saved evidence cannot be read; repair the state file before retrying."))
+                # Retain the last confirmed entries, counters, domains and path
+                # tokens. Dropping a token would let the next call accept a
+                # rollback. These entries remain visible, but the server's
+                # _disk_error guards refuse every touching read and write.
+                # A plain reference store also survives a faulty host setter.
+                object.__setattr__(self, "_publication", replace(
+                    self._publication,
+                    loaded_unverified=self.loaded_unverified | set(self.entries),
+                    _structure_generation=self._structure_generation + (self._disk_error is None),
+                    _disk_error="Saved evidence cannot be confirmed; repair or restore the current state file before retrying."))
                 if shutdown is not None:
                     raise shutdown
                 return False
