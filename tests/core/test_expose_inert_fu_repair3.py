@@ -72,7 +72,6 @@ def test_real_process_cas_loss_publishes_nothing(monkeypatch, setup, tmp_path):
     server, original, _ = setup
     path = state(monkeypatch, server, tmp_path)
     before = deepcopy(server._library.to_state(server._domains))
-    publication = getattr(server._library, "_publication", None)
     revision = (server._library._generation, deepcopy(server._library._saved_generations))
     ready, resume = tmp_path / "ready", tmp_path / "resume"
     worker = '''
@@ -102,8 +101,12 @@ lib.save(str(path), domains)
             time.sleep(.02)
         assert ready.exists()
         save = type(server._library).save
+        losing = []
 
         def lose(*args):
+            # The tighten candidate's own new entries: the write that must lose.
+            known = {e["entry_id"] for e in before["library"]["entries"]}
+            losing.extend(e.to_dict() for e in args[0].entries.values() if e.entry_id not in known)
             resume.write_text("go")
             output, _ = process.communicate(timeout=15)
             assert process.returncode == 0, output
@@ -112,9 +115,22 @@ lib.save(str(path), domains)
         monkeypatch.setattr(type(server._library), "save", lose)
         reply = call(monkeypatch, server, "tighten_abstraction", {"entry_id": original["entry_id"]})
         blocked(reply, "tighten_abstraction")
-        assert server._library.to_state(server._domains) == before
-        assert getattr(server._library, "_publication", None) is publication
-        assert (server._library._generation, server._library._saved_generations) == revision
+        # LEAD NOTE 2026-12-09 (expose-fu2 repair 3, item A): another process saved a
+        # NEWER generation, so the server re-reading to it is correct (disk is the single
+        # authority). Instead of "live unchanged", assert live equals a fresh load of the
+        # file, the live generation strictly increased, and the losing tighten write was
+        # not published: its new entries are absent from disk and from live.
+        from g6.abstraction import Library
+        disk_library, disk_domains = Library.load(str(path))
+        assert server._library.to_state(server._domains) == disk_library.to_state(disk_domains)
+        assert server._library._generation > revision[0]
+        assert losing, "the tighten write never reached save"
+        disk_entries = [e.to_dict() for e in disk_library.entries.values()]
+        live_entries = [e.to_dict() for e in server._library.entries.values()]
+        for entry in losing:
+            assert entry not in disk_entries, entry
+            assert entry not in live_entries, entry
+            assert reply.get("new_entry") != entry, reply
     finally:
         resume.write_text("go")
         process.communicate(timeout=15)

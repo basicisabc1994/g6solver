@@ -6,6 +6,17 @@ import pytest
 from fu3_support import setup, call, persistence, blocked
 
 
+def not_served_as_current(reply, operation):
+    # LEAD NOTE 2026-12-09 (expose-fu2 repair 3, item B): a read of an entry whose
+    # disk authority is unreadable or corrupt is never served as current.
+    assert "escaped" not in reply, reply
+    assert reply["completion_state"] == "blocked-escalated", reply
+    assert str(reply["warning_card"]["code"]).startswith("G6_E_"), reply
+    assert reply["warning_card"].get("message"), reply
+    assert reply["request_id"] and reply["run_id"]
+    assert reply["verification_report"]["operation"] == operation
+
+
 @pytest.mark.parametrize("change", ["trace", "selection-pressure"])
 def test_cache_invalidates_after_mcp_input_change(monkeypatch, setup, change):
     server, original, _ = setup
@@ -43,12 +54,25 @@ def test_corrupt_durable_successor_tighten_is_complete_refusal(monkeypatch, setu
         data["library"]["entries"][0]["spec"] = {"kind": "not-a-combinator"}
     path.write_text("{broken" if damage == "bad-json" else json.dumps(data))
     damaged = path.read_bytes()
+    live_generation = server._library._generation
     for _ in range(2):
         reply = call(monkeypatch, server, "tighten_abstraction", {"entry_id": original["entry_id"], "budget": 20})
         blocked(reply, "tighten_abstraction")
         assert reply["new_entry"] is None
         assert path.read_bytes() == damaged
+        # LEAD NOTE 2026-12-09 (expose-fu2 repair 3, item B): entries never silently
+        # vanish. On an unreadable or corrupt disk they stay visible (same ids), the
+        # live generation is not lowered, and a following read of the entry through
+        # the MCP tool path is served blocked-escalated, coded, with a warning_card
+        # (never as current). invalid-spec keeps its existing assertions only.
         assert list(server._library.entries) == before
+        assert server._library._generation >= live_generation
+        if damage != "invalid-spec":
+            read = call(monkeypatch, server, "find_counterexamples", {"entry_id": original["entry_id"], "budget": 20})
+            not_served_as_current(read, "find_counterexamples")
+            assert path.read_bytes() == damaged
+            assert list(server._library.entries) == before
+            assert server._library._generation >= live_generation
 
 
 def test_save_wrapper_exception_after_completed_save_still_publishes(monkeypatch, setup, tmp_path):

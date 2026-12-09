@@ -20,6 +20,17 @@ def wait_ready(process, marker):
     assert marker.exists(), "worker failed to signal its barrier"
 
 
+def not_served_as_current(reply, operation):
+    # LEAD NOTE 2026-12-09 (expose-fu2 repair 3, item B): a read of an entry whose
+    # disk authority is unreadable, corrupt or rolled back is never served as current.
+    assert "escaped" not in reply, reply
+    assert reply["completion_state"] == "blocked-escalated", reply
+    assert str(reply["warning_card"]["code"]).startswith("G6_E_"), reply
+    assert reply["warning_card"].get("message"), reply
+    assert reply["request_id"] and reply["run_id"]
+    assert reply["verification_report"]["operation"] == operation
+
+
 def worker(mode, path, folder):
     ready, resume = folder / "ready", folder / "resume"
     process = subprocess.Popen([sys.executable, str(Path(__file__).with_name("disk_worker.py")),
@@ -85,10 +96,22 @@ def test_malformed_or_backward_disk_generation_never_overwrites(monkeypatch, set
             Library.load(str(path))
     saved = path.read_bytes()
     entries = set(server._library.entries)
+    live_generation = server._library._generation
     reply = call(monkeypatch, server, "tighten_abstraction", {"entry_id": original["entry_id"], "budget": 20})
     blocked(reply)
     assert path.read_bytes() == saved
+    # LEAD NOTE 2026-12-09 (expose-fu2 repair 3, item B): entries never silently
+    # vanish. They stay visible (same ids), the live generation is not lowered, and
+    # for a malformed or a lower (rollback, the [0] case) disk generation a following
+    # read of the entry through the MCP tool path is served blocked-escalated, coded,
+    # with a warning_card; a rollback is never adopted and live is never served as current.
     assert set(server._library.entries) == entries
+    assert server._library._generation >= live_generation
+    read = call(monkeypatch, server, "find_counterexamples", {"entry_id": original["entry_id"], "budget": 20})
+    not_served_as_current(read, "find_counterexamples")
+    assert path.read_bytes() == saved
+    assert set(server._library.entries) == entries
+    assert server._library._generation >= live_generation
 
 
 @pytest.mark.parametrize("point", ["rename", "unwritable-lock"])
