@@ -244,6 +244,16 @@ def _autoload() -> None:
             logging.getLogger(__name__).warning(
                 "[%s] Saved evidence was superseded; serving the healed successor. "
                 "Revalidate before relying on it.", NOT_TIGHTENED)
+        except (Exception, KeyboardInterrupt):
+            # Malformed saved evidence must not remove the MCP recovery surface.
+            # Reread even after an interrupted restore; unreadable entries are
+            # quarantined and every affected tool returns the full refusal.
+            try:
+                _library.reconcile_from_disk(path)
+            except (Exception, KeyboardInterrupt):
+                _library.reconcile_from_disk(path)
+            logging.getLogger(__name__).warning(
+                "[%s] Saved evidence is unavailable; serving blocked replies.", NOT_TIGHTENED)
 
 
 def _autosave() -> str | None:
@@ -264,6 +274,8 @@ def _read_library() -> tuple[Library, Library]:
         _adopt_domains()
         library = _library
         library.refresh_from_disk(_state_path())
+        if library._disk_error is not None:
+            raise ValueError(library._disk_error)
         return library, library.snapshot()
 
 
@@ -275,9 +287,14 @@ def _read_reply(name: str, build: Callable[[Library], dict[str, Any]], *,
     for attempt in range(2):
         def guarded_build():
             try:
-                return {**build(view), "generation_used": view._generation}
+                payload = {**build(view), "generation_used": view._generation}
+                if view._disk_error is not None or view.loaded_unverified:
+                    return _evidence_blocked(
+                        name, payload, "Saved evidence was reloaded; revalidate before relying on it.")
+                return payload
             except Exception as exc:
-                return {"error": f"{type(exc).__name__}: {exc}"}
+                return _evidence_blocked(name, {"error": f"{type(exc).__name__}: {exc}"},
+                                         "Evidence unavailable; revalidate before relying on it.")
 
         result = _guarded_reply(name, guarded_build)
         with _commit_lock:
@@ -326,6 +343,8 @@ class _Operation:
             with self.library._lock:
                 if self.library.refresh_from_disk(_state_path()):
                     raise SupersededEvidenceError("Saved evidence was reloaded; retry on the current publication.")
+                if self.library._disk_error is not None:
+                    raise ValueError(self.library._disk_error)
                 self.generation = self.library._generation
                 self.structure_generation = self.library._structure_generation
                 self.sources = dict(self.library.domains)
@@ -382,62 +401,72 @@ def _commit_locked(operation, path, restore, prepare):
     """Commit with the server lock held; notify only after releasing both locks."""
     global _library
     library = operation.library
-    with library._lock:
-        if library.refresh_from_disk(path):
-            raise SupersededEvidenceError("Saved evidence was reloaded before publication; retry the operation.")
-        if (library is not _library or operation.generation != library._generation
-                or operation.structure_generation != library._structure_generation
-                or operation.sources.keys() != library.domains.keys()
-                or any(library.domains[name] is not source or source != operation.observed[name]
-                       for name, source in operation.sources.items())):
-            raise SupersededEvidenceError("Evidence changed before publication; revalidate the current entry.")
-        if restore is not None:
-            # Loading is itself a publication, and library identity invalidates
-            # all outstanding work even when the loaded revision has the same ids.
-            restored, domains = restore
-            restored.domains = domains
-            operation.staged = restored.snapshot()
-            _library = restored
-            return operation
-        if prepare is not None:
-            prepare(operation)
-        staged = operation.staged
-        staged._generation = library._generation + 1
-        staged._structure_generation = library._structure_generation + (operation.trace_update is None)
-        staged.domains = operation.domains
-        # Build the complete candidate BEFORE the disk CAS. save() only fills
-        # its private durable-token dictionary; it never changes the snapshot.
-        candidate = staged
-        key = os.path.normcase(os.path.realpath(path)) if path else None
-        known = library._saved_generations.get(key)
-        staged = library
-        try:
+    try:
+        with library._lock:
+            if library.refresh_from_disk(path):
+                raise SupersededEvidenceError("Saved evidence was reloaded before publication; retry the operation.")
+            if (library is not _library or operation.generation != library._generation
+                    or operation.structure_generation != library._structure_generation
+                    or operation.sources.keys() != library.domains.keys()
+                    or any(library.domains[name] is not source or source != operation.observed[name]
+                           for name, source in operation.sources.items())):
+                raise SupersededEvidenceError("Evidence changed before publication; revalidate the current entry.")
+            if restore is not None:
+                # Loading is itself a publication, and library identity invalidates
+                # all outstanding work even when the loaded revision has the same ids.
+                restored, domains = restore
+                restored.domains = domains
+                operation.staged = restored.snapshot()
+                _library = restored
+                return operation
+            if prepare is not None:
+                prepare(operation)
+            staged = operation.staged
+            staged._generation = library._generation + 1
+            staged._structure_generation = library._structure_generation + (operation.trace_update is None)
+            staged.domains = operation.domains
+            # Build the complete candidate BEFORE the disk CAS. save() only fills
+            # its private durable-token dictionary; it never changes the snapshot.
+            candidate = staged
+            key = os.path.normcase(os.path.realpath(path)) if path else None
+            known = library._saved_generations.get(key)
+            staged = library
             try:
-                if path:
-                    candidate.save(path, operation.domains)
-                else:
-                    staged = candidate
-                operation.path = path
-            finally:
-                if path:
-                    # A save wrapper can interrupt after the real CAS returned.
-                    # A losing CAS leaves its token unchanged and publishes nothing.
-                    if candidate._saved_generations.get(key) != known:
+                try:
+                    if path:
+                        candidate.save(path, operation.domains)
+                    else:
                         staged = candidate
-        finally:
-            try:
-                # Disk is the commit point. Finish the swap on ANY exception,
-                # including a fault while selecting the committed candidate.
-                library._publication = staged._publication
+                    operation.path = path
+                finally:
+                    if path:
+                        # A save wrapper can interrupt after the real CAS returned.
+                        # A losing CAS leaves its token unchanged and publishes nothing.
+                        if candidate._saved_generations.get(key) != known:
+                            staged = candidate
             finally:
-                # A finite fault can hit token bookkeeping or the swap itself.
-                # save() finalizes its durable receipt on ANY exception. Use
-                # that receipt to finish publication without I/O or healing
-                # on a losing CAS (whose token is unchanged).
-                if (path and candidate._saved_generations.get(key) != known
-                        and library._publication is not candidate._publication):
-                    library._publication = candidate._publication
-    return operation
+                try:
+                    # Disk is the commit point. Finish the swap on ANY exception,
+                    # including a fault while selecting the committed candidate.
+                    library._publication = staged._publication
+                finally:
+                    # A finite fault can hit token bookkeeping or the swap itself.
+                    # save() finalizes its durable receipt on ANY exception. Use
+                    # that receipt to finish publication without I/O or healing
+                    # on a losing CAS (whose token is unchanged).
+                    if (path and candidate._saved_generations.get(key) != known
+                            and library._publication is not candidate._publication):
+                        library._publication = candidate._publication
+        return operation
+    except BaseException:
+        # The swap's finally can itself fail, including a second finite fault.
+        # Never infer publication from a receipt: reread the durable authority.
+        if path:
+            try:
+                library.reconcile_from_disk(path)
+            finally:
+                library.reconcile_from_disk(path)
+        raise
 
 
 def _committed_reply(operation: _Operation, name: str, entry: Any, payload: dict[str, Any]) -> str:
@@ -475,7 +504,7 @@ def _j(obj: Any) -> str:
 
 
 def _err(exc: Exception, operation: str) -> str:
-    return _guarded_reply(operation, lambda: {"error": f"{type(exc).__name__}: {exc}"})
+    return _failure_reply(operation, exc)
 
 
 def _verdict(operation: str, entry: Any, reply: dict[str, Any]) -> dict[str, Any]:

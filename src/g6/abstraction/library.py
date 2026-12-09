@@ -150,6 +150,7 @@ class Publication:
     _structure_generation: int = 0
     _saved_generations: dict[str, int] = field(default_factory=dict)
     domains: dict[str, ConcreteDomain] = field(default_factory=dict)
+    _disk_error: str | None = None
 
 
 class Library:
@@ -199,7 +200,7 @@ class Library:
             staged = Library(self.mu, self.kappa, self.k_permutations)
             for name in ("entries", "_counter", "_evals_per_domain", "invalid_specs",
                          "loaded_unverified", "_generation", "_structure_generation",
-                         "_saved_generations", "domains"):
+                         "_saved_generations", "domains", "_disk_error"):
                 setattr(staged, name, deepcopy(getattr(self, name)))
             return staged
 
@@ -210,6 +211,20 @@ class Library:
         return view
 
     def refresh_from_disk(self, path: str | None) -> bool:
+        try:
+            return self._refresh_from_disk(path)
+        except BaseException:
+            # Decode, restore and publication faults all withdraw the old view.
+            # Recovery itself can fault; it has its own bounded disk rereads.
+            if path is not None:
+                try:
+                    self.reconcile_from_disk(path)
+                finally:
+                    # Also cover a fault entering recovery, before its loop.
+                    self.reconcile_from_disk(path)
+            raise
+
+    def _refresh_from_disk(self, path: str | None) -> bool:
         """Heal a lagging facade before a read or publication uses it.
 
         Durable tokens are path-specific; the in-memory revision also covers
@@ -225,12 +240,14 @@ class Library:
             generation = state.get("generation", 0)
             if type(generation) is not int or generation < 0:
                 raise ValueError("invalid saved library generation")
+            # Validate the whole record even at a known generation. Damaged
+            # evidence must not hide behind an otherwise unchanged token.
+            restored, _ = type(self)._from_state(state, path)
             known = self._saved_generations.get(path)
-            if known is not None and generation <= known:
+            if known is not None and generation <= known and self._disk_error is None:
                 return False
             # Reuse this exact atomic-file read. Public load instrumentation
             # belongs outside server locks and must not be re-entered by healing.
-            restored, _ = type(self)._from_state(state, path)
             tokens = dict(self._saved_generations)
             tokens[path] = generation
             publication = replace(
@@ -242,6 +259,62 @@ class Library:
             self.k_permutations = restored.k_permutations
             self._publication = publication
             return True
+
+    def reconcile_from_disk(self, path: str) -> bool:
+        """Reread the authority after a fault, including faults inside recovery.
+
+        Three attempts cover a first failure and a second finite recovery fault.
+        Unreadable state is quarantined, never replaced by the unsaved candidate.
+        Other saved paths retain their independent lineage tokens.
+        """
+        path = os.path.normcase(os.path.realpath(path))
+        shutdown = None
+        with self._lock:
+            for _ in range(3):
+                try:
+                    # Keep public load callbacks outside the server's locks,
+                    # just as refresh does. Restore this exact atomic-file read.
+                    with open(path, encoding="utf-8") as fh:
+                        state = _decode_json(fh.read())
+                    restored, domains = type(self)._from_state(state, path)
+                    tokens = dict(self._saved_generations)
+                    tokens[path] = restored._saved_generations[path]
+                    # A failed rename can leave the exact previous publication.
+                    # Preserve its identity and trust only after a full disk read.
+                    same = (self._disk_error is None
+                            and self.to_state(self.domains) == restored.to_state(domains)
+                            and self.mu == restored.mu and self.kappa == restored.kappa
+                            and self.k_permutations == restored.k_permutations)
+                    if same and self._saved_generations.get(path) == tokens[path]:
+                        break
+                    publication = replace(
+                        self._publication if same else restored._publication,
+                        _saved_generations=tokens,
+                        _generation=self._generation if same else max(self._generation + 1, restored._generation),
+                        _structure_generation=(self._structure_generation if same
+                                               else self._structure_generation + 1))
+                    self.mu, self.kappa = restored.mu, restored.kappa
+                    self.k_permutations = restored.k_permutations
+                    self._publication = publication
+                    break
+                except BaseException as exc:
+                    if not isinstance(exc, Exception):
+                        shutdown = exc
+            else:
+                tokens = dict(self._saved_generations)
+                tokens.pop(path, None)
+                # Last-resort withdrawal uses a single plain reference store:
+                # no host setter, decoding or entry evidence can block quarantine.
+                object.__setattr__(self, "_publication", Publication(
+                    _saved_generations=tokens, _generation=self._generation + 1,
+                    _structure_generation=self._structure_generation + 1,
+                    _disk_error="Saved evidence cannot be read; repair the state file before retrying."))
+                if shutdown is not None:
+                    raise shutdown
+                return False
+        if shutdown is not None:
+            raise shutdown
+        return True
 
     # ------------------------------------------------------------------ #
     @staticmethod
@@ -406,7 +479,9 @@ class Library:
     def promotable(self) -> list[str]:
         """Combinator kinds at the top status (``checked``) on >= 2 distinct domains."""
         seen: dict[str, set[str]] = {}
-        for e in self.entries.values():
+        eligible = [e for e in self.entries.values() if e.entry_id not in self.loaded_unverified]
+        assert self.loaded_unverified.isdisjoint(e.entry_id for e in eligible)
+        for e in eligible:
             if e.status == TOP_STATUS:
                 seen.setdefault(str(e.spec.get("kind")), set()).add(e.domain_name)
         return [k for k, doms in seen.items() if len(doms) >= 2]
@@ -444,44 +519,51 @@ class Library:
         }
 
     def save(self, path: str, domains: dict[str, ConcreteDomain]) -> None:
-        """Compare-and-set durable lineage, then atomically replace its JSON.
-
-        A writer must have loaded or saved the current generation at this path.
-        The lock covers both the comparison and rename, including across processes.
-        """
-        path = os.path.normcase(os.path.realpath(path))
-        with self._lock, _state_lock(path):
-            current = None
-            if os.path.exists(path):
-                with open(path, encoding="utf-8") as fh:
-                    current = _decode_json(fh.read()).get("generation", 0)
-                if type(current) is not int or current < 0:
-                    raise ValueError("invalid saved library generation")
-            if current != self._saved_generations.get(path):
-                raise SupersededEvidenceError("Saved library changed; reload before retrying.")
-            generation = (current or 0) + 1
-            state = self.to_state(domains)
-            state["generation"] = generation
-            tmp = f"{path}.tmp.{uuid.uuid4().hex}"
-            try:
-                with open(tmp, "x", encoding="utf-8", newline="\n") as fh:
-                    json.dump(state, fh)
+        """CAS the durable file; every fault reconciles from disk before escape."""
+        try:
+            path = os.path.normcase(os.path.realpath(path))
+            with self._lock, _state_lock(path):
+                current = None
+                if os.path.exists(path):
+                    with open(path, encoding="utf-8") as fh:
+                        current = _decode_json(fh.read()).get("generation", 0)
+                    if type(current) is not int or current < 0:
+                        raise ValueError("invalid saved library generation")
+                if current != self._saved_generations.get(path):
+                    raise SupersededEvidenceError("Saved library changed; reload before retrying.")
+                generation = (current or 0) + 1
+                state = self.to_state(domains)
+                state["generation"] = generation
+                tmp = f"{path}.tmp.{uuid.uuid4().hex}"
                 try:
-                    os.replace(tmp, path)
-                finally:
-                    # Rename is the commit point, even if a wrapper raises
-                    # after completing it. Keep this path's durable token.
+                    with open(tmp, "x", encoding="utf-8", newline="\n") as fh:
+                        json.dump(state, fh)
                     try:
-                        if not os.path.exists(tmp):
-                            self._saved_generations[path] = generation
+                        os.replace(tmp, path)
                     finally:
-                        # The bookkeeping assignment can itself be interrupted.
-                        # Repeat only this key's update in the unwinding path.
-                        if not os.path.exists(tmp):
-                            self._saved_generations.update({path: generation})
+                        # Positive durable evidence, including a rename wrapper
+                        # which completed and then raised. Temp-file absence alone
+                        # proves nothing. Keep the per-key receipt boundary.
+                        with open(path, encoding="utf-8") as fh:
+                            committed = _decode_json(fh.read()) == state
+                        try:
+                            if not os.path.exists(tmp):
+                                if committed:
+                                    self._saved_generations[path] = generation
+                        finally:
+                            # Receipt faults still escape through save's disk reread.
+                            if not os.path.exists(tmp):
+                                if committed:
+                                    self._saved_generations.update({path: generation})
+                finally:
+                    if os.path.exists(tmp):
+                        os.unlink(tmp)
+        except BaseException:
+            try:
+                self.reconcile_from_disk(path)
             finally:
-                if os.path.exists(tmp):
-                    os.unlink(tmp)
+                self.reconcile_from_disk(path)
+            raise
 
     @contextmanager
     def saved_current(self, path: str | None):
