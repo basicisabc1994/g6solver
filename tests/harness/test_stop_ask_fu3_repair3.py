@@ -1,6 +1,14 @@
 # SPDX-License-Identifier: Apache-2.0
 # ruff: noqa: F811
-"""Repair 3: complete intent admission and cost-free, persistent Stop refusal."""
+"""Repair 3: complete intent admission and cost-free, persistent Stop refusal.
+
+LEAD NOTE 2026-12-09 (w2b fu3 repair 3, RED ruling): 217 nodes of test_intent_schema_refuses_without_any_write
+are PRESERVATION CONTROLS, not repair evidence; their damaged intents were already refused at the base (9d4c4930)
+and they guard that no admission is weakened. The repair's evidence is the nine nodes that fail at the base:
+the [boundary.{project,task,run,session_id,phase}-null] schema cases, test_refused_stop_spends_no_allowance and
+test_refusal_stays_terminal_until_operator_reconciles[no-review, review, withdrawn], together with the eight
+tests/_review_w2bfu3r2 nodes (null boundary x5, refused Stop x3).
+"""
 import json
 import shutil
 import threading
