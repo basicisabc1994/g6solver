@@ -16,6 +16,13 @@ COMMON = MappingProxyType(dict(field.split(":", 1) for field in (
     "w_version:1 session_id:H invocation_id:H? seq:U phase:E[precoding,repair,sentinel,unknown] elapsed_ms:U?"
 ).split()))
 
+# Reply data, not a ledger event: no COMMON envelope and no new event/tool kind.
+MODE_ROUTE = MappingProxyType(dict(field.split(":", 1) for field in (
+    "router:E[trained,cold_rule] mode:E[fast,slow] "
+    "reason:E[measured_cost,off,missing,unreadable,invalid,deadline,not_admitted,stale,novel_cell,"
+    "not_in_policy,no_eligible_variant,not_recorded] policy_sha256:H?"
+).split()))
+
 # Kind | field:type. Optional values are omitted, never null. No other fields are admitted.
 _TABLE = """
 requirement_bound|requirement_sha256:H origin:E[default_preserve,repository,caller,person,investigator] kind:E[preserve,change] check_count:U inventory_event:H? normative:B
@@ -113,11 +120,19 @@ def validate(kind: str, data: Mapping) -> tuple[str, ...]:
     """Return no reasons, or one stable closed reason; never return an input value."""
     if type(kind) is not str or kind not in REGISTRY:
         return ("unknown_kind",)
+    return _validate(REGISTRY[kind], data)
+
+
+def validate_mode_route(data: Mapping) -> tuple[str, ...]:
+    """The closed assessment.mode_route reply shape, independent of ledger envelopes."""
+    return _validate(MODE_ROUTE, data)
+
+
+def _validate(fields: Mapping, data: Mapping) -> tuple[str, ...]:
     if not isinstance(data, Mapping):
         return ("data_type",)
     if len(data) > MAX_ITEMS or any(isinstance(v, (list, tuple)) and len(v) > MAX_ITEMS for v in data.values()):
         return ("item_limit",)
-    fields = REGISTRY[kind]
     if any(type(k) is not str or k not in fields for k in data):
         return ("unknown_key",)
     if any(k not in data for k, spec in fields.items() if not spec.endswith("?")):
@@ -144,4 +159,4 @@ def envelope_missing(kind: str) -> frozenset[str]:
     return frozenset(names)
 
 
-__all__ = ["COMMON", "REGISTRY", "REASONS", "validate", "missing_fields"]
+__all__ = ["COMMON", "REGISTRY", "REASONS", "MODE_ROUTE", "validate", "validate_mode_route", "missing_fields"]

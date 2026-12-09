@@ -297,7 +297,7 @@ def use(frame):
 
 
 @contextmanager
-def reviewing(trigger):
+def reviewing(trigger, *, repo=None, base="HEAD", task=None):
     """Open the bound review's readings without changing work or suppressing its errors.
 
     The latest bound checkpoint is attribution, not fresh artifact evidence. With
@@ -314,7 +314,11 @@ def reviewing(trigger):
             checkpoint = (max(states, key=lambda e: e.data["seq"]).data["checkpoint_sha256"]
                           if states else digest(["g6.review.no_checkpoint.v1", frame.boundary.task]))
             if _observation_allowed():
-                scope = frame.open_review(trigger, checkpoint)
+                from g6.harness import control
+
+                inputs = control.cell_inputs(frame.repo if repo is None else repo, base,
+                                             frame.task if task is None else task)
+                scope = frame.open_review(trigger, checkpoint, cell_inputs=inputs)
                 scope.__enter__(readings_only=True)
     except Exception:
         scope = None

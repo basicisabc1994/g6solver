@@ -14,6 +14,7 @@ cold rule, and the reply's ``mode_route`` says which route ran and why. ``G6_LEA
 """
 from __future__ import annotations
 
+import math
 import time
 from contextvars import ContextVar
 from pathlib import Path
@@ -55,11 +56,24 @@ def _nonfinite(_):
 def read(path, *, clock=time.monotonic) -> tuple[str | None, dict | None, str]:
     """``(bytes digest, policy, reason)``: a bounded local read (at most 1 MiB, within one second, strict JSON);
     ``reason`` is ``read``, ``missing``, ``unreadable``, ``invalid`` or ``deadline``; the policy is None unless ``read``.
-    Decode and validation must each finish within the deadline before the policy can route a review."""
+    Decode and validation must each finish within the deadline before the policy can route a review.
+    An invalid clock returns ``(None, None, 'deadline')`` at any stage, selecting the bounded slow fallback;
+    ordinary elapsed deadlines retain their existing digest/reason and cold-rule behavior."""
     from g6.core.storage import contained, plain_file
 
     try:
         began = clock()
+        if not math.isfinite(began):
+            return None, None, "deadline"
+        previous, broken_clock = began, False
+
+        def timely():
+            nonlocal previous, broken_clock
+            now = clock()
+            broken_clock = not math.isfinite(now) or now < previous
+            previous = now
+            return not broken_clock and now - began < MAX_SECONDS
+
         target = Path(path).absolute()
         target = contained(Path(target.anchor), target, refuse_links=True)
         if not target.exists():
@@ -67,7 +81,10 @@ def read(path, *, clock=time.monotonic) -> tuple[str | None, dict | None, str]:
         plain_file(target)
         with target.open("rb") as stream:
             raw = stream.read(MAX_POLICY_BYTES + 1)
-        if len(raw) > MAX_POLICY_BYTES or not clock() - began < MAX_SECONDS:   # a clock that is not finite is late
+        on_time = timely()
+        if broken_clock:
+            return None, None, "deadline"
+        if len(raw) > MAX_POLICY_BYTES or not on_time:
             return None, None, "unreadable"
     except FileNotFoundError:
         return None, None, "missing"
@@ -76,11 +93,11 @@ def read(path, *, clock=time.monotonic) -> tuple[str | None, dict | None, str]:
     digest = sha256(raw)
     try:
         value = json_value(raw, object_pairs_hook=_pairs, parse_constant=_nonfinite)
-        if not clock() - began < MAX_SECONDS:
-            return digest, None, "deadline"
+        if not timely():
+            return None if broken_clock else digest, None, "deadline"
         validated = valid(value)
-        if not clock() - began < MAX_SECONDS:
-            return digest, None, "deadline"
+        if not timely():
+            return None if broken_clock else digest, None, "deadline"
     except Exception:  # noqa: BLE001
         return digest, None, "unreadable"
     return (digest, value, "read") if validated else (digest, None, "invalid")
@@ -152,6 +169,14 @@ def _judge(boundary, policy: dict, digest: str, cell, known) -> tuple[dict | Non
     return choose(policy, cell[0])
 
 
+def _set_route(route):
+    from g6.harness.workflow import typed_schema
+
+    if typed_schema.validate_mode_route(route):
+        raise ValueError("invalid_mode_route")
+    _ROUTE.set(route)
+
+
 def select(boundary, cell, risk, known, *, competence_event):
     """The review's ``(mode, mode_selected result)`` when a policy source is mounted; None when none is (the caller
     then routes by the cold rule exactly as before). Called once a review's competence is recorded."""
@@ -165,8 +190,10 @@ def select(boundary, cell, risk, known, *, competence_event):
     from g6.harness.precoding import switched_off
 
     chosen, reason, digest = None, "off", None
+    force_slow = False
     if not switched_off(LEARNED_ROUTER):
         digest, policy, reason = read(path)
+        force_slow = reason == "deadline" and digest is None
         if policy is not None:
             chosen, reason = _judge(boundary, policy, digest, cell, known)
             status = "used" if chosen else "rejected" if reason in ("not_admitted", "stale") else "admitted"
@@ -174,22 +201,29 @@ def select(boundary, cell, risk, known, *, competence_event):
                                                               dataset_sha256=policy["dataset_sha256"],
                                                               version=policy["policy_version"], trials=policy["trials"],
                                                               status=status, objective=OBJECTIVE))
-            if recorded.status not in _STORED:
+            if getattr(recorded, "status", None) not in _STORED:
                 chosen, reason = None, "not_recorded"
+                force_slow = recorded is None
     novelty = control_data.novelty(known)
     if chosen is not None:
         result = boundary.write("mode_selected", dict(mode=chosen["mode"], router_kind="trained", policy_sha256=digest,
                                                       risk=risk, novelty=novelty, competence_event=competence_event,
                                                       choice_reason="measured_cost"))
-        if result.status in _STORED:
-            _ROUTE.set(dict(router="trained", mode=chosen["mode"], reason="measured_cost", policy_sha256=digest))
+        if getattr(result, "status", None) in _STORED:
+            _set_route(dict(router="trained", mode=chosen["mode"], reason="measured_cost", policy_sha256=digest))
             return chosen["mode"], result
-        _ROUTE.set(dict(router="cold_rule", mode="slow", reason="not_recorded"))
+        _set_route(dict(router="cold_rule", mode="slow", reason="not_recorded"))
         return "slow", result
-    result = control_data.write_mode(boundary, risk, known, False, competence_event=competence_event)
-    mode = control_data.cold_mode(risk, novelty, False)[0]
-    stored = result.status in _STORED
-    _ROUTE.set(dict(router="cold_rule", mode=mode if stored else "slow", reason=reason if stored else "not_recorded"))
+    if force_slow:
+        # A malformed clock or absent acknowledgement cannot justify the cheaper cold fast route.
+        mode = "slow"
+        result = boundary.write("mode_selected", dict(mode=mode, router_kind="cold_rule", risk=risk,
+            novelty=novelty, competence_event=competence_event, choice_reason="fallback"))
+    else:
+        result = control_data.write_mode(boundary, risk, known, False, competence_event=competence_event)
+        mode = control_data.cold_mode(risk, novelty, False)[0]
+    stored = getattr(result, "status", None) in _STORED
+    _set_route(dict(router="cold_rule", mode=mode if stored else "slow", reason=reason if stored else "not_recorded"))
     return mode, result
 
 
