@@ -1,0 +1,206 @@
+"""Repair 3: mandatory generation authority and exact core axiom names.
+
+Synthetic replies exercise admission and transcript recognition, never kernel truth.
+"""
+from __future__ import annotations
+
+import copy
+import json
+
+import pytest
+
+from g6.completion_certificate import checker, generator
+from g6.lean.envelope import NONSTANDARD_AXIOM
+from tests.completion_certificate.test_checker_repair1 import encoded, message, pair, transcript
+from tests.completion_certificate.test_generator import NATIVE_PROOF, NONCE, SPEC
+
+CLAIM_HEAD = "def Obl.claim : Obl \u2192 Prop\n"
+STATUS_HEAD = "def certificate : (o : Obl) \u2192 Status o.claim\n"
+CAL_ARM = ('  | .calibration   => Observed "escape bound for class py-small-patch is under the tier 1 bar"\n')
+EXPORT_ARM = "  | .caller_export => .notEstablished .noCheck\n"
+
+
+def never_start(*args):
+    pytest.fail("Lean started before the mandatory preflight refusal (including --version)")
+
+
+def synthetic(extra=None):
+    def execute(program, arguments, text):
+        if arguments == ["--version"]:
+            return 0, "Lean (version 4.32.0, x86_64-w64-windows-gnu, commit 1234, Release)"
+        messages = transcript(text)
+        if extra:
+            for item in messages:
+                if " depends on axioms: [" in item["data"]:
+                    item["data"] = item["data"].replace("]", f", {extra}]")
+            for line, command in enumerate(text.splitlines(), 1):
+                if command == f"#print _root_.{extra}":
+                    messages.append(message(line, f"axiom {extra} : False"))
+        return 0, "\n".join(json.dumps(m) for m in messages)
+    return execute
+
+
+def block(text, head):
+    _, after = text.split(head, 1)
+    arms = []
+    for line in after.splitlines(keepends=True):
+        if not line.startswith("  |"):
+            break
+        arms.append(line)
+    return head + "".join(arms)
+
+
+def forged(kind):
+    raw, doc = pair()
+    text = raw.decode("utf-8")
+    if kind in ("continuation_line", "decoy_block_comment"):
+        if kind == "continuation_line":
+            text = text.replace(CAL_ARM, CAL_ARM + "    \u2228 True\n")
+            proof = "Or.inr trivial"
+        else:
+            original = block(text, CLAIM_HEAD)
+            text = text.replace(original, "/-\n" + original + "-/\n" + original.replace(CAL_ARM,
+                                "  | .calibration   => True\n"))
+            proof = "trivial"
+        text = text.replace("axiom r_cal1 : Receipt .tested (Obl.claim .calibration)\n", "")
+        text = text.replace("theorem ev_calibration : Ev .tested (Obl.claim .calibration) := .receipt r_cal1",
+                            "theorem ev_calibration : Ev .proved (Obl.claim .calibration) := .proof " +
+                            (f"({proof})" if kind == "continuation_line" else proof))
+        text = text.replace("=> .discharged .tested ev_calibration", "=> .discharged .proved ev_calibration")
+        row = doc["known_discharged"][-1]
+        row["strength"], row["evidence"]["receipt_ids"] = "proved", []
+        doc["known_unknowns"]["assumptions"] = [a for a in doc["known_unknowns"]["assumptions"]
+                                                if a["axiom"] != "Change.r_cal1"]
+    elif kind == "status_decoy":
+        original = block(text, STATUS_HEAD)
+        real = original.replace(EXPORT_ARM, "") + "  | _             => .notEstablished .noCheck\n"
+        text = text.replace(original, "/-\n" + original + "-/\n" + real)
+    else:
+        assert kind == "receipt_continuation"
+        declaration = "axiom r_5c1e : Receipt .tested (Obl.claim .n2_refuses)\n"
+        text = text.replace(declaration, declaration + "  \u2227 Receipt .tested (Obl.claim .caller_export)\n")
+        text = text.replace(":= .receipt r_5c1e\n", ":= .receipt r_5c1e.1\n"
+                            "theorem ev_caller_export : Ev .tested (Obl.claim .caller_export) := .receipt r_5c1e.2\n")
+        text = text.replace(EXPORT_ARM, "  | .caller_export => .discharged .tested ev_caller_export\n")
+        command = "#print axioms _root_.Change.ev_caller_render\n"
+        text = text.replace(command, command + "#print axioms _root_.Change.ev_caller_export\n")
+        opened = doc["known_unknowns"]["not_established"].pop()
+        receipt = doc["known_unknowns"]["assumptions"][0]
+        doc["known_discharged"].insert(4, {
+            **opened, "claim_sha256": checker._sha(SPEC["obligations"][4]["claim"].encode()),
+            "strength": "tested", "evidence": {"receipt_ids": [receipt["receipt_id"]],
+                                                "lean_declaration": "Change.ev_caller_export"},
+            "minter_version": "illustrative/1", "sensitivity": "not run",
+        })
+        del doc["known_discharged"][4]["reason"]
+        del doc["known_discharged"][4]["next_action"]
+    return text.encode("utf-8"), doc
+
+
+@pytest.mark.parametrize("explicit", [False, True], ids=["omitted", "explicit_none"])
+def test_no_spec_is_refused_before_any_lean_run(explicit):
+    raw, doc = pair()
+    kwargs = {"spec": None} if explicit else {}
+    result = checker.check_certificate(raw, encoded(raw, doc), lean="unused", execute=never_start, **kwargs)
+    assert (result["verdict"], result["reason_code"]) == ("refused", checker.LAYOUT), result
+    assert "generation spec" in result["detail"]
+
+
+def test_regeneration_takes_only_the_submitted_model_regions():
+    raw, doc = pair()
+    raw = raw.replace(b"by decide\n-- G6_CERT_MODEL_END", b"by rfl\n-- G6_CERT_MODEL_END")
+    result = checker.check_certificate(raw, encoded(raw, doc), spec=SPEC, lean="unused", execute=synthetic())
+    assert result["verdict"] == "accepted", result
+
+
+@pytest.mark.parametrize("kind", ["continuation_line", "decoy_block_comment", "status_decoy", "receipt_continuation"])
+def test_f1_f3_forgery_refused_with_spec_before_any_lean_run(kind):
+    raw, doc = forged(kind)
+    result = checker.check_certificate(raw, encoded(raw, doc), spec=SPEC, lean="unused", execute=never_start)
+    assert (result["verdict"], result["reason_code"]) == ("refused", checker.LAYOUT), result
+
+
+@pytest.mark.parametrize("name", ["_native_forge", "\u00abx._native\u00bb", "unbacked", "\u00abpropext\u00bb",
+                                 "Lean.ofReduceBool.extra", "Lean.trustCompiler_forge"])
+def test_f4_and_every_non_allowlisted_non_receipt_axiom_is_refused(name):
+    spec = copy.deepcopy(SPEC)
+    spec["world"].append(f"axiom {name} : False")
+    spec["helpers"] = [f"theorem forged_model : {spec['models'][0]['type']} := False.elim {name}"]
+    spec["models"][0]["proof"] = "by exact forged_model\n"
+    spec["evidence"][0].update(strength="bounded", term=".weaken (by decide) (.proof n1_model_proof)")
+    raw = generator.generate(spec, NONCE)
+    _, doc = pair()
+    axiom = f"Change.{name}"
+    doc["known_unknowns"]["assumptions"].append({
+        "axiom": axiom, "receipt_id": None, "minter_version": None, "strength": "bounded-checked",
+        "claim_sha256": checker._sha(b"False"), "basis": "compiled evaluation", "checker": "Lean 4.32.0",
+        "subject": "model",
+    })
+    doc["known_unknowns"]["assumptions"].sort(key=lambda a: a["axiom"])
+    doc["known_discharged"][0]["strength"] = "bounded-checked"
+    # A trusted spec still cannot authorize an unbacked axiom by its spelling.
+    result = checker.check_certificate(raw, encoded(raw, doc), spec=spec, lean="unused", execute=synthetic(axiom))
+    assert (result["verdict"], result["reason_code"]) == ("refused", NONSTANDARD_AXIOM), result
+
+
+@pytest.mark.parametrize("name", ["Change._native_forge", "Change.\u00abx._native\u00bb", "Change.unbacked",
+                                 "\u00abpropext\u00bb", "Lean.ofReduceBool.extra", "Lean.trustCompiler_forge"])
+def test_unlisted_dependency_in_print_axioms_is_refused(name):
+    raw, doc = pair()
+    result = checker.check_certificate(raw, encoded(raw, doc), spec=SPEC, lean="unused", execute=synthetic(name))
+    assert (result["verdict"], result["reason_code"]) == ("refused", NONSTANDARD_AXIOM), result
+
+
+def test_receipt_declared_only_in_helpers_is_not_a_spec_receipt():
+    spec = copy.deepcopy(SPEC)
+    receipt = spec["receipts"].pop()
+    spec["helpers"] = [f"axiom {receipt['alias']} : Receipt .{receipt['leaf']} ({receipt['proposition']})"]
+    raw = generator.generate(spec, NONCE)
+    _, doc = pair()
+    result = checker.check_certificate(raw, encoded(raw, doc), spec=spec, lean="unused", execute=synthetic())
+    assert (result["verdict"], result["reason_code"]) == ("refused", NONSTANDARD_AXIOM), result
+
+
+@pytest.mark.parametrize("name", ["_native", "Change._native_forge", "Change.\u00abx._native\u00bb",
+                                 "Lean.ofReduceBool.extra", "\u00abLean.ofReduceBool\u00bb",
+                                 "Lean.trustCompiler_forge"])
+def test_native_name_recognition_has_no_prefix_or_component_rules(name):
+    assert not checker._native(name)
+
+
+@pytest.mark.parametrize("name", ["Lean.ofReduceBool", "Lean.trustCompiler"])
+def test_documented_core_native_names_are_exact(name):
+    assert checker._native(name)
+
+
+@pytest.mark.parametrize("case", ["valid", "native_decide"])
+def test_golden_verdict_with_its_spec(case):
+    from tests.completion_certificate.test_checker import GOLDEN
+
+    spec = copy.deepcopy(SPEC)
+    if case == "native_decide":
+        spec["helpers"] = ["theorem native_zero : discount 0 0 = 0 := by native_decide"]
+        spec["models"][0]["proof"] = NATIVE_PROOF
+    raw = (GOLDEN / case / "Certificate.lean").read_bytes()
+    doc = (GOLDEN / case / "certificate.json").read_bytes()
+    assert generator.generate(spec, NONCE) == raw
+    native = "Change.native_zero._native.native_decide.ax_1_1" if case == "native_decide" else None
+    result = checker.check_certificate(raw, doc, spec=spec, lean="unused", execute=synthetic(native))
+    expected = json.loads((GOLDEN / case / "expected.json").read_bytes())
+    assert (result["verdict"], result["reason_code"]) == (expected["verdict"], expected["reason_code"]), result
+
+
+@pytest.mark.parametrize("case", ["valid", "native_decide"])
+def test_golden_verdict_with_its_spec_real_lean(case, tmp_path):
+    from tests.completion_certificate.test_checker import GOLDEN, direct
+    from tests.completion_certificate.test_golden import lean432_program
+
+    spec = copy.deepcopy(SPEC)
+    if case == "native_decide":
+        spec["helpers"] = ["theorem native_zero : discount 0 0 = 0 := by native_decide"]
+        spec["models"][0]["proof"] = NATIVE_PROOF
+    expected = json.loads((GOLDEN / case / "expected.json").read_bytes())
+    result = checker.check_certificate((GOLDEN / case / "Certificate.lean").read_bytes(),
+                                       (GOLDEN / case / "certificate.json").read_bytes(), spec=spec,
+                                       lean=lean432_program(), execute=direct(tmp_path))
+    assert (result["verdict"], result["reason_code"]) == (expected["verdict"], expected["reason_code"]), result

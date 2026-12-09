@@ -4,8 +4,9 @@ Phase 1 of the certificate kernel. The checker refuses byte faults before parsin
 (every required digest is mandatory), recomputes every digest derivable from the pair, compares the fixed generated
 layout, screens the model-written regions, then runs Lean 4.32.0 (``G6_LEAN``, otherwise PATH) and reads the
 per-declaration axiom replies on their exact trailer lines. A native-evaluation axiom's proposition digest is derived
-here from Lean's own printing of its type. ``accepted`` means structurally accepted under the pair's stated receipt
-bindings; nothing is issued until the minter and the independent replay exist (later phases).
+here from Lean's own printing of its type. The G6 generation spec is mandatory. ``accepted`` means structurally
+accepted under the pair's stated receipt bindings; nothing is issued until the minter and the independent replay
+exist (later phases).
 """
 from __future__ import annotations
 
@@ -33,6 +34,9 @@ LEAN_VERSION_MISMATCH = VERSION_MISMATCH
 _C = "G6_E_CERTIFICATE_"
 BOM, CRLF, MALFORMED, DIGEST, LAYOUT = _C + "BOM", _C + "CRLF", _C + "MALFORMED", _C + "DIGEST", _C + "LAYOUT"
 BINDING, STRENGTH, DISAGREEMENT = _C + "BINDING", _C + "STRENGTH", _C + "DISAGREEMENT"
+# Exact core names only. Generated native_decide auxiliaries are not core axioms,
+# even when a component of their name starts with _native.
+NATIVE_AXIOMS = frozenset({"Lean.ofReduceBool", "Lean.trustCompiler"})
 
 STRENGTHS = ("assumed", "opinion", "judged", "tested", "bounded-checked", "proved")
 RANK = {name: rank for rank, name in enumerate(STRENGTHS)}
@@ -115,8 +119,7 @@ def axiom_type(answer: str, name: str) -> str | None:
 
 
 def _native(axiom: str) -> bool:
-    return axiom in ("Lean.ofReduceBool", "Lean.trustCompiler") or any(
-        part.startswith("_native") for part in axiom.split("."))
+    return axiom in NATIVE_AXIOMS
 
 
 def _digest(value: Any) -> bool:
@@ -236,8 +239,9 @@ def _schema(doc: dict[str, Any]) -> None:
             _need(receipt is None and item["claim_sha256"] is None and item["minter_version"] is None
                   and item["strength"] == "proved", MALFORMED, f"{name}: a standard axiom has no receipt or digest")
         elif receipt is None:   # native evaluation: its proposition digest is still required
-            _need(_native(name) and item["minter_version"] is None and _digest(item["claim_sha256"])
+            _need(item["minter_version"] is None and _digest(item["claim_sha256"])
                   and item["strength"] == "bounded-checked", MALFORMED, f"{name}: native assumption fields")
+            _need(_native(name), NONSTANDARD_AXIOM, f"{name}: not an allowlisted core axiom or a receipt")
         else:
             _need(_digest(receipt) and _digest(item["claim_sha256"]) and _text(item["minter_version"])
                   and item["strength"] != "proved", MALFORMED, f"{name}: minted assumption fields")
@@ -489,14 +493,14 @@ def _statuses(doc: dict[str, Any], layout: _Layout) -> None:
           DISAGREEMENT, "open rows differ from checked branches")
 
 
-def _ceilings(doc: dict[str, Any], layout: _Layout, deps: dict[str, list[str]]) -> set[str]:
+def _ceilings(doc: dict[str, Any], layout: _Layout, deps: dict[str, list[str]], receipts: set[str]) -> set[str]:
     assumptions = {a["axiom"]: a for a in doc["known_unknowns"]["assumptions"]}
     for name, axioms in deps.items():
         _need("sorryAx" not in axioms, SORRY, f"{name} depends on sorryAx")
         for axiom in axioms:
             item = assumptions.get(axiom)
             allowed = axiom in STANDARD_AXIOMS or (item is not None and (
-                item["receipt_id"] is not None or _native(axiom)))
+                (item["receipt_id"] is not None and axiom in receipts) or _native(axiom)))
             _need(allowed, NONSTANDARD_AXIOM, f"{name} depends on {axiom}, which no binding backs")
     for row in doc["known_discharged"]:
         name = row["evidence"]["lean_declaration"]
@@ -544,7 +548,7 @@ def _state(doc: dict[str, Any]) -> None:
             "verified needs no open rows and no row below tested")
 
 
-def _generated(text: str, layout: _Layout, spec: dict[str, Any]) -> None:
+def _generated(text: str, layout: _Layout, spec: dict[str, Any]) -> set[str]:
     """Regenerate the source from G6's spec and the submitted model regions; every other byte must match."""
     _need(isinstance(spec, dict) and isinstance(spec.get("models"), list), LAYOUT, "invalid generation spec models")
     models = spec["models"]
@@ -555,17 +559,20 @@ def _generated(text: str, layout: _Layout, spec: dict[str, Any]) -> None:
     except (ValueError, KeyError, TypeError) as exc:
         raise _Refused(LAYOUT, f"the generation spec cannot be regenerated: {exc}"[:300]) from None
     _need(expected == text.encode("utf-8"), LAYOUT, "the source differs from the generator's output")
+    return {f"{spec['namespace']}.{r['alias']}" for r in spec["receipts"]}
 
 
 def check_certificate(lean_source: bytes, certificate_json: bytes, *, lean: str | None = None,
                       execute: Execute | None = None, spec: dict[str, Any] | None = None) -> dict[str, Any]:
     """Check the pair; return ``verdict`` (``accepted`` or ``refused``), ``reason_code`` (empty when accepted),
-    ``detail``, the per-declaration ``axioms`` read from Lean, and ``issued`` (always false in phase 1). With G6's
-    generation ``spec`` the whole layout is compared byte for byte with the generator's output."""
+    ``detail``, the per-declaration ``axioms`` read from Lean, and ``issued`` (always false in phase 1). G6's
+    generation ``spec`` is required: the whole layout is compared byte for byte with the generator's output
+    before even the Lean version runs. An omitted spec is refused with ``G6_E_CERTIFICATE_LAYOUT``."""
     execute = execute or _default_execute
     result: dict[str, Any] = {"verdict": "refused", "reason_code": "", "detail": "", "axioms": {}, "issued": False,
                               "lean_version": "", "lean_sha256": ""}
     try:
+        _need(spec is not None, LAYOUT, "the G6 generation spec is required")
         text = _source(lean_source)
         doc = _load(certificate_json)
         _schema(doc)
@@ -578,13 +585,12 @@ def check_certificate(lean_source: bytes, certificate_json: bytes, *, lean: str 
             _need(one_model_term(region), LAYOUT, "a model region is not one term in the closed proof grammar")
         _state(doc)
         _statuses(doc, layout)
-        if spec is not None:
-            _generated(text, layout, spec)
+        receipts = _generated(text, layout, spec)
         program, result["lean_sha256"] = _lean(lean, execute)
         result["lean_version"] = LEAN_VERSION
         deps = _dependencies(text, layout, _answers(program, text, execute))
         result["axioms"] = deps
-        natives = _ceilings(doc, layout, deps)
+        natives = _ceilings(doc, layout, deps, receipts)
         _native_digests(program, text, doc, natives, execute, layout)
     except _Refused as exc:
         return result | {"reason_code": exc.code, "detail": exc.detail}
