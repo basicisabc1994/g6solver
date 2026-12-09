@@ -39,11 +39,28 @@ def test_startup_healed_evidence_carries_warning_in_each_reply(monkeypatch, setu
     assert server._library.get(child["entry_id"]).superseded_by == grandchild["entry_id"]
     assert set(server._library.entries) == server._library.loaded_unverified
     assert path.read_bytes() == saved
+    # LEAD NOTE 2026-12-09 (expose-fu2 repair 3 completion, ruling R4 "warn, don't block"): readable healed and
+    # loaded_unverified evidence is served at qualified-draft, never verified, with the healed-evidence warning; ids,
+    # generation and tool data are kept; loaded_unverified is never promotable. Was: completion_state blocked-escalated.
+    generation = json.loads(saved)["generation"]
     for reply in replies:
         assert reply.get("warning_card", {}).get("code") == "G6_E_ABSTRACTION_NOT_TIGHTENED", reply
-        assert reply.get("completion_state") == "blocked-escalated", reply
+        assert reply.get("completion_state") == "qualified-draft", reply
+        assert "error" not in reply, reply
         assert reply.get("request_id") and reply.get("run_id"), reply
         assert reply.get("generation_used") is not None, reply
+        assert reply["generation_used"] == generation, reply
+        if operation == "leaderboard":
+            assert grandchild["entry_id"] in {row["entry_id"] for row in reply["leaderboard"]}, reply
+            assert reply["promotable_kinds"] == [], reply
+        elif operation == "describe_domain":
+            assert reply["name"] == "toy", reply
+        elif operation == "find_counterexamples":
+            assert reply["entry_id"] == grandchild["entry_id"], reply
+            assert isinstance(reply["soundness"], list) and isinstance(reply["precision"], list), reply
+        else:
+            assert reply["entry_id"] == grandchild["entry_id"] and len(reply["candidates"]) == 1, reply
+    assert server._library.promotable() == []
 
 
 @pytest.mark.parametrize("damage", ["partial-json", "missing-library", "bad-generation"])
