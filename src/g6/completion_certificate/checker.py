@@ -34,8 +34,8 @@ LEAN_VERSION_MISMATCH = VERSION_MISMATCH
 _C = "G6_E_CERTIFICATE_"
 BOM, CRLF, MALFORMED, DIGEST, LAYOUT = _C + "BOM", _C + "CRLF", _C + "MALFORMED", _C + "DIGEST", _C + "LAYOUT"
 BINDING, STRENGTH, DISAGREEMENT = _C + "BINDING", _C + "STRENGTH", _C + "DISAGREEMENT"
-# Exact core names only. Generated native_decide auxiliaries are not core axioms,
-# even when a component of their name starts with _native.
+# Core native names are exact; auxiliaries additionally require a regenerated owner.
+# Both forms require the structured spec native_decide permission.
 NATIVE_AXIOMS = frozenset({"Lean.ofReduceBool", "Lean.trustCompiler"})
 
 STRENGTHS = ("assumed", "opinion", "judged", "tested", "bounded-checked", "proved")
@@ -118,8 +118,11 @@ def axiom_type(answer: str, name: str) -> str | None:
         return None
 
 
-def _native(axiom: str) -> bool:
-    return axiom in NATIVE_AXIOMS
+def _native(axiom: str, declarations: set[str] | frozenset[str] = frozenset()) -> bool:
+    if axiom in NATIVE_AXIOMS:
+        return True
+    owner, separator, suffix = axiom.rpartition("._native.native_decide.ax_")
+    return bool(separator and owner in declarations and re.fullmatch(r"[0-9]+(?:_[0-9]+)*", suffix))
 
 
 def _digest(value: Any) -> bool:
@@ -241,7 +244,6 @@ def _schema(doc: dict[str, Any]) -> None:
         elif receipt is None:   # native evaluation: its proposition digest is still required
             _need(item["minter_version"] is None and _digest(item["claim_sha256"])
                   and item["strength"] == "bounded-checked", MALFORMED, f"{name}: native assumption fields")
-            _need(_native(name), NONSTANDARD_AXIOM, f"{name}: not an allowlisted core axiom or a receipt")
         else:
             _need(_digest(receipt) and _digest(item["claim_sha256"]) and _text(item["minter_version"])
                   and item["strength"] != "proved", MALFORMED, f"{name}: minted assumption fields")
@@ -312,44 +314,26 @@ def _source(raw: bytes) -> str:
 
 
 class _Layout:
-    """The generated parts of the source, read and compared with the JSON before Lean runs."""
+    """Structured spec metadata and the source markers needed for exact regeneration."""
 
-    def __init__(self, text: str, doc: dict[str, Any]) -> None:
+    def __init__(self, text: str, doc: dict[str, Any], spec: dict[str, Any]) -> None:
         prelude = PRELUDE.read_text(encoding="utf-8")
         _need(text.startswith(prelude), LAYOUT, "the source does not begin with the exact prelude")
         body = text[len(prelude):]
         _need(not re.search(r"^\s*import\b", body, re.M), IMPORT_REFUSED, "the generated source imports a module")
         match = re.match(rf"\n*namespace ({_IDENT}(?:\.{_IDENT})*)\n", body)
         _need(match is not None, LAYOUT, "no generated namespace after the prelude")
-        self.ns = match.group(1)
-        found = re.search(r"^inductive Obl where\n((?:  \|[^\n]*\n)+)  deriving ", body, re.M)
-        _need(found is not None, LAYOUT, "no generated Obl inventory")
-        self.obligations = [c.strip().removeprefix(".") for c in found.group(1).replace("\n", "").split("|")[1:]]
-        _need(all(re.fullmatch(_IDENT, o) for o in self.obligations) and len(set(self.obligations)) ==
-              len(self.obligations), LAYOUT, "Obl constructors")
-        claims = self._arms(body, "def Obl.claim : Obl → Prop\n", r"\.(\w+)\s+=> (.*)")
-        _need([name for name, _ in claims] == self.obligations, LAYOUT,
-              "Obl.claim must have one explicit branch per obligation in inventory order")
-        self.claims = dict(claims)
-        self.receipts = {m.group(1): (m.group(2), m.group(3)) for m in
-                         re.finditer(r"^axiom (r_[A-Za-z0-9_]+) : Receipt \.(\w+) \((.*)\)$", body, re.M)}
-        self.declared = {f"{self.ns}.{n}" for n in re.findall(r"^(?:private )?axiom (\S+?)(?:\.\{[^}]*\})? :", body,
-                                                              re.M)}
-        self.body = body
+        self.ns = spec["namespace"]
+        _need(match.group(1) == self.ns, LAYOUT, "namespace differs from the spec")
+        self.obligations = [o["name"] for o in spec["obligations"]]
+        self.claims = {o["name"]: o["claim"] for o in spec["obligations"]}
+        self.receipts = {r["alias"]: (r["leaf"], r["proposition"]) for r in spec["receipts"]}
+        self.declared = {f"{self.ns}.{r['alias']}" for r in spec["receipts"]}
+        self.native_decide = spec.get("native_decide", False)
+        self.native_owners = generator.declarations(spec)
         self.regions = self._regions(text)
-        self.trailer_lines = self._trailer(text, doc)
-
-    @staticmethod
-    def _arms(body: str, head: str, arm: str) -> list[tuple[str, str]]:
-        _need(head in body, LAYOUT, f"missing generated {head.strip()}")
-        rows = []
-        for line in body.split(head, 1)[1].split("\n"):
-            if not line.startswith("  |"):
-                break
-            match = re.fullmatch(r"  \| " + arm, line)
-            _need(match is not None, LAYOUT, f"not an explicit inventory branch: {line.strip()}")
-            rows.append(match.groups())
-        return rows
+        _need(doc["tier"]["reached"] == spec["tier"], LAYOUT, "tier differs from the generation spec")
+        self.trailer_lines = self._trailer(text, spec)
 
     def _regions(self, text: str) -> list[str]:
         lines, regions, i = text.split("\n"), [], 0
@@ -371,12 +355,12 @@ class _Layout:
             i = end + 1
         return regions
 
-    def _trailer(self, text: str, doc: dict[str, Any]) -> list[str]:
+    def _trailer(self, text: str, spec: dict[str, Any]) -> list[str]:
         match = re.search(r"\nend " + re.escape(self.ns) + r"\n\n-- G6_CERT_AXIOMS_BEGIN ([0-9a-f]{32})\n", text)
         _need(match is not None, LAYOUT, "no generated namespace end and axiom trailer")
         nonce = match.group(1)
-        declarations = [row["evidence"]["lean_declaration"] for row in doc["known_discharged"]]
-        declarations += [f"{self.ns}.certificate", f"{self.ns}.tier{doc['tier']['reached']}_ok"]
+        declarations = [f"{self.ns}.ev_{row['obligation']}" for row in spec["evidence"]]
+        declarations += [f"{self.ns}.certificate", f"{self.ns}.tier{spec['tier']}_ok"]
         lines = [f"-- G6_CERT_AXIOMS_BEGIN {nonce}", f'#print "G6_CERT_CHECK_{nonce}_BEGIN"', "#version"]
         lines += [f"#print axioms _root_.{d}" for d in declarations]
         lines += [f'#print "G6_CERT_CHECK_{nonce}_END"', f"-- G6_CERT_AXIOMS_END {nonce}"]
@@ -474,23 +458,15 @@ def _dependencies(text: str, layout: _Layout, answers: dict[int, list[str]]) -> 
     return deps
 
 
-def _statuses(doc: dict[str, Any], layout: _Layout) -> None:
-    arms = _Layout._arms(layout.body, "def certificate : (o : Obl) → Status o.claim\n", r"\.(\w+)\s+=> (.*)")
-    _need([a for a, _ in arms] == layout.obligations, LAYOUT,
-          "the certificate needs one explicit branch per obligation, in inventory order")
-    discharged, open_rows = [], []
-    for obligation, body in arms:
-        done = re.fullmatch(r"\.discharged \.(\w+) (ev_\w+)", body)
-        gap = re.fullmatch(r"\.notEstablished \.(\w+)", body)
-        _need(done is not None or gap is not None, LAYOUT, f"{obligation}: not a generated status branch")
-        if done:
-            discharged.append((obligation, LEAN_STRENGTH.get(done.group(1)), f"{layout.ns}.{done.group(2)}"))
-        else:
-            open_rows.append((obligation, gap.group(1)))
+def _statuses(doc: dict[str, Any], layout: _Layout, spec: dict[str, Any]) -> None:
+    evidence = {e["obligation"]: e for e in spec["evidence"]}
+    discharged = [(n, LEAN_STRENGTH[evidence[n]["strength"]], f"{layout.ns}.ev_{n}")
+                  for n in layout.obligations if n in evidence]
+    opened = [(n, spec["open"][n]) for n in layout.obligations if n in spec["open"]]
     _need(discharged == [(r["obligation"], r["strength"], r["evidence"]["lean_declaration"])
-                         for r in doc["known_discharged"]], DISAGREEMENT, "discharged rows differ from checked branches")
-    _need(open_rows == [(r["obligation"], r["reason"]) for r in doc["known_unknowns"]["not_established"]],
-          DISAGREEMENT, "open rows differ from checked branches")
+                         for r in doc["known_discharged"]], DISAGREEMENT, "discharged rows differ from the spec")
+    _need(opened == [(r["obligation"], r["reason"]) for r in doc["known_unknowns"]["not_established"]],
+          DISAGREEMENT, "open rows differ from the spec")
 
 
 def _ceilings(doc: dict[str, Any], layout: _Layout, deps: dict[str, list[str]], receipts: set[str]) -> set[str]:
@@ -500,23 +476,24 @@ def _ceilings(doc: dict[str, Any], layout: _Layout, deps: dict[str, list[str]], 
         for axiom in axioms:
             item = assumptions.get(axiom)
             allowed = axiom in STANDARD_AXIOMS or (item is not None and (
-                (item["receipt_id"] is not None and axiom in receipts) or _native(axiom)))
+                (item["receipt_id"] is not None and axiom in receipts) or
+                (item["receipt_id"] is None and layout.native_decide and _native(axiom, layout.native_owners))))
             _need(allowed, NONSTANDARD_AXIOM, f"{name} depends on {axiom}, which no binding backs")
     for row in doc["known_discharged"]:
         name = row["evidence"]["lean_declaration"]
         used = [assumptions[a] for a in deps[name] if a in assumptions]
-        native = [a for a in deps[name] if _native(a)]
+        native = [a for a in deps[name] if layout.native_decide and _native(a, layout.native_owners)]
         ceiling = min([RANK["proved"]] + [RANK[a["strength"]] for a in used if a["receipt_id"]]
                       + [RANK["bounded-checked"]] * bool(native))
         _need(RANK[row["strength"]] <= ceiling, NONSTANDARD_AXIOM if native else STRENGTH,
               f"{row['obligation']}: claimed {row['strength']} above its dependency ceiling {STRENGTHS[ceiling]}")
-        receipts = sorted({a["receipt_id"] for a in used if a["receipt_id"]})
-        _need(row["evidence"]["receipt_ids"] == receipts, BINDING, f"{row['obligation']}: receipt ids")
+        row_receipts = sorted({a["receipt_id"] for a in used if a["receipt_id"]})
+        _need(row["evidence"]["receipt_ids"] == row_receipts, BINDING, f"{row['obligation']}: receipt ids")
     union = set().union(*deps.values())
     _need(union == set(assumptions), MALFORMED, f"assumptions not in the dependency union: "
                                                 f"{sorted(set(assumptions) - union)}")
     _need(layout.declared <= union, MALFORMED, f"unused axiom declarations: {sorted(layout.declared - union)}")
-    return {a for a in union if _native(a)}
+    return {a for a in union if layout.native_decide and _native(a, layout.native_owners)}
 
 
 def _native_digests(program: str, text: str, doc: dict[str, Any], natives: set[str], execute: Execute,
@@ -576,7 +553,11 @@ def check_certificate(lean_source: bytes, certificate_json: bytes, *, lean: str 
         text = _source(lean_source)
         doc = _load(certificate_json)
         _schema(doc)
-        layout = _Layout(text, doc)
+        try:
+            generator._spec(spec)
+        except (ValueError, KeyError, TypeError) as exc:
+            raise _Refused(LAYOUT, f"invalid generation spec: {exc}"[:300]) from None
+        layout = _Layout(text, doc, spec)
         _derived_digests(lean_source, doc, layout)
         for region in layout.regions:
             findings = screen(region)
@@ -584,8 +565,12 @@ def check_certificate(lean_source: bytes, certificate_json: bytes, *, lean: str 
                   + (findings[0].get("why", "") if findings else ""))
             _need(one_model_term(region), LAYOUT, "a model region is not one term in the closed proof grammar")
         _state(doc)
-        _statuses(doc, layout)
+        _statuses(doc, layout, spec)
         receipts = _generated(text, layout, spec)
+        for item in doc["known_unknowns"]["assumptions"]:
+            if item["receipt_id"] is None and item["axiom"] not in STANDARD_AXIOMS:
+                _need(layout.native_decide and _native(item["axiom"], layout.native_owners), NONSTANDARD_AXIOM,
+                      f"{item['axiom']}: no spec permission and regenerated native owner")
         program, result["lean_sha256"] = _lean(lean, execute)
         result["lean_version"] = LEAN_VERSION
         deps = _dependencies(text, layout, _answers(program, text, execute))
