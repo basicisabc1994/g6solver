@@ -251,7 +251,8 @@ that produced it.
   or both trees fail collection in repository-owned code, with import ownership
   established by the resolved module origin or the complete dotted name using
   each collecting child's complete import path and loaded package origins captured at the import
-  failure, with custody bound to that run's nonce and child pid; missing, changed or unbound import
+  failure, with custody bound to the parent's per-run nonce and parent-observed launched child pid; missing,
+  changed, mismatched or unbound import
   evidence gives a check error. A proposed check replays
   its stored bytes in an execution copy. A row with missing or nontext source is
   not admitted and is skipped with a named reason. A reproduction with no overlap
@@ -286,6 +287,10 @@ that produced it.
 
 Stated limits:
 
+- Code executing inside the collecting child (including repository code, conftest,
+  test modules and executable .pth files) can read the nonce and pid and write an
+  imitation complete import capture carrying both. G6 does not detect that
+  same-process forgery (the 11-24 same-process-imitation limit).
 - A count of reproduced defects is a proxy. It is not a count of real defects, and a
   passing rerun is not evidence that the code is correct.
 - Execution tallies are not calibration. They feed no competence registry and no

@@ -640,7 +640,9 @@ def reading(ran: dict, node: str) -> dict:
     ran = report.wire()
     verdict = report.verdict
     found = {"verdict": verdict, "seconds": float(ran.get("seconds") or 0.0),
-             "tree_digest": ran.get("source_before") or "", **{key: ran[key] for key in RAN_WITH if key in ran}}
+             "tree_digest": ran.get("source_before") or "", **{key: ran[key] for key in RAN_WITH if key in ran},
+             **({"unresolved_imports": ran["unresolved_imports"]} if ran.get("unresolved_imports") else {}),
+             **({"loaded_inside": ran["loaded_inside"]} if ran.get("loaded_inside") else {})}
 
     def error(why: str) -> dict:
         return {**found, "result": "error", "detail": why}
@@ -763,6 +765,11 @@ def classify(intent: str, on_patch: dict, at_base: dict | None) -> dict:
     ``note`` or the probe's ``differences`` where they apply."""
     if on_patch["result"] == "error":
         return {"result": CHECK_ERROR, "detail": f"on the patch: {on_patch['detail']}"}
+    # An absent dependency is attributable to the change only when the other tree actually
+    # loaded that exact module from its own code. A path in the patch alone supplies no authority.
+    if at_base is not None:
+        on_patch, at_base = (_owned_dependency_change(on_patch, at_base),
+                             _owned_dependency_change(at_base, on_patch))
     if intent == "preserve":
         for where, found in (("on the patch", on_patch), ("at the base commit", at_base)):
             if found is not None and found.get("collection") and not _to_a_result(found):
@@ -803,6 +810,25 @@ def classify(intent: str, on_patch: dict, at_base: dict | None) -> dict:
                                                        f"patch ({on_patch['detail']})"}
     return {"result": NOT_REFUTED, "detail": "fails at the base commit and passes on the patch",
             "note": "it fails at the base commit, so it does not describe behaviour the base commit had"}
+
+
+def _owned_dependency_change(missing: dict, other: dict) -> dict:
+    names = missing.get("unresolved_imports", [])
+    if (missing.get("result") != "failed" or not missing.get("collection")
+            or missing.get("verdict") != "collection_error" or not names
+            or other.get("result") != "passed" or other.get("verdict") != repo_tests.PASSED):
+        return missing
+    loaded = other.get("loaded_inside", {})
+    for name in names:
+        relative = loaded.get(name)
+        if not isinstance(relative, str) or not relative:
+            return missing
+        path = PurePosixPath(relative.replace("\\", "/"))
+        parts = tuple(part.casefold() for part in path.parts)
+        if (path.is_absolute() or ":" in relative or ".." in parts or not parts
+                or repo_tests._THEIRS.intersection(parts) or parts[0] in repo_tests._ENVIRONMENTS):
+            return missing
+    return {**missing, "repository_dependency_change": True}
 
 
 @dataclass
@@ -894,6 +920,18 @@ def _repository_noncollection(found: dict) -> bool:
     included) can never establish staleness. The shortened display detail is never an ownership decision.
     """
     return found.get('result') == 'failed' and bool(found.get('collection')) and _to_a_result(found)
+
+
+def _legacy_base_failure(base: dict | None, patch: dict) -> bool:
+    """A short legacy base diagnostic can retain a failed-body comparison, never establish stale.
+
+    Named dependencies, origins, custody diagnostics and any second collection failure are excluded.
+    """
+    return bool(base is not None and base.get("result") == "failed" and base.get("collection")
+                and base.get("verdict") == "collection_error" and patch.get("result") == "failed"
+                and patch.get("verdict") == repo_tests.FAILED and not patch.get("collection")
+                and re.fullmatch(r"could not be collected: ImportError: cannot import name (?:[A-Za-z_]\w*|'[A-Za-z_]\w*')",
+                                 base.get("detail", "")))
 
 
 def _summary(found: dict) -> dict:
@@ -1033,6 +1071,10 @@ def search(change: repo_tests.Change, checks: list[ProposedCheck], placed: dict[
             if both_uncollected:
                 verdict = {'result': CHECK_ERROR,
                            'detail': f"at the base commit: {retained_base['detail']}; on the patch: {on_patch['detail']}"}
+            elif origin.label == "retained" and _legacy_base_failure(at_base, on_patch):
+                verdict = {"result": FAILS_ON_BASE_TOO,
+                           "detail": f"fails at the base commit ({at_base['detail']}) and on the patch "
+                                     f"({on_patch['detail']})"}
             else:
                 verdict = origin.judge(one.intent, on_patch, at_base) if origin.judge else classify(one.intent, on_patch,
                                                                                                      at_base)
@@ -1186,7 +1228,8 @@ def _to_a_result(found: dict) -> bool:
     """Whether a run's reading (``reading``) ran to a pass or a failure, the check's own file failing to collect in the
     repository's own code included; a collection that failed outside it (a module this environment lacks) is not one."""
     return found["result"] in ("passed", "failed") and not (found.get("collection")
-                                                            and found.get("verdict") != repo_tests.FAILED)
+                                                            and found.get("verdict") != repo_tests.FAILED
+                                                            and not found.get("repository_dependency_change"))
 
 
 def annotate(evaluated: list[dict], done: Search) -> None:

@@ -378,6 +378,8 @@ REPORT_FIELDS = {
     "omitted_ids": ReportField([str], [], "collected but deselected", "disjoint run, unique", True),
     "not_found_ids": ReportField([str], [], "requested identities pytest did not find", "disjoint collected, unique"),
     "missing_modules": ReportField([str], [], "names from ModuleNotFoundError objects", "exact text names"),
+    "unresolved_imports": ReportField([str], [], "unresolved names in a complete parent-bound import capture",
+                                     "no external parent; ownership needs the other tree's loaded inventory"),
     "probe_observations": ReportField((list, str, type(None)), None, "G6 probe payload or its read error",
                                       "bounded exact JSON input/output pairs, or an error or no payload",
                                       predicate=_payload_shape),
@@ -2309,21 +2311,25 @@ class _Counted:
             if id(error) not in self.import_failures:
                 context = {"paths": [], "modules": {}, "complete": True}
                 try:
-                    for entry in sys.path:
-                        if not isinstance(entry, str):
-                            continue
-                        key = entry or os.getcwd()
-                        if key in sys.path_importer_cache:
-                            finder = sys.path_importer_cache[key]
-                            if finder is None:
+                    def resolved(entries):
+                        paths = []
+                        for entry in entries:
+                            if not isinstance(entry, str):
                                 continue
-                            if isinstance(finder, importlib.machinery.FileFinder):
-                                entry = finder.path
-                            elif isinstance(finder, zipimport.zipimporter):
-                                entry = os.path.join(finder.archive, finder.prefix)
-                            else:
-                                context["complete"] = False
-                        context["paths"].append(os.path.abspath(entry))
+                            key = entry or os.getcwd()
+                            if key in sys.path_importer_cache:
+                                finder = sys.path_importer_cache[key]
+                                if finder is None:
+                                    continue
+                                if isinstance(finder, importlib.machinery.FileFinder):
+                                    entry = finder.path
+                                elif isinstance(finder, zipimport.zipimporter):
+                                    entry = os.path.join(finder.archive, finder.prefix)
+                                else:
+                                    context["complete"] = False
+                            paths.append(os.path.abspath(entry))
+                        return paths
+                    context["paths"] = resolved(sys.path)
                     for name, module in list(sys.modules.items()):
                         if module is None:
                             context["modules"][name] = {"origin": None, "paths": []}
@@ -2336,28 +2342,40 @@ class _Counted:
                         origin, locations = attributes.get("__file__"), attributes.get("__path__")
                         context["modules"][name] = {
                             "origin": os.path.abspath(origin) if isinstance(origin, str) else None,
-                            "paths": [os.path.abspath(p) for p in locations if isinstance(p, str)]
-                                     if locations is not None else []}
+                            "paths": resolved(locations) if locations is not None else []}
                 except Exception:
                     context["complete"] = False
                 # Keep the exception alive: an id reused by a later failure is no evidence.
-                self.import_failures[id(error)] = (error, context)
+                self.import_failures[id(error)] = (error, context, len(self.import_failures))
         return self.trace_imports
     def pytest_exception_interact(self, node, call, report):
-        error, seen = getattr(getattr(call, "excinfo", None), "value", None), set()
-        while error is not None and id(error) not in seen:
+        pending = [getattr(getattr(call, "excinfo", None), "value", None)]
+        seen, captures, missing = set(), [], False
+        while pending:
+            error = pending.pop()
+            if error is None or id(error) in seen:
+                continue
             seen.add(id(error))
             if isinstance(error, ImportError):
                 captured = self.import_failures.get(id(error))
-                self.import_context.setdefault(report.nodeid, captured[1] if captured is not None
-                                               and captured[0] is error else
-                                               {"paths": [], "modules": {}, "complete": False})
+                if captured is None or captured[0] is not error:
+                    missing = True
+                else:
+                    captures.append(captured)
             if isinstance(error, ModuleNotFoundError) and type(error.name) is str:
                 self.missing_modules.add(error.name)
             if isinstance(error, OSError):
                 self.os_errors.add(report.nodeid)
-                break
-            error = error.__cause__ or error.__context__
+            pending.extend((error.__cause__, error.__context__))
+        if captures or missing:
+            # A wrapper's traceback reflects later unwinding. Keep the first failure, and require
+            # evidence for every ImportError in the chain, including a suppressed context.
+            context = dict(min(captures, key=lambda item: item[2])[1]) if captures else {
+                "paths": [], "modules": {}}
+            context["complete"] = not missing and all(item[1].get("complete") is True for item in captures)
+            previous = self.import_context.get(report.nodeid)
+            if previous is None or not context["complete"]:
+                self.import_context[report.nodeid] = context
         self.write()
     def pytest_itemcollected(self, item):
         self.collected_ids.add(item.nodeid)
@@ -3018,23 +3036,23 @@ def _blame(problem: ElementTree.Element, repo: Path, roots: tuple[Path, ...], *,
     return "inside" if _file_here(places[-1].group(1) or places[-1].group(2), repo) else "outside"
 
 
-def _import_capture(report: Path, nonce: str | None) -> tuple[dict | None, str]:
-    """Bind the capture to the startup receipt and the parent's nonce, never to its own claimed owner.
+def _import_capture(report: Path, nonce: str | None, pid: int | None) -> tuple[dict, str]:
+    """Bind both child artifacts to the parent's nonce and observed process identity.
 
-    Only a direct fixture reader with neither child artifact nor a launch nonce retains roots-only authority.
-    This is custody within the shared pytest process, not protection against arbitrary same-process code.
+    Same-process code can imitate both values; this is not protection against that known limit.
+    Fixture readers have no roots-only exemption.
     """
+    if type(nonce) is not str or not nonce or type(pid) is not int or pid <= 0:
+        return {}, "parent launch nonce or child pid unavailable"
     capture, receipt = Path(str(report) + ".imports.json"), Path(str(report) + ".imports-owner.json")
     try:
         owner = _decode_json(receipt.read_text(encoding="utf-8"))
     except FileNotFoundError:
-        if nonce is None and not capture.exists():
-            return None, ""
         return {}, "startup receipt missing"
     except (OSError, ValueError):
         return {}, "startup receipt unreadable"
-    if (type(owner) is not dict or owner.get("nonce") != (nonce if nonce is not None else _IMPORT_NONCE)
-            or type(owner.get("pid")) is not int or owner["pid"] <= 0):
+    if (type(owner) is not dict or owner.get("nonce") != nonce
+            or type(owner.get("pid")) is not int or owner["pid"] != pid):
         return {}, "startup owner does not match this run"
     try:
         envelope = _decode_json(capture.read_text(encoding="utf-8"))
@@ -3057,7 +3075,8 @@ def _import_capture(report: Path, nonce: str | None) -> tuple[dict | None, str]:
     return imports, ""
 
 
-def _counts(report: Path, repo: Path, roots: tuple[Path, ...], *, capture_nonce: str | None = None) -> dict | None:
+def _counts(report: Path, repo: Path, roots: tuple[Path, ...], *, capture_nonce: str | None = None,
+            capture_pid: int | None = None) -> dict | None:
     """pytest's own tallies from its JUnit report, or None when it wrote none that can be read. One outcome per test
     (its ``<testcase>`` elements, by class and name: pytest writes a second one for a test that failed and then
     errored in its teardown): a failure, else an error, else a skip, else a pass (review I1; a test interrupted before
@@ -3068,9 +3087,9 @@ def _counts(report: Path, repo: Path, roots: tuple[Path, ...], *, capture_nonce:
         root = ElementTree.parse(report).getroot()
     except (OSError, ElementTree.ParseError):
         return None
-    imports, custody_error = _import_capture(report, capture_nonce)
+    imports, custody_error = _import_capture(report, capture_nonce, capture_pid)
     contexts = {}
-    for node, context in (imports or {}).items():
+    for node, context in imports.items():
         # JUnit mangles a collector's path into its classname/name address, removing the .py suffix.
         address = node.split("::")
         address[0] = address[0].replace("/", ".").removesuffix(".py")
@@ -3081,6 +3100,7 @@ def _counts(report: Path, repo: Path, roots: tuple[Path, ...], *, capture_nonce:
         key = (case.get("classname") or "", case.get("name") or "")
         tests.setdefault(key, []).extend(case)
     total = dict.fromkeys(("tests", "passed", "failures", "errors", "skipped", "collection", "placed", "outside"), 0)
+    unresolved = set()
     for key, children in tests.items():
         failures = [child for child in children if child.tag == "failure"]
         errors = [child for child in children if child.tag == "error"]
@@ -3094,18 +3114,28 @@ def _counts(report: Path, repo: Path, roots: tuple[Path, ...], *, capture_nonce:
         total["failures" if failures else "errors"] += 1
         blames = set()
         for problem in failures + errors:
-            context = contexts.get(key, {}) if imports is not None else None
-            if collection and imports is not None and context == {}:
-                diagnostic = _RAISED.findall(_ANSI.sub("", f"{problem.get('message') or ''}\n{problem.text or ''}"))
+            context = contexts.get(key, {})
+            diagnostic = _RAISED.findall(_ANSI.sub("", f"{problem.get('message') or ''}\n{problem.text or ''}"))
+            if collection and context == {}:
                 if diagnostic and diagnostic[-1][0].rpartition(".")[2] in ("ImportError", "ModuleNotFoundError"):
                     custody_error = custody_error or "no matching failure-point capture"
+            if (collection and not custody_error and context.get("complete") is True and diagnostic
+                    and diagnostic[-1][0].rpartition(".")[2] == "ModuleNotFoundError"):
+                named = _MODULE.search(diagnostic[-1][1])
+                name = named[1] if named else None
+                if (name and not _module_here(name, roots, context=context)
+                        and all(_module_here(".".join(name.split(".")[:end]), roots, context=context)
+                                for end in range(1, len(name.split("."))))):
+                    unresolved.add(name)
             blames.add("" if collection and custody_error else
                        _blame(problem, repo, roots, collection=collection, context=context))
         total["collection"] += collection
         total["placed"] += collection and "" not in blames
         total["outside"] += blames == {"outside"}
-    if custody_error:
+    if custody_error and total["collection"]:
         total["import_custody_error"] = custody_error
+    if unresolved and not custody_error:
+        total["unresolved_imports"] = sorted(unresolved)
     return total
 
 
@@ -3184,16 +3214,22 @@ def _judge(exit_code: int | None, counts: dict[str, int] | None, output: str, mo
 
 
 def _bounded(cmd: list[str], *, cwd: Path, env: dict[str, str], timeout_s: int, log: Path,
-             confined: confine.Plan | None = None) -> int | None:
+             confined: confine.Plan | None = None, launched: dict | None = None) -> int | None:
     """Own the test tree while streaming merged output directly to its log.
 
     A local timeout returns None. Operator stop, an enclosing allowance or
     uncertain cleanup propagate as control failures, never test evidence.
     """
     try:
-        with open(log, "wb") as sink, component_process.window(timeout_s):
-            return component_process.run_process(cmd, cwd=cwd, env=env, stdout=sink, stderr=subprocess.STDOUT,
-                                                 confined=confined)
+        with open(log, "wb") as sink, component_process.window(timeout_s) as running:
+            try:
+                # run_process owns a Popen child (or the native confined equivalent), its timeout
+                # and descendant cleanup. The pid comes from that process object, never a child file.
+                return component_process.run_process(cmd, cwd=cwd, env=env, stdout=sink, stderr=subprocess.STDOUT,
+                                                     confined=confined)
+            finally:
+                if launched is not None:
+                    launched["pid"] = running.execution.get("pid")
     except component_process.ExecutionInterrupted as exc:
         if exc.stopped:
             raise
@@ -3945,6 +3981,7 @@ def _run(repo: Path, tests: list[str], *, roots: tuple[str, ...], timeout_s: int
                 "failure_messages": tally.get("failure_messages") or {},
                 "os_errors": list(tally.get("os_errors") or []),
                 "missing_modules": list(tally.get("missing_modules") or []),
+                "unresolved_imports": list(tally.get("unresolved_imports") or []),
                 "not_found_ids": list(tally.get("not_found_ids") or []),
                 "probe_observations": probe_observations(output),
                 "collection_stopped": tally.get("collection_stopped"),
@@ -4006,11 +4043,12 @@ def _run(repo: Path, tests: list[str], *, roots: tuple[str, ...], timeout_s: int
             said = confine_refusal(confined)
         if said:
             raise RepoRefused(ISOLATION_UNAVAILABLE, said, isolation=isolation)
+        launched = {}
         try:
             if deadline is not None:
                 bound = min(bound, _copy_remaining(deadline))
             code = _bounded(cmd, cwd=repo, env=child_env(work, network=network), timeout_s=bound, log=log,
-                            confined=confined)
+                            confined=confined, launched=launched)
         except (component_process.ExecutionInterrupted, component_process.ContainmentFailure):
             raise
         except OSError as exc:
@@ -4025,7 +4063,8 @@ def _run(repo: Path, tests: list[str], *, roots: tuple[str, ...], timeout_s: int
             if left:
                 isolation = {**isolation, "cleanup": left}
         output = _output(log)
-        counts = _counts(report, repo, tuple(Path(entry) for entry in entries), capture_nonce=capture_nonce)
+        counts = _counts(report, repo, tuple(Path(entry) for entry in entries), capture_nonce=capture_nonce,
+                         capture_pid=launched.get("pid"))
         collection = (_read_collection(Path(str(counted) + ".collection.json"), code, repo,
                                        evidence=collection_evidence, python=python) if collect_only else None)
         progress = _progress(counts or {}, counted)
