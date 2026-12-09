@@ -188,25 +188,24 @@ _DECODE_ROUNDS = 8
 
 
 def _outbound_text(value: str) -> str:
-    """Decode to a fixed point before masking; unfinished decoding is private."""
-    from g6.context.redact import mask_paths
+    """Scan decoded candidates only; retain original evidence or withhold it.
 
+    Withholding a path-bearing field avoids guessing original byte positions
+    across mixed encoding depths, and never changes serialized JSON syntax.
+    No home or temporary-folder lookup is needed to serialize an answer.
+    """
     fallback = _STORAGE_FALLBACK if value.startswith(_STORAGE_PREFIX) else _WITHHELD
     if len(value) > _OUTBOUND_FIELD_CHARS:
         return fallback
     decoded = value
     for _ in range(_DECODE_ROUNDS):
+        if _PATH_TEXT.search(decoded):
+            return fallback
         plain = unquote(decoded)
         if plain == decoded:
-            break
+            return value
         decoded = plain
-    else:
-        return fallback
-    try:
-        masked = mask_paths(decoded)
-    except (OSError, ValueError, RuntimeError, KeyError):
-        return fallback if value.startswith(_STORAGE_PREFIX) or _PATH_TEXT.search(decoded) else decoded
-    return fallback if _PATH_TEXT.search(masked) else masked
+    return fallback  # Unfinished decoding remains private, including at the cap.
 
 
 def _outbound(value: Any) -> Any:
@@ -306,7 +305,7 @@ def _scratch_io() -> Iterator[None]:
 
 def _scratch_folder() -> Path:
     """Guard home resolution once for every ledger-consuming research operation."""
-    from g6.core.storage import g6_home, state_path
+    from g6.core.storage import contained, g6_home
 
     try:
         raw_home = os.environ.get("G6_HOME", "")
@@ -315,11 +314,12 @@ def _scratch_folder() -> Path:
         home = g6_home()
         if home is None or not os.fspath(home) or not Path(home).is_absolute():
             raise PathRefused("home unavailable: an absolute state home is required")
-        return state_path("research", "scratch")
     except PathRefused:
         raise
-    except (OSError, ValueError, RuntimeError, KeyError, TypeError, AttributeError):
+    except Exception:
         raise PathRefused("home unavailable: the default home could not be determined") from None
+    # Use the very object checked above. state_path() would resolve home again.
+    return contained(home, "research/scratch")
 
 
 @contextmanager
@@ -331,8 +331,18 @@ def _ledger_file(text: str) -> Iterator[Path]:
     scratch_path = None
     name = None
     owned_stream = None  # Non-None is the ownership flag: never raw-close after fdopen.
-    stream_closed = False
+    stream_exited = False
     cancelled = False
+
+    def close_stream(*exc: Any) -> None:
+        """Keep the once-only exit flag with the close, including exceptional exits."""
+        nonlocal stream_exited
+        if not stream_exited:
+            try:
+                owned_stream.__exit__(*exc)
+            finally:
+                stream_exited = True
+
     try:
         folder = _scratch_folder()
         with _scratch_io():
@@ -347,8 +357,7 @@ def _ledger_file(text: str) -> Iterator[Path]:
             stream = owned_stream
             out = stream.__enter__()
             out.write(text)
-            stream.__exit__(None, None, None)
-            stream_closed = True
+            close_stream(None, None, None)
         yield scratch_path
     except BaseException as exc:
         cancelled = not isinstance(exc, Exception)
@@ -357,9 +366,8 @@ def _ledger_file(text: str) -> Iterator[Path]:
         try:
             try:
                 if owned_stream is not None:
-                    if not stream_closed:
-                        with _scratch_io():
-                            owned_stream.__exit__(*sys.exc_info())
+                    with _scratch_io():
+                        close_stream(*sys.exc_info())
                 elif fd is not None:
                     try:
                         os.close(fd)
