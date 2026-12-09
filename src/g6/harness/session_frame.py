@@ -323,8 +323,11 @@ def bound(repo, task) -> Frame | None:
             sid = event.data["session_id"]
             path = typed_writer.session_path(held, sid)
             gate = path.with_name(sid + policy.SESSION_WRITER)
-            with typed_writer._locked(gate), typed_writer.held(gate):
-                index = typed_writer.load_session(held, sid, task_id)
+            try:
+                with typed_writer._locked(gate), typed_writer.held(gate):
+                    index = typed_writer.load_session(held, sid, task_id)
+            except (typed_writer.RecordUnreadable, ValueError, OSError):
+                continue
             if (not index["closed"] and index["current_task"] == task_id
                     and index["next_seq"] > event.data["seq"]):
                 prior = candidates.get(sid)

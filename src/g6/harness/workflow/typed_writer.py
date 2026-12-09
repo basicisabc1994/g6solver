@@ -18,13 +18,13 @@ from typing import Literal
 
 from g6.core.ledger import canonical, digest
 from g6.harness.workflow import policy, typed_schema as schema
-from g6.harness.workflow._session_restore import begin, finish, held, put, restore_pair, _restoring
+from g6.harness.workflow._session_locks import held
 from g6.harness.workflow._store import (OFF_CODE, RecordLockFailed, RecordOff, RecordUnreadable,
                                        _settlement_seen, _settling, admit)
 from g6.harness.workflow.record import (TIME_FORMAT, Event, EventRefused, ProjectRecord, Ref, event_id, format_time,
                                        now, workflow_source)
 from g6.harness.workflow.session_store import (SessionRefused, close_session, load_accounting, load_session,
-                                               reserve_sequence, session_path)
+                                               _cleanup_legacy, reserve_sequence, session_path, write_state)
 from g6.workforce.receipt_store import _locked
 
 MAX_EVENTS = 20_000
@@ -71,6 +71,16 @@ def _held(record: ProjectRecord, session_id: str,
         usage = load_accounting(record, session_id)
         chains = {(task, f"{run:032x}"): record.run_chain(task, f"{run:032x}").entries()
                   for task, run in usage["runs"]}
+    # A cut after the approval append can precede publication of its run identity. Discover that
+    # evidence even when the next call belongs to another run. Recovery files never supply authority.
+    if record is not None and hasattr(record, "session_approval_runs"):
+        for task, run in record.session_approval_runs(session_id):
+            if (task, run) in chains:
+                continue
+            entries = record.run_chain(task, run).entries()
+            if any(entry["kind"] == "candidate_approval"
+                   and entry["body"]["data"].get("session_id") == session_id for entry in entries):
+                chains[task, run] = entries
     for entries in chains.values():
         for entry in entries:
             body = entry["body"]
@@ -107,37 +117,50 @@ def _append(record: ProjectRecord, event: Event, usage: dict, entries: list[dict
     updated = {**usage, "event_count": usage["event_count"] + 1, "new_bytes": usage["new_bytes"] + addition + 16}
     index = session_path(record, event.data["session_id"])
     with _locked(index), held(index):
-        existed = (os.path.lexists(index), os.path.lexists(index.with_name(
-            event.data["session_id"] + policy.SESSION_ACCOUNTING)))
         previous_state = load_session(record, event.data["session_id"], event.task)
         previous_usage = load_accounting(record, event.data["session_id"])
-        saved = tuple(path.read_bytes() if present else None for path, present in zip(
-            (index, index.with_name(event.data["session_id"] + policy.SESSION_ACCOUNTING)), existed, strict=True)
-        ) if event.kind == "candidate_approval" else None
-    seq = reserve_sequence(record, event.data["session_id"], event.task, accounting=updated)
-    # The gate is still held: deletion either lists this reservation, or this check withdraws it.
-    if not record.run_chain(event.task, event.run).exists():
-        if event.kind == "candidate_approval":
-            raise RecordUnreadable("the reserved approval run can no longer be read")
-        _withdraw_reservation(record, event, previous_state, previous_usage, existed=existed)
-        raise EventRefused("the run is no longer held")
-    usage.update(updated)
-    event = dataclasses.replace(event, data={**event.data, "seq": seq})
-    try:
-        if not record.append(event):  # False must never be reported as a stored event
-            raise OSError
-    except Exception:
-        if event.kind == "candidate_approval":
-            # Still under the writer gate. An exception alone says nothing about whether the line was written.
+        existed = os.path.lexists(index) or any(os.path.lexists(p) for p in (
+            index.with_name(event.data["session_id"] + policy.SESSION_SUFFIX),
+            index.with_name(event.data["session_id"] + policy.SESSION_ACCOUNTING)))
+    if event.kind == "candidate_approval":
+        # No disk reservation to withdraw: only strict checked absence may discard the in-memory proposal.
+        # Admission precedes the append. Even a later switch-off must retain a stored/unknown position.
+        admit(index)
+        seq = event.data["seq"]
+        if seq == schema.MAX_U:
+            raise SessionRefused("sequence_exhausted")
+        proposed = {**previous_state, "next_seq": seq + 1}
+        event = dataclasses.replace(event, data={**event.data, "seq": seq})
+        try:
+            if not record.run_chain(event.task, event.run).exists():
+                raise RecordUnreadable("the approval run can no longer be read")
+            if not record.append(event):
+                raise OSError
+        except Exception:
             try:
                 _require_approval_absent(record, event)
-                _withdraw_reservation(record, event, previous_state, previous_usage, existed=existed, saved=saved)
             except Exception:
+                try:
+                    write_state(index, proposed, updated, admitted=True)
+                except Exception:
+                    pass  # Publication failure keeps exact old/new bytes; event evidence survives for retry.
                 raise RecordUnreadable("an approval write outcome cannot be established") from None
-            usage.clear()
-            usage.update(previous_usage)
-        raise
-    entries.append({})  # only the cached chain length is needed for another marker in this call
+            raise
+        try:
+            write_state(index, proposed, updated, admitted=True)
+        except Exception:
+            raise RecordUnreadable("the approval state could not be published") from None
+    else:
+        options = {"minimum": event.data["seq"]} if event.data["seq"] > previous_state["next_seq"] else {}
+        seq = reserve_sequence(record, event.data["session_id"], event.task, accounting=updated, **options)
+        if not record.run_chain(event.task, event.run).exists():
+            _withdraw_reservation(record, event, previous_state, previous_usage, existed=existed)
+            raise EventRefused("the run is no longer held")
+        event = dataclasses.replace(event, data={**event.data, "seq": seq})
+        if not record.append(event):
+            raise OSError
+    usage.update(updated)
+    entries.append({})
     return event
 
 
@@ -159,66 +182,22 @@ def _require_approval_absent(record: ProjectRecord, event: Event) -> None:
         _settling.reset(token)
 
 
-def _restore_approval_files(index, accounting, saved: tuple[bytes | None, bytes | None], task: str) -> None:
-    """Under gate and index lock, journal the withdrawal before moving either session file."""
-    token = _restoring.set(_restoring.get() | {index})
-    try:
-        body = begin(index, accounting, saved, task)
-        try:
-            os.replace(index, index.with_name(body["asides"][0]))
-            put(accounting, saved[1], index.with_name(body["asides"][2]))
-            put(index, saved[0], index.with_name(body["asides"][1]))
-            finish(index, accounting, body)
-        except (OSError, RecordUnreadable):
-            # Attempt BOTH peers, regardless of failures. Try prior too if holders block the reservation.
-            if not restore_pair(index, accounting, body, "reserved"):
-                restore_pair(index, accounting, body, "prior")
-            try:
-                finish(index, accounting, body)
-            except (OSError, RecordUnreadable):
-                pass  # Intent and owned stages remain discoverable; the next open must recover before reading.
-            raise
-    finally:
-        _restoring.reset(token)
-
-
 def _withdraw_reservation(record: ProjectRecord, event: Event, state: dict, usage: dict, *,
-                          existed: tuple[bool, bool] = (True, True),
-                          saved: tuple[bytes | None, bytes | None] | None = None) -> None:
-    """Take back this writer's reservation and any prior references to runs already removed."""
-    from g6.harness.workflow.lifecycle import _change_session_files, _remove
+                          existed: bool = True) -> None:
+    """A non-approval reservation whose run disappeared; never recover deleted data from a journal."""
+    from g6.harness.workflow.lifecycle import _remove
 
     session = event.data["session_id"]
     index = session_path(record, session)
-    accounting = index.with_name(session + policy.SESSION_ACCOUNTING)
-    runs = [] if saved is not None else [
-        pair for pair in usage["runs"] if record.run_chain(pair[0], f"{pair[1]:032x}").exists()]
+    runs = [pair for pair in usage["runs"] if record.run_chain(pair[0], f"{pair[1]:032x}").exists()]
     with _locked(index), held(index):
-        paths = [index, index.with_name(index.name + policy.PART),
-                 accounting, accounting.with_name(accounting.name + policy.PART)]
-        if saved is not None:
-            # Clean approval refusal restores the exact pre-reservation files, including a prompt-only binding.
-            _restore_approval_files(index, accounting, saved, event.task)
+        if not existed or not runs and not (record.root / "tasks" / state["current_task"]).is_dir():
+            _remove([index, index.with_name(index.name + policy.PART)])
             return
-        if not any(existed):
-            _change_session_files(paths, preserve_time=False)
-            return
-        if runs:
-            tasks = sorted({pair[0] for pair in runs})
-            current = state.get("current_task")
-            updates = [
-                (accounting, canonical({**usage, "runs": runs}) + "\n"),
-                (index, canonical({**state, "current_task": current if current in tasks else tasks[0]}) + "\n")]
-        elif state.get("current_task") and (record.root / "tasks" / state["current_task"]).is_dir():
-            # A retained task's earlier bare reservations belong to it even without touched-run accounting.
-            updates = [(accounting, canonical({**usage, "runs": []}) + "\n"), (index, canonical(state) + "\n")]
-        else:
-            _change_session_files(paths, preserve_time=False)
-            return
-        missing = [p for p, present in zip((index, accounting), existed, strict=True) if not present]
-        _change_session_files(paths, [(p, text) for p, text in updates if str(p) not in {str(m) for m in missing}],
-                              preserve_time=False)
-        _remove(missing)
+        tasks = sorted({pair[0] for pair in runs})
+        current = state["current_task"]
+        write_state(index, {**state, "current_task": current if not tasks or current in tasks else tasks[0]},
+                    {**usage, "runs": runs})
 
 
 def _limit(record: ProjectRecord, event: Event, events: list[Event], size: int, category: str,
@@ -272,6 +251,7 @@ def append_typed(record: ProjectRecord, task: str, run: str, kind: str, *, sessi
     The caller's result is neither taken nor modified. KeyboardInterrupt/SystemExit retain normal host semantics.
     """
     occurrence, ident, stage = "", "", "validation"
+    cleanup_token = _cleanup_legacy.set(False)
     try:
         if not policy.enabled()[0]:
             return WriteResult("off", missing=(OFF_CODE,))
@@ -325,6 +305,7 @@ def append_typed(record: ProjectRecord, task: str, run: str, kind: str, *, sessi
             if not target:
                 return WriteResult("missing", ident, occurrence, missing=("envelope_invalid",))
             events, actual_bytes = _held(record, session_id, chains)
+            runs.update((e.task, e.run) for e in events)
             for entry in target:
                 if entry["id"] == ident:
                     previous = Event.from_body(entry["body"])
@@ -350,6 +331,11 @@ def append_typed(record: ProjectRecord, task: str, run: str, kind: str, *, sessi
                 stage = "session"
                 state = load_session(record, session_id, task)
             positions = [e.data["seq"] for e in events]
+            # An approval can reach the ledger before state publication (process cut or a Windows reader).
+            # Only valid approval evidence may advance an unpublished position; never replay older state bytes.
+            ahead = [e for e in events if e.data["seq"] >= state["next_seq"]]
+            if ahead and all(e.kind == "candidate_approval" for e in ahead):
+                state = {**state, "next_seq": max(e.data["seq"] for e in ahead) + 1}
             if len(set(positions)) != len(positions) or any(seq >= state["next_seq"] for seq in positions):
                 return WriteResult("missing", ident, occurrence, missing=("session_invalid",))
             # An index ahead of accounting names reserved positions without events, never a dead session.
@@ -405,6 +391,8 @@ def append_typed(record: ProjectRecord, task: str, run: str, kind: str, *, sessi
         code = "session_invalid" if stage == "session" else "envelope_invalid"
     except Exception:  # noqa: BLE001 - telemetry must not change the caller's return value
         code = "internal_error"
+    finally:
+        _cleanup_legacy.reset(cleanup_token)
     return WriteResult("missing", ident, occurrence, missing=(code,))
 
 

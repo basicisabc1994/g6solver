@@ -131,7 +131,8 @@ def write_whole(path: Path, text: str) -> None:
 
 
 def _replace(path: Path, text: str) -> None:
-    _replace_bytes(path, text.encode("utf-8"), mtime=_rewrite_mtime.get())
+    writer = _atomic_state_bytes if path.name.endswith(policy.SESSION_STATE) else _replace_bytes
+    writer(path, text.encode("utf-8"), mtime=_rewrite_mtime.get())
 
 
 def _replace_bytes(path: Path, data: bytes, *, preserve_part: bool = False, mtime: int | None = None) -> None:
@@ -154,6 +155,44 @@ def _replace_bytes(path: Path, data: bytes, *, preserve_part: bool = False, mtim
         os.replace(part, path)
     finally:
         if preserve_part and os.path.lexists(part):
+            part.unlink()
+
+
+def _sync_directory(folder: Path) -> None:
+    """Persist the publication where directory fsync is supported (Windows has no directory fd)."""
+    if os.name == "nt":
+        return
+    import errno
+
+    descriptor = os.open(folder, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+    try:
+        try:
+            os.fsync(descriptor)
+        except OSError as failure:
+            if failure.errno not in (errno.EINVAL, errno.ENOTSUP, errno.EBADF):
+                raise
+    finally:
+        os.close(descriptor)
+
+
+def _atomic_state_bytes(path: Path, data: bytes, *, mtime: int | None = None) -> None:
+    """One publication under the session gate. A stranded temp is never read as committed state."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    part = path.with_name(path.name + policy.PART)
+    if plain(part):
+        part.unlink()
+    try:
+        descriptor = os.open(part, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(descriptor, "wb") as handle:
+            handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())
+        if mtime is not None:
+            os.utime(part, ns=(mtime, mtime))
+        os.replace(part, path)
+        _sync_directory(path.parent)
+    finally:
+        if os.path.lexists(part):
             part.unlink()
 
 

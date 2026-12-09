@@ -27,7 +27,7 @@ from pathlib import Path
 from g6.core.cloud_consent import sha256
 from g6.core.ledger import canonical, digest
 from g6.harness.workflow import policy
-from g6.harness.workflow._session_restore import INTENT, held, owned_paths, read_intent, recover
+from g6.harness.workflow._session_locks import held
 from g6.harness.workflow._store import Chain, RecordLockFailed, RecordOff, RecordUnreadable, admit, plain, write_whole
 from g6.harness.workflow.record import (ANNOTATION_KINDS, TIME_FORMAT, Event, EventRefused, ProjectRecord, event_id,
                                 cleanup_ids, format_time, workflow_source)
@@ -370,70 +370,72 @@ def _session_times(record: ProjectRecord) -> dict[str, list[str]]:
 
 
 def _session_paths(record: ProjectRecord) -> list[tuple[str, Path]]:
-    """One representative per session, preferring its index, then accounting, then a stranded part."""
+    """One representative: published state, legacy index, usage, then an unpublished temp."""
     folder = record.root / policy.SESSIONS
     if _through_link(folder, record.root) or not folder.is_dir():
         return []
     found = {}
-    for path in sorted([*folder.glob("*" + policy.SESSION_SUFFIX),
-                        *folder.glob("*" + policy.SESSION_SUFFIX + policy.PART),
-                        *folder.glob("*" + INTENT), *folder.glob("*.json.withdraw-*")],
-                       key=lambda p: (p.name.endswith(policy.PART), p.name)):
-        name = path.name.split(".withdraw-", 1)[0].removesuffix(INTENT).removesuffix(policy.PART)
-        session = name.removesuffix(policy.SESSION_ACCOUNTING if name.endswith(policy.SESSION_ACCOUNTING)
-                                    else policy.SESSION_SUFFIX)
+    paths = [*folder.glob("*" + policy.SESSION_SUFFIX),
+             *folder.glob("*" + policy.SESSION_SUFFIX + policy.PART)]
+    def rank(path):
+        name = path.name
+        return (name.endswith(policy.PART), 0 if name.endswith(policy.SESSION_STATE) else
+                2 if name.endswith(policy.SESSION_ACCOUNTING) else 1, name)
+    for path in sorted(paths, key=rank):
+        name = path.name.removesuffix(policy.PART)
+        suffix = (policy.SESSION_STATE if name.endswith(policy.SESSION_STATE) else
+                  policy.SESSION_ACCOUNTING if name.endswith(policy.SESSION_ACCOUNTING) else policy.SESSION_SUFFIX)
+        session = name.removesuffix(suffix)
         if _HEX64.fullmatch(session):
             found.setdefault(session, path)
     return sorted(found.items())
 
 
+def _session_files(index: Path, session: str) -> list[Path]:
+    from g6.harness.workflow.session_store import legacy_paths
+
+    # Remove obsolete representations first. If a Windows reader blocks them, keep the authority;
+    # deleting it first could make a leftover legacy pair look like a session from before migration.
+    return [candidate for path in (*legacy_paths(index, session), index)
+            for candidate in (path, path.with_name(path.name + policy.PART))]
+
+
 def _change_session_files(paths: list[Path], replacements: list[tuple[Path, str]] | None = None,
                           *, preserve_time: bool = True) -> int:
-    """Under gate and index lock: restore bytes if any removal or rewrite fails.
+    """Removal never restores bytes. Each retained session is scrubbed with one atomic publication."""
+    from g6.harness.workflow._store import _replace, _rewrite_mtime
+    from g6.harness.workflow.session_store import _discard_legacy
 
-    Deletion passes only readable files; expiry passes the whole pair without decoding any part.
-    """
-    from g6.harness.workflow._store import _replace, _replace_bytes, _rewrite_mtime
-
-    saved = [(path, path.read_bytes(), path.stat().st_mtime_ns) for path in paths if plain(path)]
-    times = {str(path): mtime for path, _, mtime in saved}
-    def clock(path):
-        if preserve_time and str(path) in times:
-            try:
-                os.utime(path, ns=(times[str(path)], times[str(path)]))
-            except OSError:
-                pass  # The file can last longer if the filesystem cannot restore its time.
+    if replacements is None:
+        return _remove(paths)
+    removed = 0
     try:
-        if replacements is None:
-            return _remove(paths)
         for path, text in replacements:
-            # A pre-existing part outside paths could not be read. Never overwrite it while scrubbing its peer.
-            part = path.with_name(path.name + policy.PART)
-            if os.path.lexists(part) and not any(str(part) == str(p) for p in paths):
-                _replace_bytes(path, text.encode("utf-8"), preserve_part=True,
-                               mtime=times.get(str(path)) if preserve_time else None)
-            else:
-                token = _rewrite_mtime.set(times.get(str(path)) if preserve_time else None)
-                try:
-                    _replace(path, text)
-                finally:
-                    _rewrite_mtime.reset(token)
-            clock(path)
-        return _remove([path for path in paths if path.name.endswith(policy.PART)])
-    except OSError:
-        for path, data, mtime in saved:
-            if not plain(path) or path.read_bytes() != data:
-                _replace_bytes(path, data, preserve_part=True, mtime=mtime if preserve_time else None)
-                clock(path)
-        raise _RemovalFailed(0) from None
+            mtime = path.stat().st_mtime_ns if preserve_time and plain(path) else None
+            token = _rewrite_mtime.set(mtime)
+            try:
+                _replace(path, text)
+            finally:
+                _rewrite_mtime.reset(token)
+            session = path.name.removesuffix(policy.SESSION_STATE)
+            removed += _discard_legacy(path, session, strict=True)
+        return removed + _remove([path for path in paths if path.name.endswith(policy.PART)])
+    except OSError as failure:
+        failure.removed = removed + getattr(failure, "removed", 0)
+        raise
 
 
 def _read_session_files(record: ProjectRecord, session: str, index: Path) -> list[tuple[Path, dict]]:
     """Read each committed file and part independently; damage neither binds nor authorises a scrub."""
-    from g6.harness.workflow.session_store import load_accounting, load_session
+    from g6.harness.workflow.session_store import _read_state, _load_accounting, _load_session
 
     readable = []
-    for suffix, loader in ((policy.SESSION_SUFFIX, load_session), (policy.SESSION_ACCOUNTING, load_accounting)):
+    try:
+        if plain(index):
+            readable.append((index, _read_state(index, session)))
+    except (OSError, RecordUnreadable, ValueError, TypeError, RecursionError, MemoryError):
+        return []  # Damage to the authority cannot make obsolete legacy bytes authoritative.
+    for suffix, loader in ((policy.SESSION_SUFFIX, _load_session), (policy.SESSION_ACCOUNTING, _load_accounting)):
         for part in (False, True):
             path = index.with_name(session + suffix + (policy.PART if part else ""))
             try:
@@ -441,6 +443,7 @@ def _read_session_files(record: ProjectRecord, session: str, index: Path) -> lis
                     continue
                 body = (loader(record, session, "0" * 64, part=part) if suffix == policy.SESSION_SUFFIX
                         else loader(record, session, part=part))
+                # Obsolete legacy files authorise cleanup only; never merge them into published state.
                 readable.append((path, body))
             except (OSError, RecordUnreadable, ValueError, TypeError, RecursionError, MemoryError):
                 continue
@@ -448,6 +451,8 @@ def _read_session_files(record: ProjectRecord, session: str, index: Path) -> lis
 
 
 def _names_scope(body: dict, scope: str, ident: str) -> bool:
+    if "index" in body:
+        return _names_scope(body["index"], scope, ident) or _names_scope(body["accounting"], scope, ident)
     return (scope == "task" and body.get("current_task") == ident or any(
         pair[0] == ident if scope == "task" else pair[1] == int(ident, 16) for pair in body.get("runs", [])))
 
@@ -455,18 +460,10 @@ def _names_scope(body: dict, scope: str, ident: str) -> bool:
 def _session_holds(record: ProjectRecord, scope: str, ident: str) -> bool:
     """Only readable session files naming the scope admit a session-only retry."""
     for session, path in _session_paths(record):
-        index = path.with_name(session + policy.SESSION_SUFFIX)
+        index = path.with_name(session + policy.SESSION_STATE)
         try:
             gate = path.with_name(session + policy.SESSION_WRITER)
             with _locked(gate), held(gate), _locked(index), held(index):
-                intent = read_intent(index)
-                if intent is not None:
-                    if scope == "task" and intent["task"] == ident:
-                        return True
-                    for data in (*intent["prior"], *intent["reserved"]):
-                        if data is not None and _names_scope(_decode_json(data.decode("utf-8")), scope, ident):
-                            return True
-                recover(index)
                 if any(_names_scope(body, scope, ident) for _, body in _read_session_files(record, session, index)):
                     return True
         except OSError:
@@ -475,7 +472,7 @@ def _session_holds(record: ProjectRecord, scope: str, ident: str) -> bool:
             if any(_names_scope(body, scope, ident) for _, body in _read_session_files(record, session, index)):
                 return True
         except (RecordUnreadable, ValueError, TypeError, RecursionError, MemoryError):
-            raise _RemovalFailed(0) from None
+            continue  # An unknown session cannot bind an unrelated deletion.
     return False
 
 
@@ -492,10 +489,8 @@ def _delete_sessions(record: ProjectRecord, scope: str, ident: str) -> int:
             raise _RemovalFailed(removed) from None
         for session, path in sessions:
             named = False
-            index = path.with_name(session + policy.SESSION_SUFFIX)
-            usage = index.with_name(session + policy.SESSION_ACCOUNTING)
-            paths = [index, index.with_name(index.name + policy.PART),
-                     usage, usage.with_name(usage.name + policy.PART), *owned_paths(index, record.root / policy.SESSIONS)]
+            index = path.with_name(session + policy.SESSION_STATE)
+            paths = _session_files(index, session)
             acquired = False
             try:
                 gate = path.with_name(session + policy.SESSION_WRITER)
@@ -506,14 +501,32 @@ def _delete_sessions(record: ProjectRecord, scope: str, ident: str) -> int:
                             affected = named = True
                             removed += _remove(paths)
                         continue
-                    recover(index)
-                    # Legacy stranded asides have no journal; remove them under the same gate before a scrub.
-                    removed += _remove(owned_paths(index, record.root / policy.SESSIONS))
                     readable = _read_session_files(record, session, index)
                     if not any(_names_scope(body, scope, ident) for _, body in readable):
                         continue
                     affected = named = True
-                    staying = sorted({tuple(pair) for _, body in readable for pair in body.get("runs", [])
+                    authority = [(p, body) for p, body in readable if "index" in body]
+                    committed = authority or [(p, body) for p, body in readable if not p.name.endswith(policy.PART)]
+                    parts = [p for p, body in readable if p.name.endswith(policy.PART)
+                             and _names_scope(body, scope, ident)]
+                    if committed and not any(_names_scope(body, scope, ident) for _, body in committed):
+                        if authority and any(not p.name.endswith(policy.PART) and "index" not in body
+                                             and _names_scope(body, scope, ident) for p, body in readable):
+                            from g6.harness.workflow.session_store import _discard_legacy
+
+                            removed += _discard_legacy(index, session, strict=True)
+                        removed += _remove(parts)
+                        continue
+                    if authority:
+                        from g6.harness.workflow.session_store import _discard_legacy
+
+                        # Already-published state remains the retry target if an obsolete peer is busy.
+                        removed += _discard_legacy(index, session, strict=True)
+                    # Unreadable/unrelated legacy parts are not deletion authority and remain untouched.
+                    paths = [p for p in paths if not p.name.endswith(policy.PART)
+                             or p.name == index.name + policy.PART or any(str(p) == str(part) for part in parts)]
+                    staying = sorted({tuple(pair) for _, body in (authority or readable)
+                                      for pair in body.get("accounting", body).get("runs", [])
                                       if not (pair[0] == ident if scope == "task" else pair[1] == int(ident, 16))})
                     tasks = sorted({pair[0] for pair in staying})
                     # Only a session with no remaining task needs the project-wide retained-event scan.
@@ -530,27 +543,24 @@ def _delete_sessions(record: ProjectRecord, scope: str, ident: str) -> int:
                         tasks = sorted(getattr(retained, "tasks", {}).get(session, set()))
                         if scope == "task":
                             tasks = [task for task in tasks if task != ident]
-                    paths = [p for p, _ in readable]
                     if not tasks and (retained is None or session not in retained):
                         removed += _change_session_files(paths)
                         continue
-                    updates = []
-                    for candidate, body in readable:
-                        if candidate.name.endswith(policy.PART) or not _names_scope(body, scope, ident):
-                            continue
-                        if "runs" in body:
-                            runs = [pair for pair in body["runs"] if not (
-                                pair[0] == ident if scope == "task" else pair[1] == int(ident, 16))]
-                            updates.append((candidate, canonical({**body, "runs": runs}) + "\n"))
-                        elif scope == "task" and body["current_task"] == ident:
-                            if not tasks:
-                                raise _RemovalFailed(0)
-                            updates.append((candidate, canonical({**body, "current_task": tasks[0]}) + "\n"))
-                    # Only matching parts go; unrelated readable and unreadable parts stay byte-for-byte.
-                    changed = [p for p, body in readable if not p.name.endswith(policy.PART)
-                               or _names_scope(body, scope, ident)]
-                    removed += _change_session_files(changed, updates)
-            except (OSError, RecordUnreadable) as bad:
+                    from g6.harness.workflow.session_store import STATE_SCHEMA, load_pair
+
+                    state, usage = load_pair(record, session, "0" * 64, cleanup=False)
+                    runs = [pair for pair in usage["runs"] if not (
+                        pair[0] == ident if scope == "task" else pair[1] == int(ident, 16))]
+                    if scope == "task" and state["current_task"] == ident:
+                        if not tasks:
+                            raise _RemovalFailed(0)
+                        state = {**state, "current_task": tasks[0]}
+                    document = dict(schema=STATE_SCHEMA, version=1, index=state,
+                                    accounting={**usage, "runs": runs})
+                    # Publication replaces the entire state, then obsolete legacy peers are removed last.
+                    removed += _change_session_files(paths, [(index, canonical(document) + "\n")])
+
+            except (OSError, RecordUnreadable, ValueError, TypeError) as bad:
                 removed += getattr(bad, "removed", 0)
                 if scope == "project" and not acquired and isinstance(bad, OSError) and not isinstance(bad, TimeoutError):
                     # An unopenable lock cannot be held by a writer. Remove damage without reading it.
@@ -560,7 +570,7 @@ def _delete_sessions(record: ProjectRecord, scope: str, ident: str) -> int:
                         continue
                     except OSError as failure:
                         removed += getattr(failure, "removed", 0)
-                if named or scope == "project" or any(os.path.lexists(p) for p in owned_paths(index, record.root / policy.SESSIONS)) or any(
+                if named or scope == "project" or any(
                         _names_scope(body, scope, ident) for _, body in _read_session_files(record, session, index)):
                     failed = True
         if failed:
@@ -579,7 +589,7 @@ def _expire_sessions(record: ProjectRecord, moment: datetime, before: dict[str, 
     removed = 0
     for session, path in _session_paths(record):
         try:
-            index = path.with_name(session + policy.SESSION_SUFFIX)
+            index = path.with_name(session + policy.SESSION_STATE)
             gate = path.with_name(session + policy.SESSION_WRITER)
             with _locked(gate), held(gate), _locked(index), held(index):
                 index_time = datetime.fromtimestamp(path.stat().st_mtime, UTC)
@@ -591,11 +601,9 @@ def _expire_sessions(record: ProjectRecord, moment: datetime, before: dict[str, 
                 newest = (max(datetime.strptime(at, TIME_FORMAT).replace(tzinfo=UTC) for at in times)
                           if times else index_time)
                 if (moment - newest).total_seconds() > policy.RETENTION_DAYS["sessions"] * 86400:
-                    usage = index.with_name(session + policy.SESSION_ACCOUNTING)
-                    removed += _change_session_files([index, index.with_name(index.name + policy.PART),
-                                                     usage, usage.with_name(usage.name + policy.PART),
-                                                     *owned_paths(index, record.root / policy.SESSIONS)])
-        except (OSError, RecordUnreadable, ValueError, TypeError):
+                    removed += _change_session_files(_session_files(index, session))
+        except (OSError, RecordUnreadable, ValueError, TypeError) as failure:
+            removed += getattr(failure, "removed", 0)
             continue
     return removed
 

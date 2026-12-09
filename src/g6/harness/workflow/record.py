@@ -380,6 +380,34 @@ class ProjectRecord:
                      if event.kind == "candidate_approval" and event.data.get("result") == "approved"
                      and event.data.get("approval_sha256") == receipt)
 
+    def session_approval_runs(self, session_id: str) -> tuple[tuple[str, str], ...]:
+        """Existing receipt locators discover an approval cut before state publication.
+
+        A locator is only a hint. The caller checks the actual chain before using any position.
+        Unrelated or damaged locators do not widen this session's read scope.
+        """
+        from g6.core.decoder_limits import json_value
+
+        folder = state_path("improvement", "record_approvals")
+        try:
+            paths = tuple(folder.glob("*.json"))
+        except OSError:
+            return ()
+        found = set()
+        for path in paths:
+            try:
+                if plain_file(path).st_size > 4 * 1024 * 1024:
+                    continue
+                stored = json_value(path.read_bytes())
+                locator = stored.get("projects", {}).get(self.project, {})
+                if (locator.get("session") == session_id and locator.get("project") == self.project
+                        and isinstance(locator.get("task"), str) and _HEX64.fullmatch(locator["task"])
+                        and isinstance(locator.get("run"), str) and _HEX32.fullmatch(locator["run"])):
+                    found.add((locator["task"], locator["run"]))
+            except (OSError, ValueError, TypeError, AttributeError, RecursionError, MemoryError):
+                continue
+        return tuple(sorted(found))
+
     def _approval_scan(self, *, task: str) -> tuple[Event, ...]:
         """One checked scan of approval history, including the required destination.
 
@@ -515,6 +543,10 @@ class ProjectRecord:
             if found:
                 raise ApprovalExists()
             locator = dict(project=self.project, task=event.task, run=event.run)
+            session = event.data.get("session_id")
+            if type(event.data.get("w_version")) is int and event.data["w_version"] == 1 and isinstance(session, str) \
+                    and _HEX64.fullmatch(session):
+                locator["session"] = session
             locators[self.project] = locator
             write_whole(path, canonical({"projects": locators}))
             written = self._write(chain, event)

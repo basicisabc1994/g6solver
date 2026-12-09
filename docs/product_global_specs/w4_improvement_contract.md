@@ -130,13 +130,29 @@ the same (project, receipt) still refuses with `G6_E_WORKFLOW_APPROVAL_EXISTS`. 
 its sequence and accounting reservation is withdrawn only when a checked, readable run under the session
 writer gate proves that its canonical event body is absent. A same-id event with different bytes is a conflict,
 not evidence that this writer's event was stored. A clean refusal, including a busy or failed receipt lock,
-restores the exact pre-reservation index and accounting bytes, including the bound current task. Every restore
-step runs under a synced exclusive restore-intent journal containing the prior and reserved byte digests and
-owned aside names. Failed restores attempt each rollback independently and report `missing` / `record_unreadable`.
-The next session read, typed write or close recovers an exact whole prior or reserved pair; while recovery or
-cleanup remains blocked, session readers report unknown (`record_unreadable`). The marker is removed last.
-Task deletion and session expiry discover and remove the journal and its owned asides. A stored
-event, an off record, or any unknown read retains the reservation and reports `missing` / `record_unreadable`.
+leaves the exact prior session bytes untouched, including the bound current task. The proposal is computed in
+memory, so a checked refusal performs no session write. A stored event, an off record, or any unknown read
+retains the proposed position and reports `missing` / `record_unreadable` when the append outcome is uncertain.
+
+Sessions use `<session>.state.json`, a `workflow_session_state_v1` JSON document with integer `version: 1`,
+`index` (the five `workflow_session_v1` fields, including `next_seq` and `current_task`) and `accounting`
+(the `workflow_session_usage_v1` counters and run identities). Under the session writer gate, publication writes
+a temp beside this file, flushes and fsyncs it, performs exactly one `os.replace` onto the state file, then fsyncs
+the directory where supported. Only the replace publishes state. A cut leaves the exact old or new document;
+an unpublished temp is never read as state. Ordinary failures remove the temp. There is no aside, restore marker,
+intent journal or rollback stage.
+
+If no state file exists, the legacy `<session>.json` and `<session>.usage.json` pair retains its existing decoding
+rules. The first successful write publishes the single state file, then removes the legacy pair last. A present
+state file is always authoritative, including when legacy removal was interrupted; a valid open retries that
+cleanup. Readers never combine representations or fall back from a damaged state file. Damage is unknown for
+that session alone, with `G6_E_WORKFLOW_RECORD_UNREADABLE` (`missing` / `record_unreadable` for typed writes).
+Task/run deletion, expiry and project deletion remove the state file and any legacy peers. Whole-session removal
+deletes obsolete legacy peers before the state file, so a blocked peer cannot expose an older pair after partial
+deletion. Removal never restores deleted bytes. No leftover temp or obsolete journal can rewind a session or undo partial deletion. An approval
+may reach the ledger before state publication; a later typed writer advances from checked approval events in
+its held run set, never from recovery files. A reader blocking publication on Windows leaves the old state whole
+and reports unknown; the ledger event preserves the approval for a later writer.
 Invalid receipts refused during event construction also carry `field_type`, before any store access.
 A closed original session cannot strand an unused receipt or block another project's approval. A crash after
 the event but before its approval row reuses that event on retry. A missing or off
