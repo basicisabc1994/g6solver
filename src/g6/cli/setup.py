@@ -238,7 +238,8 @@ def _statusline_record(target):
 
 
 def _statusline_files(target):
-    return (target.parent / ".g6-statusline-backup.json", target.parent / ".g6-statusline-journal.json")
+    record, _ = _statusline_record(target)
+    return record.with_suffix(".backup.json"), record.with_suffix(".journal.json")
 
 
 def _statusline_receipt(target):

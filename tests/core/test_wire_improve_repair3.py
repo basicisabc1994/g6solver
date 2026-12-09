@@ -2,6 +2,7 @@
 """Final wire repair: settings transactions, activation credit and bounded MCP refusals."""
 import argparse
 import asyncio
+import hashlib
 import json
 import os
 import subprocess
@@ -88,10 +89,59 @@ class ProcessDied(BaseException):
     pass
 
 
+@pytest.mark.parametrize("boundary", ["installed", "prepared", "settings"])
+def test_transaction_state_stays_in_g6_home_through_recovery_and_removal(monkeypatch, boundary):
+    target, original = settings()
+    key = hashlib.sha256(os.path.normcase(str(target.resolve())).encode("utf-8")).hexdigest()
+    state = Path(os.environ["G6_HOME"]) / "setup" / "statusline"
+    backup = state / f"{key}.backup.json"
+    journal = state / f"{key}.journal.json"
+    record = state / f"{key}.json"
+    ordinary = setup.os.replace
+
+    def die_after(source, destination):
+        destination = Path(destination)
+        ordinary(source, destination)
+        if ((boundary == "settings" and destination == target)
+                or (boundary == "prepared" and destination == journal
+                    and read(destination)["state"] == "prepared")):
+            raise ProcessDied()
+
+    if boundary == "installed":
+        install()
+    else:
+        with monkeypatch.context() as patch:
+            patch.setattr(setup.os, "replace", die_after)
+            with pytest.raises(ProcessDied):
+                install()
+    assert {path.name for path in target.parent.iterdir()} == {"settings.json"}
+    assert read(backup) == original
+    assert read(journal)["state"] == {"settings": "ready"}.get(boundary, boundary)
+    assert read(journal)["settings"] == os.path.normcase(str(target.resolve()))
+
+    parser = argparse.ArgumentParser()
+    setup.add_arguments(parser)
+    setup.statusline(parser.parse_args([]), lambda _: "n", lambda _: None)
+    assert {path.name for path in target.parent.iterdir()} == {"settings.json"}
+    if boundary == "prepared":
+        assert read(target) == original
+        assert not journal.exists()
+        assert not record.exists()
+        install()
+    assert read(journal)["state"] == "installed"
+    assert read(record)["original"] == original["statusLine"]
+    assert setup.remove_statusline(lambda _: None) == 0
+    assert read(target) == original
+    assert {path.name for path in target.parent.iterdir()} == {"settings.json"}
+    assert not any(path.exists() for path in (backup, journal, record))
+
+
 @pytest.mark.parametrize("boundary", ["backup", "prepared", "ready", "settings", "receipt", "installed"])
 def test_next_setup_recovers_each_transaction_boundary(monkeypatch, boundary):
     target, original = settings()
     record = setup._statusline_record(target)[0]
+    backup = record.with_suffix(".backup.json")
+    journal = record.with_suffix(".journal.json")
     ordinary = setup.os.replace
     hit = []
 
@@ -100,8 +150,8 @@ def test_next_setup_recovers_each_transaction_boundary(monkeypatch, boundary):
         ordinary(source, destination)
         match = ((boundary == "settings" and destination == target)
                  or (boundary == "receipt" and destination == record)
-                 or (boundary == "backup" and destination.name == ".g6-statusline-backup.json"))
-        if destination.name == ".g6-statusline-journal.json":
+                 or (boundary == "backup" and destination == backup))
+        if destination == journal:
             match = read(destination).get("state") == boundary
         if match:
             hit.append(boundary)
@@ -158,7 +208,7 @@ def test_failed_rollback_reports_installed_wrapper_and_backup(monkeypatch):
     assert "g6._allowance.statusline" in read(target)["statusLine"]["command"]
     assert "nothing was installed" not in said
     assert "rollback failed" in said.lower()
-    backup = target.parent / ".g6-statusline-backup.json"
+    backup = record.with_suffix(".backup.json")
     assert str(backup) in said
     assert read(backup) == original
     install()
