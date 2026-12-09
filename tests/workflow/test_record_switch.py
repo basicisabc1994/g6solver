@@ -149,6 +149,9 @@ WRITERS = {
     ("typed_writer", "append_typed"): "admitted",   # the one typed writer: the switch, then its two locks
     ("typed_writer", "_append"): "read",            # reached only after append_typed's switch: the index lock, to read
     ("typed_writer", "_withdraw_reservation"): "removal",   # the writer takes back a reservation for a run that went
+    # LEAD NOTE 2026-12-09 (w4c fu3 r2 correction): a refused approval's session pair put back whole, or the reserved
+    # pair kept; it adds no entry and, like _withdraw_reservation, works with the record off.
+    ("typed_writer", "_restore_approval_files"): "removal",
     ("_store", "Chain.keep"): "removal",
     ("lifecycle", "_remove"): "removal",
     ("lifecycle", "_strip"): "removal",
