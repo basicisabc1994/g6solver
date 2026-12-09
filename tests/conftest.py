@@ -49,6 +49,12 @@ def isolated_codex_home(monkeypatch, tmp_path_factory):
 
 
 @pytest.fixture(autouse=True)
+def isolated_claude_config_dir(monkeypatch, tmp_path_factory):
+    """Setup reads and writes settings.json; give every test an empty Claude Code config directory."""
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path_factory.mktemp("claude-config")))
+
+
+@pytest.fixture(autouse=True)
 def isolated_proxy_environment(monkeypatch):
     """Offline fakes have explicit routes; ambient machine proxies are not test inputs.
 
