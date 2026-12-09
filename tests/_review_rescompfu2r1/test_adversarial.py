@@ -364,7 +364,8 @@ def test_note_allocation_fault_does_not_replace_original(listed, monkeypatch, do
 
 @pytest.mark.parametrize("door", ["python", "mcp"])
 @pytest.mark.parametrize("op", OPS)
-@pytest.mark.parametrize("spelling", ["forward", "mixed", "dot", "space", "literal-tilde", "literal-env"])
+@pytest.mark.parametrize("spelling", ["forward", "mixed", "dot", "space", "literal-tilde", "literal-env",
+                                      "case", "extended"])
 def test_local_home_spellings_stay_local(listed, monkeypatch, door, op, spelling):
     """Actual local aliases/literal names, with every write inside this fixture."""
     from g6.research import component
@@ -382,6 +383,14 @@ def test_local_home_spellings_stay_local(listed, monkeypatch, door, op, spelling
         raw += "\\~"
     elif spelling == "literal-env":
         raw += "\\%USERPROFILE%"
+    elif spelling == "case":
+        # LEAD NOTE 2026-12-09 (rescomp-fu2 repair 2, F7 dot/space): added accept node; an
+        # ordinary case variant of a local home stays accepted with exactly one allocation.
+        raw = raw.swapcase()
+    elif spelling == "extended":
+        # LEAD NOTE 2026-12-09 (rescomp-fu2 repair 2, F7 dot/space): added accept node; a
+        # local extended \\?\X:\ home stays accepted with exactly one allocation.
+        raw = "\\\\?\\" + raw
     monkeypatch.setenv("G6_HOME", raw)
     allocations = []
     real_mkstemp = component.tempfile.mkstemp
@@ -394,6 +403,17 @@ def test_local_home_spellings_stay_local(listed, monkeypatch, door, op, spelling
 
     monkeypatch.setattr(component.tempfile, "mkstemp", allocate)
     reply = invoke(door, op)
+    if spelling in ("dot", "space"):
+        # LEAD NOTE 2026-12-09 (rescomp-fu2 repair 2, F7 dot/space): restated from "one allocation,
+        # no storage refusal" to refusal. Windows silently strips a trailing dot or space, so the
+        # folder used is not the one named (same policy as wire-learn): zero allocations, the
+        # masked stable storage refusal, and nothing written under the named or stripped home.
+        assert allocations == [], reply
+        storage_refusal(reply)
+        text = json.dumps(reply)
+        assert listed.parent.name not in text and str(listed) not in text, reply
+        assert not list(listed.rglob("*")), list(listed.rglob("*"))
+        return
     assert len(allocations) == 1, reply
     for part in (reply, reply["result"]):
         message = str((part.get("warning_card") or {}).get("message", ""))
