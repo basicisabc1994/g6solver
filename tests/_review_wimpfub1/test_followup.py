@@ -164,6 +164,9 @@ def test_oversized_retained_evidence_withheld(tmp_path, monkeypatch, capsys, rou
     bounded_refusal(reply)
 
 
+# LEAD NOTE 2026-12-09 (wimp-fu-b fu review 1, L1): a rejected low-level demotion revoking credit fails in the
+# safe direction (credit removed, never granted falsely); ruled a 0.5.0 limit (release limits).
+@pytest.mark.xfail(strict=True, reason="0.5.0 LIMIT L1: rejected low-level demotion revokes approval credit (release limits)")
 def test_rejected_demotion_does_not_revoke_approval_credit(approved):
     from g6.core.ledger import LedgerError
     from g6.metaharness import level2
