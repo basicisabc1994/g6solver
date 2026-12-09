@@ -71,6 +71,30 @@ class RecordLockFailed(RecordUnreadable):
     """An opened chain lock timed out; existing readers retain their closed unreadable interface."""
 
 
+class _RequiredLedgerPath(type(Path())):
+    """A positively observed settlement path: a failed stat must never mean absence."""
+
+    def exists(self) -> bool:
+        self.stat()
+        return True
+
+
+class _SettlementLedger(ChainLedger):
+    """Keep the core loader, but propagate failed existence checks throughout its read.
+
+    The property adapts the path after the core constructor normalizes it with Path().
+    Its later stat and read still propagate disappearance, closing the check/read race.
+    """
+
+    @property
+    def _path(self) -> Path | None:
+        return self._required_path
+
+    @_path.setter
+    def _path(self, path: Path | None) -> None:
+        self._required_path = _RequiredLedgerPath(path) if path is not None else None
+
+
 def plain(path: Path) -> bool:
     """Whether ``path`` holds a plain file; False when nothing is there; ``RecordUnreadable`` for anything else."""
     if not (_present(path) if _settling.get() else os.path.lexists(path)):
@@ -208,7 +232,8 @@ class Chain:
             except (RecordUnreadable, LedgerError, OSError, UnicodeError, RecursionError, MemoryError):
                 pass  # An uncommitted or invalid stage is not authority for the chain.
         try:
-            ledger = ChainLedger(self.path, validate=self._validate, require_exists=_settling.get())
+            ledger_type = _SettlementLedger if _settling.get() else ChainLedger
+            ledger = ledger_type(self.path, validate=self._validate)
         except (LedgerError, OSError, UnicodeError, RecursionError, MemoryError) as exc:
             if isinstance(exc, (RecursionError, MemoryError)):
                 exc = ValueError("a JSON record exceeds decoder limits")
