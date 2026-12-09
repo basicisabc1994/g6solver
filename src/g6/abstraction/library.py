@@ -28,6 +28,9 @@ import json
 import os
 import threading
 import time
+import uuid
+from contextlib import contextmanager
+from copy import deepcopy
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -44,6 +47,42 @@ TOP_STATUS = "checked"  # the module's own top status; state files from before t
 
 class SupersededEvidenceError(ValueError):
     """The successor read by an operation changed before publication."""
+
+
+@contextmanager
+def _state_lock(path: str):
+    """One stable sibling lock serializes the disk CAS across server instances.
+
+    Keep the regular lock file: unlinking it would let another writer lock a
+    different inode. Contention fails closed rather than waiting indefinitely.
+    """
+    with open(path + ".lock", "a+b") as handle:
+        if os.name == "nt":
+            import msvcrt
+            handle.seek(0, os.SEEK_END)
+            if not handle.tell():
+                handle.write(b"\0")
+                handle.flush()
+            handle.seek(0)
+            try:
+                msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+            except OSError as exc:
+                raise SupersededEvidenceError("Saved library is busy; reload before retrying.") from exc
+            try:
+                yield
+            finally:
+                handle.seek(0)
+                msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+            try:
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError as exc:
+                raise SupersededEvidenceError("Saved library is busy; reload before retrying.") from exc
+            try:
+                yield
+            finally:
+                fcntl.flock(handle, fcntl.LOCK_UN)
 
 
 @dataclass
@@ -81,6 +120,16 @@ class LibraryEntry:
         return (len(domain.records) - self.trace_len) / self.trace_len
 
 
+@dataclass
+class PreparedEvaluation:
+    """Private evaluation state, with the exact domain and revision it read."""
+
+    entry: LibraryEntry
+    library: Library
+    domain: ConcreteDomain
+    generation: int
+
+
 class Library:
     def __init__(self, mu: float = 0.5, kappa: float = 0.5,
                  k_permutations: int = 12) -> None:
@@ -95,6 +144,10 @@ class Library:
         # between evaluation and reply (notably autosave) may revalidate an entry.
         self._lock = threading.RLock()
         self._generation = 0
+        # Trace-only commits may precede evaluation's first read. Lineage and
+        # domain replacement must still match the operation's initial snapshot.
+        self._structure_generation = 0
+        self._saved_generations: dict[str, int] = {}
         # Entries restored from a state file. Their status and evidence were read, not
         # re-established, so they never authorise pruning (audit 001, F-03); `revalidate`
         # re-evaluates the spec and produces a fresh, trusted entry.
@@ -103,6 +156,16 @@ class Library:
     def _next_id(self, kind: str) -> str:
         self._counter += 1
         return f"{kind}-{self._counter:03d}"
+
+    def fork(self) -> Library:
+        """Copy mutable publication state, never locks or instance callbacks."""
+        with self._lock:
+            staged = Library(self.mu, self.kappa, self.k_permutations)
+            for name in ("entries", "_counter", "_evals_per_domain", "invalid_specs",
+                         "loaded_unverified", "_generation", "_structure_generation",
+                         "_saved_generations"):
+                setattr(staged, name, deepcopy(getattr(self, name)))
+            return staged
 
     # ------------------------------------------------------------------ #
     @staticmethod
@@ -114,8 +177,15 @@ class Library:
                  budget: int | None = None, parent: str | None = None,
                  notes: str = "", force: bool = False,
                  supersedes: str | None = None,
-                 expected_successor: str | None = None) -> LibraryEntry:
+                 expected_successor: str | None = None,
+                 publish: bool = True) -> LibraryEntry | PreparedEvaluation:
         with self._lock:
+            if not publish:
+                staged = self.fork()
+                snapshot = deepcopy(domain)
+                entry = staged._evaluate(abstraction, snapshot, budget, parent, notes,
+                                         force, supersedes, expected_successor)
+                return PreparedEvaluation(entry, staged, snapshot, self._generation)
             return self._evaluate(abstraction, domain, budget, parent, notes, force,
                                   supersedes, expected_successor)
 
@@ -187,6 +257,7 @@ class Library:
             # the frontier, not the graveyard. Provenance is kept.
             self.entries[supersedes].superseded_by = entry.entry_id
         self._generation += 1
+        self._structure_generation += 1
         return entry
 
     # ------------------------------------------------------------------ #
@@ -235,6 +306,7 @@ class Library:
     def to_state(self, domains: dict[str, ConcreteDomain]) -> dict[str, Any]:
         return {
             "version": 1,
+            "generation": 0,  # save() assigns the path's next durable generation
             "library": {
                 "mu": self.mu, "kappa": self.kappa,
                 "k_permutations": self.k_permutations,
@@ -257,17 +329,37 @@ class Library:
         }
 
     def save(self, path: str, domains: dict[str, ConcreteDomain]) -> None:
-        """Atomic write: serialise to a sibling temp file, then rename.
-        A crash mid-write leaves the previous state intact instead of a
-        truncated JSON file."""
-        tmp = f"{path}.tmp.{os.getpid()}"
-        with open(tmp, "w") as fh:
-            json.dump(self.to_state(domains), fh)
-        os.replace(tmp, path)
+        """Compare-and-set durable lineage, then atomically replace its JSON.
+
+        A writer must have loaded or saved the current generation at this path.
+        The lock covers both the comparison and rename, including across processes.
+        """
+        path = os.path.normcase(os.path.realpath(path))
+        with self._lock, _state_lock(path):
+            current = None
+            if os.path.exists(path):
+                with open(path, encoding="utf-8") as fh:
+                    current = _decode_json(fh.read()).get("generation", 0)
+                if type(current) is not int or current < 0:
+                    raise ValueError("invalid saved library generation")
+            if current != self._saved_generations.get(path):
+                raise SupersededEvidenceError("Saved library changed; reload before retrying.")
+            generation = (current or 0) + 1
+            state = self.to_state(domains)
+            state["generation"] = generation
+            tmp = f"{path}.tmp.{uuid.uuid4().hex}"
+            try:
+                with open(tmp, "x", encoding="utf-8", newline="\n") as fh:
+                    json.dump(state, fh)
+                os.replace(tmp, path)
+                self._saved_generations[path] = generation
+            finally:
+                if os.path.exists(tmp):
+                    os.unlink(tmp)
 
     @classmethod
     def load(cls, path: str) -> tuple["Library", dict[str, ConcreteDomain]]:
-        with open(path) as fh:
+        with open(path, encoding="utf-8") as fh:
             try:
                 state = _decode_json(fh.read())
             except (RecursionError, MemoryError):
@@ -278,6 +370,10 @@ class Library:
         lib_s = state["library"]
         lib = cls(mu=lib_s["mu"], kappa=lib_s["kappa"],
                   k_permutations=lib_s.get("k_permutations", 12))
+        generation = state.get("generation", 0)
+        if type(generation) is not int or generation < 0:
+            raise ValueError("invalid saved library generation")
+        lib._saved_generations[os.path.normcase(os.path.realpath(path))] = generation
         lib._counter = lib_s["counter"]
         lib._evals_per_domain = dict(lib_s.get("evals_per_domain", {}))
         for ed in lib_s["entries"]:
