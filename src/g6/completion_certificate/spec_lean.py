@@ -22,10 +22,29 @@ private protected register_option scoped section set_option structure syntax the
 unsafe variable variables where include omit termination_by decreasing_by implemented_by
 by_elab run_tac run_elab quote do sorry admit""".split())
 _HEADER = re.compile(rf"(?:(private) )?(def|theorem) ({_NAME})(?:\.\{{[A-Za-z0-9_, ]+\}})?(?= |:)(.*)")
+_PREDICATE_TYPES = frozenset({"Nat", "Int", "String", "Bool", "Prop"})
 
 
 def _refuse(what: str) -> None:
     raise ValueError(f"G6_E_CERTIFICATE_LAYOUT: generation spec refused: {what}")
+
+
+def world_predicates(value: object, reserved: set[str]) -> None:
+    """Closed-schema opaque predicates; only built-in argument types, no Lean text."""
+    if not isinstance(value, list):
+        _refuse("world_predicates must be a list")
+    names = set()
+    for item in value:
+        if not isinstance(item, dict) or set(item) != {"name", "args"}:
+            _refuse("world predicate must have exactly name and args")
+        name, args = item["name"], item["args"]
+        if not isinstance(name, str) or re.fullmatch(_NAME, name) is None or name in _FORBIDDEN:
+            _refuse("world predicate identifier")
+        if name in reserved or name == "Obl" or name.startswith(("tier", "r_", "ev_")) or name in names:
+            _refuse(f"reserved or repeated world predicate {name}")
+        if not isinstance(args, list) or any(not isinstance(arg, str) or arg not in _PREDICATE_TYPES for arg in args):
+            _refuse("world predicate args must be a list of Nat, Int, String, Bool or Prop")
+        names.add(name)
 
 
 def expression(text: str, *, empty: bool = False) -> None:

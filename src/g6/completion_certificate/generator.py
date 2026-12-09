@@ -1,7 +1,8 @@
 """Write ``Certificate.lean`` from a generation spec: every byte except the model-written proof regions is generated.
 
 The spec is a JSON-able dict (``namespace``, ``obligations``, ``world``, ``receipts``, ``helpers``, ``models``,
-``evidence``, ``open``, ``policy``, ``tier``, ``tier_proof``; optional boolean ``native_decide``) assembled by G6
+``evidence``, ``open``, ``policy``, ``tier``, ``tier_proof``; optional ``world_predicates`` list and boolean
+``native_decide``) assembled by G6
 from the contract and inventory, never by a model. The checker regenerates the source from the same spec and the
 submitted regions and compares bytes.
 """
@@ -14,7 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from g6.completion_certificate.canonical import canonical_json, strict_utf8
-from g6.completion_certificate.spec_lean import expression, fragments
+from g6.completion_certificate.spec_lean import expression, fragments, world_predicates
 
 PRELUDE = Path(__file__).parent / "lean" / "Prelude.lean"
 STRENGTHS = ("assumed", "opinion", "judged", "tested", "bounded", "proved")
@@ -63,7 +64,7 @@ def _spec(spec: Any) -> None:
     for field in ("world", "helpers", "policy"):
         if isinstance(spec.get(field), list):
             fragments(spec[field], {"Obl", "certificate"})
-    _closed({k: v for k, v in spec.items() if k != "native_decide"},
+    _closed({k: v for k, v in spec.items() if k not in {"native_decide", "world_predicates"}},
             {"namespace", "obligations", "world", "receipts", "helpers", "models", "evidence", "open",
              "policy", "tier", "tier_proof"}, "spec")
     _check(type(spec.get("native_decide", False)) is bool, "native_decide must be a boolean")
@@ -109,6 +110,7 @@ def _spec(spec: Any) -> None:
     for field in ("world", "helpers", "policy"):
         declared = fragments(spec[field], reserved)
         reserved.update(declared)
+    world_predicates(spec.get("world_predicates", []), reserved)
     for field, key in (("obligations", "claim"), ("receipts", "proposition"), ("models", "type"),
                        ("evidence", "term")):
         for item in spec[field]:
@@ -136,6 +138,8 @@ def generate(spec: dict[str, Any], nonce: str) -> bytes:
     evidence, opened, tier = spec["evidence"], spec["open"], spec["tier"]
     lines = [f"namespace {ns}", "open G6.Cert", "inductive Obl where", "  | " + " | ".join(names),
              "  deriving DecidableEq, Repr"]
+    lines += [f"opaque {p['name']} : " + " → ".join([*p["args"], "Prop"])
+              for p in spec.get("world_predicates", [])]
     lines += [_line(w, "world line") for w in spec["world"]]
     lines += ["def Obl.claim : Obl → Prop", *_arms(names, claims)]
     for receipt in spec["receipts"]:
