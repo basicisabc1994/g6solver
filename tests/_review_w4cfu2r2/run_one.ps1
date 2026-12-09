@@ -1,11 +1,12 @@
-﻿# One isolated review run: fresh CLAUDE_CONFIG_DIR, CODEX_HOME, G6_HOME, TMP and TEMP; missing host programs;
+# One isolated review run: fresh CLAUDE_CONFIG_DIR, CODEX_HOME, G6_HOME, TMP and TEMP; missing host programs;
 # no model; one test file; a hard 300 s wall-clock limit.
 #   powershell -NoProfile -File tests/_review_w4cfu2r2/run_one.ps1 -Rev 01b017b6 -Target probes [-Bt <scratch>] [-Extra "-k name"]
+# LEAD NOTE 2026-12-09 (w4c fu3, no local paths): defaults come from TEMP and $PSScriptRoot; set G6_REVIEW_PYTHON to choose the interpreter.
 param(
     [Parameter(Mandatory = $true)][string]$Rev,
     [string]$Target = "probes",
-    [string]$Bt = "C:\Users\drdan\.claude\jobs\34e713ef\tmp\opsq\bt\rv2_w4cfu2",
-    [string]$Python = "C:\Users\drdan\Desktop\mvp_v1\.claude\worktrees\oss-continue\.claude\worktrees\g6-launch-wx\.venv\Scripts\python.exe",
+    [string]$Bt = (Join-Path ([System.IO.Path]::GetTempPath()) "rv2_w4cfu2"),
+    [string]$Python = $(if ($env:G6_REVIEW_PYTHON) { $env:G6_REVIEW_PYTHON } else { Join-Path $PSScriptRoot "..\..\.venv\Scripts\python.exe" }),
     [string]$Extra = "",
     [int]$Seconds = 300
 )
