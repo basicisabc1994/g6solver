@@ -97,13 +97,24 @@ def test_started_worker_cleanup_error_keeps_spent_slot(tmp_path, sink, monkeypat
     respondent = ObservedRespondent(qt.Reply("not_stated"))
     qt.mount(respondent)
     original_unlink = Path.unlink
+    # LEAD NOTE 2026-12-09 (w2b fu2 review 1, mis-injection): the fault was armed from the first status read,
+    # before startup, so the dispatch was cap-refused and never reached cleanup. Arm it only once the worker
+    # thread has started, so it hits the started worker's backup cleanup. Assertions unchanged.
+    worker_started = threading.Event()
+    original_start = threading.Thread.start
+
+    def start(worker):
+        result = original_start(worker)
+        worker_started.set()
+        return result
 
     def unlink(path, *args, **kwargs):
-        if path == slot.with_name(slot.name + "." + suffix):
+        if path == slot.with_name(slot.name + "." + suffix) and worker_started.is_set():
             raise OSError("accepted worker backup cleanup failed")
         return original_unlink(path, *args, **kwargs)
 
     with monkeypatch.context() as faults:
+        faults.setattr(threading.Thread, "start", start)
         faults.setattr(Path, "unlink", unlink)
         with pytest.raises(OSError):
             send(sink[0], tmp_path)
