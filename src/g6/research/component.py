@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 import tempfile
 from collections.abc import Callable, Iterator, Mapping
@@ -172,16 +173,49 @@ def _validate_params(d: ResearchInput) -> None:
                 raise _Refused(INPUT_INVALID, "an 'in' guard condition's value must be a list")
 
 
+_STORAGE_PREFIX = "research scratch storage refused: "
+_STORAGE_FALLBACK = _STORAGE_PREFIX + "the file system refused a scratch operation"
+_WITHHELD = "[withheld: possible private path]"
+# Conservatively include relative paths and drive-relative names. A separator
+# may be ordinary prose; withholding that field is safer than exposing a tail.
+_PATH_TEXT = re.compile(r"[\\/]|(?<!\w)[A-Za-z]:")
+
+
+def _outbound(value: Any) -> Any:
+    """The single privacy pass at the envelope exit, including nested keys.
+
+    The shared masker deliberately keeps tails below a masked root. Withhold
+    the whole field if path syntax remains. Home/temp lookup failures must not
+    break the envelope: path-free text can stay, possible paths cannot.
+    """
+    from g6.context.redact import mask_paths
+
+    if isinstance(value, str):
+        fallback = _STORAGE_FALLBACK if value.startswith(_STORAGE_PREFIX) else _WITHHELD
+        try:
+            masked = mask_paths(value)
+        except (OSError, ValueError, RuntimeError):
+            return fallback if value.startswith(_STORAGE_PREFIX) or _PATH_TEXT.search(value) else value
+        return fallback if _PATH_TEXT.search(masked) else masked
+    if isinstance(value, Mapping):
+        return {_outbound(key): _outbound(child) for key, child in value.items()}
+    if isinstance(value, list):
+        return [_outbound(child) for child in value]
+    if isinstance(value, tuple):
+        return tuple(_outbound(child) for child in value)
+    return value
+
+
 def _answer(op: str, d: ResearchInput, *, code: str = "", reason: str = "", **fields: Any) -> dict[str, Any]:
     """An op's labelled answer: ``qualified-draft`` with the research card, or ``blocked-escalated`` with ``code``."""
     blocked = bool(code)
     card = warning_card(code, reason) if blocked else warning_card(
         RESEARCH_ONLY, f"research.{op}: research output, not a product decision; the issuer alone decides a "
                        "requirement's status")
-    return {"component": "research", "op": op, "label": "research",
-            "completion_state": "blocked-escalated" if blocked else "qualified-draft", "warning_card": card,
-            "evidence": [{"kind": "research_op", "op": op, "research": True, "code": card["code"]}],
-            "request_id": d.request_id, "run_id": d.run_id, **fields}
+    return _outbound({"component": "research", "op": op, "label": "research",
+                      "completion_state": "blocked-escalated" if blocked else "qualified-draft", "warning_card": card,
+                      "evidence": [{"kind": "research_op", "op": op, "research": True, "code": card["code"]}],
+                      "request_id": d.request_id, "run_id": d.run_id, **fields})
 
 
 @contextmanager
@@ -205,23 +239,6 @@ def _scratch_io() -> Iterator[None]:
         raise PathRefused("the file system refused a scratch operation") from None
 
 
-def _scratch_reason(exc: PathRefused) -> str:
-    """Use the existing masker, withholding detail if any possible path remains."""
-    from g6.context.redact import mask_paths
-
-    fallback = "research scratch storage refused: the file system refused a scratch operation"
-    try:
-        detail = mask_paths(str(exc))
-    except (OSError, ValueError):
-        return fallback
-    home = os.environ.get("G6_HOME", "")
-    # Fail closed even on relative tails after a masked root, drive-relative names,
-    # or oversize fields. Do not truncate a path before deciding whether to withhold.
-    if any(char in detail for char in ("/", "\\", ":")) or (home and home.casefold() in detail.casefold()):
-        return fallback
-    return f"research scratch storage refused: {detail}"
-
-
 @contextmanager
 def _ledger_file(text: str) -> Iterator[Path]:
     """``text`` in a scratch file under ``G6_HOME`` for ECHA's own file reader, removed afterwards."""
@@ -234,26 +251,34 @@ def _ledger_file(text: str) -> Iterator[Path]:
         folder.mkdir(parents=True, exist_ok=True)
         handle, name = tempfile.mkstemp(suffix=".jsonl", dir=folder)
     path = Path(name)
+    untransferred = True
+    cancelled = False
     try:
         with _scratch_io():
-            try:
-                stream = os.fdopen(handle, "w", encoding="utf-8", newline="\n")
-            except OSError:
-                # fdopen did not acquire ownership. A failing wrapper may already
-                # have closed it; either way, still attempt the scratch unlink.
-                try:
-                    os.close(handle)
-                except OSError:
-                    pass
-                raise
+            stream = os.fdopen(handle, "w", encoding="utf-8", newline="\n")
+            untransferred = False
             with stream as out:
                 out.write(text)
         yield path
+    except BaseException as exc:
+        cancelled = not isinstance(exc, Exception)
+        raise
     finally:
-        # Cleanup refusal supersedes even an already computed answer: do not
-        # report success when private scratch material could not be removed.
-        with _scratch_io():
-            path.unlink(missing_ok=True)
+        try:
+            try:
+                if untransferred:
+                    try:
+                        os.close(handle)
+                    except OSError:
+                        pass  # A failing fdopen wrapper may already have closed it.
+            finally:
+                with _scratch_io():
+                    path.unlink(missing_ok=True)
+        except BaseException:
+            # Cleanup refusal supersedes an ordinary answer/error. Cancellation
+            # always propagates unchanged, even if cleanup independently fails.
+            if not cancelled:
+                raise
 
 
 def _jsonl(entries: list[dict]) -> str:
@@ -502,9 +527,9 @@ class ResearchBlock(AIBlock[ResearchInput, dict, dict]):
 
     def infer(self, data: ResearchInput) -> Result[dict]:
         if data.op == "ops":
-            return Result.ok({**_answer("ops", data), "ops": list(_OPS), "sensitive": []})
+            return Result.ok(_answer("ops", data, ops=list(_OPS), sensitive=[]))
         if data.op == "help":
-            return Result.ok({**_answer("help", data), "help": [*_OPS.values(), _HOW]})
+            return Result.ok(_answer("help", data, help=[*_OPS.values(), _HOW]))
         with _opted_in():
             try:
                 _validate_params(data)
@@ -513,7 +538,7 @@ class ResearchBlock(AIBlock[ResearchInput, dict, dict]):
                 return Result.ok(_answer(data.op, data, code=refused.code, reason=refused.reason, **refused.fields))
             except PathRefused as exc:
                 return Result.ok(_answer(data.op, data, code=INPUT_INVALID,
-                                         reason=_scratch_reason(exc)))
+                                         reason=f"{_STORAGE_PREFIX}{exc}"))
             except (TypeError, ValueError, OverflowError) as exc:
                 code = LEDGER_BROKEN if data.op in ("echa_verify_ledger", "echa_evaluate_claims") else INPUT_INVALID
                 return Result.ok(_answer(data.op, data, code=code, reason=f"the research input does not read: {exc}"))
