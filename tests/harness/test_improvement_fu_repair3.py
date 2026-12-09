@@ -152,9 +152,13 @@ def test_record_refuses_second_approval_of_receipt(disk_session, monkeypatch, de
         run = record.start_run(task, "loop_session", "third-approval", baseline_sha256=T.H)
         second = replace(second, run=run, event_id="d" * 64)
     before = record.run_chain(task, run).path.read_bytes()
-    with pytest.raises(EventRefused) as refused:
-        record.append(second)
-    assert refused.value.code == "G6_E_WORKFLOW_APPROVAL_EXISTS"
+    if destination == "same_event":
+        # LEAD NOTE 2026-12-09 (w4c fu2 r3, ruling 1: an identical approval retried after a crash is a no-op False)
+        assert record.append(second) is False
+    else:
+        with pytest.raises(EventRefused) as refused:
+            record.append(second)
+        assert refused.value.code == "G6_E_WORKFLOW_APPROVAL_EXISTS"
     assert record.run_chain(task, run).path.read_bytes() == before
     records = [record] if record is s.frame.boundary.record else [s.frame.boundary.record, record]
     assert all(len(approvals(one)) == 1 for one in records)
