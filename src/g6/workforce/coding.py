@@ -762,6 +762,22 @@ def content_digest(source: Path) -> str:
                                   for part in path.relative_to(source).parts for pattern in _NOT_COPIED))
 
 
+def _check_frozen_scope(standard: dict, files, message: str) -> None:
+    """Require exact scope names; alias folding selects a refusal code, never grants permission."""
+    allowed = set(standard["permissions"]["files"])
+    outside = set(files) - allowed
+    if not outside:
+        return
+
+    def alias_key(name):
+        return tuple(part.split(":", 1)[0].rstrip(" .").casefold() for part in name.replace("\\", "/").split("/"))
+
+    aliases = {alias_key(name) for name in allowed}
+    code = ("G6_E_WORKFORCE_PROBE_CONTENT_CHANGED" if any(alias_key(name) in aliases for name in outside)
+            else "G6_E_INPUT_VALIDATION")
+    raise ValueError(f"{code}: {message}")
+
+
 def execution_terms(wf, repo: str, *, mission_id: str | None = None, files: dict | None = None) -> dict:
     """What a person allows before G6 runs any code of the venture's repository ``repo`` (audit 010 WF-007): its name,
     revision and content digest, as ``start`` checks them, and the ``lines`` the person reads. A repository ``start``
@@ -778,8 +794,8 @@ def execution_terms(wf, repo: str, *, mission_id: str | None = None, files: dict
             raise ValueError(REFUSAL)
         _refuse_links(source)
         checked = bench._files(files, repo=source)
-        if not set(checked) <= set(standard["permissions"]["files"]):
-            raise ValueError("The execution grant patch must stay inside the mission's frozen scope.")
+        _check_frozen_scope(standard, checked,
+                            "The execution grant patch must stay inside the mission's frozen scope.")
         captured = bench._replay_tree(source, {})
         if bench._tree_digest(captured.items()) != standard["baseline_digest"]:
             raise ValueError("G6_E_WORKFORCE_PROBE_CONTENT_CHANGED: The frozen snapshot changed; nothing was granted.")
@@ -1248,8 +1264,8 @@ def check_submission(standard: dict, artifact: dict) -> None:
             or not isinstance(artifact["files"], dict) or not artifact["files"]):
         raise ValueError("The patch must contain a nonempty files object under the frozen coding standard.")
     files = bench._files(artifact["files"])
-    if not set(files) <= set(standard["permissions"]["files"]):
-        raise ValueError("The patch must contain only source files in the frozen scope; tests cannot be changed.")
+    _check_frozen_scope(standard, files,
+                        "The patch must contain only source files in the frozen scope; tests cannot be changed.")
 
 
 def repair_turn(missions, ledger, mission_id: str, producer) -> dict:
