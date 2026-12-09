@@ -274,12 +274,15 @@ def _outbound(value: Any) -> Any:
     return root[0]
 
 
-def _answer(op: str, d: ResearchInput, *, code: str = "", reason: str = "", **fields: Any) -> dict[str, Any]:
+def _answer(op: str, d: ResearchInput, *, code: str = "", reason: str = "", cleanup_failed: bool = False,
+            **fields: Any) -> dict[str, Any]:
     """An op's labelled answer: ``qualified-draft`` with the research card, or ``blocked-escalated`` with ``code``."""
     blocked = bool(code)
     card = warning_card(code, reason) if blocked else warning_card(
         RESEARCH_ONLY, f"research.{op}: research output, not a product decision; the issuer alone decides a "
                        "requirement's status")
+    if cleanup_failed:
+        card["cleanup_warning"] = warning_card(CLEANUP_FAILED, "research scratch cleanup failed")
     return _outbound({"component": "research", "op": op, "label": "research",
                       "completion_state": "blocked-escalated" if blocked else "qualified-draft", "warning_card": card,
                       "evidence": [{"kind": "research_op", "op": op, "research": True, "code": card["code"]}],
@@ -318,6 +321,16 @@ def _scratch_folder() -> Path:
             text = text[4:]
         if not re.fullmatch(r"[A-Za-z]:\\[^\x00-\x1f\x7f:]*", text):
             raise PathRefused("home unavailable: a local drive-letter absolute state home is required")
+        # GetFullPathNameW is lexical: it performs no filesystem lookup. In
+        # particular, DOS device names may become \\.\ names here. Compare the
+        # components too, so a spelling Windows rewrites never reaches resolve.
+        parts = text.split("\\")
+        for end in range(2, len(parts) + 1):
+            prefix = "\\".join(parts[:end])
+            normal = os.path.abspath(prefix)
+            if (not re.fullmatch(r"[A-Za-z]:\\[^\x00-\x1f\x7f:]*", normal)
+                    or normal.split("\\") != parts[:end]):
+                raise PathRefused("home unavailable: the state home's spelling must remain a local path")
         return text
 
     try:
@@ -338,17 +351,52 @@ def _scratch_folder() -> Path:
     return contained(home, "research/scratch")
 
 
-class _OwnedStream:
-    """Own a stream's exit, with no suspension point in its locked transition.
+class _StreamExit:
+    """The exit action owns its completion, separately from the caller's transition."""
 
-    A concurrent or reentrant exit observes exiting/closed and does nothing.
-    Ownership stays here even if the underlying exit raises.
+    def __init__(self, stream: Any, owner: _OwnedStream) -> None:
+        self._stream, self._owner = stream, owner
+        self._pending = object()
+        self._result: Any = self._pending
+        self._failed = False
+
+    def __enter__(self) -> Any:
+        return self._stream.__enter__()
+
+    def __exit__(self, *exc: Any) -> None:
+        try:
+            if self._result is self._pending and not self._failed:
+                try:
+                    self._result = self._stream.__exit__(*exc)
+                except BaseException as failure:
+                    # A Python abort at this call site has not invoked exit.
+                    # An exceptional return from the stream itself has: retain
+                    # that completion so recovery never invokes it twice.
+                    self._failed = isinstance(failure, Exception)
+                    exit_code = getattr(self._stream.__exit__, "__code__", None)
+                    trace = failure.__traceback__
+                    while trace is not None:
+                        if trace.tb_frame.f_code is exit_code:
+                            self._failed = True
+                            break
+                        trace = trace.tb_next
+                    raise
+        finally:
+            if self._result is not self._pending or self._failed:
+                self._owner._state = "closed"
+
+
+class _OwnedStream:
+    """Own a stream's exit under a lock, including recovery before invocation.
+
+    Concurrent/reentrant exit observes closing/closed and does nothing. The
+    action marks completion only after the underlying exit has finished.
     """
 
     def __init__(self, stream: Any) -> None:
-        self._stream = stream
         self._lock = RLock()
         self._state = "open"
+        self._stream = _StreamExit(stream, self)
 
     def __enter__(self) -> Any:
         return self._stream.__enter__()
@@ -358,39 +406,54 @@ class _OwnedStream:
             if self._state != "open":
                 return
             try:
-                self._state = "exiting"
+                self._state = "closing"
             finally:
                 try:
                     self._stream.__exit__(*exc)
                 finally:
-                    self._state = "closed"
+                    if self._state != "closed":
+                        self._stream.__exit__(*exc)
 
 
 def _note_cleanup(original: BaseException, failure: BaseException) -> None:
     """Report a secondary failure in stable, path-free words; preserve the primary."""
-    note = f"{CLEANUP_FAILED}: research scratch cleanup failed ({type(failure).__name__})"
-    original.add_note(note)
     try:
-        logging.getLogger(__name__).warning(note, extra={"code": CLEANUP_FAILED})
+        original._g6_research_cleanup_failed = True
+    except BaseException:
+        pass
+    try:
+        note = f"{CLEANUP_FAILED}: research scratch cleanup failed ({type(failure).__name__})"
+        original.add_note(note)
+    except BaseException:
+        pass  # Even allocation/attachment of a diagnostic is best effort.
+    try:
+        logging.getLogger(__name__).warning("%s: research scratch cleanup failed (%s)",
+                                          CLEANUP_FAILED, type(failure).__name__, extra={"code": CLEANUP_FAILED})
     except BaseException:
         pass  # A logging handler cannot replace the exception being preserved.
 
 
 @contextmanager
-def _cleanup_io() -> Iterator[None]:
-    """Cleanup without replacing an active exception, including cancellation."""
-    original = sys.exception()
+def _cleanup_io(original: BaseException | None, failures: list[BaseException]) -> Iterator[None]:
+    """Use this invocation's explicit primary and failure list, never ambient exception state."""
     try:
-        with _scratch_io():
-            yield
+        yield
     except BaseException as failure:
-        _note_cleanup(original if original is not None else failure, failure)
+        try:
+            failures.append(failure)
+        except BaseException:
+            pass  # Failure bookkeeping must not replace a primary either.
+        reported = (PathRefused("the file system refused a scratch operation")
+                    if original is None and isinstance(failure, OSError) else failure)
+        _note_cleanup(original if original is not None else reported, failure)
         if original is None:
-            raise
+            if reported is failure:
+                raise
+            raise reported from None
 
 
-def _remove_scratch(path: Path) -> None:
-    """Finish deletion if cancellation interrupts the first unlink call."""
+def _remove_scratch(path: Path, failures: list[BaseException]) -> BaseException | None:
+    """Finish deletion, returning an abort for the finalizer to propagate afterwards."""
     try:
         path.unlink(missing_ok=True)
     except BaseException as failure:
@@ -398,9 +461,10 @@ def _remove_scratch(path: Path) -> None:
             raise
         # No suspension points: finish cleanup before re-raising that same
         # cancellation. Persistent removal failure is a secondary diagnostic.
-        with _cleanup_io():
+        with _cleanup_io(failure, failures):
             path.unlink(missing_ok=True)
-        raise
+        return failure
+    return None
 
 
 @contextmanager
@@ -412,41 +476,101 @@ def _ledger_file(text: str) -> Iterator[Path]:
     scratch_path = None
     name = None
     owned_stream = None  # The transferred descriptor belongs only to this stream.
+    original: BaseException | None = None
+    failures: list[BaseException] = []
+
+    def delete() -> BaseException | None:
+        try:
+            if scratch_path is not None:
+                return _remove_scratch(scratch_path, failures)
+            if name is not None:
+                return _remove_scratch(folder.joinpath(name), failures)
+        except BaseException as failure:
+            if isinstance(failure, Exception):
+                raise
+            # An abort before entering the remover has not had its retry.
+            with _cleanup_io(failure, failures):
+                if scratch_path is not None:
+                    _remove_scratch(scratch_path, failures)
+                elif name is not None:
+                    _remove_scratch(folder.joinpath(name), failures)
+            return failure
+        return None
+
+    def cleanup() -> None:
+        nonlocal original
+        try:
+            try:
+                with _cleanup_io(original, failures):
+                    if owned_stream is not None:
+                        exc = ((type(original), original, original.__traceback__)
+                               if original is not None else (None, None, None))
+                        owned_stream.__exit__(*exc)
+                    elif fd is not None:
+                        try:
+                            os.close(fd)
+                        except OSError:
+                            pass  # A failing fdopen wrapper may already have closed it.
+            finally:
+                with _cleanup_io(original, failures):
+                    try:
+                        abort = delete()
+                    except BaseException as failure:
+                        if isinstance(failure, Exception):
+                            raise
+                        with _cleanup_io(failure, failures):
+                            delete()
+                        abort = failure
+                    if abort is not None:
+                        if original is None:
+                            original = abort
+                        raise abort
+        except BaseException as failure:
+            if original is None and isinstance(failure, Exception):
+                original = failure
+            raise
 
     try:
-        folder = _scratch_folder()
-        with _scratch_io():
-            folder.mkdir(parents=True, exist_ok=True)
-            # CPython cannot protect the bytecode gap between os.open returning
-            # inside mkstemp and assignment of its result here. Once returned
-            # resources are assigned, this try/finally covers every boundary.
-            fd, name = tempfile.mkstemp(suffix=".jsonl", dir=folder)
-            scratch_path = Path(name)
-        with _scratch_io():
-            owned_stream = os.fdopen(fd, "w", encoding="utf-8", newline="\n")
-            owned_stream = _OwnedStream(owned_stream)
-            stream = owned_stream
-            out = stream.__enter__()
-            out.write(text)
-            owned_stream.__exit__(None, None, None)
-        yield scratch_path
+        try:
+            folder = _scratch_folder()
+            with _scratch_io():
+                folder.mkdir(parents=True, exist_ok=True)
+                # CPython cannot protect the bytecode gap between os.open returning
+                # inside mkstemp and assignment of its result here. Once returned
+                # resources are assigned, the finalizers own their cleanup.
+                fd, name = tempfile.mkstemp(suffix=".jsonl", dir=folder)
+                scratch_path = Path(name)
+            with _scratch_io():
+                owned_stream = os.fdopen(fd, "w", encoding="utf-8", newline="\n")
+                owned_stream = _OwnedStream(owned_stream)
+                stream = owned_stream
+                out = stream.__enter__()
+                out.write(text)
+                with _cleanup_io(None, failures):
+                    owned_stream.__exit__(None, None, None)
+            yield scratch_path
+        except BaseException as failure:
+            original = failure
+            raise
+        finally:
+            cleanup()
+    except BaseException as failure:
+        # A single abort at entry to the inner finalizer still reaches this
+        # recovery boundary. Ordinary cleanup errors have already been recorded.
+        if failure is not original:
+            with _cleanup_io(original if original is not None else failure, failures):
+                cleanup()
+        if original is not None:
+            raise original
+        raise
     finally:
-        with _cleanup_io():
+        # Publish the collected secondary status after cleanup or its recovery,
+        # even when a failure was captured after the reporting wrapper returned.
+        if failures and original is not None:
             try:
-                if owned_stream is not None:
-                    owned_stream.__exit__(*sys.exc_info())
-                elif fd is not None:
-                    try:
-                        os.close(fd)
-                    except OSError:
-                        pass  # A failing fdopen wrapper may already have closed it.
-            finally:
-                with _cleanup_io():
-                    if scratch_path is not None:
-                        _remove_scratch(scratch_path)
-                    elif name is not None:
-                        # Use the known folder's path type if Path(name) aborted.
-                        _remove_scratch(folder.joinpath(name))
+                original._g6_research_cleanup_failed = True
+            except BaseException:
+                pass
 
 
 def _jsonl(entries: list[dict]) -> str:
@@ -703,13 +827,17 @@ class ResearchBlock(AIBlock[ResearchInput, dict, dict]):
                 _validate_params(data)
                 return Result.ok(_RUN[data.op](data))
             except _Refused as refused:
-                return Result.ok(_answer(data.op, data, code=refused.code, reason=refused.reason, **refused.fields))
+                return Result.ok(_answer(data.op, data, code=refused.code, reason=refused.reason,
+                                         cleanup_failed=bool(getattr(refused, "_g6_research_cleanup_failed", False)),
+                                         **refused.fields))
             except PathRefused as exc:
                 return Result.ok(_answer(data.op, data, code=INPUT_INVALID,
-                                         reason=f"{_STORAGE_PREFIX}{exc}"))
+                                         reason=f"{_STORAGE_PREFIX}{exc}",
+                                         cleanup_failed=bool(getattr(exc, "_g6_research_cleanup_failed", False))))
             except (TypeError, ValueError, OverflowError) as exc:
                 code = LEDGER_BROKEN if data.op in ("echa_verify_ledger", "echa_evaluate_claims") else INPUT_INVALID
-                return Result.ok(_answer(data.op, data, code=code, reason=f"the research input does not read: {exc}"))
+                return Result.ok(_answer(data.op, data, code=code, reason=f"the research input does not read: {exc}",
+                                         cleanup_failed=bool(getattr(exc, "_g6_research_cleanup_failed", False))))
 
 
 __all__ = ["FIXTURES", "INPUT_INVALID", "LEDGER_BROKEN", "MISSION_FINDINGS", "NOT_VALIDATED", "RESEARCH_ONLY",
