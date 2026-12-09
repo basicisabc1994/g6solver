@@ -1,0 +1,221 @@
+Adversarial review 1: W2b part 2 follow-up, after fu repair 1
+Head: 2171f6e9194011c3a90684b679a3a172c9bfb940
+Base: f07e3c20ac5cfb953690b003a09309360a3f123b
+
+1. Verdict
+
+Request changes for two remaining holes in the lead's stated rulings. Both
+reproduce on the head and the base. Neither is represented as newly introduced
+by this diff. The prerequisite read-back and exact-candidate repair itself
+passes the exercised counterexamples. No production repair was made.
+
+Final independent head suite: 30 passed, 10 finding failures, 1 sandbox failure.
+Comparable base selection: 2 passed, 10 finding failures, 29 deselected.
+Earlier-review/lane regression selection: 369 passed, 2 skipped, 3 known-limit
+deselections, 26 sandbox-related consumer-fixture setup errors.
+MCP/contract/Python-door selection: 92 passed.
+
+All new tests and artifacts are under tests/_review_w2bp2fu1/. The runner
+archives production from the explicitly named commit, including root documents;
+the inherited rig asserts production imports come from that snapshot's src.
+Every node has pytest-timeout's hard 30-second thread timeout; each invocation
+also has a 240-second subprocess bound. Fresh state and both client homes are
+created under this worktree per invocation and per test. Provider executables
+point at missing paths. A subprocess guard prevents git commits/provider program
+execution and the fixture prevents ordinary socket.create_connection use.
+No commits, network/model calls, real client-home reads/writes, or new MCP tool
+names were used. No optional agent fan-out was used.
+
+The tests reuse review 4's mounted-policy/calibration fixture and scripted
+evaluation, with independent assertions/fault scenarios. Memory probes script
+persistence. disk_rig restores the production typed writer and uses a real
+ProjectRecord, real session accounting, Frame and entry invocation. Its setup
+does not claim session_frame.bind succeeded: that separate path hits the
+sandbox error below. The actual calibration decoder, policy reader, admission
+consumer, scopes, mode/budget selection, MCP reply producer and compactor run.
+
+2. Findings
+
+All node names in this section have the file prefix:
+  tests/_review_w2bp2fu1/test_adversarial.py::
+
+F1 (P2, must-close): an exception at a finite deadline erases deadline attribution.
+
+Nodes (all six fail):
+  test_exception_at_finite_deadline_reports_deadline[exact-read]
+  test_exception_at_finite_deadline_reports_deadline[exact-decode]
+  test_exception_at_finite_deadline_reports_deadline[late-read]
+  test_exception_at_finite_deadline_reports_deadline[late-decode]
+  test_exception_at_finite_deadline_reports_deadline[backward-read]
+  test_exception_at_finite_deadline_reports_deadline[backward-decode]
+
+Failure line: test_adversarial.py:81
+  assert route(reply) == dict(router="cold_rule", mode="fast", reason="deadline"), route(reply)
+Actual: cold_rule / fast / unreadable.
+
+Starting at 10 seconds, the scripted read completes by raising TimeoutError at
+11 seconds exactly, 12 seconds, or a backward finite clock reading of 9 seconds.
+The decode counterpart keeps the real decoder and feeds malformed JSON; its
+wrapper advances only the injected clock before calling that decoder. The
+exception reaches the production catch path. The real bound MCP scope replies
+unreadable in all cases, rather than deadline. This is classification, not a
+trained-route escape and not the excluded blocked-read cancellation limitation.
+
+Cause: src/g6/harness/trained_route.py:98-99 returns unreadable without checking
+the clock in the I/O exception path. The decode catch at :112-113 does the same.
+The new timely check at :89 is reached only after a successful I/O operation;
+the decoder's check at :103 is reached only if decoding returns normally.
+The fix therefore covers late returns but not reads that raise at the deadline.
+
+f07e3c20: all six nodes FAIL with the same unreadable reply.
+
+F2 (P2, must-close): the final mode acknowledgement is still trusted without
+reading its stored identity, so an unstored mode can claim trained and lower
+the high-risk review's allowance.
+
+Nodes:
+  test_identity_free_mode_ack_cannot_train[empty]
+  test_identity_free_mode_ack_cannot_train[foreign]
+  test_identity_free_mode_ack_cannot_train[no_record]
+  test_unstored_mode_ack_can_lower_high_risk_allowance
+
+Failure lines: test_adversarial.py:107 and :128, respectively.
+  assert route(reply) is None or route(reply)["router"] == "cold_rule", route(reply)
+  assert route(reply) == dict(router="cold_rule", mode="slow", reason="not_recorded"), (...)
+
+The calibration and policy are written/read back through the real production
+record. Only mode_selected's append is faulted: no new mode is written, but
+the acknowledgement is an empty WriteResult("written"), an actual prior
+review's mode id/sequence reported as duplicate, or a valid-shaped id/sequence
+that was never stored. The current MCP reply still says trained/measured_cost.
+The foreign parameter uses an actual stored previous-review mode with a
+different invocation, not an invented old event. The assertion confirms the
+mode record set did not change during the faulted review.
+
+The high-risk node mounts a real calibrated fast policy for the measured
+high-risk cell. Its real cold rule returns slow. With the empty acknowledgement,
+the reply instead reports trained/fast and Review.mode is fast with
+Ceilings(seconds=60, requests=2, runs=6). This reproduces the effect on selection
+and allowance; no evidence promotion or gate bypass is claimed. The status_only
+SimpleNamespace parameter passes the narrower no-trained assertion because
+the malformed result ultimately makes the scope lose its route field; it is
+not included among this finding's failures.
+
+Cause: src/g6/harness/trained_route.py:268-270 accepts only result.status for
+mode_selected and sets the trained reply. Unlike the two prerequisites it
+never calls _identity/_recorded for that final result. The status-only check
+in src/g6/harness/session_frame.py:387-388 then accepts the selected mode for
+the actual allowance. _recorded's new safeguards at trained_route.py:182 do not
+protect this branch. This falls under the lead's stated identity-free-success
+rule; it is conditional on a malformed/false-success writer acknowledgement.
+
+f07e3c20: all four nodes FAIL with the same trained result and fast allowance.
+
+3. Answers to (a)-(e)
+
+(a) For calibration and routing_policy, independent probes reject acknowledged
+old ids, other session/task/run identities, changed payloads, duplicate ids,
+and a record that raises on read. Real disk truncation/rewriting between the
+acknowledged write and read-back keeps the cold route for both prerequisites.
+The real on-disk positive control trains with all four route/invocation records
+present. The final mode acknowledgement has F2: an actual previous review's
+mode id, an empty id, and an unstored id are accepted there. No remaining
+calibration/routing_policy identity crossing was reproduced on this head.
+
+(b) Real disk checks reject another candidate's real calibration and changes
+to candidate_sha256, policy_sha256, and calibration_sha256 made before the
+calibration is written. Semantically identical policies re-encoded with other
+whitespace/key order have distinct byte digests; the old calibration cannot
+train the new bytes. Rewriting the policy during admission consistently uses
+the captured old policy/digest if the host returns the old admission; if the
+host returns the replacement policy's admission, the route is not_recorded.
+This matches the already established captured-bytes in-flight behavior.
+
+(c) Earlier successful-return finite-deadline and nonfinite/backward-clock
+checks pass the regression selection, as do the lane's follow-up read-back
+tests. F1 adds the missing exception path: exact/late/backward readings on an
+exception still report unreadable. No cancellation guarantee is inferred for
+a blocking filesystem call; the excluded blocking-read node was not rerun.
+The full reason vocabulary also includes legitimate off/missing/invalid/
+not_admitted/stale/novel_cell/etc.; this review does not incorrectly demand
+that those established paths use only the four words in the task's focus.
+
+(d) The 108ce79a candidate fixture now uses control.CANDIDATE and the changed
+other-bytes expectation matches exact-byte binding. The revised consumer
+fixture at 2171f6e9 uses bind -> ProjectRecord -> production typed writer ->
+production _recorded, with no patched reader/writer. No weaker inherited
+assertion or fabricated read-back was found by inspection. Its object()-record
+case passes in the regression run. The bind-dependent cases cannot be executed
+past setup here because of WinError 5, so the lead's 28-pass claim is not
+independently confirmed in this sandbox. Our direct real-record positive and
+fault tests establish actual disk read-back without asserting bind success.
+
+(e) The independently written same-review scoped Python/MCP full-reply test
+passes using a real record. It opens one scope, calls the Python reply
+producer and nested MCP producer, compares the complete replies, and checks
+compaction preserves mode_route. It scripts evaluation; it does not extend
+the excluded unscoped-Python parity claim. All 369 completed earlier-review/
+lane regressions pass. Review 4's 29 lane and 27 review-1 memory-adapted
+assertions are included; they are regression evidence, not new findings or
+the original git/real-Stop fixture. The MCP/contract/door selection passes 92.
+No GUI/TUI behavior or complete repository-wide test run is claimed.
+
+4. Unreproduced suspicions / limits of evidence
+
+No other suspicion is promoted to a finding. Arbitrary rewriting of a coherent
+ledger plus its supporting state, every filesystem path/open interleaving, and
+atomicity across the separately checked prerequisite records were not proved
+safe. The concrete corruption/rewrite cases above are narrower evidence.
+There is no demonstrated ordinary-production false-success from append_typed;
+F2 exercises the consumer's required defense against such an acknowledgement.
+The accepted overlapping-review advisory-link, unscoped-Python route, blocked
+read, and original disk-binding limits are not new findings in this report.
+
+5. Tests the sandbox stopped
+
+New retained node:
+  tests/_review_w2bp2fu1/test_adversarial.py::test_bind_diagnostic_preserves_hidden_sandbox_error
+It fails at :140 while making the otherwise swallowed bind setup error visible.
+The cause chain has PermissionError [WinError 5] creating g6-git-*/hooks in
+git_env.py:86, cleanup PermissionErrors in tempfile/shutil, repo_tests._git
+at :919 and checked_repo at :1148. The final wrapper calls it not_git, but
+the full retained trace shows the sandbox's temporary-directory ACL failure.
+This is the stated binding limitation, not a product finding.
+
+The same underlying bind failure produces 26 fixture setup errors at
+tests/_review_w2bp2r1/test_consumer.py:82. The regression log retains every
+parameter's exact node name (ERROR lines). The groups are:
+  test_decode_past_deadline_cannot_route
+  test_invalid_unadmitted_or_novel_policy_cannot_route (19 parameters)
+  test_missing_prerequisite_event_cannot_claim_trained_route (2 parameters)
+  test_off_does_not_read_policy_or_emit_policy_events
+  test_successful_admission_precedes_mode_and_invocation
+  test_unmounted_default_keeps_cold_mode_events_and_reply
+  test_validation_past_deadline_cannot_route
+
+Inherited sandbox skips:
+  tests/_review_w2bp2r4/test_adversarial.py::test_linked_policy_is_refused_before_admission[file_symlink]
+  tests/_review_w2bp2r4/test_adversarial.py::test_linked_policy_is_refused_before_admission[directory_symlink]
+Both skip at :249 with WinError 1314 before the policy reader runs.
+No permission/ACL changes were attempted. All retained tests remain available.
+
+Rerun commands (always name the test file)
+
+  python tests/_review_w2bp2fu1/run_review.py 2171f6e9 tests/_review_w2bp2fu1/test_adversarial.py -q --tb=short -ra
+
+  python tests/_review_w2bp2fu1/run_review.py f07e3c20 tests/_review_w2bp2fu1/test_adversarial.py -k "exception_at_finite_deadline or identity_free_mode_ack or unstored_mode_ack or real_disk_positive" -q --tb=short -ra
+
+  python tests/_review_w2bp2fu1/run_review.py 2171f6e9 tests/_review_w2bp2r1/test_consumer.py tests/_review_w2bp2r1/test_helper_baseline.py tests/_review_w2bp2r2/test_adversarial.py tests/_review_w2bp2r3/test_adversarial.py tests/_review_w2bp2r3/test_reply_preservation.py tests/_review_w2bp2r4/test_adversarial.py tests/_review_w2bp2r4/test_known_followup_boundary.py tests/_review_w2bp2r4/test_regression_lane_memory.py tests/_review_w2bp2r4/test_regression_r1_memory.py tests/harness/test_w2b_p2_repair1.py tests/harness/test_w2b_p2_repair2.py tests/harness/test_w2b_p2_repair3.py tests/harness/test_w2b_p2_fu_repair1.py -k "not blocked_policy_read_returns_by_deadline and not interleaved_mcp_review_keeps_its_own_receipt_links and not direct_python_and_mcp_expose_the_same_mounted_route" -q --tb=short -ra
+
+  python tests/_review_w2bp2fu1/run_review.py 2171f6e9 tests/mcp tests/contract tests/core/test_invoke_parity.py tests/core/test_door_promotion.py -q --tb=short -ra
+
+Final logs in this folder:
+  Head independent: result-2171f6e91940-runtime-2171f6e9-f15fc2f8.txt
+  Base comparable: result-f07e3c20ac5c-runtime-f07e3c20-fa1801a0.txt
+  Earlier/lane regressions: result-2171f6e91940-runtime-2171f6e9-29054e96.txt
+  MCP/contracts/doors: result-2171f6e91940-runtime-2171f6e9-8e43d06f.txt
+
+Earlier exploratory logs contain superseded test shapes. The final head/base
+logs above execute the final test_adversarial.py, including the actual old-mode
+record case and the real decoder exception case. Only the two findings above
+are counted. Git diff/status outside this ignored review folder remain empty.
