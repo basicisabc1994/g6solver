@@ -21,6 +21,7 @@ import json
 import os
 import threading
 import time
+import uuid
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
@@ -64,6 +65,9 @@ class Dispatch:
 
 _MOUNTED: Transport | None = None
 _MOUNT_LOCK = threading.RLock()
+# Keep live observer boundaries available for retries; ordinary EventBoundary attribution is
+# also in the intent, so reopening in another process does not depend on this cache.
+_START_BOUNDARIES: dict[Path, object] = {}
 
 
 def mount(transport: Transport | None) -> None:
@@ -89,6 +93,10 @@ def _slots(folder: Path) -> dict:
         except FileNotFoundError:
             backup = None
         with _MOUNT_LOCK:
+            try:
+                _recover_start(path)
+            except FileNotFoundError as exc:
+                raise OSError("question start recovery evidence is incomplete") from exc
             state = _slot_state(path)
             if state["mid_write"]:
                 if backup is None or hashlib.sha256(backup).hexdigest() != state.get("restore_sha256"):
@@ -99,9 +107,9 @@ def _slots(folder: Path) -> dict:
                     recorded = json.loads(path.with_name(path.name + ".restore.state").read_bytes())
                 except (FileNotFoundError, ValueError):
                     recorded = None
-                # A failed startup records rollback ownership before rebinding the primary marker.
-                # A completed reservation alone cannot distinguish it from a started worker whose
-                # cleanup failed. Require the explicit request and its exact generation and copy.
+                # Compatibility for pre-intent rollback requests left on disk by an earlier build.
+                # New starts are recovered above through their write-ahead intent. Ledger-only
+                # answer/checkpoint publications still use the mid-write marker and backup.
                 if (isinstance(recorded, dict) and recorded.get("rollback") is True
                         and recorded.get("mid_write") is True
                         and type(recorded.get("generation")) is int
@@ -158,6 +166,139 @@ def _atomic_slot_file(path: Path, data: bytes) -> None:
         temporary.unlink(missing_ok=True)
 
 
+def _start_file(path: Path) -> Path:
+    return path.with_name(path.name + ".intent")
+
+
+def _write_start(path: Path, intent: dict, step: str) -> None:
+    intent["step"] = step
+    _atomic_slot_file(_start_file(path), json.dumps(intent).encode("utf-8"))
+
+
+def _start_boundary(path: Path, intent: dict):
+    boundary = _START_BOUNDARIES.get(path)
+    if boundary is None:
+        from g6.harness.workflow.record import ProjectRecord
+        from g6.harness.workflow_boundary import EventBoundary
+
+        attribution = dict(intent["boundary"])
+        project = attribution.pop("project")
+        boundary = EventBoundary(record=ProjectRecord(project), **attribution)
+    return boundary
+
+
+def _restore_start(path: Path, intent: dict) -> None:
+    """Restore a start's exact generation without consuming its write-ahead evidence."""
+    state = _slot_state(path)
+    if state["generation"] == intent["generation"] - 1 and not state["mid_write"]:
+        # Preparation never bound the backup: no primary mutation was permitted yet.
+        prior = path.read_bytes() if path.exists() else b""
+        if (hashlib.sha256(prior).hexdigest() != intent["restore_sha256"]
+                or intent["absent"] != (not path.exists())):
+            raise OSError("unbound question start has a changed ledger")
+        return
+    if state["generation"] != intent["generation"]:
+        raise OSError("question start does not own this ledger generation")
+    backup = path.with_name(intent["backup"])
+    previous = backup.read_bytes()
+    if (hashlib.sha256(previous).hexdigest() != intent["restore_sha256"]
+            or (intent["absent"] and previous != b"")):
+        raise OSError("question start backup is incomplete")
+    restoring = dict(generation=intent["generation"], mid_write=True,
+                     restore_sha256=intent["restore_sha256"], absent=intent["absent"])
+    _mark_slots(path, restoring)
+    # Retain the checked copy throughout restoration and cancellation, including retries.
+    _atomic_slot_file(backup, previous)
+    if intent["absent"]:
+        path.unlink(missing_ok=True)
+    else:
+        _atomic_slot_file(path, previous)
+    _mark_slots(path, dict(generation=intent["generation"], mid_write=False))
+
+
+def _clean_start(path: Path, intent: dict) -> None:
+    """Consume a cancelled backup only after terminal publication; an interrupted fallback is redoable."""
+    if intent["step"] == "started" or intent["absent"]:
+        _discard_slots_backup(path)
+        return
+    backup = path.with_name(intent["backup"])
+    try:
+        previous = backup.read_bytes()
+    except FileNotFoundError:
+        _discard_slots_backup(path)
+        return
+    if hashlib.sha256(previous).hexdigest() != intent["restore_sha256"]:
+        raise OSError("terminal question start backup is incomplete")
+    # A prior fallback may have stopped mid-write; the terminal intent still owns this redo.
+    _atomic_slot_file(path, previous)
+    path.with_name(path.name + ".restore.state").unlink(missing_ok=True)
+    try:
+        backup.replace(path)
+    except OSError:
+        if not backup.exists():
+            raise
+        path.write_bytes(previous)
+        with path.open("r+b") as stream:
+            os.fsync(stream.fileno())
+        if path.read_bytes() != previous:
+            raise OSError("question start cleanup did not preserve the ledger")
+        backup.unlink(missing_ok=True)
+
+
+def _recover_start(path: Path) -> None:
+    """Replay one start intent on every open; clear it only after terminal cleanup."""
+    from g6.harness import session_frame
+
+    try:
+        intent = json.loads(_start_file(path).read_bytes())
+    except FileNotFoundError:
+        _START_BOUNDARIES.pop(path, None)
+        return
+    if (not isinstance(intent, dict) or intent.get("version") != 1
+            or type(intent.get("generation")) is not int or intent["generation"] < 1
+            or intent.get("backup") != path.name + ".restore"
+            or type(intent.get("absent")) is not bool or not _hex(intent.get("restore_sha256"))
+            or not _hex(intent.get("request_id"))
+            or type(intent.get("published")) is not bool
+            or intent.get("channel") not in ("scripted", "unavailable")
+            or intent.get("reason") not in ("decision_unrecorded", "worker_not_started")
+            or (intent.get("dispatch_event") != "" and not _hex(intent.get("dispatch_event")))
+            or not isinstance(intent.get("reservation"), dict)
+            or type(intent["reservation"].get("used")) is not int
+            or not isinstance(intent.get("boundary"), dict)
+            or intent.get("step") not in ("intent", "reserved", "publishing", "published", "starting",
+                                          "restored", "cancelled", "started")):
+        raise ValueError("invalid question start intent")
+    state = _slot_state(path)
+    if state["generation"] > intent["generation"]:
+        # A replayed older intent can never overwrite newer completed state or its backup.
+        _start_file(path).unlink(missing_ok=True)
+        _START_BOUNDARIES.pop(path, None)
+        return
+    if intent["step"] not in ("started", "cancelled"):
+        if intent["step"] != "restored":
+            _restore_start(path, intent)
+            _write_start(path, intent, "restored")
+        sent = intent["dispatch_event"]
+        if sent and intent["channel"] == "scripted":
+            boundary = _start_boundary(path, intent)
+            # Publication may have reached the event ledger before its acknowledgement reached
+            # the intent. The preallocated request identity locates that exact event after restart.
+            if not intent["published"]:
+                sent = next((e.event_id for e in boundary.record.events(task=boundary.task)
+                             if e.event_id == sent and e.kind == "question_dispatched"), "")
+            if sent:
+                cancelled = session_frame.write(boundary, "question_dispatch_cancelled", dict(
+                    dispatch_event=sent, reason=intent["reason"]),
+                    occurrence_id=hashlib.sha256((intent["request_id"] + ":cancel").encode()).hexdigest())
+                if not _id(cancelled):
+                    raise OSError("question dispatch cancellation was not recorded")
+        _write_start(path, intent, "cancelled")
+    _clean_start(path, intent)
+    _start_file(path).unlink(missing_ok=True)
+    _START_BOUNDARIES.pop(path, None)
+
+
 def _slot_state(path: Path) -> dict:
     """The primary's generation marker is separate so rollback preserves legacy ledger bytes exactly."""
     try:
@@ -200,7 +341,7 @@ def _finish_slots(path: Path, *, retain_backup: bool = False) -> None:
 
 def _publish_slots(path: Path, slots: dict) -> None:
     previous = path.read_bytes() if path.exists() else None
-    if _slot_state(path)["mid_write"]:
+    if _start_file(path).exists() or _slot_state(path)["mid_write"]:
         raise OSError("question ledger recovery remains incomplete")
     _prepare_slots(path, previous)
     try:
@@ -212,7 +353,7 @@ def _publish_slots(path: Path, slots: dict) -> None:
 
 
 def _restore_slots(path: Path, previous: bytes | None) -> None:
-    """Undo only the primary's current mid-write generation, preserving the exact prior ledger."""
+    """Recover ledger-only publications and pre-intent backups, preserving the exact prior ledger."""
     with _MOUNT_LOCK:
         state = _slot_state(path)
         restore = path.with_name(path.name + ".restore")
@@ -314,9 +455,16 @@ def dispatch(boundary, folder, question: str, *, candidate_event: str, pre_check
     reply_lock = threading.Lock()
     closed = False
     reply = Reply("unavailable")
+    start_confirmed = threading.Event()
+    accepted = False
 
     def ask():
         nonlocal reply, arrived, closed
+        # Starting the thread alone cannot authorize a send. A crash before the durable
+        # confirmation leaves an unconfirmed intent and a worker that never called transport.
+        start_confirmed.wait()
+        if not accepted:
+            return
         try:
             found = _plain_reply(transport.ask(question, binding))
         except Exception:  # noqa: BLE001 - a failing transport leaves an error and its slot stays used
@@ -347,18 +495,37 @@ def dispatch(boundary, folder, question: str, *, candidate_event: str, pre_check
         folder.mkdir(parents=True, exist_ok=True, mode=0o700)
         slot_path = folder / SLOTS
         previous = slot_path.read_bytes() if slot_path.exists() else None
-        sent, accepted = None, False
-        cancellation_reason = "decision_unrecorded"
+        sent = None
+        request_id = hashlib.sha256(uuid.uuid4().bytes).hexdigest()
+        attribution = {key: getattr(boundary, key, None)
+                       for key in ("task", "run", "session_id", "phase", "invocation_id")}
+        attribution["project"] = getattr(getattr(boundary, "record", None), "project", None)
+        from g6.harness.workflow.typed_writer import event_id
+
+        intent = dict(version=1, request_id=request_id, reservation=dict(slots, used=ordinal),
+                      backup=slot_path.name + ".restore", generation=_slot_state(slot_path)["generation"] + 1,
+                      absent=previous is None, restore_sha256=hashlib.sha256(previous or b"").hexdigest(),
+                      boundary=attribution, channel=channel, reason="decision_unrecorded", published=False,
+                      dispatch_event=event_id(boundary.run, "question_dispatched", request_id)
+                      if attribution["run"] is not None else "")
+        _START_BOUNDARIES[slot_path] = boundary
         try:
+            _write_start(slot_path, intent, "intent")
             _prepare_slots(slot_path, previous)
-            slot_path.write_bytes(json.dumps(dict(slots, used=ordinal)).encode("utf-8"))
+            slot_path.write_bytes(json.dumps(intent["reservation"]).encode("utf-8"))
+            _write_start(slot_path, intent, "reserved")
+            _write_start(slot_path, intent, "publishing")
             sent = session_frame.write(boundary, "question_dispatched", dict(
-                head, status="sent" if transport is not None else "unavailable"))
+                head, status="sent" if transport is not None else "unavailable"), occurrence_id=request_id)
             if not _id(sent):
+                intent["dispatch_event"] = ""
                 return Dispatch("unavailable", slots["used"])
+            intent.update(dispatch_event=_id(sent), published=True)
+            _write_start(slot_path, intent, "published")
             if _before_dispatch is not None and not _before_dispatch(True):
                 return Dispatch("unavailable", slots["used"])
-            cancellation_reason = "worker_not_started"
+            intent["reason"] = "worker_not_started"
+            _write_start(slot_path, intent, "starting")
             _finish_slots(slot_path, retain_backup=True)
             began = arrived = clock_ns()
             deadline = began + int(MAX_SECONDS * 1_000_000_000)
@@ -370,18 +537,16 @@ def dispatch(boundary, folder, question: str, *, candidate_event: str, pre_check
                     worker.start()
                 except Exception:  # noqa: BLE001 - no worker started, so no send or spent slot
                     return Dispatch("unavailable", slots["used"], dispatch_event=_id(sent))
+            _write_start(slot_path, intent, "started")
             accepted = True
-            _discard_slots_backup(slot_path)
+            start_confirmed.set()
+            _recover_start(slot_path)
         finally:
             if not accepted:
                 try:
-                    if _id(sent) and transport is not None:
-                        cancelled = session_frame.write(boundary, "question_dispatch_cancelled", dict(
-                            dispatch_event=_id(sent), reason=cancellation_reason))
-                        if not _id(cancelled):
-                            raise OSError("question dispatch cancellation was not recorded")
+                    _recover_start(slot_path)
                 finally:
-                    _restore_slots(slot_path, previous)
+                    start_confirmed.set()
     if transport is not None:
         try:
             remaining = MAX_SECONDS

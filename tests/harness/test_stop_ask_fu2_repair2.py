@@ -1,0 +1,445 @@
+# SPDX-License-Identifier: Apache-2.0
+# ruff: noqa: F811
+"""Repair 2: a write-ahead start intent owns rollback and cancellation retries."""
+import json
+import os
+import threading
+from pathlib import Path
+
+import pytest
+
+from g6.harness import question_transport as qt, session_frame
+from g6.harness.workflow.typed_writer import WriteResult
+from tests.harness.test_stop_ask import Respondent
+from tests.harness.test_stop_ask_repair3 import sink  # noqa: F401
+
+H = "a" * 64
+OLD = (b'{ "used": 1, "pending": {"answer_event": "' + b"9" * 64
+       + b'", "pre": "' + b"8" * 64 + b'"}, "extra": [7] }\n')
+
+
+class ProcessCrash(BaseException):
+    """An abrupt interruption bypasses ordinary error handlers."""
+
+
+def send(boundary, folder):
+    return qt.dispatch(boundary, folder, "question", candidate_event=H, pre_checkpoint_sha256=H)
+
+
+@pytest.fixture(autouse=True)
+def cleanup():
+    yield
+    qt.mount(None)
+
+
+@pytest.mark.parametrize("step", ["reservation", "request", "worker"])
+def test_intent_precedes_start_side_effects(tmp_path, sink, monkeypatch, step):
+    """A missing write-ahead owner must be caught before any irreversible start step."""
+    slot = tmp_path / qt.SLOTS
+    slot.write_bytes(OLD)
+    intent = slot.with_name(slot.name + ".intent")
+    qt.mount(Respondent(qt.Reply("not_stated")))
+    prepare, event = qt._prepare_slots, session_frame.write
+    observed = []
+
+    def check():
+        assert intent.exists(), "start side effect has no durable intent"
+        held = json.loads(intent.read_bytes())
+        assert held["request_id"] and held["reservation"]["used"] == 2
+        assert held["backup"] == slot.name + ".restore"
+        assert held["step"] not in ("started", "cancelled")
+        observed.append(held["step"])
+
+    def reserve(path, previous):
+        if step == "reservation":
+            check()
+        return prepare(path, previous)
+
+    def publish(boundary, kind, data, **kwargs):
+        if kind == "question_dispatched" and step == "request":
+            check()
+        return event(boundary, kind, data, **kwargs)
+
+    def start(worker):
+        if step == "worker":
+            check()
+        raise RuntimeError("worker unavailable")
+
+    monkeypatch.setattr(qt, "_prepare_slots", reserve)
+    monkeypatch.setattr(session_frame, "write", publish)
+    monkeypatch.setattr(threading.Thread, "start", start)
+    assert send(sink[0], tmp_path).status == "unavailable"
+    assert observed
+    assert [qt.used(tmp_path) for _ in range(3)] == [1, 1, 1]
+    assert slot.read_bytes() == OLD
+
+
+@pytest.mark.parametrize("fault", [OSError, ProcessCrash], ids=["io_error", "crash"])
+@pytest.mark.parametrize("cut", ["before_reserve", "after_reserve", "before_request", "after_request", "before_start"])
+def test_unconfirmed_step_cuts_restore_exact_bytes(tmp_path, sink, monkeypatch, cut, fault):
+    """Each failed start step must leave a replayable owner and preserve all prior fields."""
+    slot = tmp_path / qt.SLOTS
+    slot.write_bytes(OLD)
+    respondent = Respondent(qt.Reply("not_stated"))
+    qt.mount(respondent)
+    prepare, event = qt._prepare_slots, session_frame.write
+    fired = False
+
+    def interrupt(point):
+        nonlocal fired
+        if point == cut:
+            fired = True
+            raise fault("cut " + point)
+
+    def reserve(path, previous):
+        interrupt("before_reserve")
+        result = prepare(path, previous)
+        interrupt("after_reserve")
+        return result
+
+    def publish(boundary, kind, data, **kwargs):
+        if kind == "question_dispatched":
+            interrupt("before_request")
+        result = event(boundary, kind, data, **kwargs)
+        if kind == "question_dispatched":
+            interrupt("after_request")
+        return result
+
+    def start(worker):
+        interrupt("before_start")
+        raise RuntimeError("worker unavailable")
+
+    with monkeypatch.context() as failures:
+        failures.setattr(qt, "_prepare_slots", reserve)
+        failures.setattr(session_frame, "write", publish)
+        failures.setattr(threading.Thread, "start", start)
+        try:
+            send(sink[0], tmp_path)
+        except (OSError, ProcessCrash):
+            pass
+    assert fired and not respondent.calls
+    assert not [row for row in sink[1] if row.kind == "question_received"]
+    assert [qt.used(tmp_path) for _ in range(3)] == [1, 1, 1]
+    assert slot.read_bytes() == OLD
+    assert not slot.with_name(slot.name + ".intent").exists()
+
+
+@pytest.mark.parametrize("failure", ["missing", "error", "crash", "after_append"])
+def test_cancellation_retries_with_one_request_identity(tmp_path, sink, monkeypatch, failure):
+    """Losing the correction or its acknowledgement must leave one durable cancellation."""
+    slot = tmp_path / qt.SLOTS
+    slot.write_bytes(OLD)
+    intent = slot.with_name(slot.name + ".intent")
+    backup = slot.with_name(slot.name + ".restore")
+    respondent = Respondent(qt.Reply("not_stated"))
+    qt.mount(respondent)
+    event = session_frame.write
+    receipts, attempts = {}, []
+    failing = True
+
+    def publish(boundary, kind, data, **kwargs):
+        if kind != "question_dispatch_cancelled":
+            return event(boundary, kind, data, **kwargs)
+        assert slot.read_bytes() == OLD, "restore must precede cancellation"
+        assert intent.exists() and backup.read_bytes() == OLD
+        identity = kwargs.get("occurrence_id")
+        assert identity, "cancellation retries need a stable request identity"
+        attempts.append(identity)
+        if identity in receipts:
+            if failing and failure == "after_append":
+                raise ProcessCrash("duplicate acknowledgement lost")
+            return receipts[identity]
+        if failing and failure == "missing":
+            return WriteResult("missing", missing=("append_failed",))
+        if failing and failure in ("error", "crash"):
+            raise (OSError if failure == "error" else ProcessCrash)("cancellation failed")
+        receipts[identity] = event(boundary, kind, data, **kwargs)
+        if failing:
+            raise ProcessCrash("cancellation durable, acknowledgement lost")
+        return receipts[identity]
+
+    def start(worker):
+        raise RuntimeError("worker unavailable")
+
+    monkeypatch.setattr(session_frame, "write", publish)
+    with monkeypatch.context() as failures:
+        failures.setattr(threading.Thread, "start", start)
+        with pytest.raises((OSError, ProcessCrash)):
+            send(sink[0], tmp_path)
+    assert intent.exists() and backup.read_bytes() == OLD
+    for _ in range(2):
+        try:
+            qt.used(tmp_path)
+        except ProcessCrash:
+            pass
+        assert intent.exists() and backup.read_bytes() == OLD
+    failing = False
+    assert [qt.used(tmp_path) for _ in range(3)] == [1, 1, 1]
+    assert len(set(attempts)) == 1 and len(attempts) >= 2
+    assert len([row for row in sink[1] if row.kind == "question_dispatch_cancelled"]) == 1
+    assert slot.read_bytes() == OLD and not intent.exists() and not backup.exists()
+    assert not respondent.calls
+
+
+@pytest.mark.parametrize("started", [False, True])
+def test_terminal_intent_precedes_backup_cleanup_and_is_cleared_last(tmp_path, sink, monkeypatch, started):
+    """A cleanup error after confirmed startup must never refund the worker's slot."""
+    slot = tmp_path / qt.SLOTS
+    slot.write_bytes(OLD)
+    intent = slot.with_name(slot.name + ".intent")
+    backup = slot.with_name(slot.name + ".restore")
+    respondent = Respondent(qt.Reply("not_stated"))
+    qt.mount(respondent)
+    unlink, replace = Path.unlink, Path.replace
+    order = []
+
+    def remove(path, *args, **kwargs):
+        if path in (backup, intent) and path.exists():
+            held = json.loads(intent.read_bytes())
+            assert held["step"] == ("started" if started else "cancelled")
+            order.append(path.name)
+            if path == backup:
+                raise ProcessCrash("terminal cleanup cut")
+        return unlink(path, *args, **kwargs)
+
+    def consume(path, target):
+        if path == backup:
+            remove(path)
+        return replace(path, target)
+
+    def start(worker):
+        raise RuntimeError("worker unavailable")
+
+    with monkeypatch.context() as failures:
+        failures.setattr(Path, "unlink", remove)
+        failures.setattr(Path, "replace", consume)
+        if not started:
+            failures.setattr(threading.Thread, "start", start)
+        with pytest.raises(ProcessCrash, match="terminal cleanup cut"):
+            send(sink[0], tmp_path)
+    assert order == [backup.name] and backup.exists() and intent.exists()
+    def finish(path, *args, **kwargs):
+        if path == intent:
+            assert not backup.exists(), "intent was cleared before backup cleanup"
+            order.append(path.name)
+        return unlink(path, *args, **kwargs)
+
+    with monkeypatch.context() as observation:
+        observation.setattr(Path, "unlink", finish)
+        assert [qt.used(tmp_path) for _ in range(3)] == ([2] * 3 if started else [1] * 3)
+    assert order[-1] == intent.name
+    assert not intent.exists() and not backup.exists()
+    if started:
+        assert json.loads(slot.read_bytes())["used"] == 2
+        assert not [row for row in sink[1] if row.kind == "question_dispatch_cancelled"]
+    else:
+        assert slot.read_bytes() == OLD and not respondent.calls
+
+
+@pytest.mark.parametrize("fault", [OSError, ProcessCrash], ids=["io_error", "crash"])
+@pytest.mark.parametrize("after", [False, True], ids=["before_publication", "after_publication"])
+@pytest.mark.parametrize("step", ["intent", "reserved", "publishing", "published", "starting", "started"])
+def test_each_intent_advance_is_replayable(tmp_path, sink, monkeypatch, step, after, fault):
+    """An interrupted step advance must use its last durable state, including start confirmation."""
+    slot = tmp_path / qt.SLOTS
+    slot.write_bytes(OLD)
+    respondent = Respondent(qt.Reply("not_stated"))
+    qt.mount(respondent)
+    atomic = qt._atomic_slot_file
+    fired = False
+
+    def publish(path, data):
+        nonlocal fired
+        selected = path.name == qt.SLOTS + ".intent" and json.loads(data)["step"] == step and not fired
+        if selected and not after:
+            fired = True
+            raise fault("intent publication cut")
+        result = atomic(path, data)
+        if selected:
+            fired = True
+            raise fault("intent acknowledgement cut")
+        return result
+
+    with monkeypatch.context() as failures:
+        failures.setattr(qt, "_atomic_slot_file", publish)
+        with pytest.raises(fault):
+            send(sink[0], tmp_path)
+    assert fired
+    confirmed = step == "started" and after
+    assert [qt.used(tmp_path) for _ in range(3)] == ([2] * 3 if confirmed else [1] * 3)
+    if confirmed:
+        assert not [row for row in sink[1] if row.kind == "question_dispatch_cancelled"]
+    else:
+        assert slot.read_bytes() == OLD and not respondent.calls
+    assert not [row for row in sink[1] if row.kind == "question_received"]
+
+
+def test_durable_cancelled_intent_cannot_replace_a_newer_generation(tmp_path, sink, monkeypatch):
+    """Replaying an earlier terminal intent and backup must not resurrect its old pending answer."""
+    slot = tmp_path / qt.SLOTS
+    intent = slot.with_name(slot.name + ".intent")
+    backup = slot.with_name(slot.name + ".restore")
+    slot.write_bytes(OLD)
+    qt.mount(Respondent(qt.Reply("not_stated")))
+
+    def interrupt(*args):
+        raise ProcessCrash("terminal cleanup interrupted")
+
+    def start(worker):
+        raise RuntimeError("worker unavailable")
+
+    with monkeypatch.context() as failures:
+        failures.setattr(qt, "_clean_start", interrupt)
+        failures.setattr(threading.Thread, "start", start)
+        with pytest.raises(ProcessCrash):
+            send(sink[0], tmp_path)
+    old_intent, old_backup = intent.read_bytes(), backup.read_bytes()
+    assert qt.used(tmp_path) == 1
+    assert qt.checkpoint(sink[0], tmp_path, H) == "changed"
+    assert send(sink[0], tmp_path).ordinal == 2
+    newer = slot.read_bytes()
+    intent.write_bytes(old_intent)
+    backup.write_bytes(old_backup)
+    assert [qt.used(tmp_path) for _ in range(3)] == [2, 2, 2]
+    assert slot.read_bytes() == newer
+
+
+@pytest.mark.parametrize("cut", ["before_cancel", "after_cancel", "after_request"])
+def test_real_event_ledger_retries_without_a_live_boundary(tmp_path, monkeypatch, cut):
+    """Restart recovery must reconstruct attribution and deduplicate an acknowledged or lost append."""
+    from g6.harness.workflow import record
+    from g6.harness.workflow_boundary import EventBoundary
+
+    monkeypatch.setenv("G6_HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("G6_WORKFLOW_RECORD", "on")
+    held = record.ProjectRecord("b" * 64)
+    run = held.start_run("c" * 64, "tool_calls", "start-intent-regression", baseline_sha256=H)
+    boundary = EventBoundary(held, "c" * 64, run, "d" * 64, "repair")
+    slot = tmp_path / qt.SLOTS
+    slot.write_bytes(OLD)
+    respondent = Respondent(qt.Reply("not_stated"))
+    qt.mount(respondent)
+    event, recover = session_frame.write, qt._recover_start
+    crashed = False
+
+    def publish(boundary, kind, data, **kwargs):
+        nonlocal crashed
+        if kind == "question_dispatch_cancelled" and cut == "before_cancel":
+            crashed = True
+            raise ProcessCrash("before cancellation append")
+        result = event(boundary, kind, data, **kwargs)
+        assert result.status in ("written", "duplicate"), result
+        if ((kind == "question_dispatch_cancelled" and cut == "after_cancel")
+                or (kind == "question_dispatched" and cut == "after_request")):
+            crashed = True
+            raise ProcessCrash("after durable event append")
+        return result
+
+    def no_unwinder_recovery(path):
+        if not crashed:
+            return recover(path)
+
+    def start(worker):
+        raise RuntimeError("worker unavailable")
+
+    with monkeypatch.context() as failures:
+        failures.setattr(session_frame, "write", publish)
+        failures.setattr(threading.Thread, "start", start)
+        failures.setattr(qt, "_recover_start", no_unwinder_recovery)
+        with pytest.raises(ProcessCrash):
+            send(boundary, tmp_path)
+    assert crashed
+    qt._START_BOUNDARIES.pop(slot, None)  # A reopened process has no live observer cache.
+    assert [qt.used(tmp_path) for _ in range(3)] == [1, 1, 1]
+    assert slot.read_bytes() == OLD and not respondent.calls
+    rows = held.events(task=boundary.task)
+    sent = [row for row in rows if row.kind == "question_dispatched"]
+    cancelled = [row for row in rows if row.kind == "question_dispatch_cancelled"]
+    assert len(sent) == len(cancelled) == 1
+    assert cancelled[0].data["dispatch_event"] == sent[0].event_id
+    assert not [row for row in rows if row.kind == "question_received"]
+
+
+@pytest.mark.parametrize("absent", [False, True])
+@pytest.mark.parametrize("fault", [OSError, ProcessCrash], ids=["io_error", "crash"])
+def test_every_intent_recovery_io_cut_reopens_exact_bytes(tmp_path, sink, monkeypatch, absent, fault):
+    """Fault the intent replay itself, including correction acknowledgement and terminal cleanup."""
+    qt.mount(Respondent(qt.Reply("not_stated")))
+    event = session_frame.write
+    receipts = {}
+
+    def idempotent(boundary, kind, data, **kwargs):
+        identity = (kind, kwargs.get("occurrence_id"))
+        if identity not in receipts:
+            receipts[identity] = event(boundary, kind, data, **kwargs)
+        return receipts[identity]
+
+    monkeypatch.setattr(session_frame, "write", idempotent)
+
+    def seed(name):
+        folder = tmp_path / name
+        folder.mkdir()
+        slot = folder / qt.SLOTS
+        if not absent:
+            slot.write_bytes(OLD)
+
+        def start(worker):
+            raise RuntimeError("worker unavailable")
+
+        with monkeypatch.context() as crash:
+            crash.setattr(threading.Thread, "start", start)
+            crash.setattr(qt, "_recover_start", lambda path: None)
+            send(sink[0], folder)
+        assert slot.with_name(slot.name + ".intent").exists()
+        return folder, slot
+
+    def recover(folder, cut):
+        operations = []
+        fired = False
+        originals = {name: getattr(Path, name) for name in ("read_bytes", "write_bytes", "replace", "unlink")}
+        atomic, fsync, append = qt._atomic_slot_file, os.fsync, session_frame.write
+
+        def invoke(label, action):
+            nonlocal fired
+            operations.append("before " + label)
+            if cut == len(operations) - 1:
+                fired = True
+                raise fault(label)
+            result = action()
+            operations.append("after " + label)
+            if cut == len(operations) - 1:
+                fired = True
+                raise fault(label)
+            return result
+
+        def wrap(name):
+            def action(path, *args, **kwargs):
+                return invoke(name + " " + path.name, lambda: originals[name](path, *args, **kwargs))
+            return action
+
+        with monkeypatch.context() as failures:
+            for name in originals:
+                failures.setattr(Path, name, wrap(name))
+            failures.setattr(qt, "_atomic_slot_file", lambda path, data:
+                invoke("atomic " + path.name, lambda: atomic(path, data)))
+            failures.setattr(os, "fsync", lambda fd: invoke("fsync", lambda: fsync(fd)))
+            failures.setattr(session_frame, "write", lambda *args, **kwargs:
+                invoke("event append", lambda: append(*args, **kwargs)))
+            try:
+                qt.used(folder)
+            except (OSError, ProcessCrash):
+                if cut is None:
+                    raise
+        return operations, fired
+
+    folder, _ = seed("baseline")
+    operations, _ = recover(folder, None)
+    for index, label in enumerate(operations):
+        folder, slot = seed("cut" + str(index))
+        _, fired = recover(folder, index)
+        assert fired, (index, label)
+        assert [qt.used(folder) for _ in range(3)] == ([0] * 3 if absent else [1] * 3), (index, label)
+        assert not slot.exists() if absent else slot.read_bytes() == OLD
+        assert not slot.with_name(slot.name + ".intent").exists()
+    cancellations = [row for row in sink[1] if row.kind == "question_dispatch_cancelled"]
+    assert len({row.data["dispatch_event"] for row in cancellations}) == len(cancellations) == len(operations) + 1
