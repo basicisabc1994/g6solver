@@ -172,8 +172,9 @@ def recorded_versions(store: ProfileStore, workspace: Path) -> list[dict]:
     last is the head a harness on it runs (``MetaHarness._head``), read here by anything that must name it without one."""
 
     try:
-        recorded = {(int(number), str(profile)) for number, profile in
-                    _decode_json(versions_path(workspace).read_text(encoding="utf-8"))}
+        recorded = {(int(row[0]), str(row[1])) for row in
+                    _decode_json(versions_path(workspace).read_text(encoding="utf-8"))
+                    if isinstance(row, list) and len(row) in (2, 3)}
     except (OSError, ValueError, TypeError, RecursionError, MemoryError):
         recorded = set()
     return [row for row in store.versions() if (row["version"], row["profile_digest"]) in recorded]
@@ -328,9 +329,18 @@ class MetaHarness:
     def _record(self, number: int) -> None:
         """Record the store's version ``number`` under G6's state folder (``versions_path``); ``OSError`` when the
         record cannot be written."""
-        _write_state(versions_path(self.workspace), sorted(
-            {(row["version"], row["profile_digest"]) for row in self._ours()}
-            | {(number, self.store.versions()[number]["profile_digest"])}))
+        path = versions_path(self.workspace)
+        try:
+            previous = _decode_json(path.read_text(encoding="utf-8"))
+        except (FileNotFoundError, ValueError, TypeError, RecursionError, MemoryError):
+            previous = []
+        if not isinstance(previous, list):
+            previous = []
+        # Retain the original anchors verbatim: recording a later version must never bless an edited older row.
+        retained = [row for row in previous if isinstance(row, list) and len(row) in (2, 3)
+                    and row[0] != number]
+        version = self.store.versions()[number]
+        _write_state(path, [*retained, [number, version["profile_digest"], digest(version)]])
 
     def _approved_here(self, version: int) -> bool:
         """Whether ``version`` is a version a person approved here: an initial or activated version G6 recorded."""

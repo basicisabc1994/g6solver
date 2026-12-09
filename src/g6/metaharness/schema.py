@@ -14,7 +14,7 @@ import json
 import math
 import re
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields, is_dataclass
 from pathlib import Path
 from typing import Any, Literal
 
@@ -65,6 +65,58 @@ EFFECTS = ("idempotent", "reversible", "irreversible", "unknown")
 # What a run record measures; an objective names one of these.
 MEASURES = ("success", "model_calls", "wall_clock_s", "cost_usd")
 DIRECTIONS = ("max", "min", "bound")
+
+
+def workflow_data_problem(value: Any) -> str | None:
+    """Bound data before recursive validation/JSON hashing. Iterators keep even wide/cyclic input bounded.
+
+    Callables and opaque runtime objects are not workflow data. Dataclass and Pydantic
+    fields are walked without asdict/model_dump, which would recurse before these limits can be checked.
+    The caps count occurrences, including repeated references; no over-limit content is echoed in a refusal.
+    """
+    stack = [(iter((value,)), 0)]
+    nodes, size = 0, 0
+    while stack:
+        iterator, depth = stack[-1]
+        try:
+            item = next(iterator)
+        except StopIteration:
+            stack.pop()
+            continue
+        nodes += 1
+        if depth > 64 or nodes > 100_000:
+            return "workflow data exceeds the depth or item limit; content withheld"
+        if isinstance(item, str):
+            # A conservative JSON bound, including worst-case escapes, without allocating an encoded copy.
+            size += 6 * len(item)
+        elif isinstance(item, (bytes, bytearray)):
+            size += len(item)
+        elif isinstance(item, int):
+            if item.bit_length() > 14_000:
+                return "workflow data contains an oversized integer; content withheld"
+            size += max(1, item.bit_length())
+        else:
+            size += 1
+        if size > 1_048_576:
+            return "workflow data exceeds the size limit; content withheld"
+        if callable(item):
+            continue
+        if isinstance(item, Mapping):
+            children = (part for pair in item.items() for part in pair)
+        elif isinstance(item, (list, tuple)):
+            children = iter(item)
+        elif isinstance(item, Model):
+            # A client's mutable logs/cache are execution state, not the workflow's declared model metadata.
+            children = iter((item.max_calls_per_run, item.paid))
+        elif is_dataclass(item) and not isinstance(item, type):
+            # Bind the owner now: the outer loop's item changes before this iterator resumes.
+            children = map(lambda f, owner=item: getattr(owner, f.name), fields(item))
+        elif isinstance(item, BaseModel):
+            children = map(lambda name, owner=item: getattr(owner, name), type(item).model_fields)
+        else:
+            continue
+        stack.append((children, depth + 1))
+    return None
 
 
 def _source_sha(fn: Callable[..., Any]) -> str:
@@ -302,6 +354,11 @@ class Workflow:
         return ("accept_risky",) if self.accept_risky else ()
 
     def problems(self) -> list[tuple[str, str]]:
+        problem = workflow_data_problem(self)
+        if problem:
+            return [(WORKFLOW_INVALID, problem)]
+        if not callable(self.oracle):
+            return [(WORKFLOW_INVALID, "oracle must be callable")]
         found = list(self.suite.problems())
         held = {key for c in (*self.suite.held_out, *self.suite.selection) for key in (c.case_id, c.ref()["input_sha256"])}
         shown = sorted(c.case_id for c in self.examples if c.case_id in held or c.ref()["input_sha256"] in held)

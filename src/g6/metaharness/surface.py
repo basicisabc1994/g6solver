@@ -29,6 +29,7 @@ from g6.metaharness import level2
 from g6.metaharness.propose import RecoveryStrategy, SearchStrategy
 from g6.metaharness.schema import (
     APPROVAL_REQUIRED, CONSENT_DIALOG_ONLY, PROTECTED, SCHEMA, WORKFLOW_CHANGED, WORKFLOW_INVALID, Workflow,
+    workflow_data_problem,
 )
 
 ENV = "G6_METAHARNESS"
@@ -140,15 +141,23 @@ class Surface:
                 module = importlib.util.module_from_spec(spec)
                 sys.modules[spec.name] = module
                 spec.loader.exec_module(module)
-                self._config = dict(getattr(module, "WORKFLOWS", {}))
+                declared = getattr(module, "WORKFLOWS", {})
+                if not isinstance(declared, dict) or not all(isinstance(key, str) for key in declared):
+                    raise TypeError("WORKFLOWS must be a mapping of names to workflow entries")
+                self._config = dict(declared)
         from g6.metaharness.declarative import discover
         from g6.core.storage import g6_home
+        if self._config is not None and (not isinstance(self._config, dict)
+                                        or not all(isinstance(key, str) for key in self._config)):
+            raise TypeError("WORKFLOWS must be a mapping of names to workflow entries")
         return {**discover(g6_home() / "workflows"), **discover(self.workflow_root), **(self._config or {})} or None
 
     @_lookup_serialized
     def harness(self, name: str) -> MetaHarness | dict[str, Any]:
         try:
             config = self._load()
+        except TypeError:
+            return _blocked(WORKFLOW_INVALID, "WORKFLOWS must be a mapping of names to workflow entries")
         except (ValueError, OSError) as exc:
             return _blocked(SCHEMA, f"workflow data could not be loaded: {exc}")
         if config is None:
@@ -161,10 +170,15 @@ class Surface:
             return _blocked(WORKFLOW_INVALID, "the workflow entry must declare a Workflow")
         held = self._harnesses.get(name)
         try:
+            problem = workflow_data_problem(entry["workflow"])
+            if problem:
+                return _blocked(WORKFLOW_INVALID, problem)
             if held is None or held._moved() or held.workflow.digest() != entry["workflow"].digest():
                 extra = {"clock": entry["clock"]} if "clock" in entry else {}
                 self._harnesses[name] = adapt(entry["workflow"], entry.get("factory"), workspace=entry.get("workspace"),
                                               theories=entry.get("theories"), **extra)
+        except (RecursionError, MemoryError):
+            return _blocked(WORKFLOW_INVALID, "workflow data exceeds processing limits; content withheld")
         except (AttributeError, TypeError, ValueError) as exc:
             return _blocked(WORKFLOW_INVALID, f"workflow data could not be adapted: {exc}")
         return self._harnesses[name]
