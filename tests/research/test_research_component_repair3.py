@@ -169,8 +169,19 @@ def test_scratch_oserror_uses_private_storage_envelope(listed, monkeypatch, capl
     try:
         if original_kept:
             assert reply["ok"] is False, reply
+            # LEAD NOTE 2026-12-09 (rescomp-fu2 repair 3, stale expectation): fu2 repair 2 made the cleanup failure
+            # an additive cleanup_warning (G6_E_RESEARCH_CLEANUP_FAILED) on the reply's warning_card, so exact card
+            # equality is stale when cleanup failed. The card must contain the original card (every original field
+            # equal) plus only that cleanup warning when cleanup failed, and equal the original exactly otherwise.
+            cleanup_failed = stage == "unlink"
             for answer, before in ((reply, baseline), (reply["result"], baseline["result"])):
-                assert answer["warning_card"] == before["warning_card"], (answer, before)
+                card, original = answer["warning_card"], before["warning_card"]
+                if cleanup_failed:
+                    assert {key: card.get(key) for key in original} == original, (answer, before)
+                    assert set(card) - set(original) == {"cleanup_warning"}, (answer, before)
+                    assert card["cleanup_warning"]["code"] == "G6_E_RESEARCH_CLEANUP_FAILED", answer
+                else:
+                    assert card == original, (answer, before)
                 assert answer["completion_state"] == "blocked-escalated", reply
                 assert answer["request_id"] and answer["run_id"] == "repair3-run", reply
                 assert answer["evidence"], reply

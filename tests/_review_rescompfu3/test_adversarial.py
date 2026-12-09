@@ -78,7 +78,17 @@ def test_close_helper_cancellation_boundaries(listed, monkeypatch, door, abort_t
     # that seam's bookkeeping line, right after the underlying exit, as "stream_exited = True" did in the helper;
     # revisions without the seam keep the original probe. Behaviour asserts were added below (lock released).
     seam = getattr(component, "_OwnedStream", None)
-    if boundary == "after-exit" and seam is not None:
+    # LEAD NOTE 2026-12-09 (rescomp-fu2 repair 3, stale expectation): repair 2 moved the after-exit bookkeeping
+    # out of _OwnedStream.__exit__ into _StreamExit.__exit__, now spelled 'self._owner._state = "closed"', so the
+    # search below stopped with StopIteration before any fault was injected. The after-exit probe now fires on that
+    # line (after the underlying exit returned, before completion is recorded); the behaviour asserts are unchanged
+    # and the probe firing is asserted. Revisions without _StreamExit keep the earlier seam.
+    action = getattr(component, "_StreamExit", None)
+    if boundary == "after-exit" and action is not None:
+        source, start = inspect.getsourcelines(action.__exit__)
+        target = start + next(i for i, line in enumerate(source) if 'self._owner._state = "closed"' in line)
+        target_code = action.__exit__.__code__
+    elif boundary == "after-exit" and seam is not None:
         source, start = inspect.getsourcelines(seam.__exit__)
         target = start + next(i for i, line in enumerate(source) if 'self._state = "closed"' in line)
         target_code = seam.__exit__.__code__
@@ -117,7 +127,9 @@ def test_close_helper_cancellation_boundaries(listed, monkeypatch, door, abort_t
         if frame.f_code is target_code and event == "line" and frame.f_lineno == target and not fired:
             fired.append(frame.f_lineno)
             if "self" in frame.f_locals:
-                owners.append(frame.f_locals["self"])
+                # LEAD NOTE 2026-12-09 (rescomp-fu2 repair 3, stale expectation): at the _StreamExit seam the
+                # frame's self is the exit action; the lock belongs to its _OwnedStream owner.
+                owners.append(getattr(frame.f_locals["self"], "_owner", frame.f_locals["self"]))
             raise abort
         return trace
 
@@ -142,7 +154,8 @@ def test_close_helper_cancellation_boundaries(listed, monkeypatch, door, abort_t
         path.unlink(missing_ok=True)
     print("CLOSE_BOUNDARY", {"boundary": boundary, "exits": len(exits), "closed": closed,
                               "leftovers": len(leftovers), "original_preserved": escaped is abort})
-    assert fired and escaped is abort, (fired, escaped)
+    assert fired, "probe did not fire at the close seam"
+    assert escaped is abort, (fired, escaped)
     assert streams, "probe never acquired an owning stream"
     assert all(closed), f"owning stream left open: exits={len(exits)}, closed={closed}"
     assert len(exits) == 1, f"stream exit count={len(exits)}; expected exactly one"
