@@ -181,12 +181,15 @@ def _write(frame, kind: str, data: Mapping) -> WriteResult:
         # A pending destination is not consumption: only a stored event permits an approval row.
         try:
             from g6.core.decoder_limits import json_value
-            from g6.harness.workflow._store import write_whole
+            from g6.harness.workflow._store import _present, write_whole
             from g6.harness.workflow.record import ProjectRecord
 
             path = state_path("improvement", "approval_events", data["approval_sha256"] + ".json")
-            if path.exists():
+            path.parent.mkdir(parents=True, exist_ok=True)
+            if _present(path):
                 plain_file(path)
+                # Unlike exists(), a late missing stat is unknown after the positive check.
+                path.stat()
                 pending = json_value(path.read_bytes())
                 attribution = pending["boundary"]
                 record = (boundary.record if boundary.record.project == attribution["project"]

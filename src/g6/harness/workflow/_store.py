@@ -30,6 +30,8 @@ _HEX64 = re.compile(r"[0-9a-f]{64}\Z")
 _rewrite_mtime: ContextVar[int | None] = ContextVar("workflow_rewrite_mtime", default=None)
 # Only the pending-approval evidence scan needs positive proof of absence.
 _settling: ContextVar[bool] = ContextVar("workflow_pending_settlement", default=False)
+# Positive observations belong to this scan only; a later missing name is a concurrent change.
+_settlement_seen: ContextVar[set[Path] | None] = ContextVar("workflow_settlement_seen", default=None)
 
 
 class RecordOff(Exception):
@@ -82,16 +84,19 @@ def plain(path: Path) -> bool:
 
 def _present(path: Path) -> bool:
     """Settlement absence needs a readable parent and an unlisted name, never a failed stat."""
+    seen = _settlement_seen.get()
     try:
         names = {entry.name for entry in path.parent.iterdir()}
         try:
             os.lstat(path)
         except FileNotFoundError:
-            if path.name not in names:
+            if path.name not in names and (seen is None or path not in seen):
                 return False
             raise RecordUnreadable("a listed file can no longer be read") from None
     except OSError:
         raise RecordUnreadable("its place cannot be read") from None
+    if seen is not None:
+        seen.add(path)
     return True
 
 
@@ -190,6 +195,8 @@ class Chain:
         its head: the next write puts the head right)."""
         kept = self._kept()
         present = plain(self.path)
+        if _settling.get() and not present:
+            raise RecordUnreadable("a previously present chain can no longer be read")
         # The kept head commits the staged body before its move. Read-only opens select it without writing.
         part = self.path.with_name(self.path.name + policy.PART)
         if self.keeps_head and kept and present:
@@ -201,7 +208,7 @@ class Chain:
             except (RecordUnreadable, LedgerError, OSError, UnicodeError, RecursionError, MemoryError):
                 pass  # An uncommitted or invalid stage is not authority for the chain.
         try:
-            ledger = ChainLedger(self.path, validate=self._validate)
+            ledger = ChainLedger(self.path, validate=self._validate, require_exists=_settling.get())
         except (LedgerError, OSError, UnicodeError, RecursionError, MemoryError) as exc:
             if isinstance(exc, (RecursionError, MemoryError)):
                 exc = ValueError("a JSON record exceeds decoder limits")

@@ -117,6 +117,12 @@ when re-statted after that scan, and hold no approved event is voided and atomic
 with the current caller's destination before any new event write.
 The strict absence check (successful parent listing plus lstat) is confined to this settlement scan;
 ordinary workflow store and session operations retain their existing absence and error behavior.
+Within settlement, a file seen present and later missing is an unknown concurrent change, never empty history;
+approval refuses without changing the pending journal or consuming its receipt, and releases its mutex for retry.
+The raw record writer validates an explicitly supplied approval receipt as a non-empty SHA-256 string before
+any store access, using the typed writer's `field_type` refusal for invalid values. At the record layer, one
+approved event is allowed per (project, receipt), with the project taken from the record. Its receipt locator
+retains each project's pending or completed binding; an unreadable locator or destination refuses as unknown.
 A closed original session cannot strand an unused receipt or block another project's approval. A crash after
 the event but before its approval row reuses that event on retry. A missing or off
 typed write returns `blocked`, appends no approval row and leaves the receipt usable.

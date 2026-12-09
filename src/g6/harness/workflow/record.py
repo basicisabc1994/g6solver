@@ -27,10 +27,12 @@ from typing import Any
 
 from g6.core.cloud_consent import repository_source, sha256
 from g6.core.ledger import LedgerError, digest
-from g6.core.storage import contained, state_path
+from g6.core.storage import contained, plain_file, state_path
 from g6.harness.confirmed_expectation import TIME_FORMAT
 from g6.harness.workflow import policy
-from g6.harness.workflow._store import CODE, Chain, RecordOff, RecordUnreadable, _settling, admit, plain
+from g6.harness.workflow._store import (
+    CODE, Chain, RecordOff, RecordUnreadable, _present, _settlement_seen, _settling, admit, plain,
+)
 from g6.workforce.receipt_store import _locked
 
 SCHEMA = "workflow.event.v1"
@@ -62,7 +64,13 @@ class ApprovalExists(EventRefused):
     code = "G6_E_WORKFLOW_APPROVAL_EXISTS"
 
     def __init__(self) -> None:
-        super().__init__(f"[{self.code}] a receipt can have only one approved event")
+        super().__init__(f"[{self.code}] a project can have only one approved event for a receipt")
+
+
+class _InvalidApproval(EventRefused):
+    """Use the typed writer's stable field-type refusal for an explicit invalid receipt."""
+
+    code = "field_type"
 
 
 def legacy_project_id(repo: str | os.PathLike) -> str:
@@ -361,6 +369,7 @@ class ProjectRecord:
             return tuple(folder.iterdir())
 
         token = _settling.set(True)
+        seen_token = _settlement_seen.set(set())
         try:
             self._task_dir(task)  # Validate the required task before scanning.
             tasks = listing(self.root / "tasks")
@@ -381,6 +390,7 @@ class ProjectRecord:
         except OSError:
             raise RecordUnreadable("an approval destination cannot be read") from None
         finally:
+            _settlement_seen.reset(seen_token)
             _settling.reset(token)
 
     # -- writing ------------------------------------------------------------------------------------------------
@@ -413,18 +423,22 @@ class ProjectRecord:
 
     def append(self, event: Event) -> bool:
         """Write one event to its run; False when that event id is already there (a retry writes nothing)."""
+        if isinstance(event, Event) and event.kind == "candidate_approval" and "approval_sha256" in event.data:
+            receipt = event.data["approval_sha256"]
+            if type(receipt) is not str or not _HEX64.fullmatch(receipt):
+                raise _InvalidApproval("an approval receipt is a non-empty SHA-256 id")
         if not isinstance(event, Event) or event.project != self.project:
             raise EventRefused("an event is written to its own project's record")
         chain = self.run_chain(event.task, event.run)
         if event.kind != RUN_STARTED and not chain.exists():
             raise EventRefused("an event is written to a run that start_run began")
         if (event.kind == "candidate_approval" and event.data.get("result") == "approved"
-                and event.data.get("approval_sha256")):
+                and "approval_sha256" in event.data):
             return self._append_approval(chain, event)
         return self._write(chain, event)
 
     def _append_approval(self, chain: Chain, event: Event) -> bool:
-        """Serialize a receipt's check and append across projects, including raw record callers.
+        """Serialize each (project, receipt) check and append, including raw record callers.
 
         This locator is independent of improvement's recovery journal: a stopped
         record append must remain discoverable even without an improvement call.
@@ -439,32 +453,47 @@ class ProjectRecord:
         receipt = event.data["approval_sha256"]
         path = state_path("improvement", "record_approvals", receipt + ".json")
         with _locked(path):
+            locators = {}
             scanned = {}
-            if plain(path):
+            if _present(path):
                 try:
-                    locator = json_value(path.read_bytes())
-                    project, task, run = (locator[key] for key in ("project", "task", "run"))
-                    record = self if project == self.project else ProjectRecord(project)
-                    record.run_chain(task, run)  # Validate the locator before using it.
-                    found = record.approval_events(receipt, task=task)
-                    scanned[project, task] = found
-                    if "event" in locator and not any(
-                            (one.run, one.event_id) == (run, locator["event"]) for one in found):
-                        raise RecordUnreadable("an approval locator has no matching event")
+                    plain_file(path)
+                    stored = json_value(path.read_bytes())
+                    # Read legacy single-project locators without losing their protection on upgrade.
+                    locators = stored["projects"] if "projects" in stored else {stored["project"]: stored}
+                    if not isinstance(locators, dict) or not locators:
+                        raise ValueError
+                    for project, locator in locators.items():
+                        if (not isinstance(project, str) or not _HEX64.fullmatch(project)
+                                or locator["project"] != project):
+                            raise ValueError
+                        self.run_chain(locator["task"], locator["run"])
+                    locator = locators.get(self.project)
+                    if locator is not None:
+                        task, run = locator["task"], locator["run"]
+                        found = self.approval_events(receipt, task=task)
+                        scanned[self.project, task] = found
+                        if "event" in locator and not any(
+                                (one.run, one.event_id) == (run, locator["event"]) for one in found):
+                            raise RecordUnreadable("an approval locator has no matching event")
+                        if found:
+                            raise ApprovalExists()
+                except ApprovalExists:
+                    raise
                 except (OSError, ValueError, KeyError, TypeError):
                     raise RecordUnreadable("an approval locator cannot be read") from None
-                if found:
-                    raise ApprovalExists()
             found = scanned.get((self.project, event.task))
             if found is None:
                 found = self.approval_events(receipt, task=event.task)
             if found:
                 raise ApprovalExists()
             locator = dict(project=self.project, task=event.task, run=event.run)
-            write_whole(path, canonical(locator))
+            locators[self.project] = locator
+            write_whole(path, canonical({"projects": locators}))
             written = self._write(chain, event)
             if written:
-                write_whole(path, canonical({**locator, "event": event.event_id}))
+                locators[self.project] = {**locator, "event": event.event_id}
+                write_whole(path, canonical({"projects": locators}))
             return written
 
     def annotate(self, event: Event) -> bool:
