@@ -78,6 +78,7 @@ import json
 import math
 import os
 import re
+import secrets
 import shutil
 import stat
 import subprocess
@@ -2204,8 +2205,9 @@ _RETURN_HEAD, _RETURN_TAIL = 2048, 6144
 #: outside the standard library, name to file, at most ``LOADED_LIMIT`` in each inventory: read from each module's dictionary,
 #: never through its attributes (a lazily loaded module would load), and any error makes the list incomplete, never the
 #: run fail. Modules of a subprocess or a forked child are not seen. Written for Python 3.8 and later.
+_IMPORT_NONCE = secrets.token_hex(32)
 _BOOT = r'''
-import json, os, socket, sys
+import importlib.machinery, json, os, socket, sys, zipimport
 sys.path[:] = [p for p in sys.path if p not in ("", os.getcwd())]
 with open(sys.argv[6], encoding="utf-8") as _g6_env:
     os.environ.update(json.load(_g6_env))
@@ -2215,6 +2217,16 @@ entries, network, target, source, counted = json.loads(sys.argv[1]), sys.argv[2]
 loaded, limit = sys.argv[7], int(sys.argv[8])
 args = sys.argv[9:]
 del sys.argv[1:9]
+_g6_nonce = _G6_CAPTURE_NONCE
+_g6_owner = {"nonce": _g6_nonce, "pid": os.getpid()}
+# A separate startup receipt distinguishes a real child from legacy fixture-only readers.
+# It precedes repository code, including executable .pth files loaded by conftest.
+for index, arg in enumerate(args):
+    if arg.startswith(("--junitxml=", "--junit-xml=")) or arg in ("--junitxml", "--junit-xml"):
+        xml = arg.split("=", 1)[1] if "=" in arg else args[index + 1]
+        with open(os.path.expanduser(os.path.expandvars(xml)) + ".imports-owner.json", "w", encoding="utf-8") as handle:
+            json.dump(_g6_owner, handle)
+        break
 sys.path[:0] = [p for p in entries if p]
 if network != "1":
     _connect, _connect_ex = socket.socket.connect, socket.socket.connect_ex
@@ -2279,31 +2291,67 @@ class _Counted:
         self.os_errors = set()
         self.missing_modules, self.not_found_ids = set(), set()
         self.import_context = {}
+        self.import_failures = {}
+        self.previous_trace = None
+        self.tracing = False
         self.session = None
         self.collection_stopped = None
     def pytest_sessionstart(self, session):
         self.session = session
+        self.previous_trace = sys.gettrace()
+        # Do not displace a debugger/coverage tracer; unavailable failure-point evidence fails closed.
+        if self.previous_trace is None:
+            self.tracing = True
+            sys.settrace(self.trace_imports)
+    def trace_imports(self, frame, event, arg):
+        if event == "exception" and isinstance(arg[1], ImportError):
+            error = arg[1]
+            if id(error) not in self.import_failures:
+                context = {"paths": [], "modules": {}, "complete": True}
+                try:
+                    for entry in sys.path:
+                        if not isinstance(entry, str):
+                            continue
+                        key = entry or os.getcwd()
+                        if key in sys.path_importer_cache:
+                            finder = sys.path_importer_cache[key]
+                            if finder is None:
+                                continue
+                            if isinstance(finder, importlib.machinery.FileFinder):
+                                entry = finder.path
+                            elif isinstance(finder, zipimport.zipimporter):
+                                entry = os.path.join(finder.archive, finder.prefix)
+                            else:
+                                context["complete"] = False
+                        context["paths"].append(os.path.abspath(entry))
+                    for name, module in list(sys.modules.items()):
+                        if module is None:
+                            context["modules"][name] = {"origin": None, "paths": []}
+                            continue
+                        try:
+                            attributes = object.__getattribute__(module, "__dict__")
+                        except AttributeError:
+                            context["complete"] = False
+                            continue
+                        origin, locations = attributes.get("__file__"), attributes.get("__path__")
+                        context["modules"][name] = {
+                            "origin": os.path.abspath(origin) if isinstance(origin, str) else None,
+                            "paths": [os.path.abspath(p) for p in locations if isinstance(p, str)]
+                                     if locations is not None else []}
+                except Exception:
+                    context["complete"] = False
+                # Keep the exception alive: an id reused by a later failure is no evidence.
+                self.import_failures[id(error)] = (error, context)
+        return self.trace_imports
     def pytest_exception_interact(self, node, call, report):
         error, seen = getattr(getattr(call, "excinfo", None), "value", None), set()
         while error is not None and id(error) not in seen:
             seen.add(id(error))
             if isinstance(error, ImportError):
-                context = self.import_context.setdefault(report.nodeid, {
-                    "paths": [os.path.abspath(p) for p in sys.path if isinstance(p, str)], "modules": {}})
-                name = error.name
-                parts = name.split(".") if isinstance(name, str) else []
-                for end in range(1, len(parts) + 1):
-                    prefix = ".".join(parts[:end])
-                    module = sys.modules.get(prefix)
-                    if module is None:
-                        continue
-                    # Read dictionaries, never module attributes that might execute lazy package code.
-                    attributes = object.__getattribute__(module, "__dict__")
-                    origin, locations = attributes.get("__file__"), attributes.get("__path__")
-                    context["modules"][prefix] = {
-                        "origin": os.path.abspath(origin) if isinstance(origin, str) else None,
-                        "paths": [os.path.abspath(p) for p in locations if isinstance(p, str)]
-                                 if locations is not None else []}
+                captured = self.import_failures.get(id(error))
+                self.import_context.setdefault(report.nodeid, captured[1] if captured is not None
+                                               and captured[0] is error else
+                                               {"paths": [], "modules": {}, "complete": False})
             if isinstance(error, ModuleNotFoundError) and type(error.name) is str:
                 self.missing_modules.add(error.name)
             if isinstance(error, OSError):
@@ -2366,6 +2414,8 @@ class _Counted:
                 self.failed.append(report.nodeid)
         self.write()
     def pytest_sessionfinish(self, session):
+        if self.tracing and sys.gettrace() == self.trace_imports:
+            sys.settrace(self.previous_trace)
         status = getattr(session, "exitstatus", None)
         # A failed import prevented collection; pytest's _notfound for a descendant selector says nothing
         # about whether that test exists. Keep genuine missing selections, including in other files.
@@ -2377,7 +2427,7 @@ class _Counted:
         if xmlpath:
             with open(os.path.expanduser(os.path.expandvars(str(xmlpath))) + ".imports.json",
                       "w", encoding="utf-8") as handle:
-                json.dump(self.import_context, handle)
+                json.dump({**_g6_owner, "contexts": self.import_context}, handle)
         self.collection_stopped = (status in (2, 4) and bool(self.not_found_ids or
             set(self.messages) - set(self.test_outcomes))) if status is not None else None
         self.write()
@@ -2448,7 +2498,7 @@ class _Loaded:
         except Exception:
             pass
 sys.exit(pytest.main(args, plugins=[_Counted(), _Capture(), _Loaded()]))
-'''.replace("NETWORK_OFF", repr(SAID["network_off"]))
+'''.replace("NETWORK_OFF", repr(SAID["network_off"])).replace("_G6_CAPTURE_NONCE", repr(_IMPORT_NONCE))
 _BOOT = confine.CHILD_PRELUDE + _BOOT
 
 # Ordinary execution keeps its original bootstrap and progress schema. Only
@@ -2935,7 +2985,8 @@ def _file_here(name: str, repo: Path) -> bool:
         rel = (path if path.is_absolute() else repo / path).resolve().relative_to(repo)
     except (OSError, ValueError, RuntimeError):
         return False
-    return not (_THEIRS & set(rel.parts) or rel.parts[:1] and rel.parts[0] in _ENVIRONMENTS)
+    parts = tuple(part.casefold() for part in rel.parts) if os.name == "nt" else rel.parts
+    return not (_THEIRS & set(parts) or parts[:1] and parts[0] in _ENVIRONMENTS)
 
 
 def _blame(problem: ElementTree.Element, repo: Path, roots: tuple[Path, ...], *, collection: bool,
@@ -2949,6 +3000,8 @@ def _blame(problem: ElementTree.Element, repo: Path, roots: tuple[Path, ...], *,
     raised = _RAISED.findall(text)
     kind = raised[-1][0].rpartition(".")[2] if raised else ""
     if kind in ("ModuleNotFoundError", "ImportError"):
+        if collection and context is not None and context.get("complete") is not True:
+            return ""
         origin = _IMPORT_ORIGIN.search(raised[-1][1]) if kind == "ImportError" else None
         if origin:
             # The exception's resolved origin outranks a repository module with the same name.
@@ -2965,7 +3018,46 @@ def _blame(problem: ElementTree.Element, repo: Path, roots: tuple[Path, ...], *,
     return "inside" if _file_here(places[-1].group(1) or places[-1].group(2), repo) else "outside"
 
 
-def _counts(report: Path, repo: Path, roots: tuple[Path, ...]) -> dict[str, int] | None:
+def _import_capture(report: Path, nonce: str | None) -> tuple[dict | None, str]:
+    """Bind the capture to the startup receipt and the parent's nonce, never to its own claimed owner.
+
+    Only a direct fixture reader with neither child artifact nor a launch nonce retains roots-only authority.
+    This is custody within the shared pytest process, not protection against arbitrary same-process code.
+    """
+    capture, receipt = Path(str(report) + ".imports.json"), Path(str(report) + ".imports-owner.json")
+    try:
+        owner = _decode_json(receipt.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        if nonce is None and not capture.exists():
+            return None, ""
+        return {}, "startup receipt missing"
+    except (OSError, ValueError):
+        return {}, "startup receipt unreadable"
+    if (type(owner) is not dict or owner.get("nonce") != (nonce if nonce is not None else _IMPORT_NONCE)
+            or type(owner.get("pid")) is not int or owner["pid"] <= 0):
+        return {}, "startup owner does not match this run"
+    try:
+        envelope = _decode_json(capture.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}, "capture missing or unreadable"
+    if (type(envelope) is not dict or envelope.get("nonce") != owner["nonce"]
+            or type(envelope.get("pid")) is not int or envelope["pid"] != owner["pid"]):
+        return {}, "capture nonce or child pid does not match this run"
+    imports = envelope.get("contexts")
+    if type(imports) is not dict or not all(
+            type(node) is str and type(context) is dict and context.get("complete") is True
+            and type(context.get("paths")) is list and all(type(p) is str for p in context["paths"])
+            and type(context.get("modules")) is dict and all(
+                type(name) is str and type(module) is dict
+                and (module.get("origin") is None or type(module["origin"]) is str)
+                and type(module.get("paths")) is list and all(type(p) is str for p in module["paths"])
+                for name, module in context["modules"].items())
+            for node, context in imports.items()):
+        return {}, "failure-point capture incomplete or unavailable"
+    return imports, ""
+
+
+def _counts(report: Path, repo: Path, roots: tuple[Path, ...], *, capture_nonce: str | None = None) -> dict | None:
     """pytest's own tallies from its JUnit report, or None when it wrote none that can be read. One outcome per test
     (its ``<testcase>`` elements, by class and name: pytest writes a second one for a test that failed and then
     errored in its teardown): a failure, else an error, else a skip, else a pass (review I1; a test interrupted before
@@ -2976,25 +3068,7 @@ def _counts(report: Path, repo: Path, roots: tuple[Path, ...]) -> dict[str, int]
         root = ElementTree.parse(report).getroot()
     except (OSError, ElementTree.ParseError):
         return None
-    # The bootstrap captures context at each failed import, before pytest or another test can alter it.
-    # A present but unreadable/incomplete capture supplies no ownership authority. No capture is the legacy
-    # _counts API: its caller supplies the roots against which its fixture was collected.
-    try:
-        imports = _decode_json(Path(str(report) + ".imports.json").read_text(encoding="utf-8"))
-        if type(imports) is not dict or not all(
-                type(node) is str and type(context) is dict
-                and type(context.get("paths")) is list and all(type(p) is str for p in context["paths"])
-                and type(context.get("modules")) is dict and all(
-                    type(name) is str and type(module) is dict
-                    and (module.get("origin") is None or type(module["origin"]) is str)
-                    and type(module.get("paths")) is list and all(type(p) is str for p in module["paths"])
-                    for name, module in context["modules"].items())
-                for node, context in imports.items()):
-            imports = {}
-    except FileNotFoundError:
-        imports = None
-    except (OSError, ValueError):
-        imports = {}
+    imports, custody_error = _import_capture(report, capture_nonce)
     contexts = {}
     for node, context in (imports or {}).items():
         # JUnit mangles a collector's path into its classname/name address, removing the .py suffix.
@@ -3018,12 +3092,20 @@ def _counts(report: Path, repo: Path, roots: tuple[Path, ...]) -> dict[str, int]
             total["skipped" if skipped else "passed"] += 1
             continue
         total["failures" if failures else "errors"] += 1
-        blames = {_blame(problem, repo, roots, collection=collection,
-                        context=contexts.get(key, {}) if imports is not None else None)
-                  for problem in failures + errors}
+        blames = set()
+        for problem in failures + errors:
+            context = contexts.get(key, {}) if imports is not None else None
+            if collection and imports is not None and context == {}:
+                diagnostic = _RAISED.findall(_ANSI.sub("", f"{problem.get('message') or ''}\n{problem.text or ''}"))
+                if diagnostic and diagnostic[-1][0].rpartition(".")[2] in ("ImportError", "ModuleNotFoundError"):
+                    custody_error = custody_error or "no matching failure-point capture"
+            blames.add("" if collection and custody_error else
+                       _blame(problem, repo, roots, collection=collection, context=context))
         total["collection"] += collection
         total["placed"] += collection and "" not in blames
         total["outside"] += blames == {"outside"}
+    if custody_error:
+        total["import_custody_error"] = custody_error
     return total
 
 
@@ -3075,6 +3157,9 @@ def _judge(exit_code: int | None, counts: dict[str, int] | None, output: str, mo
         return "no_tests_collected"
     if counts is None:
         return CRASHED if killed else "collection_error" if pytest_exit else "inconsistent_report"
+    if counts.get("collection") and counts.get("import_custody_error"):
+        # Another owned failure in the same report cannot lend authority to an unbound collection.
+        return "collection_error"
     bad, outside = counts["failures"] + counts["errors"], counts.get("outside", 0)
     if bad and outside == bad:
         return "collection_error"
@@ -3191,6 +3276,10 @@ def _progress(counts: dict[str, int], counted: Path) -> dict:
     # dispositions without pretending the process has already failed.
     report = read_report({**raw, "verdict": "incomplete", "said": "", "output": ""} if type(raw) is dict else raw)
     found = report.wire()
+    if counts.get("import_custody_error"):
+        why = "; import capture custody: " + counts["import_custody_error"]
+        found["messages"] = {node: _RAISED.sub(lambda match: match[0] + why, text) + why
+                             for node, text in found.get("messages", {}).items()}
     # JUnit attaches a subtest's skip to the parent's testcase, even when its
     # own phases passed. Keep that parent's disposition in the run's tallies.
     subtest_skips = min(counts.get("skipped", 0), sum(
@@ -3891,7 +3980,10 @@ def _run(repo: Path, tests: list[str], *, roots: tuple[str, ...], timeout_s: int
         # the run's own log file, empty (truth.no_null_device): with none named, pytest's is the null device, which an
         # AppContainer may be refused; one the repository names could not be written into a repository in place
         own_config[:] = _config_args(repo, ids, own)
-        cmd = [python, "-I", "-B", "-X", "utf8", "-c", _COLLECTION_BOOT if collect_only else _BOOT,
+        capture_nonce = secrets.token_hex(32)
+        boot = (_COLLECTION_BOOT if collect_only else _BOOT).replace(
+            "_g6_nonce = " + repr(_IMPORT_NONCE), "_g6_nonce = " + repr(capture_nonce), 1)
+        cmd = [python, "-I", "-B", "-X", "utf8", "-c", boot,
                json.dumps(entries), "1" if network else "0",
                target, source, str(counted), str(variables), str(own / "loaded.json"), str(LOADED_LIMIT),
                *([str(repo)] if collect_only else []), *ids, "-q",
@@ -3932,7 +4024,8 @@ def _run(repo: Path, tests: list[str], *, roots: tuple[str, ...], timeout_s: int
             left = confined.release()   # the run's container profile, after the run
             if left:
                 isolation = {**isolation, "cleanup": left}
-        output, counts = _output(log), _counts(report, repo, tuple(Path(entry) for entry in entries))
+        output = _output(log)
+        counts = _counts(report, repo, tuple(Path(entry) for entry in entries), capture_nonce=capture_nonce)
         collection = (_read_collection(Path(str(counted) + ".collection.json"), code, repo,
                                        evidence=collection_evidence, python=python) if collect_only else None)
         progress = _progress(counts or {}, counted)

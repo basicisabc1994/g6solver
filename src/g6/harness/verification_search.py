@@ -763,6 +763,11 @@ def classify(intent: str, on_patch: dict, at_base: dict | None) -> dict:
     ``note`` or the probe's ``differences`` where they apply."""
     if on_patch["result"] == "error":
         return {"result": CHECK_ERROR, "detail": f"on the patch: {on_patch['detail']}"}
+    if intent == "preserve":
+        for where, found in (("on the patch", on_patch), ("at the base commit", at_base)):
+            if found is not None and found.get("collection") and not _to_a_result(found):
+                return {"result": CHECK_ERROR, "detail": f"{where}: it could not be collected for a reason G6 cannot "
+                        f"place in the repository's own code: {found['detail']}"}
     if intent == "change" and on_patch["result"] == "failed":
         # review 1: what the change must bring fails on the patch, whatever the base gives (a new function cannot
         # even be imported there); the base result is detail only

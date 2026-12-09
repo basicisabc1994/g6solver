@@ -250,7 +250,9 @@ that produced it.
   repository test file is gone, its retained bytes or placement no longer apply,
   or both trees fail collection in repository-owned code, with import ownership
   established by the resolved module origin or the complete dotted name using
-  each collecting child's captured import path and loaded package origins. A proposed check replays
+  each collecting child's complete import path and loaded package origins captured at the import
+  failure, with custody bound to that run's nonce and child pid; missing, changed or unbound import
+  evidence gives a check error. A proposed check replays
   its stored bytes in an execution copy. A row with missing or nontext source is
   not admitted and is skipped with a named reason. A reproduction with no overlap
   still runs, last, inside the same limit of five: ranking orders the reruns and
