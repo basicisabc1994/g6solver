@@ -107,12 +107,17 @@ def owned_by(artifact, ledger: Path, owner):
             raise OSError(_RECOVERY_REFUSED) from exc
 
     address = hashlib.sha256(os.path.normcase(os.path.abspath(ledger)).encode("utf-8")).hexdigest()
+    unreadable = False
     try:
         primary = ledger.read_bytes()
     except FileNotFoundError:
         primary = b""
+    except OSError:
+        primary, unreadable = b"", True
     value = {}
     try:
+        if unreadable:
+            raise ValueError("unreadable primary")
         value = json.loads(primary) if primary else {}
         if not isinstance(value, dict):
             raise ValueError("invalid primary")
@@ -154,12 +159,16 @@ def owned_by(artifact, ledger: Path, owner):
             raise OSError(_RECOVERY_REFUSED)
         binding = identity
     binding = binding or dict(path_sha256=address, record_id=record_id)
-    if record_id is None and not (state["mid_write"] or records["intent"] is not None):
-        raise OSError(_RECOVERY_REFUSED)
+    # Primary corruption alone is a spent-cap condition, not recovery evidence.
+    # The recovery gate must not suppress its historical cap_refused audit row.
 
     intent, marker, backup = (records[key] for key in ("intent", "marker", "backup"))
     if intent is not None:
-        if (intent.get("version") != 1
+        boundary_keys = {"project", "task", "run", "session_id", "phase", "invocation_id"}
+        intent_keys = {"version", "request_id", "owner", "prior_owner", "ledger", "ledger_id", "reservation",
+                       "backup", "generation", "absent", "restore_sha256", "boundary", "channel", "reason",
+                       "published", "dispatch_event", "step"}
+        if (set(intent) != intent_keys or type(intent.get("version")) is not int or intent["version"] != 1
                 or intent.get("ledger") != os.path.normcase(os.path.abspath(ledger))
                 or intent.get("request_id") != intent["owner"]["request_id"]
                 or type(intent.get("generation")) is not int or intent["generation"] < 1
@@ -171,8 +180,13 @@ def owned_by(artifact, ledger: Path, owner):
                 or (intent.get("dispatch_event") != "" and not _hex(intent.get("dispatch_event")))
                 or not isinstance(intent.get("reservation"), dict)
                 or type(intent["reservation"].get("used")) is not int
+                or not 1 <= intent["reservation"]["used"] <= MAX_QUESTIONS
+                or type(intent["reservation"].get("generation")) is not int
+                or intent["reservation"]["generation"] != intent["generation"]
                 or intent["reservation"].get("record_id") != binding["record_id"]
                 or not isinstance(intent.get("boundary"), dict)
+                or set(intent["boundary"]) != boundary_keys
+                or any(value is not None and type(value) is not str for value in intent["boundary"].values())
                 or "prior_owner" not in intent
                 or (intent["prior_owner"] is not None and not _owner(intent["prior_owner"]))
                 or intent.get("step") not in ("intent", "reserved", "publishing", "published", "starting",
@@ -243,6 +257,30 @@ def owned_by(artifact, ledger: Path, owner):
         raise OSError(_RECOVERY_REFUSED)
     if "owner" not in state and state["mid_write"]:
         raise OSError(_RECOVERY_REFUSED)
+    if unreadable and (intent is not None or marker is not None or state["mid_write"]):
+        raise OSError(_RECOVERY_REFUSED)
+
+    # The primary, rather than another replayable sidecar, supplies freshness.
+    # A transaction publishes its generation with its reservation. Before that
+    # publication, and after an exact-byte rollback, the primary is still the
+    # checked prior image: these cuts authorize cleanup, never a refund of a
+    # different/newer primary. An interrupted in-progress primary remains bound
+    # by the admitted owner, marker and backup above.
+    primary_generation = value.get("generation", 0) if record_id is not None else None
+    if primary_generation is not None:
+        if type(primary_generation) is not int or primary_generation < 0:
+            raise OSError(_RECOVERY_REFUSED)
+        for record in records.values():
+            if record is None or "owner" not in record:
+                continue
+            generation = record.get("generation")
+            prior = intent or marker or state
+            unchanged = (hashlib.sha256(primary).hexdigest() == prior.get("restore_sha256")
+                         and prior.get("absent") == (not ledger.exists()))
+            if (type(generation) is not int or generation < primary_generation
+                    or (generation != primary_generation and not unchanged
+                        and not (state["mid_write"] and "generation" not in value))):
+                raise OSError(_RECOVERY_REFUSED)
 
     if isinstance(artifact, str):
         if artifact == "identity":
@@ -471,12 +509,14 @@ def _recover_start(path: Path) -> str | None:
                 if not _id(cancelled):
                     raise OSError("question dispatch cancellation was not recorded")
         _mark_slots(path, dict(generation=intent["generation"], mid_write=False,
-                              owner=intent["owner"], ledger_id=intent["ledger_id"], start_outcome="cancelled"))
+                              owner=intent["owner"], ledger_id=intent["ledger_id"], start_outcome="cancelled",
+                              restore_sha256=intent["restore_sha256"], absent=intent["absent"]))
         _write_start(path, intent, "cancelled")
     else:
         # Confirmation remains authoritative after the transient intent has been consumed.
         _mark_slots(path, dict(generation=intent["generation"], mid_write=False,
-                              owner=intent["owner"], ledger_id=intent["ledger_id"], start_outcome=intent["step"]))
+                              owner=intent["owner"], ledger_id=intent["ledger_id"], start_outcome=intent["step"],
+                              restore_sha256=intent["restore_sha256"], absent=intent["absent"]))
     _clean_start(path, intent)
     owned_by(("intent", "delete", None), path, intent["owner"])
     _START_BOUNDARIES.pop(path, None)
@@ -491,6 +531,11 @@ def _mark_slots(path: Path, state: dict) -> None:
     state = dict(state)
     if "owner" in state:
         state.setdefault("ledger_id", owned_by("identity", path, None))
+        held = owned_by("inventory", path, None)
+        prior = held["intent"] or held["marker"] or held["state"]
+        for key in ("restore_sha256", "absent"):
+            if key in prior:
+                state.setdefault(key, prior[key])
     owned_by(("state", "write", state), path, state.get("owner"))
 
 
@@ -540,9 +585,10 @@ def _finish_slots(path: Path, *, retain_backup: bool = False) -> None:
     if path.exists():
         primary = path.read_bytes()
         slots = json.loads(primary)
-        if ("record_id" not in slots
-                and hashlib.sha256(primary).hexdigest() != state["ledger_id"]["record_id"]):
-            _atomic_slot_file(path, json.dumps(dict(slots, record_id=state["ledger_id"]["record_id"])).encode("utf-8"))
+        if (hashlib.sha256(primary).hexdigest() != state.get("restore_sha256")
+                and ("record_id" not in slots or slots.get("generation") != state["generation"])):
+            _atomic_slot_file(path, json.dumps(dict(slots, record_id=state["ledger_id"]["record_id"],
+                                                   generation=state["generation"])).encode("utf-8"))
     _mark_slots(path, dict(generation=state["generation"], mid_write=False,
                           owner=state["owner"], ledger_id=state["ledger_id"],
                           start_outcome=state.get("start_outcome", "ledger")))
@@ -557,7 +603,8 @@ def _publish_slots(path: Path, slots: dict) -> None:
     identity = owned_by("identity", path, None)
     _prepare_slots(path, previous)
     try:
-        path.write_bytes(json.dumps(dict(slots, record_id=identity["record_id"])).encode("utf-8"))
+        path.write_bytes(json.dumps(dict(slots, record_id=identity["record_id"],
+                                        generation=_slot_state(path)["generation"])).encode("utf-8"))
         _finish_slots(path)
     except Exception:
         _restore_slots(path, previous)
@@ -694,6 +741,7 @@ def dispatch(boundary, folder, question: str, *, candidate_event: str, pre_check
                       ledger=os.path.normcase(os.path.abspath(slot_path)),
                       ledger_id=owned_by("identity", slot_path, None),
                       reservation=dict(slots, used=ordinal,
+                                       generation=_slot_state(slot_path)["generation"] + 1,
                                        record_id=owned_by("identity", slot_path, None)["record_id"]),
                       backup=slot_path.name + ".restore", generation=_slot_state(slot_path)["generation"] + 1,
                       absent=previous is None, restore_sha256=hashlib.sha256(previous or b"").hexdigest(),

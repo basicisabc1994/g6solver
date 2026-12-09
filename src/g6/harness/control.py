@@ -587,7 +587,11 @@ def stop_or_ask(session, step):
 
         if state["action"] == "ask":
             try:
-                _ask(Path(session), state, owner, before_dispatch=finish)
+                result = _ask(Path(session), state, owner, before_dispatch=finish)
+                if result is not None and result.result == "question_recovery_refused":
+                    state.update(pending=False, status=result.result, decision_event="")
+                    _save(Path(session), state)
+                    return replace(step, code=result.result)
             except Exception:  # noqa: BLE001 - optional asking cannot undo the continuation already given
                 pass
         if state.get("pending") is True:
@@ -598,7 +602,7 @@ def stop_or_ask(session, step):
         return step
 
 
-def _ask(session: Path, state: dict, owner: dict, *, before_dispatch) -> None:
+def _ask(session: Path, state: dict, owner: dict, *, before_dispatch):
     """Send only the shared selector's question, with the tree as it stands when asking."""
     frame = _frame()
     if frame is None:
@@ -618,9 +622,9 @@ def _ask(session: Path, state: dict, owner: dict, *, before_dispatch) -> None:
     def record(sendable):
         return before_dispatch(sendable, occurrence_id=occurrence if sendable else None)
 
-    question_transport.ask_selected(frame.boundary, session, owner.get("candidates", []), artifact=state["artifact"],
-                                    candidate_event=candidate_event, pre_checkpoint_sha256=checkpoint,
-                                    _before_dispatch=record)
+    return question_transport.ask_selected(frame.boundary, session, owner.get("candidates", []),
+                                           artifact=state["artifact"], candidate_event=candidate_event,
+                                           pre_checkpoint_sha256=checkpoint, _before_dispatch=record)
 
 
 # --- diagnosis: predict, then one discriminator, then read it -----------------------------------------------------------
