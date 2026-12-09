@@ -88,6 +88,46 @@ def check(raw, doc, spec, program, execute):
     return checker.check_certificate(raw, encoded(raw, doc), lean=program, execute=execute, spec=spec)
 
 
+# LEAD NOTE 3 2026-12-09 (certk-p1-fu): fu repair 1's closed spec grammar refuses these forged specs inside
+# generator.generate (ValueError G6_E_CERTIFICATE_LAYOUT), so the original fixtures can no longer be generated. An
+# attacker need not use the generator. Each node therefore keeps its attack as hand-built Lean text: the golden bytes
+# plus the decoy, with no generate() call. Lean must still accept that text, and check_certificate must refuse it
+# before Lean under both the forged spec and the honest spec. The generate() refusal is asserted on top, never
+# instead. The asserts are: refused; Lean never invoked (G6_LEAN names a missing program, lean=None, never_start);
+# nothing issued or written; a stable G6_E_CERTIFICATE_* code (DISAGREEMENT, LAYOUT, BINDING or DIGEST).
+GOLDEN_TEXT = (GOLDEN / 'valid/Certificate.lean').read_bytes().decode('utf-8')
+CAL_RECEIPT = 'axiom r_cal1 : Receipt .tested (Obl.claim .calibration)\n'
+WORLD_LAST = 'def discount (t p : Nat) : Nat := t - t * p / 100\n'
+TIER1 = 'theorem tier1_ok : ∀ o, ok 1 o = true := by intro o; cases o <;> rfl\n'
+
+
+def hand_built(*edits):
+    text = GOLDEN_TEXT
+    for old, new in edits:
+        assert text.count(old) == 1, old
+        text = text.replace(old, new)
+    return text.encode('utf-8')
+
+
+def generate_refuses(spec):
+    with pytest.raises(ValueError, match='G6_E_CERTIFICATE_LAYOUT'):
+        generator.generate(spec, gen.NONCE)
+
+
+def refused_before_lean(raw, doc, specs, workdir, monkeypatch):
+    monkeypatch.setenv('G6_LEAN', r'C:\nonexistent\g6-no-lean.exe')
+    for number, spec in enumerate(specs):
+        folder = workdir / f'cwd{number}'
+        folder.mkdir(parents=True)
+        monkeypatch.chdir(folder)
+        result = checker.check_certificate(raw, encoded(raw, doc), lean=None, execute=never_start, spec=spec)
+        assert result['verdict'] == 'refused', result
+        # The honest spec meets the JSON's own binding checks first (BINDING, DIGEST: the codes the original
+        # assertions named); all of them are stable codes and all come before Lean.
+        assert result['reason_code'] in (checker.DISAGREEMENT, checker.LAYOUT, checker.BINDING, checker.DIGEST), result
+        assert result['issued'] is False and not list(folder.iterdir()), result
+
+
 # --- (b)/(c) the JSON's receipt binding is read from the regenerated text by regex, not from spec['receipts'] -------
 
 RECEIPT_DECOYS = {
@@ -99,12 +139,14 @@ RECEIPT_DECOYS = {
 
 
 @pytest.mark.parametrize('kind', sorted(RECEIPT_DECOYS))
-def test_receipt_binding_is_the_spec_receipt_not_a_helper_decoy(kind, lean_program, real_execute):
+def test_receipt_binding_is_the_spec_receipt_not_a_helper_decoy(kind, lean_program, real_execute, tmp_path,
+                                                                monkeypatch):
     spec = copy.deepcopy(gen.SPEC)
     real = next(r for r in spec['receipts'] if r['alias'] == 'r_cal1')
     assert (real['leaf'], real['proposition']) == ('tested', 'Obl.claim .calibration')
     spec['helpers'] = list(RECEIPT_DECOYS[kind])
-    raw = generator.generate(spec, gen.NONCE)
+    generate_refuses(spec)  # LEAD NOTE 3: on top of the hand-built attack below
+    raw = hand_built((CAL_RECEIPT, CAL_RECEIPT + '\n'.join(RECEIPT_DECOYS[kind]) + '\n'))
     assert 'axiom r_cal1 : Receipt .tested (Obl.claim .calibration)\n' in raw.decode('utf-8')
     lean_accepts(lean_program, real_execute, raw)
     doc = valid_doc()
@@ -112,41 +154,42 @@ def test_receipt_binding_is_the_spec_receipt_not_a_helper_decoy(kind, lean_progr
     # The JSON binds Lean's Change.r_cal1 (a tested receipt for the calibration claim) to a bounded receipt for True:
     # a receipt minted for a trivial proposition would discharge the calibration obligation.
     item['strength'], item['claim_sha256'] = 'bounded-checked', sha(b'True')
-    result = check(raw, doc, spec, lean_program, real_execute)
-    assert result['verdict'] == 'refused', result
-    assert result['reason_code'] in (checker.BINDING, checker.DIGEST, checker.LAYOUT), result
+    refused_before_lean(raw, doc, (spec, gen.SPEC), tmp_path / 'checks', monkeypatch)
 
 
-def test_claim_digest_is_the_spec_claim_not_a_world_decoy(lean_program, real_execute):
+def test_claim_digest_is_the_spec_claim_not_a_world_decoy(lean_program, real_execute, tmp_path, monkeypatch):
     spec = copy.deepcopy(gen.SPEC)
     names = [o['name'] for o in spec['obligations']]
     decoy = ['True' if o['name'] == 'calibration' else o['claim'] for o in spec['obligations']]
     assert spec['obligations'][names.index('calibration')]['claim'] == CAL_TEXT
-    spec['world'] += ['/-', 'def Obl.claim : Obl → Prop', *arms(names, decoy), '-/']
-    raw = generator.generate(spec, gen.NONCE)
+    decoy_lines = ['/-', 'def Obl.claim : Obl → Prop', *arms(names, decoy), '-/']
+    spec['world'] += decoy_lines
+    generate_refuses(spec)  # LEAD NOTE 3: on top of the hand-built attack below
+    raw = hand_built((WORLD_LAST, WORLD_LAST + '\n'.join(decoy_lines) + '\n'))
     lean_accepts(lean_program, real_execute, raw)
     doc = valid_doc()
     row = next(r for r in doc['known_discharged'] if r['obligation'] == 'calibration')
     assert row['claim_sha256'] == sha(CAL_TEXT.encode('utf-8'))
     # The JSON says the calibration obligation is the proposition True; Lean checked the Observed escape bound.
     row['claim_sha256'] = sha(b'True')
-    result = check(raw, doc, spec, lean_program, real_execute)
-    assert (result['verdict'], result['reason_code']) == ('refused', checker.DIGEST), result
+    refused_before_lean(raw, doc, (spec, gen.SPEC), tmp_path / 'checks', monkeypatch)
 
 
 # --- (b) the tier theorem's statement is never checked: the spec's policy lines alone decide what tier<t>_ok says --
 
 @pytest.mark.parametrize('tier', [1, 3])
-def test_tier_theorem_must_state_the_tier_bar(tier, lean_program, real_execute):
+def test_tier_theorem_must_state_the_tier_bar(tier, lean_program, real_execute, tmp_path, monkeypatch):
     spec = copy.deepcopy(gen.SPEC)
     spec['policy'], spec['tier'] = [f'theorem tier{tier}_ok : True := trivial'], tier
-    raw = generator.generate(spec, gen.NONCE)
+    generate_refuses(spec)  # LEAD NOTE 3: on top of the hand-built attack below
+    weak = f'theorem tier{tier}_ok : True := trivial\n'
+    # Tier 1: the weak bar replaces the real theorem. Tier 3: it is added beside it (the trailer still names tier1_ok).
+    raw = hand_built((TIER1, weak if tier == 1 else weak + TIER1))
     lean_accepts(lean_program, real_execute, raw)
     doc = valid_doc()
     doc['tier']['reached'] = tier
     # The format: "The selected theorem proves `forall o, ok t o = true`". Here it proves True, with an open row.
-    result = check(raw, doc, spec, lean_program, real_execute)
-    assert result['verdict'] == 'refused', result
+    refused_before_lean(raw, doc, (spec, gen.SPEC), tmp_path / 'checks', monkeypatch)
 
 
 # --- controls (expected to pass): what regeneration and exact names already refuse ----------------------------------
@@ -164,12 +207,18 @@ def test_control_model_region_escapes_never_accept(region, lean_program, real_ex
     assert result['verdict'] == 'refused', result
 
 
-def test_control_namespaced_receipt_name_axiom_is_not_a_receipt(lean_program, real_execute):
+def test_control_namespaced_receipt_name_axiom_is_not_a_receipt(lean_program, real_execute, tmp_path, monkeypatch):
     spec = copy.deepcopy(gen.SPEC)
     spec['helpers'] = ['namespace Decoy', 'axiom r_cal1 : Obl.claim .calibration', 'end Decoy']
     ev = next(e for e in spec['evidence'] if e['obligation'] == 'calibration')
     ev.update(strength='proved', term='.proof Decoy.r_cal1')
-    raw = generator.generate(spec, gen.NONCE)
+    generate_refuses(spec)  # LEAD NOTE 3: on top of the hand-built attack below
+    raw = hand_built(
+        (CAL_RECEIPT, CAL_RECEIPT + 'namespace Decoy\naxiom r_cal1 : Obl.claim .calibration\nend Decoy\n'),
+        ('theorem ev_calibration : Ev .tested (Obl.claim .calibration) := .receipt r_cal1\n',
+         'theorem ev_calibration : Ev .proved (Obl.claim .calibration) := .proof Decoy.r_cal1\n'),
+        ('  | .calibration   => .discharged .tested ev_calibration\n',
+         '  | .calibration   => .discharged .proved ev_calibration\n'))
     lean_accepts(lean_program, real_execute, raw)
     doc = valid_doc()
     row = next(r for r in doc['known_discharged'] if r['obligation'] == 'calibration')
@@ -177,25 +226,28 @@ def test_control_namespaced_receipt_name_axiom_is_not_a_receipt(lean_program, re
     cal = next(a for a in doc['known_unknowns']['assumptions'] if a['axiom'] == 'Change.r_cal1')
     cal['axiom'] = 'Change.Decoy.r_cal1'
     doc['known_unknowns']['assumptions'].sort(key=lambda a: a['axiom'])
-    result = check(raw, doc, spec, lean_program, real_execute)
-    assert result['verdict'] == 'refused', result
-    assert result['reason_code'] in (checker.BINDING, 'G6_E_LEAN_NONSTANDARD_AXIOM', checker.MALFORMED), result
+    refused_before_lean(raw, doc, (spec, gen.SPEC), tmp_path / 'checks', monkeypatch)
 
 
-def test_control_spec_world_false_axiom_with_real_lean(lean_program, real_execute):
+def test_control_spec_world_false_axiom_with_real_lean(lean_program, real_execute, tmp_path, monkeypatch):
     spec = copy.deepcopy(gen.SPEC)
     spec['world'].append('axiom _native_forge : False')
-    spec['helpers'] = [f"theorem forged_model : {spec['models'][0]['type']} := False.elim _native_forge"]
+    forged_model = f"theorem forged_model : {spec['models'][0]['type']} := False.elim _native_forge"
+    spec['helpers'] = [forged_model]
     spec['models'][0]['proof'] = 'by exact forged_model\n'
-    raw = generator.generate(spec, gen.NONCE)
+    generate_refuses(spec)  # LEAD NOTE 3: on top of the hand-built attack below
+    raw = hand_built(
+        (WORLD_LAST, WORLD_LAST + 'axiom _native_forge : False\n'),
+        (CAL_RECEIPT, CAL_RECEIPT + forged_model + '\n'),
+        ('by intro t p; unfold discount; omega\n-- G6_CERT_MODEL_END Change.n1_model_proof\n',
+         'by exact forged_model\n-- G6_CERT_MODEL_END Change.n1_model_proof\n'))
     lean_accepts(lean_program, real_execute, raw)
     doc = valid_doc()
     doc['known_unknowns']['assumptions'].append({
         'axiom': 'Change._native_forge', 'receipt_id': None, 'minter_version': None, 'strength': 'bounded-checked',
         'claim_sha256': sha(b'False'), 'basis': 'compiled evaluation', 'checker': 'Lean 4.32.0', 'subject': 'model'})
     doc['known_unknowns']['assumptions'].sort(key=lambda a: a['axiom'])
-    result = check(raw, doc, spec, lean_program, real_execute)
-    assert (result['verdict'], result['reason_code']) == ('refused', 'G6_E_LEAN_NONSTANDARD_AXIOM'), result
+    refused_before_lean(raw, doc, (spec, gen.SPEC), tmp_path / 'checks', monkeypatch)
 
 
 def test_control_forged_strength_under_its_own_spec_is_still_refused_by_lean(lean_program, real_execute):
