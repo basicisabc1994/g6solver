@@ -766,7 +766,8 @@ def execution_terms(wf, repo: str, *, mission_id: str | None = None, files: dict
     """What a person allows before G6 runs any code of the venture's repository ``repo`` (audit 010 WF-007): its name,
     revision and content digest, as ``start`` checks them, and the ``lines`` the person reads. A repository ``start``
     would refuse (missing, with a link, uncommitted changes) is refused here too. For an existing mission and explicit
-    patch, bind its base HEAD to the exact frozen snapshot plus patch tree, including constructed checks."""
+    patch, bind its base HEAD to the exact frozen snapshot plus patch tree, including constructed checks.
+    The in-memory ``_tree`` is retained for the recorder's probe; it is never persisted in grant evidence."""
     if mission_id is not None:
         mission = wf.missions.get(mission_id)
         standard = frozen(wf, mission_id)
@@ -783,8 +784,9 @@ def execution_terms(wf, repo: str, *, mission_id: str | None = None, files: dict
         if bench._tree_digest(captured.items()) != standard["baseline_digest"]:
             raise ValueError("G6_E_WORKFORCE_PROBE_CONTENT_CHANGED: The frozen snapshot changed; nothing was granted.")
         tree = bench._overlay_tree(captured.items(), ((name, text.encode("utf-8")) for name, text in checked.items()))
+        bench._probe_tree(tree.items())
         terms = {"repository": repo, "revision": standard["baseline_revision"], "digest": bench._tree_digest(tree.items())}
-        return {**terms, "lines": [*[line.format(**terms) for line in EXECUTION_TERMS],
+        return {**terms, "_tree": tuple(tree.items()), "lines": [*[line.format(**terms) for line in EXECUTION_TERMS],
                 f"Mission: {mission_id}. Base HEAD: {terms['revision']}. Patch-tree digest: {terms['digest']}.",
                 "This grant covers that exact frozen snapshot plus patch for learned probes. A different patch needs "
                 "another grant; it does not confirm the standard or submit the patch."]}
@@ -796,9 +798,14 @@ def execution_terms(wf, repo: str, *, mission_id: str | None = None, files: dict
     _refuse_links(source)
     if repo_tests._git(source, "status", "--porcelain"):
         raise ValueError(REFUSAL)
+    tree = dict(bench._canonical_tree(
+        (path.relative_to(source).as_posix(), bench._ReplaySource(path).read_bytes()) for path in source.rglob("*")
+        if not bench._literal_path(path).is_dir() and not any(fnmatch.fnmatch(part, pattern)
+            for part in path.relative_to(source).parts for pattern in _NOT_COPIED)))
+    bench._probe_tree(tree.items())
     terms = {"repository": repo, "revision": repo_tests._git(source, "rev-parse", "HEAD").decode().strip(),
-             "digest": content_digest(source)}
-    return {**terms, "lines": [line.format(**terms) for line in EXECUTION_TERMS]}
+             "digest": bench._tree_digest(tree.items())}
+    return {**terms, "_tree": tuple(tree.items()), "lines": [line.format(**terms) for line in EXECUTION_TERMS]}
 
 
 def allow_execution(wf, terms: dict, *, reason: str, decided_by: str, principal: dict,
@@ -809,6 +816,16 @@ def allow_execution(wf, terms: dict, *, reason: str, decided_by: str, principal:
     reason = str(reason or "").strip()
     if not reason:
         raise ValueError("a permission to run a repository's code gives its reason")
+    # This lower-level recording route must not accept digest-only terms. Recheck the same captured
+    # bytes here as well, so callers cannot bypass the pre-question probe by writing evidence directly.
+    try:
+        tree = bench._canonical_tree(terms.get("_tree", ()))
+        if "_tree" not in terms or bench._tree_digest(tree) != terms["digest"]:
+            raise ValueError("No matching captured tree.")
+    except (TypeError, ValueError) as exc:
+        raise ValueError("G6_E_WORKFORCE_PROBE_CONTENT_CHANGED: The grant has no matching captured tree; "
+                         "nothing was granted or run.") from exc
+    bench._probe_tree(tree)
     detail = {key: terms[key] for key in ("repository", "revision", "digest", "lines")}
     detail.update(reason=reason[:2000], decided_by=decided_by, principal=principal, actor="human")
     if timing is not None:

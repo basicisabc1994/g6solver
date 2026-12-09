@@ -63,6 +63,7 @@ import re
 import shutil
 import stat
 import sys
+import tempfile
 import threading
 import time
 from pathlib import Path, PurePosixPath
@@ -560,6 +561,7 @@ class _ReplaySource(Path):
     def open(self, *args, **kwargs):
         stream = None
         try:
+            _refuse_device_path(self)
             literal = os.stat(_literal_path(self))
             if not stat.S_ISREG(literal.st_mode):
                 raise ValueError("The literal source is not a regular file.")
@@ -574,6 +576,42 @@ class _ReplaySource(Path):
                 stream.close()
             raise ValueError("G6_E_WORKFORCE_PROBE_CONTENT_CHANGED: The ordinary source could not identify the literal "
                              "regular file; nothing was granted, written or run.") from exc
+
+
+def _refuse_device_path(path: Path) -> None:
+    """Windows may report equal identities for a DOS device spelling; never read it as source."""
+    if os.name != "nt":
+        return
+    for part in path.parts:
+        stem = part.split(".", 1)[0].rstrip(" ").upper()
+        # Include the owner's zero and UTF-8-as-Latin-1 spellings as well as DOS's superscript digits.
+        if stem in {"CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"} or re.fullmatch(
+                r"(?:COM|LPT)(?:[0-9\u00b9\u00b2\u00b3]|\u00c2[\u00b9\u00b2\u00b3])", stem):
+            raise ValueError("G6_E_WORKFORCE_PROBE_CONTENT_CHANGED: A device path cannot be granted as a file.")
+
+
+def _probe_tree(files) -> None:
+    """Prove the full captured tree can be materialized and removed before asking for permission."""
+    directory = None
+    try:
+        captured = _canonical_tree(files)
+        directory = Path(tempfile.mkdtemp(prefix="g6_execution_probe_"))
+        try:
+            _materialize(directory, captured)
+            # Identity equality alone does not distinguish every Windows device spelling.
+            # The probe must refuse those too; digests remain exact POSIX bytes.
+            for name, _ in captured:
+                _refuse_device_path(Path(name))
+                if ":" in name:
+                    raise ValueError("A tree may not name a filesystem stream.")
+        finally:
+            # Use literal paths for cleanup too. Cleanup failure is a grant refusal, never a warning.
+            shutil.rmtree(_literal_path(directory))
+            if _literal_path(directory).exists():
+                raise OSError("Probe directory still exists after cleanup.")
+    except (OSError, ValueError) as exc:
+        raise ValueError("G6_E_WORKFORCE_PROBE_CONTENT_CHANGED: The full tree could not be created, identified and "
+                         "removed in scratch; nothing was granted or run.") from exc
 
 
 def _materialize(copy: Path, files) -> None:
