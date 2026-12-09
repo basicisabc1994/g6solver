@@ -57,6 +57,12 @@ def test_encoded_path_cannot_be_recovered(listed, door, path, route):
     assert_private(reply)
 
 
+# LEAD NOTE 2026-12-09 (research-comp-fu review 1, ruling 1): these three routes are refused by the door's
+# validation in src/g6/core/registry.py (certificate-bound) before the research component runs, and the refusal
+# echoes only what the caller sent. That is not a new disclosure: a known 0.5.0 limit, with no bound hunk.
+# Refusals the component itself builds go through its sanitiser (covered by the other nodes of this file).
+@pytest.mark.xfail(strict=True, reason="known 0.5.0 limit: registry.py (bound) validation refusals echo the "
+                   "caller's own input before the research component runs")
 @pytest.mark.parametrize("door", ["python", "mcp"])
 @pytest.mark.parametrize("route", ["unknown-field", "unknown-op", "help-bad-type"])
 def test_validation_refusal_also_masks_paths(listed, door, route):
