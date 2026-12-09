@@ -27,8 +27,10 @@ SPEC = {
         {"name": "caller_export", "claim": 'Observed "caller reports.export.monthly_summary keeps its behaviour"'},
         {"name": "calibration", "claim": 'Observed "escape bound for class py-small-patch is under the tier 1 bar"'},
     ],
-    "world": ["opaque Observed (what : String) : Prop",
-              "def discount (t p : Nat) : Nat := t - t * p / 100"],
+    # LEAD NOTE 2026-12-09 (certk-p1-fu ruling, part 2, after repair 2): Observed moves to the structured
+    # world_predicates field (no free-text opaque); the goldens carry the generated form of the four migrated lines.
+    "world_predicates": [{"name": "Observed", "args": ["String"]}],
+    "world": ["def discount (t p : Nat) : Nat := t - t * p / 100"],
     "receipts": [
         {"alias": "r_5c1e", "leaf": "tested", "proposition": "Obl.claim .n2_refuses"},
         {"alias": "r_77aa", "leaf": "tested", "proposition": "Obl.claim .caller_render"},

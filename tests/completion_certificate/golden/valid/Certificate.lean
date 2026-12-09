@@ -49,8 +49,8 @@ open G6.Cert
 inductive Obl where
   | n1_model | n1_conforms | n2_refuses | caller_render | caller_export | calibration
   deriving DecidableEq, Repr
-opaque Observed (what : String) : Prop
-def discount (t p : Nat) : Nat := t - t * p / 100          -- the model of the pure core
+opaque Observed : String → Prop
+def discount (t p : Nat) : Nat := t - t * p / 100
 def Obl.claim : Obl → Prop
   | .n1_model      => ∀ t p : Nat, discount t p ≤ t
   | .n1_conforms   => discount 1000 15 = 850 ∧ Observed "apply_discount(1000, 15) returned 850"
@@ -84,14 +84,14 @@ def certificate : (o : Obl) → Status o.claim
   | .caller_render => .discharged .tested ev_caller_render
   | .caller_export => .notEstablished .noCheck
   | .calibration   => .discharged .tested ev_calibration
-def Obl.floor : Obl → Strength
+def floor : Obl → Strength
   | _ => .tested
 def mayStayOpen (tier : Nat) : Obl → Bool
   | .caller_export => tier ≤ 1
   | _ => false
 def ok (tier : Nat) (o : Obl) : Bool :=
   match certificate o with
-  | .discharged s _ => decide (o.floor ≤ s)
+  | .discharged s _ => decide (floor o ≤ s)
   | .notEstablished _ => mayStayOpen tier o
 theorem tier1_ok : ∀ o, ok 1 o = true := by intro o; cases o <;> rfl
 end Change

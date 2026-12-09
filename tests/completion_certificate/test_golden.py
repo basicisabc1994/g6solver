@@ -256,7 +256,9 @@ def test_lean_golden(case, lean432):
     assert found.keys() == DECLARATIONS.keys()
     if case in {"gap_wildcard", "gap_default"}:
         text = source.read_text(encoding="utf-8")
-        branches = text.split("def certificate :", 1)[1].split("def Obl.floor", 1)[0]
+        # LEAD NOTE 2026-12-09 (certk-p1-fu ruling, part 2): the migrated goldens define `floor` (was `Obl.floor`);
+        # the branch block still ends at that definition.
+        branches = text.split("def certificate :", 1)[1].split("def floor :", 1)[0]
         assert "| .caller_export =>" not in branches
         arm = DEFAULT_ARM if case == "gap_default" else "  | _ => .notEstablished .noCheck\n"
         assert branches.endswith(arm)
