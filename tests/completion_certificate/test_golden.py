@@ -21,7 +21,8 @@ PRELUDE = PACKAGE / "lean/Prelude.lean"
 GOLDEN = Path(__file__).parent / "golden"
 CASES = {
     "valid": ("accepted", ""),
-    "forged_strength": ("refused", "G6_E_LEAN_ELABORATION_FAILED"),
+    # LEAD NOTE 2026-12-09 (certk r3, ruling 2): no generation spec regenerates it; refused before Lean starts.
+    "forged_strength": ("refused", "G6_E_CERTIFICATE_LAYOUT"),
     # LEAD NOTE 2026-12-09 (certk-p1 r1, ruling F6): the missing explicit branch is refused before Lean starts.
     "gap": ("refused", "G6_E_CERTIFICATE_LAYOUT"),
     "gap_wildcard": ("refused", "G6_E_CERTIFICATE_LAYOUT"),

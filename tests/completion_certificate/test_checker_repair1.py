@@ -65,7 +65,7 @@ def synthetic(fault=None):
     return execute
 
 
-def check(raw, doc, *, execute=None, spec=None):
+def check(raw, doc, *, execute=None, spec=SPEC):  # LEAD NOTE 2026-12-09 (certk r3, ruling 1): the spec is mandatory
     return checker.check_certificate(raw, encoded(raw, doc), lean="unused", execute=execute or synthetic(), spec=spec)
 
 
@@ -134,7 +134,7 @@ def test_f6_no_lean_start_before_layout_refusal(mutation):
     raw, doc = pair()
     if mutation == "missing_branch":
         raw = raw.replace(b"  | .caller_export => .notEstablished .noCheck\n", b"")
-        spec = None
+        spec = SPEC  # LEAD NOTE 2026-12-09 (certk r3, ruling 1): the spec is mandatory
     else:
         raw = raw.replace(b"def discount", b"def extra : Nat := 0\ndef discount")
         spec = SPEC

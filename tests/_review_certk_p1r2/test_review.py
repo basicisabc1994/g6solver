@@ -113,7 +113,7 @@ def test_version_probe_requires_one_complete_reply(fault):
     }
     raw, doc = pair()
     result = checker.check_certificate(raw, encoded(raw, doc), lean='unused',
-                                       execute=synthetic(version=versions[fault]))
+                                       execute=synthetic(version=versions[fault]), spec=base.SPEC)
     assert result['verdict'] == 'refused', result
 
 @pytest.mark.parametrize('fault', ['truncated', 'duplicate', 'interleaved', 'spoof_on_model_line'])
@@ -128,7 +128,7 @@ def test_main_transcript_faults_are_refused(fault):
             messages[3]['data'] += '\n' + messages[4]['data']
         else:
             messages[3]['pos']['line'] = raw[:raw.index(b'by decide')].count(b'\n') + 1
-    result = checker.check_certificate(raw, encoded(raw, doc), lean='unused', execute=synthetic(mutate))
+    result = checker.check_certificate(raw, encoded(raw, doc), lean='unused', execute=synthetic(mutate), spec=base.SPEC)
     assert result['reason_code'] == 'G6_E_LEAN_OUTPUT_UNRECOGNISED', result
 
 @pytest.mark.parametrize('name', ['A.«a  b»', 'A.«a\tb»'])
@@ -142,7 +142,7 @@ def test_axiom_parser_preserves_quoted_name_bytes(name):
 def test_escape_schema_types_before_lean(field, value):
     raw, doc = pair()
     doc['unknown_unknowns']['escape_rate'][field] = value
-    result = checker.check_certificate(raw, encoded(raw, doc), lean='unused', execute=never_start)
+    result = checker.check_certificate(raw, encoded(raw, doc), lean='unused', execute=never_start, spec=base.SPEC)
     assert result['reason_code'] == checker.MALFORMED, result
 
 @pytest.mark.parametrize('field,value', [
@@ -151,7 +151,7 @@ def test_escape_schema_types_before_lean(field, value):
 def test_capture_schema_types_before_lean(field, value):
     raw, doc = pair()
     doc['unknown_unknowns']['capture_recapture'][field] = value
-    result = checker.check_certificate(raw, encoded(raw, doc), lean='unused', execute=never_start)
+    result = checker.check_certificate(raw, encoded(raw, doc), lean='unused', execute=never_start, spec=base.SPEC)
     assert result['reason_code'] == checker.MALFORMED, result
 
 @pytest.mark.parametrize('field,value', [('completion_state', 'blocked-escalated'),
@@ -159,7 +159,7 @@ def test_capture_schema_types_before_lean(field, value):
 def test_state_refusals_precede_lean(field, value):
     raw, doc = pair()
     doc[field] = value
-    result = checker.check_certificate(raw, encoded(raw, doc), lean='unused', execute=never_start)
+    result = checker.check_certificate(raw, encoded(raw, doc), lean='unused', execute=never_start, spec=base.SPEC)
     assert result['reason_code'] == checker.DISAGREEMENT, result
 
 @pytest.mark.parametrize('fault', ['duplicate_json_key', 'float_overflow', 'lone_surrogate', 'non_utf8',
@@ -180,7 +180,7 @@ def test_noncanonical_json_before_lean(fault):
     else:
         payload = payload.replace(b'"tier":1', b'"tier":' + b'9' * 5000)
     assert payload != encoded(raw, doc), 'mutation must apply'
-    result = checker.check_certificate(raw, payload, lean='unused', execute=never_start)
+    result = checker.check_certificate(raw, payload, lean='unused', execute=never_start, spec=base.SPEC)
     assert result['reason_code'] == checker.MALFORMED, result
 
 @pytest.mark.parametrize('proof', ['by exact (by decide)\n', 'by exact (by rfl)\n',
@@ -198,7 +198,7 @@ def test_duplicate_claim_branch_refused_before_lean():
     raw, doc = pair()
     line = next(line for line in raw.splitlines(keepends=True) if b'| .n1_model' in line)
     raw = raw.replace(line, line + line, 1)
-    result = checker.check_certificate(raw, encoded(raw, doc), lean='unused', execute=never_start)
+    result = checker.check_certificate(raw, encoded(raw, doc), lean='unused', execute=never_start, spec=base.SPEC)
     assert result['reason_code'] == checker.LAYOUT, result
 
 @pytest.mark.parametrize('proof', ['by native_decide\n', 'by exact (by native_decide)\n',

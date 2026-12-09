@@ -108,8 +108,15 @@ def with_spec(text: str, tmp_path, lean) -> dict:
 
 def test_checker_refuses_an_extra_command_lean_accepts(lean, tmp_path):
     text = golden("valid").decode("utf-8").replace("def discount", "def extra : Nat := 0\ndef discount")
-    result = check(text, json.loads((GOLDEN / "valid/certificate.json").read_bytes()), tmp_path, lean)
-    assert result["verdict"] == "accepted"   # without the generator's spec only the parsed parts are compared
+    # LEAD NOTE 2026-12-09 (certk r3, ruling 1): without the generator's spec the checker refuses before Lean starts
+    def no_lean(*args):
+        pytest.fail("Lean started without a generation spec")
+    raw = text.encode("utf-8")
+    doc = json.loads((GOLDEN / "valid/certificate.json").read_bytes())
+    doc["checker"]["certificate_sha256"] = checker._sha(raw)
+    doc["second_checker"]["replay_result_digest"] = checker._sha(checker._canonical({k: doc[k] for k in checker.TABLE}))
+    result = checker.check_certificate(raw, checker._canonical(doc), lean="lean", execute=no_lean)
+    assert (result["verdict"], result["reason_code"]) == ("refused", "G6_E_CERTIFICATE_LAYOUT"), result
     refused = with_spec(text, tmp_path, lean)
     assert (refused["verdict"], refused["reason_code"]) == ("refused", "G6_E_CERTIFICATE_LAYOUT"), refused
 

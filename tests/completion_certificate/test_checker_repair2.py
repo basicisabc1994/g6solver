@@ -9,6 +9,7 @@ import pytest
 from g6.completion_certificate import checker
 from g6.lean.lean_output import parse_axioms, parse_version_flag
 from tests.completion_certificate.test_checker_repair1 import encoded, pair, synthetic
+from tests.completion_certificate.test_generator import SPEC  # LEAD NOTE 2026-12-09 (certk r3, ruling 1): the spec is mandatory
 
 VERSION = "Lean (version 4.32.0, x86_64-w64-windows-gnu, commit 1234, Release)"
 
@@ -28,7 +29,7 @@ def test_version_fault_refused_before_proof_run(output):
             pytest.fail("proof run started after an invalid version reply")
         return 0, output
 
-    result = checker.check_certificate(raw, encoded(raw, doc), lean="unused", execute=execute)
+    result = checker.check_certificate(raw, encoded(raw, doc), lean="unused", execute=execute, spec=SPEC)
     assert (result["verdict"], result["reason_code"]) == ("refused", "G6_E_LEAN_VERSION_MISMATCH"), result
     assert result["issued"] is False
 
@@ -46,7 +47,7 @@ def test_exact_single_version_reply_accepted(ending):
             return 0, output
         return synthetic()(program, arguments, text)
 
-    result = checker.check_certificate(raw, encoded(raw, doc), lean="unused", execute=execute)
+    result = checker.check_certificate(raw, encoded(raw, doc), lean="unused", execute=execute, spec=SPEC)
     assert (result["verdict"], result["reason_code"]) == ("accepted", ""), result
     assert result["issued"] is False
 
@@ -90,6 +91,6 @@ def test_claim_arm_inventory_refused_before_lean(fault):
     def never_start(*args):
         pytest.fail("Lean started before the claim-arm layout refusal")
 
-    result = checker.check_certificate(changed, encoded(changed, doc), lean="unused", execute=never_start)
+    result = checker.check_certificate(changed, encoded(changed, doc), lean="unused", execute=never_start, spec=SPEC)
     assert (result["verdict"], result["reason_code"]) == ("refused", "G6_E_CERTIFICATE_LAYOUT"), result
     assert result["issued"] is False

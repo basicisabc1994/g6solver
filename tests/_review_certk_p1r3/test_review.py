@@ -152,7 +152,7 @@ def test_claim_arm_lean_reads_differently_is_refused(lean_claim_change, lean_pro
     lean_accepts(lean_program, real_execute, forged)        # Lean itself accepts the forged source
     raw = forged.encode('utf-8')
     result = checker.check_certificate(raw, encoded(raw, proved_calibration_doc(doc)), lean=lean_program,
-                                       execute=real_execute)
+                                       execute=real_execute, spec=base.SPEC)
     # Accepting would certify an opaque, unprovable proposition (by its claim digest) at strength `proved`.
     assert result['verdict'] == 'refused', result
     assert result['reason_code'] == checker.LAYOUT, result
@@ -170,7 +170,7 @@ def test_status_block_decoy_cannot_hide_a_wildcard_arm(lean_program, real_execut
     forged = status_decoy_hides_wildcard(text)
     lean_accepts(lean_program, real_execute, forged)
     raw = forged.encode('utf-8')
-    result = checker.check_certificate(raw, encoded(raw, doc), lean=lean_program, execute=real_execute)
+    result = checker.check_certificate(raw, encoded(raw, doc), lean=lean_program, execute=real_execute, spec=base.SPEC)
     assert (result['verdict'], result['reason_code']) == ('refused', checker.LAYOUT), result
 
 
@@ -213,7 +213,7 @@ def test_receipt_axiom_continuation_cannot_widen_a_binding(lean_program, real_ex
     index = [r['obligation'] for r in doc['known_discharged']].index('caller_render') + 1
     doc['known_discharged'].insert(index, row)
     raw = forged.encode('utf-8')
-    result = checker.check_certificate(raw, encoded(raw, doc), lean=lean_program, execute=real_execute)
+    result = checker.check_certificate(raw, encoded(raw, doc), lean=lean_program, execute=real_execute, spec=base.SPEC)
     assert result['verdict'] == 'refused', result
     assert result['reason_code'] in (checker.LAYOUT, checker.BINDING), result
 
@@ -240,7 +240,7 @@ def test_declared_false_axiom_named_native_is_refused(declared, reference, json_
                         'subject': 'model'})
     doc['known_unknowns']['assumptions'] = sorted(assumptions, key=lambda a: a['axiom'])
     raw = forged.encode('utf-8')
-    result = checker.check_certificate(raw, encoded(raw, doc), lean=lean_program, execute=real_execute)
+    result = checker.check_certificate(raw, encoded(raw, doc), lean=lean_program, execute=real_execute, spec=base.SPEC)
     # An axiom of type False, declared in the source, backs a bounded-checked row: not a native-evaluation axiom.
     assert result['verdict'] == 'refused', result
     assert result['reason_code'] in ('G6_E_LEAN_NONSTANDARD_AXIOM', checker.LAYOUT), result
@@ -292,7 +292,7 @@ def test_version_variants_refused_before_any_proof_run(name):
             pytest.fail('proof run started after an invalid version reply')
         return code, output
 
-    result = checker.check_certificate(raw, encoded(raw, doc), lean='unused', execute=execute)
+    result = checker.check_certificate(raw, encoded(raw, doc), lean='unused', execute=execute, spec=base.SPEC)
     assert (result['verdict'], result['reason_code']) == ('refused', 'G6_E_LEAN_VERSION_MISMATCH'), result
 
 

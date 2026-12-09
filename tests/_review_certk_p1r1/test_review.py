@@ -55,7 +55,7 @@ def real_execute(tmp_path):
 def test_layout_refused_before_any_lean_run(mutation):
     raw, doc = pair()
     text = raw.decode('utf-8')
-    spec = None
+    spec = base.SPEC  # LEAD NOTE 2026-12-09 (certk r3, ruling 1): the spec is mandatory
     if mutation == 'missing_branch':
         text = text.replace('  | .caller_export => .notEstablished .noCheck\n', '  | _ => .notEstablished .noCheck\n')
     else:
@@ -74,27 +74,27 @@ def test_layout_refused_before_any_lean_run(mutation):
 def test_nested_unknowns_schema_is_closed(field, value, real_execute):
     raw, doc = pair()
     doc['unknown_unknowns'][field] = value
-    result = checker.check_certificate(raw, encoded(raw, doc), lean=os.environ['CERTK_REVIEW_LEAN'], execute=real_execute)
+    result = checker.check_certificate(raw, encoded(raw, doc), lean=os.environ['CERTK_REVIEW_LEAN'], execute=real_execute, spec=base.SPEC)
     assert (result['verdict'], result['reason_code']) == ('refused', checker.MALFORMED), result
 
 @pytest.mark.parametrize('field,value', [('class', 'C12'), ('claim_text', ''), ('claim_text', 42)])
 def test_open_row_schema_is_validated(field, value, real_execute):
     raw, doc = pair()
     doc['known_unknowns']['not_established'][0][field] = value
-    result = checker.check_certificate(raw, encoded(raw, doc), lean=os.environ['CERTK_REVIEW_LEAN'], execute=real_execute)
+    result = checker.check_certificate(raw, encoded(raw, doc), lean=os.environ['CERTK_REVIEW_LEAN'], execute=real_execute, spec=base.SPEC)
     assert (result['verdict'], result['reason_code']) == ('refused', checker.MALFORMED), result
 
 def test_lone_surrogate_is_malformed(real_execute):
     raw, doc = pair()
     doc['known_discharged'][0]['claim_text'] = '\ud800'
-    result = checker.check_certificate(raw, encoded(raw, doc), lean=os.environ['CERTK_REVIEW_LEAN'], execute=real_execute)
+    result = checker.check_certificate(raw, encoded(raw, doc), lean=os.environ['CERTK_REVIEW_LEAN'], execute=real_execute, spec=base.SPEC)
     assert (result['verdict'], result['reason_code']) == ('refused', checker.MALFORMED), result
 
 @pytest.mark.parametrize('field', ['not_established', 'assumptions'])
 def test_wrong_container_type_is_refused_without_raising(field):
     raw, doc = pair()
     doc['known_unknowns'][field] = None
-    result = checker.check_certificate(raw, encoded(raw, doc), lean='unused', execute=never_run)
+    result = checker.check_certificate(raw, encoded(raw, doc), lean='unused', execute=never_run, spec=base.SPEC)
     assert (result['verdict'], result['reason_code']) == ('refused', checker.MALFORMED), result
 
 def test_model_region_contains_one_term_even_with_spec(real_execute):
@@ -128,7 +128,7 @@ def test_byte_faults_are_refused_without_lean(fault):
     raw, doc = pair()
     raw = {'crlf': raw.replace(b'\n', b'\r\n'), 'bom': b'\xef\xbb\xbf' + raw,
            'trailing_blank': raw + b'\n', 'invalid_utf8': raw[:-1] + b'\xff\n'}[fault]
-    result = checker.check_certificate(raw, encoded(raw, doc), execute=never_run)
+    result = checker.check_certificate(raw, encoded(raw, doc), execute=never_run, spec=base.SPEC)
     assert result['verdict'] == 'refused', result
 
 @pytest.fixture
@@ -157,7 +157,7 @@ def test_malformed_transcript_is_refused(fault, valid_transcript):
         if arguments == ['--version']:
             return 0, 'Lean (version 4.32.0, x86_64-w64-windows-gnu, commit 1234, Release)'
         return 0, '\n'.join(json.dumps(m) for m in messages)
-    result = checker.check_certificate(raw, encoded(raw, doc), lean=os.environ['CERTK_REVIEW_LEAN'], execute=execute)
+    result = checker.check_certificate(raw, encoded(raw, doc), lean=os.environ['CERTK_REVIEW_LEAN'], execute=execute, spec=base.SPEC)
     assert (result['verdict'], result['reason_code']) == ('refused', 'G6_E_LEAN_OUTPUT_UNRECOGNISED'), result
 
 @pytest.mark.parametrize('fault', ['nonzero', 'timeout', 'missing_end', 'wrong_version'])
@@ -177,7 +177,7 @@ def test_failed_transcript_never_passes(fault, valid_transcript):
                 if m['data'].startswith('Lean 4.'):
                     m['data'] = 'Lean 4.31.0'
         return (1 if fault == 'nonzero' else 0), '\n'.join(json.dumps(m) for m in changed)
-    result = checker.check_certificate(raw, encoded(raw, doc), lean=os.environ['CERTK_REVIEW_LEAN'], execute=execute)
+    result = checker.check_certificate(raw, encoded(raw, doc), lean=os.environ['CERTK_REVIEW_LEAN'], execute=execute, spec=base.SPEC)
     assert result['verdict'] == 'refused', result
 
 def test_refusal_codes_are_declared():
@@ -217,5 +217,5 @@ def test_native_character_digest_uses_the_canonical_type(real_execute):
     typ = ' '.join(typ.split())
     next(a for a in doc['known_unknowns']['assumptions'] if a['axiom'] == native)['claim_sha256'] = checker._sha(typ.encode('utf-8'))
     raw = text.encode('utf-8')
-    result = checker.check_certificate(raw, encoded(raw, doc), lean=os.environ['CERTK_REVIEW_LEAN'], execute=real_execute)
+    result = checker.check_certificate(raw, encoded(raw, doc), lean=os.environ['CERTK_REVIEW_LEAN'], execute=real_execute, spec=base.base.bounded_spec("theorem native_zero : ('\\\"' = '\\\"') \u2227 discount 0 0 = 0", 'exact Nat.le_of_eq native_zero.2\n'))
     assert result['verdict'] == 'accepted', result

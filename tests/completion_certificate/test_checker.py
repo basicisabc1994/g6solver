@@ -49,21 +49,54 @@ def pair(case: str) -> tuple[bytes, bytes]:
     return (GOLDEN / case / "Certificate.lean").read_bytes(), (GOLDEN / case / "certificate.json").read_bytes()
 
 
-def check(text: str | bytes, doc: dict | bytes, tmp_path, lean=None) -> dict:
+# LEAD NOTE 2026-12-09 (certk r3, ruling 1: the generation spec is mandatory): every call that should reach its own
+# check passes the spec its source was generated from; a call without a spec is refused (see test_no_spec_is_refused).
+def spec_for(case: str = "valid", helper: str | None = None, use: str | None = None) -> dict:
+    """The generation spec of a golden (native helper variants: ``bounded_pair``'s helper and use)."""
+    from tests.completion_certificate import test_generator as gen   # lazy: test_generator imports this module
+
+    spec = copy.deepcopy(gen.SPEC)
+    if case == "native_decide":
+        spec["helpers"] = [(helper or "theorem native_zero : discount 0 0 = 0") + " := by native_decide"]
+        spec["models"][0]["proof"] = gen.NATIVE_PROOF.replace("exact Nat.le_of_eq native_zero\n",
+                                                              use or "exact Nat.le_of_eq native_zero\n")
+    elif case == "extra_axiom":
+        spec["helpers"] = ["axiom unbacked : " + spec["models"][0]["type"]]
+        spec["models"][0]["proof"] = "unbacked\n"
+    if helper is not None:   # bounded_pair weakens n1_model to bounded
+        spec["evidence"][0].update(strength="bounded", term=".weaken (by decide) (.proof n1_model_proof)")
+    return spec
+
+
+def check(text: str | bytes, doc: dict | bytes, tmp_path, lean=None, spec: dict | None = None) -> dict:
     raw = text if isinstance(text, bytes) else text.encode("utf-8")
     if isinstance(doc, dict):
         doc = copy.deepcopy(doc)
         doc["checker"]["certificate_sha256"] = sha(raw)
         doc["second_checker"]["replay_result_digest"] = sha(canonical({k: doc[k] for k in FIELDS}))
         doc = canonical(doc)
-    return checker.check_certificate(raw, doc, lean=lean, execute=direct(tmp_path))
+    return checker.check_certificate(raw, doc, lean=lean, execute=direct(tmp_path),
+                                     spec=spec_for() if spec is None else spec)
+
+
+def test_no_spec_is_refused_before_lean_starts():
+    """LEAD NOTE 2026-12-09 (certk r3): the spec-less success this module once relied on is now a refusal."""
+    def execute(lean, arguments, file_text):
+        pytest.fail("Lean started without a generation spec")
+    for case in ("valid", "native_decide"):
+        result = checker.check_certificate(*pair(case), lean="lean", execute=execute)
+        assert (result["verdict"], result["reason_code"]) == ("refused", "G6_E_CERTIFICATE_LAYOUT"), result
 
 
 @pytest.mark.parametrize("case", sorted(folder.name for folder in GOLDEN.iterdir() if folder.is_dir()))
 def test_golden_verdicts(case, tmp_path, request):
     lean = None if case in BYTE_CASES else request.getfixturevalue("lean")
     expected = json.loads((GOLDEN / case / "expected.json").read_bytes())
-    result = checker.check_certificate(*pair(case), lean=lean, execute=direct(tmp_path))
+    execute = direct(tmp_path)
+    if case == "forged_strength":   # LEAD NOTE 2026-12-09 (certk r3, ruling 2): refused before Lean starts
+        def execute(*args):
+            pytest.fail("Lean started for a source its spec does not regenerate")
+    result = checker.check_certificate(*pair(case), lean=lean, execute=execute, spec=spec_for(case))
     assert (result["verdict"], result["reason_code"]) == (expected["verdict"], expected["reason_code"]), result
     if case == "valid":
         assert result["axioms"] == expected["axioms"]
@@ -72,7 +105,7 @@ def test_golden_verdicts(case, tmp_path, request):
 
 def test_no_lean_is_not_issued(monkeypatch, tmp_path):
     monkeypatch.setenv("G6_LEAN", str(tmp_path / "no-lean-here.exe"))
-    result = checker.check_certificate(*pair("valid"))
+    result = checker.check_certificate(*pair("valid"), spec=spec_for())
     assert (result["verdict"], result["reason_code"]) == ("refused", "G6_E_LEAN_LEAN_MISSING")
 
 
@@ -80,7 +113,7 @@ def test_nonstandard_lean_version_is_refused():
     def execute(lean, arguments, file_text):
         assert arguments == ["--version"]
         return 0, "Lean (version 4.31.0, x86_64-w64-windows-gnu, commit 0123abcd, Release)"
-    result = checker.check_certificate(*pair("valid"), lean="lean", execute=execute)
+    result = checker.check_certificate(*pair("valid"), lean="lean", execute=execute, spec=spec_for())
     assert (result["verdict"], result["reason_code"]) == ("refused", "G6_E_LEAN_VERSION_MISMATCH")
 
 
@@ -97,11 +130,13 @@ def test_every_required_digest_is_mandatory(variant, tmp_path):
         next(a for a in doc["known_unknowns"]["assumptions"] if a["receipt_id"])["claim_sha256"] = None
     elif variant == "native_null":
         next(a for a in doc["known_unknowns"]["assumptions"] if a["axiom"] == NATIVE)["claim_sha256"] = None
+    spec = spec_for("native_decide" if variant == "native_null" else "valid")
     if variant == "replay_null":
         result = checker.check_certificate(text, canonical(doc | {"second_checker": {"equal": True,
-                                                                                      "replay_result_digest": None}}))
+                                                                                      "replay_result_digest": None}}),
+                                           spec=spec)
     else:
-        result = check(text, doc, tmp_path, lean="lean")
+        result = check(text, doc, tmp_path, lean="lean", spec=spec)
     assert (result["verdict"], result["reason_code"]) == ("refused", "G6_E_CERTIFICATE_MALFORMED"), result
 
 
@@ -115,7 +150,7 @@ def test_stale_derived_digest_is_refused(field, tmp_path):
         doc["known_unknowns"]["assumptions"][0]["claim_sha256"] = "0" * 64
     if field == "replay":
         doc["second_checker"]["replay_result_digest"] = "0" * 64
-        result = checker.check_certificate(text, canonical(doc), lean="lean")
+        result = checker.check_certificate(text, canonical(doc), lean="lean", spec=spec_for())
     else:
         result = check(text, doc, tmp_path, lean="lean")
     assert (result["verdict"], result["reason_code"]) == ("refused", "G6_E_CERTIFICATE_DIGEST"), result
@@ -154,6 +189,11 @@ def bounded_pair(helper: str = "theorem native_zero : discount 0 0 = 0",
     return text, doc
 
 
+def bounded_spec(helper: str = "theorem native_zero : discount 0 0 = 0",
+                 use: str = "exact Nat.le_of_eq native_zero\n") -> dict:
+    return spec_for("native_decide", helper, use)   # LEAD NOTE 2026-12-09 (certk r3): bounded_pair's own spec
+
+
 def with_native_digest(doc: dict, typ: str) -> dict:
     next(a for a in doc["known_unknowns"]["assumptions"] if a["axiom"] == NATIVE)["claim_sha256"] = sha(
         typ.encode("utf-8"))
@@ -174,11 +214,13 @@ def printed_type(lean, text: str, tmp_path) -> str:
 def test_bounded_native_with_derived_digest_is_accepted(lean, tmp_path):
     """Limit (c): the checker derives the native digest; the golden digest is that derivation."""
     text, doc = bounded_pair()
-    assert check(text, doc, tmp_path, lean)["verdict"] == "accepted"
-    changed, doc = bounded_pair("theorem native_zero : True ∧ discount 0 0 = 0", "exact Nat.le_of_eq native_zero.2\n")
-    stale = check(changed, doc, tmp_path, lean)
+    assert check(text, doc, tmp_path, lean, spec=bounded_spec())["verdict"] == "accepted"
+    variant = ("theorem native_zero : True ∧ discount 0 0 = 0", "exact Nat.le_of_eq native_zero.2\n")
+    changed, doc = bounded_pair(*variant)
+    stale = check(changed, doc, tmp_path, lean, spec=bounded_spec(*variant))
     assert (stale["verdict"], stale["reason_code"]) == ("refused", "G6_E_CERTIFICATE_DIGEST")
-    fresh = check(changed, with_native_digest(doc, printed_type(lean, changed, tmp_path)), tmp_path, lean)
+    fresh = check(changed, with_native_digest(doc, printed_type(lean, changed, tmp_path)), tmp_path, lean,
+                  spec=bounded_spec(*variant))
     assert fresh["verdict"] == "accepted", fresh
 
 
@@ -190,20 +232,23 @@ def test_bounded_native_with_derived_digest_is_accepted(lean, tmp_path):
 def test_universe_and_private_native_headers(helper, use, lean, tmp_path):
     text, doc = bounded_pair(helper, use)
     doc = with_native_digest(doc, printed_type(lean, text, tmp_path))
-    result = check(text, doc, tmp_path, lean)
+    result = check(text, doc, tmp_path, lean, spec=bounded_spec(helper, use))
     assert result["verdict"] == "accepted", result
 
 
 def test_native_string_whitespace_is_kept(lean, tmp_path):
     literal = "alpha  β"
-    text, doc = bounded_pair(f'theorem native_zero : ("{literal}" = "{literal}") ∧ discount 0 0 = 0',
-                             "exact Nat.le_of_eq native_zero.2\n")
+    variant = (f'theorem native_zero : ("{literal}" = "{literal}") ∧ discount 0 0 = 0',
+               "exact Nat.le_of_eq native_zero.2\n")
+    text, doc = bounded_pair(*variant)
     collapsed = printed_type(lean, text, tmp_path)
     assert literal not in collapsed
-    refused = check(text, with_native_digest(copy.deepcopy(doc), collapsed), tmp_path, lean)
+    refused = check(text, with_native_digest(copy.deepcopy(doc), collapsed), tmp_path, lean,
+                    spec=bounded_spec(*variant))
     assert refused["reason_code"] == "G6_E_CERTIFICATE_DIGEST"
     kept = collapsed.replace("alpha β", literal)
-    assert check(text, with_native_digest(doc, kept), tmp_path, lean)["verdict"] == "accepted"
+    assert check(text, with_native_digest(doc, kept), tmp_path, lean,
+                 spec=bounded_spec(*variant))["verdict"] == "accepted"
 
 
 @pytest.mark.parametrize("mutation, code", [
