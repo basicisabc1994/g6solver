@@ -42,6 +42,10 @@ STALE_REFUSE = 1.00  # trace grew >100%: refuse pruning advice until revalidated
 TOP_STATUS = "checked"  # the module's own top status; state files from before the rename say "verified"
 
 
+class SupersededEvidenceError(ValueError):
+    """The successor read by an operation changed before publication."""
+
+
 @dataclass
 class LibraryEntry:
     entry_id: str
@@ -109,13 +113,21 @@ class Library:
     def evaluate(self, abstraction: Abstraction, domain: ConcreteDomain,
                  budget: int | None = None, parent: str | None = None,
                  notes: str = "", force: bool = False,
-                 supersedes: str | None = None) -> LibraryEntry:
+                 supersedes: str | None = None,
+                 expected_successor: str | None = None) -> LibraryEntry:
         with self._lock:
-            return self._evaluate(abstraction, domain, budget, parent, notes, force, supersedes)
+            return self._evaluate(abstraction, domain, budget, parent, notes, force,
+                                  supersedes, expected_successor)
 
     def _evaluate(self, abstraction: Abstraction, domain: ConcreteDomain,
                   budget: int | None, parent: str | None, notes: str,
-                  force: bool, supersedes: str | None) -> LibraryEntry:
+                  force: bool, supersedes: str | None,
+                  expected_successor: str | None) -> LibraryEntry:
+        # Compare-and-set: the caller snapshots this value before its work.
+        # Keep the lock through evaluation and publication, and refuse before
+        # changing counters or entries if another operation already published.
+        if supersedes is not None and self.get(supersedes).superseded_by != expected_successor:
+            raise SupersededEvidenceError("The parent's successor changed before publication.")
         # Dedup guard (remediation: duplicate-evaluation inflation).
         # Re-evaluating an identical spec on an unchanged trace wastes
         # budget AND inflates the Bonferroni k for every other candidate,

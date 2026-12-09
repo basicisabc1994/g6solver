@@ -54,7 +54,7 @@ from .diagnostics import diagnose as _diagnose
 from .domain import ConcreteDomain
 from .g6_adapter import attach_abstraction_envelope
 from .gate import run_gate
-from .library import Library, STALE_WARN
+from .library import Library, STALE_WARN, SupersededEvidenceError
 from .pruning import advise_pruning as _advise
 
 # The mcp SDK's FastMCP builds its settings with env_file=".env", read from the folder the server starts in, which is
@@ -187,11 +187,15 @@ def _verdict(operation: str, entry: Any, reply: dict[str, Any]) -> dict[str, Any
     return attach_abstraction_envelope(operation, entry, reply, request_id=ids, run_id=ids)
 
 
-def _tightening_blocked(payload: dict[str, Any], message: str) -> dict[str, Any]:
+def _evidence_blocked(operation: str, payload: dict[str, Any], message: str) -> dict[str, Any]:
     """A failed attempt has no entry evidence to reaffirm."""
-    reply = _verdict("tighten_abstraction", None, payload)
+    reply = _verdict(operation, None, payload)
     reply["warning_card"] = {**reply["warning_card"], "code": NOT_TIGHTENED, "message": message}
     return reply
+
+
+def _tightening_blocked(payload: dict[str, Any], message: str) -> dict[str, Any]:
+    return _evidence_blocked("tighten_abstraction", payload, message)
 
 
 # ---------------------------------------------------------------------- #
@@ -241,7 +245,9 @@ def load_dataset(path: str, objective: str, maximise: bool = True,
         if dup > 0.5:
             issues.append(f"{dup:.0%} duplicate configurations: replay "
                           f"value estimates will be optimistic")
-        _domains[name] = dom
+        with _library._lock:
+            _domains[name] = dom
+            _library._generation += 1
         _autosave()
         return _j({"loaded": name, "issues": issues, **dom.describe()})
     except Exception as exc:
@@ -434,13 +440,31 @@ def revalidate(entry_id: str, budget: int | None = None) -> str:
     staleness and for self-consistency findings). Produces a fresh entry
     with parent=entry_id; the old entry remains for provenance."""
     try:
-        entry = _library.get(entry_id)
-        fresh = _library.evaluate(from_spec(entry.spec),
-                                  _dom(entry.domain_name), budget=budget,
-                                  parent=entry_id, notes="revalidation",
-                                  force=True, supersedes=entry_id)
+        library = _library
+        with library._lock:
+            entry = library.get(entry_id)
+            dom = _dom(entry.domain_name)
+            expected_successor = entry.superseded_by
+            generation = library._generation
+        fresh = library.evaluate(from_spec(entry.spec), dom, budget=budget,
+                                 parent=entry_id, notes="revalidation",
+                                 force=True, supersedes=entry_id,
+                                 expected_successor=expected_successor)
         _autosave()
-        return _j(_verdict("revalidate", fresh, {"revalidated": entry_id, "new_entry": fresh.to_dict()}))
+        with library._lock:
+            payload = {"revalidated": entry_id, "new_entry": fresh.to_dict()}
+            # A forced evaluation publishes exactly one generation. Anything
+            # else since the read invalidates this operation's evidence.
+            if (library is not _library or library._generation != generation + 1
+                    or fresh.superseded_by is not None):
+                return _j(_evidence_blocked("revalidate", payload,
+                                           "Evidence changed before the revalidation reply. "
+                                           "Revalidate the current entry before relying on it."))
+            return _j(_verdict("revalidate", fresh, payload))
+    except SupersededEvidenceError as exc:
+        return _j(_evidence_blocked("revalidate", {"error": str(exc), "new_entry": None},
+                                   "The entry was superseded before revalidation could publish. "
+                                   "Revalidate the current entry before relying on it."))
     except Exception as exc:
         return _err(exc)
 
@@ -483,8 +507,11 @@ def tighten_abstraction(entry_id: str, budget: int | None = None,
     mechanisms and a redirect to refine for unsound ones."""
     try:
         library = _library
-        entry = library.get(entry_id)
-        dom = _dom(entry.domain_name)
+        with library._lock:
+            entry = library.get(entry_id)
+            dom = _dom(entry.domain_name)
+            expected_successor = entry.superseded_by
+            generation = library._generation
         result = tighten_until(library.instantiate(entry_id), dom,
                                budget=budget, iterations=iterations,
                                k_permutations=library.k_permutations)
@@ -493,10 +520,13 @@ def tighten_abstraction(entry_id: str, budget: int | None = None,
                                          "No tighter abstraction was established. Revalidate or refine "
                                          "the entry before relying on it."))
         with library._lock:
+            if library is not _library or generation != library._generation:
+                raise SupersededEvidenceError("Evidence changed during the tightening search.")
             new_entry = library.evaluate(from_spec(result.spec_after), dom,
                                          budget=budget, parent=entry_id,
                                          notes="tightened", force=True,
-                                         supersedes=entry_id)
+                                         supersedes=entry_id,
+                                         expected_successor=expected_successor)
             generation = library._generation
         _autosave()
         with library._lock:
@@ -506,7 +536,7 @@ def tighten_abstraction(entry_id: str, budget: int | None = None,
                                              "Evidence changed before the tightening reply. Revalidate "
                                              "the current entry before relying on it."))
             return _j(_verdict("tighten_abstraction", new_entry, payload))
-    except Exception as exc:
+    except (Exception, KeyboardInterrupt) as exc:
         # Translate once, at this MCP tool boundary. No historical entry may
         # stand as evidence that the failed attempt established a tightening.
         return _j(_tightening_blocked({"error": f"{type(exc).__name__}: {exc}", "new_entry": None},
