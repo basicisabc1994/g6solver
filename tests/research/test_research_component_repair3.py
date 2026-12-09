@@ -63,11 +63,28 @@ def storage_refusal(reply, op):
 def private_reply(reply, *paths):
     # Check all fields, including repeated outer-door reasons, after JSON unescaping.
     wire = json.dumps(reply, ensure_ascii=False)
+    # LEAD NOTE 2026-12-09 (builder test fix): rooted paths only (drive roots and UNC roots); "refused:" is text.
+    # A UNC root (two backslashes) is checked on the decoded strings, before the unescaping below collapses it.
+    texts = []
+
+    def strings(value):
+        if isinstance(value, str):
+            texts.append(value)
+        elif isinstance(value, dict):
+            for key, item in value.items():
+                strings(key)
+                strings(item)
+        elif isinstance(value, (list, tuple)):
+            for item in value:
+                strings(item)
+
+    strings(reply)
+    assert not any("\\\\" in text for text in texts), texts
     while "\\\\" in wire:
         wire = wire.replace("\\\\", "\\")
     for path in paths:
         assert str(path).casefold() not in wire.casefold(), wire
-    assert re.search(r"[A-Za-z]:|\\\\|/", wire) is None, wire
+    assert re.search(r"[A-Za-z]:[\\/]|/", wire) is None, wire
 
 
 @pytest.mark.parametrize("door", ["python", "mcp"])
