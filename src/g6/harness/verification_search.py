@@ -643,6 +643,18 @@ def reading(ran: dict, node: str) -> dict:
              "tree_digest": ran.get("source_before") or "", **{key: ran[key] for key in RAN_WITH if key in ran},
              **({"unresolved_imports": ran["unresolved_imports"]} if ran.get("unresolved_imports") else {}),
              **({"loaded_inside": ran["loaded_inside"]} if ran.get("loaded_inside") else {})}
+    custody = any("import capture custody:" in text for text in ran.get("messages", {}).values())
+    if custody:
+        found["reason"] = "check_error"
+    elif ran.get("import_failure_reason") == "environment":
+        found["reason"] = "environment"
+    elif verdict == "collection_error":
+        # Custody/unclassifiable failures are check errors; a named absent import is an environment gap
+        # until comparison with the other tree establishes that it was repository-owned.
+        found["reason"] = ("environment" if (ran.get("unresolved_imports")
+                           or ran.get("missing_modules")) else "check_error")
+    elif ran.get("unresolved_imports"):
+        found["reason"] = "environment"
 
     def error(why: str) -> dict:
         return {**found, "result": "error", "detail": why}
@@ -658,6 +670,8 @@ def reading(ran: dict, node: str) -> dict:
 
     if not report.valid:
         return error("the runner report is unknown")
+    if custody:
+        return error(_failure(ran, node) or "import capture custody unavailable or unclassifiable")
     if verdict == "timed_out":
         return error(f"it did not finish within its time limit ({ran.get('said') or 'timed out'})")
     if verdict == repo_tests.CHANGED:
@@ -701,13 +715,15 @@ def evidence_class(found: dict) -> str:
     """What one run's reading (``reading``, or one rebuilt from a receipt) is evidence of, the one rule every learning
     and reproduction consumer reads it by: ``defect`` (its check failed in a run whose verdict is failed), ``pass``
     (it passed in a run whose verdict is passed) or ``check_error``. A check whose own file was not collected
-    (``collection``), whatever the run's verdict, and any error, a probe's included, is ``check_error``: the cause can
-    be an import or a module this environment lacks, so it is never defect evidence (lead ruling, 2026-11-21). The
-    live search's classification (``classify``) is not this rule."""
+    (``collection``), and any error, a probe's included, is ``check_error`` unless the other tree's successful owned
+    load confirms a deleted repository dependency (lead ruling, 2026-12-09). Unresolved imports alone supply no
+    defect evidence. The live search's classification (``classify``) is not this rule."""
     result, verdict = found.get("result"), found.get("verdict")
     if result == "passed" and verdict == repo_tests.PASSED:
         return PASS
-    if result == "failed" and verdict == repo_tests.FAILED and found.get("collection") is not True:
+    if result == "failed" and (found.get("repository_dependency_change") or
+                              verdict == repo_tests.FAILED and found.get("collection") is not True
+                              and not found.get("unresolved_imports")):
         return DEFECT
     return CHECK_ERROR
 
@@ -763,13 +779,16 @@ def _stable(verdict: dict, first: dict, again: dict | None) -> dict:
 def classify(intent: str, on_patch: dict, at_base: dict | None) -> dict:
     """One check's result from its two runs (``reading``) and its intent (plan rule 3): ``{result, detail}``, with a
     ``note`` or the probe's ``differences`` where they apply."""
-    if on_patch["result"] == "error":
-        return {"result": CHECK_ERROR, "detail": f"on the patch: {on_patch['detail']}"}
     # An absent dependency is attributable to the change only when the other tree actually
     # loaded that exact module from its own code. A path in the patch alone supplies no authority.
     if at_base is not None:
         on_patch, at_base = (_owned_dependency_change(on_patch, at_base),
                              _owned_dependency_change(at_base, on_patch))
+    for where, found in (("on the patch", on_patch), ("at the base commit", at_base)):
+        if found is not None and found.get("reason") in ("environment", "check_error"):
+            return {"result": CHECK_ERROR, "reason": found["reason"], "detail": f"{where}: {found['detail']}"}
+    if on_patch["result"] == "error":
+        return {"result": CHECK_ERROR, "detail": f"on the patch: {on_patch['detail']}"}
     if intent == "preserve":
         for where, found in (("on the patch", on_patch), ("at the base commit", at_base)):
             if found is not None and found.get("collection") and not _to_a_result(found):
@@ -814,8 +833,8 @@ def classify(intent: str, on_patch: dict, at_base: dict | None) -> dict:
 
 def _owned_dependency_change(missing: dict, other: dict) -> dict:
     names = missing.get("unresolved_imports", [])
-    if (missing.get("result") != "failed" or not missing.get("collection")
-            or missing.get("verdict") != "collection_error" or not names
+    if (missing.get("result") != "failed"
+            or missing.get("verdict") not in ("collection_error", repo_tests.FAILED) or not names
             or other.get("result") != "passed" or other.get("verdict") != repo_tests.PASSED):
         return missing
     loaded = other.get("loaded_inside", {})
@@ -828,7 +847,8 @@ def _owned_dependency_change(missing: dict, other: dict) -> dict:
         if (path.is_absolute() or ":" in relative or ".." in parts or not parts
                 or repo_tests._THEIRS.intersection(parts) or parts[0] in repo_tests._ENVIRONMENTS):
             return missing
-    return {**missing, "repository_dependency_change": True}
+    return {**{key: value for key, value in missing.items() if key != "reason"},
+            "result": "failed", "repository_dependency_change": True}
 
 
 @dataclass
@@ -1070,7 +1090,9 @@ def search(change: repo_tests.Change, checks: list[ProposedCheck], placed: dict[
                 activity["runs"].append({"on": "base commit", "result": "skipped", "reason": skip})
             if both_uncollected:
                 verdict = {'result': CHECK_ERROR,
-                           'detail': f"at the base commit: {retained_base['detail']}; on the patch: {on_patch['detail']}"}
+                           'detail': f"at the base commit: {retained_base['detail']}; on the patch: {on_patch['detail']}",
+                           'reason': ('environment' if on_patch.get('reason') == retained_base.get('reason')
+                                      == 'environment' else 'check_error')}
             elif origin.label == "retained" and _legacy_base_failure(at_base, on_patch):
                 verdict = {"result": FAILS_ON_BASE_TOO,
                            "detail": f"fails at the base commit ({at_base['detail']}) and on the patch "
@@ -1161,6 +1183,10 @@ def _found(done: Search, one: ProposedCheck, activity: dict, on_patch: dict, at_
                                "approximate": origin.template == "differential.v1"}})
         return
     result, about = verdict["result"], f"{one.id} ({origin.label} for {one.requirement_id}, intent {one.intent})"
+    if at_base is not None:
+        on_patch = _owned_dependency_change(on_patch, at_base)
+    if result == CHECK_ERROR and verdict.get("reason") == "environment":
+        done.reasons.append(("environment", f"{about}: {verdict['detail']}"))
     if result in REASONS:
         node = activity["node"]
         reproduction = {"check": one.id, "file": activity["placed"], "text": one.source, "sha256": activity["sha256"],
@@ -1227,9 +1253,10 @@ ERROR_ON_PATCH_SAID = ("ends in a check error on the patch but {base} at the bas
 def _to_a_result(found: dict) -> bool:
     """Whether a run's reading (``reading``) ran to a pass or a failure, the check's own file failing to collect in the
     repository's own code included; a collection that failed outside it (a module this environment lacks) is not one."""
-    return found["result"] in ("passed", "failed") and not (found.get("collection")
-                                                            and found.get("verdict") != repo_tests.FAILED
-                                                            and not found.get("repository_dependency_change"))
+    if found.get("repository_dependency_change"):
+        return found["result"] == "failed"
+    return (found["result"] in ("passed", "failed") and not found.get("unresolved_imports")
+            and not (found.get("collection") and found.get("verdict") != repo_tests.FAILED))
 
 
 def annotate(evaluated: list[dict], done: Search) -> None:

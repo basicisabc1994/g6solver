@@ -249,12 +249,17 @@ that produced it.
   the absent symbols. A check is stale, with no outcome claimed, when its original
   repository test file is gone, its retained bytes or placement no longer apply,
   or both trees fail collection in repository-owned code, with import ownership
-  established by the resolved module origin or the complete dotted name using
+  established from the captured first failure's root cause/context, never a wrapper's traceback location,
+  by the resolved module origin or the complete dotted name using
   each collecting child's complete import path and loaded package origins captured at the import
   failure, with custody bound to the parent's per-run nonce and parent-observed launched pid, matching either
   the collecting child's pid or its parent pid, with the same pid/parent-pid pair in receipt and capture; missing,
   changed, mismatched or unbound import
-  evidence gives a check error. A proposed check replays
+  evidence or a root without a module name gives a check error. A named missing third-party import gives
+  insufficient evidence with reason `environment`. A missing dependency the other tree successfully loaded
+  from its own repository is a counterexample when deleted or renamed by the patch, during collection or
+  lazily in the test body; restoring it is not refuted. An untouched owned import keeps its existing behavior.
+  A proposed check replays
   its stored bytes in an execution copy. A row with missing or nontext source is
   not admitted and is skipped with a named reason. A reproduction with no overlap
   still runs, last, inside the same limit of five: ranking orders the reruns and
