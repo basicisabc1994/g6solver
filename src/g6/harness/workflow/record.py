@@ -26,7 +26,7 @@ from pathlib import Path
 from typing import Any
 
 from g6.core.cloud_consent import repository_source, sha256
-from g6.core.ledger import LedgerError, digest
+from g6.core.ledger import LedgerError, canonical, digest
 from g6.core.storage import contained, plain_file, state_path
 from g6.harness.confirmed_expectation import TIME_FORMAT
 from g6.harness.workflow import policy
@@ -71,6 +71,29 @@ class _InvalidApproval(EventRefused):
     """Use the typed writer's stable field-type refusal for an explicit invalid receipt."""
 
     code = "field_type"
+
+
+class _EventIdConflict(EventRefused):
+    """An approval identity cannot stand for different event bytes."""
+
+    code = "G6_E_WORKFLOW_EVENT_ID_CONFLICT"
+
+
+def _check_approval_receipt(kind: str, data: Mapping) -> None:
+    if kind == "candidate_approval" and "approval_sha256" in data:
+        receipt = data["approval_sha256"]
+        if type(receipt) is not str or not _HEX64.fullmatch(receipt):
+            raise _InvalidApproval("an approval receipt is a non-empty SHA-256 id")
+
+
+def _written_retry(entries: list[dict], event: Event) -> bool:
+    for entry in entries:
+        if entry["id"] == event.event_id:
+            if (event.kind == "candidate_approval" or entry["kind"] == "candidate_approval") \
+                    and canonical(entry["body"]) != canonical(event.to_body()):
+                raise _EventIdConflict("an approval event id already names different bytes")
+            return True
+    return False
 
 
 def legacy_project_id(repo: str | os.PathLike) -> str:
@@ -214,6 +237,8 @@ class Event:
         from g6.harness.workflow.typed_schema import REGISTRY, accepts, envelope_missing, validate
 
         typed = self.kind in REGISTRY and "w_version" in self.data
+        if typed:
+            _check_approval_receipt(self.kind, self.data)
         if typed and (validate(self.kind, self.data) or self.observed
                       or self.sources != (workflow_source(self.project),)
                       or format_time(parsed_at) != self.at
@@ -230,6 +255,9 @@ class Event:
                     raise EventRefused("an event's data uses short field names, and none that would hold text: "
                                        "task, patch, output and answer text stay in the artefact a reference points to")
             if not _small(value):
+                # Receipts refused during construction have the same code as append's pre-store check.
+                if key == "approval_sha256":
+                    _check_approval_receipt(self.kind, self.data)
                 raise EventRefused(f"an event's data holds codes, counts, seconds, ids and digests of at most "
                                    f"{MAX_TEXT} characters, never a document")
         object.__setattr__(self, "data", dict(self.data))
@@ -422,11 +450,12 @@ class ProjectRecord:
             raise RecordUnreadable("it cannot be opened or written") from None
 
     def append(self, event: Event) -> bool:
-        """Write one event to its run; False when that event id is already there (a retry writes nothing)."""
-        if isinstance(event, Event) and event.kind == "candidate_approval" and "approval_sha256" in event.data:
-            receipt = event.data["approval_sha256"]
-            if type(receipt) is not str or not _HEX64.fullmatch(receipt):
-                raise _InvalidApproval("an approval receipt is a non-empty SHA-256 id")
+        """Write one event; False for a recorded retry, with nothing written.
+
+        Approval retries require identical event bytes as well as the same id; changed bytes are refused.
+        """
+        if isinstance(event, Event):
+            _check_approval_receipt(event.kind, event.data)
         if not isinstance(event, Event) or event.project != self.project:
             raise EventRefused("an event is written to its own project's record")
         chain = self.run_chain(event.task, event.run)
@@ -446,7 +475,6 @@ class ProjectRecord:
         only after a successful, empty scan of its original destination.
         """
         from g6.core.decoder_limits import json_value
-        from g6.core.ledger import canonical
         from g6.harness.workflow._store import write_whole
 
         admit(chain.path)
@@ -476,15 +504,14 @@ class ProjectRecord:
                         if "event" in locator and not any(
                                 (one.run, one.event_id) == (run, locator["event"]) for one in found):
                             raise RecordUnreadable("an approval locator has no matching event")
-                        if found:
-                            raise ApprovalExists()
-                except ApprovalExists:
-                    raise
                 except (OSError, ValueError, KeyError, TypeError):
                     raise RecordUnreadable("an approval locator cannot be read") from None
             found = scanned.get((self.project, event.task))
             if found is None:
                 found = self.approval_events(receipt, task=event.task)
+            # Keep retries behind the checked locator/record scan, but ahead of the receipt-use refusal.
+            if _written_retry(chain.entries(), event):
+                return False
             if found:
                 raise ApprovalExists()
             locator = dict(project=self.project, task=event.task, run=event.run)
@@ -505,7 +532,7 @@ class ProjectRecord:
     @staticmethod
     def _write(chain: Chain, event: Event) -> bool:
         with chain.open() as held:
-            if any(entry["id"] == event.event_id for entry in held.entries()):
+            if _written_retry(held.entries(), event):
                 return False
             try:
                 return held.append(event.kind, event.event_id, event.to_body())

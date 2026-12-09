@@ -123,6 +123,11 @@ The raw record writer validates an explicitly supplied approval receipt as a non
 any store access, using the typed writer's `field_type` refusal for invalid values. At the record layer, one
 approved event is allowed per (project, receipt), with the project taken from the record. Its receipt locator
 retains each project's pending or completed binding; an unreadable locator or destination refuses as unknown.
+An identical approval event retried after a crash returns `False` without changing the record or locator;
+the same event id with different bytes refuses with `G6_E_WORKFLOW_EVENT_ID_CONFLICT`. A different event for
+the same (project, receipt) still refuses with `G6_E_WORKFLOW_APPROVAL_EXISTS`. A refused typed approval
+withdraws its sequence and accounting reservation under the session writer gate, so it leaves no session gap.
+Invalid receipts refused during event construction also carry `field_type`, before any store access.
 A closed original session cannot strand an unused receipt or block another project's approval. A crash after
 the event but before its approval row reuses that event on retry. A missing or off
 typed write returns `blocked`, appends no approval row and leaves the receipt usable.

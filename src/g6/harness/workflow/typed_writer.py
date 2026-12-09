@@ -116,8 +116,16 @@ def _append(record: ProjectRecord, event: Event, usage: dict, entries: list[dict
         raise EventRefused("the run is no longer held")
     usage.update(updated)
     event = dataclasses.replace(event, data={**event.data, "seq": seq})
-    if not record.append(event):  # False must never be reported as a stored event
-        raise OSError
+    try:
+        if not record.append(event):  # False must never be reported as a stored event
+            raise OSError
+    except (EventRefused, RecordUnreadable, RecordOff):
+        if event.kind == "candidate_approval":
+            # The writer gate is still held: a refused approval consumes no session position or accounting.
+            _withdraw_reservation(record, event, previous_state, previous_usage, existed=existed)
+            usage.clear()
+            usage.update(previous_usage)
+        raise
     entries.append({})  # only the cached chain length is needed for another marker in this call
     return event
 
