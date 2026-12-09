@@ -1,5 +1,12 @@
 # SPDX-License-Identifier: Apache-2.0
-"""First-failure ownership through the real boot, parent binding and comparison."""
+"""First-failure ownership through the real boot, parent binding and comparison.
+
+LEAD NOTE 2026-12-09 (w3b fu2 r3, ruling 2): PRESERVATION CONTROLS, passing at the base (1b7e06d2) by design:
+test_root_failure_matrix[untouched-*] (six), [deleted-importerror-body], [deleted-runtimeerror-body] and
+test_root_requires_bound_capture[missing-collection], [foreign-collection]. BASE-UNRUNNABLE, not evidence:
+test_root_failure_matrix[environment-bare-body] and [deleted-bare-body] (the base read_report rejects even the
+reduced run). test_import_failure_reason_is_reported_and_drives_the_outcome is head-only.
+"""
 from __future__ import annotations
 
 import json
@@ -76,8 +83,20 @@ def _launch(tree, scratch, *, damage=None):
                loaded_outside=inventory, loaded_complete=whole, loaded_inside=rt._loaded_inside(loaded),
                import_failure_reason=counts.get("import_failure_reason", ""),
                unresolved_imports=counts.get("unresolved_imports", []))
-    assert rt.read_report(ran).valid, ran
+    # LEAD NOTE 2026-12-09 (w3b fu2 r3, ruling 1): the run is ALWAYS built with the new field and must be
+    # accepted. Only a revision whose read_report does not know import_failure_reason at all (feature probe:
+    # it rejects even the field's default value) is read without it, so RED reaches the outcome asserts.
+    if not rt.read_report(ran).valid:
+        reduced = {key: value for key, value in ran.items() if key != "import_failure_reason"}
+        assert not _knows_import_failure_reason(reduced), ran
+        assert rt.read_report(reduced).valid, reduced
+        ran = reduced
     return vs.reading(ran, NODE), counts, ran
+
+
+def _knows_import_failure_reason(run):
+    """Feature probe of read_report: does it accept the field at its default value?"""
+    return rt.read_report({**run, "import_failure_reason": ""}).valid
 
 
 def _source(kind, wrapper):
@@ -167,6 +186,26 @@ def test_root_diagnostic_is_not_rewritten_by_wrapper(tmp_path, phase):
     assert not vs._repository_noncollection(reading), reading
     verdict = vs.classify("preserve", reading, reading)
     assert verdict["result"] == vs.CHECK_ERROR and verdict.get("reason") == "environment", verdict
+
+
+@pytest.mark.parametrize("phase", ["collection", "body"])
+def test_import_failure_reason_is_reported_and_drives_the_outcome(tmp_path, phase):
+    """LEAD NOTE 2026-12-09 (w3b fu2 r3, ruling 1): head-only node; the full report shape is never the reduced one."""
+    tree = tmp_path / "tree"
+    statement = _source("environment", "runtimeerror")
+    _write(tree / "test_added.py", statement + "\ndef test_added():\n    pass\n" if phase == "collection" else
+           "def test_added():\n" + textwrap.indent(statement, "    "))
+    reading, counts, ran = _launch(tree, tmp_path / "run")
+    assert counts.get("import_failure_reason") == "environment", counts
+    assert ran.get("import_failure_reason") == "environment", ran
+    report = rt.read_report(ran)
+    assert report.valid and report.wire().get("import_failure_reason") == "environment", ran
+    assert reading.get("reason") == "environment", reading
+    # The field alone carries the environment reason once the other signals are absent.
+    alone = {**ran, "unresolved_imports": [], "missing_modules": []}
+    if rt.read_report(alone).valid:
+        assert vs.reading(alone, NODE).get("reason") == "environment", alone
+        assert vs.reading({**alone, "import_failure_reason": ""}, NODE).get("reason") != "environment", alone
 
 
 @pytest.mark.parametrize("phase", ["collection", "body"])
