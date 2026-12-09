@@ -3,7 +3,9 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
+import tempfile
 
 import pytest
 
@@ -16,6 +18,27 @@ COLLISIONS = ["Int", "Nat", "String", "Bool", "True", "False", "Receipt", "Ev", 
 LITERALS = ['"text"', 'r"text"', 'r#"text"#', 'r###"text"###', 's!"text"', "'x'", "'\\n'"]
 COMMANDS = ["macro", "syntax", "notation", "infix", "infixl", "infixr", "prefix", "postfix", "elab",
             "macro_rules", "elab_rules", "open Nat in", "run_cmd", "run_meta", "#eval", "`"]
+# LEAD NOTE 2026-12-09 (certk fu2 repair 1, detail): a compiler-stage refusal keeps
+# output[:800] (trusted.py stages, the "detail" of the decoded compiler refusal).
+DETAIL_CAP = 800
+# The environment-diff boundary (Inspect.lean environmentBoundary) or the clean
+# elaboration boundary (Clean #check_failure guard, or a clean structural mismatch).
+BOUNDARY = re.compile(r"environment (?:existing name|declaration outside|added|changed|missing)"
+                      r"|clean structural|unexpected success")
+
+
+def assert_collision_detail(detail, name, tmp_path):
+    """LEAD NOTE 2026-12-09 (certk fu2 repair 1, detail): the new boundaries refuse before the
+    old "existing" check, with a Lean message. Require that the detail names the colliding
+    identifier (quoted, as Lean renders it) or the boundary that fired, and that it is bounded
+    and free of file paths and temp-dir text."""
+    quoted = re.search(r"`(?:[\w.]*\.)?" + re.escape(name) + "`", detail)
+    assert quoted or BOUNDARY.search(detail), detail
+    assert len(detail) <= DETAIL_CAP, len(detail)
+    assert not re.search(r"[A-Za-z]:[\\/]", detail), detail
+    assert not re.search(r"[\\/][\w.-]+\.(?:lean|olean|ilean|c|json|py)\b", detail), detail
+    for text in (str(tmp_path), tempfile.gettempdir(), os.path.expanduser("~"), "pytest-of", "AppData"):
+        assert text.lower() not in detail.lower(), (text, detail)
 
 
 def mini():
@@ -156,7 +179,8 @@ def test_environment_name_collisions_in_both_layers(name, kind, real_lean, tmp_p
         raw = generator.generate(spec, NONCE)
     result = trusted_only(spec, raw, real_lean, tmp_path)
     assert result["reason_code"] == checker.LAYOUT, result
-    assert "existing" in result["detail"], result
+    # LEAD NOTE 2026-12-09 (certk fu2 repair 1, detail): the boundary now refuses first; check named + bounded.
+    assert_collision_detail(result["detail"], name, tmp_path)
 
 
 @pytest.mark.parametrize("name", ["Unit", "Prod", "Nonempty", "Decidable", "Ordering"])
@@ -172,9 +196,12 @@ def test_trusted_resolves_names_absent_from_grammar_list(name, kind, real_lean, 
         spec["models"].append({"name": name, "type": "True", "proof": "by trivial\n"})
     raw = generator.generate(spec, NONCE)
     inspected = trusted_only(spec, raw, real_lean, tmp_path)
-    assert inspected["reason_code"] == checker.LAYOUT and "existing" in inspected["detail"], inspected
+    # LEAD NOTE 2026-12-09 (certk fu2 repair 1, detail): the boundary now refuses first; check named + bounded.
+    assert inspected["reason_code"] == checker.LAYOUT, inspected
+    assert_collision_detail(inspected["detail"], name, tmp_path)
     result = checker.check_certificate(raw, document(spec, raw), spec=spec, lean=real_lean, execute=direct(tmp_path))
-    assert result["reason_code"] == checker.LAYOUT and "existing" in result["detail"], result
+    assert result["reason_code"] == checker.LAYOUT, result
+    assert_collision_detail(result["detail"], name, tmp_path)
 
 
 def hidden_axiom_attack():
@@ -224,7 +251,9 @@ def test_shadow_attacks_refused_end_to_end_and_by_trusted_alone(finding, real_le
     else:
         raw = raw.replace("_root_.Int", f"_root_.{ns}.Int")
     inspected = trusted_only(spec, raw.encode(), real_lean, tmp_path)
-    assert inspected["reason_code"] == checker.LAYOUT and "existing" in inspected["detail"], inspected
+    # LEAD NOTE 2026-12-09 (certk fu2 repair 1, detail): the boundary now refuses first; check named + bounded.
+    assert inspected["reason_code"] == checker.LAYOUT, inspected
+    assert_collision_detail(inspected["detail"], "Receipt" if finding == "F2" else "Int", tmp_path)
     result = checker.check_certificate(raw.encode(), document(spec, raw.encode()), spec=spec,
                                        lean=real_lean, execute=direct(tmp_path))
     assert result["reason_code"] == checker.LAYOUT, result
