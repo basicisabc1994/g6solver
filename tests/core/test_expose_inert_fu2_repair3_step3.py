@@ -199,3 +199,110 @@ def test_durable_token_not_local_revision_defines_rollback(monkeypatch, setup, t
     assert live._publication is publication
     assert live._disk_error is None
     assert path.read_bytes() == saved
+
+
+def legacy_file(path):
+    data = json.loads(path.read_text(encoding="utf-8"))
+    del data["generation"]
+    for entry in data["library"]["entries"]:
+        entry.pop("evidence_key", None)
+    path.write_text(json.dumps(data), encoding="utf-8")
+
+
+@pytest.mark.parametrize("autosave", [False, True])
+def test_fresh_server_loads_legacy_generation_zero_then_saves_one(monkeypatch, setup, tmp_path, autosave):
+    """A refresh during explicit load must not turn a valid legacy load into a refusal."""
+    from g6.abstraction import Library
+
+    server, original, _ = setup
+    path = state(monkeypatch, server, tmp_path)
+    legacy_file(path)
+    saved = path.read_bytes()
+    monkeypatch.setattr(server, "_library", Library(k_permutations=4))
+    monkeypatch.setattr(server, "_domains", {})
+    if not autosave:
+        monkeypatch.delenv(server.STATE_ENV)
+
+    loaded = call(monkeypatch, server, "load_state", {"path": str(path)})
+    assert loaded["loaded"] == str(path), loaded
+    assert loaded["generation_used"] == 0
+    assert loaded["completion_state"] == "qualified-draft"
+    assert loaded["warning_card"]["message"]
+    assert server._library._saved_generations[os.path.normcase(os.path.realpath(path))] == 0
+    assert server._library.get(original["entry_id"]).evidence_key == ""
+    assert path.read_bytes() == saved
+    assert server._library.promotable() == []
+
+    result = call(monkeypatch, server, "evaluate_abstraction", {
+        "spec_json": json.dumps(original["spec"]), "domain": "toy", "budget": 20})
+    assert result["entry_id"] != original["entry_id"], result
+    assert result["evidence_key"]
+    if not autosave:
+        reply = call(monkeypatch, server, "save_state", {"path": str(path)})
+        assert reply["saved"] == str(path), reply
+    data = json.loads(path.read_text(encoding="utf-8"))
+    assert data["generation"] == 1
+    assert next(entry for entry in data["library"]["entries"]
+                if entry["entry_id"] == result["entry_id"])["evidence_key"] == result["evidence_key"]
+
+
+@pytest.mark.parametrize("operation", ["load_state", "leaderboard", "tighten_abstraction"])
+@pytest.mark.parametrize("generation", [1, 2])
+def test_legacy_generation_zero_cannot_replace_higher_live_state(monkeypatch, setup, tmp_path, operation, generation):
+    """Treating an absent generation as an unconditional import would permit rollback."""
+    server, original, _ = setup
+    path = state(monkeypatch, server, tmp_path)
+    legacy_file(path)
+    legacy = path.read_bytes()
+    # Restore the confirmed generation before making a newer durable publication.
+    data = json.loads(legacy)
+    data["generation"] = 1
+    path.write_text(json.dumps(data), encoding="utf-8")
+    if generation == 2:
+        reply = call(monkeypatch, server, "revalidate", {"entry_id": original["entry_id"], "budget": 20})
+        assert reply["new_entry"], reply
+    live = server._library
+    before = deepcopy(live.to_state(server._domains))
+    tokens, revision = dict(live._saved_generations), live._generation
+    path.write_bytes(legacy)
+    args = {"load_state": {"path": str(path)}, "leaderboard": {},
+            "tighten_abstraction": {"entry_id": original["entry_id"], "budget": 20}}[operation]
+
+    reply = call(monkeypatch, server, operation, args)
+    blocked(reply, operation)
+    assert reply["warning_card"]["message"]
+    assert "loaded" not in reply
+    assert reply.get("new_entry") is None
+    assert server._library is live
+    assert live.to_state(server._domains) == before
+    assert original["entry_id"] in live.entries
+    assert live._saved_generations == tokens
+    assert live._generation == revision
+    assert live._disk_error is not None
+    assert live.promotable() == []
+    blocked(call(monkeypatch, server, "find_counterexamples", {
+        "entry_id": original["entry_id"], "budget": 20}), "find_counterexamples")
+    assert path.read_bytes() == legacy
+
+
+@pytest.mark.parametrize("generation", [None, True, "0", [], -1])
+def test_present_invalid_generation_is_corrupt_on_fresh_load(monkeypatch, setup, tmp_path, generation):
+    """Only an absent key has the legacy default; null and other invalid values must fail closed."""
+    from g6.abstraction import Library
+
+    server, _, _ = setup
+    path = state(monkeypatch, server, tmp_path)
+    data = json.loads(path.read_text(encoding="utf-8"))
+    data["generation"] = generation
+    path.write_text(json.dumps(data), encoding="utf-8")
+    saved = path.read_bytes()
+    monkeypatch.setattr(server, "_library", Library(k_permutations=4))
+    monkeypatch.setattr(server, "_domains", {})
+    with pytest.raises(ValueError, match="invalid saved library generation"):
+        Library.load(str(path))
+    reply = call(monkeypatch, server, "load_state", {"path": str(path)})
+    blocked(reply, "load_state")
+    assert "loaded" not in reply
+    assert server._library._disk_error is not None
+    assert not server._library.entries
+    assert path.read_bytes() == saved

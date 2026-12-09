@@ -352,12 +352,23 @@ def _superseded_reply(name: str, generation: int, entry_id: str | None = None) -
 class _Operation:
     """An operation's read snapshot and private publication candidate."""
 
-    def __init__(self) -> None:
+    def __init__(self, *, load_path: str | None = None) -> None:
         with _commit_lock:
             _adopt_domains()
             self.library = _library
             with self.library._lock:
-                if self.library.refresh_from_disk(_state_path()):
+                path = _state_path()
+                if path is None:
+                    path = load_path
+                refreshed = self.library.refresh_from_disk(path)
+                # An explicit legacy load can use generation zero just adopted
+                # by a fresh facade. refresh still rejects rollback and corrupt
+                # state; other operations retry after adopting new evidence.
+                load_key = os.path.normcase(os.path.realpath(load_path)) if load_path is not None else None
+                loading_legacy = (load_key is not None and path is not None
+                                  and os.path.normcase(os.path.realpath(path)) == load_key
+                                  and self.library._saved_generations.get(load_key) == 0)
+                if refreshed and not loading_legacy:
                     raise SupersededEvidenceError("Saved evidence was reloaded; retry on the current publication.")
                 if self.library._disk_error is not None:
                     raise ValueError(self.library._disk_error)
@@ -1113,7 +1124,7 @@ def load_state(path: str) -> str:
     except FileRefused as exc:
         return _refused(exc, "load_state")
     try:
-        operation = _Operation()
+        operation = _Operation(load_path=source)
         restored = Library.load(source)
         _commit(operation, target=source, restore=restored)
         return _read_reply("load_state", lambda view: {
