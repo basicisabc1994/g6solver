@@ -72,6 +72,23 @@ def reloaded_reads_warn(monkeypatch, server, entry_id):
     assert server._library.promotable() == []
 
 
+def retained_but_blocked(monkeypatch, server, prior):
+    # LEAD NOTE 2026-12-09 (expose-fu2 repair 3 step 3, entries retained): when the
+    # disk cannot confirm them, the prior entries stay visible but every reply that
+    # touches them is blocked-escalated (existing code, warning_card), never current,
+    # and none of them is promotable.
+    assert prior
+    assert prior <= set(server._library.entries), (prior, set(server._library.entries))
+    assert server._library.promotable() == []
+    for entry_id in sorted(prior):
+        reply = call(monkeypatch, server, "find_counterexamples", {"entry_id": entry_id, "budget": 20})
+        blocked(reply, "find_counterexamples")
+        assert reply["warning_card"]["message"], reply
+        assert reply["completion_state"] not in {"verified", "qualified-draft"}, reply
+    assert prior <= set(server._library.entries)
+    assert server._library.promotable() == []
+
+
 def checked_pair(monkeypatch, server, original):
     """Positive promotion control, before both domains' evidence is reloaded."""
     from copy import deepcopy
@@ -271,6 +288,7 @@ def test_loaded_warning_preserves_superseded_refusal(monkeypatch, setup, tmp_pat
 def test_corrupt_running_state_has_full_envelope(monkeypatch, setup, tmp_path, operation):
     server, original, _ = setup
     path = state(monkeypatch, server, tmp_path)
+    prior = set(server._library.entries)
     path.write_text('{"version":', encoding="utf-8")
     args = {"leaderboard": {}, "describe_domain": {"name": "toy"},
             "find_counterexamples": {"entry_id": original["entry_id"], "budget": 20},
@@ -279,7 +297,11 @@ def test_corrupt_running_state_has_full_envelope(monkeypatch, setup, tmp_path, o
             "record_evaluation": {"domain": "toy", "config_json": '{"x": 0.3}', "objective": 0.},
             "save_state": {"path": str(tmp_path / "backup.json")}}[operation]
     blocked(call(monkeypatch, server, operation, args), operation)
-    assert not server._library.entries
+    # LEAD NOTE 2026-12-09 (expose-fu2 repair 3 step 3, entries retained): replaces
+    # `assert not server._library.entries`. Entries never silently vanish: the prior
+    # ids stay present, replies touching them are blocked and not current, and none
+    # of them is promotable. The full-envelope assertion above is unchanged.
+    retained_but_blocked(monkeypatch, server, prior)
 
 
 @pytest.mark.parametrize("fault", [RuntimeError, KeyboardInterrupt, SystemExit])
@@ -427,6 +449,7 @@ def test_unreadable_recovery_quarantines(monkeypatch, setup, tmp_path, fault, da
     server, original, _ = setup
     checked_pair(monkeypatch, server, original)
     path = state(monkeypatch, server, tmp_path)
+    prior = set(server._library.entries)
     rename, opening = os.replace, builtins.open
     committed = []
 
@@ -451,7 +474,11 @@ def test_unreadable_recovery_quarantines(monkeypatch, setup, tmp_path, fault, da
             assert fault is SystemExit
         else:
             blocked(reply, "tighten_abstraction")
-        assert not server._library.entries
+        # LEAD NOTE 2026-12-09 (expose-fu2 repair 3 step 3, entries retained): replaces
+        # `assert not server._library.entries`. The prior ids (including the checked
+        # promotion pair) stay present, replies touching them are blocked and not
+        # current, and none of them is promotable. Heal and refusal checks unchanged.
+        retained_but_blocked(monkeypatch, server, prior)
         assert server._library._disk_error is not None
         for operation, args in READ_CASES:
             blocked(call(monkeypatch, server, operation, read_args(operation, args, original["entry_id"])), operation)
