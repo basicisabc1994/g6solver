@@ -345,7 +345,11 @@ def _allowed(wf, standard: Mapping[str, Any]) -> bool:
 
 def _replay(wf, standard: Mapping[str, Any], probe: Mapping[str, Any], files: Mapping[str, str]) -> dict:
     out = {"executed": False, "value": None, "execution_id": "", "reason": ""}
-    if not _allowed(wf, standard):
+    # A grant may cover the submitted patch without covering the frozen baseline. This preflight only avoids
+    # reading a snapshot when no grant exists at this repository/revision; the captured bytes are checked below.
+    if not any(e["detail"].get("repository") == standard["repository"]
+               and e["detail"].get("revision") == standard["baseline_revision"]
+               for e in wf.missions.scope.evidence(wf.venture_id, kind=coding.EXECUTION_ALLOWED, limit=100_000)):
         return {**out, "reason": NOT_ALLOWED}
     try:
         source = bench._repo(standard["snapshot"], wf.venture_id)
@@ -358,15 +362,13 @@ def _replay(wf, standard: Mapping[str, Any], probe: Mapping[str, Any], files: Ma
     # neither a changed source nor a changed symlink target can be reopened between permission and execution.
     try:
         captured = {p.relative_to(source).as_posix(): p.read_bytes()
-                    for p in sorted(source.rglob("*")) if p.is_file() and not bench._IGNORED_PART.intersection(p.parts)}
+                    for p in source.rglob("*") if p.is_file() and not bench._IGNORED_PART.intersection(p.parts)}
     except OSError:
         return {**out, "reason": MOVED}
     captured.update({Path(name).as_posix(): text.encode("utf-8") for name, text in checked.items()})
-    content = hashlib.sha256()
-    for name, data in sorted(captured.items()):
-        content.update(name.encode("utf-8") + b"\0" + data + b"\0")
-    if content.hexdigest() != standard["baseline_digest"]:
-        return {**out, "reason": MOVED}
+    content = bench._tree_digest(captured.items())
+    if not coding.execution_allowed(wf, standard["repository"], standard["baseline_revision"], content):
+        return {**out, "reason": MOVED if _allowed(wf, standard) else NOT_ALLOWED}
     with tempfile.TemporaryDirectory(prefix="g6_learned_probe_") as directory:
         scratch = Path(directory)
         copy = scratch / "repo"
@@ -536,7 +538,7 @@ def _owner_alive(pid: int) -> bool:
     return True
 
 
-def _close_claim(wf, mission_id: str) -> str | None:
+def _close_claim(wf, mission_id: str, *, recover_only: bool = False) -> str | None:
     """Claim and ledger intent commit together. Recover an orphan by recording abandonment, never replaying it."""
     missions, token = wf.missions, uuid.uuid4().hex
     conn = missions.conn
@@ -560,10 +562,12 @@ def _close_claim(wf, mission_id: str) -> str | None:
                     idem_key=f"coding:learning_at_close:{mission_id}")
                 conn.execute("UPDATE coding_learning_closes SET state='abandoned' WHERE mission_id=?", (mission_id,))
             return None
-        expires = time.time() + CLOSE_LEASE_S
         # Repair 1's empty file carried no owner or phase. Its effects cannot safely be retried on upgrade.
         legacy = Path(wf.db_dir) / f"coding_learning-{hashlib.sha256(mission_id.encode('utf-8')).hexdigest()}.claim"
         abandoned = legacy.is_file()
+        if recover_only and not abandoned:
+            return None  # opening/status never starts a learning close or acquires a new intent
+        expires = time.time() + CLOSE_LEASE_S
         state = "abandoned" if abandoned else "intent"
         conn.execute("INSERT INTO coding_learning_closes VALUES (?,?,?,?,?)",
                      (mission_id, token, os.getpid(), expires, state))
@@ -580,6 +584,15 @@ def _close_claim(wf, mission_id: str) -> str | None:
                 idem_key=f"coding:learning_at_close:{mission_id}")
             return None
     return token
+
+
+def recover(wf, mission_id: str | None = None) -> None:
+    """Abandon interrupted close claims in this owner's venture, without learning or replaying effects."""
+    missions = [wf.missions.get(mission_id)] if mission_id is not None else wf.missions.list(wf.venture_id)
+    for mission in missions:
+        mid = mission["mission_id"]
+        if mission["status"] in FINISHED and coding.frozen(wf, mid):
+            _close_claim(wf, mid, recover_only=True)
 
 
 def _close_finish(wf, mission_id: str, token: str, row: dict | None) -> bool:

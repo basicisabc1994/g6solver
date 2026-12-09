@@ -147,6 +147,7 @@ class _CanonicalCandidate(ast.NodeTransformer):
         self.names: dict[int, dict[str, str]] = {}
         self.used: set[int] = set()
         self.rebound: set[tuple[int, str]] = set()
+        self.keywords: dict[int, tuple[set[str], bool]] = {}
         self._index(root)
 
     def _index(self, table: symtable.SymbolTable) -> None:
@@ -194,6 +195,9 @@ class _CanonicalCandidate(ast.NodeTransformer):
         args = node.args
         parameters = [*args.posonlyargs, *args.args, *([args.vararg] if args.vararg else []),
                       *args.kwonlyargs, *([args.kwarg] if args.kwarg else [])]
+        # symtable marks every parameter alike. Only these syntax positions bind a call's keyword;
+        # positional-only, *args and **kw names are observable literal keys when collected by **kw.
+        self.keywords[table.get_id()] = ({p.arg for p in (*args.args, *args.kwonlyargs)}, args.kwarg is not None)
         args.defaults = [self.visit(v) for v in args.defaults]
         args.kw_defaults = [self.visit(v) if v is not None else None for v in args.kw_defaults]
         for parameter in parameters:
@@ -224,6 +228,9 @@ class _CanonicalCandidate(ast.NodeTransformer):
         raise _UnknownScope("type alias annotation scopes are not supported")
 
     def visit_Call(self, node: ast.Call) -> ast.Call:
+        called = node.func.id if isinstance(node.func, ast.Name) else getattr(node.func, "attr", "")
+        if called in {"eval", "exec", "locals", "vars", "globals"}:
+            raise _UnknownScope("reflective calls can observe binding names")
         if node.keywords:
             if not isinstance(node.func, ast.Name):
                 raise _UnknownScope("dynamic keyword dispatch")
@@ -238,17 +245,23 @@ class _CanonicalCandidate(ast.NodeTransformer):
                 # A decorator may replace the callable and its keyword interface.
                 if node.func.id in self.decorated:
                     raise _UnknownScope("decorated keyword dispatch")
+                interface = self.keywords.get(table.get_id())
+                if interface is None:
+                    raise _UnknownScope("keyword interface not resolved")
+                bindable, collects = interface
                 for keyword in node.keywords:
                     if keyword.arg is None:
                         raise _UnknownScope("dynamic keyword mapping")
-                    try:
+                    if keyword.arg in bindable:
                         parameter = table.lookup(keyword.arg)
-                    except KeyError:
-                        continue  # unknown keyword strings are observable, so retain them
-                    if parameter.is_parameter():
+                        if not parameter.is_parameter():
+                            raise _UnknownScope("keyword parameter not resolved")
                         keyword.arg = self.names[table.get_id()][keyword.arg]
-            elif not symbol.is_global():
-                raise _UnknownScope("indirect local keyword dispatch")
+                    elif not collects:
+                        raise _UnknownScope("keyword has no resolved binding")
+                    # Otherwise **kw receives the original string, even when it is another parameter's name.
+            else:
+                raise _UnknownScope("keyword dispatch has no resolved function interface")
         return self.generic_visit(node)
 
     def visit_ListComp(self, node: Any) -> ast.AST:
@@ -278,7 +291,8 @@ class _CanonicalCandidate(ast.NodeTransformer):
     def visit_alias(self, node: ast.alias) -> ast.alias:
         name = node.asname or node.name.split(".")[0]
         renamed = self.name(name)
-        if renamed != name:
+        # A bare dotted import binds its root; adding "as" would instead bind the leaf module.
+        if renamed != name and not (node.asname is None and "." in node.name):
             node.asname = renamed
         return node
 
@@ -307,6 +321,7 @@ class _CanonicalCandidate(ast.NodeTransformer):
         import copy
         self.visit(copy.deepcopy(tree))
         self.used.clear()
+        self.keywords.clear()
         return self.visit(tree)
 
 

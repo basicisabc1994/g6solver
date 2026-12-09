@@ -57,7 +57,11 @@ def bind(*, venture: str = DEFAULT_VENTURE, owner: str = service.LOCAL_OWNER, db
     if found is None:
         found = scope.create_venture(venture, budget_aud_month=0, model_cap_usd_month=0, task_cap_usd=0, max_turns=0)
     env = {**os.environ, ENV_DB_DIR: str(root), service.ENV_VENTURE: found["venture_id"], service.ENV_OWNER: owner}
-    return service.bind(env, invoke=invoke)
+    wf = service.bind(env, invoke=invoke)
+    from g6.workforce import coding_learning
+
+    coding_learning.recover(wf)
+    return wf
 
 
 def repository_dir(wf: service.Workforce) -> Path:
@@ -162,6 +166,7 @@ def status(wf: service.Workforce, mission_id: str, detail: str = "summary") -> d
     from g6.workforce import activation, coding_learning
     from g6.workforce.missions import MissionStore
 
+    coding_learning.recover(wf, mission_id)
     found = service.status(wf, mission_id, stages=detail == "full")
     shown = found if detail == "full" else service.trim(found)
     learned = coding_learning.closed(wf, mission_id)  # what the close learned and applied (additive)

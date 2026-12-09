@@ -445,14 +445,20 @@ def _repo(name: Any, venture: str | None) -> Path | None:
     return repo
 
 
+def _tree_digest(files) -> str:
+    """Hash (POSIX relative path, bytes) pairs in case-sensitive path-string order, on every platform."""
+    digest = hashlib.sha256()
+    for name, data in sorted(files, key=lambda item: item[0]):
+        digest.update(name.encode("utf-8") + b"\0" + data + b"\0")
+    return digest.hexdigest()
+
+
 def _digest(repo: Path | None) -> str:
     """Every file's path and bytes (caches aside), to tell whether the original changed under a run."""
     if repo is None:
         return ""
-    digest = hashlib.sha256()
-    for path in sorted(p for p in repo.rglob("*") if p.is_file() and not _IGNORED_PART.intersection(p.parts)):
-        digest.update(path.relative_to(repo).as_posix().encode("utf-8") + b"\0" + path.read_bytes() + b"\0")
-    return digest.hexdigest()
+    return _tree_digest((path.relative_to(repo).as_posix(), path.read_bytes()) for path in repo.rglob("*")
+                        if path.is_file() and not _IGNORED_PART.intersection(path.parts))
 
 
 def _tests_altered(source: Path | None, copy: Path) -> str:

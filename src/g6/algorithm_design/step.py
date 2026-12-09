@@ -35,15 +35,30 @@ from g6.operator.queue import APPROVAL_MISMATCH, QueueError
 APPROVER = "allowance:algorithm_design.autonomous_step"
 
 
-def _isolation_detail(text: str) -> str:
+def _reply_text(text: str) -> str:
     """Mask exactly, then withhold the whole diagnostic if any rooted path text remains."""
     masked = mask_paths(text)
     view = masked
     for _ in range(3):  # raw and two decoded views, as in the investigator's residual-path rule
-        if re.search(r"[A-Za-z]:[/\\]|(?<![\w~>])[/\\]", view):
+        if re.search(r"[A-Za-z]:[/\\]|~[/\\]|(?<![\w>])[/\\]", view):
             return ""
         view = unquote(view)
-    return masked[:300]
+    return masked
+
+
+def _isolation_detail(text: str) -> str:
+    return _reply_text(text)[:300]
+
+
+def _reply_fields(value: Any) -> Any:
+    """Apply the same fail-closed path policy to every string in the reply, including observation fields."""
+    if isinstance(value, str):
+        return _reply_text(value)
+    if isinstance(value, dict):
+        return {_reply_fields(key): _reply_fields(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_reply_fields(item) for item in value]
+    return value
 
 
 class CallerProposal:
@@ -104,6 +119,10 @@ class Step:
     code: str
     message: str
     body: dict[str, Any]
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "message", _reply_text(self.message))
+        object.__setattr__(self, "body", _reply_fields(self.body))
 
 
 def _ran_before(ledger: ChainLedger, fingerprint: str) -> list[str]:
