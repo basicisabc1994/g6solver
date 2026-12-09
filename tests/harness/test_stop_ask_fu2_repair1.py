@@ -144,4 +144,11 @@ def test_old_generation_rollback_request_cannot_replace_new_completed_ledger(tmp
     recovery_state.write_bytes(old_marker)
     assert [qt.used(tmp_path) for _ in range(3)] == [2, 2, 2]
     assert slot.read_bytes() == newer and "pending" not in json.loads(newer)
-    assert qt.checkpoint(sink[0], tmp_path, H) == ""
+    # LEAD NOTE 2026-12-09 (w2b fu2 r3, ruling 5): an unowned stale rollback marker is refused by the owner-id
+    # rule (was ""); the newer primary, the evidence bytes and the stale marker all stay, nothing pending.
+    evidence = {p.name: p.read_bytes() for p in tmp_path.iterdir() if p.name.startswith(qt.SLOTS)}
+    assert qt.checkpoint(sink[0], tmp_path, H) == "question_recovery_refused"
+    assert [qt.used(tmp_path) for _ in range(3)] == [2, 2, 2]
+    assert slot.read_bytes() == newer and "pending" not in json.loads(newer)
+    assert {p.name: p.read_bytes() for p in tmp_path.iterdir() if p.name.startswith(qt.SLOTS)} == evidence
+    assert recovery_state.read_bytes() == old_marker and restore.read_bytes() == OLD
