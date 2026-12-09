@@ -1,0 +1,241 @@
+Adversarial review 1 of claude/050-expose-inert-fu, 2026-12-09
+Range: 7f3184f3c95f046a4759ee823311b3e625df319c..65908770aa90c70335691c931a5155442cdb42e8
+
+1. VERDICT
+
+Defects detected: four must-close findings and one conservative availability
+limit. Every finding below has a new failing test in this directory, executed
+against production git-archived from 65908770. All four must-close findings
+also have baseline failures at 7f3184f3; the availability limit passes there.
+No production edits, commits, network requests, host-program runs or model
+calls were made. All written artifacts are below tests/_review_exposefu1/.
+This directory is ignored by git, so git status does not enumerate its files.
+
+Intent: expose the existing functionality through existing MCP tool names;
+publish a child only against current evidence; preserve newer successor links
+in memory and saved state; refuse stale work honestly; retain the complete
+blocked envelope for KeyboardInterrupt without swallowing shutdown exceptions.
+Risk/check map: stale successor and domain reads -> publication/replacement
+tests; stale disk writers -> shared-state test; failure during refusal ->
+failure-envelope tests; over-conservative generation -> fresh-append test;
+existing solver/door semantics -> unchanged prior reviews and core repair tests.
+
+Rerun this suite:
+  python tests/_review_exposefu1/run_snapshot.py 65908770
+  python tests/_review_exposefu1/run_snapshot.py 7f3184f3
+
+Combined head command (prior suites are regression evidence, not this review):
+  python tests/_review_exposefu1/run_snapshot.py 65908770 tests/_review_exposer1/test_review.py tests/_review_exposer1/test_surface.py tests/_review_exposer2/test_review.py tests/_review_exposer3/test_review.py tests/_review_exposer4/test_review.py tests/core/test_expose_inert_fu_repair1.py tests/core/test_expose_inert_repair3.py -k "not retired_detector_is_not_still_advertised_in_component_contract"
+
+The runner records full SHA, snapshot cwd, pytest command and output in
+result_65908770.txt / result_7f3184f3.txt. Production imports use snapshot/src.
+Final combined head: 6 failed, 260 passed, 4 skipped, 1 deselected (73.26s).
+This new suite contributes 6 failures and 13 passes (19 cases). All 247 runnable
+prior-review/core repair cases pass. Final base, this suite alone: 9 failed,
+10 passed (13.33s). Extra baseline-only failures are repaired behavior, not new
+head findings. The six head failures cover four defects plus one limit (the
+envelope defect has two parametrized cases).
+All snapshots, temporary homes and logs remain inside this directory.
+G6_DISABLE_LLM=1; G6_CLAUDE and G6_CODEX name missing programs. These new tests
+block socket connections except Windows' internal event-loop socketpair during
+loop construction. Core regression cases run their existing synthetic fixtures.
+
+2. FINDINGS
+
+All test nodes below have prefix tests/_review_exposefu1/test_review.py::.
+Production line numbers are for 65908770.
+
+FU1-1. A stale server instance erases a newer saved successor. P1, MUST-CLOSE.
+
+Node: test_shared_state_stale_instance_cannot_erase_newer_successor
+Failure: test_review.py:165, restored parent successor must equal winner;
+actual quotient-002, expected quotient-003. The stale MCP reply is qualified-draft.
+Cause: src/g6/abstraction/library.py:129 compares only one instance's entries;
+library.py:259-266 saves a whole state with unconditional os.replace, without
+checking the state from which this writer loaded. server.py:534 likewise
+compares only that instance's identity/generation.
+
+Two real server modules from the same production snapshot independently load
+the same real state file. Server A publishes 002, then revalidates the parent
+to publish 003 and saves it. Server B, whose state still has no successor,
+tightens through real MCP, publishes 002 and autosaves over A's file. A real
+Library.load now returns parent -> 002 and has lost entry 003. This uses real
+evaluation, save, atomic rename and reload; no evaluator or persistence fake.
+It is a two-instance, same-process reproduction, not a claim about a tested
+multi-process crash. Atomic rename prevents truncation, not stale-state loss.
+7f3184f3: FAILS at the same line with the same lost successor and positive reply.
+
+FU1-2. lift_abstraction replaces a domain before generation changes. P1,
+MUST-CLOSE.
+
+Node: test_lift_domain_replacement_is_versioned_before_evaluation
+Failure: test_review.py:391 -> blocked helper :54;
+expected blocked-escalated, actual qualified-draft for meta(toy), trace_len=40.
+Cause: src/g6/abstraction/server.py:486 assigns _domains[meta.name] outside the
+library lock; generation changes only when the subsequent evaluate at :487
+publishes. The reply guard at :534 cannot see the already-visible replacement.
+
+The MCP caller loads valid data under the supported handle meta(toy), evaluates
+it, and tightens it. At tightening's post-publication autosave boundary another
+real MCP lift creates/replaces meta(toy). An event barrier pauses the lift at
+its real evaluation boundary, after domain replacement and before generation
+advance. Tightening returns qualified-draft for the replaced 40-record,
+one-parameter domain while the registered domain already contains four
+abstraction-feature records. Lift then resumes and completes successfully.
+The test does not invent a tighter result or fake evidence, and does not need
+the lift to fail. It schedules an actual public MCP write at its unsafe window.
+7f3184f3: FAILS at the same assertion with the same stale positive evidence.
+
+FU1-3. Revalidation persists an old-domain child before refusing it. P2,
+MUST-CLOSE under the claimed stale-publication refusal.
+
+Node: test_revalidation_domain_replacement_cannot_publish_stale_child
+Failure: test_review.py:111, parent.superseded_by must remain None;
+actual quotient-002, despite the returned blocked-escalated envelope.
+Cause: src/g6/abstraction/server.py:449 evaluates the captured domain without
+rechecking the captured generation or registered domain under the evaluation
+lock. library.py:129 checks only the parent's successor, which is still None.
+The stale child and successor are written at library.py:183-189 and autosaved
+at server.py:453 BEFORE the generation check at server.py:458.
+
+A real MCP revalidation pauses after its read but before evaluate. A real
+load_dataset replaces toy with 41 records including x=.05, score=100. The
+old-domain evaluation then publishes and saves child 002 with trace_len=40
+and checked/provisional status. Real reload confirms the parent link and old
+trace_len survived alongside the replacement domain. Independently, real MCP
+revalidation of that child's spec against the current domain returns rejected.
+The original reply's top-level evidence is correctly empty/blocked at head;
+this finding is about the already-published and persisted stale child. It does
+NOT allege that this case overwrites an intervening newer parent link.
+7f3184f3: FAILS at the same parent-link assertion; its reply is qualified-draft.
+
+FU1-4. KeyboardInterrupt during error-envelope construction escapes. P2,
+MUST-CLOSE for the explicit tightening-boundary guarantee.
+
+Nodes:
+  test_interrupt_in_failure_envelope_still_returns_full_reply[RuntimeError]
+  test_interrupt_in_failure_envelope_still_returns_full_reply[KeyboardInterrupt]
+Failure: test_review.py:134 -> blocked helper :53, assert "escaped" not in reply.
+Observed outside real await server.mcp.call_tool:
+  {"escaped": "KeyboardInterrupt", "message": "interrupt while building blocked reply"}
+This dictionary is the test sentinel, not a production envelope.
+Cause: src/g6/abstraction/server.py:542 builds the failure envelope inside the
+except suite, outside the try's protection. g6_adapter.py:244's construction
+fallback catches Exception, so KeyboardInterrupt from its real builder escapes
+both layers. The test makes the search fail, then injects one KeyboardInterrupt
+on the first actual _build_envelope call; a retry would use the real builder.
+No completion_state, warning_card, evidence, request_id or run_id reaches the
+caller in this trace. No broad BaseException handler is requested.
+7f3184f3: RuntimeError case FAILS at the same helper line, directly reproducing
+the builder escape. KeyboardInterrupt case FAILS earlier at :133 (assert fired):
+that revision lets the initial search interrupt escape, so the builder is never
+reached. Only the RuntimeError case establishes the same baseline builder bug.
+
+FU1-L1. Fresh revalidation can be refused by the read-time generation. P3, LIMIT.
+
+Node: test_revalidation_fresh_after_trace_append_is_not_refused
+Failure: test_review.py:235, expected qualified-draft, actual blocked-escalated.
+Cause: src/g6/abstraction/server.py:448 captures generation before evaluate;
+server.py:458 assumes that only its own publication may occur after this read.
+
+A real MCP record_evaluation appends a sound point after the entry/domain read
+but BEFORE evaluation starts. The actual evaluator sees all 41 records, and
+the test confirms the resulting entry has trace_len=41 and checked/provisional
+status. No change occurs during or after that evaluation. Nevertheless its
+generation is old_read+2, so the reply is refused and strips fresh evidence.
+7f3184f3: PASSES. This conservative availability regression is classified as a
+limit, not an unsafe positive verdict; retry can recover it. It is distinct
+from FU1-3's captured domain OBJECT becoming obsolete before evaluation.
+
+3. ANSWERS TO (a)-(d)
+
+(a) For ordinary MCP entry/domain reads, successor and generation are captured
+under the library lock before instantiate/search/evaluate. The four new
+fresh-work cases pass for None and existing successor values, crossed with
+tighten/revalidate. The prior review-4 same-parent races and new core CAS
+cases pass: an older read does not overwrite a newer in-memory successor.
+The lock spans evaluate's check and successor write. No supported same-object
+MCP operation clears a successor; a real save/load ABA (set 002, load pre-link
+state to clear, set 002 again) is refused using library identity in the new
+ABA test. Direct raw-field ABA is not established as an MCP path.
+
+Two-parent publication leaves the winner's link intact and cancels the older
+tightening via the global generation; this is conservative across parents.
+The saved-state guarantee is narrower: FU1-1 loses the newer link on reload.
+FU1-3 persists stale work even though the final envelope is blocked. FU1-1 and
+FU1-2 still return qualified-draft for stale work. Prior failed-atomic-rename
+and reload tests pass, but they do not cover stale independent writers.
+No actual process crash or OS interrupt between individual assignment bytecodes
+was performed; those remain evidence limits.
+
+(b) load_dataset replacement, including an identical reload of the same name,
+advances generation and is detected before tightening publication. The new
+same-name test and the prior/core replacement tests pass. Real record_evaluation
+also advances it. A direct public ConcreteDomain.append after the search but
+before evaluation is not generation-tracked; the actual evaluator nevertheless
+detects the now-unsound trace and returns blocked in the tested case. This
+does not establish safety for arbitrary direct in-place mutation after eval.
+load_state changes library identity and the tested ABA is refused. The other
+MCP domain-registration writer, lift_abstraction, has the unversioned window
+in FU1-2. Generation is instance-local, and FU1-1 demonstrates that it cannot
+detect another server's saved publication. FU1-L1 demonstrates over-refusal of
+fresh work; the global counter also conservatively cancels independent-parent
+work and byte-equivalent domain reloads.
+
+(c) Existing/core search/evaluate/autosave/lock-acquisition KeyboardInterrupt
+cases pass. The new successful-verdict builder interrupt and lock-release
+interrupt cases return the full blocked envelope and permit another thread to
+acquire/release the real library RLock. The release test injects AFTER actual
+RLock release; it does not prove the behavior of an interrupted lower-level
+unlock that never releases. Tested replies contain stable NOT_TIGHTENED code,
+completion_state=blocked-escalated, human_review_required, nonempty request_id
+and run_id, empty entry/module evidence and empty claims/grounding metadata.
+SystemExit, GeneratorExit and an additional custom BaseException propagate
+deliberately. FU1-4 is the remaining failure while building the refusal itself.
+No actual Ctrl-C/stdIO shutdown behavior is claimed.
+
+(d) All runnable unchanged prior review and core repair cases pass in the
+combined head run, including solver answer selection, answer-before-check
+capping, recursive door label/provenance handling, corpus/refusal codes,
+token contention/replay, persistence-failure reload and MCP tool-name checks.
+The owner's certificate-reissue test is explicitly deselected. The frozen
+door is unchanged. Four existing FastMCP-version skips remain (section 5).
+
+4. UNREPRODUCED SUSPICIONS / REMAINING LIMITS
+
+Arbitrary Python hosts can retain mutable domain/entry objects. Mutation after
+evaluation, or raw successor ABA without generation advance, was not established
+as an MCP-reachable failing trace; no finding is inferred from that suspicion.
+No real process-kill crash, disk-full failure, cross-process outstanding atomic
+rename or OS-delivered Ctrl-C was tested. FU1-1 is explicitly a real two-server
+instance save/reload reproduction in one process.
+No permanent lock leak was reproduced. An interrupt before a replacement
+context-manager's underlying release would be a different fault than the
+tested after-release injection.
+
+5. TESTS THE SANDBOX STOPPED
+
+The initial combined run (result_combined_initial.txt) reached the new and
+prior-review tests, then the core tests errored during pytest's built-in temp
+fixture setup. Session teardown also failed with PermissionError / WinError 5
+at review_tmp/pytest. Its teardown prevented detailed per-node reports; both
+selected core modules were affected. This is a sandbox/temp-fixture failure,
+not evidence of a production defect. The tests were kept.
+
+The final runner disables only pytest's tmpdir plugin and supplies compatible
+tmp_path/tmp_path_factory fixtures through local_temps.py, following prior
+reviewers' ordinary mkdir approach. No filesystem permissions were changed.
+The retained core tests then execute successfully. No isolation-backend stop
+remains in these selected tests.
+
+Four unchanged tests skip for installed FastMCP 3.4.2 lacking get_tools:
+  review 1 test_mcp_debate_requires_consent_before_transport (two cases), :137;
+  review 2 test_mcp_g6_invoke_caps_all_json_labels, :225;
+  review 3 test_corpus_build_is_repeatable_and_matches_refusals, :197.
+These are dependency-version limits, not sandbox stops or findings.
+
+Process deviation: before applying the task's no-real-~/.codex restriction,
+initial skill discovery read two SKILL.md instruction files under the real
+.codex skill/plugin installation. This was a mistake. No user configuration,
+credentials, ~/.claude contents or host programs were read or run there;
+subsequent review reads and all writes were confined to the worktree.
