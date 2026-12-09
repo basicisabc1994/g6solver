@@ -374,7 +374,56 @@ def _inside(relative: str) -> PurePosixPath:
     if (not str(relative) or not path.parts or path.is_absolute() or ".." in path.parts
             or re.match(r"[A-Za-z]:", str(relative))):
         raise ValueError(f"{relative!r} must be a path inside the repository")
+    _windows_key(path)
     return path
+
+
+def _windows_key(path: PurePosixPath) -> tuple[str, ...]:
+    """Windows' component aliases, checked on every platform before hashing or writing."""
+    parts = tuple(part.rstrip(". ").casefold() for part in path.parts)
+    for original, part in zip(path.parts, parts, strict=True):
+        if (":" in original or not part or original != original.rstrip(". ")
+                or re.fullmatch(r"con|prn|aux|nul|com[1-9]|lpt[1-9]", part.split(".")[0].rstrip(". "))):
+            raise ValueError("G6_E_WORKFORCE_PROBE_CONTENT_CHANGED: A repository path has a Windows alias or "
+                             "reserved name; nothing was written or run.")
+    return parts
+
+
+def _canonical_tree(files) -> list[tuple[str, Any]]:
+    """The one tree ordering: POSIX relative path STRINGS, after refusing Windows collisions.
+
+    Preserve spelling in the digest. Compare casefolded, dot/space-stripped
+    components for aliases, including file/directory conflicts and directory aliases.
+    """
+    entries, occupied = [], {}
+    for relative, data in files:
+        path = _inside(relative)
+        name, key = path.as_posix(), _windows_key(path)
+        for size in range(1, len(key) + 1):
+            prefix = key[:size]
+            identity = (path.parts[:size], size == len(key))
+            if prefix in occupied and (occupied[prefix] != identity or identity[1]):
+                raise ValueError("G6_E_WORKFORCE_PROBE_CONTENT_CHANGED: Repository paths collide on Windows; "
+                                 "nothing was written or run.")
+            occupied[prefix] = identity
+        entries.append((name, data))
+    return sorted(entries, key=lambda item: item[0])
+
+
+def _overlay_tree(baseline, files):
+    """Validate before merging: only an exactly spelled path can replace a baseline file."""
+    captured = dict(_canonical_tree(baseline))
+    captured.update(dict(_canonical_tree(files)))
+    return dict(_canonical_tree(captured.items()))
+
+
+def _replay_tree(source: Path, files) -> dict[str, bytes]:
+    """Capture once: the frozen snapshot plus checked patch, shared by grants and replay."""
+    checked = _files(dict(files), repo=source)
+    return _overlay_tree(
+        ((p.relative_to(source).as_posix(), p.read_bytes()) for p in source.rglob("*")
+         if p.is_file() and not _IGNORED_PART.intersection(p.parts)),
+        ((name, text.encode("utf-8")) for name, text in checked.items()))
 
 
 def _tests(tests: Any) -> list[str]:
@@ -398,7 +447,7 @@ def _files(files: Any, *, repo: Path | None = None) -> dict[str, str]:
     if not isinstance(files, dict):
         raise ValueError("files maps a path inside the repository to its new text")  # noqa: TRY004 - one refusal type
     out = {}
-    for relative, text in files.items():
+    for relative, text in _canonical_tree(files.items()):
         path = _inside(relative)
         if _is_test_path(path.as_posix(), repo):
             raise ValueError(f"{relative!r} is a test file: a patch may not edit a test")
@@ -409,6 +458,9 @@ def _files(files: Any, *, repo: Path | None = None) -> dict[str, str]:
         if not isinstance(text, str):
             raise ValueError(f"{relative!r}: a file's new content is text")  # noqa: TRY004 - one refusal type
         out[str(path)] = text
+    if repo is not None:
+        _overlay_tree(((p.relative_to(repo).as_posix(), None) for p in repo.rglob("*")
+                       if p.is_file() and not _IGNORED_PART.intersection(p.parts)), out.items())
     return out
 
 
@@ -448,7 +500,7 @@ def _repo(name: Any, venture: str | None) -> Path | None:
 def _tree_digest(files) -> str:
     """Hash (POSIX relative path, bytes) pairs in case-sensitive path-string order, on every platform."""
     digest = hashlib.sha256()
-    for name, data in sorted(files, key=lambda item: item[0]):
+    for name, data in _canonical_tree(files):
         digest.update(name.encode("utf-8") + b"\0" + data + b"\0")
     return digest.hexdigest()
 
@@ -498,6 +550,8 @@ def _test_files(source: Path | None, copy: Path) -> int:
 
 
 def _write(copy: Path, files: dict[str, str]) -> None:
+    # Validate the whole overlay before the first write, including aliases of an existing file.
+    _overlay_tree(((p.relative_to(copy).as_posix(), None) for p in copy.rglob("*") if p.is_file()), files.items())
     base = copy.resolve()
     for relative, text in files.items():
         target = (copy / relative).resolve()

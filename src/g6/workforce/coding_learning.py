@@ -353,7 +353,6 @@ def _replay(wf, standard: Mapping[str, Any], probe: Mapping[str, Any], files: Ma
         return {**out, "reason": NOT_ALLOWED}
     try:
         source = bench._repo(standard["snapshot"], wf.venture_id)
-        checked = bench._files(dict(files))
     except ValueError as exc:
         return {**out, "reason": str(exc)}
     if source is None:
@@ -361,12 +360,12 @@ def _replay(wf, standard: Mapping[str, Any], probe: Mapping[str, Any], files: Ma
     # Capture every digest-covered file once, including link targets. Hash and materialize these same bytes;
     # neither a changed source nor a changed symlink target can be reopened between permission and execution.
     try:
-        captured = {p.relative_to(source).as_posix(): p.read_bytes()
-                    for p in source.rglob("*") if p.is_file() and not bench._IGNORED_PART.intersection(p.parts)}
+        captured = bench._replay_tree(source, files)
+        content = bench._tree_digest(captured.items())
     except OSError:
         return {**out, "reason": MOVED}
-    captured.update({Path(name).as_posix(): text.encode("utf-8") for name, text in checked.items()})
-    content = bench._tree_digest(captured.items())
+    except ValueError as exc:
+        return {**out, "reason": str(exc)}
     if not coding.execution_allowed(wf, standard["repository"], standard["baseline_revision"], content):
         return {**out, "reason": MOVED if _allowed(wf, standard) else NOT_ALLOWED}
     with tempfile.TemporaryDirectory(prefix="g6_learned_probe_") as directory:

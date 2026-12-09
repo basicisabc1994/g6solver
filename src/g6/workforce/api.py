@@ -69,12 +69,15 @@ def repository_dir(wf: service.Workforce) -> Path:
     return Path(wf.db_dir) / REPOS / wf.venture_id
 
 
-def allow_execution(wf: service.Workforce, repo: str, approver: Approver, *, reason: str = "allowed") -> dict:
+def allow_execution(wf: service.Workforce, repo: str, approver: Approver, *, reason: str = "allowed",
+                    mission_id: str | None = None, files: dict[str, str] | None = None) -> dict:
     """Show ``approver`` what running repository ``repo``'s code means, at its present revision and content, and record
     its permission (``NotConfirmed`` when it refuses). ``create_coding_mission`` runs nothing of a repository until a
     permission for exactly the revision and content it would run is recorded (audit 010 WF-007); a new commit needs a
-    new one. Returns the repository, revision and content digest allowed."""
-    terms = coding.execution_terms(wf, repo)
+    new one. With ``mission_id`` and ``files``, grant the mission's base HEAD and frozen snapshot plus patch instead.
+    Returns the repository, revision and content digest allowed."""
+    terms = (coding.execution_terms(wf, repo) if mission_id is None and files is None
+             else coding.execution_terms(wf, repo, mission_id=mission_id, files=files))
     started = datetime.now(UTC)
     who = approver(list(terms["lines"]))
     ended = datetime.now(UTC)

@@ -744,6 +744,9 @@ def _snapshot(source: Path, target: Path, *, patterns: tuple[str, ...] = _NOT_CO
     copied when ``source`` holds a link or junction, and one that appears while it copies is left out, never followed
     (``shutil.copytree``'s default would copy in what it points at)."""
     _refuse_links(source)
+    bench._canonical_tree((p.relative_to(source).as_posix(), None) for p in source.rglob("*")
+                          if p.is_file() and not any(fnmatch.fnmatch(part, pattern)
+                              for part in p.relative_to(source).parts for pattern in patterns))
     skip = shutil.ignore_patterns(*patterns)
     shutil.copytree(source, target, dirs_exist_ok=dirs_exist_ok, ignore=lambda folder, names: (
         set(skip(folder, names)) | {name for name in names if bench._linked(Path(folder) / name)}))
@@ -752,18 +755,39 @@ def _snapshot(source: Path, target: Path, *, patterns: tuple[str, ...] = _NOT_CO
 def content_digest(source: Path) -> str:
     """The digest ``bench._digest`` gives a copy G6 makes of ``source`` to run it (``_NOT_COPIED`` left out), read
     without copying: what a person's permission to run the repository's code is bound to (audit 010 WF-007)."""
-    digest = hashlib.sha256()
-    for path in sorted(source.rglob("*")):
-        relative = path.relative_to(source)
-        if path.is_file() and not any(fnmatch.fnmatch(part, pattern) for part in relative.parts for pattern in _NOT_COPIED):
-            digest.update(relative.as_posix().encode("utf-8") + b"\0" + path.read_bytes() + b"\0")
-    return digest.hexdigest()
+    return bench._tree_digest((path.relative_to(source).as_posix(), path.read_bytes()) for path in source.rglob("*")
+                              if path.is_file() and not any(fnmatch.fnmatch(part, pattern)
+                                  for part in path.relative_to(source).parts for pattern in _NOT_COPIED))
 
 
-def execution_terms(wf, repo: str) -> dict:
+def execution_terms(wf, repo: str, *, mission_id: str | None = None, files: dict | None = None) -> dict:
     """What a person allows before G6 runs any code of the venture's repository ``repo`` (audit 010 WF-007): its name,
     revision and content digest, as ``start`` checks them, and the ``lines`` the person reads. A repository ``start``
-    would refuse (missing, with a link, uncommitted changes) is refused here too."""
+    would refuse (missing, with a link, uncommitted changes) is refused here too. For an existing mission and explicit
+    patch, bind its base HEAD to the exact frozen snapshot plus patch tree, including constructed checks."""
+    if mission_id is not None:
+        mission = wf.missions.get(mission_id)
+        standard = frozen(wf, mission_id)
+        if mission["venture_id"] != wf.venture_id or not standard or standard["repository"] != repo or files is None:
+            raise ValueError(REFUSAL)
+        source = bench._repo(standard["snapshot"], wf.venture_id)
+        if source is None:
+            raise ValueError(REFUSAL)
+        _refuse_links(source)
+        checked = bench._files(files, repo=source)
+        if not set(checked) <= set(standard["permissions"]["files"]):
+            raise ValueError("The execution grant patch must stay inside the mission's frozen scope.")
+        captured = bench._replay_tree(source, {})
+        if bench._tree_digest(captured.items()) != standard["baseline_digest"]:
+            raise ValueError("G6_E_WORKFORCE_PROBE_CONTENT_CHANGED: The frozen snapshot changed; nothing was granted.")
+        tree = bench._overlay_tree(captured.items(), ((name, text.encode("utf-8")) for name, text in checked.items()))
+        terms = {"repository": repo, "revision": standard["baseline_revision"], "digest": bench._tree_digest(tree.items())}
+        return {**terms, "lines": [*[line.format(**terms) for line in EXECUTION_TERMS],
+                f"Mission: {mission_id}. Base HEAD: {terms['revision']}. Patch-tree digest: {terms['digest']}.",
+                "This grant covers that exact frozen snapshot plus patch for learned probes. A different patch needs "
+                "another grant; it does not confirm the standard or submit the patch."]}
+    if files is not None:
+        raise ValueError("An execution grant for a patch names its existing mission.")
     source = bench._repo(repo, wf.venture_id)
     if source is None:
         raise ValueError(REFUSAL)

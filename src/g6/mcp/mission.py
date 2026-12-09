@@ -79,9 +79,11 @@ UNOPENED = ("git lists changed files under names G6 does not open, as the system
             "{files}. Nothing ran and no attempt was used.")
 DRAFT =f"{WHO}: usable with caution; g6_mission_certificate says what the evidence supports"
 # COPY: A brief's instructions on this surface, in place of ``coding.OBJECTIVE_INSTRUCTIONS``: the patch is the tree.
-SUBMIT_HERE = ("Change only the source files in scope in the working tree, do not change the tests, and call "
-               "g6_mission_submit with the repository's folder. G6 runs the frozen tests after each submission and tells "
-               "you what failed.")
+SUBMIT_HERE = ("Change only the source files in scope in the working tree and do not change the tests. To allow "
+               "approved learned probes to judge this patch at close, first call g6_mission_create with the same "
+               "folder: the existing dialog shows its base HEAD and patch-tree digest, then returns the existing "
+               "mission. Call g6_mission_submit with the repository's folder to submit. G6 runs the frozen tests "
+               "after each submission and tells you what failed.")
 #: The library names a mission's steps as an earlier server did, and offers its terminal for a person's: as this surface
 #: offers each of them.
 _TOOLS = {"create": "g6_mission_create", "status": "g6_mission_status", "submit": "g6_mission_submit",
@@ -248,6 +250,13 @@ def execution(repo: str) -> dict:
     and ``lines`` when no person has allowed this revision's code yet. A blocked reply when it cannot begin."""
     def work() -> dict:
         wf = api.bind()
+        root = repo_tests.checked_repo(repo)
+        if _changed(repo_tests.change(root, "HEAD")):
+            _, _, _, terms = _patch_execution(wf, root)
+            question = [f"Folder: {repo}", *terms["lines"], IN_PLACE, NAME]
+            # The existing tool carries this internal value straight to create.
+            # Re-read it after consent; no process-local pending grant is authority.
+            return {"name": str(root), "lines": terms["lines"], "question": "\n".join(question)}
         name = register(wf, repo)
         terms = coding.execution_terms(wf, name)
         if coding.execution_allowed(wf, name, terms["revision"], terms["digest"]):
@@ -258,11 +267,53 @@ def execution(repo: str) -> dict:
     return _guarded(work)
 
 
+def _patch_execution(wf: Any, root: Path) -> tuple[str, str, dict, dict]:
+    """An unambiguous open mission for this folder, with the exact overlay its replay would run."""
+    coding._refuse_links(root)
+    name = _name(root)
+    head = repo_tests._git(root, "rev-parse", "HEAD").decode().strip()
+    found = repo_tests.change(root, head)
+    changed = _changed(found)
+    matches = []
+    for mission in wf.missions.list(wf.venture_id):
+        if mission["status"] in ("done", "cancelled"):
+            continue
+        standard = coding.frozen(wf, mission["mission_id"])
+        if standard.get("repository") == name and standard.get("baseline_revision") == head:
+            matches.append((mission["mission_id"], standard))
+    if not matches:
+        raise repo_tests.RepoRefused("G6_E_GIT_REPO_DIRTY", DIRTY.format(
+            files=", ".join(shown(rel) for rel in changed[:10])))
+    if len(matches) != 1:
+        raise ValueError("A patch execution grant needs exactly one open coding mission for this folder and base HEAD. "
+                         "Resolve the existing missions before asking again; nothing was granted or run.")
+    mid, standard = matches[0]
+    if not changed or found.unseen or found.submodule_changes:
+        raise ValueError(NO_CHANGE)
+    allowed = standard["permissions"]["files"]
+    outside = [rel for rel in changed if rel not in allowed or rel in found.outside_links]
+    if outside:
+        raise ValueError(OUT_OF_SCOPE.format(files=", ".join(shown(rel) for rel in outside[:10]),
+                                            allowed=", ".join(allowed)))
+    paths = {rel: repo_tests._disk(root, rel) for rel in changed}
+    if any(path is None or not path.is_file() for path in paths.values()):
+        raise ValueError("The patch execution grant cannot read every changed file; nothing was granted or run.")
+    files = {repo_tests._in(rel): path.read_bytes().decode("utf-8") for rel, path in paths.items()}
+    return mid, name, files, coding.execution_terms(wf, name, mission_id=mid, files=files)
+
+
 def create(name: str, objective: str, *, lines: list[str] | None = None, who: str = "", module: str = "",
            function: str = "", helpers: list[str] | None = None, risk: str = "R2", budget_cents: int = 0) -> dict:
     """Record the person's permission (``lines``, ``who``), when one was asked, and freeze the standard."""
     def work() -> dict:
         wf = api.bind()
+        if Path(name).is_absolute():
+            mid, repository, files, _ = _patch_execution(wf, repo_tests.checked_repo(name))
+            if lines is None:
+                raise ValueError(LINES_CHANGED)
+            api.allow_execution(wf, repository, _bound(lines, who), reason="allowed in the client's dialog",
+                                mission_id=mid, files=files)
+            return reply(api.status(wf, mid), control_id=mid)
         if lines is not None:
             api.allow_execution(wf, name, _bound(lines, who), reason="allowed in the client's dialog")
         found = api.create_coding_mission(wf, objective, name, module=module or None, function=function or None,
