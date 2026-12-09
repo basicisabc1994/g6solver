@@ -229,6 +229,15 @@ def _json_bytes(value):
     return (json.dumps(value, indent=2) + "\n").encode("utf-8")
 
 
+def _canonical_json(value):
+    import json
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+
+
+def _json_same(left, right):
+    return _canonical_json(left) == _canonical_json(right)
+
+
 def _write_json(target, value) -> None:
     expected = value.seen if isinstance(value, _SettingsChange) else None
     staging = value.staging if isinstance(value, _SettingsChange) else None
@@ -236,12 +245,15 @@ def _write_json(target, value) -> None:
 
 
 def _statusline_record(target):
-    """A receipt belongs to the resolved settings file, including its config directory."""
-    import hashlib
+    """Namespace all evidence by the settings directory's filesystem identity."""
+    from g6.cli._statusline_lock import directory_key, identity_refusal
     from g6.core.storage import state_path
 
-    settings = os.path.normcase(str(target.resolve()))
-    key = hashlib.sha256(settings.encode("utf-8")).hexdigest()
+    key = directory_key(target)
+    try:
+        settings = os.path.normcase(str(target.resolve()))
+    except (OSError, ValueError):
+        raise identity_refusal(target) from None
     return state_path("setup", "statusline", f"{key}.json"), settings
 
 
@@ -304,23 +316,93 @@ def _statusline_encoded(data):
 def _statusline_saved(target):
     """Read a receipt without migrating or changing anything on a refusal."""
     import json
-    from pathlib import Path
     from g6.core.storage import state_path
 
     record, settings = _statusline_record(target)
     legacy = state_path("setup", "statusline.json")
     source = record if record.exists() else legacy
+    if source == legacy and source.exists():
+        value = json.loads(source.read_bytes())
+        if isinstance(value, dict) and isinstance(value.get("settings"), str) and not _statusline_belongs(target, value):
+            raise FileNotFoundError("no receipt for this settings directory")
+    return record, _statusline_saved_from(target, source, settings), source == legacy
+
+
+def _statusline_belongs(target, value):
+    from pathlib import Path
+    from g6.cli._statusline_lock import directory_key
+
+    return directory_key(Path(value["settings"])) == directory_key(target)
+
+
+def _statusline_saved_from(target, source, settings):
+    import json
+
     saved = json.loads(source.read_text(encoding="utf-8"))
     if (not isinstance(saved, dict) or not isinstance(saved.get("settings"), str)
-            or os.path.normcase(str(Path(saved["settings"]).resolve())) != settings
+            or not _statusline_belongs(target, saved)
             or "original" not in saved
             or (saved["original"] is not None and not isinstance(saved["original"], dict))):
         raise ValueError("the receipt does not belong to this settings file")
     saved = {**saved, "settings": settings}
-    return record, saved, source == legacy
+    return saved
+
+
+def _statusline_old_record(target):
+    """Find spelling-keyed evidence even when called through another path alias.
+
+    Interrupted old transactions are refused, preserving every old file. A lone
+    receipt can migrate through the existing durable migration protocol.
+    """
+    import json
+    import re
+    from g6.cli._statusline_lock import identity_refusal
+
+    record, _ = _statusline_record(target)
+    if not record.parent.exists():
+        return None
+    found = []
+    for path in record.parent.iterdir():
+        if not re.fullmatch(r"[0-9a-f]{64}(?:\.journal)?\.json", path.name):
+            continue
+        if path in (record, record.with_suffix(".journal.json")):
+            continue
+        try:
+            value = json.loads(path.read_bytes())
+            if not isinstance(value, dict) or not isinstance(value.get("settings"), str):
+                raise identity_refusal(target)
+            if _statusline_belongs(target, value):
+                if path.name.endswith(".journal.json"):
+                    raise identity_refusal(target)
+                found.append(path)
+        except (OSError, UnicodeError, TypeError, KeyError, ValueError):
+            raise identity_refusal(target) from None
+    if len(found) > 1 or (found and record.exists()):
+        raise identity_refusal(target)
+    return found[0] if found else None
+
+
+def _statusline_migrate_spelling(target):
+    """Caller holds the identity lock; no settings write is part of migration."""
+    import json
+
+    source = _statusline_old_record(target)
+    if source is None:
+        return
+    _, settings = _statusline_record(target)
+    saved = _statusline_saved_from(target, source, settings)
+    seen = _statusline_matches(target, saved)
+    current = json.loads(seen[2].decode("utf-8-sig"))
+    restored = _json_bytes(_statusline_restore(current, saved["original"]))
+    entry = _statusline_begin(target, operation="migration", state="migrate_receipt", receipt=saved,
+                              spelling_source=source.name, installed=saved["installed"],
+                              installed_digest=_bytes_digest(seen[2]), before_digest=_bytes_digest(restored),
+                              before_data=_statusline_encoded(restored))
+    _statusline_finish_migration(target, entry)
 
 
 STATUSLINE_CHANGED = "G6_E_STATUSLINE_CHANGED"
+STATUSLINE_UNMANAGED = "G6_E_STATUSLINE_UNMANAGED"
 
 
 def _statusline_operator_step(target):
@@ -330,6 +412,17 @@ def _statusline_operator_step(target):
 def _statusline_changed(target):
     return ValueError(f"{STATUSLINE_CHANGED}: statusLine changed or the installed statusLine is unknown; "
                       f"G6 kept the settings, receipts and journal. {_statusline_operator_step(target)}")
+
+
+def _statusline_check_unmanaged(target):
+    import json
+
+    seen = _read(target)
+    current = json.loads(seen[2].decode("utf-8-sig")) if seen else {}
+    status = current.get("statusLine", {}) if isinstance(current, dict) else {}
+    if "g6._allowance.statusline" in str(status):
+        raise ValueError(f"{STATUSLINE_UNMANAGED}: unmanaged G6 status line; {STATUSLINE_CHANGED}: "
+                         f"the installed statusLine is unknown. {_statusline_operator_step(target)}")
 
 
 def _statusline_config(target, seen):
@@ -348,7 +441,7 @@ def _statusline_matches(target, saved):
     seen = _read(target)
     current = _statusline_config(target, seen)
     if (not isinstance(saved.get("installed"), dict)
-            or not (current.get("statusLine") == saved["installed"]
+            or not (_json_same(current.get("statusLine"), saved["installed"])
                     or _statusline_at_original(current, saved["original"]))):
         raise _statusline_changed(target)
     return seen
@@ -356,7 +449,7 @@ def _statusline_matches(target, saved):
 
 def _statusline_at_original(current, original):
     # An explicit null in the receipt records an originally absent key.
-    return "statusLine" not in current if original is None else current.get("statusLine") == original
+    return "statusLine" not in current if original is None else _json_same(current.get("statusLine"), original)
 
 
 def _statusline_restore(current, original):
@@ -387,6 +480,8 @@ def _statusline_receipt(target):
 
 def _statusline_finish_migration(target, entry):
     import json
+    import re
+    from g6.cli._statusline_lock import identity_refusal
     from g6.core.storage import state_path
 
     record, _ = _statusline_record(target)
@@ -395,14 +490,30 @@ def _statusline_finish_migration(target, entry):
     _statusline_step(target, entry, "migrate_receipt")
     _write_json(record, saved)
     _statusline_step(target, entry, "migrate_legacy")
+    if "spelling_source" in entry:
+        name = entry["spelling_source"]
+        if (not isinstance(name, str) or not re.fullmatch(r"[0-9a-f]{64}\.json", name)
+                or name == record.name):
+            raise identity_refusal(target)
+        source = record.parent / name
+        if source.exists():
+            old = _statusline_saved_from(target, source, entry["settings"])
+            if not _json_same(old, saved) or source.with_suffix(".journal.json").exists():
+                raise identity_refusal(target)
+            source.unlink()
+        # The migration journal embeds the original bytes before retiring the
+        # old backup/epoch. Repeating these deletes after a crash is safe.
+        source.with_suffix(".backup.json").unlink(missing_ok=True)
+        source.with_suffix(".generation").unlink(missing_ok=True)
+        _statusline_step(target, entry, "installed")
+        return
     legacy = state_path("setup", "statusline.json")
     if legacy.exists():
         # Do not consume a different directory's newer global receipt.
         old = json.loads(legacy.read_bytes())
-        from pathlib import Path
         if (not isinstance(old, dict) or not isinstance(old.get("settings"), str)
-                or os.path.normcase(str(Path(old["settings"]).resolve())) != entry["settings"]
-                or {**old, "settings": entry["settings"]} != saved):
+                or not _statusline_belongs(target, old)
+                or not _json_same({**old, "settings": entry["settings"]}, saved)):
             raise ValueError("the legacy receipt changed during migration")
         legacy.unlink()
     _statusline_step(target, entry, "installed")
@@ -411,7 +522,6 @@ def _statusline_finish_migration(target, entry):
 def _statusline_clean(target, entry):
     """Idempotent retirement; every delete has a durable preceding intent."""
     import json
-    from pathlib import Path
     from g6.core.storage import state_path
 
     record, _ = _statusline_record(target)
@@ -426,8 +536,8 @@ def _statusline_clean(target, entry):
             old = json.loads(legacy.read_bytes())
             if (not isinstance(old, dict) or not isinstance(old.get("settings"), str)):
                 raise ValueError("the legacy receipt changed during retirement")
-            if os.path.normcase(str(Path(old["settings"]).resolve())) == entry["settings"]:
-                if {**old, "settings": entry["settings"]} != entry["receipt"]:
+            if _statusline_belongs(target, old):
+                if not _json_same({**old, "settings": entry["settings"]}, entry["receipt"]):
                     raise ValueError("the legacy receipt changed during retirement")
                 legacy.unlink()
     _statusline_step(target, entry, "remove_backup")
@@ -452,8 +562,12 @@ def _statusline_transaction(target, entry):
     states = {"prepared", "allowances", "stage", "ready", "receipt", "installed", "migrate_receipt",
               "migrate_legacy", "remove_settings", "rollback_settings", "remove_receipt", "remove_backup",
               "remove_journal"}
-    if (not isinstance(entry, dict) or entry.get("settings") != settings or entry.get("state") not in states):
+    if (not isinstance(entry, dict) or not isinstance(entry.get("settings"), str)
+            or not _statusline_belongs(target, entry) or entry.get("state") not in states):
         raise ValueError("the status-line journal is invalid")
+    entry["settings"] = settings
+    if isinstance(entry.get("receipt"), dict):
+        entry["receipt"] = {**entry["receipt"], "settings": settings}
     seen = _read(target)
     current = _statusline_config(target, seen)
     before = json.loads(_statusline_before(target, entry).decode("utf-8-sig"))
@@ -469,7 +583,7 @@ def _statusline_transaction(target, entry):
             installed = saved.get("installed")
         except FileNotFoundError:
             pass
-    at_installed = isinstance(installed, dict) and current.get("statusLine") == installed
+    at_installed = isinstance(installed, dict) and _json_same(current.get("statusLine"), installed)
     at_before = _statusline_at_original(current, before.get("statusLine"))
     retiring = entry["state"] in ("remove_receipt", "remove_backup", "remove_journal")
     before_allowed = (retiring or entry.get("operation") in ("remove", "rollback")
@@ -483,17 +597,16 @@ def _statusline_transaction(target, entry):
 def _statusline_check_receipt(target):
     """Validate a receipt without a journal and return its evidenced snapshot."""
     import json
-    from pathlib import Path
     from g6.core.storage import state_path
 
-    record, settings = _statusline_record(target)
+    record, _ = _statusline_record(target)
     legacy = state_path("setup", "statusline.json")
     if not record.exists():
         if not legacy.exists():
             return
         saved = json.loads(legacy.read_bytes())
         if (isinstance(saved, dict) and isinstance(saved.get("settings"), str)
-                and os.path.normcase(str(Path(saved["settings"]).resolve())) != settings):
+                and not _statusline_belongs(target, saved)):
             return
     _, saved, _ = _statusline_saved(target)
     return saved, _statusline_matches(target, saved)
@@ -505,6 +618,9 @@ def _recover_statusline_locked(target, say):
     record, settings = _statusline_record(target)
     _, journal = _statusline_files(target)
     if not journal.exists():
+        _statusline_migrate_spelling(target)
+        if journal.exists():
+            return _recover_statusline_locked(target, say)
         checked = _statusline_check_receipt(target)
         if checked is not None:
             saved, seen = checked
@@ -515,6 +631,8 @@ def _recover_statusline_locked(target, say):
                                           before_data=_statusline_encoded(seen[2]), before_digest=_bytes_digest(seen[2]))
                 _statusline_clean(target, entry)
                 say(f"Status line: already removed from {target}; G6 retired its installation records.")
+        else:
+            _statusline_check_unmanaged(target)
         return True
     entry = json.loads(journal.read_bytes())
     try:
@@ -529,6 +647,11 @@ def _recover_statusline_locked(target, say):
         epoch = record.with_suffix(".generation")
         if not epoch.exists() or json.loads(epoch.read_bytes()) != entry["generation"]:
             _write_json(epoch, entry["generation"])
+    # Complete namespace retirement even if the person has already restored the
+    # original. Otherwise a crash after deleting the old receipt could strand
+    # its backup/epoch when the new migration journal is cleaned up.
+    if entry.get("operation") == "migration" and entry["state"] != "installed":
+        _statusline_finish_migration(target, entry)
     if at_before:
         _statusline_clean(target, entry)
         say(f"Status line: already removed from {target}; G6 retired its installation records.")
@@ -546,7 +669,7 @@ def _recover_statusline_locked(target, say):
             if not at_before:
                 restored = _statusline_restore(current, before.get("statusLine"))
                 data = _statusline_before(target, entry)
-                if restored != before:
+                if not _json_same(restored, before):
                     data = _json_bytes(restored)
                 _write_bytes(target, data, expected=seen, staging=stage)
         _statusline_clean(target, entry)
@@ -559,7 +682,7 @@ def _recover_statusline_locked(target, say):
             original = json.loads(_statusline_before(target, entry).decode("utf-8-sig"))
             saved = {"settings": settings, "original": original.get("statusLine"), "installed": entry["installed"],
                      "installed_digest": entry["installed_digest"]}
-            if not record.exists() or json.loads(record.read_bytes()) != saved:
+            if not record.exists() or not _json_same(json.loads(record.read_bytes()), saved):
                 _statusline_step(target, entry, "receipt")
                 _write_json(record, saved)
             if entry["state"] != "installed":
@@ -573,19 +696,24 @@ def _recover_statusline_locked(target, say):
 def recover_statusline(say: Say) -> bool:
     """Doctor and setup share recovery, serialized with installs and removals."""
     from g6.cli._statusline_lock import settings_lock
-    from g6.core.storage import state_path
 
     target = _claude_settings()
-    # A read-only no-op needs no lock file or new G6_HOME directory.
-    if not any(p.exists() for p in (_statusline_record(target)[0], _statusline_files(target)[1],
-                                   state_path("setup", "statusline.json"))):
-        return True
     try:
+        # A read-only no-op needs no lock file or new G6_HOME directory. Inspect
+        # wrappers too, so missing evidence never becomes a healthy diagnosis.
+        if (not _statusline_files(target)[1].exists() and _statusline_old_record(target) is None
+                and _statusline_check_receipt(target) is None):
+            _statusline_check_unmanaged(target)
+            return True
         with settings_lock(target):
             return _recover_statusline_locked(target, say)
     except (_LeftAlone, OSError, ValueError, TypeError, KeyError) as why:
-        backup, _ = _statusline_files(target)
-        say(f"Status line: recovery could not finish ({why}); the observer may still be installed. Backup: {backup}.")
+        # Identity failure cannot safely compute a backup namespace either.
+        try:
+            backup_note = f" Backup: {_statusline_files(target)[0]}."
+        except (OSError, ValueError):
+            backup_note = ""
+        say(f"Status line: recovery could not finish ({why}); the observer may still be installed.{backup_note}")
         return False
 
 
@@ -689,6 +817,11 @@ def remove_statusline(say: Say) -> int:
 
     target = _claude_settings()
     try:
+        if (not _statusline_files(target)[1].exists() and _statusline_old_record(target) is None
+                and _statusline_check_receipt(target) is None):
+            _statusline_check_unmanaged(target)
+            say("Status line: no G6 observer is installed for this settings file.")
+            return 0
         with settings_lock(target):
             # Preflight precedes recovery so a refused removal changes no receipt.
             _, journal = _statusline_files(target)
@@ -696,16 +829,16 @@ def remove_statusline(say: Say) -> int:
                 entry = json.loads(journal.read_bytes())
                 _statusline_transaction(target, entry)
             else:
+                old = _statusline_old_record(target)
+                if old is not None:
+                    _, settings = _statusline_record(target)
+                    _statusline_matches(target, _statusline_saved_from(target, old, settings))
                 _statusline_check_receipt(target)
             _recover_statusline_locked(target, say)
             try:
                 _, saved, _ = _statusline_saved(target)
             except FileNotFoundError:
-                seen = _read(target)
-                current = json.loads(seen[2].decode("utf-8-sig")) if seen else {}
-                status = current.get("statusLine", {}) if isinstance(current, dict) else {}
-                if "g6._allowance.statusline" in str(status):
-                    raise _statusline_changed(target)
+                _statusline_check_unmanaged(target)
                 say("Status line: no G6 observer is installed for this settings file.")
                 return 0
             _, saved = _statusline_receipt(target)

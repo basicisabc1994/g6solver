@@ -343,12 +343,15 @@ def run_checks(env: dict[str, str] | None = None) -> list[Check]:
     """Every check; ``env`` replaces the environment for the settings (keys are read only from the key file)."""
     from g6.core import keys
     from g6.cli.setup import STATUSLINE_CHANGED, _claude_settings, _statusline_operator_step, recover_statusline
+    from g6.cli._statusline_lock import IDENTITY_ERROR, identity_operator_step
 
     recovery_messages = []
     recovered = recover_statusline(recovery_messages.append)
     recovery = Check("status line", "ok" if recovered else "warn",
                      "no interrupted status-line transaction remains" if recovered else " ".join(recovery_messages),
-                     (_statusline_operator_step(_claude_settings())
+                     (identity_operator_step(_claude_settings())
+                      if any(IDENTITY_ERROR in message for message in recovery_messages)
+                      else _statusline_operator_step(_claude_settings())
                       if any(STATUSLINE_CHANGED in message for message in recovery_messages)
                       else "Run g6 setup --remove-statusline after resolving any changed settings.")
                      if not recovered else "")

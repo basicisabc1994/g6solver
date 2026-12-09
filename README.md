@@ -287,6 +287,12 @@ The following `g6 doctor` check is clean. If `statusLine` differs from both the 
 legacy receipt has only a digest and no installed value, setup and doctor report `G6_E_STATUSLINE_CHANGED` and the
 same step: `Edit statusLine in <settings path> by hand.` G6 keeps the receipts and journal for that refusal.
 
+An unmanaged G6 wrapper without installation evidence produces `G6_E_STATUSLINE_UNMANAGED` together with
+`G6_E_STATUSLINE_CHANGED` and that same manual step; doctor reports a warning. `G6_E_STATUSLINE_IDENTITY` means
+G6 could not establish the settings directory's filesystem identity or safely migrate old spelling-keyed evidence.
+Check access to the named settings directory and inspect `G6_HOME/setup/statusline` by hand before retrying.
+An old spelling-keyed receipt with an interrupted journal, or ambiguous records, is preserved with that refusal.
+
 If the client already has an entry called `g6`, setup leaves it as it is and stops. See it with `claude mcp get g6` (or
 `codex mcp get g6`). To replace it, remove it with `claude mcp remove --scope user g6` (or `codex mcp remove g6`), then
 run `g6 setup` again.

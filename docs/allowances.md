@@ -116,6 +116,12 @@ code `G6_E_STATUSLINE_CHANGED`. Setup and doctor both say `Edit statusLine in <s
 the actual settings path. Receipts and journal remain available; editing other settings alone does not cause this
 refusal. A receipt's explicit `original: null` records an originally absent key; a missing `original` field is invalid.
 
+Without installation evidence, a live G6 wrapper is an unmanaged G6 status line: setup and doctor report
+`G6_E_STATUSLINE_UNMANAGED` together with `G6_E_STATUSLINE_CHANGED` and the same manual edit step. Doctor warns.
+`G6_E_STATUSLINE_IDENTITY` refuses an unreadable filesystem directory identity or old spelling-keyed evidence
+that cannot safely migrate (including an interrupted old journal or ambiguous receipts). Check access to the
+named settings directory and inspect `G6_HOME/setup/statusline` by hand before retrying. The old evidence is kept.
+
 The wrapper starts the original command first and hands it the original stdin bytes exactly once. The command keeps
 the caller's own stdout and stderr, so its bytes arrive as it writes them, and its exit code is the wrapper's. Every
 option value in the generated command is attached to its option, so an accepted token such as `--` or `-local` is a
