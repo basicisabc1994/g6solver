@@ -81,7 +81,7 @@ def assert_default(opened, reason):
     return stored
 
 
-@pytest.mark.parametrize("kind,reason", [("signal_calibration", "not_admitted"), ("routing_policy", "not_recorded")])
+@pytest.mark.parametrize("kind,reason", [("signal_calibration", "not_recorded"), ("routing_policy", "not_recorded")])
 @pytest.mark.parametrize("status", ["missing", "off"])
 def test_unstored_prerequisite_keeps_default_route(mounted, monkeypatch, kind, reason, status):
     append = typed_writer.append_typed

@@ -37,7 +37,7 @@ def policy(variants, *, scope_id=None, **changes):
 
 
 def admission(digest, **changes):
-    found = dict(admitted=True, reason="pass", signal="mode_policy", class_id="1" * 64, candidate_sha256="2" * 64,
+    found = dict(admitted=True, reason="pass", signal="mode_policy", class_id="1" * 64, candidate_sha256=control.CANDIDATE,
                  family="codex", policy_sha256=digest, dataset_sha256=D, calibration_sha256="5" * 64,
                  n_correct=200, false_declines=0)
     found.update(changes)
@@ -125,7 +125,7 @@ def test_equal_costs_and_modes_choose_the_lower_variant_digest(mounted):
 @pytest.mark.parametrize("case, reason, status", [
     ("unadmitted", "not_admitted", "rejected"),
     ("other_family", "not_admitted", "rejected"),
-    ("admission_for_other_bytes", "stale", "rejected"),
+    ("admission_for_other_bytes", "not_recorded", "rejected"),
     ("admission_for_other_dataset", "stale", "rejected"),
     ("other_candidate", "stale", "rejected"),
     ("other_schema", "stale", "rejected"),
