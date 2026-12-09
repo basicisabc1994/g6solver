@@ -16,8 +16,10 @@ def test_autouse_host_config_directories_are_empty_and_inside_pytest_temp(tmp_pa
         # Check containment before touching an inherited path on disk.
         assert folder.is_absolute()
         assert folder.is_relative_to(temp_root), name
-        assert not folder.is_relative_to(home / ".claude"), name
-        assert not folder.is_relative_to(home / ".codex"), name
+        # LEAD NOTE 2026-12-09 (builder test fix): pytest's temp root may itself sit under ~/.claude; what must
+        # never happen is the folder being the real ~/.claude or ~/.codex, or any parent of them.
+        for real in (home / ".claude", home / ".codex"):
+            assert not real.is_relative_to(folder), (name, real)
         assert folder.is_dir()
         assert list(folder.iterdir()) == []
 
@@ -25,6 +27,13 @@ def test_autouse_host_config_directories_are_empty_and_inside_pytest_temp(tmp_pa
 def test_statusline_yes_writes_settings_only_in_autouse_claude_config(
     tmp_path, tmp_path_factory, monkeypatch,
 ):
+    # LEAD NOTE 2026-12-09 (builder test fix): the real ~/.claude/settings.json is untouched (mtime and bytes).
+    real_settings = Path.home() / ".claude" / "settings.json"
+
+    def snapshot():
+        return (real_settings.stat().st_mtime_ns, real_settings.read_bytes()) if real_settings.exists() else None
+
+    real_before = snapshot()
     fake_home = tmp_path / "home"
     fake_home.mkdir()
     monkeypatch.setattr(Path, "home", lambda: fake_home)
@@ -60,3 +69,4 @@ def test_statusline_yes_writes_settings_only_in_autouse_claude_config(
     assert "g6._allowance.statusline" in installed["statusLine"]["command"]
     assert installed["theme"] == "dark"
     assert list(fake_home.iterdir()) == []
+    assert snapshot() == real_before
