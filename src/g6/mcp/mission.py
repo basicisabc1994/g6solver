@@ -252,7 +252,7 @@ def execution(repo: str) -> dict:
         wf = api.bind()
         root = repo_tests.checked_repo(repo)
         if _changed(repo_tests.change(root, "HEAD")):
-            _, _, _, terms = _patch_execution(wf, root)
+            terms = _patch_execution(wf, root)["terms"]
             question = [f"Folder: {repo}", *terms["lines"], IN_PLACE, NAME]
             # The existing tool carries this internal value straight to create.
             # Re-read it after consent; no process-local pending grant is authority.
@@ -267,7 +267,7 @@ def execution(repo: str) -> dict:
     return _guarded(work)
 
 
-def _patch_execution(wf: Any, root: Path) -> tuple[str, str, dict, dict]:
+def _patch_execution(wf: Any, root: Path) -> dict:
     """An unambiguous open mission for this folder, with the exact overlay its replay would run."""
     coding._refuse_links(root)
     name = _name(root)
@@ -299,7 +299,8 @@ def _patch_execution(wf: Any, root: Path) -> tuple[str, str, dict, dict]:
     if any(path is None or not path.is_file() for path in paths.values()):
         raise ValueError("The patch execution grant cannot read every changed file; nothing was granted or run.")
     files = {repo_tests._in(rel): path.read_bytes().decode("utf-8") for rel, path in paths.items()}
-    return mid, name, files, coding.execution_terms(wf, name, mission_id=mid, files=files)
+    return {"mission_id": mid, "repository": name, "files": files,
+            "terms": coding.execution_terms(wf, name, mission_id=mid, files=files)}
 
 
 def create(name: str, objective: str, *, lines: list[str] | None = None, who: str = "", module: str = "",
@@ -308,12 +309,12 @@ def create(name: str, objective: str, *, lines: list[str] | None = None, who: st
     def work() -> dict:
         wf = api.bind()
         if Path(name).is_absolute():
-            mid, repository, files, _ = _patch_execution(wf, repo_tests.checked_repo(name))
+            patch = _patch_execution(wf, repo_tests.checked_repo(name))
             if lines is None:
                 raise ValueError(LINES_CHANGED)
-            api.allow_execution(wf, repository, _bound(lines, who), reason="allowed in the client's dialog",
-                                mission_id=mid, files=files)
-            return reply(api.status(wf, mid), control_id=mid)
+            api.allow_execution(wf, patch["repository"], _bound(lines, who), reason="allowed in the client's dialog",
+                                mission_id=patch["mission_id"], files=patch["files"])
+            return reply(api.status(wf, patch["mission_id"]), control_id=patch["mission_id"])
         if lines is not None:
             api.allow_execution(wf, name, _bound(lines, who), reason="allowed in the client's dialog")
         found = api.create_coding_mission(wf, objective, name, module=module or None, function=function or None,

@@ -755,7 +755,9 @@ def _snapshot(source: Path, target: Path, *, patterns: tuple[str, ...] = _NOT_CO
 def content_digest(source: Path) -> str:
     """The digest ``bench._digest`` gives a copy G6 makes of ``source`` to run it (``_NOT_COPIED`` left out), read
     without copying: what a person's permission to run the repository's code is bound to (audit 010 WF-007)."""
-    return bench._tree_digest((path.relative_to(source).as_posix(), path.read_bytes()) for path in source.rglob("*")
+    source = bench._literal_path(source)
+    return bench._tree_digest((path.relative_to(source).as_posix(), path.read_bytes())
+                              for path in source.rglob("*")
                               if path.is_file() and not any(fnmatch.fnmatch(part, pattern)
                                   for part in path.relative_to(source).parts for pattern in _NOT_COPIED))
 
@@ -816,9 +818,11 @@ def allow_execution(wf, terms: dict, *, reason: str, decided_by: str, principal:
         idem_key=f"execution-allowed:{terms['repository']}:{terms['revision']}:{terms['digest']}")
 
 
-def execution_allowed(wf, repository: str, revision: str, digest: str) -> bool:
-    """Whether a person allowed G6 to run the code of ``repository`` at exactly this revision and content digest."""
-    return any(e["detail"].get("repository") == repository and e["detail"].get("revision") == revision
+def execution_allowed(wf, repository: str, revision: str | None, digest: str) -> bool:
+    """A grant for this repository's exact content. ``None`` checks captured replay bytes across revisions;
+    creation and clarification still require their exact revision as well."""
+    return any(e["detail"].get("repository") == repository
+               and (revision is None or e["detail"].get("revision") == revision)
                and e["detail"].get("digest") == digest
                for e in wf.missions.scope.evidence(wf.venture_id, kind=EXECUTION_ALLOWED, limit=100_000))
 

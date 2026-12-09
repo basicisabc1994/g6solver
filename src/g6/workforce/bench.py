@@ -68,6 +68,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 
 from g6.core import component_process, confine
+from g6.core.git_name import shown_name
 from g6.core.outside import find_program
 from g6.core.storage import state_path
 from g6.workforce import truth
@@ -370,42 +371,21 @@ def _refused(why: str, *, isolation: dict | None = None) -> dict:
 
 def _inside(relative: str) -> PurePosixPath:
     """A relative path that stays inside the repository copy."""
-    path = PurePosixPath(str(relative).replace("\\", "/"))
-    if (not str(relative) or not path.parts or path.is_absolute() or ".." in path.parts
-            or re.match(r"[A-Za-z]:", str(relative))):
-        raise ValueError(f"{relative!r} must be a path inside the repository")
-    _windows_key(path)
+    path = PurePosixPath(relative)
+    if not relative or not path.parts or path.is_absolute() or ".." in path.parts:
+        raise ValueError(f"{shown_name(relative)} must be a path inside the repository")
     return path
 
 
-def _windows_key(path: PurePosixPath) -> tuple[str, ...]:
-    """Windows' component aliases, checked on every platform before hashing or writing."""
-    parts = tuple(part.rstrip(". ").casefold() for part in path.parts)
-    for original, part in zip(path.parts, parts, strict=True):
-        if (":" in original or not part or original != original.rstrip(". ")
-                or re.fullmatch(r"con|prn|aux|nul|com[1-9]|lpt[1-9]", part.split(".")[0].rstrip(". "))):
-            raise ValueError("G6_E_WORKFORCE_PROBE_CONTENT_CHANGED: A repository path has a Windows alias or "
-                             "reserved name; nothing was written or run.")
-    return parts
-
-
 def _canonical_tree(files) -> list[tuple[str, Any]]:
-    """The one tree ordering: POSIX relative path STRINGS, after refusing Windows collisions.
-
-    Preserve spelling in the digest. Compare casefolded, dot/space-stripped
-    components for aliases, including file/directory conflicts and directory aliases.
-    """
-    entries, occupied = [], {}
+    """The one tree ordering: exact POSIX relative spellings, without filesystem normalization."""
+    entries, occupied = [], set()
     for relative, data in files:
-        path = _inside(relative)
-        name, key = path.as_posix(), _windows_key(path)
-        for size in range(1, len(key) + 1):
-            prefix = key[:size]
-            identity = (path.parts[:size], size == len(key))
-            if prefix in occupied and (occupied[prefix] != identity or identity[1]):
-                raise ValueError("G6_E_WORKFORCE_PROBE_CONTENT_CHANGED: Repository paths collide on Windows; "
-                                 "nothing was written or run.")
-            occupied[prefix] = identity
+        name = _inside(relative).as_posix()
+        if name != relative or name in occupied:
+            raise ValueError("G6_E_WORKFORCE_PROBE_CONTENT_CHANGED: A tree needs distinct POSIX relative paths; "
+                             "nothing was written or run.")
+        occupied.add(name)
         entries.append((name, data))
     return sorted(entries, key=lambda item: item[0])
 
@@ -419,9 +399,10 @@ def _overlay_tree(baseline, files):
 
 def _replay_tree(source: Path, files) -> dict[str, bytes]:
     """Capture once: the frozen snapshot plus checked patch, shared by grants and replay."""
+    source = _literal_path(source)
     checked = _files(dict(files), repo=source)
     return _overlay_tree(
-        ((p.relative_to(source).as_posix(), p.read_bytes()) for p in source.rglob("*")
+        ((p.relative_to(source).as_posix(), _literal_path(p).read_bytes()) for p in source.rglob("*")
          if p.is_file() and not _IGNORED_PART.intersection(p.parts)),
         ((name, text.encode("utf-8")) for name, text in checked.items()))
 
@@ -449,15 +430,18 @@ def _files(files: Any, *, repo: Path | None = None) -> dict[str, str]:
     out = {}
     for relative, text in _canonical_tree(files.items()):
         path = _inside(relative)
+        if ":" in relative:
+            raise ValueError("G6_E_WORKFORCE_PROBE_CONTENT_CHANGED: A patch may not name a filesystem stream; "
+                             "nothing was written or run.")
         if _is_test_path(path.as_posix(), repo):
-            raise ValueError(f"{relative!r} is a test file: a patch may not edit a test")
+            raise ValueError(f"{shown_name(relative)} is a test file: a patch may not edit a test")
         top = path.parts[0].lower().removesuffix(".py")
         if (path.name.lower() in _RUNNER_CONFIG or path.suffix.lower() == ".pth" or top in _RUNNER_MODULES
                 or top in sys.stdlib_module_names):
-            raise ValueError(f"{relative!r} would configure or replace the runner: a patch may not write it")
+            raise ValueError(f"{shown_name(relative)} would configure or replace the runner: a patch may not write it")
         if not isinstance(text, str):
-            raise ValueError(f"{relative!r}: a file's new content is text")  # noqa: TRY004 - one refusal type
-        out[str(path)] = text
+            raise ValueError(f"{shown_name(relative)}: a file's new content is text")  # noqa: TRY004 - one refusal type
+        out[path.as_posix()] = text
     if repo is not None:
         _overlay_tree(((p.relative_to(repo).as_posix(), None) for p in repo.rglob("*")
                        if p.is_file() and not _IGNORED_PART.intersection(p.parts)), out.items())
@@ -486,14 +470,14 @@ def _repo(name: Any, venture: str | None) -> Path | None:
     if name == PROBE:
         return None
     if not isinstance(name, str) or not _NAME.match(name):
-        raise ValueError(f"{name!r} is not a repository name (letters, digits, '_', '.', '-')")
+        raise ValueError("a repository name uses letters, digits, '_', '.', '-'")
     if not (isinstance(venture, str) and _NAME.match(venture)):
         raise ValueError("no venture is bound to this call: only the probe runs")
     repos = (_BOUND_ROOTS.get(venture) or workspace_root()) / REPOS / venture
     repos = repos.resolve()
     repo = (repos / name).resolve()
     if repo.parent != repos or not repo.is_dir():
-        raise ValueError(f"no repository {name!r} under the workspace's {REPOS}/")
+        raise ValueError(f"no repository {shown_name(name)} under the workspace's {REPOS}/")
     return repo
 
 
@@ -501,7 +485,7 @@ def _tree_digest(files) -> str:
     """Hash (POSIX relative path, bytes) pairs in case-sensitive path-string order, on every platform."""
     digest = hashlib.sha256()
     for name, data in _canonical_tree(files):
-        digest.update(name.encode("utf-8") + b"\0" + data + b"\0")
+        digest.update(name.encode("utf-8", "surrogateescape") + b"\0" + data + b"\0")
     return digest.hexdigest()
 
 
@@ -509,7 +493,8 @@ def _digest(repo: Path | None) -> str:
     """Every file's path and bytes (caches aside), to tell whether the original changed under a run."""
     if repo is None:
         return ""
-    return _tree_digest((path.relative_to(repo).as_posix(), path.read_bytes()) for path in repo.rglob("*")
+    repo = _literal_path(repo)
+    return _tree_digest((path.relative_to(repo).as_posix(), _literal_path(path).read_bytes()) for path in repo.rglob("*")
                         if path.is_file() and not _IGNORED_PART.intersection(path.parts))
 
 
@@ -550,15 +535,64 @@ def _test_files(source: Path | None, copy: Path) -> int:
 
 
 def _write(copy: Path, files: dict[str, str]) -> None:
-    # Validate the whole overlay before the first write, including aliases of an existing file.
+    # Check the POSIX paths of the whole overlay before the first write.
     _overlay_tree(((p.relative_to(copy).as_posix(), None) for p in copy.rglob("*") if p.is_file()), files.items())
     base = copy.resolve()
     for relative, text in files.items():
         target = (copy / relative).resolve()
         if base not in target.parents:
-            raise ValueError(f"{relative!r} must be a path inside the repository")
+            raise ValueError(f"{shown_name(relative)} must be a path inside the repository")
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(text, encoding="utf-8")
+
+
+def _literal_path(path: Path) -> Path:
+    """An absolute filesystem path; Windows must not translate device stems or trailing dots/spaces."""
+    absolute = os.fspath(path.absolute())
+    if os.name != "nt" or absolute.startswith("\\\\?\\"):
+        return Path(absolute)
+    return Path("\\\\?\\UNC\\" + absolute[2:] if absolute.startswith("\\\\") else "\\\\?\\" + absolute)
+
+
+def _materialize(copy: Path, files) -> None:
+    """Write a captured tree exclusively. The filesystem decides aliases; roll back every created entry on failure."""
+    created, directories = [], []
+    try:
+        captured = _canonical_tree(files)
+        for name, data in captured:
+            # These characters introduce Windows namespace syntax even with the extended prefix.
+            # They remain ordinary POSIX digest bytes, but cannot be materialized as literal Windows entries.
+            if os.name == "nt" and ("\\" in name or ":" in name):
+                raise ValueError("G6_E_WORKFORCE_PROBE_CONTENT_CHANGED: A path cannot be written literally; "
+                                 "nothing ran.")
+            target = _literal_path(copy / name)
+            missing = []
+            parent = target.parent
+            while not parent.exists():
+                missing.append(parent)
+                parent = parent.parent
+            for parent in reversed(missing):
+                parent.mkdir()
+                directories.append(parent)
+            with open(target, "xb") as stream:
+                created.append(target)
+                stream.write(data)
+        # Directory aliases can merge disjoint children without any file create failing.
+        # Compare the filesystem's own names and bytes before allowing execution too.
+        if _digest(copy) != _tree_digest(captured):
+            raise ValueError("G6_E_WORKFORCE_PROBE_CONTENT_CHANGED: The written tree differs from the granted tree.")
+    except (OSError, ValueError) as exc:
+        try:
+            for target in reversed(created):
+                target.unlink()
+            for parent in reversed(directories):
+                parent.rmdir()
+        except OSError:
+            raise ValueError("G6_E_WORKFORCE_PROBE_CONTENT_CHANGED: Exact-tree creation failed and cleanup did not "
+                             "finish; nothing ran.") from None
+        # Do not put the filesystem's raw filename in a client-visible exception.
+        raise ValueError("G6_E_WORKFORCE_PROBE_CONTENT_CHANGED: The filesystem could not create the exact tree; "
+                         "created entries were removed and nothing ran.") from exc
 
 
 __all__ = ["COMPONENT", "ENV_DB_DIR", "IN_PLACE", "IN_PLACE_PARAMS", "OPS", "PROBE", "PROBE_TEST", "REPOS", "missing", "ready",

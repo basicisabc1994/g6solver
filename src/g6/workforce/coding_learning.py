@@ -346,9 +346,8 @@ def _allowed(wf, standard: Mapping[str, Any]) -> bool:
 def _replay(wf, standard: Mapping[str, Any], probe: Mapping[str, Any], files: Mapping[str, str]) -> dict:
     out = {"executed": False, "value": None, "execution_id": "", "reason": ""}
     # A grant may cover the submitted patch without covering the frozen baseline. This preflight only avoids
-    # reading a snapshot when no grant exists at this repository/revision; the captured bytes are checked below.
+    # reading a snapshot when no grant exists for this repository; the captured bytes are checked below.
     if not any(e["detail"].get("repository") == standard["repository"]
-               and e["detail"].get("revision") == standard["baseline_revision"]
                for e in wf.missions.scope.evidence(wf.venture_id, kind=coding.EXECUTION_ALLOWED, limit=100_000)):
         return {**out, "reason": NOT_ALLOWED}
     try:
@@ -366,16 +365,16 @@ def _replay(wf, standard: Mapping[str, Any], probe: Mapping[str, Any], files: Ma
         return {**out, "reason": MOVED}
     except ValueError as exc:
         return {**out, "reason": str(exc)}
-    if not coding.execution_allowed(wf, standard["repository"], standard["baseline_revision"], content):
+    if not coding.execution_allowed(wf, standard["repository"], None, content):
         return {**out, "reason": MOVED if _allowed(wf, standard) else NOT_ALLOWED}
     with tempfile.TemporaryDirectory(prefix="g6_learned_probe_") as directory:
         scratch = Path(directory)
         copy = scratch / "repo"
         copy.mkdir()
-        for name, data in captured.items():
-            target = copy / name
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_bytes(data)
+        try:
+            bench._materialize(copy, captured.items())
+        except ValueError:
+            return {**out, "reason": MOVED}
         values, receipt = patch_checks._observe(copy, probe["module"], probe["function"], [probe["input"]], scratch,
                                                 timeout=REPLAY_TIMEOUT_S)
     if values is None:
