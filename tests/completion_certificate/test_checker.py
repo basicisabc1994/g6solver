@@ -57,6 +57,7 @@ def spec_for(case: str = "valid", helper: str | None = None, use: str | None = N
 
     spec = copy.deepcopy(gen.SPEC)
     if case == "native_decide":
+        spec["native_decide"] = True   # LEAD NOTE 2026-12-09 (certk-p1-fu ruling, part 1)
         spec["helpers"] = [(helper or "theorem native_zero : discount 0 0 = 0") + " := by native_decide"]
         spec["models"][0]["proof"] = gen.NATIVE_PROOF.replace("exact Nat.le_of_eq native_zero\n",
                                                               use or "exact Nat.le_of_eq native_zero\n")

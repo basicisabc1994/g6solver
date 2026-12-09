@@ -14,6 +14,9 @@ check, direct, lean = base.check, base.direct, base.lean   # lean: the shared fi
 
 GOLDEN = Path(__file__).parent / "golden"
 NONCE = "0123456789abcdef0123456789abcdef"
+# LEAD NOTE 2026-12-09 (certk-p1-fu ruling, part 1): SPEC migrated to the ruled spec format. Inputs only: no inline
+# comment in world, an unqualified floor (used as `floor o`), and the tier theorem proof moved to `tier_proof` (the
+# generator owns `theorem tier1_ok`). `opaque Observed` is unchanged until repair 2 adds world.predicates.
 SPEC = {
     "namespace": "Change",
     "obligations": [
@@ -25,7 +28,7 @@ SPEC = {
         {"name": "calibration", "claim": 'Observed "escape bound for class py-small-patch is under the tier 1 bar"'},
     ],
     "world": ["opaque Observed (what : String) : Prop",
-              "def discount (t p : Nat) : Nat := t - t * p / 100          -- the model of the pure core"],
+              "def discount (t p : Nat) : Nat := t - t * p / 100"],
     "receipts": [
         {"alias": "r_5c1e", "leaf": "tested", "proposition": "Obl.claim .n2_refuses"},
         {"alias": "r_77aa", "leaf": "tested", "proposition": "Obl.claim .caller_render"},
@@ -47,12 +50,12 @@ SPEC = {
         {"obligation": "calibration", "strength": "tested", "term": ".receipt r_cal1"},
     ],
     "open": {"caller_export": "noCheck"},
-    "policy": ["def Obl.floor : Obl → Strength", "  | _ => .tested", "def mayStayOpen (tier : Nat) : Obl → Bool",
+    "policy": ["def floor : Obl → Strength", "  | _ => .tested", "def mayStayOpen (tier : Nat) : Obl → Bool",
                "  | .caller_export => tier ≤ 1", "  | _ => false", "def ok (tier : Nat) (o : Obl) : Bool :=",
-               "  match certificate o with", "  | .discharged s _ => decide (o.floor ≤ s)",
-               "  | .notEstablished _ => mayStayOpen tier o",
-               "theorem tier1_ok : ∀ o, ok 1 o = true := by intro o; cases o <;> rfl"],
+               "  match certificate o with", "  | .discharged s _ => decide (floor o ≤ s)",
+               "  | .notEstablished _ => mayStayOpen tier o"],
     "tier": 1,
+    "tier_proof": "by intro o; cases o <;> rfl",
 }
 NATIVE_PROOF = ("by\n  intro t p\n  by_cases h : And (t = 0) (p = 0)\n  case pos =>\n    rcases h with ⟨rfl, rfl⟩\n"
                 "    exact Nat.le_of_eq native_zero\n  case neg =>\n    unfold discount\n    omega\n")
@@ -68,6 +71,7 @@ def test_generates_the_valid_golden_byte_for_byte():
 
 def test_generates_the_native_golden_with_its_helper_and_region():
     spec = copy.deepcopy(SPEC)
+    spec["native_decide"] = True   # LEAD NOTE 2026-12-09 (certk-p1-fu ruling, part 1)
     spec["helpers"] = ["theorem native_zero : discount 0 0 = 0 := by native_decide"]
     spec["models"][0]["proof"] = NATIVE_PROOF
     assert generator.generate(spec, NONCE) == golden("native_decide")
