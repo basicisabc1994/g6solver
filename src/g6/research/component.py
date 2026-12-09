@@ -18,8 +18,8 @@ finds (a broken ledger, a mission finding, a guard that fails its controls) or i
 ``blocked-escalated`` answer with its code, never a raised error.
 
 No op reaches the network, calls a model or runs a program. Ledger text is checked through ECHA's own file reader in
-a scratch file under ``G6_HOME`` that is removed before the op answers; nothing else is written, and no op reads a
-path the caller names, so none is sensitive.
+a scratch file under ``G6_HOME``. Removal is attempted before answering; a storage refusal reports any failure,
+including failed removal. Nothing else is written, and no op reads a path the caller names, so none is sensitive.
 """
 from __future__ import annotations
 
@@ -125,7 +125,7 @@ def _validate_echa_records(text: str) -> None:
     """Screen hash-bearing bodies and episode event shapes before ECHA reads them."""
     from g6.research.echa.records import StandardRef, hex64_of
 
-    for line in text.splitlines():
+    for line in text.split("\n"):
         if not line.strip():
             continue
         try:
@@ -197,6 +197,32 @@ def _opted_in() -> Iterator[None]:
 
 
 @contextmanager
+def _scratch_io() -> Iterator[None]:
+    """Translate OS failures only at scratch I/O boundaries and reader calls, never around dispatch."""
+    try:
+        yield
+    except OSError:
+        raise PathRefused("the file system refused a scratch operation") from None
+
+
+def _scratch_reason(exc: PathRefused) -> str:
+    """Use the existing masker, withholding detail if any possible path remains."""
+    from g6.context.redact import mask_paths
+
+    fallback = "research scratch storage refused: the file system refused a scratch operation"
+    try:
+        detail = mask_paths(str(exc))
+    except (OSError, ValueError):
+        return fallback
+    home = os.environ.get("G6_HOME", "")
+    # Fail closed even on relative tails after a masked root, drive-relative names,
+    # or oversize fields. Do not truncate a path before deciding whether to withhold.
+    if any(char in detail for char in ("/", "\\", ":")) or (home and home.casefold() in detail.casefold()):
+        return fallback
+    return f"research scratch storage refused: {detail}"
+
+
+@contextmanager
 def _ledger_file(text: str) -> Iterator[Path]:
     """``text`` in a scratch file under ``G6_HOME`` for ECHA's own file reader, removed afterwards."""
     from g6.core.storage import state_path
@@ -204,18 +230,30 @@ def _ledger_file(text: str) -> Iterator[Path]:
     if not text.strip():
         raise _Refused(INPUT_INVALID, "ledger_jsonl is required: the ledger's JSON lines, one entry a line")
     folder = state_path("research", "scratch")
-    try:
+    with _scratch_io():
         folder.mkdir(parents=True, exist_ok=True)
-    except OSError as exc:
-        raise PathRefused(f"scratch directory could not be created: {exc}") from None
-    handle, name = tempfile.mkstemp(suffix=".jsonl", dir=folder)
+        handle, name = tempfile.mkstemp(suffix=".jsonl", dir=folder)
     path = Path(name)
     try:
-        with os.fdopen(handle, "w", encoding="utf-8", newline="\n") as out:
-            out.write(text)
+        with _scratch_io():
+            try:
+                stream = os.fdopen(handle, "w", encoding="utf-8", newline="\n")
+            except OSError:
+                # fdopen did not acquire ownership. A failing wrapper may already
+                # have closed it; either way, still attempt the scratch unlink.
+                try:
+                    os.close(handle)
+                except OSError:
+                    pass
+                raise
+            with stream as out:
+                out.write(text)
         yield path
     finally:
-        path.unlink(missing_ok=True)
+        # Cleanup refusal supersedes even an already computed answer: do not
+        # report success when private scratch material could not be removed.
+        with _scratch_io():
+            path.unlink(missing_ok=True)
 
 
 def _jsonl(entries: list[dict]) -> str:
@@ -238,7 +276,8 @@ def _echa_open(d: ResearchInput, path: Path) -> Any:
     from g6.research.echa import Ledger, LedgerError
 
     try:
-        return Ledger(path, expect_head=d.expect_head)
+        with _scratch_io():
+            return Ledger(path, expect_head=d.expect_head)
     except LedgerError as exc:
         raise _Refused(LEDGER_BROKEN, f"the ledger does not open: {exc}", problems=[str(exc)]) from None
 
@@ -248,8 +287,9 @@ def _echa_verify(d: ResearchInput) -> dict[str, Any]:
 
     with _ledger_file(d.ledger_jsonl) as path:
         _validate_echa_records(d.ledger_jsonl)
-        problems = list(Ledger.audit(path, expect_head=d.expect_head))
-        head = "" if problems else Ledger(path).head()
+        with _scratch_io():
+            problems = list(Ledger.audit(path, expect_head=d.expect_head))
+            head = "" if problems else Ledger(path).head()
     if problems:
         raise _Refused(LEDGER_BROKEN, f"the ledger has {len(problems)} problem(s); the first: {problems[0]}",
                        problems=problems)
@@ -287,7 +327,8 @@ def _echa_view(d: ResearchInput) -> dict[str, Any]:
         return _answer("echa_certificate_view", d, view=view(None), ledger_given=False)
     with _ledger_file(d.ledger_jsonl) as path:
         try:
-            ledger = ChainLedger(path, expect_head=d.expect_head)
+            with _scratch_io():
+                ledger = ChainLedger(path, expect_head=d.expect_head)
         except LedgerError as exc:
             raise _Refused(LEDGER_BROKEN, f"the issuer's ledger does not open: {exc}", problems=[str(exc)]) from None
         return _answer("echa_certificate_view", d, view=view(ledger), ledger_given=True)
@@ -472,7 +513,7 @@ class ResearchBlock(AIBlock[ResearchInput, dict, dict]):
                 return Result.ok(_answer(data.op, data, code=refused.code, reason=refused.reason, **refused.fields))
             except PathRefused as exc:
                 return Result.ok(_answer(data.op, data, code=INPUT_INVALID,
-                                         reason=f"research scratch storage refused: {exc}"))
+                                         reason=_scratch_reason(exc)))
             except (TypeError, ValueError, OverflowError) as exc:
                 code = LEDGER_BROKEN if data.op in ("echa_verify_ledger", "echa_evaluate_claims") else INPUT_INVALID
                 return Result.ok(_answer(data.op, data, code=code, reason=f"the research input does not read: {exc}"))
