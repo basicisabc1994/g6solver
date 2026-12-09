@@ -1,5 +1,12 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Approval settlement compares bodies and restores a session pair whole or keeps it whole."""
+"""Approval settlement compares bodies and restores a session pair whole or keeps it whole.
+
+LEAD NOTE 2026-12-09 (w4c fu3 r2, ruling 1): five cases are PRESERVATION CONTROLS, not repair evidence; they
+pass at the base (a2c181e1) by design: test_same_id_same_body_keeps_reserved_position,
+test_clean_refusal_restores_exact_prior_pair[absent, index_only, both] and
+test_held_accounting_keeps_exact_reserved_pair[both]. The repair's evidence is the other fourteen cases, which
+fail at the base.
+"""
 import os
 from pathlib import Path
 
