@@ -54,6 +54,8 @@ def test_each_new_open_recovery_cut(tmp_path, monkeypatch, mode, fault):
         originals = {name: getattr(Path, name) for name in ("read_bytes", "write_bytes", "replace", "unlink")}
         original_atomic, original_fsync = qt._atomic_slot_file, os.fsync
         fired = False
+        # LEAD NOTE 2026-12-09 (w2b fu3 r1, ruling C): fallback mode arms one transient primary restoration failure.
+        transient = mode == "fallback"
 
         def point(label):
             nonlocal fired
@@ -71,8 +73,14 @@ def test_each_new_open_recovery_cut(tmp_path, monkeypatch, mode, fault):
         def wrap(name):
             def operation(path, *args, **kwargs):
                 def action():
-                    if mode == "fallback" and name == "replace" and path.name == qt.SLOTS + ".restore":
-                        raise OSError("exercise recovery direct-write fallback")
+                    nonlocal transient
+                    # LEAD NOTE 2026-12-09 (w2b fu3 r1, ruling C): the envelope can no longer replace the primary;
+                    # fail the primary's first fsynced restoration (question_slots.json.tmp -> question_slots.json)
+                    # once instead, armed only while that temporary holds the exact prior bytes.
+                    if (transient and name == "replace" and path.name == qt.SLOTS + ".tmp"
+                            and Path(args[0]).name == qt.SLOTS and originals["read_bytes"](path) == previous):
+                        transient = False
+                        raise OSError("transient primary restoration failure")
                     return originals[name](path, *args, **kwargs)
                 return invoke(name + " " + path.name, action)
             return operation
@@ -84,7 +92,13 @@ def test_each_new_open_recovery_cut(tmp_path, monkeypatch, mode, fault):
                 invoke("atomic " + path.name, lambda: original_atomic(path, data)))
             instrumentation.setattr(os, "fsync", lambda fd: invoke("fsync", lambda: original_fsync(fd)))
             try:
-                qt.used(folder)
+                opened = [qt.used(folder)]
+                if mode == "fallback":
+                    # LEAD NOTE 2026-12-09 (w2b fu3 r1, ruling C): the retry control. The next open retries the
+                    # restoration inside the same instrumentation, so its I/O is enumerated and cut, too.
+                    opened.append(qt.used(folder))
+                    if cut is None:
+                        assert not transient and opened == [qt.MAX_QUESTIONS, 1]
             except (OSError, ProcessCrash):
                 if cut is None:
                     raise
@@ -92,6 +106,12 @@ def test_each_new_open_recovery_cut(tmp_path, monkeypatch, mode, fault):
 
     baseline, _ = seed("baseline")
     operations, _ = recover(baseline, None)
+    if mode == "fallback":
+        # LEAD NOTE 2026-12-09 (w2b fu3 r1, ruling C): the first primary restoration replace fails (no "after"),
+        # the retry's completes.
+        assert [label for label in operations if label.endswith(" replace " + qt.SLOTS + ".tmp")] == [
+            "before replace " + qt.SLOTS + ".tmp", "before replace " + qt.SLOTS + ".tmp",
+            "after replace " + qt.SLOTS + ".tmp"]
     for index, label in enumerate(operations):
         folder, slot = seed("cut" + str(index))
         trace, fired = recover(folder, index)
@@ -159,6 +179,11 @@ def test_recovered_request_cannot_refund_next_workers_or_restore_consumed_pendin
     # LEAD NOTE 2026-12-09 (w2b fu2 r3, ruling 1): replaces the ordinal-3 send and fourth-send cap
     # assertions. A new attempt cannot overwrite another owner's retained intent: it is refused as
     # unavailable at the used ordinal, with unchanged evidence and no new transport call.
-    assert send(sink[0], tmp_path) == qt.Dispatch(status="unavailable", ordinal=2)
+    # LEAD NOTE 2026-12-09 (w2b fu3 r1, ruling D): the triggering intent and backup are a replayed earlier
+    # attempt's (a foreign owner to the current state), not an owned artifact at the cap: the refusal names
+    # question_recovery_refused, sends nothing and records no new event.
+    rows = len(sink[1])
+    assert send(sink[0], tmp_path) == qt.Dispatch(status="unavailable", ordinal=2, result="question_recovery_refused")
+    assert len(sink[1]) == rows
     assert evidence() == replayed
     assert len(respondent.calls) == 1

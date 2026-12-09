@@ -17,6 +17,26 @@ def send(boundary, folder):
     return qt.dispatch(boundary, folder, "question", candidate_event=H, pre_checkpoint_sha256=H)
 
 
+class RestorationStream:
+    """LEAD NOTE 2026-12-09 (w2b fu3 r1, ruling C): the direct-fallback write of used=1 is gone; restoring
+    used=1 now faults the primary's restoration temporary stream (question_slots.json.tmp) instead."""
+
+    def __init__(self, stream, fault):
+        self.stream, self.fault = stream, fault
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return self.stream.__exit__(*exc)
+
+    def write(self, data):
+        return self.fault(self.stream, bytes(data))
+
+    def __getattr__(self, name):
+        return getattr(self.stream, name)
+
+
 def test_partial_recovery_copy_does_not_destroy_the_previous_ledger(tmp_path, sink, monkeypatch):
     slot = tmp_path / qt.SLOTS
     restore = slot.with_name(slot.name + ".restore")
@@ -69,7 +89,7 @@ def test_stale_restore_does_not_erase_a_real_answer_checkpoint(tmp_path, sink, m
     """An earlier accepted dispatch can publish after a second dispatch's failed rollback."""
     boundary, rows = sink
     slot = tmp_path / qt.SLOTS
-    restore = slot.with_name(slot.name + ".restore")
+    # LEAD NOTE 2026-12-09 (w2b fu3 r1, ruling C): the .restore path is no longer faulted here (see fail_replace).
     entered, release = threading.Event(), threading.Event()
     results, errors = [], []
     # Ordinary fixture-owned directory avoids Windows sandbox private-directory ACLs.
@@ -82,7 +102,8 @@ def test_stale_restore_does_not_erase_a_real_answer_checkpoint(tmp_path, sink, m
             return qt.Reply("answered", b"a real inert answer")
 
     qt.mount(SlowAnswer())
-    original_event, original_write, original_replace = session_frame.write, Path.write_bytes, Path.replace
+    original_event, original_open, original_replace = session_frame.write, Path.open, Path.replace
+    temporary = slot.with_name(slot.name + ".tmp")
     refusing = False
 
     def fail_dispatch(boundary, kind, data, **kwargs):
@@ -91,16 +112,22 @@ def test_stale_restore_does_not_erase_a_real_answer_checkpoint(tmp_path, sink, m
         return original_event(boundary, kind, data, **kwargs)
 
     def fail_replace(path, target):
-        if path == restore:
+        # LEAD NOTE 2026-12-09 (w2b fu3 r1, ruling C): the envelope cannot replace the primary; fault the
+        # primary's fsynced restoration replace (question_slots.json.tmp -> question_slots.json) of used=1.
+        if path == temporary and Path(target) == slot and json.loads(path.read_bytes()).get("used") == 1:
             raise OSError(5, "injected replacement failure")
         return original_replace(path, target)
 
-    def fail_fallback(path, data):
+    def partial(stream, data):
         # The new reservation is allowed. Only recovery of used=1 fails.
-        if refusing and path == slot and json.loads(data).get("used") == 1:
-            original_write(path, data[:3])
-            raise OSError(28, "injected partial fallback")
-        return original_write(path, data)
+        if refusing and json.loads(data).get("used") == 1:
+            return stream.write(data[:3])
+        return stream.write(data)
+
+    def fail_fallback(path, mode="r", *args, **kwargs):
+        # LEAD NOTE 2026-12-09 (w2b fu3 r1, ruling C): short write on the restoration temporary stream.
+        stream = original_open(path, mode, *args, **kwargs)
+        return RestorationStream(stream, partial) if path == temporary and "w" in mode else stream
 
     def first():
         try:
@@ -111,7 +138,7 @@ def test_stale_restore_does_not_erase_a_real_answer_checkpoint(tmp_path, sink, m
     worker = threading.Thread(target=first)
     monkeypatch.setattr(session_frame, "write", fail_dispatch)
     monkeypatch.setattr(Path, "replace", fail_replace)
-    monkeypatch.setattr(Path, "write_bytes", fail_fallback)
+    monkeypatch.setattr(Path, "open", fail_fallback)  # LEAD NOTE 2026-12-09 (w2b fu3 r1, ruling C).
     try:
         worker.start()
         assert entered.wait(2)
@@ -142,8 +169,9 @@ def test_status_recovery_cannot_roll_back_a_newer_sent_slot(tmp_path, sink, monk
     restore = slot.with_name(slot.name + ".restore")
     respondent = Respondent(*(qt.Reply("not_stated") for _ in range(8)))
     qt.mount(respondent)
-    original_event, original_write, original_replace, original_read = (
-        session_frame.write, Path.write_bytes, Path.replace, Path.read_bytes)
+    original_event, original_open, original_replace, original_read = (
+        session_frame.write, Path.open, Path.replace, Path.read_bytes)
+    temporary = slot.with_name(slot.name + ".tmp")  # LEAD NOTE 2026-12-09 (w2b fu3 r1, ruling C).
     progressed, release = threading.Event(), threading.Event()
     observations, errors = [], []
 
@@ -172,20 +200,27 @@ def test_status_recovery_cannot_roll_back_a_newer_sent_slot(tmp_path, sink, monk
             return original_event(boundary, kind, data, **kwargs)
 
         def fail_replace(path, target):
-            if path == restore:
+            # LEAD NOTE 2026-12-09 (w2b fu3 r1, ruling C): the envelope cannot replace the primary; fault the
+            # primary's fsynced restoration replace (question_slots.json.tmp -> question_slots.json) of used=1.
+            if path == temporary and Path(target) == slot and json.loads(original_read(path))["used"] == 1:
                 raise OSError(5, "injected replacement failure")
             return original_replace(path, target)
 
-        def fail_fallback(path, data):
-            if path == slot and json.loads(data)["used"] == 1:
+        def failure(stream, data):
+            if json.loads(data)["used"] == 1:
                 raise OSError(28, "injected fallback failure")
-            return original_write(path, data)
+            return stream.write(data)
+
+        def fail_fallback(path, mode="r", *args, **kwargs):
+            # LEAD NOTE 2026-12-09 (w2b fu3 r1, ruling C): failure on the restoration temporary stream.
+            stream = original_open(path, mode, *args, **kwargs)
+            return RestorationStream(stream, failure) if path == temporary and "w" in mode else stream
 
         # Leave the crash-recoverable state through the real failed dispatch path.
         with monkeypatch.context() as faults:
             faults.setattr(session_frame, "write", fail_dispatch)
             faults.setattr(Path, "replace", fail_replace)
-            faults.setattr(Path, "write_bytes", fail_fallback)
+            faults.setattr(Path, "open", fail_fallback)  # LEAD NOTE 2026-12-09 (w2b fu3 r1, ruling C).
             with pytest.raises(OSError):
                 send(boundary, tmp_path)
 

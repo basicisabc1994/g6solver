@@ -3,6 +3,7 @@
 """Repair 2: sendable Stop decisions, review-owned differences, and bounded transport waits."""
 from __future__ import annotations
 
+import hashlib  # LEAD NOTE 2026-12-09 (w2b fu3 r1, ruling B): derives the expected record_id.
 import json
 import threading
 import time
@@ -152,4 +153,5 @@ def test_hanging_transport_times_out_and_releases_the_real_stop_lock(rig, monkey
     # A late worker reply cannot publish an answer or change the slot ledger.
     assert not worker.is_alive() and not (rig.session / qt.ANSWERS).exists()
     assert len(of(events(rig.frame), "question_received")) == 1
-    assert json.loads((rig.session / qt.SLOTS).read_bytes()) == {"used": 1}
+    # LEAD NOTE 2026-12-09 (w2b fu3 r1, ruling B): record_id is the SHA-256 of the initial (absent, so empty) primary bytes.
+    assert json.loads((rig.session / qt.SLOTS).read_bytes()) == {"used": 1, "record_id": hashlib.sha256(b"").hexdigest()}

@@ -34,6 +34,8 @@ def test_each_recovery_io_cut_reopens_exact_prior_bytes(tmp_path, monkeypatch, m
         originals = {name: getattr(Path, name) for name in ("read_bytes", "write_bytes", "replace", "unlink")}
         original_atomic, original_fsync = qt._atomic_slot_file, os.fsync
         fired = False
+        # LEAD NOTE 2026-12-09 (w2b fu3 r1, ruling C): fallback mode arms one transient primary restoration failure.
+        transient = mode == "fallback"
 
         def point(label):
             nonlocal fired
@@ -51,8 +53,14 @@ def test_each_recovery_io_cut_reopens_exact_prior_bytes(tmp_path, monkeypatch, m
         def wrap(name):
             def operation(path, *args, **kwargs):
                 def action():
-                    if mode == "fallback" and name == "replace" and path.name == qt.SLOTS + ".restore":
-                        raise OSError("injected rename refusal to exercise the direct-write fallback")
+                    nonlocal transient
+                    # LEAD NOTE 2026-12-09 (w2b fu3 r1, ruling C): the envelope can no longer replace the primary;
+                    # fail the primary's first fsynced restoration (question_slots.json.tmp -> question_slots.json)
+                    # once instead, armed only while that temporary holds the exact prior bytes.
+                    if (transient and name == "replace" and path.name == qt.SLOTS + ".tmp"
+                            and Path(args[0]).name == qt.SLOTS and originals["read_bytes"](path) == previous):
+                        transient = False
+                        raise OSError("transient primary restoration failure")
                     return originals[name](path, *args, **kwargs)
                 return invoke(name + " " + path.name, action)
             return operation
@@ -64,7 +72,16 @@ def test_each_recovery_io_cut_reopens_exact_prior_bytes(tmp_path, monkeypatch, m
                 invoke("atomic " + path.name, lambda: original_atomic(path, data)))
             instrumentation.setattr(os, "fsync", lambda fd: invoke("fsync", lambda: original_fsync(fd)))
             try:
-                qt._restore_slots(slot, previous)
+                try:
+                    qt._restore_slots(slot, previous)
+                except OSError as error:
+                    # LEAD NOTE 2026-12-09 (w2b fu3 r1, ruling C): the retry control. Only the armed transient
+                    # failure is retried, inside the same instrumentation, so the retry's I/O is cut, too.
+                    if error.args != ("transient primary restoration failure",):
+                        raise
+                    qt._restore_slots(slot, previous)
+                if cut is None:
+                    assert not transient
             except (OSError, ProcessCrash):
                 if cut is None:
                     raise
@@ -72,6 +89,12 @@ def test_each_recovery_io_cut_reopens_exact_prior_bytes(tmp_path, monkeypatch, m
 
     _, baseline = seed("baseline")
     operations, _ = recover(baseline, None)
+    if mode == "fallback":
+        # LEAD NOTE 2026-12-09 (w2b fu3 r1, ruling C): the first primary restoration replace fails (no "after"),
+        # the retry's completes.
+        assert [label for label in operations if label.endswith(" replace " + qt.SLOTS + ".tmp")] == [
+            "before replace " + qt.SLOTS + ".tmp", "before replace " + qt.SLOTS + ".tmp",
+            "after replace " + qt.SLOTS + ".tmp"]
     for index, expected_operation in enumerate(operations):
         folder, slot = seed("cut" + str(index))
         trace, fired = recover(slot, index)

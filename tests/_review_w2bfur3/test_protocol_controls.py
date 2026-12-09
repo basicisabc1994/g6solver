@@ -1,4 +1,5 @@
 """Negative controls for marker binding, atomic backups, and worker outcomes."""
+import hashlib  # LEAD NOTE 2026-12-09 (w2b fu3 r1, ruling B): derives the expected record_id.
 import json
 import threading
 from pathlib import Path
@@ -81,7 +82,16 @@ def test_malformed_recovery_metadata_never_admits_a_send(tmp_path, sink, metadat
     respondent = Respondent(qt.Reply("not_stated"))
     qt.mount(respondent)
     assert qt.used(tmp_path) == qt.MAX_QUESTIONS
-    assert send(sink[0], tmp_path).status == "cap_refused"
+    # LEAD NOTE 2026-12-09 (w2b fu3 r1, ruling D): every parameter overwrites the metadata with malformed or
+    # unowned bytes (unreadable, non-object, owner-less or wrong-typed), so the evidence set is refused before
+    # dispatch: unavailable with question_recovery_refused, nothing sent, no event, every artifact unchanged.
+    evidence = {p.name: p.read_bytes() for p in tmp_path.iterdir() if p.name.startswith(qt.SLOTS)}
+    rows = len(sink[1])
+    result = send(sink[0], tmp_path)
+    assert result.status == "unavailable" and result.result == "question_recovery_refused"
+    assert len(sink[1]) == rows
+    assert {p.name: p.read_bytes() for p in tmp_path.iterdir() if p.name.startswith(qt.SLOTS)} == evidence
+    assert qt.used(tmp_path) == qt.MAX_QUESTIONS
     assert not respondent.calls
     assert slot.read_bytes() == b'{"used":'
 
@@ -95,8 +105,14 @@ def test_missing_recovery_record_never_admits_a_send(tmp_path, sink):
         qt._prepare_slots(slot, OLD)
         slot.write_bytes(b'{"used":')
     slot.with_name(slot.name + ".restore.state").unlink()
+    # LEAD NOTE 2026-12-09 (w2b fu3 r1, ruling A): the missing marker still refuses and keeps the exact raw
+    # envelope; its payload is decoded directly (owned_by refuses the incomplete set) and owned by this ledger.
+    envelope = slot.with_name(slot.name + ".restore").read_bytes()
     assert qt.used(tmp_path) == qt.MAX_QUESTIONS
-    assert slot.with_name(slot.name + ".restore").read_bytes() == OLD
+    assert slot.with_name(slot.name + ".restore").read_bytes() == envelope
+    assert bytes.fromhex(json.loads(envelope)["payload"]) == OLD
+    state = json.loads(slot.with_name(slot.name + ".state").read_bytes())
+    assert (json.loads(envelope)["owner"], json.loads(envelope)["ledger_id"]) == (state["owner"], state["ledger_id"])
 
 
 @pytest.mark.parametrize("primary, expected", [(b'{"used": 2}', 2), (b'{"used":', 3)])
@@ -180,6 +196,7 @@ def test_started_worker_spends_slot_and_is_never_cancelled(tmp_path, sink, monke
         assert result.result == "error" and qt.used(tmp_path) == 1
         assert len([r for r in sink[1] if r.kind == "question_received"]) == 1
         assert not [r for r in sink[1] if r.kind == "question_dispatch_cancelled"]
-        assert json.loads((tmp_path / qt.SLOTS).read_bytes()) == {"used": 1}
+        # LEAD NOTE 2026-12-09 (w2b fu3 r1, ruling B): record_id is the SHA-256 of the initial (absent, so empty) primary bytes.
+        assert json.loads((tmp_path / qt.SLOTS).read_bytes()) == {"used": 1, "record_id": hashlib.sha256(b"").hexdigest()}
     finally:
         release.set()

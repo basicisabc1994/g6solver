@@ -23,18 +23,39 @@ def send(boundary, folder):
 def failed_rollback(folder, boundary, monkeypatch):
     """Leave the real recovery copy after both replacement and fallback fail."""
     slot = folder / qt.SLOTS
-    original_replace, original_write, original_event = Path.replace, Path.write_bytes, session_frame.write
+    original_replace, original_open, original_event = Path.replace, Path.open, session_frame.write
+    temporary = slot.with_name(slot.name + ".tmp")
 
     def replace(path, target):
-        if path.name == qt.SLOTS + ".restore":
+        # LEAD NOTE 2026-12-09 (w2b fu3 r1, ruling C): the envelope cannot replace the primary; fault the
+        # primary's fsynced restoration replace (question_slots.json.tmp -> question_slots.json) of used=1.
+        if path == temporary and Path(target) == slot and json.loads(path.read_bytes())["used"] == 1:
             raise OSError("injected replacement failure")
         return original_replace(path, target)
 
-    def write(path, data):
-        if path == slot and json.loads(data)["used"] == 1:
-            original_write(path, data[:3])
-            raise OSError("injected partial rollback")
-        return original_write(path, data)
+    class PartialStream:
+        def __init__(self, stream):
+            self.stream = stream
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return self.stream.__exit__(*exc)
+
+        def write(self, data):
+            if json.loads(data)["used"] == 1:
+                return self.stream.write(bytes(data)[:3])
+            return self.stream.write(data)
+
+        def __getattr__(self, name):
+            return getattr(self.stream, name)
+
+    def write(path, mode="r", *args, **kwargs):
+        # LEAD NOTE 2026-12-09 (w2b fu3 r1, ruling C): the direct-fallback partial write is gone; the
+        # restoration of used=1 is now a short write on the primary's restoration temporary stream.
+        stream = original_open(path, mode, *args, **kwargs)
+        return PartialStream(stream) if path == temporary and "w" in mode else stream
 
     def event(boundary, kind, data, **kw):
         if kind == "question_dispatched":
@@ -43,7 +64,7 @@ def failed_rollback(folder, boundary, monkeypatch):
 
     with monkeypatch.context() as faults:
         faults.setattr(Path, "replace", replace)
-        faults.setattr(Path, "write_bytes", write)
+        faults.setattr(Path, "open", write)  # LEAD NOTE 2026-12-09 (w2b fu3 r1, ruling C): see write above.
         faults.setattr(session_frame, "write", event)
         with pytest.raises(OSError):
             send(boundary, folder)

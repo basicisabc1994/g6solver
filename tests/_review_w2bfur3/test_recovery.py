@@ -33,8 +33,13 @@ def test_recovery_remains_reopenable_after_backup_replaces_primary(tmp_path, sin
 
     def replace(path, target):
         nonlocal restored
+        # LEAD NOTE 2026-12-09 (w2b fu3 r1, ruling C): the envelope cannot replace the primary; cut immediately
+        # after the primary's fsynced restoration (question_slots.json.tmp -> question_slots.json) has replaced
+        # the primary with the prior bytes, before its completed state is written.
+        restoring = (path == slot.with_name(slot.name + ".tmp") and Path(target) == slot
+                     and path.read_bytes() == previous)
         result = original_replace(path, target)
-        if path == restore:
+        if restoring:
             restored = True
             if fault == "crash":
                 raise ProcessCrash("power lost after recovery rename, before completion marker")
@@ -63,6 +68,12 @@ def test_recovery_remains_reopenable_after_backup_replaces_primary(tmp_path, sin
                 except OSError:
                     pass
         assert restored and slot.read_bytes() == previous
+        # LEAD NOTE 2026-12-09 (w2b fu3 r1, ruling C): the owned backup envelope survives that cut (decoded and
+        # bound to this session's own intent, as in ruling A).
+        envelope = json.loads(restore.read_bytes())
+        own = json.loads(slot.with_name(slot.name + ".intent").read_bytes())
+        assert bytes.fromhex(envelope["payload"]) == previous
+        assert (envelope["owner"], envelope["ledger_id"]) == (own["owner"], own["ledger_id"])
         observations = [qt.used(tmp_path) for _ in range(3)]
         assert observations == [1, 1, 1], f"intact restored ledger is permanently refused: {observations}"
         assert qt.checkpoint(sink[0], tmp_path, H) == "changed"

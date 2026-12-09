@@ -203,6 +203,7 @@ def test_reply_racing_a_timed_out_join_never_publishes(tmp_path, sink, monkeypat
         (received,) = [r for r in sink[1] if r.kind == "question_received"]
         assert received.data["seconds"] == 0.051
         assert not (tmp_path / qt.ANSWERS).exists()
-        assert json.loads((tmp_path / qt.SLOTS).read_bytes()) == {"used": 1}
+        # LEAD NOTE 2026-12-09 (w2b fu3 r1, ruling B): record_id is the SHA-256 of the initial (absent, so empty) primary bytes.
+        assert json.loads((tmp_path / qt.SLOTS).read_bytes()) == {"used": 1, "record_id": hashlib.sha256(b"").hexdigest()}
     finally:
         release.set()

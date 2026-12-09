@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # ruff: noqa: F811
 """Follow-up repair 1: failed startup retains generation-bound rollback ownership."""
+import hashlib  # LEAD NOTE 2026-12-09 (w2b fu3 r1, ruling B): derives the expected record_id.
 import json
 import threading
 from pathlib import Path
@@ -59,14 +60,18 @@ def test_failed_start_marker_fault_preserves_rollback(tmp_path, sink, monkeypatc
         faults.setattr(Path, "open", open_file)
         with pytest.raises(fault):
             send(sink[0], tmp_path)
-        assert restore.read_bytes() == OLD
+        # LEAD NOTE 2026-12-09 (w2b fu3 r1, ruling A): decode the owned envelope (same exact OLD bytes) and bind it to this session's intent.
+        assert bytes.fromhex(json.loads(restore.read_bytes())["payload"]) == OLD
+        assert (json.loads(restore.read_bytes())["owner"], json.loads(restore.read_bytes())["ledger_id"]) == (json.loads(slot.with_name(slot.name + ".intent").read_bytes())["owner"], json.loads(slot.with_name(slot.name + ".intent").read_bytes())["ledger_id"])
         if hold_marker:
             for _ in range(2):
                 try:
                     assert qt.used(tmp_path) == 3  # Unpublishable recovery fails closed.
                 except ProcessCrash:
                     assert fault is ProcessCrash
-                assert restore.read_bytes() == OLD, "backup consumed before durable rollback marker"
+                # LEAD NOTE 2026-12-09 (w2b fu3 r1, ruling A): decode the owned envelope and bind it to this session's intent.
+                assert bytes.fromhex(json.loads(restore.read_bytes())["payload"]) == OLD, "backup consumed before durable rollback marker"
+                assert (json.loads(restore.read_bytes())["owner"], json.loads(restore.read_bytes())["ledger_id"]) == (json.loads(slot.with_name(slot.name + ".intent").read_bytes())["owner"], json.loads(slot.with_name(slot.name + ".intent").read_bytes())["ledger_id"])
     assert failed_start == 1 and marker_failures >= 1
     assert [qt.used(tmp_path) for _ in range(3)] == [1, 1, 1]
     assert slot.read_bytes() == OLD
@@ -121,7 +126,9 @@ def test_started_worker_cleanup_error_keeps_spent_slot(tmp_path, sink, monkeypat
     assert started.wait(3) and len(respondent.calls) == 1
     assert [qt.used(tmp_path) for _ in range(3)] == [2, 2, 2]
     ledger = json.loads(slot.read_bytes())
-    assert ledger == {"used": 2, "pending": {"answer_event": "9" * 64, "pre": "8" * 64}, "extra": [7]}
+    # LEAD NOTE 2026-12-09 (w2b fu3 r1, ruling B): record_id is the SHA-256 of the initial legacy primary bytes.
+    assert ledger == {"used": 2, "pending": {"answer_event": "9" * 64, "pre": "8" * 64}, "extra": [7],
+                      "record_id": hashlib.sha256(OLD).hexdigest()}
     assert not [row for row in sink[1] if row.kind == "question_dispatch_cancelled"]
 
 

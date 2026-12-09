@@ -192,10 +192,21 @@ def test_legacy_crash_evidence_requires_operator(tmp_path, sink, kind):
     qt.mount(Respondent(qt.Reply("not_stated")))
     for _ in range(3):
         assert qt.checkpoint(sink[0], tmp_path, H) == REFUSED
-        assert send(sink[0], tmp_path).status == "unavailable"
+        # LEAD NOTE 2026-12-09 (w2b fu3 r1, ruling C, report path): the runtime reply itself carries the stable
+        # refusal code besides status "unavailable", so the contract text is not the only evidence.
+        reply = send(sink[0], tmp_path)
+        assert reply.status == "unavailable"
+        assert reply.result == REFUSED
         assert evidence(tmp_path) == before and not sink[1]
-    report = Path(".build/report.md").read_text(encoding="utf-8")
-    assert any(line.startswith("RELEASE LIMIT LINE:") and REFUSED in line for line in report.splitlines())
+    # LEAD NOTE 2026-12-09 (w2b fu3 r1, ruling C, report path): read the committed control contract through this
+    # file's location (not the untracked, cwd-relative .build/report.md) and assert dd54eff4's exact operator sentence.
+    contract = (Path(__file__).resolve().parents[2] / "docs" / "product_global_specs"
+                / "w2_control_contract.md").read_text(encoding="utf-8")
+    assert ("Recovery checks every artifact's attempt owner and ledger identity together; "
+            "`question_recovery_refused` retains unknown or legacy crash evidence without sending or writing "
+            "events, and requires the operator to archive the session, reconcile the primary and backups while "
+            "preserving spent slots, then remove only the reconciled recovery sidecars before retrying."
+            ) in contract.splitlines()
 
 
 @pytest.mark.parametrize("cut", ["marker_only", "backup_published", "mid_write", "restored", "backup_removed"])

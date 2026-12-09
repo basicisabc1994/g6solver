@@ -137,11 +137,18 @@ def test_cancellation_retries_with_one_request_identity(tmp_path, sink, monkeypa
     receipts, attempts = {}, []
     failing = True
 
+    # LEAD NOTE 2026-12-09 (w2b fu3 r1, ruling A): the backup is an owned envelope; return its decoded payload
+    # after checking its owner and ledger identity match this session's own intent.
+    def own_backup():
+        envelope, own = json.loads(backup.read_bytes()), json.loads(intent.read_bytes())
+        assert (envelope["owner"], envelope["ledger_id"]) == (own["owner"], own["ledger_id"])
+        return bytes.fromhex(envelope["payload"])
+
     def publish(boundary, kind, data, **kwargs):
         if kind != "question_dispatch_cancelled":
             return event(boundary, kind, data, **kwargs)
         assert slot.read_bytes() == OLD, "restore must precede cancellation"
-        assert intent.exists() and backup.read_bytes() == OLD
+        assert intent.exists() and own_backup() == OLD
         identity = kwargs.get("occurrence_id")
         assert identity, "cancellation retries need a stable request identity"
         attempts.append(identity)
@@ -166,13 +173,13 @@ def test_cancellation_retries_with_one_request_identity(tmp_path, sink, monkeypa
         failures.setattr(threading.Thread, "start", start)
         with pytest.raises((OSError, ProcessCrash)):
             send(sink[0], tmp_path)
-    assert intent.exists() and backup.read_bytes() == OLD
+    assert intent.exists() and own_backup() == OLD
     for _ in range(2):
         try:
             qt.used(tmp_path)
         except ProcessCrash:
             pass
-        assert intent.exists() and backup.read_bytes() == OLD
+        assert intent.exists() and own_backup() == OLD
     failing = False
     assert [qt.used(tmp_path) for _ in range(3)] == [1, 1, 1]
     assert len(set(attempts)) == 1 and len(attempts) >= 2
@@ -479,6 +486,8 @@ def test_every_start_protocol_write_cut_recovers(tmp_path, monkeypatch, mode, fa
         operations, advances, descriptors = [], set(), {}
         fired = start_failed = False
         advancing = ""
+        # LEAD NOTE 2026-12-09 (w2b fu3 r1, ruling C): fallback mode arms one transient primary restoration failure.
+        transient = mode == "fallback"
 
         def point(label):
             nonlocal fired
@@ -533,8 +542,14 @@ def test_every_start_protocol_write_cut_recovers(tmp_path, monkeypatch, mode, fa
                 return original_replace(path, target)
 
             def action():
-                if mode == "fallback" and path == slot.with_name(slot.name + ".restore"):
-                    raise OSError("exercise terminal direct-write fallback")
+                nonlocal transient
+                # LEAD NOTE 2026-12-09 (w2b fu3 r1, ruling C): the envelope can no longer replace the primary;
+                # fail the primary's first fsynced restoration (question_slots.json.tmp -> question_slots.json,
+                # armed only while that temporary holds the exact prior bytes) once, instead.
+                if (transient and path == slot.with_name(slot.name + ".tmp") and Path(target) == slot
+                        and path.read_bytes() == OLD):
+                    transient = False
+                    raise OSError("transient primary restoration failure")
                 return original_replace(path, target)
 
             return invoke("replace " + path.name + " -> " + Path(target).name, action)
@@ -552,7 +567,12 @@ def test_every_start_protocol_write_cut_recovers(tmp_path, monkeypatch, mode, fa
         def publish(boundary, kind, data, **kwargs):
             if kind == "question_dispatch_cancelled":
                 assert not slot.exists() if mode == "absent" else slot.read_bytes() == OLD
-                assert slot.with_name(slot.name + ".restore").read_bytes() == (b"" if mode == "absent" else OLD)
+                # LEAD NOTE 2026-12-09 (w2b fu3 r1, ruling A): decode the owned envelope at the cancellation append
+                # and bind it to this session's intent; exact-primary and step==restored controls are kept.
+                envelope = json.loads(slot.with_name(slot.name + ".restore").read_bytes())
+                own = json.loads(slot.with_name(slot.name + ".intent").read_bytes())
+                assert bytes.fromhex(envelope["payload"]) == (b"" if mode == "absent" else OLD)
+                assert (envelope["owner"], envelope["ledger_id"]) == (own["owner"], own["ledger_id"])
                 assert json.loads(slot.with_name(slot.name + ".intent").read_bytes())["step"] == "restored"
             return invoke("event " + kind, lambda: original_event(boundary, kind, data, **kwargs))
 
@@ -587,9 +607,21 @@ def test_every_start_protocol_write_cut_recovers(tmp_path, monkeypatch, mode, fa
             try:
                 result = send(boundary, folder)
                 assert result.status == "unavailable"
-            except (OSError, ProcessCrash):
-                if cut is None:
+            except (OSError, ProcessCrash) as error:
+                # LEAD NOTE 2026-12-09 (w2b fu3 r1, ruling C): only the armed transient failure may surface uncut.
+                if cut is None and error.args != ("transient primary restoration failure",):
                     raise
+            if mode == "fallback" and not (fired and fault is ProcessCrash):
+                # LEAD NOTE 2026-12-09 (w2b fu3 r1, ruling C): the retry control. The next open retries the
+                # restoration inside the same instrumentation, so its writes are enumerated and cut, too.
+                try:
+                    retried = qt.used(folder)
+                except (OSError, ProcessCrash):
+                    if cut is None:
+                        raise
+                else:
+                    if cut is None:
+                        assert not transient and retried == 1
 
         if cut is None:
             assert start_failed and not fired
@@ -628,7 +660,11 @@ def test_every_start_protocol_write_cut_recovers(tmp_path, monkeypatch, mode, fa
         assert ("before", step, "write " + qt.SLOTS + ".intent.tmp") in operations
         assert ("after", step, "replace " + qt.SLOTS + ".intent.tmp -> " + qt.SLOTS + ".intent") in operations
     if mode == "fallback":
-        assert "open " + qt.SLOTS + " r+b" in labels
+        # LEAD NOTE 2026-12-09 (w2b fu3 r1, ruling C): replaces the removed direct-write fallback's
+        # `open question_slots.json r+b` control: the first primary restoration replace fails (no "after")
+        # and the retry's restoration completes before the terminal restoration.
+        restoring = [phase for phase, _, label in operations if label == "replace " + qt.SLOTS + ".tmp -> " + qt.SLOTS]
+        assert restoring == ["before", "before", "after", "before", "after"]
     covered = set()
     for index, label in enumerate(operations):
         trace, _ = exercise("cut" + str(index), index)

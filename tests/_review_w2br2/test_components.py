@@ -158,7 +158,8 @@ def test_hanging_dispatch_waits_full_deadline_releases_real_lock_and_publishes_n
     held = (tmp_path / qt.SLOTS).read_bytes()
     events = list(sink[1])
     time.sleep(0.03)
-    assert json.loads(held) == {"used": 1}
+    # LEAD NOTE 2026-12-09 (w2b fu3 r1, ruling B): record_id is the SHA-256 of the initial (absent, so empty) primary bytes.
+    assert json.loads(held) == {"used": 1, "record_id": hashlib.sha256(b"").hexdigest()}
     assert (tmp_path / qt.SLOTS).read_bytes() == held
     assert sink[1] == events
     assert not (tmp_path / qt.ANSWERS).exists()

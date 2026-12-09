@@ -1,4 +1,5 @@
 """Startup ownership, request publication and correction recovery, on archived production."""
+import hashlib  # LEAD NOTE 2026-12-09 (w2b fu3 r1, ruling B): derives the expected record_id.
 import json
 import threading
 from pathlib import Path
@@ -70,6 +71,9 @@ def test_cleanup_fault_is_armed_at_the_right_phase(tmp_path, sink, monkeypatch, 
         assert [qt.used(tmp_path) for _ in range(3)] == [2, 2, 2]
         ledger = json.loads(OLD)
         ledger["used"] = 2
+        # LEAD NOTE 2026-12-09 (w2b fu3 r1, ruling B): the primary also records its record_id, the SHA-256 of
+        # the initial legacy primary bytes; every original key and value is kept.
+        ledger["record_id"] = hashlib.sha256(OLD).hexdigest()
         assert json.loads(slot.read_bytes()) == ledger
         assert not [r for r in sink[1] if r.kind == "question_dispatch_cancelled"]
 
@@ -127,7 +131,12 @@ def test_failed_start_request_publication_cut_recovers(tmp_path, sink, monkeypat
     assert fired, "cut point never reached: " + cut
     assert failed_start and not respondent.calls
     assert not [r for r in sink[1] if r.kind == "question_received"]
-    assert slot.with_name(slot.name + ".restore").read_bytes() == OLD
+    # LEAD NOTE 2026-12-09 (w2b fu3 r1, ruling A): the backup is an owned envelope; its decoded payload is
+    # the same exact OLD bytes, bound to this session's own intent owner and ledger identity.
+    envelope = json.loads(slot.with_name(slot.name + ".restore").read_bytes())
+    own = json.loads(slot.with_name(slot.name + ".intent").read_bytes())
+    assert bytes.fromhex(envelope["payload"]) == OLD
+    assert (envelope["owner"], envelope["ledger_id"]) == (own["owner"], own["ledger_id"])
     observations = [qt.used(tmp_path) for _ in range(3)]
     assert observations == [1, 1, 1] and slot.read_bytes() == OLD, observations
     assert len([r for r in sink[1] if r.kind == "question_dispatch_cancelled"]) == 1

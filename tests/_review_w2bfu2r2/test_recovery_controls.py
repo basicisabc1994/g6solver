@@ -50,7 +50,12 @@ def test_repeated_lost_cancellation_ack_is_idempotent(tmp_path, real_boundary, m
             else:
                 assert qt.used(tmp_path) == qt.MAX_QUESTIONS
             assert slot.read_bytes() == OLD
-            assert slot.with_name(slot.name + ".restore").read_bytes() == OLD
+            # LEAD NOTE 2026-12-09 (w2b fu3 r1, ruling A): the backup is an owned envelope; its decoded
+            # payload is the same exact OLD bytes, bound to this session's own intent owner and ledger identity.
+            envelope = json.loads(slot.with_name(slot.name + ".restore").read_bytes())
+            own = json.loads(slot.with_name(slot.name + ".intent").read_bytes())
+            assert bytes.fromhex(envelope["payload"]) == OLD
+            assert (envelope["owner"], envelope["ledger_id"]) == (own["owner"], own["ledger_id"])
             assert json.loads(slot.with_name(slot.name + ".intent").read_bytes())["step"] == "restored"
     assert [qt.used(tmp_path) for _ in range(3)] == [1, 1, 1]
     assert len(attempts) == 4 and len({identity for identity, _ in attempts}) == 1

@@ -1,4 +1,5 @@
 """Reservation/answer/checkpoint ordering and retained-copy controls."""
+import hashlib  # LEAD NOTE 2026-12-09 (w2b fu3 r1, ruling B): derives the expected record_id.
 import json
 import threading
 from pathlib import Path
@@ -83,7 +84,9 @@ def test_older_answer_waits_for_reservation_and_keeps_newer_ordinal(tmp_path, si
         assert not first.is_alive() and not second.is_alive() and not errors
         ledger = json.loads(slot.read_bytes())
         assert ledger == {"used": 2, "extra": [7],
-                          "pending": {"answer_event": results["first"].answer_event, "pre": H}}
+                          "pending": {"answer_event": results["first"].answer_event, "pre": H},
+                          # LEAD NOTE 2026-12-09 (w2b fu3 r1, ruling B): SHA-256 of the initial legacy primary bytes.
+                          "record_id": hashlib.sha256(b'{"used": 0, "extra": [7]}').hexdigest()}
         assert results["first"].ordinal == 1 and results["second"].ordinal == 2
         assert qt.checkpoint(sink[0], tmp_path, "b" * 64) == "changed"
         assert qt.used(tmp_path) == 2

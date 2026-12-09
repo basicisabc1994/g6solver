@@ -132,26 +132,55 @@ def test_partial_fallback_keeps_full_recovery_until_next_open(tmp_path, sink, mo
     slot.write_bytes(previous)
     qt._prepare_slots(slot, previous)
     slot.write_bytes(b'{"used": 2}')
-    original_write, original_replace = Path.write_bytes, Path.replace
+    original_open, original_replace = Path.open, Path.replace
+    temporary = slot.with_name(slot.name + ".tmp")
 
     def fail_replace(path, target):
-        if path == restore:
+        # LEAD NOTE 2026-12-09 (w2b fu3 r1, ruling C): the envelope cannot replace the primary; fault the
+        # primary's fsynced restoration replace (question_slots.json.tmp -> question_slots.json) of used=1.
+        if path == temporary and Path(target) == slot and json.loads(path.read_bytes())["used"] == 1:
             raise OSError(5, "injected replace failure")
         return original_replace(path, target)
 
-    def partial_fallback(path, data):
-        if path == slot and json.loads(data)["used"] == 1:
-            original_write(path, data[:3])
-            raise OSError(28, "injected partial fallback")
-        return original_write(path, data)
+    class PartialStream:
+        def __init__(self, stream):
+            self.stream = stream
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return self.stream.__exit__(*exc)
+
+        def write(self, data):
+            if json.loads(data)["used"] == 1:
+                return self.stream.write(bytes(data)[:3])
+            return self.stream.write(data)
+
+        def __getattr__(self, name):
+            return getattr(self.stream, name)
+
+    def partial_fallback(path, mode="r", *args, **kwargs):
+        # LEAD NOTE 2026-12-09 (w2b fu3 r1, ruling C): the direct-fallback partial write is gone; restoring
+        # used=1 is now a short write on the primary's restoration temporary stream.
+        stream = original_open(path, mode, *args, **kwargs)
+        return PartialStream(stream) if path == temporary and "w" in mode else stream
+
+    # LEAD NOTE 2026-12-09 (w2b fu3 r1, ruling A): the backup is an owned envelope; return its decoded payload
+    # after checking its owner and ledger identity match this ledger's own marker (prepared without an intent).
+    def own_backup():
+        envelope = json.loads(restore.read_bytes())
+        own = json.loads(slot.with_name(slot.name + ".restore.state").read_bytes())
+        assert (envelope["owner"], envelope["ledger_id"]) == (own["owner"], own["ledger_id"])
+        return bytes.fromhex(envelope["payload"])
 
     with monkeypatch.context() as faults:
         faults.setattr(Path, "replace", fail_replace)
-        faults.setattr(Path, "write_bytes", partial_fallback)
+        faults.setattr(Path, "open", partial_fallback)  # LEAD NOTE 2026-12-09 (w2b fu3 r1, ruling C).
         with pytest.raises(OSError):
             qt._restore_slots(slot, previous)
-        assert restore.read_bytes() == previous
+        assert own_backup() == previous  # LEAD NOTE 2026-12-09 (w2b fu3 r1, ruling A).
         assert qt.used(tmp_path) == qt.MAX_QUESTIONS
-        assert restore.read_bytes() == previous
+        assert own_backup() == previous  # LEAD NOTE 2026-12-09 (w2b fu3 r1, ruling A).
     assert qt.used(tmp_path) == 1
     assert slot.read_bytes() == previous and not restore.exists()

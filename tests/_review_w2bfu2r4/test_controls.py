@@ -81,7 +81,12 @@ def test_own_start_cancellation_retries_after_real_event_ack_loss(tmp_path, monk
         for _ in range(2):
             qt.used(tmp_path)
             assert slot.read_bytes() == OLD
-            assert slot.with_name(slot.name + ".restore").read_bytes() == OLD
+            # LEAD NOTE 2026-12-09 (w2b fu3 r1, ruling A): the backup is an owned envelope; its decoded
+            # payload is the same exact OLD bytes, bound to this session's own intent owner and ledger identity.
+            envelope = json.loads(slot.with_name(slot.name + ".restore").read_bytes())
+            own = json.loads(slot.with_name(slot.name + ".intent").read_bytes())
+            assert bytes.fromhex(envelope["payload"]) == OLD
+            assert (envelope["owner"], envelope["ledger_id"]) == (own["owner"], own["ledger_id"])
     assert len(attempts) == 3 and len(set(attempts)) == 1
     if hasattr(qt, "_START_BOUNDARIES"):
         qt._START_BOUNDARIES.pop(slot, None)

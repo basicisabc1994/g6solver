@@ -3,6 +3,7 @@
 """Follow-up repair 1: truthful cancelled dispatches, recoverable slots and cap deferrals."""
 from __future__ import annotations
 
+import json  # LEAD NOTE 2026-12-09 (w2b fu3 r1, ruling A): decodes the owned backup envelope.
 from pathlib import Path
 
 import pytest
@@ -66,16 +67,33 @@ def test_repeated_restore_replacement_failure_preserves_exact_pending_ledger(tmp
         return original_event(boundary, kind, data, **kwargs)
 
     def fail_replace(path, target):
-        if path == slot.with_name(slot.name + ".restore"):
+        # LEAD NOTE 2026-12-09 (w2b fu3 r1, ruling C): the backup envelope can no longer replace the
+        # primary; fault the primary's fsynced restoration (question_slots.json.tmp -> question_slots.json),
+        # armed ONLY while that temporary holds the exact prior bytes being restored.
+        if (path == slot.with_name(slot.name + ".tmp") and Path(target) == slot
+                and path.read_bytes() == previous):
+            fired.append(path)
             raise OSError(5, "injected repeated restore replacement failure")
         return original_replace(path, target)
 
+    fired = []
     monkeypatch.setattr(session_frame, "write", fail_dispatch)
     monkeypatch.setattr(Path, "replace", fail_replace)
     assert loop.advance(tmp_path, TASK, "HEAD", tmp_path).action == loop.CONTINUE
     assert not respondent.calls
-    assert slot.read_bytes() == previous
+    # LEAD NOTE 2026-12-09 (w2b fu3 r1, ruling :82/:83): fu3 makes ONE restoration attempt in dispatch; it fails,
+    # nothing is sent, the read fails closed while the fault holds, and the NEXT open restores the EXACT prior
+    # bytes and consumes the recovery evidence (replaces: primary == previous at once, then used == 1).
+    assert len(fired) == 1
+    envelope = slot.with_name(slot.name + ".restore")
+    assert bytes.fromhex(json.loads(envelope.read_bytes())["payload"]) == previous
+    assert qt.used(tmp_path) == qt.MAX_QUESTIONS
+    assert not respondent.calls
+    monkeypatch.setattr(Path, "replace", original_replace)
     assert qt.used(tmp_path) == 1
+    assert slot.read_bytes() == previous
+    assert not envelope.exists() and not slot.with_name(slot.name + ".intent").exists()
+    assert not respondent.calls
     assert [row.data["action"] for row in rows if row.kind == "control_decision"] == ["defer"]
 
 
@@ -98,27 +116,52 @@ def test_failed_fallback_retains_recovery_copy(tmp_path, monkeypatch):
     slot.write_bytes(previous)
     qt._prepare_slots(slot, previous)
     slot.write_bytes(b'{"used": 2}')
-    original_write, original_replace = Path.write_bytes, Path.replace
+    original_open, original_replace = Path.open, Path.replace
+    temporary = slot.with_name(slot.name + ".tmp")
 
     def fail_replace(path, target):
-        if path == slot.with_name(slot.name + ".restore"):
+        # LEAD NOTE 2026-12-09 (w2b fu3 r1, ruling C): the envelope cannot replace the primary; fault the
+        # primary's fsynced restoration replace (question_slots.json.tmp -> question_slots.json) instead.
+        if path == temporary and Path(target) == slot and path.read_bytes() == previous:
             raise OSError(5, "injected restore replacement failure")
         return original_replace(path, target)
 
-    def fail_recovery(path, data):
-        if path == slot:
-            raise OSError(28, "injected recovery write failure")
-        return original_write(path, data)
+    class ShortStream:
+        def __init__(self, stream):
+            self.stream = stream
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return self.stream.__exit__(*exc)
+
+        def write(self, data):
+            return self.stream.write(bytes(data)[:-1])
+
+        def __getattr__(self, name):
+            return getattr(self.stream, name)
+
+    def fail_recovery(path, mode="r", *args, **kwargs):
+        # LEAD NOTE 2026-12-09 (w2b fu3 r1, ruling C): the direct-fallback write is gone; the byte recovery
+        # now fails as a short write on the restoration's primary temporary stream (only _restore_slots runs).
+        stream = original_open(path, mode, *args, **kwargs)
+        return ShortStream(stream) if path == temporary and "w" in mode else stream
 
     monkeypatch.setattr(Path, "replace", fail_replace)
-    monkeypatch.setattr(Path, "write_bytes", fail_recovery)
+    monkeypatch.setattr(Path, "open", fail_recovery)
     with pytest.raises(OSError):
         qt._restore_slots(slot, previous)
-    assert slot.with_name(slot.name + ".restore").read_bytes() == previous
+    # LEAD NOTE 2026-12-09 (w2b fu3 r1, ruling A): decode the owned envelope (same exact prior bytes) and bind
+    # it to this ledger's own marker (no intent exists here: the rollback was prepared directly).
+    envelope = json.loads(slot.with_name(slot.name + ".restore").read_bytes())
+    own = json.loads(slot.with_name(slot.name + ".restore.state").read_bytes())
+    assert bytes.fromhex(envelope["payload"]) == previous
+    assert (envelope["owner"], envelope["ledger_id"]) == (own["owner"], own["ledger_id"])
     # Reads fail closed while recovery remains impossible, then restore the exact prior bytes on the next read.
     assert qt.used(tmp_path) == qt.MAX_QUESTIONS
     monkeypatch.setattr(Path, "replace", original_replace)
-    monkeypatch.setattr(Path, "write_bytes", original_write)
+    monkeypatch.setattr(Path, "open", original_open)
     assert qt.used(tmp_path) == 1
     assert slot.read_bytes() == previous
     assert not slot.with_name(slot.name + ".restore").exists()

@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # ruff: noqa: F811
 """Repair 3: recovery cuts, retained rollback evidence, and pending checkpoints."""
+import hashlib  # LEAD NOTE 2026-12-09 (w2b fu3 r1, ruling B): derives the expected record_id.
 import json
 import threading
 from pathlib import Path
@@ -40,7 +41,8 @@ def test_recovery_cuts_preserve_exact_reopenable_ledger(tmp_path, sink, monkeypa
     slot.write_bytes(OLD)
     qt.mount(Respondent(qt.Reply("not_stated")))
     original_replace, original_mark = Path.replace, qt._mark_slots
-    recovering = fired = False
+    original_clean = qt._clean_start  # LEAD NOTE 2026-12-09 (w2b fu3 r1, ruling C): see clean below.
+    recovering = fired = consuming = False
     consume_state = None
 
     def interrupt(point):
@@ -62,17 +64,31 @@ def test_recovery_cuts_preserve_exact_reopenable_ledger(tmp_path, sink, monkeypa
             interrupt("after_marker")
         return result
 
+    def clean(path, intent):
+        # LEAD NOTE 2026-12-09 (w2b fu3 r1, ruling C): the terminal (consuming) restoration of the primary
+        # from the retained envelope runs here, before the envelope is discarded.
+        nonlocal consuming
+        consuming = True
+        try:
+            return original_clean(path, intent)
+        finally:
+            consuming = False
+
     def replace(path, target):
         nonlocal consume_state
+        # LEAD NOTE 2026-12-09 (w2b fu3 r1, ruling C): the envelope cannot replace the primary, so the
+        # historical consume cuts (source == .restore) move to the primary's fsynced terminal restoration
+        # replace (question_slots.json.tmp -> question_slots.json) during the consuming cleanup.
+        restoring = path == slot.with_name(slot.name + ".tmp") and Path(target) == slot
         if path == slot.with_name(slot.name + ".tmp"):
             interrupt("before_primary")
-        if path == restore:
+        if restoring and consuming:
             consume_state = qt._slot_state(slot)
             interrupt("before_consume")
         result = original_replace(path, target)
         if path == slot.with_name(slot.name + ".tmp"):
             interrupt("after_primary")
-        if path == restore:
+        if restoring and consuming:
             interrupt("after_consume")
         return result
 
@@ -80,13 +96,19 @@ def test_recovery_cuts_preserve_exact_reopenable_ledger(tmp_path, sink, monkeypa
         faults.setattr(session_frame, "write", refuse)
         faults.setattr(Path, "replace", replace)
         faults.setattr(qt, "_mark_slots", mark)
+        faults.setattr(qt, "_clean_start", clean)  # LEAD NOTE 2026-12-09 (w2b fu3 r1, ruling C): see clean.
         try:
             send(sink[0], tmp_path)
         except (ProcessCrash, OSError):
             pass
     assert fired, "the recovery cut must be exercised"
     if cut != "after_consume" and not (fault is OSError and cut == "before_consume"):
-        assert restore.read_bytes() == OLD
+        # LEAD NOTE 2026-12-09 (w2b fu3 r1, ruling A): decode the owned envelope (same exact OLD bytes) and
+        # bind it to this session's own intent.
+        envelope = json.loads(restore.read_bytes())
+        own = json.loads(slot.with_name(slot.name + ".intent").read_bytes())
+        assert bytes.fromhex(envelope["payload"]) == OLD
+        assert (envelope["owner"], envelope["ledger_id"]) == (own["owner"], own["ledger_id"])
     if cut in ("before_consume", "after_consume"):
         assert consume_state["mid_write"] is False
     assert [qt.used(tmp_path) for _ in range(3)] == [1, 1, 1]
@@ -122,6 +144,8 @@ def test_failed_worker_retains_backup_during_rollback_copy(tmp_path, sink, monke
 
         def write(self, data):
             nonlocal copy_failed
+            if bytes(data) != OLD:  # LEAD NOTE 2026-12-09 (w2b fu3 r1, ruling C): armed only for the restoration.
+                return self.stream.write(data)
             copy_failed = True
             self.stream.write(data[:12])
             raise fault("interrupted rollback backup refresh")
@@ -131,7 +155,9 @@ def test_failed_worker_retains_backup_during_rollback_copy(tmp_path, sink, monke
 
     def open_file(path, mode="r", *args, **kwargs):
         stream = original_open(path, mode, *args, **kwargs)
-        if start_failed and path.name == qt.SLOTS + ".restore.tmp" and "w" in mode:
+        # LEAD NOTE 2026-12-09 (w2b fu3 r1, ruling C): the redundant backup refresh (.restore.tmp) was removed;
+        # fault the primary's restoration temporary stream (question_slots.json.tmp) after the failed start.
+        if start_failed and path.name == qt.SLOTS + ".tmp" and "w" in mode:
             return ShortCopy(stream)
         return stream
 
@@ -141,7 +167,12 @@ def test_failed_worker_retains_backup_during_rollback_copy(tmp_path, sink, monke
         with pytest.raises(fault):
             send(sink[0], tmp_path)
     assert start_failed and copy_failed
-    assert restore.read_bytes() == OLD
+    # LEAD NOTE 2026-12-09 (w2b fu3 r1, ruling A): decode the owned envelope (same exact OLD bytes) and bind it
+    # to this session's own intent.
+    envelope = json.loads(restore.read_bytes())
+    own = json.loads(slot.with_name(slot.name + ".intent").read_bytes())
+    assert bytes.fromhex(envelope["payload"]) == OLD
+    assert (envelope["owner"], envelope["ledger_id"]) == (own["owner"], own["ledger_id"])
     assert not respondent.calls
     assert [qt.used(tmp_path) for _ in range(3)] == [1, 1, 1]
     assert slot.read_bytes() == OLD
@@ -156,7 +187,8 @@ def test_failed_worker_retains_backup_during_rollback_copy(tmp_path, sink, monke
 def test_successful_reservations_retain_pending_answer_and_other_fields(tmp_path, sink):
     """Writing only used on reservation silently discards a published checkpoint and extension fields."""
     slot = tmp_path / qt.SLOTS
-    slot.write_bytes(b'{"used": 0, "extra": {"retained": [7]}}')
+    initial = b'{"used": 0, "extra": {"retained": [7]}}'
+    slot.write_bytes(initial)
     (tmp_path / qt.ANSWERS).mkdir()
     qt.mount(Respondent(qt.Reply("answered", b"inert answer"), qt.Reply("not_stated")))
     first = send(sink[0], tmp_path)
@@ -164,7 +196,9 @@ def test_successful_reservations_retain_pending_answer_and_other_fields(tmp_path
     assert send(sink[0], tmp_path).status == "sent"
     ledger = json.loads(slot.read_bytes())
     assert ledger == {"used": 2, "extra": {"retained": [7]},
-                      "pending": {"answer_event": first.answer_event, "pre": H}}
+                      "pending": {"answer_event": first.answer_event, "pre": H},
+                      # LEAD NOTE 2026-12-09 (w2b fu3 r1, ruling B): SHA-256 of the initial legacy primary bytes.
+                      "record_id": hashlib.sha256(initial).hexdigest()}
     assert qt.checkpoint(sink[0], tmp_path, "b" * 64) == "changed"
     checkpoints = [row for row in sink[1] if row.kind == "answer_checkpoint"]
     assert len(checkpoints) == 1 and checkpoints[0].data["answer_event"] == first.answer_event
