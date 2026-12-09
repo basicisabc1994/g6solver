@@ -144,6 +144,42 @@ def test_two_publication_faults_reconcile_disk(monkeypatch, setup, tmp_path, fau
     equal_disk(server, path)
 
 
+@pytest.mark.parametrize("fault", [RuntimeError, KeyboardInterrupt, SystemExit])
+def test_faults_entering_both_inner_recoveries_use_disk(monkeypatch, setup, tmp_path, fault):
+    """A recovery can fail before its own retry loop has been entered."""
+    from g6.abstraction import Library
+    server, original, _ = setup
+    checked_pair(monkeypatch, server, original)
+    path = state(monkeypatch, server, tmp_path)
+    live = server._library
+    setter = Library.__setattr__
+    reconcile = live.reconcile_from_disk
+    swaps, recoveries = [], []
+
+    def setting(self, name, value):
+        if (self is live and name == "_publication" and len(swaps) < 2
+                and json.loads(path.read_text())["generation"] == 2):
+            swaps.append(True)
+            raise fault("publication interrupted")
+        return setter(self, name, value)
+
+    def recovering(source):
+        if len(recoveries) < 2:
+            recoveries.append(True)
+            raise fault("interrupted before inner recovery")
+        return reconcile(source)
+
+    monkeypatch.setattr(Library, "__setattr__", setting)
+    monkeypatch.setattr(live, "reconcile_from_disk", recovering)
+    reply = call(monkeypatch, server, "tighten_abstraction", {"entry_id": original["entry_id"], "budget": 20})
+    assert len(swaps) == len(recoveries) == 2
+    if fault is not SystemExit:
+        blocked(reply, "tighten_abstraction")
+    equal_disk(server, path)
+    reloaded_reads_warn(monkeypatch, server, original["entry_id"])
+    equal_disk(server, path)
+
+
 @pytest.mark.parametrize("damage", ["partial-json", "missing-library", "bad-generation", "bad-entry", "bad-domain"])
 def test_damaged_startup_serves_complete_refusal(monkeypatch, setup, tmp_path, damage):
     from g6.abstraction import Library
@@ -295,12 +331,11 @@ def test_save_io_faults_use_disk(monkeypatch, setup, tmp_path, fault, step):
     equal_disk(server, path)
 
 
-@pytest.mark.parametrize("fault", [RuntimeError, KeyboardInterrupt, SystemExit])
-@pytest.mark.parametrize("second", [False, True])
-def test_every_save_and_recovery_line(monkeypatch, setup, tmp_path, fault, second):
+def every_save_and_recovery_line(monkeypatch, setup, tmp_path, fault, second):
     """Inject at every reached executable line, including recovery's own steps.
 
-    Each sub-operation starts from the same durable snapshot. A trace fault
+    Each node lives in its own file to bound the per-file runtime. Each
+    sub-operation starts from the same durable snapshot. A trace fault
     disables tracing itself; a separate restore fault exercises nested recovery.
     """
     from g6.abstraction import Library
@@ -308,7 +343,8 @@ def test_every_save_and_recovery_line(monkeypatch, setup, tmp_path, fault, secon
     checked_pair(monkeypatch, server, original)
     path = state(monkeypatch, server, tmp_path)
     saved = path.read_bytes()
-    methods = [Library.save, Library.load.__func__, Library._from_state.__func__, server._commit_locked]
+    methods = [Library.save, Library.load.__func__, Library._from_state.__func__,
+               server._commit_locked, server._commit]
     if hasattr(Library, "reconcile_from_disk"):
         methods.append(Library.reconcile_from_disk)
     codes = {fn.__code__ for fn in methods}
@@ -316,6 +352,8 @@ def test_every_save_and_recovery_line(monkeypatch, setup, tmp_path, fault, secon
     ordinary_restore = Library._from_state.__func__
 
     def collect(frame, event, arg):
+        if frame.f_code not in codes:
+            return None
         if event == "line" and frame.f_code in codes:
             reached.add((frame.f_code, frame.f_lineno))
         return collect
@@ -360,6 +398,8 @@ def test_every_save_and_recovery_line(monkeypatch, setup, tmp_path, fault, secon
                 return ordinary_restore(cls, data, source)
 
             def trace(frame, event, arg):
+                if frame.f_code is not code:
+                    return None
                 if event == "line" and frame.f_code is code and frame.f_lineno == lineno and not fired:
                     fired.append(linecache.getline(code.co_filename, lineno).strip())
                     raise fault("first fault at save/recovery step")

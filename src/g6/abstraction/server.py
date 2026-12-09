@@ -403,7 +403,18 @@ def _commit(operation: _Operation | None = None, *, target: str | None = None,
         # here so evaluation cannot interleave between their read and CAS.
         if operation is None:
             operation = _Operation()
-        _commit_locked(operation, path, restore, prepare)
+        try:
+            _commit_locked(operation, path, restore, prepare)
+        finally:
+            if path:
+                # The receipt and the inner recovery are both interruptible.
+                # Before releasing the facade, reread every field from disk,
+                # even if an inner recovery swallowed its own finite fault.
+                # An identical durable publication retains identity and trust.
+                try:
+                    operation.library.reconcile_from_disk(path)
+                finally:
+                    operation.library.reconcile_from_disk(path)
     if target is None and restore is None:
         token = _autosave_committed.set(True)
         try:
