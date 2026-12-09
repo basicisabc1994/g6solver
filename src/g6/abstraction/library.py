@@ -203,6 +203,43 @@ class Library:
                 setattr(staged, name, deepcopy(getattr(self, name)))
             return staged
 
+    def snapshot(self) -> Library:
+        """Retain one publication for a reader; MCP never mutates its contents."""
+        view = Library(self.mu, self.kappa, self.k_permutations)
+        view._publication = self._publication
+        return view
+
+    def refresh_from_disk(self, path: str | None) -> bool:
+        """Heal a lagging facade before a read or publication uses it.
+
+        Durable tokens are path-specific; the in-memory revision also covers
+        operations with autosave disabled and must invalidate outstanding work.
+        Backwards or malformed durable generations still fail closed at the CAS.
+        """
+        if path is None or not os.path.exists(path):
+            return False
+        path = os.path.normcase(os.path.realpath(path))
+        with self._lock:
+            with open(path, encoding="utf-8") as fh:
+                state = _decode_json(fh.read())
+            generation = state.get("generation", 0)
+            if type(generation) is not int or generation < 0:
+                raise ValueError("invalid saved library generation")
+            known = self._saved_generations.get(path)
+            if known is not None and generation <= known:
+                return False
+            # Reuse this exact atomic-file read. Public load instrumentation
+            # belongs outside server locks and must not be re-entered by healing.
+            restored, _ = type(self)._from_state(state, path)
+            publication = replace(
+                restored._publication,
+                _generation=max(self._generation + 1, restored._saved_generations[path]),
+                _structure_generation=self._structure_generation + 1)
+            self.mu, self.kappa = restored.mu, restored.kappa
+            self.k_permutations = restored.k_permutations
+            self._publication = publication
+            return True
+
     # ------------------------------------------------------------------ #
     @staticmethod
     def spec_hash(spec: dict[str, Any]) -> str:
@@ -210,8 +247,10 @@ class Library:
             json.dumps(spec, sort_keys=True).encode()).hexdigest()[:12]
 
     @staticmethod
-    def evidence_key(spec: dict[str, Any], domain: ConcreteDomain) -> str:
-        """Content identity: canonical abstraction/domain specs and full trace.
+    def evidence_key(spec: dict[str, Any], domain: ConcreteDomain, *,
+                     budget: int | None = None, mu: float = 0.5, kappa: float = 0.5,
+                     k_permutations: int = 12, n_candidates_tried: int = 1) -> str:
+        """SHA-256 identity of every evaluator input, domain spec and full trace.
 
         Old persisted entries have no key and must be evaluated again. Names,
         lengths and the short provenance hash never establish cache identity.
@@ -223,9 +262,11 @@ class Library:
         }
         trace = [{"config": r.config, "objective": r.objective, "index": r.index}
                  for r in domain.records]
+        evaluator = {"spec": spec, "budget": budget, "mu": mu, "kappa": kappa,
+                     "k_permutations": k_permutations, "n_candidates_tried": n_candidates_tried}
         return ":".join(hashlib.sha256(json.dumps(value, sort_keys=True, separators=(",", ":"),
                                                 allow_nan=False).encode("utf-8")).hexdigest()
-                        for value in (spec, domain_spec, trace))
+                        for value in (evaluator, domain_spec, trace))
 
     def evaluate(self, abstraction: Abstraction, domain: ConcreteDomain,
                  budget: int | None = None, parent: str | None = None,
@@ -263,7 +304,11 @@ class Library:
         # entry instead — the harness's own Tabu principle, applied to the
         # harness itself.
         h = self.spec_hash(abstraction.spec())
-        evidence_key = self.evidence_key(abstraction.spec(), domain)
+        inputs = {"budget": budget, "mu": self.mu, "kappa": self.kappa,
+                  "k_permutations": self.k_permutations}
+        tried = self._evals_per_domain.get(domain.name, 0)
+        evidence_key = self.evidence_key(abstraction.spec(), domain,
+                                         n_candidates_tried=max(1, tried), **inputs)
         if not force:
             for e in self.entries.values():
                 # Name only scopes the returned entry's provenance. All three
@@ -276,6 +321,8 @@ class Library:
         self._evals_per_domain[domain.name] = (
             self._evals_per_domain.get(domain.name, 0) + 1)
         k_tried = self._evals_per_domain[domain.name]
+        evidence_key = self.evidence_key(abstraction.spec(), domain,
+                                         n_candidates_tried=k_tried, **inputs)
 
         g: GateReport = run_gate(abstraction, domain)
         r: ReplayReport = replay(abstraction, domain, budget=budget)
@@ -333,8 +380,10 @@ class Library:
         return from_spec(self.get(entry_id).spec)
 
     def leaderboard(self, domain_name: str | None = None,
-                    include_superseded: bool = True) -> list[dict[str, Any]]:
-        rows = [e for e in self.entries.values()
+                    include_superseded: bool = True, *,
+                    _publication: Publication | None = None) -> list[dict[str, Any]]:
+        publication = self._publication if _publication is None else _publication
+        rows = [e for e in publication.entries.values()
                 if (domain_name is None or e.domain_name == domain_name)
                 and (include_superseded or e.superseded_by is None)]
         order = {TOP_STATUS: 0, "provisional": 1, "degenerate": 2, "rejected": 3}
@@ -378,6 +427,7 @@ class Library:
                 name: {
                     "objective_name": d.objective_name,
                     "maximise": d.maximise,
+                    "budget": d.budget,
                     "params": {p: {"kind": s.kind, "low": s.low,
                                    "high": s.high,
                                    "choices": list(s.choices) if s.choices else None}
@@ -439,6 +489,11 @@ class Library:
                 state = _decode_json(fh.read())
             except (RecursionError, MemoryError):
                 raise json.JSONDecodeError("a JSON record exceeds decoder limits", "", 0) from None
+        return cls._from_state(state, path)
+
+    @classmethod
+    def _from_state(cls, state: dict[str, Any], path: str) -> tuple["Library", dict[str, ConcreteDomain]]:
+        """Decode one already-read state for explicit loads and disk self-heal."""
         if state.get("version") != 1:
             raise ValueError(f"unsupported state version "
                              f"{state.get('version')!r}; expected 1")
@@ -449,6 +504,8 @@ class Library:
         if type(generation) is not int or generation < 0:
             raise ValueError("invalid saved library generation")
         lib._saved_generations[os.path.normcase(os.path.realpath(path))] = generation
+        lib._generation = generation
+        lib._structure_generation = generation
         lib._counter = lib_s["counter"]
         lib._evals_per_domain = dict(lib_s.get("evals_per_domain", {}))
         for ed in lib_s["entries"]:
@@ -475,6 +532,6 @@ class Library:
             domains[name] = ConcreteDomain(
                 params=params, records=recs,
                 objective_name=ds["objective_name"],
-                maximise=ds["maximise"], name=name)
+                maximise=ds["maximise"], budget=ds.get("budget"), name=name)
         lib.domains = domains
         return lib, domains
