@@ -22,6 +22,68 @@ def equal_disk(server, path):
     assert server._library._saved_generations[os.path.normcase(os.path.realpath(path))] == durable["generation"]
 
 
+READ_CASES = [
+    ("leaderboard", {"include_superseded": True}),
+    ("describe_domain", {"name": "toy"}),
+    ("find_counterexamples", {"budget": 20}),
+    ("advise_pruning", {"candidates_json": '[{"x": 0.3}]'}),
+]
+
+
+def read_args(operation, args, entry_id):
+    return {**args, **({"entry_id": entry_id}
+                      if operation in {"find_counterexamples", "advise_pruning"} else {})}
+
+
+def served_warning(reply, operation, entry_id):
+    """R4: actual read data survives; a reload is a caveat, not a refusal."""
+    assert isinstance(reply, dict), repr(reply)
+    assert reply["completion_state"] == "qualified-draft", reply
+    assert reply["reliability_status"] == "amber", reply
+    assert reply["warning_card"]["code"] == "G6_E_ABSTRACTION_NOT_TIGHTENED", reply
+    assert reply["warning_card"]["message"]
+    assert reply["request_id"] and reply["run_id"]
+    assert reply["generation_used"] is not None
+    assert reply["verification_report"]["operation"] == operation
+    assert reply["human_review_required"] is True
+    assert reply["claims_ledger"] == {} and reply["grounding_quality"] == {}
+    assert not reply["evidence"].get("oracle_strength")
+    assert "error" not in reply
+    if operation == "leaderboard":
+        assert entry_id in {row["entry_id"] for row in reply["leaderboard"]}
+        assert reply["promotable_kinds"] == []
+    elif operation == "describe_domain":
+        assert reply["name"] == "toy" and reply["n_records"] == 40
+    elif operation == "find_counterexamples":
+        assert reply["entry_id"] == entry_id
+        assert isinstance(reply["soundness"], list) and isinstance(reply["precision"], list)
+    elif operation == "advise_pruning":
+        assert reply["entry_id"] == entry_id
+        assert len(reply["candidates"]) == 1
+        assert all(row["prune"] is False for row in reply["candidates"])
+        assert any("not re-established" in note for note in reply["notes"])
+
+
+def reloaded_reads_warn(monkeypatch, server, entry_id):
+    assert entry_id in server._library.loaded_unverified
+    for operation, args in READ_CASES:
+        reply = call(monkeypatch, server, operation, read_args(operation, args, entry_id))
+        served_warning(reply, operation, entry_id)
+    assert server._library.promotable() == []
+
+
+def checked_pair(monkeypatch, server, original):
+    """Positive promotion control, before both domains' evidence is reloaded."""
+    from copy import deepcopy
+    other = deepcopy(server._library.domains["toy"])
+    other.name = "other"
+    server._domains["other"] = other
+    reply = call(monkeypatch, server, "evaluate_abstraction", {
+        "spec_json": json.dumps(original["spec"]), "domain": "other", "budget": 20})
+    assert original["status"] == reply["status"] == "checked"
+    assert server._library.promotable() == ["quotient"]
+
+
 def test_missing_temp_is_not_a_commit(monkeypatch, setup, tmp_path):
     from g6.abstraction import library
     server, original, _ = setup
@@ -101,7 +163,13 @@ def test_damaged_startup_serves_complete_refusal(monkeypatch, setup, tmp_path, d
     monkeypatch.setattr(server, "_library", Library())
     monkeypatch.setattr(server, "_domains", server._LiveDomains())
     replies = []
-    monkeypatch.setattr(server.mcp, "run", lambda: replies.append(call(monkeypatch, server, "leaderboard", {})))
+    def transport():
+        for operation, args in READ_CASES:
+            reply = call(monkeypatch, server, operation, read_args(operation, args, "quarantined-entry"))
+            blocked(reply, operation)
+            replies.append(reply)
+
+    monkeypatch.setattr(server.mcp, "run", transport)
     server.main()
     assert replies
     blocked(replies[0], "leaderboard")
@@ -109,54 +177,68 @@ def test_damaged_startup_serves_complete_refusal(monkeypatch, setup, tmp_path, d
     assert not server._library.entries
 
 
-@pytest.mark.parametrize("operation,args", [
-    ("leaderboard", {}), ("describe_domain", {"name": "toy"}),
-    ("find_counterexamples", {"budget": 20}),
-    ("advise_pruning", {"candidates_json": '[{"x": 0.3}]'}),
-])
-def test_every_healed_reply_warns(monkeypatch, setup, tmp_path, operation, args):
+@pytest.mark.parametrize("source", ["startup-healed", "disk-healed", "load_state"])
+@pytest.mark.parametrize("operation,args", READ_CASES)
+def test_every_reloaded_reply_serves_with_warning(monkeypatch, setup, tmp_path, operation, args, source):
     from g6.abstraction import Library
     server, original, _ = setup
     path = state(monkeypatch, server, tmp_path)
+    outdated = server._library.snapshot()
     child = call(monkeypatch, server, "revalidate", {"entry_id": original["entry_id"], "budget": 20})["new_entry"]
-    monkeypatch.setattr(server, "_library", Library())
-    monkeypatch.setattr(server, "_domains", server._LiveDomains())
-    monkeypatch.setattr(server.mcp, "run", lambda: None)
-    server.main()
+    saved = path.read_bytes()
+    if source == "load_state":
+        loaded = call(monkeypatch, server, "load_state", {"path": str(path)})
+        assert loaded["loaded"] == str(path)
+        assert loaded["completion_state"] == "qualified-draft", loaded
+        assert loaded["warning_card"]["code"] == "G6_E_ABSTRACTION_NOT_TIGHTENED"
+    else:
+        monkeypatch.setattr(server, "_library", Library() if source == "startup-healed" else outdated)
+        monkeypatch.setattr(server, "_domains", server._LiveDomains())
+        if source == "startup-healed":
+            monkeypatch.setattr(server.mcp, "run", lambda: None)
+            server.main()
     for _ in range(2):
-        arguments = dict(args)
-        if operation in {"find_counterexamples", "advise_pruning"}:
-            arguments["entry_id"] = child["entry_id"]
-        reply = call(monkeypatch, server, operation, arguments)
-        blocked(reply, operation)
-        assert reply["generation_used"] is not None
+        reply = call(monkeypatch, server, operation, read_args(operation, args, child["entry_id"]))
+        served_warning(reply, operation, child["entry_id"])
+        assert child["entry_id"] in server._library.loaded_unverified
+        assert server._library.promotable() == []
+    assert path.read_bytes() == saved
     equal_disk(server, path)
 
 
 def test_loaded_entries_never_promote(monkeypatch, setup, tmp_path):
     from g6.abstraction import Library
     server, original, _ = setup
-    # Two distinct domains with otherwise identical genuine checked evidence.
-    entry = server._library.get(original["entry_id"])
-    assert entry.status == "checked"
-    from copy import deepcopy
-    other = deepcopy(entry)
-    other.entry_id, other.domain_name = "quotient-other", "other"
-    server._library.entries[other.entry_id] = other
-    assert server._library.promotable() == ["quotient"]
+    checked_pair(monkeypatch, server, original)
     path = state(monkeypatch, server, tmp_path)
     restored, domains = Library.load(str(path))
     monkeypatch.setattr(server, "_library", restored)
     monkeypatch.setattr(server, "_domains", domains)
-    assert call(monkeypatch, server, "leaderboard", {})["promotable_kinds"] == []
+    assert set(restored.entries) == restored.loaded_unverified
+    reloaded_reads_warn(monkeypatch, server, original["entry_id"])
 
 
-@pytest.mark.parametrize("operation", ["leaderboard", "describe_domain", "revalidate", "record_evaluation", "save_state"])
+def test_loaded_warning_preserves_superseded_refusal(monkeypatch, setup, tmp_path):
+    from g6.abstraction import Library
+    server, original, _ = setup
+    path = state(monkeypatch, server, tmp_path)
+    restored, domains = Library.load(str(path))
+    monkeypatch.setattr(server, "_library", restored)
+    monkeypatch.setattr(server, "_domains", domains)
+    reply = json.loads(server._superseded_reply("revalidate", restored._generation - 1, original["entry_id"]))
+    blocked(reply, "revalidate")
+    assert reply["superseded"] is True
+
+
+@pytest.mark.parametrize("operation", ["leaderboard", "describe_domain", "find_counterexamples", "advise_pruning",
+                                       "revalidate", "record_evaluation", "save_state"])
 def test_corrupt_running_state_has_full_envelope(monkeypatch, setup, tmp_path, operation):
     server, original, _ = setup
     path = state(monkeypatch, server, tmp_path)
     path.write_text('{"version":', encoding="utf-8")
     args = {"leaderboard": {}, "describe_domain": {"name": "toy"},
+            "find_counterexamples": {"entry_id": original["entry_id"], "budget": 20},
+            "advise_pruning": {"entry_id": original["entry_id"], "candidates_json": '[{"x": 0.3}]'},
             "revalidate": {"entry_id": original["entry_id"], "budget": 20},
             "record_evaluation": {"domain": "toy", "config_json": '{"x": 0.3}', "objective": 0.},
             "save_state": {"path": str(tmp_path / "backup.json")}}[operation]
@@ -223,6 +305,7 @@ def test_every_save_and_recovery_line(monkeypatch, setup, tmp_path, fault, secon
     """
     from g6.abstraction import Library
     server, original, _ = setup
+    checked_pair(monkeypatch, server, original)
     path = state(monkeypatch, server, tmp_path)
     saved = path.read_bytes()
     methods = [Library.save, Library.load.__func__, Library._from_state.__func__, server._commit_locked]
@@ -291,24 +374,32 @@ def test_every_save_and_recovery_line(monkeypatch, setup, tmp_path, fault, secon
                 sys.settrace(previous)
             assert fired, (code.co_name, lineno)
             equal_disk(server, path)
+            reloaded_reads_warn(monkeypatch, server, original["entry_id"])
+            equal_disk(server, path)
     finally:
         sys.settrace(previous)
 
 
-def test_unreadable_recovery_quarantines(monkeypatch, setup, tmp_path):
+@pytest.mark.parametrize("fault", [RuntimeError, KeyboardInterrupt, SystemExit])
+@pytest.mark.parametrize("damage", ["unreadable", "corrupt"])
+def test_unreadable_recovery_quarantines(monkeypatch, setup, tmp_path, fault, damage):
     from g6.abstraction import library
     server, original, _ = setup
+    checked_pair(monkeypatch, server, original)
     path = state(monkeypatch, server, tmp_path)
     rename, opening = os.replace, builtins.open
     committed = []
 
     def interrupted(src, dst):
         rename(src, dst)
-        committed.append(True)
-        raise RuntimeError("post-rename fault")
+        committed.append(path.read_bytes())
+        if damage == "corrupt":
+            path.write_text('{"version":', encoding="utf-8")
+        raise fault("post-rename fault")
 
     def unreadable(file, mode="r", *args, **kwargs):
-        if committed and os.path.normcase(os.path.realpath(file)) == os.path.normcase(os.path.realpath(path)):
+        if (damage == "unreadable" and committed
+                and os.path.normcase(os.path.realpath(file)) == os.path.normcase(os.path.realpath(path))):
             raise OSError("disk unreadable")
         return opening(file, mode, *args, **kwargs)
 
@@ -316,6 +407,17 @@ def test_unreadable_recovery_quarantines(monkeypatch, setup, tmp_path):
         patch.setattr(library.os, "replace", interrupted)
         patch.setattr(builtins, "open", unreadable)
         reply = call(monkeypatch, server, "tighten_abstraction", {"entry_id": original["entry_id"], "budget": 20})
-        blocked(reply, "tighten_abstraction")
+        if isinstance(reply, SystemExit):
+            assert fault is SystemExit
+        else:
+            blocked(reply, "tighten_abstraction")
         assert not server._library.entries
-        blocked(call(monkeypatch, server, "leaderboard", {}), "leaderboard")
+        assert server._library._disk_error is not None
+        for operation, args in READ_CASES:
+            blocked(call(monkeypatch, server, operation, read_args(operation, args, original["entry_id"])), operation)
+    # Restore readable authority, then contrast the refusals with served warnings.
+    if damage == "corrupt":
+        path.write_bytes(committed[0])
+    server._library.reconcile_from_disk(str(path))
+    reloaded_reads_warn(monkeypatch, server, original["entry_id"])
+    equal_disk(server, path)

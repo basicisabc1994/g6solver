@@ -288,9 +288,25 @@ def _read_reply(name: str, build: Callable[[Library], dict[str, Any]], *,
         def guarded_build():
             try:
                 payload = {**build(view), "generation_used": view._generation}
-                if view._disk_error is not None or view.loaded_unverified:
+                if view._disk_error is not None:
                     return _evidence_blocked(
-                        name, payload, "Saved evidence was reloaded; revalidate before relying on it.")
+                        name, payload, "Saved evidence is unavailable; repair the state file before retrying.")
+                if view.loaded_unverified and "completion_state" not in payload:
+                    # Readable restored evidence is served with a caveat. This
+                    # labels the read, without reaffirming any entry's verdict
+                    # or upgrading an existing refusal (e.g. superseded work).
+                    ids = uuid.uuid4().hex[:12]
+                    payload = {
+                        **payload, "request_id": ids, "run_id": ids,
+                        "completion_state": "qualified-draft", "reliability_status": "amber",
+                        "warning_card": {"code": NOT_TIGHTENED, "module_status": "",
+                                         "message": "Saved evidence was reloaded; revalidate before relying on it."},
+                        "evidence": {"source": "g6.abstraction.library", "entry_id": None,
+                                     "module_status": "", "oracle_strength": ""},
+                        "verification_report": {"component": "abstraction", "operation": name,
+                                                "module_status": ""},
+                        "human_review_required": True, "claims_ledger": {}, "grounding_quality": {},
+                    }
                 return payload
             except Exception as exc:
                 return _evidence_blocked(name, {"error": f"{type(exc).__name__}: {exc}"},
