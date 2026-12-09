@@ -1333,7 +1333,7 @@ def record_review(missions, mission_id: str, artifact: dict, review: dict) -> No
 def last_review(missions, ledger, mission_id: str) -> dict:
     """The patch review of the latest proposal, as ``record_review`` kept it; {} when it had none."""
     latest = ledger.last_artifact(mission_id, "patch")
-    if latest is None:
+    if latest is None or not latest.get("sha256"):
         return {}
     return next((m["refs"]["review"] for m in reversed(missions.messages(mission_id))
                  if m["refs"].get("review", {}).get("patch_sha") == latest["sha256"]), {})
