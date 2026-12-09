@@ -322,7 +322,8 @@ def bound(repo, task) -> Frame | None:
                 continue
             sid = event.data["session_id"]
             path = typed_writer.session_path(held, sid)
-            with typed_writer._locked(path.with_name(sid + policy.SESSION_WRITER)):
+            gate = path.with_name(sid + policy.SESSION_WRITER)
+            with typed_writer._locked(gate), typed_writer.held(gate):
                 index = typed_writer.load_session(held, sid, task_id)
             if (not index["closed"] and index["current_task"] == task_id
                     and index["next_seq"] > event.data["seq"]):
@@ -546,7 +547,8 @@ class Frame:
         if not held.run_chain(boundary.task, boundary.run).exists():
             return []
         path = typed_writer.session_path(held, self.session_id)
-        with typed_writer._locked(path.with_name(self.session_id + policy.SESSION_WRITER)):
+        gate = path.with_name(self.session_id + policy.SESSION_WRITER)
+        with typed_writer._locked(gate), typed_writer.held(gate):
             usage = typed_writer.load_accounting(held, self.session_id)
         runs = {(task, f"{run:032x}") for task, run in usage["runs"]} | {(boundary.task, boundary.run)}
         events = []

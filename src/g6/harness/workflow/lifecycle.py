@@ -27,6 +27,7 @@ from pathlib import Path
 from g6.core.cloud_consent import sha256
 from g6.core.ledger import canonical, digest
 from g6.harness.workflow import policy
+from g6.harness.workflow._session_restore import INTENT, held, owned_paths, read_intent, recover
 from g6.harness.workflow._store import Chain, RecordLockFailed, RecordOff, RecordUnreadable, admit, plain, write_whole
 from g6.harness.workflow.record import (ANNOTATION_KINDS, TIME_FORMAT, Event, EventRefused, ProjectRecord, event_id,
                                 cleanup_ids, format_time, workflow_source)
@@ -375,9 +376,10 @@ def _session_paths(record: ProjectRecord) -> list[tuple[str, Path]]:
         return []
     found = {}
     for path in sorted([*folder.glob("*" + policy.SESSION_SUFFIX),
-                        *folder.glob("*" + policy.SESSION_SUFFIX + policy.PART)],
+                        *folder.glob("*" + policy.SESSION_SUFFIX + policy.PART),
+                        *folder.glob("*" + INTENT), *folder.glob("*.json.withdraw-*")],
                        key=lambda p: (p.name.endswith(policy.PART), p.name)):
-        name = path.name.removesuffix(policy.PART)
+        name = path.name.split(".withdraw-", 1)[0].removesuffix(INTENT).removesuffix(policy.PART)
         session = name.removesuffix(policy.SESSION_ACCOUNTING if name.endswith(policy.SESSION_ACCOUNTING)
                                     else policy.SESSION_SUFFIX)
         if _HEX64.fullmatch(session):
@@ -455,7 +457,16 @@ def _session_holds(record: ProjectRecord, scope: str, ident: str) -> bool:
     for session, path in _session_paths(record):
         index = path.with_name(session + policy.SESSION_SUFFIX)
         try:
-            with _locked(path.with_name(session + policy.SESSION_WRITER)), _locked(index):
+            gate = path.with_name(session + policy.SESSION_WRITER)
+            with _locked(gate), held(gate), _locked(index), held(index):
+                intent = read_intent(index)
+                if intent is not None:
+                    if scope == "task" and intent["task"] == ident:
+                        return True
+                    for data in (*intent["prior"], *intent["reserved"]):
+                        if data is not None and _names_scope(_decode_json(data.decode("utf-8")), scope, ident):
+                            return True
+                recover(index)
                 if any(_names_scope(body, scope, ident) for _, body in _read_session_files(record, session, index)):
                     return True
         except OSError:
@@ -463,6 +474,8 @@ def _session_holds(record: ProjectRecord, scope: str, ident: str) -> bool:
             # every change still requires the writer gate and index lock, followed by a fresh read.
             if any(_names_scope(body, scope, ident) for _, body in _read_session_files(record, session, index)):
                 return True
+        except (RecordUnreadable, ValueError, TypeError, RecursionError, MemoryError):
+            raise _RemovalFailed(0) from None
     return False
 
 
@@ -482,16 +495,20 @@ def _delete_sessions(record: ProjectRecord, scope: str, ident: str) -> int:
             index = path.with_name(session + policy.SESSION_SUFFIX)
             usage = index.with_name(session + policy.SESSION_ACCOUNTING)
             paths = [index, index.with_name(index.name + policy.PART),
-                     usage, usage.with_name(usage.name + policy.PART)]
+                     usage, usage.with_name(usage.name + policy.PART), *owned_paths(index, record.root / policy.SESSIONS)]
             acquired = False
             try:
-                with _locked(path.with_name(session + policy.SESSION_WRITER)), _locked(index):
+                gate = path.with_name(session + policy.SESSION_WRITER)
+                with _locked(gate), held(gate), _locked(index), held(index):
                     acquired = True
                     if scope == "project":
                         if any(os.path.lexists(p) for p in paths):
                             affected = named = True
                             removed += _remove(paths)
                         continue
+                    recover(index)
+                    # Legacy stranded asides have no journal; remove them under the same gate before a scrub.
+                    removed += _remove(owned_paths(index, record.root / policy.SESSIONS))
                     readable = _read_session_files(record, session, index)
                     if not any(_names_scope(body, scope, ident) for _, body in readable):
                         continue
@@ -543,7 +560,7 @@ def _delete_sessions(record: ProjectRecord, scope: str, ident: str) -> int:
                         continue
                     except OSError as failure:
                         removed += getattr(failure, "removed", 0)
-                if named or scope == "project" or any(
+                if named or scope == "project" or any(os.path.lexists(p) for p in owned_paths(index, record.root / policy.SESSIONS)) or any(
                         _names_scope(body, scope, ident) for _, body in _read_session_files(record, session, index)):
                     failed = True
         if failed:
@@ -563,7 +580,8 @@ def _expire_sessions(record: ProjectRecord, moment: datetime, before: dict[str, 
     for session, path in _session_paths(record):
         try:
             index = path.with_name(session + policy.SESSION_SUFFIX)
-            with _locked(path.with_name(session + policy.SESSION_WRITER)), _locked(index):
+            gate = path.with_name(session + policy.SESSION_WRITER)
+            with _locked(gate), held(gate), _locked(index), held(index):
                 index_time = datetime.fromtimestamp(path.stat().st_mtime, UTC)
                 if index_time >= snapshot_at or session in retained:
                     continue
@@ -575,7 +593,8 @@ def _expire_sessions(record: ProjectRecord, moment: datetime, before: dict[str, 
                 if (moment - newest).total_seconds() > policy.RETENTION_DAYS["sessions"] * 86400:
                     usage = index.with_name(session + policy.SESSION_ACCOUNTING)
                     removed += _change_session_files([index, index.with_name(index.name + policy.PART),
-                                                     usage, usage.with_name(usage.name + policy.PART)])
+                                                     usage, usage.with_name(usage.name + policy.PART),
+                                                     *owned_paths(index, record.root / policy.SESSIONS)])
         except (OSError, RecordUnreadable, ValueError, TypeError):
             continue
     return removed

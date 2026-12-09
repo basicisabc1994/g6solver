@@ -9,6 +9,7 @@ from g6.core.ledger import canonical
 from g6.core.decoder_limits import json_value
 from g6.harness.workflow import policy
 from g6.harness.workflow._store import admit, plain, write_whole
+from g6.harness.workflow._session_restore import held, reading, session_gate
 from g6.harness.workflow.record import ProjectRecord
 from g6.harness.workflow.typed_schema import MAX_U, accepts
 from g6.workforce.receipt_store import _locked
@@ -42,6 +43,15 @@ def session_path(record: ProjectRecord, session_id: str) -> Path:
 
 
 def load_session(record: ProjectRecord, session_id: str, task: str, *, part: bool = False) -> dict:
+    """Recover a journal first; an unresolved restore never exposes a partial session."""
+    try:
+        with reading(session_path(record, session_id), session_id, plain):
+            return _load_session(record, session_id, task, part=part)
+    except TypeError:
+        raise SessionRefused("session_invalid") from None
+
+
+def _load_session(record: ProjectRecord, session_id: str, task: str, *, part: bool = False) -> dict:
     """Read only the index, while holding its lock; absence starts at zero, damage never does."""
     path = session_path(record, session_id)
     if part:
@@ -61,6 +71,15 @@ def load_session(record: ProjectRecord, session_id: str, task: str, *, part: boo
 
 
 def load_accounting(record: ProjectRecord, session_id: str, *, part: bool = False) -> dict:
+    """Read only after journal recovery, including when a caller asks for a stranded part."""
+    try:
+        with reading(session_path(record, session_id), session_id, plain):
+            return _load_accounting(record, session_id, part=part)
+    except TypeError:
+        raise SessionRefused("session_invalid") from None
+
+
+def _load_accounting(record: ProjectRecord, session_id: str, *, part: bool = False) -> dict:
     """Closed conservative counters and touched identities, read under the writer gate; no event bodies."""
     path = session_path(record, session_id).with_name(session_id + policy.SESSION_ACCOUNTING)
     if part:
@@ -103,7 +122,8 @@ def reserve_sequence(record: ProjectRecord, session_id: str, task: str, *,
         _check_accounting(accounting, session_id)
     path = session_path(record, session_id)
     admit(path)
-    with (_locked(path.with_name(session_id + policy.SESSION_WRITER)) if reservation_only else nullcontext()), _locked(path):
+    gate = path.with_name(session_id + policy.SESSION_WRITER)
+    with (_locked(gate) if reservation_only else nullcontext()), held(gate), _locked(path), held(path):
         body = load_session(record, session_id, task)
         if body["closed"]:
             raise SessionRefused("session_closed")
@@ -131,7 +151,8 @@ def bind_current_task(record: ProjectRecord, session_id: str, task: str) -> None
     """Bind an accepted prompt without consuming a sequence position or changing accounting."""
     path = session_path(record, session_id)
     admit(path)
-    with _locked(path.with_name(session_id + policy.SESSION_WRITER)), _locked(path):
+    gate = path.with_name(session_id + policy.SESSION_WRITER)
+    with _locked(gate), held(gate), _locked(path), held(path):
         body = load_session(record, session_id, task)
         if body["closed"]:
             raise SessionRefused("session_closed")
@@ -142,7 +163,7 @@ def bind_current_task(record: ProjectRecord, session_id: str, task: str) -> None
 def close_session(record: ProjectRecord, session_id: str, task: str) -> None:
     path = session_path(record, session_id)
     admit(path)
-    with _locked(path):
+    with session_gate(path, session=session_id, locker=_locked), _locked(path), held(path):
         body = load_session(record, session_id, task)
         write_whole(path, canonical({**body, "closed": True}) + "\n")
 

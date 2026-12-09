@@ -131,8 +131,11 @@ its sequence and accounting reservation is withdrawn only when a checked, readab
 writer gate proves that its canonical event body is absent. A same-id event with different bytes is a conflict,
 not evidence that this writer's event was stored. A clean refusal, including a busy or failed receipt lock,
 restores the exact pre-reservation index and accounting bytes, including the bound current task. Every restore
-step, including cleanup of the aside index, shares one rollback: a failed restore retains the exact reserved
-pair and reports `missing` / `record_unreadable`, also when a Windows reader holds accounting open. A stored
+step runs under a synced exclusive restore-intent journal containing the prior and reserved byte digests and
+owned aside names. Failed restores attempt each rollback independently and report `missing` / `record_unreadable`.
+The next session read, typed write or close recovers an exact whole prior or reserved pair; while recovery or
+cleanup remains blocked, session readers report unknown (`record_unreadable`). The marker is removed last.
+Task deletion and session expiry discover and remove the journal and its owned asides. A stored
 event, an off record, or any unknown read retains the reservation and reports `missing` / `record_unreadable`.
 Invalid receipts refused during event construction also carry `field_type`, before any store access.
 A closed original session cannot strand an unused receipt or block another project's approval. A crash after

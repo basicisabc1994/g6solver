@@ -18,6 +18,7 @@ from typing import Literal
 
 from g6.core.ledger import canonical, digest
 from g6.harness.workflow import policy, typed_schema as schema
+from g6.harness.workflow._session_restore import begin, finish, held, put, restore_pair, _restoring
 from g6.harness.workflow._store import (OFF_CODE, RecordLockFailed, RecordOff, RecordUnreadable,
                                        _settlement_seen, _settling, admit)
 from g6.harness.workflow.record import (TIME_FORMAT, Event, EventRefused, ProjectRecord, Ref, event_id, format_time,
@@ -104,8 +105,8 @@ def _append(record: ProjectRecord, event: Event, usage: dict, entries: list[dict
     # Up to 16 extra sequence digits if another session appends to this run between the read and append.
     # The counter is deliberately conservative; the event bytes themselves remain unchanged.
     updated = {**usage, "event_count": usage["event_count"] + 1, "new_bytes": usage["new_bytes"] + addition + 16}
-    with _locked(session_path(record, event.data["session_id"])):
-        index = session_path(record, event.data["session_id"])
+    index = session_path(record, event.data["session_id"])
+    with _locked(index), held(index):
         existed = (os.path.lexists(index), os.path.lexists(index.with_name(
             event.data["session_id"] + policy.SESSION_ACCOUNTING)))
         previous_state = load_session(record, event.data["session_id"], event.task)
@@ -158,42 +159,27 @@ def _require_approval_absent(record: ProjectRecord, event: Event) -> None:
         _settling.reset(token)
 
 
-def _restore_approval_files(index, accounting, saved: tuple[bytes | None, bytes | None]) -> None:
-    """Under the gate and index lock, restore both files or retain their exact reserved bytes.
-
-    Move the reserved index aside before changing accounting. Keep that reversible copy until the prior pair
-    is in place; even failure to clean it up must roll back. An unchanged accounting file is never rewritten
-    during rollback, so a Windows reader that blocked its removal cannot also block restoring the index.
-    """
-    from g6.harness.workflow._store import _replace_bytes
-
-    reserved = (index.read_bytes(), accounting.read_bytes())
-    # Keep the aside out of lifecycle's session-name glob: it is not an independent session to expire or scrub.
-    aside = index.with_name(index.name + ".withdraw-" + uuid.uuid4().hex + policy.PART)
+def _restore_approval_files(index, accounting, saved: tuple[bytes | None, bytes | None], task: str) -> None:
+    """Under gate and index lock, journal the withdrawal before moving either session file."""
+    token = _restoring.set(_restoring.get() | {index})
     try:
-        os.replace(index, aside)
-        if saved[1] is None:
-            accounting.unlink()
-        else:
-            _replace_bytes(accounting, saved[1], preserve_part=True)
-        if saved[0] is not None:
-            _replace_bytes(index, saved[0], preserve_part=True)
-        aside.unlink()
-    except OSError:
-        # Restore accounting before publishing the reserved index, also when a later cleanup failed.
-        if not os.path.lexists(accounting) or accounting.read_bytes() != reserved[1]:
-            _replace_bytes(accounting, reserved[1], preserve_part=True)
-        if os.path.lexists(aside):
+        body = begin(index, accounting, saved, task)
+        try:
+            os.replace(index, index.with_name(body["asides"][0]))
+            put(accounting, saved[1], index.with_name(body["asides"][2]))
+            put(index, saved[0], index.with_name(body["asides"][1]))
+            finish(index, accounting, body)
+        except (OSError, RecordUnreadable):
+            # Attempt BOTH peers, regardless of failures. Try prior too if holders block the reservation.
+            if not restore_pair(index, accounting, body, "reserved"):
+                restore_pair(index, accounting, body, "prior")
             try:
-                os.replace(aside, index)
-            except OSError:
-                # The same reader that blocked aside cleanup may also block its rename. Restore the pair
-                # from bytes first; if cleanup is still blocked, the private aside is outside session scans.
-                _replace_bytes(index, reserved[0], preserve_part=True)
-                aside.unlink()
-        elif not os.path.lexists(index) or index.read_bytes() != reserved[0]:
-            _replace_bytes(index, reserved[0], preserve_part=True)
-        raise
+                finish(index, accounting, body)
+            except (OSError, RecordUnreadable):
+                pass  # Intent and owned stages remain discoverable; the next open must recover before reading.
+            raise
+    finally:
+        _restoring.reset(token)
 
 
 def _withdraw_reservation(record: ProjectRecord, event: Event, state: dict, usage: dict, *,
@@ -207,12 +193,12 @@ def _withdraw_reservation(record: ProjectRecord, event: Event, state: dict, usag
     accounting = index.with_name(session + policy.SESSION_ACCOUNTING)
     runs = [] if saved is not None else [
         pair for pair in usage["runs"] if record.run_chain(pair[0], f"{pair[1]:032x}").exists()]
-    with _locked(index):
+    with _locked(index), held(index):
         paths = [index, index.with_name(index.name + policy.PART),
                  accounting, accounting.with_name(accounting.name + policy.PART)]
         if saved is not None:
             # Clean approval refusal restores the exact pre-reservation files, including a prompt-only binding.
-            _restore_approval_files(index, accounting, saved)
+            _restore_approval_files(index, accounting, saved, event.task)
             return
         if not any(existed):
             _change_session_files(paths, preserve_time=False)
@@ -328,7 +314,8 @@ def append_typed(record: ProjectRecord, task: str, run: str, kind: str, *, sessi
         path = session_path(record, session_id)
         admit(path)
         stage = "lock"
-        with _locked(path.with_name(session_id + policy.SESSION_WRITER)):
+        gate = path.with_name(session_id + policy.SESSION_WRITER)
+        with _locked(gate), held(gate):
             stage = "session"
             usage = load_accounting(record, session_id)
             stage = "read"
@@ -359,7 +346,7 @@ def append_typed(record: ProjectRecord, task: str, run: str, kind: str, *, sessi
             if parsed > clock + timedelta(seconds=60):
                 return WriteResult("missing", ident, occurrence, missing=("envelope_invalid",))
             stage = "lock"
-            with _locked(path):
+            with _locked(path), held(path):
                 stage = "session"
                 state = load_session(record, session_id, task)
             positions = [e.data["seq"] for e in events]
