@@ -89,9 +89,22 @@ def test_base_exception_in_recovery_gate_does_not_escape_the_hook(tmp_path, attr
     def boom(*args, **kwargs):
         raise Injected()
 
+    # LEAD NOTE 2026-12-10 (w2b fu4 review 1 F-4, lead ruling 4): a stop request (a non-Exception
+    # BaseException) propagating out of the Stop hook is correct under the exception-precedence ruling. It
+    # must leave consistent state (every file byte-identical: no partial Stop state, no stray temporary, no
+    # counter without its decision), and the next Stop with the injection removed runs normally. The only new
+    # file allowed is the step lock's own empty lock file; the next Stop taking that lock (wait=0) proves it
+    # was released.
+    def snapshot():
+        return {str(p.relative_to(tmp_path)): p.read_bytes() for p in sorted(tmp_path.rglob("*")) if p.is_file()}
+
+    before, real = snapshot(), qt.owned_by
     monkeypatch.setattr(qt, "owned_by", boom)
-    try:
-        step = loop.advance(tmp_path, TASK, "HEAD", tmp_path)
-    except Injected:
-        pytest.fail("a BaseException from the recovery gate escaped the Stop hook")
+    with pytest.raises(Injected):
+        loop.advance(tmp_path, TASK, "HEAD", tmp_path)
+    after = snapshot()
+    assert after.pop(str(Path(".step", "mutex")), b"") == b""
+    assert after == before
+    monkeypatch.setattr(qt, "owned_by", real)
+    step = loop.advance(tmp_path, TASK, "HEAD", tmp_path)
     assert step.action == loop.STOP and step.code == REFUSED
