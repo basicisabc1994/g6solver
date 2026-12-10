@@ -195,11 +195,27 @@ OPEN_STAGE_CASES = [(operation, boundary, 1, edge)
                     for edge in ("write", "flush", "sync")]
 
 
-@pytest.mark.skipif(os.name != "nt", reason="Windows open staging handle control")
-@pytest.mark.parametrize("operation,boundary,occurrence,edge", OPEN_STAGE_CASES)
-def test_windows_open_staging_handle_refuses_directory_rename(
-        monkeypatch, tmp_path, operation, boundary, occurrence, edge):
-    exercise_mutation(monkeypatch, tmp_path, operation, boundary, occurrence, edge, mode="os-refusal")
+# LEAD NOTE 2026-12-10 (wimp A fu2 r1): test_windows_open_staging_handle_refuses_directory_rename
+# is RETIRED. It asserted that Windows refuses renaming the Claude settings directory while G6
+# holds its staging file open there. Since F3, G6 stages in G6_HOME/tmp/statusline, so no G6
+# handle pins the Claude directory and the OS refusal it relied on is gone by design. Outcome
+# mapping (each retired node -> the node that now carries its outcome):
+#
+# | retired node [operation-boundary-1-edge], edge in write/flush/sync | outcome it protected                 | carried by                                                                                   |
+# |---------------------------------------------------------------------|--------------------------------------|----------------------------------------------------------------------------------------------|
+# | [install-settings-1-*]                (3)                           | no staged user JSON in Claude config  | tests/_review_wimpfua3/test_adversarial.py::test_nothing_staged_in_claude_config[install]    |
+# | [remove-remove-settings-file-1-*]     (3)                           | no staged user JSON in Claude config  | tests/_review_wimpfua3/test_adversarial.py::test_nothing_staged_in_claude_config[remove]     |
+# | [rollback-rollback-settings-file-1-*] (3)                           | no staged user JSON in Claude config  | tests/_review_wimpfua3/test_adversarial.py::test_nothing_staged_in_claude_config[install]    |
+# |                                                                     | (rollback stages through the same     | (install drives the shared _write_bytes staging path)                                        |
+# |                                                                     | _write_bytes path as install)         |                                                                                              |
+# | all 9                                                               | a directory replaced while G6 builds  | tests/_review_wimpfua3/test_adversarial.py::test_replacement_during_build_cannot_inherit_transaction |
+# |                                                                     | or replaces never receives G6's write | and test_replacement_after_begin_cannot_be_claimed (final-replace cases) below               |
+# | all 9, same boundaries                                              | changed identity at the open-staging  | test_changed_identity_at_open_staging_mutation (same OPEN_STAGE_CASES, kept)                  |
+# |                                                                     | mutation refuses and writes nothing   |                                                                                              |
+#
+# Revert proof (ops x-worktree, mutants of abef4232): staging back in the Claude directory makes
+# both test_nothing_staged_in_claude_config nodes fail; dropping the starting-identity checks
+# makes test_replacement_during_build_cannot_inherit_transaction fail.
 
 
 @pytest.mark.parametrize("operation,boundary,occurrence,edge", OPEN_STAGE_CASES)
