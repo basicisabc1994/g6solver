@@ -247,7 +247,8 @@ def _autoload() -> None:
     path = _state_path()
     if path:
         try:
-            if os.path.exists(path):
+            key = os.path.normcase(os.path.realpath(path))
+            if not _library._initial_absence(key):
                 _commit(_Operation(), target=path, restore=Library.load(path))
             else:
                 _library.refresh_from_disk(path)
@@ -384,6 +385,8 @@ class _Operation:
             _adopt_domains()
             self.library = _library
             with self.library._lock:
+                if load_path is not None:
+                    self.library._initial_absence(os.path.normcase(os.path.realpath(load_path)))
                 # Explicit restore reads its requested source before consulting
                 # autosave. A damaged active file must leave this door usable.
                 if load_path is None and self.library.refresh_from_disk(_state_path()):
@@ -495,6 +498,7 @@ def _commit_locked(operation, path, restore, prepare, *, export=False):
                     raise SupersededEvidenceError("Restore source changed after decoding; retry the load.")
                 restored._saved_generations = {**library._saved_generations, **restored._saved_generations}
                 restored._saved_digests = {**library._saved_digests, **restored._saved_digests}
+                restored._observed_state_paths = library._observed_state_paths | restored._observed_state_paths
                 operation.staged = restored
                 operation.domains = domains
                 target_key = os.path.normcase(os.path.realpath(path)) if path else None

@@ -155,7 +155,7 @@ class Publication:
     _structure_generation: int = 0
     _saved_generations: dict[str, int] = field(default_factory=dict)
     _saved_digests: dict[str, str] = field(default_factory=dict)
-    _initial_absent_paths: set[str] = field(default_factory=set)
+    _observed_state_paths: set[str] = field(default_factory=set)
     _loaded_from_disk: bool = False
     domains: dict[str, ConcreteDomain] = field(default_factory=dict)
     _disk_error: str | None = None
@@ -208,7 +208,7 @@ class Library:
             staged = Library(self.mu, self.kappa, self.k_permutations)
             for name in ("entries", "_counter", "_evals_per_domain", "invalid_specs",
                          "loaded_unverified", "_generation", "_structure_generation",
-                         "_saved_generations", "_saved_digests", "_initial_absent_paths",
+                         "_saved_generations", "_saved_digests", "_observed_state_paths",
                          "_loaded_from_disk", "domains", "_disk_error"):
                 setattr(staged, name, deepcopy(getattr(self, name)))
             return staged
@@ -224,32 +224,26 @@ class Library:
         return hashlib.sha256(json.dumps(state, sort_keys=True, separators=(",", ":"),
                                          allow_nan=False).encode("utf-8")).hexdigest()
 
-    def _has_library_evidence(self) -> bool:
-        return bool(self._generation or self._structure_generation or self.entries or self._counter
-                    or self._evals_per_domain or self.domains or self._saved_generations
-                    or self._saved_digests or self._loaded_from_disk or self._disk_error
-                    or self.invalid_specs or self.loaded_unverified)
-
     def _initial_absence(self, path: str) -> bool:
-        """Remember a first-run authority until that path gains a durable record.
+        """Only evidence about this path distinguishes first run from file loss.
 
-        An empty export may precede the first autosave. Its receipt does not
-        turn that already observed absence into deletion of an existing file.
+        Unsaved entries and other paths' receipts say nothing about this file.
+        Remember even an unreadable record, so deleting it cannot turn a known
+        damaged authority into a first run when there is no durable token yet.
         """
         if os.path.exists(path):
+            if path not in self._observed_state_paths:
+                self._observed_state_paths = self._observed_state_paths | {path}
             return False
         if (path in self._saved_generations or path in self._saved_digests
-                or self.entries or self._counter or self._evals_per_domain or self.domains
-                or self.invalid_specs or self.loaded_unverified or self._disk_error is not None):
+                or path in self._observed_state_paths):
             raise SavedLibraryCorruptError("Saved library missing")
-        if path not in self._initial_absent_paths:
-            if self._has_library_evidence():
-                raise SavedLibraryCorruptError("Saved library missing")
-            self._initial_absent_paths = self._initial_absent_paths | {path}
         return True
 
     def _check_saved_state(self, state: dict[str, Any], path: str) -> None:
         """A path's generation identifies exactly one immutable durable record."""
+        if path not in self._observed_state_paths:
+            self._observed_state_paths = self._observed_state_paths | {path}
         generation = state.get("generation", 0)
         if type(generation) is not int or generation < 0:
             raise SavedLibraryCorruptError("invalid saved library generation")
@@ -315,7 +309,7 @@ class Library:
                 restored._publication,
                 _saved_generations=tokens,
                 _saved_digests=digests,
-                _initial_absent_paths=self._initial_absent_paths - {path},
+                _observed_state_paths=self._observed_state_paths | {path},
                 _generation=max(self._generation + 1, restored._saved_generations[path]),
                 _structure_generation=self._structure_generation + 1)
             self.mu, self.kappa = restored.mu, restored.kappa
@@ -357,7 +351,7 @@ class Library:
                         self._publication if same else restored._publication,
                         _saved_generations=tokens,
                         _saved_digests={**self._saved_digests, **restored._saved_digests},
-                        _initial_absent_paths=self._initial_absent_paths - {path},
+                        _observed_state_paths=self._observed_state_paths | {path},
                         _generation=self._generation if same else max(self._generation + 1, restored._generation),
                         _structure_generation=(self._structure_generation if same
                                                else self._structure_generation + 1))
@@ -634,14 +628,14 @@ class Library:
                                 if committed:
                                     self._saved_digests[path] = self._state_digest(state)
                                     self._saved_generations[path] = generation
-                                    self._initial_absent_paths = self._initial_absent_paths - {path}
+                                    self._observed_state_paths = self._observed_state_paths | {path}
                         finally:
                             # Receipt faults still escape through save's disk reread.
                             if not os.path.exists(tmp):
                                 if committed:
                                     self._saved_digests.update({path: self._state_digest(state)})
                                     self._saved_generations.update({path: generation})
-                                    self._initial_absent_paths = self._initial_absent_paths - {path}
+                                    self._observed_state_paths = self._observed_state_paths | {path}
                 finally:
                     if os.path.exists(tmp):
                         os.unlink(tmp)
@@ -721,6 +715,7 @@ class Library:
         if type(generation) is not int or generation < 0:
             raise SavedLibraryCorruptError("invalid saved library generation")
         key = os.path.normcase(os.path.realpath(path))
+        lib._observed_state_paths = {key}
         lib._saved_generations[key] = generation
         lib._saved_digests[key] = cls._state_digest(state)
         lib._loaded_from_disk = True
