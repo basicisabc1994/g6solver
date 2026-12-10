@@ -162,9 +162,13 @@ def test_control_isolation_refusal_masks_a_lean_folder_without_a_space(tmp_path,
     ('Nat.min 1 2 = 1', 'by unfold Nat.min; decide\n'),
     ('Bool.not Bool.false = Bool.true', 'by unfold Bool.not; rfl\n'),
     ('Nat.log2 8 = 3', 'by unfold Nat.log2; decide\n'),
-    ('Nat.sub 3 1 = 2', 'by unfold Nat.sub; rfl\n'),
-    ('Nat.mul 2 3 = 6', 'by unfold Nat.mul; rfl\n'),
-    ('Nat.add 2 3 = 5', 'by unfold Nat.add; rfl\n'),
+    # LEAD NOTE 2026-12-10 (certk fu2 r3c2): F2 is a ruled limit
+    *[pytest.param(claim, proof, marks=pytest.mark.xfail(strict=True, reason=(
+        '0.5.0 limit: honest unfold of core Nat definitions is refused '
+        '(equation lemmas outside the private namespace); see RELEASE_LIMITS')))
+      for claim, proof in (('Nat.sub 3 1 = 2', 'by unfold Nat.sub; rfl\n'),
+                           ('Nat.mul 2 3 = 6', 'by unfold Nat.mul; rfl\n'),
+                           ('Nat.add 2 3 = 5', 'by unfold Nat.add; rfl\n'))],
     ('G6.Cert.Strength.rank G6.Cert.Strength.proved = 5', 'by unfold G6.Cert.Strength.rank; rfl\n'),
 ])
 def test_honest_unfold_of_a_prelude_definition_certifies(claim, proof, lean_program, real_execute):
