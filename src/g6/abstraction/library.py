@@ -227,7 +227,11 @@ class Library:
         generation = state.get("generation", 0)
         if type(generation) is not int or generation < 0:
             raise SavedLibraryCorruptError("invalid saved library generation")
-        if "library" not in state:
+        # A first load may have established this exact record as an empty
+        # library. Only that unchanged baseline is reusable without content;
+        # losing content after a confirmed save (also on another path) is corrupt.
+        if ("library" not in state and self._saved_generations
+                and self._saved_digests.get(path) != self._state_digest(state)):
             raise SavedLibraryCorruptError("Saved library missing")
         known = self._saved_generations.get(path)
         if known is not None and generation < known:
@@ -659,9 +663,9 @@ class Library:
         if type(state.get("version")) is not int or state.get("version") != 1:
             raise ValueError(f"unsupported state version "
                              f"{state.get('version')!r}; expected 1")
-        if "library" not in state:
-            raise SavedLibraryCorruptError("Saved library missing")
-        lib_s = state["library"]
+        # Decoding has no live receipt: an absent member starts an empty
+        # library. Refresh/restore/save check the live receipts separately.
+        lib_s = state["library"] if "library" in state else cls().to_state({})["library"]
         if not isinstance(lib_s, dict):
             raise ValueError("invalid saved library fields")
         for name in ("mu", "kappa"):
