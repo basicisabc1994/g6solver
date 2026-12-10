@@ -54,6 +54,10 @@ class SavedLibraryCorruptError(ValueError):
     """A saved generation is invalid or its confirmed content has changed."""
 
 
+class StatePathDirectoryError(ValueError):
+    """The named state path is a directory, never a saved state record."""
+
+
 @contextmanager
 def _state_lock(path: str):
     """One stable sibling lock serializes the disk CAS across server instances.
@@ -188,6 +192,9 @@ class Library:
         # Evaluation publication and MCP reaffirmation share this lock. Work
         # between evaluation and reply (notably autosave) may revalidate an entry.
         self._lock = threading.RLock()
+        # Spelling aliases survive publication swaps, like the facade's lock.
+        # A deleted short name can no longer be expanded by the filesystem.
+        self._state_path_names: dict[str, str] = {}
         self._generation = 0
         # Trace-only commits may precede evaluation's first read. Lineage and
         # domain replacement must still match the operation's initial snapshot.
@@ -206,6 +213,7 @@ class Library:
         """Copy mutable publication state, never locks or instance callbacks."""
         with self._lock:
             staged = Library(self.mu, self.kappa, self.k_permutations)
+            staged._state_path_names = dict(self._state_path_names)
             for name in ("entries", "_counter", "_evals_per_domain", "invalid_specs",
                          "loaded_unverified", "_generation", "_structure_generation",
                          "_saved_generations", "_saved_digests", "_observed_state_paths",
@@ -216,8 +224,41 @@ class Library:
     def snapshot(self) -> Library:
         """Retain one publication for a reader; MCP never mutates its contents."""
         view = Library(self.mu, self.kappa, self.k_permutations)
+        view._state_path_names = dict(self._state_path_names)
         view._publication = self._publication
         return view
+
+    def _state_key(self, path: str) -> str:
+        """Canonical named spelling, expanding 8.3 names without resolving links.
+
+        Remember expansions while a file exists; after deletion Windows cannot
+        recover a final short component. Expand the longest existing prefix for
+        a new path, preserving every junction and the final link's spelling.
+        """
+        name = os.path.normcase(os.path.abspath(path))
+        if os.name != "nt":
+            return name
+        with self._lock:
+            if not os.path.lexists(name) and name in self._state_path_names:
+                return self._state_path_names[name]
+            import ctypes
+            expand = ctypes.windll.kernel32.GetLongPathNameW
+            expand.argtypes = [ctypes.c_wchar_p, ctypes.c_wchar_p, ctypes.c_uint32]
+            expand.restype = ctypes.c_uint32
+            prefix = name
+            suffix = []
+            while True:
+                buffer = ctypes.create_unicode_buffer(32768)
+                length = expand(prefix, buffer, len(buffer))
+                if 0 < length < len(buffer):
+                    key = os.path.normcase(os.path.join(buffer.value, *reversed(suffix)))
+                    self._state_path_names[name] = key
+                    return key
+                parent, tail = os.path.split(prefix)
+                if parent == prefix:
+                    return self._state_path_names.get(name, name)
+                suffix.append(tail)
+                prefix = parent
 
     @staticmethod
     def _state_digest(state: dict[str, Any]) -> str:
@@ -231,6 +272,8 @@ class Library:
         Remember even an unreadable record, so deleting it cannot turn a known
         damaged authority into a first run when there is no durable token yet.
         """
+        if os.path.isdir(path):
+            raise StatePathDirectoryError("The state path is a directory; choose a state file path.")
         if os.path.exists(path):
             if path not in self._observed_state_paths:
                 self._observed_state_paths = self._observed_state_paths | {path}
@@ -286,10 +329,12 @@ class Library:
         """
         if path is None:
             return False
-        path = os.path.normcase(os.path.realpath(path))
+        path = self._state_key(path)
         with self._lock:
             known = self._saved_generations.get(path)
             if self._initial_absence(path):
+                if self._disk_error is not None:
+                    self._disk_error = None
                 return False
             with open(path, encoding="utf-8") as fh:
                 state = _decode_json(fh.read())
@@ -324,12 +369,14 @@ class Library:
         Unreadable state is quarantined, never replaced by the unsaved candidate.
         Other saved paths retain their independent lineage tokens.
         """
-        path = os.path.normcase(os.path.realpath(path))
+        path = self._state_key(path)
         shutdown = None
         with self._lock:
             for _ in range(3):
                 try:
                     if self._initial_absence(path):
+                        if self._disk_error is not None:
+                            self._disk_error = None
                         break
                     # Keep public load callbacks outside the server's locks,
                     # just as refresh does. Restore this exact atomic-file read.
@@ -587,10 +634,15 @@ class Library:
              export: bool = False) -> None:
         """CAS the durable file; an export validates but never adopts its target."""
         try:
-            path = os.path.normcase(os.path.realpath(path))
+            path = self._state_key(path)
+            # Observe before decoding, and refuse directories before any lock
+            # or temporary file is written. Explicit restore may repair loss.
+            if not restore or os.path.exists(path):
+                self._initial_absence(path)
             with self._lock, _state_lock(path):
                 current = None
                 if os.path.exists(path):
+                    self._initial_absence(path)
                     try:
                         with open(path, encoding="utf-8") as fh:
                             disk = _decode_json(fh.read())
@@ -653,7 +705,8 @@ class Library:
         if path is None:
             yield
             return
-        path = os.path.normcase(os.path.realpath(path))
+        path = self._state_key(path)
+        self._initial_absence(path)
         with _state_lock(path):
             def check():
                 if self._initial_absence(path):
@@ -714,7 +767,7 @@ class Library:
         generation = state.get("generation", 0)
         if type(generation) is not int or generation < 0:
             raise SavedLibraryCorruptError("invalid saved library generation")
-        key = os.path.normcase(os.path.realpath(path))
+        key = lib._state_key(path)
         lib._observed_state_paths = {key}
         lib._saved_generations[key] = generation
         lib._saved_digests[key] = cls._state_digest(state)

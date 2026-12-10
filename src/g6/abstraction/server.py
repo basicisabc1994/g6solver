@@ -61,7 +61,7 @@ from .diagnostics import diagnose as _diagnose
 from .domain import ConcreteDomain
 from .g6_adapter import attach_abstraction_envelope
 from .gate import run_gate
-from .library import Library, STALE_WARN, SavedLibraryCorruptError, SupersededEvidenceError
+from .library import Library, STALE_WARN, SavedLibraryCorruptError, StatePathDirectoryError, SupersededEvidenceError
 from .pruning import advise_pruning as _advise
 
 # The mcp SDK's FastMCP builds its settings with env_file=".env", read from the folder the server starts in, which is
@@ -214,11 +214,12 @@ def _inside_dir(path: str) -> str:
         raise FileRefused(PATH_REFUSED, f"no state directory is declared: the person who runs this server names "
                                         f"one in {DIR_ENV}, and every file path must lie inside it")
     base = Path(root).resolve()
-    target = (base / path).resolve()  # an absolute path replaces base; symlinks are followed
+    named = os.path.abspath(os.path.join(root, path))
+    target = Path(named).resolve()  # Follow links for containment, not evidence identity.
     if not target.is_relative_to(base):
         raise FileRefused(PATH_REFUSED, f"{path!r} is outside the state directory {DIR_ENV} declares; give a path "
                                         "inside it")
-    return str(target)
+    return _library._state_key(named)
 
 
 def _file_path(tool: str, path: str) -> str:
@@ -247,7 +248,7 @@ def _autoload() -> None:
     path = _state_path()
     if path:
         try:
-            key = os.path.normcase(os.path.realpath(path))
+            key = _library._state_key(path)
             if not _library._initial_absence(key):
                 _commit(_Operation(), target=path, restore=Library.load(path))
             else:
@@ -386,7 +387,7 @@ class _Operation:
             self.library = _library
             with self.library._lock:
                 if load_path is not None:
-                    self.library._initial_absence(os.path.normcase(os.path.realpath(load_path)))
+                    self.library._initial_absence(self.library._state_key(load_path))
                 # Explicit restore reads its requested source before consulting
                 # autosave. A damaged active file must leave this door usable.
                 if load_path is None and self.library.refresh_from_disk(_state_path()):
@@ -439,6 +440,11 @@ def _commit(operation: _Operation | None = None, *, target: str | None = None,
         try:
             _commit_locked(operation, path, restore, prepare, export=export)
         finally:
+            # A refused candidate's reads still establish evidence about its
+            # target, including a record which could not be decoded at all.
+            observed = operation.library._observed_state_paths | operation.staged._observed_state_paths
+            if observed != operation.library._observed_state_paths:
+                operation.library._observed_state_paths = observed
             if authority:
                 # The receipt and the inner recovery are both interruptible.
                 # Before releasing the facade, reread every field from disk,
@@ -463,6 +469,8 @@ def _commit_locked(operation, path, restore, prepare, *, export=False):
     authority = _state_path() if export else path
     try:
         with library._lock:
+            if path and os.path.isdir(path):
+                raise StatePathDirectoryError("The state path is a directory; choose a state file path.")
             if restore is None and library.refresh_from_disk(authority):
                 raise SupersededEvidenceError("Saved evidence was reloaded before publication; retry the operation.")
             if (library is not _library or operation.generation != library._generation
@@ -501,7 +509,7 @@ def _commit_locked(operation, path, restore, prepare, *, export=False):
                 restored._observed_state_paths = library._observed_state_paths | restored._observed_state_paths
                 operation.staged = restored
                 operation.domains = domains
-                target_key = os.path.normcase(os.path.realpath(path)) if path else None
+                target_key = library._state_key(path) if path else None
                 reading_current = target_key is None or target_key == source
                 if not reading_current and os.path.exists(path):
                     try:
@@ -541,7 +549,19 @@ def _commit_locked(operation, path, restore, prepare, *, export=False):
             # Build the complete candidate BEFORE the disk CAS. save() only fills
             # its private durable-token dictionary; it never changes the snapshot.
             candidate = staged
-            key = os.path.normcase(os.path.realpath(path)) if path else None
+            write_path = path
+            if export and path and authority:
+                try:
+                    aliases_active = os.path.samefile(path, authority)
+                except FileNotFoundError:
+                    aliases_active = False
+                if aliases_active:
+                    # Named spellings have separate evidence, but an export to
+                    # the active file must obey its existing CAS receipt. Never
+                    # let a junction spelling bypass a concurrent active write.
+                    candidate._initial_absence(library._state_key(path))
+                    write_path = authority
+            key = library._state_key(write_path) if write_path else None
             known = library._saved_generations.get(key)
             staged = library
             try:
@@ -549,10 +569,10 @@ def _commit_locked(operation, path, restore, prepare, *, export=False):
                     if path:
                         if restore is not None:
                             candidate.save(path, operation.domains, restore=True)
-                        elif export and os.path.normcase(path) != os.path.normcase(authority or ""):
+                        elif export and os.path.normcase(write_path) != os.path.normcase(authority or ""):
                             candidate.save(path, operation.domains, export=True)
                         else:
-                            candidate.save(path, operation.domains)
+                            candidate.save(write_path, operation.domains)
                     else:
                         staged = candidate
                     operation.path = path
@@ -561,6 +581,11 @@ def _commit_locked(operation, path, restore, prepare, *, export=False):
                         # A save wrapper can interrupt after the real CAS returned.
                         # A losing CAS leaves its token unchanged and publishes nothing.
                         if candidate._saved_generations.get(key) != known:
+                            named_key = library._state_key(path)
+                            if named_key != key:
+                                candidate._saved_generations[named_key] = candidate._saved_generations[key]
+                                candidate._saved_digests[named_key] = candidate._saved_digests[key]
+                                candidate._observed_state_paths = candidate._observed_state_paths | {named_key}
                             staged = candidate
             finally:
                 try:
@@ -686,19 +711,23 @@ _MINIMAL_BLOCKED_JSON = {name: json.dumps(reply) for name, reply in _MINIMAL_BLO
 
 def _failure_reply(operation: str, exc: Exception | KeyboardInterrupt) -> str:
     """Formatting the exception and serializing the refusal can fail too."""
-    if isinstance(exc, SavedLibraryCorruptError):
+    if isinstance(exc, (SavedLibraryCorruptError, StatePathDirectoryError)):
         # Keep the historical diagnostic text, while making the refusal's cause
         # machine-readable. Never mutate the shared ordinary-refusal fallback.
         message = "Saved library state cannot be trusted; repair or restore the current state file before retrying."
+        code = LIBRARY_CORRUPT
+        if isinstance(exc, StatePathDirectoryError):
+            code = PATH_REFUSED
+            message = "The state path is a directory; choose a state file path."
         payload = {"error": f"ValueError: {exc}", "new_entry": None}
         base = _MINIMAL_BLOCKED[operation]
-        warning = {**base["warning_card"], "code": LIBRARY_CORRUPT, "message": message}
+        warning = {**base["warning_card"], "code": code, "message": message}
         fallback = {**base, **payload, "warning_card": warning}
         try:
             reply = _evidence_blocked(operation, payload, message)
             return _j({**reply, **payload, "warning_card": {**reply["warning_card"], **warning}})
         except (Exception, KeyboardInterrupt):
-            # The corruption code and original diagnostic survive verdict and
+            # The cause-specific code and diagnostic survive verdict and
             # serialization faults as part of the same complete envelope.
             return json.dumps(fallback)
     return _guarded_reply(operation, lambda: _evidence_blocked(
