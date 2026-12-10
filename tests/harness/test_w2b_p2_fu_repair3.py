@@ -80,18 +80,15 @@ def test_policy_failure_is_unrecorded_without_state_changes(disk, monkeypatch, d
     assert allowance_bytes(scope.budget.ceilings) == allowance_bytes(FAST_REVIEW)
     added = [e for e in disk.events() if e.event_id not in prior
              and e.kind in ("signal_calibration", "routing_policy", "mode_selected", "review_invoked")]
-    if fault in ("oversized", "unreadable"):
-        # LEAD NOTE 2026-12-10 (w2b-p2-fu step 3): the cold fallback records exactly one mode ack.
-        selected, invoked = added
-        assert selected.kind == "mode_selected" and invoked.kind == "review_invoked"
-        assert selected.data["router_kind"] == "cold_rule"
-        assert selected.data["mode"] == "fast" and selected.data["choice_reason"] == "fallback"
-        assert "policy_sha256" not in selected.data
-        assert scope.mode_result.event_id == selected.event_id == invoked.data["mode_event"]
-        assert scope.invoked.event_id == invoked.event_id
-    else:
-        assert scope.mode_result is None and scope.invoked is None
-        assert not added
+    # LEAD NOTE 2026-12-10 (w2b-p2-fu step 3): the cold fallback records exactly one mode ack.
+    # LEAD NOTE 2026-12-10 (w2b-p2-fu step 4): a policy-hash failure also records exactly one cold mode ack.
+    selected, invoked = added
+    assert selected.kind == "mode_selected" and invoked.kind == "review_invoked"
+    assert selected.data["router_kind"] == "cold_rule"
+    assert selected.data["mode"] == "fast" and selected.data["choice_reason"] == "fallback"
+    assert "policy_sha256" not in selected.data
+    assert scope.mode_result.event_id == selected.event_id == invoked.data["mode_event"]
+    assert scope.invoked.event_id == invoked.event_id
     assert snapshot(disk)[0] == before
 
 

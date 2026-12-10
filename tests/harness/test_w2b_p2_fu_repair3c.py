@@ -130,9 +130,14 @@ def test_hash_failure_keeps_code_without_mode_record(mounted, monkeypatch, invok
     assert reads == [(None, None, reason)]
     assert route == dict(router="cold_rule", mode="fast", reason=reason)
     assert scope.mode == "fast" and scope.budget.ceilings == FAST_REVIEW
-    assert scope.mode_result is None and scope.invoked is None
-    assert not [e for e in mounted.stored if e.kind in (
-        "mode_selected", "review_invoked", "signal_calibration", "routing_policy")]
+    # LEAD NOTE 2026-12-10 (w2b-p2-fu step 4): a policy-hash failure records exactly one cold mode ack.
+    selected, = [e for e in mounted.stored if e.kind == "mode_selected"]
+    assert selected.data["router_kind"] == "cold_rule" and selected.data["mode"] == "fast"
+    assert "policy_sha256" not in selected.data
+    invoked, = [e for e in mounted.stored if e.kind == "review_invoked"]
+    assert scope.mode_result.event_id == selected.event_id == invoked.data["mode_event"]
+    assert scope.invoked.event_id == invoked.event_id
+    assert not [e for e in mounted.stored if e.kind in ("signal_calibration", "routing_policy")]
 
 
 @pytest.mark.parametrize("door", ["python", "mcp"])
