@@ -70,6 +70,8 @@ NOTHING_ASKED = ("This mission has nothing to confirm: it is confirmed, closed, 
                  "Read g6_mission_status.")
 STANDARD_CHANGED = "What counts as done changed after the person read it, so it was not confirmed. Ask them again."
 LINES_CHANGED = "What the person read is not what G6 would record, so nothing was recorded. Ask them again."
+PATCH_CHANGED = ("The working tree changed after its patch was captured. Nothing was submitted. "
+                 "Ask the person for a new patch execution grant.")
 OUT_OF_SCOPE = ("[G6_E_MISSION_OUT_OF_SCOPE] The working tree changes files the frozen standard does not permit: {files}. "
                 "Only {allowed} may change. A frozen test stays as it is: nothing ran and no attempt was used.")
 NO_CHANGE = ("[G6_E_MISSION_NO_CHANGE] The working tree changes nothing against the frozen commit, so nothing ran and "
@@ -298,7 +300,7 @@ def submission_execution(mission_id: str, repo: str) -> dict:
     def work() -> dict:
         wf = api.bind()
         terms = _patch_execution(wf, repo_tests.checked_repo(repo), mission_id)["terms"]
-        if coding.execution_allowed(wf, terms["repository"], terms["revision"], terms["digest"]):
+        if coding.execution_allowed(wf, terms["repository"], terms["revision"], terms["digest"], mission_id=mission_id):
             return {"mission_id": mission_id}
         return {"mission_id": mission_id, "lines": terms["lines"],
                 "question": "\n".join([f"Folder: {repo}", *terms["lines"], IN_PLACE, NAME])}
@@ -388,44 +390,56 @@ def submit(mission_id: str, repo: str, *, claim: str = "", timeout_s: int = 300,
     permission and a review that refused leave the mission as it was, and use no attempt."""
     def work() -> dict:
         wf = api.bind()
-        if lines is not None:
-            # Re-read after the dialog. Only the exact displayed terms can be recorded;
-            # an empty list means preflight found a persisted grant, which must still exist.
-            patch = _patch_execution(wf, repo_tests.checked_repo(repo), mission_id)
-            terms = patch["terms"]
-            if lines:
-                api.allow_execution(wf, patch["repository"], _bound(lines, who),
-                                    reason="allowed in the client's dialog", mission_id=mission_id, files=patch["files"])
-            elif not coding.execution_allowed(wf, terms["repository"], terms["revision"], terms["digest"]):
-                raise ValueError(LINES_CHANGED)
         if wf.runtime.confirmation_pending(mission_id):
             return blocked_reply(UNCONFIRMED)
         if not any(spec.key == "patch" for spec in wf.runtime.awaiting(mission_id)):
             raise ValueError(NOT_WAITING)
+        patch = None
+        if lines is not None:
+            # Capture after the dialog, before recording anything. Only the displayed
+            # digest can be granted; these captured files are the submission payload.
+            # Later snapshots check freshness, never replace the captured patch bytes.
+            root = repo_tests.checked_repo(repo)
+            artifact = digest(repo_tests.snapshot(root))
+            patch = _patch_execution(wf, repo_tests.checked_repo(repo), mission_id)
+            terms = patch["terms"]
+            if digest(repo_tests.snapshot(root)) != artifact:
+                raise ValueError(PATCH_CHANGED)
+            if lines:
+                api.allow_execution(wf, patch["repository"], _bound(lines, who),
+                                    reason="allowed in the client's dialog", mission_id=mission_id, files=patch["files"])
+            elif not coding.execution_allowed(wf, terms["repository"], terms["revision"], terms["digest"],
+                                              mission_id=mission_id):
+                raise ValueError(LINES_CHANGED)
+            if digest(repo_tests.snapshot(root)) != artifact:
+                raise ValueError(PATCH_CHANGED)
         standard = coding.frozen(wf, mission_id)
         root, base = repo_tests.checked_repo(repo), standard["baseline_revision"]
-        found, allowed = repo_tests.change(root, base), standard["permissions"]["files"]
-        changed = _changed(found)
-        # a link that leaves the repository is never read in G6's own process (``repo_tests.links_outside``)
-        outside = [rel for rel in changed if rel not in allowed or rel in found.outside_links]
-        if outside:
-            return blocked_reply(OUT_OF_SCOPE.format(files=", ".join(shown(rel) for rel in outside[:10]),
-                                                      allowed=", ".join(allowed)))
-        if not changed:
-            return blocked_reply(NO_CHANGE)
-        paths = {rel: repo_tests._disk(root, rel) for rel in changed}      # the one disk rule, never a join made here
-        unopened = [rel for rel in changed if paths[rel] is None]
-        if unopened:
-            raise repo_tests.RepoRefused("G6_E_GIT_COMMAND_FAILED", UNOPENED.format(
-                files=", ".join(shown(rel) for rel in unopened[:10])))
-        # the mission's bench takes a caller's paths as plain text (``bench._inside``): each name git listed goes to it
-        # as the system is given it, the name its file was just read by (``repo_tests._in``), never as the listing's own
-        # type, which refuses to become text and so ended every real submission in G6_E_JOB_FAILED
-        files = {repo_tests._in(rel): paths[rel].read_bytes().decode("utf-8") for rel in changed}
+        if patch is not None:
+            files = dict(patch["files"])
+        else:
+            found, allowed = repo_tests.change(root, base), standard["permissions"]["files"]
+            changed = _changed(found)
+            # A link leaving the repository is never read in G6's own process.
+            outside = [rel for rel in changed if rel not in allowed or rel in found.outside_links]
+            if outside:
+                return blocked_reply(OUT_OF_SCOPE.format(files=", ".join(shown(rel) for rel in outside[:10]),
+                                                          allowed=", ".join(allowed)))
+            if not changed:
+                return blocked_reply(NO_CHANGE)
+            paths = {rel: repo_tests._disk(root, rel) for rel in changed}
+            unopened = [rel for rel in changed if paths[rel] is None]
+            if unopened:
+                raise repo_tests.RepoRefused("G6_E_GIT_COMMAND_FAILED", UNOPENED.format(
+                    files=", ".join(shown(rel) for rel in unopened[:10])))
+            files = {repo_tests._in(rel): paths[rel].read_bytes().decode("utf-8") for rel in changed}
+            artifact = digest(repo_tests.snapshot(root))
         requirements, tests = _stated(wf, mission_id, standard)
         reviewed = review_reply.review(root, task=wf.missions.get(mission_id)["objective"], requirements=requirements,
                                        tests=tests, claim=claim, base=base, timeout_s=timeout_s,
-                                       expected_artifact_digest=digest(repo_tests.snapshot(root)))
+                                       expected_artifact_digest=artifact)
+        if patch is not None and digest(repo_tests.snapshot(root)) != artifact:
+            raise ValueError(PATCH_CHANGED)
         assessment = reviewed.get("assessment")
         if not isinstance(assessment, dict):
             return reviewed

@@ -345,9 +345,11 @@ def _allowed(wf, standard: Mapping[str, Any]) -> bool:
 
 def _replay(wf, standard: Mapping[str, Any], probe: Mapping[str, Any], files: Mapping[str, str]) -> dict:
     out = {"executed": False, "value": None, "execution_id": "", "reason": ""}
+    mission_id = standard.get("mission_id")
     # A grant may cover the submitted patch without covering the frozen baseline. This preflight only avoids
     # reading a snapshot when no grant exists for this repository; the captured bytes are checked below.
     if not any(e["detail"].get("repository") == standard["repository"]
+               and e["detail"].get("mission_id") in (None, mission_id)
                for e in wf.missions.scope.evidence(wf.venture_id, kind=coding.EXECUTION_ALLOWED, limit=100_000)):
         return {**out, "reason": NOT_ALLOWED}
     try:
@@ -365,7 +367,13 @@ def _replay(wf, standard: Mapping[str, Any], probe: Mapping[str, Any], files: Ma
         return {**out, "reason": MOVED}
     except ValueError as exc:
         return {**out, "reason": str(exc)}
-    if not coding.execution_allowed(wf, standard["repository"], None, content):
+    # Baseline grants cover only baseline bytes. A patched replay requires the
+    # explicit mission identity supplied by the close path, never a mission inferred from a digest.
+    allowed = (coding.execution_allowed(wf, standard["repository"], None, content, mission_id=mission_id)
+               if mission_id is not None else False)
+    if not allowed and content == standard["baseline_digest"]:
+        allowed = coding.execution_allowed(wf, standard["repository"], None, content)
+    if not allowed:
         return {**out, "reason": MOVED if _allowed(wf, standard) else NOT_ALLOWED}
     with tempfile.TemporaryDirectory(prefix="g6_learned_probe_") as directory:
         scratch = Path(directory)
@@ -388,6 +396,7 @@ def replayer(wf, mission_id: str) -> Replay:
     standard = coding.frozen(wf, mission_id)
     if not standard:
         raise ValueError(f"mission {mission_id} has no frozen coding standard to replay a probe on")
+    standard = {**standard, "mission_id": mission_id}
     return lambda probe, files: _replay(wf, standard, probe, files)
 
 

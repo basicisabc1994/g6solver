@@ -322,10 +322,17 @@ def recorded(report: dict | None) -> dict | None:
 
 
 def _test_selection_error(nodeid: str) -> str:
-    """A test selection is a literal path plus optional node suffix, never a pytest option or path glob."""
-    if (not isinstance(nodeid, str) or nodeid.startswith("-")
-            or any(char in nodeid.partition("::")[0] for char in "[]*?")):
-        return "G6_E_INPUT_VALIDATION: A test selection must be literal, without a leading '-' or path glob."
+    """Closed ASCII grammar: relative path components and optional named pytest nodes.
+
+    Parameter ids use the same literal alphabet. No option, argument file, glob,
+    stream, drive, whitespace or alternate separator can reach pytest, even after ``--``.
+    """
+    component = r"[A-Za-z0-9_][A-Za-z0-9_.-]*"
+    name = r"[A-Za-z_][A-Za-z0-9_]*(?:\[[A-Za-z0-9_.-]+\])?"
+    if (not isinstance(nodeid, str)
+            or re.fullmatch(rf"{component}(?:/{component})*(?:::{name})*", nodeid) is None
+            or any(part.endswith(".") for part in nodeid.partition("::")[0].split("/"))):
+        return "G6_E_INPUT_VALIDATION: A test selection must be a literal relative path with optional named nodes."
     return ""
 
 
@@ -354,6 +361,13 @@ def run_isolated(nodeid: str, repo: Path, timeout: float | None = None) -> bool:
     # as the operating system names it, so --rootdir and --confcutdir name the folder the child starts in (macOS reaches
     # every temp folder through a link, /var to /private/var)
     repo = Path(repo).resolve()
+    from g6.workforce import repo_tests
+
+    try:
+        repo_tests.inside(repo, nodeid, "test")
+    except repo_tests.RepoRefused as exc:
+        LAST_RUN.update(nodeid=nodeid, rc=None, started=False, refused=str(exc))
+        return False
     if "::" not in nodeid or not (repo / nodeid.split("::")[0]).exists():
         return False
     limit = TIMEOUT_S if timeout is None else timeout

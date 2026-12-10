@@ -860,7 +860,8 @@ def execution_terms(wf, repo: str, *, mission_id: str | None = None, files: dict
             raise ValueError("G6_E_WORKFORCE_PROBE_CONTENT_CHANGED: The frozen snapshot changed; nothing was granted.")
         tree = bench._overlay_tree(captured.items(), ((name, text.encode("utf-8")) for name, text in checked.items()))
         bench._probe_tree(tree.items())
-        terms = {"repository": repo, "revision": standard["baseline_revision"], "digest": bench._tree_digest(tree.items())}
+        terms = {"repository": repo, "revision": standard["baseline_revision"], "digest": bench._tree_digest(tree.items()),
+                 "mission_id": mission_id}
         return {**terms, "_tree": tuple(tree.items()), "lines": [*[line.format(**terms) for line in EXECUTION_TERMS],
                 f"Mission: {mission_id}. Base HEAD: {terms['revision']}. Patch-tree digest: {terms['digest']}.",
                 "This grant covers that exact frozen snapshot plus patch for learned probes. A different patch needs "
@@ -902,18 +903,25 @@ def allow_execution(wf, terms: dict, *, reason: str, decided_by: str, principal:
                          "nothing was granted or run.") from exc
     bench._probe_tree(tree)
     detail = {key: terms[key] for key in ("repository", "revision", "digest", "lines")}
+    if terms.get("mission_id") is not None:
+        detail["mission_id"] = terms["mission_id"]
     detail.update(reason=reason[:2000], decided_by=decided_by, principal=principal, actor="human")
     if timing is not None:
         detail.update(started_at=timing[0].isoformat(timespec="seconds"), ended_at=timing[1].isoformat(timespec="seconds"))
+    key = f"execution-allowed:{terms['repository']}:{terms['revision']}:{terms['digest']}"
+    if terms.get("mission_id") is not None:
+        key = f"execution-allowed-mission:{terms['mission_id']}:{terms['repository']}:{terms['revision']}:{terms['digest']}"
     return wf.missions.scope.record_evidence(
         wf.venture_id, EXECUTION_ALLOWED, detail=detail,
-        idem_key=f"execution-allowed:{terms['repository']}:{terms['revision']}:{terms['digest']}")
+        idem_key=key)
 
 
-def execution_allowed(wf, repository: str, revision: str | None, digest: str) -> bool:
+def execution_allowed(wf, repository: str, revision: str | None, digest: str, *, mission_id: str | None = None) -> bool:
     """A grant for this repository's exact content. ``None`` checks captured replay bytes across revisions;
-    creation and clarification still require their exact revision as well."""
+    creation and clarification still require their exact revision as well. Patch grants
+    require their mission; unscoped baseline grants never substitute for patch consent."""
     return any(e["detail"].get("repository") == repository
+               and e["detail"].get("mission_id") == mission_id
                and (revision is None or e["detail"].get("revision") == revision)
                and e["detail"].get("digest") == digest
                for e in wf.missions.scope.evidence(wf.venture_id, kind=EXECUTION_ALLOWED, limit=100_000))
