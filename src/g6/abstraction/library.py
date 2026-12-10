@@ -227,6 +227,8 @@ class Library:
         generation = state.get("generation", 0)
         if type(generation) is not int or generation < 0:
             raise SavedLibraryCorruptError("invalid saved library generation")
+        if "library" not in state:
+            raise SavedLibraryCorruptError("Saved library missing")
         known = self._saved_generations.get(path)
         if known is not None and generation < known:
             raise SupersededEvidenceError("Saved library generation went backwards; restore the current state file.")
@@ -657,6 +659,8 @@ class Library:
         if type(state.get("version")) is not int or state.get("version") != 1:
             raise ValueError(f"unsupported state version "
                              f"{state.get('version')!r}; expected 1")
+        if "library" not in state:
+            raise SavedLibraryCorruptError("Saved library missing")
         lib_s = state["library"]
         if not isinstance(lib_s, dict):
             raise ValueError("invalid saved library fields")
