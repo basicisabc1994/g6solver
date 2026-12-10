@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # ruff: noqa: F811
 """Repair-2 completion: explicit absence, truthful refusals and fresh approval reads."""
+import ast
 import errno
 import json
 from contextlib import contextmanager, nullcontext
@@ -139,6 +140,16 @@ def test_session_deletion_still_has_three_passes(deletion_disk, monkeypatch):
     three_pass_bound(deletion_disk, monkeypatch)
 
 
+# LEAD NOTE 2026-12-10 (w4c fu4 r2c, ruling R3 limit): G6 records, but does not authenticate, who approved (a
+# recorded name is not an authenticated identity). The local store belongs to the same user, so a same-user process
+# writing the ledger directly can always forge a receipt; a trusted dialog witness needs signing outside the user's
+# reach, which is not in 0.5.0. Strict xfail: if it ever passes, the limit is closed and the marker must go.
+SAME_USER_RECEIPT = pytest.mark.xfail(strict=True, reason=(
+    "known limit (RELEASE_LIMITS_050, w4c-fu4): a process running as the same user can write an approval receipt "
+    "directly into the local ledger; G6 records, but cannot authenticate, who approved"))
+
+
+@SAME_USER_RECEIPT
 @pytest.mark.parametrize("receipt_session", ["agent", "reviewer"])
 def test_receipt_without_dialog_is_invalid_and_coded(session, receipt_session):
     s = session
@@ -157,6 +168,78 @@ def test_receipt_without_dialog_is_invalid_and_coded(session, receipt_session):
     assert not s.imp._of(s.imp._State().rows(), "approval", result="approved")
     assert T.typed(s, "candidate_approval")[-1].data["actor"] == "none"
 
+
+
+# LEAD NOTE 2026-12-10 (w4c fu4 r2c, ruling R3 limit): the limit above is a same-user process writing the ledger
+# directly. This node proves the other half: no G6 code path records a person's approval without a dialog result.
+def _calls_in_functions(tree):
+    """(qualified function name, call node) for every call inside a function or method."""
+    out = []
+
+    def visit(node, prefix):
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                name = f"{prefix}{child.name}"
+                if not isinstance(child, ast.ClassDef):
+                    out.extend((name, call, child) for call in ast.walk(child) if isinstance(call, ast.Call))
+                visit(child, name + ".")
+    visit(tree, "")
+    return out
+
+
+def _approval_receipt_sites():
+    import g6
+
+    root = Path(g6.__file__).parent
+    receipts, approvals, callers = set(), set(), []
+    for path in sorted(root.rglob("*.py")):
+        rel = path.relative_to(root.parent).as_posix()
+        tree = ast.parse(path.read_bytes(), rel)
+        for name, call, func in _calls_in_functions(tree):
+            texts = [a.value for a in call.args if isinstance(a, ast.Constant) and isinstance(a.value, str)]
+            if isinstance(call.func, ast.Attribute) and call.func.attr == "append" and "client_consent" in texts:
+                receipts.add((rel, name))
+            if "candidate_approval" in texts:
+                approvals.add((rel, name))
+            if isinstance(call.func, ast.Attribute) and call.func.attr == "approve" \
+                    and any(k.arg == "answer" for k in call.keywords):
+                callers.append((rel, name, call, func))
+    return receipts, approvals, callers
+
+
+def test_every_approval_receipt_writer_requires_the_dialog_answer(session):
+    receipts, approvals, callers = _approval_receipt_sites()
+    # The one writer of the approval receipt, and the one writer of candidate_approval (actor "person" only with
+    # that receipt, improvement.approve).
+    assert receipts == {("g6/metaharness/surface.py", "Surface.approve")}
+    assert approvals == {("g6/harness/improvement.py", "approve")}
+    # Every G6 caller of Surface.approve passes the answer of the client's dialog, after checking it was accepted.
+    assert callers and {rel for rel, _, _, _ in callers} == {"g6/mcp/__init__.py"}, callers
+    for rel, name, call, func in callers:
+        answer = next(k.value for k in call.keywords if k.arg == "answer")
+        assert isinstance(answer, ast.Attribute) and answer.attr == "answer" and isinstance(answer.value, ast.Name), \
+            (rel, name)
+        held = answer.value.id
+        bound = [n for n in ast.walk(func) if isinstance(n, ast.Assign)
+                 and any(isinstance(t, ast.Name) and t.id == held for t in n.targets)]
+        assert bound and all(isinstance(n.value, ast.Await) and isinstance(n.value.value, ast.Call)
+                             and getattr(n.value.value.func, "id", "") == "request_consent" for n in bound), (rel, name)
+        checked = [n for n in ast.walk(func) if isinstance(n, ast.If) and n.lineno < call.lineno
+                   and any(isinstance(c, ast.Attribute) and c.attr == "status" and getattr(c.value, "id", "") == held
+                           for c in ast.walk(n.test))]
+        assert checked, (rel, name)
+    # The receipt writer itself refuses without a dialog answer and records nothing.
+    s = session
+    harness, made = T.enrol(s.imp)
+    _, gated = T.drafted(s, harness)
+    decision_id = gated.detail["decision_digest"]
+    for answer in (None, "", "   "):
+        got = T.surface(s.imp, made).approve(s.imp.WORKFLOW, decision_id, session="reviewer", answer=answer)
+        assert got["code"] == "G6_E_META_APPROVAL_REQUIRED", got
+    assert not list(harness.ledger.rows("client_consent"))
+    got = s.imp.approve(decision_id, frame=s.frame, harness=harness)
+    assert got.status != "approved"
+    assert T.typed(s, "candidate_approval")[-1].data["actor"] == "none"
 
 def test_corrupt_reload_is_closed_coded_and_releases_state_mutex(session, monkeypatch):
     s = session
