@@ -305,6 +305,30 @@ class Library:
             raise SavedLibraryCorruptError(
                 "Saved library content changed without a new generation; restore the current state file.")
 
+    def _refreshed_receipts(self, state: dict[str, Any], path: str) -> tuple[dict[str, int], dict[str, str]]:
+        """Refresh held names of this file without collapsing path evidence.
+
+        Missing or retargeted spellings retain their own receipts. Physical
+        identity only selects existing aliases; it never becomes an evidence key.
+        """
+        tokens = dict(self._saved_generations)
+        digests = dict(self._saved_digests)
+        held = set(tokens) | set(digests) | self._observed_state_paths | {path}
+        digest = self._state_digest(state)
+        for named in held:
+            if named != path:
+                try:
+                    if not os.path.samefile(named, path):
+                        continue
+                except FileNotFoundError:
+                    continue
+            # An alias must not erase a higher receipt or bless changed bytes
+            # at an already confirmed generation.
+            self._check_saved_state(state, named)
+            tokens[named] = state.get("generation", 0)
+            digests[named] = digest
+        return tokens, digests
+
     def refresh_from_disk(self, path: str | None) -> bool:
         try:
             return self._refresh_from_disk(path)
@@ -347,9 +371,7 @@ class Library:
                 return False
             # Reuse this exact atomic-file read. Public load instrumentation
             # belongs outside server locks and must not be re-entered by healing.
-            tokens = dict(self._saved_generations)
-            tokens[path] = generation
-            digests = {**self._saved_digests, **restored._saved_digests}
+            tokens, digests = self._refreshed_receipts(state, path)
             publication = replace(
                 restored._publication,
                 _saved_generations=tokens,
@@ -384,20 +406,19 @@ class Library:
                         state = _decode_json(fh.read())
                     restored, domains = type(self)._from_state(state, path)
                     self._check_saved_state(state, path)
-                    tokens = dict(self._saved_generations)
-                    tokens[path] = restored._saved_generations[path]
                     # A failed rename can leave the exact previous publication.
                     # Preserve its identity and trust only after a full disk read.
                     same = (self._disk_error is None
                             and self.to_state(self.domains) == restored.to_state(domains)
                             and self.mu == restored.mu and self.kappa == restored.kappa
                             and self.k_permutations == restored.k_permutations)
-                    if same and self._saved_generations.get(path) == tokens[path]:
+                    if same and self._saved_generations.get(path) == restored._saved_generations[path]:
                         break
+                    tokens, digests = self._refreshed_receipts(state, path)
                     publication = replace(
                         self._publication if same else restored._publication,
                         _saved_generations=tokens,
-                        _saved_digests={**self._saved_digests, **restored._saved_digests},
+                        _saved_digests=digests,
                         _observed_state_paths=self._observed_state_paths | {path},
                         _generation=self._generation if same else max(self._generation + 1, restored._generation),
                         _structure_generation=(self._structure_generation if same

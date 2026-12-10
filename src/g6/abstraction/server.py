@@ -504,8 +504,11 @@ def _commit_locked(operation, path, restore, prepare, *, export=False):
                     # A public load callback may have raced a newer disk save.
                     library.refresh_from_disk(source)
                     raise SupersededEvidenceError("Restore source changed after decoding; retry the load.")
-                restored._saved_generations = {**library._saved_generations, **restored._saved_generations}
-                restored._saved_digests = {**library._saved_digests, **restored._saved_digests}
+                # A load follows the source's current record under every held
+                # spelling of that file, retaining independent paths' evidence.
+                tokens, digests = library._refreshed_receipts(state, source)
+                restored._saved_generations = tokens
+                restored._saved_digests = digests
                 restored._observed_state_paths = library._observed_state_paths | restored._observed_state_paths
                 operation.staged = restored
                 operation.domains = domains
