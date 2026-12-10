@@ -200,6 +200,8 @@ class Library:
         # Spelling aliases survive publication swaps, like the facade's lock.
         # A deleted short name can no longer be expanded by the filesystem.
         self._state_path_names: dict[str, str] = {}
+        # Monotonic spelling metadata is independent of publication identity.
+        self._receipt_floors: dict[str, tuple[int, str]] = {}
         self._generation = 0
         # Trace-only commits may precede evaluation's first read. Lineage and
         # domain replacement must still match the operation's initial snapshot.
@@ -223,6 +225,7 @@ class Library:
                          "loaded_unverified", "_generation", "_structure_generation",
                          "_saved_generations", "_saved_digests", "_observed_state_paths",
                          "_evidence_generation", "_receipt_versions", "_receipt_entries",
+                         "_receipt_floors",
                          "_loaded_from_disk", "domains", "_disk_error"):
                 setattr(staged, name, deepcopy(getattr(self, name)))
             return staged
@@ -231,6 +234,7 @@ class Library:
         """Retain one publication for a reader; MCP never mutates its contents."""
         view = Library(self.mu, self.kappa, self.k_permutations)
         view._state_path_names = dict(self._state_path_names)
+        view._receipt_floors = deepcopy(self._receipt_floors)
         view._publication = self._publication
         return view
 
@@ -285,7 +289,7 @@ class Library:
             self._observe_path(path)
             return False
         if (path in self._saved_generations or path in self._saved_digests
-                or path in self._observed_state_paths):
+                or path in self._observed_state_paths or path in self._receipt_floors):
             raise SavedLibraryCorruptError("Saved library missing")
         return True
 
@@ -300,16 +304,41 @@ class Library:
         # this facade has no durable token or in-session write yet.
         if "library" not in state:
             raise SavedLibraryCorruptError("Saved library missing")
-        known = self._saved_generations.get(path)
+        floor = self._receipt_floors.get(path)
+        known = floor[0] if floor is not None else None
+        if (floor is not None and generation == known
+                and self._state_digest(state) != floor[1]):
+            raise SavedLibraryCorruptError(
+                "Saved library content changed without a new generation; restore the current state file.")
         if known is not None and generation < known:
             raise SupersededEvidenceError(
                 f"Saved library generation went backwards; the saved/export receipt for {os.path.basename(path)!r} "
                 f"requires generation {known} or newer. Restart the server to retire that in-session receipt "
                 "before intentionally loading an older copy.")
-        if (generation == known and path in self._saved_digests
-                and self._state_digest(state) != self._saved_digests[path]):
-            raise SavedLibraryCorruptError(
-                "Saved library content changed without a new generation; restore the current state file.")
+
+    def _raise_floors(self, incoming: dict[str, tuple[int, str]]) -> None:
+        """Max-merge independently of receipt revisions, including retired spellings."""
+        floors = dict(self._receipt_floors)
+        for path, record in incoming.items():
+            known = floors.get(path)
+            if known is not None and known[0] == record[0] and known[1] != record[1]:
+                raise SavedLibraryCorruptError(
+                    "Saved library content changed without a new generation; restore the current state file.")
+            if known is None or record[0] > known[0]:
+                floors[path] = record
+        if floors != self._receipt_floors:
+            self._receipt_floors = floors
+
+    def _issue_receipts(self, paths: set[str], generation: int, digest: str) -> None:
+        """Issue evidence for a durable record and raise process-only spelling floors."""
+        with self._lock:
+            if any(generation < self._receipt_floors[named][0] for named in paths if named in self._receipt_floors):
+                raise SupersededEvidenceError("Saved library generation went backwards; restore a current copy.")
+            self._raise_floors(dict.fromkeys(paths, (generation, digest)))
+            self._advance_receipts(paths)
+            for named in paths:
+                self._saved_digests[named] = digest
+                self._saved_generations[named] = generation
 
     @staticmethod
     def _parent_identity(path: str) -> tuple[int, int] | None:
@@ -317,7 +346,7 @@ class Library:
             parent = os.stat(os.path.dirname(path))
         except OSError:
             return None
-        return parent.st_dev, parent.st_ino
+        return (parent.st_dev, parent.st_ino) if parent.st_ino else None
 
     def _entry_relation(self, path: str, other: str) -> bool | None:
         """Compare entries at use; an uninspectable parent leaves an unknown join."""
@@ -347,11 +376,11 @@ class Library:
         entries = dict(self._receipt_entries)
         for path in paths:
             current = self._parent_identity(path)
-            # A temporary stat failure cannot erase the receipt's last known
-            # provenance. It also cannot establish a new entry identity.
-            entries[path] = current if current is not None else entries.get(path)
+            # Unknown provenance belongs to this issue, never a previous entry.
+            entries[path] = current
         self._publication = replace(
             self._publication, _evidence_generation=revision,
+            _saved_generations=deepcopy(self._saved_generations), _saved_digests=deepcopy(self._saved_digests),
             _receipt_versions={**self._receipt_versions, **dict.fromkeys(paths, revision)},
             _receipt_entries=entries)
 
@@ -362,7 +391,7 @@ class Library:
             if os.path.normcase(os.path.basename(named)) != final:
                 continue
             current = self._parent_identity(named)
-            if original is not None and current is not None and current != original:
+            if current is not None and current != original:
                 retired.add(named)
         if retired:
             revision = self._evidence_generation + 1
@@ -375,6 +404,7 @@ class Library:
 
     def _merge_evidence(self, other: Library) -> None:
         """Union live evidence before a swap, including versioned receipt deletions."""
+        self._raise_floors(other._receipt_floors)
         tokens, digests = dict(self._saved_generations), dict(self._saved_digests)
         versions, entries = dict(self._receipt_versions), dict(self._receipt_entries)
         for path, revision in other._receipt_versions.items():
@@ -387,10 +417,20 @@ class Library:
                     target[path] = source[path]
                 else:
                     target.pop(path, None)
+        # A newer floor cannot leave an older receipt authoritative, even when
+        # the floor survived a refused candidate without live provenance.
+        retired = {path for path, generation in tokens.items()
+                   if self._receipt_floors.get(path) != (generation, digests.get(path))}
+        revision = max(self._evidence_generation, other._evidence_generation) + bool(retired)
+        for path in retired:
+            tokens.pop(path, None)
+            digests.pop(path, None)
+            entries.pop(path, None)
+            versions[path] = revision
         self._publication = replace(
             self._publication, _saved_generations=tokens, _saved_digests=digests,
             _receipt_versions=versions, _receipt_entries=entries,
-            _evidence_generation=max(self._evidence_generation, other._evidence_generation),
+            _evidence_generation=revision,
             _observed_state_paths=self._observed_state_paths | other._observed_state_paths)
 
     def _entry_aliases(self, path: str, *names: str) -> set[str]:
@@ -402,44 +442,33 @@ class Library:
         """
         path = self._state_key(path)
         self._discard_retargeted_receipts(path)
-        held = (set(self._saved_generations) | set(self._saved_digests)
-                | self._observed_state_paths | {self._state_key(name) for name in names})
-        # A retired name remains observed but receives no foreign receipt merely
-        # because its new parent now joins a held target. Explicit use can bind it.
-        held -= set(self._receipt_versions) - set(self._receipt_entries)
+        requested = {self._state_key(name) for name in names}
+        # Only live, known provenance joins implicitly. Explicit names can bind
+        # retired spellings; observation and a floor alone cannot import them.
+        held = {named for named, entry in self._receipt_entries.items() if entry is not None} | requested
         aliases = {path}
-        parent, tail = os.path.split(path)
-        try:
-            target = os.stat(parent)
-        except OSError:
+        target = self._parent_identity(path)
+        if target is None:
             return aliases
         for named in held - aliases:
-            folder, final = os.path.split(named)
-            if os.path.normcase(final) != os.path.normcase(tail):
+            if os.path.normcase(os.path.basename(named)) != os.path.normcase(os.path.basename(path)):
                 continue
-            try:
-                directory = os.stat(folder)
-            except OSError:
-                continue
-            if (directory.st_dev, directory.st_ino) == (target.st_dev, target.st_ino):
+            current = self._parent_identity(named)
+            if current is not None and current == target:
+                if named not in requested and self._receipt_entries.get(named) != current:
+                    continue
                 aliases.add(named)
         return aliases
 
     def _refreshed_receipts(self, state: dict[str, Any], path: str) -> tuple[dict[str, int], dict[str, str]]:
         """Refresh joined spellings, retaining independent and unknown receipts."""
-        aliases = self._entry_aliases(path)
-        tokens = dict(self._saved_generations)
-        digests = dict(self._saved_digests)
-        digest = self._state_digest(state)
-        for named in aliases:
-            # An alias must not erase a higher receipt or bless changed bytes
-            # at an already confirmed generation.
-            self._check_saved_state(state, named)
-            tokens[named] = state.get("generation", 0)
-            digests[named] = digest
-        self._advance_receipts(aliases)
-        self._publication = replace(self._publication, _saved_generations=tokens, _saved_digests=digests)
-        return tokens, digests
+        with self._lock:
+            for named in self._entry_aliases(path):
+                self._check_saved_state(state, named)
+            # Checking can retire evidence. Never restore it from pre-copied maps.
+            aliases = self._entry_aliases(path)
+            self._issue_receipts(aliases, state.get("generation", 0), self._state_digest(state))
+            return dict(self._saved_generations), dict(self._saved_digests)
 
     def refresh_from_disk(self, path: str | None) -> bool:
         try:
@@ -481,23 +510,28 @@ class Library:
             restored, _ = type(self)._from_state(state, path)
             if generation == known and self._disk_error is None:
                 return False
+            same = (self._disk_error is None
+                    and self.to_state(self.domains) == restored.to_state(restored.domains)
+                    and self.mu == restored.mu and self.kappa == restored.kappa
+                    and self.k_permutations == restored.k_permutations
+                    and self._receipt_floors.get(path) == (generation, self._state_digest(state)))
             # Reuse this exact atomic-file read. Public load instrumentation
             # belongs outside server locks and must not be re-entered by healing.
             tokens, digests = self._refreshed_receipts(state, path)
             publication = replace(
-                restored._publication,
+                self._publication if same else restored._publication,
                 _saved_generations=tokens,
                 _saved_digests=digests,
                 _evidence_generation=self._evidence_generation,
                 _receipt_versions=self._receipt_versions,
                 _receipt_entries=self._receipt_entries,
                 _observed_state_paths=self._observed_state_paths | {path},
-                _generation=max(self._generation + 1, restored._saved_generations[path]),
-                _structure_generation=self._structure_generation + 1)
+                _generation=self._generation if same else max(self._generation + 1, restored._saved_generations[path]),
+                _structure_generation=self._structure_generation if same else self._structure_generation + 1)
             self.mu, self.kappa = restored.mu, restored.kappa
             self.k_permutations = restored.k_permutations
             self._publication = publication
-            return True
+            return not same
 
     def reconcile_from_disk(self, path: str) -> bool:
         """Reread the authority after a fault, including faults inside recovery.
@@ -770,7 +804,8 @@ class Library:
         }
 
     def save(self, path: str, domains: dict[str, ConcreteDomain], *, restore: bool = False,
-             export: bool = False, active_path: str | None = None) -> None:
+             export: bool = False, active_path: str | None = None,
+             named_paths: tuple[str, ...] = ()) -> None:
         """CAS the durable file; an export validates but never adopts its target."""
         try:
             path = self._state_key(path)
@@ -779,6 +814,9 @@ class Library:
             if not restore or os.path.exists(path):
                 self._initial_absence(path)
             with self._lock, _state_lock(path):
+                aliases = self._entry_aliases(path, *named_paths)
+                if any(self._state_key(named) not in aliases for named in named_paths):
+                    raise SupersededEvidenceError("The requested spelling changed entries; retry on the current entry.")
                 if export and active_path and self._entry_relation(path, active_path) is not False:
                     raise SupersededEvidenceError(
                         "The export target may be the active entry; retry after its folder can be confirmed.")
@@ -793,6 +831,8 @@ class Library:
                             raise SavedLibraryCorruptError("invalid saved library generation")
                         if not restore:
                             self._check_saved_state(disk, path)
+                            for named in named_paths:
+                                self._check_saved_state(disk, self._state_key(named))
                             type(self)._from_state(disk, path)
                     except (ValueError, TypeError, KeyError, AttributeError):
                         if not restore:
@@ -804,8 +844,10 @@ class Library:
                     raise SupersededEvidenceError("Saved library changed; reload before retrying.")
                 # Join while holding the entry's disk lock. A held alias may
                 # have a higher receipt; our next write must exceed all of them.
-                aliases = self._entry_aliases(path)
-                generation = max(current or 0, *(self._saved_generations.get(named, 0)
+                aliases = self._entry_aliases(path, *named_paths)
+                floors = self._receipt_floors
+                generation = max(current or 0, *(max(self._saved_generations.get(named, 0),
+                                                     floors.get(named, (0, ""))[0])
                                                 for named in aliases)) + 1
                 state = self.to_state(domains)
                 state["generation"] = generation
@@ -813,6 +855,8 @@ class Library:
                 try:
                     with open(tmp, "x", encoding="utf-8", newline="\n") as fh:
                         json.dump(state, fh)
+                        fh.flush()
+                        os.fsync(fh.fileno())
                     try:
                         os.replace(tmp, path)
                     finally:
@@ -826,15 +870,12 @@ class Library:
                                 if committed:
                                     # Recompute after replacement: a retargeted
                                     # junction must not receive this entry's receipt.
-                                    aliases = self._entry_aliases(path)
+                                    aliases = self._entry_aliases(path, *named_paths)
                                     for named in aliases:
                                         self._check_saved_state(state, named)
-                                    self._advance_receipts(aliases)
-                                    self._saved_digests[path] = self._state_digest(state)
+                                    self._issue_receipts(aliases, generation, self._state_digest(state))
+                                    # Keep the established post-CAS fault points.
                                     self._saved_generations[path] = generation
-                                    for named in aliases - {path}:
-                                        self._saved_digests[named] = self._state_digest(state)
-                                        self._saved_generations[named] = generation
                                     self._observed_state_paths = self._observed_state_paths | aliases
                         finally:
                             # Receipt faults still escape through save's disk reread.
@@ -842,11 +883,10 @@ class Library:
                                 if committed:
                                     # Rejoin even when a finite receipt fault
                                     # interrupted the first bookkeeping attempt.
-                                    aliases = self._entry_aliases(path)
+                                    aliases = self._entry_aliases(path, *named_paths)
                                     for named in aliases:
                                         self._check_saved_state(state, named)
-                                    self._advance_receipts(aliases)
-                                    self._saved_digests.update(dict.fromkeys(aliases, self._state_digest(state)))
+                                    self._issue_receipts(aliases, generation, self._state_digest(state))
                                     self._saved_generations.update(dict.fromkeys(aliases, generation))
                                     self._observed_state_paths = self._observed_state_paths | aliases
                 finally:
@@ -901,11 +941,14 @@ class Library:
         """Decode one already-read state for explicit loads and disk self-heal."""
         if not isinstance(state, dict):
             raise ValueError("invalid saved library state")
+        if "library" not in state:
+            raise SavedLibraryCorruptError("Saved library missing")
+        generation = state.get("generation", 0)
+        if type(generation) is not int or generation < 0:
+            raise SavedLibraryCorruptError("invalid saved library generation")
         if type(state.get("version")) is not int or state.get("version") != 1:
             raise ValueError(f"unsupported state version "
                              f"{state.get('version')!r}; expected 1")
-        if "library" not in state:
-            raise SavedLibraryCorruptError("Saved library missing")
         lib_s = state["library"]
         if not isinstance(lib_s, dict):
             raise ValueError("invalid saved library fields")
@@ -925,14 +968,10 @@ class Library:
             raise ValueError("invalid saved entries")
         lib = cls(mu=lib_s["mu"], kappa=lib_s["kappa"],
                   k_permutations=lib_s.get("k_permutations", 12))
-        generation = state.get("generation", 0)
-        if type(generation) is not int or generation < 0:
-            raise SavedLibraryCorruptError("invalid saved library generation")
         key = lib._state_key(path)
+        lib._check_saved_state(state, key)
         lib._observed_state_paths = {key}
-        lib._advance_receipts({key})
-        lib._saved_generations[key] = generation
-        lib._saved_digests[key] = cls._state_digest(state)
+        lib._issue_receipts({key}, generation, cls._state_digest(state))
         lib._loaded_from_disk = True
         lib._generation = generation
         lib._structure_generation = generation

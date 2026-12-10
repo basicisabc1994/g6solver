@@ -46,7 +46,6 @@ import uuid
 from collections.abc import MutableMapping
 from contextvars import ContextVar
 from copy import deepcopy
-from dataclasses import replace
 from functools import wraps
 from pathlib import Path
 from typing import Any, Callable
@@ -454,6 +453,9 @@ def _commit(operation: _Operation | None = None, *, target: str | None = None,
                 # receipts. Every receipt batch was already versioned at issue.
                 for observed in operation.staged._observed_state_paths:
                     operation.library._observe_path(observed)
+                # A floor raised by an issued receipt survives a refused
+                # candidate and cannot be lost with its versioned evidence.
+                operation.library._raise_floors(operation.staged._receipt_floors)
             if authority:
                 # The receipt and the inner recovery are both interruptible.
                 # Before releasing the facade, reread every field from disk,
@@ -507,12 +509,8 @@ def _commit_locked(operation, path, restore, prepare, *, export=False):
                         # The decoded source is already an observed path receipt,
                         # even on a fresh facade. Recovery must not reinterpret
                         # an equal-generation replacement as an unseen import.
-                        library._advance_receipts({source})
-                        library._publication = replace(
-                            library._publication,
-                            _saved_generations={**library._saved_generations,
-                                                source: restored._saved_generations[source]},
-                            _saved_digests={**library._saved_digests, source: restored._saved_digests[source]})
+                        library._issue_receipts(
+                            {source}, restored._saved_generations[source], restored._saved_digests[source])
                         library._check_saved_state(state, source)
                     # A public load callback may have raced a newer disk save.
                     library.refresh_from_disk(source)
@@ -542,9 +540,8 @@ def _commit_locked(operation, path, restore, prepare, *, export=False):
                         if active.to_state(active_domains) == restored.to_state(domains):
                             # An identical-content import performs no disk write.
                             # Bind both paths without manufacturing a generation.
-                            restored._advance_receipts({target_key})
-                            restored._saved_generations.update(active._saved_generations)
-                            restored._saved_digests.update(active._saved_digests)
+                            restored._issue_receipts(
+                                {target_key}, active._saved_generations[target_key], active._saved_digests[target_key])
                             if (target_key in library._entry_aliases(source)
                                     and active._saved_generations[target_key] == library._saved_generations.get(target_key)
                                     and library._disk_error is None
@@ -582,6 +579,7 @@ def _commit_locked(operation, path, restore, prepare, *, export=False):
             # their receipts and observations before any candidate disk CAS.
             candidate._merge_evidence(library)
             write_path = path
+            named_paths = ()
             if export and path and authority:
                 named_key = library._state_key(path)
                 aliases_active = named_key in candidate._entry_aliases(authority, path)
@@ -595,6 +593,7 @@ def _commit_locked(operation, path, restore, prepare, *, export=False):
                         # save's locked joins can issue its own entry receipt.
                         candidate._observe_path(named_key)
                     write_path = authority
+                    named_paths = (path,)
             key = library._state_key(write_path) if write_path else None
             known = library._saved_generations.get(key)
             staged = library
@@ -606,7 +605,7 @@ def _commit_locked(operation, path, restore, prepare, *, export=False):
                         elif export and os.path.normcase(write_path) != os.path.normcase(authority or ""):
                             candidate.save(path, operation.domains, export=True, active_path=authority)
                         else:
-                            candidate.save(write_path, operation.domains)
+                            candidate.save(write_path, operation.domains, named_paths=named_paths)
                     else:
                         staged = candidate
                     operation.path = path
