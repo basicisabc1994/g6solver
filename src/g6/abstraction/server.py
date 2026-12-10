@@ -537,6 +537,16 @@ def _commit_locked(operation, path, restore, prepare, *, export=False):
                             # Bind both paths without manufacturing a generation.
                             restored._saved_generations.update(active._saved_generations)
                             restored._saved_digests.update(active._saved_digests)
+                            if (target_key in library._entry_aliases(source)
+                                    and active._saved_generations[target_key] == library._saved_generations.get(target_key)
+                                    and library._disk_error is None
+                                    and library.to_state(library.domains) == restored.to_state(domains)):
+                                # Another spelling of our exact current record
+                                # does not import new evidence. Retain only the
+                                # trust already held in this live publication;
+                                # followed or restored evidence stays unverified.
+                                restored.loaded_unverified = set(library.loaded_unverified)
+                                restored._loaded_from_disk = library._loaded_from_disk
                             reading_current = True
                 if reading_current:
                     # Loading the current file (including a fresh legacy import)

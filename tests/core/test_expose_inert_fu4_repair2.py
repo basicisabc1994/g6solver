@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Directory-entry lineage and concurrent refused observations through MCP."""
 from concurrent.futures import ThreadPoolExecutor
+import csv
 import importlib.util
 import json
 import os
@@ -88,6 +89,21 @@ def test_mcp_own_save_refreshes_held_spellings(monkeypatch, held, select_alias):
     assert all(server._library._saved_digests[k] for k in keys)
 
 
+@pytest.mark.parametrize("select_alias", [False, True])
+def test_mcp_own_save_preserves_followed_evidence_caveat(monkeypatch, held, select_alias):
+    server, original, path, via_alias, keys = held
+    writer(monkeypatch, server, path, 41)
+    followed = call(monkeypatch, server, "describe_domain", {"name": "toy"})
+    assert followed.get("n_records") == 41, followed
+    assert original["entry_id"] in server._library.loaded_unverified
+    if select_alias:
+        monkeypatch.setenv(server.STATE_ENV, str(via_alias))
+    own_write(monkeypatch, server, 42)
+    assert generation(path) == 3
+    assert {server._library._saved_generations[k] for k in keys} == {3}
+    assert original["entry_id"] in server._library.loaded_unverified
+
+
 def test_mcp_first_run_export_through_junction(monkeypatch, setup, tmp_path):
     server, original, _ = setup
     folder = tmp_path / "real"
@@ -134,6 +150,8 @@ def test_mcp_hard_link_export_keeps_independent_receipts(monkeypatch, setup, tmp
         assert (library._saved_generations[key], library._saved_digests[key]) == receipt
         assert generation(backup) == library._saved_generations[backup_key] == 2
         assert library._saved_digests[backup_key] == library._state_digest(json.loads(backup.read_bytes()))
+        assert library._saved_generations[backup_key] != receipt[0]
+        assert library._saved_digests[backup_key] != receipt[1]
         backup_bytes = backup.read_bytes()
         backup_receipt = (library._saved_generations[backup_key], library._saved_digests[backup_key])
         if follow_writer:
@@ -199,6 +217,55 @@ def icacls(*args):
                           stderr=subprocess.DEVNULL, timeout=30).returncode
 
 
+def assert_no_deny(path):
+    """Inspect ACE types without relying on localized icacls display text."""
+    import ctypes
+    from ctypes import wintypes
+
+    class ACL(ctypes.Structure):
+        _fields_ = [("revision", wintypes.BYTE), ("reserved", wintypes.BYTE),
+                    ("size", wintypes.WORD), ("count", wintypes.WORD),
+                    ("reserved2", wintypes.WORD)]
+
+    security = ctypes.WinDLL("advapi32", use_last_error=True)
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    security.GetNamedSecurityInfoW.argtypes = [wintypes.LPWSTR, wintypes.DWORD, wintypes.DWORD,
+                                              ctypes.c_void_p, ctypes.c_void_p,
+                                              ctypes.POINTER(ctypes.c_void_p), ctypes.c_void_p,
+                                              ctypes.POINTER(ctypes.c_void_p)]
+    security.GetNamedSecurityInfoW.restype = wintypes.DWORD
+    security.GetAce.argtypes = [ctypes.c_void_p, wintypes.DWORD, ctypes.POINTER(ctypes.c_void_p)]
+    security.GetAce.restype = wintypes.BOOL
+    kernel.LocalFree.argtypes = [ctypes.c_void_p]
+    kernel.LocalFree.restype = ctypes.c_void_p
+    dacl, descriptor = ctypes.c_void_p(), ctypes.c_void_p()
+    # SE_FILE_OBJECT, DACL_SECURITY_INFORMATION. The API owns the descriptor.
+    result = security.GetNamedSecurityInfoW(str(path), 1, 4, None, None,
+                                          ctypes.byref(dacl), None, ctypes.byref(descriptor))
+    try:
+        assert result == 0, f"Cannot inspect fixture DACL: {result}"
+        assert dacl.value, "Fixture must retain its DACL"
+        acl = ctypes.cast(dacl, ctypes.POINTER(ACL)).contents
+        for index in range(acl.count):
+            ace = ctypes.c_void_p()
+            assert security.GetAce(dacl, index, ctypes.byref(ace)), "Cannot inspect fixture ACE"
+            # Ordinary, object, callback and callback-object deny ACE types.
+            assert ctypes.c_ubyte.from_address(ace.value).value not in {1, 6, 10, 12}, "DENY ACE remains"
+    finally:
+        if descriptor.value:
+            kernel.LocalFree(descriptor)
+
+
+def restore_fixture_acl(path, control):
+    try:
+        assert icacls(path, "/grant", control) == 0, "Cannot restore fixture control"
+    finally:
+        try:
+            assert icacls(path, "/remove:d", "*S-1-1-0") == 0, "Cannot remove fixture deny ACE"
+        finally:
+            assert_no_deny(path)
+
+
 @pytest.mark.skipif(os.name != "nt", reason="Windows fixture ACLs are required")
 @pytest.mark.parametrize("deny_parent", [False, True])
 @pytest.mark.parametrize("door", ["describe_domain", "load_state"])
@@ -215,16 +282,23 @@ def test_mcp_unreadable_held_a_never_blocks_b(monkeypatch, setup, tmp_path, deny
     assert saved.get("saved") == "held/" + held_path.name, saved
     key = server._library._state_key(str(held_path))
     receipt = (server._library._saved_generations[key], server._library._saved_digests[key])
+    identity = subprocess.check_output(["whoami", "/user", "/fo", "csv", "/nh"], text=True, timeout=30)
+    sid = next(csv.reader(identity.splitlines()))[1]
+    assert sid.startswith("S-1-"), "Cannot identify fixture ACL owner"
+    control = f"*{sid}:(RC,WDAC)"
     try:
+        # Keep control rights separate from data rights: generic R also denies
+        # READ_CONTROL and can make the deny ACE impossible to remove.
+        assert icacls(folder, "/grant", control) == 0, "Cannot retain fixture folder control"
+        assert icacls(held_path, "/grant", control) == 0, "Cannot retain fixture file control"
         rights = "*S-1-1-0:(RD,RA,REA)" if deny_parent else "*S-1-1-0:(RD)"
-        if icacls(held_path, "/deny", "*S-1-1-0:(R,RA,REA)") or icacls(folder, "/deny", rights):
-            pytest.skip("A deny ACE cannot be set on this test-owned fixture")
-        try:
-            os.stat(folder if deny_parent else held_path)
-        except PermissionError:
-            pass
-        else:
-            pytest.skip("The fixture remains readable under its deny ACE")
+        assert icacls(held_path, "/deny", "*S-1-1-0:(RD)") == 0, "Cannot deny fixture file reads"
+        assert icacls(folder, "/deny", rights) == 0, "Cannot deny fixture folder reads"
+        with pytest.raises(PermissionError):
+            held_path.read_bytes()
+        if deny_parent:
+            with pytest.raises(PermissionError):
+                os.stat(folder)
         writer(monkeypatch, server, active, 42)
         args = {"name": "toy"} if door == "describe_domain" else {"path": active.name}
         reply = call(monkeypatch, server, door, args)
@@ -236,9 +310,9 @@ def test_mcp_unreadable_held_a_never_blocks_b(monkeypatch, setup, tmp_path, deny
         assert (server._library._saved_generations[key], server._library._saved_digests[key]) == receipt
     finally:
         try:
-            assert icacls(folder, "/remove:d", "*S-1-1-0") == 0
+            restore_fixture_acl(folder, control)
         finally:
-            assert icacls(held_path, "/remove:d", "*S-1-1-0") == 0
+            restore_fixture_acl(held_path, control)
 
 
 @pytest.mark.parametrize("record", ["unreadable", "libraryless"])
