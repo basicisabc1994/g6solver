@@ -15,6 +15,8 @@ import argparse
 import os
 import sys
 from collections.abc import Callable
+from contextlib import contextmanager
+from contextvars import ContextVar
 
 QUESTION = """G6 found no operating-system boundary on this computer to keep the code it runs for you (a patch, a
 generated script, your repository's tests) away from your files:
@@ -199,12 +201,30 @@ def _bytes_digest(data):
     return hashlib.sha256(data).hexdigest()
 
 
+_statusline_progress = ContextVar("statusline_progress", default=None)
+
+
+@contextmanager
+def _statusline_attempt(progress):
+    token = _statusline_progress.set(progress)
+    try:
+        yield
+    finally:
+        _statusline_progress.reset(token)
+
+
 def _statusline_mutate(action, *args, **kwargs):
     """Check after preparation, immediately before each filesystem mutation."""
     from g6.cli._statusline_lock import check_directory
 
     check_directory()
-    return action(*args, **kwargs)
+    result = action(*args, **kwargs)
+    progress = _statusline_progress.get()
+    # Preparing an existing parent or syncing a stream alone is not a state
+    # change. Creation, writes, replacement and retirement establish progress.
+    if progress is not None and action.__name__ not in ("mkdir", "flush", "fsync"):
+        progress[0] = True
+    return result
 
 
 def _write_bytes(target, data, *, expected=None, staging=None) -> None:
@@ -340,7 +360,11 @@ def _statusline_files(target):
 
 
 def _statusline_unlink(path):
-    _statusline_mutate(path.unlink, missing_ok=True)
+    try:
+        _statusline_mutate(path.unlink)
+    except FileNotFoundError:
+        # A missing staging file is a no-op, not partial removal progress.
+        pass
 
 
 def _statusline_journal(target):
@@ -527,10 +551,14 @@ STATUSLINE_UNMANAGED = "G6_E_STATUSLINE_UNMANAGED"
 STATUSLINE_IO = "G6_E_STATUSLINE_IO"
 
 
+def _statusline_io_error(why):
+    return (isinstance(why, OSError) or isinstance(why.__cause__, OSError)
+            or (isinstance(why, _LeftAlone) and isinstance(why.__context__, OSError)))
+
+
 def _statusline_failure(why):
     """Never display OS exception text, including errors wrapped by read/lock."""
-    if (isinstance(why, OSError) or isinstance(why.__cause__, OSError)
-            or (isinstance(why, _LeftAlone) and isinstance(why.__context__, OSError))):
+    if _statusline_io_error(why):
         return (f"{STATUSLINE_IO}: an operating-system operation failed; the status-line state is unknown. "
                 "Check access to the settings directory and inspect the status-line records in "
                 "G6_HOME/setup/statusline by hand before retrying.")
@@ -538,7 +566,23 @@ def _statusline_failure(why):
 
 
 def _statusline_operator_step(target):
-    return "Edit statusLine in <settings path MASKED> by hand."
+    from g6.cli._statusline_lock import display_path
+
+    return f"Edit statusLine in {display_path(target)} by hand."
+
+
+def _statusline_backup_note(target):
+    from g6.cli._statusline_lock import display_path
+    from g6.core.storage import g6_home
+
+    try:
+        backup, _ = _statusline_files(target)
+    except (OSError, ValueError):
+        return f" Inspect backups in {display_path(g6_home() / 'setup' / 'statusline', state=True)} by hand."
+    # state_path may resolve a root alias; the evidence filename is still
+    # relative to the selected G6 home. Display that spelling without probing it.
+    named = g6_home() / "setup" / "statusline" / backup.name
+    return f" Backup: {display_path(named, state=True)}."
 
 
 def _statusline_changed(target):
@@ -732,6 +776,8 @@ def _statusline_check_receipt(target):
 
 
 def _recover_statusline_locked(target, say):
+    from g6.cli._statusline_lock import display_path
+
     record, settings = _statusline_record(target)
     _, journal = _statusline_files(target)
     entry = _statusline_journal(target)
@@ -748,7 +794,7 @@ def _recover_statusline_locked(target, say):
                                           installed=saved["installed"], installed_digest=_bytes_digest(seen[2]),
                                           before_data=_statusline_encoded(seen[2]), before_digest=_bytes_digest(seen[2]))
                 _statusline_clean(target, entry)
-                say("Status line: already removed from <settings path MASKED>; G6 retired its installation records.")
+                say(f"Status line: already removed from {display_path(target)}; G6 retired its installation records.")
         else:
             _statusline_check_unmanaged(target)
         return True
@@ -771,7 +817,7 @@ def _recover_statusline_locked(target, say):
         _statusline_finish_migration(target, entry)
     if at_before:
         _statusline_clean(target, entry)
-        say("Status line: already removed from <settings path MASKED>; G6 retired its installation records.")
+        say(f"Status line: already removed from {display_path(target)}; G6 retired its installation records.")
         return True
     removing = entry.get("operation") in ("remove", "rollback")
     if removing:
@@ -816,6 +862,7 @@ def recover_statusline(say: Say) -> bool:
     from g6.cli._statusline_lock import settings_lock
 
     target = _claude_settings()
+    progress = [False]
     try:
         if not target.parent.exists():
             return True
@@ -825,18 +872,22 @@ def recover_statusline(say: Say) -> bool:
                 and _statusline_check_receipt(target) is None):
             _statusline_check_unmanaged(target)
             return True
-        with settings_lock(target):
+        with _statusline_attempt(progress), settings_lock(target):
             return _recover_statusline_locked(target, say)
     except (_LeftAlone, OSError, ValueError, TypeError, KeyError) as why:
-        say(f"Status line: recovery could not finish ({_statusline_failure(why)}); "
-            "the observer may still be installed. Backup: <backup path MASKED>.")
+        if progress[0] or _statusline_io_error(why):
+            say(f"Status line: recovery could not finish ({_statusline_failure(why)}); "
+                "the status-line state is unknown; the observer may still be installed."
+                + _statusline_backup_note(target))
+        else:
+            say(f"Status line: nothing was changed ({_statusline_failure(why)}).")
         return False
 
 
 def statusline(args, ask: Ask, say: Say) -> None:
     """Build outside the lock, then compare the starting generation before any write."""
     from g6._allowance.statusline import preview
-    from g6.cli._statusline_lock import settings_lock
+    from g6.cli._statusline_lock import display_path, settings_lock
     from g6.core.storage import state_path
 
     target = _claude_settings()
@@ -854,7 +905,7 @@ def statusline(args, ask: Ask, say: Say) -> None:
         if (not isinstance(status, dict) or status.get("type") != "command"
                 or not isinstance(status.get("command"), str)):
             if args.statusline:
-                say("Status line: <settings path MASKED> has no statusLine command for G6 to wrap, "
+                say(f"Status line: {display_path(target)} has no statusLine command for G6 to wrap, "
                     "so nothing was installed.")
             return
         if "g6._allowance.statusline" in status["command"]:
@@ -931,22 +982,23 @@ def statusline(args, ask: Ask, say: Say) -> None:
                     say(f"Status line: installation did not finish ({_statusline_failure(why)}); "
                         f"rollback failed ({_statusline_failure(rollback_error)}). "
                         "The status-line state is unknown; the observer may still be installed. "
-                        "Backup: <backup path MASKED>.")
+                        + _statusline_backup_note(target).lstrip())
                     return
                 raise
     except (_LeftAlone, ValueError, OSError, KeyError, TypeError) as why:
         say(f"Status line: nothing was installed ({_statusline_failure(why)}).")
         return
-    say(f"Status line: G6's observer now wraps your status line in <settings path MASKED> "
+    say(f"Status line: G6's observer now wraps your status line in {display_path(target)} "
         f"(profile {profile}). {made['support']} "
         "Restart Claude Code to load it; g6 setup --remove-statusline puts the original back.")
 
 
 def remove_statusline(say: Say) -> int:
     """Remove the evidenced G6 statusLine, preserving every current non-owned key."""
-    from g6.cli._statusline_lock import settings_lock
+    from g6.cli._statusline_lock import display_path, settings_lock
 
     target = _claude_settings()
+    progress = [False]
     try:
         if not target.parent.exists():
             say("Status line: no G6 observer is installed for this settings file.")
@@ -956,7 +1008,7 @@ def remove_statusline(say: Say) -> int:
             _statusline_check_unmanaged(target)
             say("Status line: no G6 observer is installed for this settings file.")
             return 0
-        with settings_lock(target):
+        with _statusline_attempt(progress), settings_lock(target):
             # Preflight precedes recovery so a refused removal changes no receipt.
             _, journal = _statusline_files(target)
             entry = _statusline_journal(target)
@@ -984,9 +1036,12 @@ def remove_statusline(say: Say) -> int:
                                       installed=saved["installed"], installed_digest=_bytes_digest(seen[2]))
             _recover_statusline_locked(target, say)
     except (_LeftAlone, ValueError, KeyError, OSError, TypeError) as why:
-        say(f"Status line: removal did not finish ({_statusline_failure(why)}); the status-line state is unknown.")
+        if progress[0] or _statusline_io_error(why):
+            say(f"Status line: removal did not finish ({_statusline_failure(why)}); the status-line state is unknown.")
+        else:
+            say(f"Status line: nothing was changed ({_statusline_failure(why)}).")
         return 2
-    say("Status line: the original command is back in <settings path MASKED>. Restart Claude Code to load it.")
+    say(f"Status line: the original command is back in {display_path(target)}. Restart Claude Code to load it.")
     return 0
 
 

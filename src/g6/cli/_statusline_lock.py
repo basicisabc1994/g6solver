@@ -55,9 +55,44 @@ def _directory_identity(directory):
         close(handle)
 
 
+def display_path(path, *, state=False):
+    """Name a file lexically under a public root, without probing the filesystem."""
+    import ntpath
+    import posixpath
+    from pathlib import Path, PurePosixPath, PureWindowsPath
+
+    raw = os.fspath(path)
+    windows = bool(PureWindowsPath(raw).drive) or raw.startswith("\\")
+    flavour, paths = (PureWindowsPath, ntpath) if windows else (PurePosixPath, posixpath)
+
+    def lexical(value):
+        return flavour(paths.normpath(paths.abspath(os.fspath(value))))
+
+    named = lexical(raw)
+    if state:
+        raw_root = os.environ.get("G6_HOME")
+        roots = [(Path(raw_root).expanduser() if raw_root else None, "$G6_HOME")]
+    else:
+        roots = [(os.environ.get("CLAUDE_CONFIG_DIR"), "$CLAUDE_CONFIG_DIR")]
+    roots.append((Path.home(), "~"))
+    for root, label in roots:
+        if root:
+            try:
+                tail = named.relative_to(lexical(root))
+            except ValueError:
+                continue
+            return label if not tail.parts else label + "/" + tail.as_posix()
+    # A foreign path carries no permission to disclose its parents or root.
+    return named.name or "settings directory"
+
+
 def identity_operator_step(target):
-    return ("Check access to the settings directory <directory path MASKED> and inspect the status-line "
-            "records in G6_HOME/setup/statusline by hand before retrying.")
+    from pathlib import Path
+    from g6.core.storage import g6_home
+
+    return (f"Check access to the settings directory {display_path(Path(target).parent)} "
+            f"and inspect the status-line records in {display_path(g6_home() / 'setup' / 'statusline', state=True)} "
+            "by hand before retrying.")
 
 
 def identity_refusal(target):

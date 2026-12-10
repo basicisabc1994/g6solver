@@ -112,7 +112,8 @@ value is already restored (including an originally absent key that is still abse
 reports "already removed", and a following `g6 doctor` check is clean.
 
 A changed `statusLine`, or a legacy receipt with only a digest and no installed value, is refused with the stable
-code `G6_E_STATUSLINE_CHANGED`. Setup and doctor both say `Edit statusLine in <settings path MASKED> by hand.`
+code `G6_E_STATUSLINE_CHANGED`. Setup and doctor both say `Edit statusLine in ~/.claude/settings.json by hand.`,
+or name `$CLAUDE_CONFIG_DIR/settings.json` when that variable selects the directory.
 Receipts and journal remain available; editing other settings alone does not cause this
 refusal. A receipt's explicit `original: null` records an originally absent key; a missing `original` field is invalid.
 
@@ -125,9 +126,15 @@ settings directory and inspect `G6_HOME/setup/statusline` by hand before retryin
 `G6_E_STATUSLINE_IO` reports an operating-system error during installation, rollback, removal or recovery,
 including evidence writes, staging creation, write/flush/sync, replacement and cleanup. Check access to the settings
 directory and inspect the status-line records in `G6_HOME/setup/statusline` by hand before retrying. Raw OS error
-text is never displayed; settings, directory and backup paths in status-line messages are masked. An unfinished
-removal or failed rollback reports the state as unknown, since an earlier step may already have changed settings
-or evidence. A successfully rolled-back installation says nothing was installed.
+text is never displayed. Every status-line message, including success and identity guidance, names settings,
+directories and backups relative to a named root: `~`, `$CLAUDE_CONFIG_DIR` or `$G6_HOME` (for example,
+`$G6_HOME/setup/statusline/<file>.backup.json`). A path outside these roots uses only its root-free filename tail,
+without a drive, share or absolute prefix. These names preserve manual recovery guidance without disclosing an
+absolute path containing the person's name.
+
+A refusal before any write says "nothing was changed". Only an OS error, a partial removal or recovery, or a failed
+rollback reports the state as unknown, since an earlier step may already have changed settings or evidence.
+A successfully rolled-back installation says nothing was installed. Identity checks still precede every write.
 
 An absent Claude settings directory is "not installed", with no identity refusal or directory creation during
 setup, doctor or removal no-ops. A lock helper that needs a directory creates it before querying its identity.
