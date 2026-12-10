@@ -182,41 +182,48 @@ def settings_lock(target, *, expected_identity=None):
     if expected_identity is not None and identity != expected_identity:
         raise directory_replaced(target)
     key = identity_key(identity)
-    path = state_path("setup", "statusline", key + ".lock")
-    path.parent.mkdir(parents=True, exist_ok=True)
-    flags = os.O_RDWR | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
-    if os.name == "nt":
-        # Windows removes the exclusive name even on os._exit/process death.
-        # Other openers cannot remove or reuse an active installer's lock.
-        try:
-            fd = os.open(path, flags | os.O_TEMPORARY, 0o600)
-        except OSError as exc:
-            # CRT os.open may expose a sharing violation as EACCES without a
-            # winerror. An existing exclusive lock name is still contention.
-            if (isinstance(exc, FileExistsError) or getattr(exc, "winerror", None) in (32, 33, 80, 183)
-                    or (exc.errno == errno.EACCES and path.exists())):
-                raise _LockBusy() from None
-            raise ValueError("the status-line installer lock is busy or unavailable") from exc
-    else:
-        import fcntl
-
-        try:
-            fd = os.open(path, flags, 0o600)
-        except FileExistsError:
-            fd = os.open(path, os.O_RDWR)
-        # Keep the inode named on POSIX: unlinking a flock lock lets waiters
-        # lock an obsolete inode. The kernel releases flock on process death.
-        try:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except OSError as exc:
-            os.close(fd)
-            if exc.errno in (errno.EACCES, errno.EAGAIN):
-                raise _LockBusy() from None
-            raise ValueError("another status-line installer owns this settings directory") from exc
     token = _held_directory.set([target, identity, False])
+    fd = None
     try:
+        path = state_path("setup", "statusline", key + ".lock")
+        check_directory()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        flags = os.O_RDWR | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
+        if os.name == "nt":
+            # Windows removes the exclusive name even on os._exit/process death.
+            # Other openers cannot remove or reuse an active installer's lock.
+            try:
+                check_directory()
+                fd = os.open(path, flags | os.O_TEMPORARY, 0o600)
+            except OSError as exc:
+                # CRT os.open may expose a sharing violation as EACCES without a
+                # winerror. An existing exclusive lock name is still contention.
+                if (isinstance(exc, FileExistsError) or getattr(exc, "winerror", None) in (32, 33, 80, 183)
+                        or (exc.errno == errno.EACCES and path.exists())):
+                    raise _LockBusy() from None
+                raise ValueError("the status-line installer lock is busy or unavailable") from exc
+        else:
+            import fcntl
+
+            try:
+                check_directory()
+                fd = os.open(path, flags, 0o600)
+            except FileExistsError:
+                check_directory()
+                fd = os.open(path, os.O_RDWR)
+            # Keep the inode named on POSIX: unlinking a flock lock lets waiters
+            # lock an obsolete inode. The kernel releases flock on process death.
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError as exc:
+                os.close(fd)
+                fd = None
+                if exc.errno in (errno.EACCES, errno.EAGAIN):
+                    raise _LockBusy() from None
+                raise ValueError("another status-line installer owns this settings directory") from exc
         check_directory()
         yield
     finally:
         _held_directory.reset(token)
-        os.close(fd)
+        if fd is not None:
+            os.close(fd)

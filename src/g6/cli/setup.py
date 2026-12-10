@@ -187,7 +187,51 @@ def _claude_settings():
     return Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude") / "settings.json"
 
 
-class _SettingsChange(dict):
+class _JsonObject(dict):
+    """A last-wins mapping that also retains every untouched JSON member pair."""
+
+    def __init__(self, value):
+        pairs = (value.json_items() if isinstance(value, _JsonObject)
+                 else value.items() if isinstance(value, dict) else value)
+        self._pairs = list(pairs)
+        super().__init__(self._pairs)
+
+    def json_items(self):
+        last = {key: index for index, (key, _) in enumerate(self._pairs)}
+        for index, (key, value) in enumerate(self._pairs):
+            if key not in self:
+                continue
+            original = self._pairs[last[key]][1]
+            if self[key] is original:
+                yield key, value
+            elif index == last[key]:
+                yield key, self[key]
+        for key, value in self.items():
+            if key not in last:
+                yield key, value
+
+
+class _JsonString(str):
+    """A decoded string together with its original, valid JSON token."""
+
+    def __new__(cls, value, token):
+        result = super().__new__(cls, value)
+        result.token = token
+        return result
+
+    def __getnewargs__(self):
+        # Copy and pickle reconstruct str subclasses through __new__; both
+        # the decoded value and its lossless token are required arguments.
+        return str(self), self.token
+
+
+def _json_with(value, **changes):
+    copied = _JsonObject(value)
+    copied.update(changes)
+    return copied
+
+
+class _SettingsChange(_JsonObject):
     """JSON settings together with the snapshot this edit may replace."""
 
     def __init__(self, value, seen, staging=None):
@@ -202,14 +246,17 @@ def _bytes_digest(data):
 
 
 _statusline_progress = ContextVar("statusline_progress", default=None)
+_statusline_temps = ContextVar("statusline_temps", default=None)
 
 
 @contextmanager
 def _statusline_attempt(progress):
     token = _statusline_progress.set(progress)
+    temps = _statusline_temps.set([])
     try:
         yield
     finally:
+        _statusline_temps.reset(temps)
         _statusline_progress.reset(token)
 
 
@@ -247,6 +294,9 @@ def _write_bytes(target, data, *, expected=None, staging=None) -> None:
     _statusline_mutate(stage_dir.mkdir, parents=True, exist_ok=True)
     if staging is None:
         fd, name = _statusline_mutate(tempfile.mkstemp, dir=stage_dir, prefix=".g6-settings-")
+        allocated = _statusline_temps.get()
+        if allocated is not None:
+            allocated.append(name)
     else:
         name = staging
         fd = _statusline_mutate(os.open, name,
@@ -290,11 +340,29 @@ class _UnmanagedNumber(ValueError):
 
 def _json_loads(data):
     import json
+    import re
 
     def invalid(token):
         raise ValueError(f"non-JSON number: {token}")
 
-    return json.loads(data, parse_int=_JsonNumber, parse_float=_JsonNumber, parse_constant=invalid)
+    text = data.decode("utf-8-sig") if isinstance(data, (bytes, bytearray)) else data
+    value = json.loads(text, parse_int=_JsonNumber, parse_float=_JsonNumber,
+                       parse_constant=invalid, object_pairs_hook=_JsonObject)
+    # Let the standard parser validate JSON first. Its pair hook keeps source
+    # order, so a second traversal can attach string tokens without parsing a
+    # second JSON grammar or confusing escaped quotes with token boundaries.
+    strings = iter(match.group() for match in re.finditer(r'"(?:[^"\\]|\\.)*"', text))
+
+    def retain(item):
+        if isinstance(item, _JsonObject):
+            return _JsonObject((retain(key), retain(child)) for key, child in item.json_items())
+        if isinstance(item, list):
+            return [retain(child) for child in item]
+        if isinstance(item, str):
+            return _JsonString(item, next(strings))
+        return item
+
+    return retain(value)
 
 
 def _json_text(value, *, canonical=False, level=0):
@@ -329,9 +397,10 @@ def _json_text(value, *, canonical=False, level=0):
     if isinstance(value, float) and canonical:
         return _json_text(_JsonNumber(json.dumps(value, allow_nan=False)), canonical=True)
     if isinstance(value, dict):
-        keys = sorted(value) if canonical else value
-        items = [json.dumps(k, ensure_ascii=False, allow_nan=False) + (":" if canonical else ": ")
-                 + _json_text(value[k], canonical=canonical, level=level + 1) for k in keys]
+        pairs = ([(key, value[key]) for key in sorted(value)] if canonical
+                 else value.json_items() if isinstance(value, _JsonObject) else value.items())
+        items = [_json_text(k, canonical=canonical) + (":" if canonical else ": ")
+                 + _json_text(v, canonical=canonical, level=level + 1) for k, v in pairs]
         opening, closing = "{", "}"
     if isinstance(value, (list, tuple)):
         items = [_json_text(v, canonical=canonical, level=level + 1) for v in value]
@@ -341,7 +410,10 @@ def _json_text(value, *, canonical=False, level=0):
             return opening + ",".join(items) + closing
         indent = "  " * (level + 1)
         return opening + "\n" + indent + (",\n" + indent).join(items) + "\n" + "  " * level + closing
-    return json.dumps(value, ensure_ascii=False, allow_nan=False)
+    if isinstance(value, _JsonString) and not canonical:
+        return value.token
+    # Escaping also makes canonical comparison safe for lone surrogates.
+    return json.dumps(value, ensure_ascii=True, allow_nan=False)
 
 
 def _json_bytes(value):
@@ -383,7 +455,7 @@ def _statusline_record(target):
     key = directory_key(target)
     try:
         settings = os.path.normcase(str(target.resolve()))
-    except (OSError, ValueError):
+    except ValueError:
         raise identity_refusal(target) from None
     return state_path("setup", "statusline", f"{key}.json"), settings
 
@@ -506,7 +578,7 @@ def _statusline_saved_from(target, source, settings):
             or not _statusline_belongs(target, saved, source)
             or "original" not in saved
             or (saved["original"] is not None and not isinstance(saved["original"], dict))):
-        raise ValueError("the receipt does not belong to this settings file")
+        raise _statusline_changed(target)
     saved = {**saved, "settings": settings, "identity": list(bound_identity(target))}
     return saved
 
@@ -675,7 +747,7 @@ def _statusline_at_original(current, original):
 
 
 def _statusline_restore(current, original):
-    restored = dict(current)
+    restored = _JsonObject(current)
     if original is None:
         restored.pop("statusLine", None)
     else:
@@ -824,10 +896,12 @@ def _statusline_rollback_note(target, entry):
     """Name remaining files without exposing raw paths or OS error text."""
     from g6.cli._statusline_lock import display_path
     from g6.core.storage import g6_home
+    from pathlib import Path
 
+    remaining = []
+    uninspected = ""
     try:
         snapshots, _ = _statusline_rollback_state(target, entry)
-        remaining = []
         for path, prior in snapshots:
             named = g6_home() / ("allowances/settings.json" if path.name == "settings.json"
                                  else "setup/statusline/" + path.name)
@@ -845,10 +919,23 @@ def _statusline_rollback_note(target, entry):
             remaining.append(display_path(target))
         if entry.get("staging") and _statusline_stage(target, entry).exists():
             remaining.append(display_path(g6_home() / "tmp/statusline" / entry["staging"], state=True))
-        return " Files still differing from the prior state: " + (", ".join(remaining) or "none") + "."
     except (OSError, ValueError, KeyError, TypeError):
-        return (" Remaining files could not be inspected; check the settings file, "
-                "$G6_HOME/allowances/settings.json and $G6_HOME/setup/statusline by hand.")
+        uninspected = (" Remaining files could not be inspected; check the settings file, "
+                       "$G6_HOME/allowances/settings.json and $G6_HOME/setup/statusline by hand.")
+    # Only this attempt's allocated names are evidence here. Never scan or
+    # claim arbitrary pre-existing temporary files, even after a process death.
+    for name in _statusline_temps.get() or ():
+        path = Path(name)
+        named = display_path(g6_home() / "tmp/statusline" / path.name, state=True)
+        try:
+            exists = path.exists()
+        except OSError:
+            named += " (unreadable)"
+            exists = True
+        if exists and named not in remaining:
+            remaining.append(named)
+    return (" Files still differing from the prior state: " + (", ".join(remaining) or "none") + "."
+            + uninspected)
 
 
 def _statusline_before(target, entry):
@@ -869,7 +956,7 @@ def _statusline_transaction(target, entry):
               "remove_journal"}
     if (not isinstance(entry, dict) or not isinstance(entry.get("settings"), str)
             or not _statusline_belongs(target, entry, _statusline_files(target)[1]) or entry.get("state") not in states):
-        raise ValueError("the status-line journal is invalid")
+        raise _statusline_changed(target)
     if "rollback_files" in entry:
         _statusline_rollback_state(target, entry)
     entry["settings"] = settings
@@ -952,6 +1039,12 @@ def _recover_statusline_locked(target, say):
     if entry.get("operation") == "migration" and entry["state"] != "installed":
         _statusline_finish_migration(target, entry)
     if at_before:
+        if entry.get("operation") == "install" and "rollback_files" in entry:
+            # A dead installer has not committed its owned settings change.
+            # Persist rollback intent before retiring any evidence or restoring
+            # ancillary bytes, so another crash resumes the same rollback.
+            entry["operation"] = "rollback"
+            _statusline_step(target, entry, "rollback_settings")
         _statusline_clean(target, entry)
         say(f"Status line: already removed from {display_path(target)}; G6 retired its installation records.")
         return True
@@ -1023,7 +1116,7 @@ def recover_statusline(say: Say) -> bool:
 def statusline(args, ask: Ask, say: Say) -> None:
     """Build outside the lock, then compare the starting generation before any write."""
     from g6._allowance.statusline import preview
-    from g6.cli._statusline_lock import directory_identity, directory_replaced, display_path, settings_lock
+    from g6.cli._statusline_lock import bound_identity, directory_identity, directory_replaced, display_path, settings_lock
     from g6.core.storage import state_path
 
     target = _claude_settings()
@@ -1049,7 +1142,7 @@ def statusline(args, ask: Ask, say: Say) -> None:
         if "g6._allowance.statusline" in status["command"]:
             try:
                 with settings_lock(target):
-                    if directory_identity(target) != identity:
+                    if bound_identity(target) != identity:
                         raise directory_replaced(target)
                     if generation != _statusline_generation(target):
                         raise ValueError("a newer installer generation exists; nothing was written")
@@ -1081,14 +1174,14 @@ def statusline(args, ask: Ask, say: Say) -> None:
         windows = os.name == "nt"
         # Preview generates only the command. Keep the actual settings values
         # in our lossless representation, outside its standard JSON encoder.
-        made = preview({"statusLine": {"type": "command", "command": status["command"]}},
-                       python=sys.executable, profile=profile,
+        made = preview({"statusLine": {"type": "command", "command": str(status["command"])}},
+                       python=sys.executable, profile=str(profile) if isinstance(profile, str) else profile,
                        shell=args.statusline_shell or ("powershell" if windows else "sh"),
                        invocation_shell=args.statusline_invocation_shell or ("cmd" if windows else "sh"))
         command = _json_loads(made["settings_line"])["statusLine"]["command"]
-        changed = {**config, "statusLine": {**status, "command": command}}
+        changed = _json_with(config, statusLine=_json_with(status, command=command))
         with _statusline_attempt(progress), settings_lock(target, expected_identity=identity):
-            if directory_identity(target) != identity:
+            if bound_identity(target) != identity:
                 raise directory_replaced(target)
             if generation != _statusline_generation(target):
                 raise ValueError("a newer installer generation exists; nothing was written")
@@ -1101,7 +1194,7 @@ def statusline(args, ask: Ask, say: Say) -> None:
                               for name, path in _statusline_rollback_paths(target).items()}
             if _statusline_prior_bytes(allowances) != allowance_before:
                 raise ValueError(f"{STATUSLINE_CHANGED}: allowance settings changed during the build; retry setup.")
-            allowance_value = {**known, "profiles": {**known.get("profiles", {}), "claude": profile}}
+            allowance_value = _json_with(known, profiles=_json_with(known.get("profiles", {}), claude=profile))
             allowance_after = _json_bytes(allowance_value)
             entry = _statusline_begin(target, operation="install", state="prepared",
                                       before_digest=_bytes_digest(seen[2]), before_data=_statusline_encoded(seen[2]),

@@ -127,7 +127,7 @@ settings directory and inspect `G6_HOME/setup/statusline` by hand before retryin
 Contention leaves settings and installation evidence unchanged; it is never an I/O or unknown-state diagnosis.
 
 `G6_E_STATUSLINE_IO` reports an operating-system error during installation, rollback, removal or recovery,
-including evidence writes, staging creation, write/flush/sync, replacement and cleanup. Check access to the settings
+including settings-path resolution, evidence writes, staging creation, write/flush/sync, replacement and cleanup. Check access to the settings
 directory and inspect the status-line records in `G6_HOME/setup/statusline` by hand before retrying. Raw OS error
 text is never displayed. Every status-line message, including success and identity guidance, names settings,
 directories and backups relative to a named root: `~`, `$CLAUDE_CONFIG_DIR` or `$G6_HOME` (for example,
@@ -139,6 +139,12 @@ A refusal before any write says "nothing was changed" and names the cause: setti
 statusLine is not managed by G6, or the directory was replaced. Only an OS error, a partial removal or recovery, or a failed
 rollback reports the state as unknown, since an earlier step may already have changed settings or evidence.
 A successfully rolled-back installation says nothing was installed. Identity checks still precede every write.
+An interrupted installation whose owned settings change never landed is rolled back from its journal's saved
+allowance, receipt, backup and generation bytes before that journal is retired. Rollback intent survives repeated
+interruptions. If rollback cannot finish, its inventory includes anonymous staging files allocated by that attempt
+and still present, using masked names under `$G6_HOME/tmp/statusline`; unrelated temporary files are never claimed.
+Missing original-command receipt evidence or an unknown journal state refuses with `G6_E_STATUSLINE_CHANGED`,
+keeps the evidence, and directs setup, recovery and doctor users to edit the settings file's statusLine by hand.
 
 An absent Claude settings directory is "not installed", with no identity refusal or directory creation during
 setup, doctor or removal no-ops. A lock helper that needs a directory creates it before querying its identity.
@@ -151,6 +157,7 @@ under the directory identity lock and resumes after interruption while retiring 
 The builder captures directory identity before reading settings and rechecks it under the lock before beginning
 installation. Every write and retirement step rechecks the locked identity immediately before mutation, including journal writes,
 staging writes, flush/sync, final replacement and cleanup. Staging streams have no pending buffer to flush on refusal.
+The held identity is also checked before creating the lock's parent directory or opening its lock file.
 A replaced directory or unreadable directory identity aborts with a specific explanation and
 `G6_E_STATUSLINE_DIRECTORY_CHANGED`, preserving the other directory's journal. Inspect the settings directory and
 `G6_HOME/setup/statusline` by hand before retrying. The documented final compare/replace user-save gap remains.
@@ -160,7 +167,9 @@ NaN and Infinity values refuse with `G6_E_STATUSLINE_CHANGED` when encountered i
 Numeric normalization accepts exponents with at most six significant decimal digits, after stripping leading zeros.
 Larger exponents refuse arithmetic comparison with `G6_E_STATUSLINE_UNMANAGED`; their values are never computed.
 Identical opaque number tokens still compare equal, including within reordered objects, so an unchanged owned entry
-can always be removed. Unrelated number tokens are preserved without ownership comparison.
+can always be removed. Unrelated number tokens are preserved without ownership comparison, including every token
+under duplicate keys. Foreign string and key tokens keep their original escapes, including lone-surrogate escapes;
+only whitespace layout may change. Duplicate keys retain their order and last-wins parsed structure.
 
 All settings staging is under `$G6_HOME/tmp/statusline`, outside the Claude configuration directory. Installation
 and removal each use one atomic replace into settings.json. A G6 home whose temporary directory resolves inside
