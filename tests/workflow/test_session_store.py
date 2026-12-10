@@ -36,6 +36,25 @@ def accounting():
     return dict(schema=ss.ACCOUNTING_SCHEMA, session_id=SESSION, event_count=1, new_bytes=1200, runs=[[TASK, 1]])
 
 
+def disk_stat(monkeypatch, d, calls=None, held=()):
+    """LEAD NOTE (fu4 repair 1 completion): the writer proves a run by os.stat of its chain path. Answer that stat
+    from deletion_disk's injected files (a folder, a file, or ENOENT), recording (path, errno, held locks)."""
+    import errno
+    import stat
+    from tests.workflow.test_typed_writer_units import install_chain_stat
+
+    def fake(path):
+        if not isinstance(path, type(d.root)):
+            return None
+        error = 0 if path.is_dir() or str(path) in d.files else errno.ENOENT
+        if calls is not None:
+            calls.append((str(path), error, tuple(held)))
+        if error:
+            raise FileNotFoundError(error, "no such injected file")
+        return SimpleNamespace(st_mode=stat.S_IFDIR if path.is_dir() else stat.S_IFREG, st_size=0)
+    install_chain_stat(monkeypatch, fake)
+
+
 @pytest.mark.parametrize("bad", ["duplicate", "extra", "missing", "bool_seq", "negative", "closed_int", "schema", "large"])
 def test_index_refuses_bad_body(monkeypatch, bad):
     data = body()
@@ -1157,8 +1176,11 @@ def test_first_withdrawal_removes_files_absent_before_reservation(deletion_disk,
         d.files.pop(str(d.run_file))
         return seq
     monkeypatch.setattr(tw, "reserve_sequence", reserve)
+    # LEAD NOTE (fu4 repair 1 completion): the run chain carries its path; the writer stats it (disk_stat).
     monkeypatch.setattr(d.record, "run_chain", lambda task, run: SimpleNamespace(exists=lambda:
-                        str(d.root / "tasks" / task / "runs" / (run + ".jsonl")) in d.files))
+                        str(d.root / "tasks" / task / "runs" / (run + ".jsonl")) in d.files,
+                        path=d.root / "tasks" / task / "runs" / (run + ".jsonl")))
+    disk_stat(monkeypatch, d)
     # LEAD NOTE (fu4 R2): input only. _append now reserves at the event's own seq when it is above the persisted
     # next_seq (minimum=). The sample's seq 1 was always ignored before; seq 0 (the session's next position, as
     # append_typed supplies it) gives the same reservation at 0, the same withdrawal and the same files.
@@ -1290,8 +1312,11 @@ def test_withdrawal_replaces_current_task_by_a_retained_run(deletion_disk, monke
     d.files[str(d.other_file)] = b"retained run"
     monkeypatch.setattr(tw, "session_path", ss.session_path)
     monkeypatch.setattr(tw, "_locked", d.lc._locked)
+    # LEAD NOTE (fu4 repair 1 completion): the run chain carries its path; the writer stats it (disk_stat).
     monkeypatch.setattr(d.record, "run_chain", lambda task, run: SimpleNamespace(exists=lambda:
-                        str(d.root / "tasks" / task / "runs" / (run + ".jsonl")) in d.files))
+                        str(d.root / "tasks" / task / "runs" / (run + ".jsonl")) in d.files,
+                        path=d.root / "tasks" / task / "runs" / (run + ".jsonl")))
+    disk_stat(monkeypatch, d)
     usage = {**accounting(), "runs": [[TASK, int(d.run, 16)], [OTHER_TASK, int(d.other_run, 16)]]}
     # LEAD NOTE (fu4, one atomic session state): the withdrawal publishes one <session>.state.json through the
     # session store's own _replace binding; the current task is read from its index component.
@@ -2090,6 +2115,20 @@ def test_rl_h_withdrawal_removes_new_reservation_and_preserves_prior_positions(d
                                           "runs": [] if previous == "bare" else [[OTHER_TASK, int(d.other_run, 16)]]}).encode()
     else:
         del d.files[str(d.index)], d.files[str(d.usage)]
+    # LEAD NOTE (fu4 repair 1 completion): track the held locks so the run's os.stat can be checked under the
+    # writer gate; the run chain carries its path and the writer stats it (disk_stat).
+    held, base_lock, stats, appended = [], d.lc._locked, [], []
+    @contextmanager
+    def tracked(path):
+        held.append(path.name)
+        try:
+            with base_lock(path):
+                yield
+        finally:
+            held.pop()
+    monkeypatch.setattr(d.lc, "_locked", tracked)
+    disk_stat(monkeypatch, d, stats, held)
+    monkeypatch.setattr(d.record, "append", lambda event: appended.append(event) or True, raising=False)
     monkeypatch.setattr(ss, "_locked", d.lc._locked)
     monkeypatch.setattr(tw, "_locked", d.lc._locked)
     # Earlier unit fixtures can first import the writer while the session module is injected.
@@ -2101,7 +2140,7 @@ def test_rl_h_withdrawal_removes_new_reservation_and_preserves_prior_positions(d
     monkeypatch.setattr(ss, "admit", lambda path: None)
     def chain(task, run):
         path = d.root / "tasks" / task / "runs" / (run + ".jsonl")
-        return SimpleNamespace(exists=lambda: str(path) in d.files)
+        return SimpleNamespace(exists=lambda: str(path) in d.files, path=path)
     monkeypatch.setattr(d.record, "run_chain", chain)
     real = tw.reserve_sequence
     def reserve(*args, **kwargs):
@@ -2123,8 +2162,12 @@ def test_rl_h_withdrawal_removes_new_reservation_and_preserves_prior_positions(d
     # LEAD NOTE (fu4, one atomic session state): the session index is the legacy file or <session>.state.json;
     # its lock is the state file's; the kept prior positions are read from the one published document.
     state = d.index.with_name(SESSION + policy.SESSION_STATE)
-    reads = [row for row in d.log if row[0] == "read" and row[1] in (str(d.index), str(state))]
-    assert reads and all(row[2][-2:] == (SESSION + "writer", SESSION + policy.SESSION_STATE) for row in reads)
+    # LEAD NOTE (fu4 repair 1 completion, ruling 2): the withdrawal needs no session-byte read. The removed run's
+    # chain was os.stat'ed under the writer gate and gave ENOENT; the reservation was withdrawn; nothing appended.
+    import errno
+    assert any(path == str(d.run_file) and error == errno.ENOENT and SESSION + "writer" in locks
+               for path, error, locks in stats), stats
+    assert appended == []
     if previous and scope == "run":
         kept = json.loads(d.files[str(state)])
         assert kept["index"]["next_seq"] == 7

@@ -136,8 +136,10 @@ def test_crash_retry_one_approval_and_usable_activation(session, monkeypatch, po
             own_events.append(event)
             s.events.append(event)
             return True
+        # LEAD NOTE (fu4 repair 1 completion): the writer proves a run by os.stat of its chain path (the stat seam).
+        from tests.workflow.test_typed_writer_units import chain_path
         record = SimpleNamespace(project="f" * 64, root=old_record.root, append=append_event,
-            run_chain=lambda *args: SimpleNamespace(exists=lambda: True, entries=lambda: [
+            run_chain=lambda *args: SimpleNamespace(exists=lambda: True, path=chain_path(lambda: True), entries=lambda: [
                 {"id": e.event_id, "body": e.to_body()} for e in [
                     __import__("tests.workflow.kit", fromlist=["event"]).event("f" * 32, "run_started"), *own_events]]))
         s.frame._boundary = replace(boundary, record=record, run="f" * 32, session_id="f" * 64, invocation_id="d" * 64)

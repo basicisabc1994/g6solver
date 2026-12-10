@@ -1,5 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Pure writer decisions and injected failures; disk integration lives in test_typed_writer.py."""
+import errno
+import os
+import stat
 from contextlib import contextmanager, nullcontext
 from pathlib import Path
 from types import SimpleNamespace
@@ -14,6 +17,49 @@ from tests.workflow.w5_contract_fixture import sample
 SESSION = "a" * 64
 RUN = "b" * 32
 REAL_HELD, REAL_NEW_BYTES = tw._held, tw._new_bytes
+
+
+class _ChainPath(type(Path())):
+    """An in-memory run chain's path: its stat follows the chain, not the disk."""
+
+
+def chain_path(exists, name="unused/run.jsonl", unreadable=lambda: False):
+    """LEAD NOTE (fu4 repair 1 completion): ordinary writers and withdrawals now prove a run by os.stat of its
+    chain path. This path answers that stat: a regular file while ``exists()``, ENOENT when the chain is absent,
+    and another errno (EACCES) when ``unreadable()``."""
+    path = _ChainPath(name)
+    path.chain_exists, path.chain_unreadable = exists, unreadable
+    return path
+
+
+class _OsWithChainStat:
+    """typed_writer's ``os`` with a path-aware stat for in-memory chains; everything else is the real module.
+
+    ``fake(path)`` may answer a stat for a test's injected file system (return a result or raise); it returns
+    None for paths it does not model, which then reach the real ``os.stat``."""
+
+    def __init__(self, fake=None):
+        self._fake = fake
+
+    def __getattr__(self, name):
+        return getattr(os, name)
+
+    def stat(self, path, *args, **kwargs):
+        if isinstance(path, _ChainPath):
+            if path.chain_unreadable():
+                raise PermissionError(errno.EACCES, "injected unreadable run chain")
+            if not path.chain_exists():
+                raise FileNotFoundError(errno.ENOENT, "no such run chain")
+            return SimpleNamespace(st_mode=stat.S_IFREG | 0o600, st_size=0)
+        if self._fake is not None:
+            answer = self._fake(path)
+            if answer is not None:
+                return answer
+        return os.stat(path, *args, **kwargs)
+
+
+def install_chain_stat(monkeypatch, fake=None):
+    monkeypatch.setattr(tw, "os", _OsWithChainStat(fake))
 
 
 def send(record=None, **kwargs):
@@ -64,7 +110,7 @@ def memory_writer(monkeypatch):
     start = make_event(RUN, "run_started")
     record = SimpleNamespace(project=PROJECT, root=Path("unused"), append=append,
                              run_chain=lambda *args: SimpleNamespace(exists=lambda: True, entries=entries,
-                                                                     path=Path("unused/run.jsonl"), open=strict_read))
+                                                                     path=chain_path(lambda: True), open=strict_read))
     def lock(path):
         log.append("lock")
         return nullcontext()
@@ -84,6 +130,7 @@ def memory_writer(monkeypatch):
     monkeypatch.setattr(tw, "write_state", publish)
     monkeypatch.setattr(tw, "_new_bytes", lambda *args: 1000)
     monkeypatch.setattr(tw, "close_session", lambda *args: state.update(closed=True))
+    install_chain_stat(monkeypatch)
     return record, events, state, log
 
 
@@ -362,7 +409,8 @@ def test_append_reads_target_once_and_never_unrelated_runs(memory_writer, monkey
             from tests.workflow.kit import event as make_event
             start = make_event(run, "run_started", task=task)
             return [{"id": start.event_id, "body": start.to_body()}]
-        return SimpleNamespace(exists=lambda: True, entries=entries)
+        # LEAD NOTE (fu4 repair 1 completion): the writer proves the run by os.stat of its chain path.
+        return SimpleNamespace(exists=lambda: True, entries=entries, path=chain_path(lambda: True))
     monkeypatch.setattr(record, "run_chain", chain)
     monkeypatch.setattr(record, "tasks", lambda: (TASK, "e" * 64), raising=False)
     monkeypatch.setattr(record, "runs", lambda task: (RUN,), raising=False)
@@ -828,6 +876,8 @@ def test_rl_h_writer_takes_back_reservation_after_removal(memory_writer, monkeyp
     def chain(*args):
         result = original_chain(*args)
         result.exists = lambda: alive[0]
+        # LEAD NOTE (fu4 repair 1 completion): the removed run's chain stat gives ENOENT after the reservation.
+        result.path = chain_path(lambda: alive[0])
         return result
     monkeypatch.setattr(record, "run_chain", chain)
     def reserve(*args, **kwargs):
@@ -843,10 +893,36 @@ def test_rl_h_writer_checked_before_removal_has_files_for_deletion(memory_writer
     record, events, state, log = memory_writer
     checks = []
     chain = record.run_chain
+    # LEAD NOTE (fu4 repair 1 completion, ruling 3): after the reservation the writer proves the run by os.stat
+    # of its chain path (the stat seam), not exists(). Track the locks so the order can be checked: the chain
+    # read and the stat happen under the writer gate, so before any removal, which must take that gate.
+    order, held = [], []
     def observed(*args):
         value = chain(*args)
         value.exists = lambda: checks.append(state["next_seq"]) or True
+        value.path = chain_path(lambda: order.append(("stat", tuple(held))) or value.exists())
+        entries = value.entries
+        value.entries = lambda: order.append(("read", tuple(held))) or entries()
         return value
+    @contextmanager
+    def tracked(path):
+        held.append(path.name)
+        order.append(("lock", path.name))
+        try:
+            yield
+        finally:
+            held.pop()
+            order.append(("release", path.name))
     monkeypatch.setattr(record, "run_chain", observed)
+    monkeypatch.setattr(tw, "_locked", tracked)
     assert send(record).status == "written"
     assert checks[-1] == 1 and len(checks) >= 2
+    gate = SESSION + "writer"
+    with tw._locked(Path("unused") / gate):
+        order.append(("removal", tuple(held)))  # a deletion's removal takes the writer gate first
+    taken, released, removal = (order.index(("lock", gate)), order.index(("release", gate)),
+                                order.index(("removal", (gate,))))
+    stats = [i for i, row in enumerate(order) if row[0] == "stat"]
+    reads = [i for i, row in enumerate(order) if row[0] == "read"]
+    assert stats and reads
+    assert all(gate in order[i][1] and taken < i < released < removal for i in stats + reads), order
