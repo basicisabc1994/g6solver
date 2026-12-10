@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """The trained route consumer (W2b part 2): at a review's opening, the mode a frozen routing policy measured for the
 review's feature cell, in place of the cold rule. Nothing shipped mounts a policy (``source``), so by default the cold
-rule routes every review and nothing here is read or written.
+rule routes every review and no policy is read or written. Cold invocation links still require their own audit record.
 
 A policy applies only when its calibration admission passes for this session's model family (recorded as
 ``signal_calibration`` first), its stored candidate/policy binding matches, and the policy is current:
@@ -225,21 +225,30 @@ def _cold_events(boundary):
 
 
 def _cold_recorded(boundary, result, expected, before):
-    """Cold routing needs audit agreement, without the trained prerequisite/attribution proof."""
+    """Exactly one fresh decision for this review, with its own attribution and audit agreement."""
     if before is None or not _identity(result):
         return False
     try:
-        if result.event_id in {event.event_id for event in before}:
+        prior = {event.event_id for event in before}
+        if result.event_id in prior:
             return False
         after = _cold_events(boundary)
         if after is None:
             return False
         matches = [event for event in after if event.event_id == result.event_id or (
-            event.data.get("session_id") == boundary.session_id and event.data.get("seq") == result.seq)]
+            event.data.get("session_id") == boundary.session_id and event.data.get("seq") == result.seq) or (
+            event.event_id not in prior and event.kind == "mode_selected"
+            and event.task == boundary.task and event.run == boundary.run
+            and event.data.get("session_id") == boundary.session_id
+            and event.data.get("invocation_id") == boundary.invocation_id
+            and event.data.get("competence_event") == expected["competence_event"])]
         if len(matches) != 1:
             return False
         event, = matches
         return (event.event_id == result.event_id and event.kind == "mode_selected"
+                and event.task == boundary.task and event.run == boundary.run
+                and event.data.get("invocation_id") == boundary.invocation_id
+                and event.data.get("phase") == boundary.phase
                 and event.data.get("session_id") == boundary.session_id and event.data.get("seq") == result.seq
                 and all(event.data.get(key) == value for key, value in expected.items()))
     except Exception:  # noqa: BLE001 - an unusable audit event cannot change an allowance
@@ -321,15 +330,22 @@ def select(boundary, cell, risk, known, *, competence_event):
             return chosen["mode"], result
         _set_route(dict(router="cold_rule", mode="slow", reason="not_recorded"))
         return "slow", None
+    return cold_select(boundary, risk, known, competence_event=competence_event, reason=reason)
+
+
+def cold_select(boundary, risk, known, *, competence_event, reason):
+    """Write one cold decision; an ambiguous, unproven or unreadable record is never linked."""
     before = _cold_events(boundary)
     result = control_data.write_mode(boundary, risk, known, False, competence_event=competence_event)
+    novelty = control_data.novelty(known)
     mode, choice_reason = control_data.cold_mode(risk, novelty, False)
     data = dict(mode=mode, router_kind="cold_rule", risk=risk, novelty=novelty,
                 competence_event=competence_event, choice_reason=choice_reason)
-    # Prerequisite proof governs trained claims only. The cold rule uses its own
-    # readable audit sink, rejecting fabricated/reused ids and any reader failure.
+    # Trained prerequisite proof is separate from the cold decision's own
+    # freshness, uniqueness, attribution and readable audit agreement.
     stored = _cold_recorded(boundary, result, data, before)
-    _set_route(dict(router="cold_rule", mode=mode if stored else "slow", reason=reason if stored else "not_recorded"))
+    if reason is not None or not stored:
+        _set_route(dict(router="cold_rule", mode=mode if stored else "slow", reason=reason if stored else "not_recorded"))
     return (mode, result) if stored else ("slow", None)
 
 
@@ -341,7 +357,7 @@ def taken() -> dict | None:
 
 
 def reply_fields() -> dict:
-    """The additive reply field for the review now open: ``mode_route``, or nothing when no policy was consulted."""
+    """The active policy/cold route, including audit failures; healthy unmounted feature cells omit it."""
     try:
         from g6.harness import session_frame
 

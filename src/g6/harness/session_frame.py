@@ -84,10 +84,13 @@ def _control(boundary, cell_inputs):
         # An absence identity, never a measured feature cell or calibration claim.
         assessed = write(boundary, "competence_assessed", dict(
             scope_id=digest(["g6.review_cell.unavailable.v1"]), outside_scope=True, n=0, reason="unknown"))
-        result = (write(boundary, "mode_selected", dict(mode="slow", router_kind="cold_rule", risk="unknown",
-                  novelty="unknown", competence_event=assessed.event_id, choice_reason="fallback"))
-                  if assessed.status in _STORED and _observation_allowed() else None)
-        return "slow", assessed, result
+        if assessed.status not in _STORED or not _observation_allowed():
+            return "slow", assessed, None
+        # Missing features do not authorize a trained claim or bypass the cold
+        # audit gate. Only this call's fresh, attributed decision can be linked.
+        mode, result = import_module("g6.harness.trained_route").cold_select(
+            boundary, "unknown", None, competence_event=assessed.event_id, reason="invalid")
+        return mode, assessed, result
     risk = cell_inputs["risk"]
     cell = control_data.feature_cell(cell_inputs["language"], cell_inputs["ast_kind"],
                                     cell_inputs["test_loading"], risk, cell_inputs["oracle_mask"])
@@ -105,8 +108,9 @@ def _control(boundary, cell_inputs):
                                                               competence_event=assessed.event_id)
     if routed is not None:
         return routed[0], assessed, routed[1]
-    result = control_data.write_mode(boundary, risk, known, False, competence_event=assessed.event_id)
-    return control_data.cold_mode(risk, control_data.novelty(known), False)[0], assessed, result
+    mode, result = import_module("g6.harness.trained_route").cold_select(
+        boundary, risk, known, competence_event=assessed.event_id, reason=None)
+    return mode, assessed, result
 
 
 def write(boundary, kind, data, *, artifact_sha256="", refs=(), occurrence_id=None) -> WriteResult:
@@ -388,7 +392,7 @@ class Review:
                     self.mode = mode
         except Exception:
             self.mode_result = None
-        #: The trained route consumer's answer for this review (None when no routing policy is mounted).
+        #: The route consumer's answer (healthy unmounted feature cells retain None).
         self.route = None
         try:
             from importlib import import_module

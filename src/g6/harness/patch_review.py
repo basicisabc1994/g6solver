@@ -2462,11 +2462,16 @@ def _reply(change, evaluated, reasons, unknowns, runs, skipped, receipts, ran, g
     from g6.harness import control
 
     assessment.update(control.review_observed(assessment, claim, artifact, question_instances=question_instances))
-    # W2b part 2: ``mode_route``, which route chose this review's mode and why, only where a routing policy is mounted.
-    from g6.harness import trained_route
+    # W2b part 2: the consulted route, also exposed for missing features or an unrecorded cold decision.
+    from g6.harness import session_frame, trained_route
 
     assessment.update(trained_route.reply_fields())
-    card = warning_card(CODE, summary, next_actions[0])
+    active_review = session_frame._REVIEW.get()
+    route_warning = (" G6 could not establish one fresh mode record for this review; "
+                     "any unproven mode acknowledgement was ignored."
+                     if assessment.get("mode_route", {}).get("reason") == "not_recorded"
+                     and getattr(active_review, "mode_result", None) is None else "")
+    card = warning_card(CODE, summary + route_warning, next_actions[0])
     library_block = "library_defect_detected" in codes
     return {**envelope_fields(reliability_label="blocked-escalated" if library_block else "qualified-draft",
                               warning_card=card, evidence=evidence,
