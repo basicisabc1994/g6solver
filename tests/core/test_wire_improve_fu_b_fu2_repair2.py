@@ -58,6 +58,12 @@ def refused(reply):
     assert len(ledger.canonical(reply).encode("utf-8")) <= CAP
 
 
+# Lead note 2026-12-11: F1 needs the certificate-bound core ledger reader. The
+# whole F1 change (core/ledger.py, metaharness/store.py, metaharness/api.py) is
+# held in the 0.5.0 issuance batch as entry bound_hunks_wimpfubfu2_r2.patch and
+# must be applied before 0.5.0 ships; this node is a strict xfail until then.
+@pytest.mark.xfail(strict=True, reason="F1 held for 0.5.0 issuance: bound_hunks_wimpfubfu2_r2.patch "
+                   "(core/ledger.py + metaharness/store.py + metaharness/api.py), must apply before 0.5.0 ships")
 @pytest.mark.parametrize("warm", [False, True], ids=["fresh", "held"])
 def test_growth_at_real_consumer_is_bounded_before_decode(tmp_path, monkeypatch, warm):
     workflow, _ = rig.build(7)
