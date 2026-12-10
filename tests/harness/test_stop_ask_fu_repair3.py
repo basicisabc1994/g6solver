@@ -39,7 +39,8 @@ def test_recovery_cuts_preserve_exact_reopenable_ledger(tmp_path, sink, monkeypa
     slot = tmp_path / qt.SLOTS
     restore = slot.with_name(slot.name + ".restore")
     slot.write_bytes(OLD)
-    qt.mount(Respondent(qt.Reply("not_stated")))
+    respondent = Respondent(qt.Reply("not_stated"))  # LEAD NOTE 2026-12-10: kept to assert nothing was sent.
+    qt.mount(respondent)
     original_replace, original_mark = Path.replace, qt._mark_slots
     original_clean = qt._clean_start  # LEAD NOTE 2026-12-09 (w2b fu3 r1, ruling C): see clean below.
     recovering = fired = consuming = False
@@ -102,7 +103,13 @@ def test_recovery_cuts_preserve_exact_reopenable_ledger(tmp_path, sink, monkeypa
         except (ProcessCrash, OSError):
             pass
     assert fired, "the recovery cut must be exercised"
-    if cut != "after_consume" and not (fault is OSError and cut == "before_consume"):
+    fallback_done = fault is OSError and cut in ("before_primary", "after_primary")
+    if fallback_done:
+        # LEAD NOTE 2026-12-10 (w2b fu4 r1 completion, fallback first): an OSError primary cut now completes
+        # recovery through the fallback in the same call, which consumes the envelope; the outcome is checked.
+        assert not restore.exists()
+        assert not respondent.calls
+    if cut != "after_consume" and not (fault is OSError and cut == "before_consume") and not fallback_done:
         # LEAD NOTE 2026-12-09 (w2b fu3 r1, ruling A): decode the owned envelope (same exact OLD bytes) and
         # bind it to this session's own intent.
         envelope = json.loads(restore.read_bytes())
