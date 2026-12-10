@@ -596,7 +596,14 @@ def _restore_start(path: Path, intent: dict) -> None:
     if intent["absent"]:
         path.unlink(missing_ok=True)
     else:
-        _atomic_slot_file(path, previous)
+        try:
+            _atomic_slot_file(path, previous)
+        except RecoveryRefused:
+            raise
+        except OSError:
+            # Retry only the checked primary bytes, retaining the owned envelope.
+            # A failed fallback reaches the existing durable Stop retry counter.
+            _atomic_slot_file(path, previous)
     _mark_slots(path, dict(generation=intent["generation"], mid_write=False,
                           owner=intent["owner"], ledger_id=intent["ledger_id"], start_outcome="restored"))
 
