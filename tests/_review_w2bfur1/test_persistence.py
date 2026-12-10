@@ -134,7 +134,7 @@ def test_slot_restore_failure_does_not_spend_unsent_slot(stop, monkeypatch):
     assert first.action == loop.STOP and first.code == "question_recovery_unknown"
     assert len(fired) == 2
     held = control._load(stop.folder)
-    assert held["status"] == "question_recovery_unknown" and held["recovery_failures"] == 1
+    assert held["status"] == "question_recovery_unknown" and held.get("recovery_failures", 0) == 0  # LEAD NOTE (w2b fu5 Q5): T15
     assert held.get("used", 0) == 0 and loop._load(stop.folder).get("check_repairs", 0) == 0
     assert not [r for r in stop.rows if r.kind == "control_decision"] and not stop.respondent.calls
     envelope = slot.with_name(slot.name + ".restore")

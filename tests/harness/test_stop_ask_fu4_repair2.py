@@ -126,7 +126,7 @@ def test_pre_spend_transient_is_unknown(tmp_path, attributed_sink, monkeypatch):
         first = loop.advance(tmp_path, TASK, "HEAD", tmp_path)
     assert first.code == control.RECOVERY_UNKNOWN
     unspent(tmp_path, rows)
-    assert control._load(tmp_path)["recovery_failures"] == 1
+    assert control._load(tmp_path).get("recovery_failures", 0) == 0  # LEAD NOTE (w2b fu5 Q5): T15, non-sticky
 
 
 @pytest.mark.parametrize("error", [RuntimeError, ValueError, OSError])

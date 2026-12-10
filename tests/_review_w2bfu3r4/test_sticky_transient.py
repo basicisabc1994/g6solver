@@ -97,7 +97,7 @@ def test_control_transient_primary_read_on_ordinary_stop_is_not_refused(tmp_path
     # LEAD NOTE (w2b fu4 r1, 2026-12-10): a transient primary read on a Stop is retryable uncertainty: the first
     # Stop gives question_recovery_unknown, spends nothing, advances the durable retry count and changes no evidence.
     held = control._load(tmp_path)
-    assert held["status"] == "question_recovery_unknown" and held["recovery_failures"] == 1
+    assert held["status"] == "question_recovery_unknown" and held.get("recovery_failures", 0) == 0  # LEAD NOTE (w2b fu5 Q5): T8
     assert held.get("used", 0) == 0 and loop._load(tmp_path).get("check_repairs", 0) == 0
     assert evidence(tmp_path) == before and len(rows) == count
     second = loop.advance(tmp_path, TASK, "HEAD", tmp_path)

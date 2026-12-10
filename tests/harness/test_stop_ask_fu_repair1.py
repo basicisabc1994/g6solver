@@ -103,7 +103,7 @@ def test_repeated_restore_replacement_failure_preserves_exact_pending_ledger(tmp
     # STOP with question_recovery_unknown, nothing spent, no control_decision, and the durable retry count advances.
     first = loop.advance(tmp_path, TASK, "HEAD", tmp_path)
     assert first.action == loop.STOP and first.code == "question_recovery_unknown"
-    assert control._load(tmp_path)["recovery_failures"] == 1
+    assert control._load(tmp_path).get("recovery_failures", 0) == 0  # LEAD NOTE (w2b fu5 Q5): T15, non-sticky
     assert control._load(tmp_path)["status"] == "question_recovery_unknown"
     assert control._load(tmp_path).get("used", 0) == 0 and loop._load(tmp_path).get("check_repairs", 0) == 0
     assert not [row for row in rows if row.kind == "control_decision"]
