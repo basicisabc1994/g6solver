@@ -1,0 +1,65 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Completion contract through the registered handlers and consent transport."""
+import asyncio
+import importlib
+from types import SimpleNamespace
+
+import pytest
+from fastmcp import Client
+from mcp.types import Implementation
+
+from g6.invariants import check_envelope
+from g6.metaharness.api import _envelope
+from tests.core.test_wire_improve_fu_b_repair3 import full_server, isolated  # noqa: F401
+
+
+@pytest.mark.parametrize("tool,arguments,module_name,attribute", [
+    pytest.param("g6_allowances", {}, "g6.allowance", "report", id="g6_allowances"),
+    pytest.param("g6_improve_status", {}, "g6.mcp.improve", "status", id="g6_improve_status"),
+    pytest.param("g6_mission_status", {"mission_id": "unused"}, "g6.mcp.mission", "status",
+                 id="g6_mission_status"),
+    pytest.param("g6_invoke", {"component": "fixture", "op": "fixture"}, "g6.mcp", "invoke_reply",
+                 id="g6_invoke"),
+])
+def test_deep_output_refusal_contract(tmp_path, monkeypatch, tool, arguments, module_name, attribute):
+    nested = "withheld-fixture-leaf"
+    for _ in range(160):
+        nested = [nested]
+    module = importlib.import_module(module_name)
+    monkeypatch.setattr(module, attribute, lambda *args, **kwargs: _envelope(
+        "qualified-draft", "G6_E_META_INSPECT", "fixture", nested=nested))
+    server = full_server(tmp_path, monkeypatch)
+
+    async def call():
+        from g6.mcp.cloud_consent import request_grant
+
+        class Dialog:
+            async def elicit_form(self, **kwargs):
+                return SimpleNamespace(action="accept", content={"value": "Fixture person"})
+
+        # Match repair 3's grants. A boundary refusal retains its own code even
+        # when consent withholds the producer's ungranted source classes.
+        for source in ("improvement", "missions", "knowledge", "allowances"):
+            await request_grant(SimpleNamespace(session=Dialog(), request_id="repair3c"), source, "openai:codex")
+        async with Client(server, client_info=Implementation(name="codex", version="repair3c")) as client:
+            result = await client.call_tool(tool, arguments, raise_on_error=False)
+        assert not result.is_error, result.content
+        return result.data if isinstance(result.data, dict) else result.structured_content
+
+    reply = asyncio.run(call())
+    assert check_envelope(reply) == []
+    assert {"completion_state", "warning_card", "evidence", "request_id", "run_id"} <= reply.keys()
+    assert reply["code"] == "G6_E_META_WORKFLOW_INVALID"
+    assert reply["completion_state"] == "blocked-escalated"
+    assert reply["request_id"] and reply["run_id"]
+    assert "nested" not in reply
+
+
+def test_consent_replacement_has_top_level_code():
+    from g6.core.cloud_consent import REQUIRED
+    from g6.mcp.cloud_consent import withheld_reply
+
+    reply = withheld_reply(provider="openai:codex")
+    assert check_envelope(reply) == []
+    assert {"completion_state", "warning_card", "evidence", "request_id", "run_id"} <= reply.keys()
+    assert reply["code"] == REQUIRED
