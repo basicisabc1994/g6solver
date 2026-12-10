@@ -44,8 +44,51 @@ def test_new_objective_after_commit_creates_new_mission(tmp_path, monkeypatch, c
     assert rig.wf.missions.get(made["mission_id"])["objective"] == objective
     assert len(rig.asked) == 1
     assert all("Patch-tree digest" not in question and old not in question for question in rig.asked)
+    grants = list(rig.wf.missions.scope.evidence(rig.wf.venture_id, kind=coding.EXECUTION_ALLOWED))
+    assert all(f"Mission: {old}." not in "\n".join(grant["detail"]["lines"]) for grant in grants)
     assert "G6_E_MISSION_OUT_OF_SCOPE" not in json.dumps(made)
     assert "working tree changes files" not in json.dumps(made)
+
+
+@pytest.mark.usefixtures("declared_mcp_grants")
+@pytest.mark.parametrize("eliciting", [False, True], ids=["frozen", "eliciting"])
+def test_dirty_create_never_grants_or_returns_existing_mission(tmp_path, monkeypatch, eliciting):
+    """Create must use the new-mission dirty refusal before any old patch dialog.
+
+    After the person commits, retrying the same new objective creates its own mission.
+    """
+    core = _mcp_helpers()
+    rig = core.Rig(tmp_path, monkeypatch)
+
+    async def create(objective):
+        async with rig.client() as client:
+            return await core.finished(client, core.data(await client.call_tool(
+                "g6_mission_create", {**rig.arguments(), "objective": objective})))
+
+    objective = "Make double reject negative input."
+    old = asyncio.run(create("Fix the retry logic in double." if eliciting else core.OBJECTIVE))["mission_id"]
+    wf = rig.wf
+    grants = list(wf.missions.scope.evidence(wf.venture_id, kind=coding.EXECUTION_ALLOWED))
+    missions = {m["mission_id"] for m in wf.missions.list(wf.venture_id)}
+    (rig.repo / "calc.py").write_bytes(core.FIXED.encode())
+    assert repo_tests.change(rig.repo, "HEAD").files
+    rig.asked.clear()
+
+    refused = asyncio.run(create(objective))
+    assert refused.get("code") == "G6_E_GIT_REPO_DIRTY", refused
+    assert not refused.get("mission_id"), refused
+    assert rig.asked == []
+    assert list(wf.missions.scope.evidence(wf.venture_id, kind=coding.EXECUTION_ALLOWED)) == grants
+    assert {m["mission_id"] for m in wf.missions.list(wf.venture_id)} == missions
+
+    core._commit(rig.repo, {})
+    made = asyncio.run(create(objective))
+    assert made.get("mission_id") and made["mission_id"] != old, made
+    assert wf.missions.get(made["mission_id"])["objective"] == objective
+    assert len(rig.asked) == 1
+    assert all("Patch-tree digest" not in question and old not in question for question in rig.asked)
+    assert all(f"Mission: {old}." not in "\n".join(grant["detail"]["lines"])
+               for grant in wf.missions.scope.evidence(wf.venture_id, kind=coding.EXECUTION_ALLOWED))
 
 
 @pytest.mark.usefixtures("declared_mcp_grants")

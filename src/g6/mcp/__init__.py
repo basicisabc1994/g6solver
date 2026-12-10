@@ -698,7 +698,8 @@ def _metaharness_tools(server: Any, surface: Any, context_type: Any) -> None:
         offer no other way to agree. The name the person gives is recorded as given and is not authenticated. It runs
         the repository's tests in a copy: this is sensitive; the person must allow it themselves. Tell the person. Returns a job:
         poll metaharness_job. Then call g6_mission_confirm; an objective about retries or duplicates first asks a
-        question (clarification): answer it with g6_mission_clarify."""
+        question (clarification): answer it with g6_mission_clarify. Every create starts a new mission; a dirty tree
+        is refused before the dialog. This tool never grants execution of an existing mission's patch."""
         from g6.mcp import mission
         from g6.mcp.consent import refusal, request_consent
 
