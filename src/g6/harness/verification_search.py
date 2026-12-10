@@ -643,7 +643,8 @@ def reading(ran: dict, node: str) -> dict:
              "tree_digest": ran.get("source_before") or "", **{key: ran[key] for key in RAN_WITH if key in ran},
              **({"unresolved_imports": ran["unresolved_imports"]} if ran.get("unresolved_imports") else {}),
              **({"loaded_inside": ran["loaded_inside"]} if ran.get("loaded_inside") else {}),
-             **({"python_sources": ran["python_sources"]} if ran.get("python_sources") is not None else {})}
+             **({"python_sources": ran["python_sources"]}
+                if ran.get("unresolved_imports") and ran.get("python_sources") is not None else {})}
     if ran.get("import_failure_reason") in ("environment", "check_error"):
         found["reason"] = ran["import_failure_reason"]
     elif ran.get("unresolved_imports"):

@@ -2296,12 +2296,15 @@ class _Counted:
         self.missing_modules, self.not_found_ids = set(), set()
         self.import_context = {}
         self.import_failures = {}
+        self.capture_active = False
         self.previous_trace = None
         self.tracing = False
         self.session = None
         self.collection_stopped = None
     def pytest_sessionstart(self, session):
+        import sys
         self.session = session
+        self.capture_active = True
         self.previous_trace = sys.gettrace()
         # Do not displace a debugger/coverage tracer; unavailable failure-point evidence fails closed.
         if self.previous_trace is None:
@@ -2309,6 +2312,7 @@ class _Counted:
             sys.settrace(self.trace_imports)
     def trace_imports(self, frame, event, arg):
         if event == "exception" and isinstance(arg[1], ImportError):
+            import importlib.machinery, os, sys, zipimport
             error = arg[1]
             if id(error) not in self.import_failures:
                 context = {"paths": [], "modules": {}, "complete": True,
@@ -2353,6 +2357,7 @@ class _Counted:
                 self.import_failures[id(error)] = (error, context, len(self.import_failures))
         return self.trace_imports
     def pytest_exception_interact(self, node, call, report):
+        self.capture_active = True
         failure = getattr(getattr(call, "excinfo", None), "value", None)
         # OS refusals keep their existing cause/context rule. Import ownership has
         # a different rule: a handled optional import is not the raised failure.
@@ -2381,6 +2386,10 @@ class _Counted:
             if isinstance(error, ImportError):
                 captured = self.import_failures.get(id(error))
                 if captured is None or captured[0] is not error:
+                    # This annotation records the exception object even if a debugger
+                    # prevented tracing. It grants no ownership without its snapshot.
+                    if isinstance(error, ModuleNotFoundError) and type(error.name) is str:
+                        self.missing_modules.add(error.name)
                     missing = True
                     continue
                 # Explicit wrappers retain the original import's FIRST snapshot.
@@ -2466,6 +2475,7 @@ class _Counted:
                 self.failed.append(report.nodeid)
         self.write()
     def pytest_sessionfinish(self, session):
+        import os, sys
         if self.tracing and sys.gettrace() == self.trace_imports:
             sys.settrace(self.previous_trace)
         status = getattr(session, "exitstatus", None)
@@ -2498,6 +2508,9 @@ class _Counted:
                 payload["subtests"] = self.subtests
             with open(counted, "w", encoding="utf-8") as handle:
                 json.dump(payload, handle)
+            # Keep lifecycle metadata separate from the released progress bytes.
+            with open(counted + ".capture-active.json", "w", encoding="utf-8") as handle:
+                json.dump(self.capture_active, handle)
 class _Capture:
     @pytest.hookimpl(hookwrapper=True, tryfirst=True)
     def pytest_load_initial_conftests(self, early_config):
@@ -3086,6 +3099,11 @@ def _blame(problem: ElementTree.Element, repo: Path, roots: tuple[Path, ...], *,
         return "inside" if _file_here(places[-1].group(1) or places[-1].group(2), repo) else "outside"
 
     facts = facts if facts is not None else {}
+    if context and context.get("complete") is True and "failure" not in context:
+        # A complete, launch-bound legacy envelope retains its process diagnostic.
+        # It supplies no exception type or import ownership, regardless of its text.
+        facts.update(importing=True, reason="check_error", legacy=True)
+        return "inside"
     if not context or context.get("complete") is not True or not context.get("failure", {}).get("kind"):
         facts.update(importing=True, reason="check_error")
         return ""
@@ -3193,7 +3211,9 @@ def _import_capture(report: Path, nonce: str | None, pid: int | None) -> tuple[d
     if type(imports) is not dict or not all(
             type(node) is str and type(context) is dict and context.get("complete") is True
             and type(context.get("paths")) is list and all(type(p) is str for p in context["paths"])
-            and valid_modules(context.get("modules")) and structured(context)
+            and valid_modules(context.get("modules"))
+            and (structured(context) or "failure" not in context
+                 and "failures" not in context and "raised_kind" not in context)
             for node, context in imports.items()):
         return {}, "failure-point capture incomplete or unavailable"
     return imports, ""
@@ -3248,6 +3268,8 @@ def _counts(report: Path, repo: Path, roots: tuple[Path, ...], *, capture_nonce:
             unresolved.update(facts.get("unresolved", []))
             environment_import |= facts.get("reason") == "environment"
             unclassifiable |= facts.get("reason") == "check_error"
+            if facts.get("legacy"):
+                total["legacy_import_capture"] = True
             blames.add(blame)
         total["collection"] += collection
         total["placed"] += collection and "" not in blames
@@ -3435,10 +3457,36 @@ def _progress(counts: dict[str, int], counted: Path) -> dict:
         raw = _decode_json(counted.read_text(encoding="utf-8"), object_pairs_hook=_report_object)
     except (OSError, ValueError, RecursionError, MemoryError):
         raw = None
+    counts = dict(counts)
+    try:
+        with Path(str(counted) + ".capture-active.json").open(encoding="utf-8") as handle:
+            capture_active = {"true": True, "false": False}.get(handle.read(6))
+    except (OSError, UnicodeError):
+        capture_active = None
+    if (capture_active is False
+            and counts.get("import_custody_error") == "parent launch nonce or child pid unavailable"):
+        # A standalone progress writer may supply phase diagnostics without ever
+        # starting the failure-capture hooks. Preserve that released report path;
+        # do not manufacture an import disposition from absent capture artifacts.
+        counts.pop("import_custody_error", None)
+        counts.pop("import_failure_reason", None)
+    if counts.pop("legacy_import_capture", False):
+        # The legacy tally's diagnostic placement must not become repository
+        # authority when an older adapter omits the structured check_error field.
+        counts["placed"] = 0
     # Progress has no process verdict yet. An incomplete diagnostic reads its
     # dispositions without pretending the process has already failed.
     report = read_report({**raw, "verdict": "incomplete", "said": "", "output": ""} if type(raw) is dict else raw)
     found = report.wire()
+    if counts.get("import_custody_error"):
+        # Parent-produced display data only. No reader parses this phrase.
+        why = "import capture custody: " + counts["import_custody_error"]
+        if found.get("missing_modules"):
+            why += "; missing modules: " + ", ".join(found["missing_modules"])
+        # Keep the custody reason visible even when a display reader shortens
+        # the first line or otherwise selects a traceback's exception line.
+        found["messages"] = {node: why + "; " + text.replace("\n", " ")
+                             for node, text in found.get("messages", {}).items()}
     # JUnit attaches a subtest's skip to the parent's testcase, even when its
     # own phases passed. Keep that parent's disposition in the run's tallies.
     subtest_skips = min(counts.get("skipped", 0), sum(
