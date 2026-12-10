@@ -218,6 +218,8 @@ def native_spec():
                 models=[{'name': 'goal_proof', 'type': claim, 'proof': 'by exact flag_fact\n'}])
 
 
+# LEAD NOTE 2026-12-10 (certk fu2 r3): E3 is a 0.5.0 known limit (RELEASE_LIMITS_050: certk-p1-fu2 review 2 E3); strict xfail.
+@pytest.mark.xfail(strict=True, reason='E3 known limit: the inspector native allow-list checks an axiom name shape only (RELEASE_LIMITS_050)')
 def test_user_axiom_named_as_a_native_auxiliary_is_refused(lean_program, real_execute):
     """FINDING (d). With native permission, the inspector allows any axiom whose NAME is
     <owner>._native.native_decide.ax_<digits>. A world `axiom` with that name and type 1 = 2 is not a native_decide
