@@ -642,12 +642,9 @@ def reading(ran: dict, node: str) -> dict:
     found = {"verdict": verdict, "seconds": float(ran.get("seconds") or 0.0),
              "tree_digest": ran.get("source_before") or "", **{key: ran[key] for key in RAN_WITH if key in ran},
              **({"unresolved_imports": ran["unresolved_imports"]} if ran.get("unresolved_imports") else {}),
-             **({"loaded_inside": ran["loaded_inside"]} if ran.get("loaded_inside") else {})}
-    custody = any("import capture custody:" in text
-                  for field in ("failure_messages", "messages") for text in ran.get(field, {}).values())
-    if custody:
-        found["reason"] = "check_error"
-    elif ran.get("import_failure_reason") in ("environment", "check_error"):
+             **({"loaded_inside": ran["loaded_inside"]} if ran.get("loaded_inside") else {}),
+             **({"python_sources": ran["python_sources"]} if ran.get("python_sources") is not None else {})}
+    if ran.get("import_failure_reason") in ("environment", "check_error"):
         found["reason"] = ran["import_failure_reason"]
     elif ran.get("unresolved_imports"):
         found["reason"] = "environment"
@@ -830,21 +827,66 @@ def classify(intent: str, on_patch: dict, at_base: dict | None) -> dict:
 def _owned_dependency_change(missing: dict, other: dict) -> dict:
     names = missing.get("unresolved_imports", [])
     if (missing.get("result") != "failed"
-            or missing.get("verdict") not in ("collection_error", repo_tests.FAILED) or not names
-            or other.get("result") != "passed" or other.get("verdict") != repo_tests.PASSED):
+            or missing.get("verdict") not in ("collection_error", repo_tests.FAILED) or not names):
         return missing
     loaded = other.get("loaded_inside", {})
+    owned = []
     for name in names:
         relative = loaded.get(name)
         if not isinstance(relative, str) or not relative:
-            return missing
+            owned.append(False)
+            continue
         path = PurePosixPath(relative.replace("\\", "/"))
         parts = tuple(part.casefold() for part in path.parts)
         if (path.is_absolute() or ":" in relative or ".." in parts or not parts
                 or repo_tests._THEIRS.intersection(parts) or parts[0] in repo_tests._ENVIRONMENTS):
-            return missing
+            owned.append(False)
+            continue
+        # The loaded path must be a candidate for this complete dotted name on
+        # the run's repository import path. A different import path is not a deletion.
+        module = PurePosixPath(*name.split("."))
+        roots = missing.get("import_path", ["."])
+        candidates = {str(PurePosixPath(root) / candidate) for root in roots
+                      for candidate in (str(module) + ".py", str(module / "__init__.py"))}
+        if relative not in candidates:
+            return {**missing, "result": "error", "reason": "check_error"}
+        # Production search has the parent's exact diff, including rename sources.
+        # Standalone report pairs also check their pre-run source inventories.
+        changed = missing.get("absent_changed_paths")
+        sources = missing.get("python_sources")
+        if changed is not None and relative not in changed or sources is not None and relative in sources:
+            return {**missing, "result": "error", "reason": "check_error"}
+        owned.append(True)
+    if not all(owned):
+        if any(owned):
+            return {**missing, "result": "error", "reason": "check_error"}
+        return missing
+    if other.get("result") != "passed" or other.get("verdict") != repo_tests.PASSED:
+        return missing
     return {**{key: value for key, value in missing.items() if key != "reason"},
             "result": "failed", "repository_dependency_change": True}
+
+
+def _import_path_delta(change: repo_tests.Change) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """Parent-computed removed/added paths among the diff's files (renames include both).
+
+    Change.before/after hold test text only. Source membership must come from
+    the base tree and the current disk, without executing either tree's code.
+    """
+    base = set(repo_tests._paths(repo_tests._git(change.repo, "ls-tree", "-r", "-z", "--name-only",
+                                                change.base_commit)))
+    removed, added = [], []
+    for name in change.files:
+        if name in change.unseen or name in change.outside_links:
+            continue
+        path = repo_tests._disk(change.repo, name)
+        if path is None:
+            continue
+        if name in base and not path.exists():
+            removed.append(name)
+        elif name not in base and path.is_file():
+            added.append(name)
+    return tuple(removed), tuple(added)
 
 
 @dataclass
@@ -935,7 +977,8 @@ def _repository_noncollection(found: dict) -> bool:
     bare 'cannot import name', supplies no repository authority. Errors (guarded loading and boundary refusals
     included) can never establish staleness. The shortened display detail is never an ownership decision.
     """
-    return found.get('result') == 'failed' and bool(found.get('collection')) and _to_a_result(found)
+    return (found.get('result') == 'failed' and not found.get('reason')
+            and bool(found.get('collection')) and _to_a_result(found))
 
 
 def _legacy_base_failure(base: dict | None, patch: dict) -> bool:
@@ -977,6 +1020,7 @@ def search(change: repo_tests.Change, checks: list[ProposedCheck], placed: dict[
     done = Search()
     # Execution records remain private to this invocation, never filled from tool arguments.
     observed_runs = {}
+    import_deltas = None
     budget_exhausted = False
     exhausted_reason = OUT_OF_TIME
     reuse_held = ''
@@ -986,7 +1030,7 @@ def search(change: repo_tests.Change, checks: list[ProposedCheck], placed: dict[
             checks, patch_only=lambda ident: admitted_origins[ident].patch_only)
 
     def read(at_base: bool) -> dict | None:
-        nonlocal budget_exhausted, exhausted_reason, reuse_held
+        nonlocal budget_exhausted, exhausted_reason, reuse_held, import_deltas
         from g6.harness.session_frame import check_observer
 
         kind = ("retained" if origin.label == "retained" else "formal_replay" if origin.keep_observations
@@ -1013,6 +1057,11 @@ def search(change: repo_tests.Change, checks: list[ProposedCheck], placed: dict[
         if origin.note_only:
             activity.probe_runs.append({"on": "base" if at_base else "patch", "raw": ran})
         found = _guarded(change, ran, reading(ran, node))
+        if found.get("unresolved_imports") and isinstance(change, repo_tests.Change):
+            # Compute only when relevant. The inverse delta preserves restoration.
+            if import_deltas is None:
+                import_deltas = _import_path_delta(change)
+            found["absent_changed_paths"] = import_deltas[1 if at_base else 0]
         run_seconds[-1] = float(found.get("seconds", run_seconds[-1]))
         if origin.template == "differential.v1":   # the binding as the run's reading read it from its record
             activity.owned_runs.append(found.get("owned_probe") is True and bool(found.get('execution_artifact')))

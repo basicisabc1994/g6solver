@@ -249,16 +249,27 @@ that produced it.
   the absent symbols. A check is stale, with no outcome claimed, when its original
   repository test file is gone, its retained bytes or placement no longer apply,
   or both trees fail collection in repository-owned code, with import ownership
-  established from the captured first failure's root cause/context, never a wrapper's traceback location,
-  by the resolved module origin or the complete dotted name using
+  established from structured exception types and ImportError/ModuleNotFoundError name and path attributes,
+  never printed exception messages, traceback import text or a custody-marker phrase. Explicitly chained wrappers
+  preserve the original import; otherwise the raised import decides, excluding handled optional-import context.
+  Explicit wrapper causes and ExceptionGroup
+  members are walked structurally, retaining each import's first-raise snapshot, never a wrapper's later attributes.
+  Ownership uses the resolved module origin or the complete dotted name using
   each collecting child's complete import path and loaded package origins captured at the import
   failure, with custody bound to the parent's per-run nonce and parent-observed launched pid, matching either
   the collecting child's pid or its parent pid, with the same pid/parent-pid pair in receipt and capture; missing,
   changed, mismatched or unbound import
-  evidence or a root without a module name gives a check error. A named missing third-party import gives
+  evidence or a root without a module name gives insufficient evidence with stable reason `check_error`,
+  never stale. Several distinct import roots of mixed ownership fail closed with that same reason.
+  A named missing third-party import gives
   insufficient evidence with reason `environment`. A missing dependency the other tree successfully loaded
-  from its own repository is a counterexample when deleted or renamed by the patch, during collection or
-  lazily in the test body; restoring it is not refuted. An untouched owned import keeps its existing behavior.
+  from its own repository is a counterexample when deleted or renamed by the patch (the parent computes the
+  path delta from the diff), during collection or lazily in the test body; package __init__ files and namespace
+  submodules are included. Restoring it is not refuted. An untouched owned import keeps its existing behavior.
+  A standalone report comparison uses the captured absence of module-file candidates and the other tree's
+  successful owned load, checking pre-run source inventories when supplied. It cannot establish a Git path delta
+  independently of its caller. Body-time environment failures retain a valid body report and the same
+  classification and reason as collection-time failures. Custody is conveyed structurally, never in failure text.
   A proposed check replays
   its stored bytes in an execution copy. A row with missing or nontext source is
   not admitted and is skipped with a named reason. A reproduction with no overlap
