@@ -12,12 +12,17 @@ import sys
 import pytest
 
 from g6.workforce import repo_tests as rt
+from tests._review_w3bfur2 import conftest as review_conftest
 from tests.harness import test_learning_w3b_fu2_repair1 as prior
 
 
 @pytest.fixture(autouse=True)
 def isolated_storage(monkeypatch, tmp_path):
     prior.isolated_storage.__wrapped__(monkeypatch, tmp_path)
+    # The shared probes come from tests/_review_w3bfur2, whose conftest fixture `isolated` (repository identity,
+    # learning reason, no host program) does not reach tests/harness; apply it here unchanged.
+    monkeypatch.setenv("REVIEW_SNAPSHOT", str(prior.ROOT))
+    review_conftest.isolated.__wrapped__(monkeypatch, tmp_path)
 
 
 @pytest.fixture
