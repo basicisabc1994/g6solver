@@ -71,7 +71,7 @@ def test_write_ahead_intent_survives_owed_write_fault(tmp_path, attributed_sink,
             assert control._load(tmp_path).get("recovery_failures", 0) == 0
             assert json.loads((tmp_path / (qt.SLOTS + ".intent")).read_bytes())["owed_answer"] == owed
     following = run(tmp_path)
-    assert following.code == "" and following.note == "report"
+    assert following.code == "" and following.text == "report"
     assert json.loads((tmp_path / qt.SLOTS).read_bytes())["pending"] == {"answer_event": received.event_id, "pre": H}
     assert not (tmp_path / (qt.SLOTS + ".intent")).exists()
     assert not control._load(tmp_path).get("cleanup_error")
