@@ -42,12 +42,26 @@ def seed():
 def private_free(messages):
     text = " ".join(messages)
     assert text
-    assert not re.search(r"[A-Za-z]:|\\\\|(?<![\w$~/])/(?!/)", text), text
+    # LEAD NOTE 2026-12-10 (wimp fu r3 step 4): a drive is a letter plus ":" followed by a separator, the end,
+    # whitespace or a quote; an ordinary "word:" (e.g. "line:", "CHANGED:") is not a drive.
+    assert not re.search(r"(?<![A-Za-z0-9_])[A-Za-z]:(?:[\\/]|$|(?=[\s\"']))|\\\\|(?<![\w$~/])/(?!/)", text), text
     assert "fixture-person" not in text
     assert "MASKED" not in text
     for name in ("HOME", "USERPROFILE", "CLAUDE_CONFIG_DIR", "G6_HOME", "CODEX_HOME"):
         if os.environ.get(name):
             assert os.environ[name] not in text
+
+
+# LEAD NOTE 2026-12-10 (wimp fu r3 step 4): the checker itself still catches drives and UNC paths.
+@pytest.mark.parametrize("text", [r"C:\Users\x", "d:/tmp", "E:", "edit E: now", 'file "F:"', r"\\server\share"])
+def test_private_checker_catches_drive_and_unc_paths(text):
+    with pytest.raises(AssertionError):
+        private_free([text])
+
+
+@pytest.mark.parametrize("text", ["line: 3", "CHANGED: x", "G6_E_STATUSLINE_CHANGED: kept ~/.claude/settings.json"])
+def test_private_checker_allows_ordinary_labels(text):
+    private_free([text])
 
 
 @pytest.mark.parametrize("root", ["home", "config"])
