@@ -625,9 +625,25 @@ def _cleanup_io(original: BaseException | None, failures: list[BaseException], *
             raise
 
 
-def _remove_scratch(path: Path, failures: list[BaseException]) -> BaseException | None:
+class _ScratchCleanup:
+    """One invocation's attempted and completed cleanup steps, including re-entry."""
+
+    def __init__(self) -> None:
+        self.close_attempted = self.close_completed = False
+        self.delete_attempts = 0
+        self.delete_completed = False
+
+
+def _remove_scratch(path: Path, failures: list[BaseException],
+                    state: _ScratchCleanup) -> BaseException | None:
     """Finish deletion, returning an abort for the finalizer to propagate afterwards."""
-    failure = _retry_cleanup(lambda: path.unlink(missing_ok=True))
+    def remove() -> None:
+        state.delete_attempts += 1
+        path.unlink(missing_ok=True)
+        state.delete_completed = True
+
+    failure = _retry_cleanup(remove, attempts=3 - state.delete_attempts,
+                             finished=lambda: state.delete_completed)
     if isinstance(failure, Exception):
         raise failure
     return failure
@@ -652,13 +668,13 @@ def _retry_cleanup(action: Callable[[], Any], *, attempts: int = 3,
 class _RawClose:
     """An untransferred fd: prove closure before retrying its reusable number."""
 
-    def __init__(self, fd: int) -> None:
+    def __init__(self, fd: int | None = None) -> None:
         self.fd, self.closed, self.attempted = fd, False, False
         self.attempts = 0
         self.identity: tuple[int, int] | None = None
 
     def __call__(self) -> None:
-        if self.attempted:
+        if self.fd is None or self.attempted:
             return
         def close() -> None:
             self.attempts += 1
@@ -768,7 +784,7 @@ def _close_pending(raw: _RawClose | None, owner: Any) -> bool:
                 return not closed
             owner = getattr(owner, "raw", getattr(owner, "stream", None))
         return True
-    return raw is not None and not raw.closed
+    return raw is not None and raw.fd is not None and not raw.closed
 
 
 def _process_alive(pid: int) -> bool:
@@ -916,25 +932,26 @@ def _ledger_file(text: str) -> Iterator[Path]:
     scratch_path = None
     name = None
     owned_stream = None  # The transferred descriptor belongs only to this stream.
-    raw_close: _RawClose | None = None
+    raw_close = _RawClose()  # Construct the guard before any descriptor exists.
     original: BaseException | None = None
     failures: list[BaseException] = []
+    state = _ScratchCleanup()
 
     def delete() -> BaseException | None:
         try:
             if scratch_path is not None:
-                return _remove_scratch(scratch_path, failures)
+                return _remove_scratch(scratch_path, failures, state)
             if name is not None:
-                return _remove_scratch(folder.joinpath(name), failures)
+                return _remove_scratch(folder.joinpath(name), failures, state)
         except BaseException as failure:
             if isinstance(failure, Exception):
                 raise
             # An abort before entering the remover has not had its retry.
             with _cleanup_io(failure, failures):
                 if scratch_path is not None:
-                    _remove_scratch(scratch_path, failures)
+                    _remove_scratch(scratch_path, failures, state)
                 elif name is not None:
-                    _remove_scratch(folder.joinpath(name), failures)
+                    _remove_scratch(folder.joinpath(name), failures, state)
             return failure
         return None
 
@@ -943,7 +960,10 @@ def _ledger_file(text: str) -> Iterator[Path]:
         try:
             try:
                 with _cleanup_io(original, failures):
-                    if owned_stream is not None:
+                    if state.close_attempted or state.close_completed:
+                        pass
+                    elif owned_stream is not None:
+                        state.close_attempted = True
                         exc = ((type(original), original, original.__traceback__)
                                if original is not None else (None, None, None))
                         try:
@@ -957,6 +977,7 @@ def _ledger_file(text: str) -> Iterator[Path]:
                                     owned_stream.__exit__(*exc)
                             raise
                     elif raw_close is not None:
+                        state.close_attempted = True
                         try:
                             raw_close()
                         except BaseException as failure:
@@ -970,6 +991,7 @@ def _ledger_file(text: str) -> Iterator[Path]:
                 original = _first_cleanup_failure(original, failure)
                 raise
             finally:
+                state.close_completed = not _close_pending(raw_close, owned_stream)
                 with _cleanup_io(original, failures):
                     try:
                         abort = delete()
@@ -994,11 +1016,17 @@ def _ledger_file(text: str) -> Iterator[Path]:
             _recover_pending_research(folder)
             with _scratch_io():
                 folder.mkdir(parents=True, exist_ok=True)
-                # CPython cannot protect the bytecode gap between os.open returning
-                # inside mkstemp and assignment of its result here. Once returned
-                # resources are assigned, the finalizers own their cleanup.
-                fd, name = tempfile.mkstemp(suffix=".jsonl", dir=folder)
-                raw_close = _RawClose(fd)
+                # The finally owns the returned fd until the prebuilt guard
+                # takes it in one assignment. No cleanup-path construction can
+                # run before that handoff; a stop on the handoff closes it too.
+                try:
+                    fd, name = tempfile.mkstemp(suffix=".jsonl", dir=folder)
+                    raw_close.fd = fd
+                finally:
+                    if fd is not None and raw_close.fd is None:
+                        raw_close.fd = fd
+                        with _cleanup_io(sys.exception(), failures):
+                            raw_close()
                 scratch_path = Path(name)
             with _scratch_io():
                 owned_stream = os.fdopen(fd, "w", encoding="utf-8", newline="\n")
@@ -1015,13 +1043,9 @@ def _ledger_file(text: str) -> Iterator[Path]:
         finally:
             cleanup()
     except BaseException as failure:
-        # A single abort at entry to the inner finalizer still reaches this
-        # recovery boundary. Ordinary cleanup errors have already been recorded.
-        needs_recovery = failure is not original
+        # Recovery here means journalling unfinished work in the finalizer
+        # below, never starting another cleanup pass in this invocation.
         original = _first_cleanup_failure(original, failure)
-        if needs_recovery:
-            with _cleanup_io(original if original is not None else failure, failures):
-                cleanup()
         if original is not None:
             raise original
         raise
