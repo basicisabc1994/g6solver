@@ -24,6 +24,8 @@ def surface_for(tmp_path):
     return surface
 
 
+# LEAD NOTE 2026-12-10 (wimp-fu-b r3 F1): the fix needs a hunk in the bound cloud_consent.py; strict xfail until issuance.
+@pytest.mark.xfail(strict=True, reason='F1: bound cloud_consent.py hunk held for issuance (RELEASE_LIMITS_050)')
 def test_repair_enrichment_cannot_push_measured_reply_over_cap(tmp_path, monkeypatch):
     surface = surface_for(tmp_path)
     count = [1]
