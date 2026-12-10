@@ -182,6 +182,8 @@ def test_oversized_answer_field_is_withheld(listed, door):
     assert detail not in list(strings(reply))
 
 
+# LEAD NOTE 2026-12-10 (rescomp-fu3 r2): retired by the crash-consistency ruling; see outcome node tests/research/test_research_component_fu3_repair2.py::test_interrupted_run_swept_after_owner_dies
+@pytest.mark.skip(reason="Retired by the crash-consistency ruling; see .build/report.md")
 @pytest.mark.parametrize("door", ["python", "mcp"])
 @pytest.mark.parametrize("boundary", ["scratch-exit", "path-construction", "post-fdopen"])
 @pytest.mark.parametrize("abort_type", [KeyboardInterrupt, SystemExit, GeneratorExit])
@@ -262,6 +264,8 @@ def test_cancellation_cleans_owned_allocations(listed, monkeypatch, door, bounda
     assert len(leftovers) == int(deny_unlink)
 
 
+# LEAD NOTE 2026-12-10 (rescomp-fu3 r2): retired by the crash-consistency ruling; see outcome node tests/research/test_research_component_fu3_repair2.py::test_no_fd_closed_by_number
+@pytest.mark.skip(reason="Retired by the crash-consistency ruling; see .build/report.md")
 @pytest.mark.parametrize("door", ["python", "mcp"])
 def test_post_fdopen_cancellation_preserves_reused_descriptor(listed, monkeypatch, door):
     from g6.research import component

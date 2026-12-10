@@ -19,25 +19,25 @@ finds (a broken ledger, a mission finding, a guard that fails its controls) or i
 
 No op reaches the network, calls a model or runs a program. Ledger text is checked through ECHA's own file reader in
 a scratch file under ``G6_HOME``. Cleanup preserves an active exception and reports secondary failures with a
-path-free note and warning; without an active exception, failed cleanup is a storage refusal. Exhausted cleanup
-is journalled under the same home for the next call or doctor. No op reads a path the caller names.
+path-free note and warning; without an active exception, failed cleanup is a storage refusal. Each scratch run
+has a directory owned by its PID and process start time. Research calls and doctor sweep only provably dead owners.
+LIMIT: an interrupted run may leave its scratch until the next research call or doctor sweeps it. A live owner is
+never touched or waited for; unknown ownership is left alone. No op reads a path the caller names.
 """
 from __future__ import annotations
 
 import json
-import errno
 import logging
 import os
 import re
 import stat
+import shutil
 import sys
-import tempfile
 import uuid
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import ExitStack, contextmanager
 from dataclasses import asdict
 from pathlib import Path
-from threading import Lock, RLock
 from typing import Any, Literal
 from urllib.parse import unquote
 
@@ -313,7 +313,7 @@ def _scratch_io() -> Iterator[None]:
         raise PathRefused("the file system refused a scratch operation") from None
 
 
-def _scratch_folder(*, pending_only: bool = False) -> Path | None:
+def _scratch_folder(*, probe: bool = False) -> Path | None:
     """Guard home resolution once for every ledger-consuming research operation."""
     from g6.core.storage import contained, g6_home
 
@@ -367,208 +367,28 @@ def _scratch_folder(*, pending_only: bool = False) -> Path | None:
         raw_home = os.environ.get("G6_HOME", "")
         if raw_home:
             local_spelling(raw_home)
-        home = (Path(raw_home) if raw_home else Path.home() / ".g6") if pending_only else g6_home()
+        home = (Path(raw_home) if raw_home else Path.home() / ".g6") if probe else g6_home()
         # Check the one returned object too, including the default home, before
         # contained or any native filesystem operation sees it.
         text = local_spelling(str(home))
         if str(home) != text:
             home = Path(text)
         local_links(text)
-        if pending_only:
-            # Pure operations discover a journal without another home lookup
-            # or resolution when none exists. Check links before even this stat.
-            candidate = home / "research" / "pending-cleanup"
+        if probe:
+            # Discover existing scratch without allocating state or resolving a
+            # second home. Preflight reparses before inspecting the directory.
+            candidate = home / "research" / "scratch"
             local_links(str(candidate))
             try:
                 os.lstat(candidate)
             except FileNotFoundError:
-                if not any(path.parent == home / "research" / "scratch"
-                           for path, _, _ in _PENDING_RESEARCH.values()):
-                    return None
+                return None
     except PathRefused:
         raise
     except Exception:
         raise PathRefused("home unavailable: the default home could not be determined") from None
     # Use the very object checked above. state_path() would resolve home again.
     return contained(home, "research/scratch")
-
-
-class _StreamExit:
-    """Synchronous exit and physical close, with completion recorded afterwards.
-
-    An exceptional exit is never evidence of a closed handle. If it was
-    invoked, finish through close rather than invoking user exit a second time.
-    Once fdopen transfers ownership, never close its numeric descriptor again:
-    another thread could already have reused that descriptor.
-    """
-
-    def __init__(self, stream: Any, owner: _OwnedStream) -> None:
-        self._stream, self._owner = stream, owner
-        self._pending = object()
-        self._result: Any = self._pending
-        self._failed = False
-        self._failed_close = False
-        self._closed = False
-        # Keep the physical object, not its reusable descriptor number. A
-        # wrapping stream may expose that object through raw or stream.
-        physical = stream
-        if not callable(getattr(physical, "close", None)):
-            physical = getattr(stream, "raw", getattr(stream, "stream", None))
-        self._close = getattr(physical, "close", None)
-
-    def __enter__(self) -> Any:
-        return self._stream.__enter__()
-
-    def __exit__(self, *exc: Any, original: BaseException | None = None) -> None:
-        try:
-            if self._result is self._pending and not self._failed:
-                try:
-                    self._result = self._stream.__exit__(*exc)
-                except BaseException as failure:
-                    original = _first_cleanup_failure(original, failure)
-                    # Distinguish an abort before the call from an invoked exit,
-                    # solely to avoid repeating exit, never to infer closure.
-                    exit_code = getattr(self._stream.__exit__, "__code__", None)
-                    self._failed = exit_code is None
-                    trace = failure.__traceback__
-                    while trace is not None:
-                        if trace.tb_frame.f_code is exit_code:
-                            self._failed = True
-                            break
-                        trace = trace.tb_next
-                    raise original
-        finally:
-            try:
-                # Hook completion and physical closure are separate obligations.
-                # An invoked hook (successful or failed) always reaches close.
-                # There are no await points, worker tasks or deferred releases.
-                if (self._result is not self._pending or self._failed) and not self._closed:
-                    with _cleanup_io(original, [], translate_os_error=False):
-                        if self._close is not None:
-                            failure: BaseException | None = None
-                            for _ in range(3):
-                                try:
-                                    self._close()
-                                except BaseException as interrupted:
-                                    self._failed_close = True
-                                    failure = _first_cleanup_failure(failure, interrupted)
-                                else:
-                                    self._closed = True
-                                    break
-                            if failure is not None:
-                                raise failure
-                        elif self._result is not self._pending:
-                            # A close-only context manager may have no separate
-                            # close method. Only its successful return completes
-                            # that resource; an exceptional return never does.
-                            self._closed = True
-            finally:
-                if self._result is not self._pending or self._closed:
-                    if self._closed:
-                        self._owner._state = "closed"
-
-
-class _OwnerLock:
-    """A release lease prevents recovery from releasing a subsequent caller's lock."""
-
-    def __init__(self) -> None:
-        self._native = Lock()
-        self.lease: object | None = None
-        self.attempts = 0
-
-    def acquire(self, *args: Any, **kwargs: Any) -> bool:
-        return self._native.acquire(*args, **kwargs)
-
-    def release(self) -> None:
-        lease = self.lease
-        self._native.release()
-        if self.lease is lease:
-            self.lease = None
-
-    def locked(self) -> bool:
-        return self._native.locked()
-
-    def __enter__(self) -> None:
-        self.acquire()
-        self.lease, self.attempts = object(), 0
-
-    def finish_release(self) -> BaseException | None:
-        lease = self.lease
-
-        def release() -> None:
-            self.attempts += 1
-            self.release()
-
-        return _retry_cleanup(release, attempts=3 - self.attempts,
-                              finished=lambda: self.lease is not lease or not self.locked())
-
-    def __exit__(self, kind: Any, original: BaseException | None, trace: Any) -> None:
-        failure = self.finish_release()
-        if failure is not None:
-            raise _first_cleanup_failure(original, failure)
-
-
-class _OwnedStream:
-    """Own a stream's exit under a lock, including recovery before invocation.
-
-    Concurrent/reentrant exit observes closing/closed and does nothing. The
-    action marks completion only after the underlying exit has finished.
-    """
-
-    def __init__(self, stream: Any) -> None:
-        self._lock = _OwnerLock()
-        self._state = "open"
-        self._stream = _StreamExit(stream, self)
-
-    def __enter__(self) -> Any:
-        return self._stream.__enter__()
-
-    def __exit__(self, *exc: Any) -> None:
-        # Reentrant/concurrent completion cannot acquire the nonrecursive lock.
-        # No async work or suspension occurs anywhere in this owner/finalizer.
-        if self._state != "open":
-            return
-        acquired = False
-        lease = None
-        original: BaseException | None = None
-        try:
-            with self._lock:
-                acquired = True
-                lease = getattr(self._lock, "lease", None)
-                if self._state != "open":
-                    return
-                try:
-                    self._state = "closing"
-                finally:
-                    try:
-                        self._stream.__exit__(*exc)
-                    except BaseException as failure:
-                        original = failure
-                        raise
-                    finally:
-                        if self._state != "closed" and not self._stream._failed_close:
-                            # The retry must see the first failure even when
-                            # the exit hook already returned before close failed.
-                            with _cleanup_io(original, [], translate_os_error=False):
-                                self._stream.__exit__(*exc, original=original)
-        except BaseException as failure:
-            original = _first_cleanup_failure(original, failure)
-        finally:
-            # Also covers an abort at the native context-manager exit boundary,
-            # before Lock.__exit__ runs. Closing/closed owners admit no new work.
-            # A normal exit or an exception in the body already released it;
-            # never release a lock another caller acquired after that handoff.
-            try:
-                if (acquired and self._lock.locked()
-                        and (not isinstance(self._lock, _OwnerLock) or self._lock.lease is lease)):
-                    failure = (self._lock.finish_release() if isinstance(self._lock, _OwnerLock) else
-                               _retry_cleanup(self._lock.release, attempts=2,
-                                              finished=lambda: not self._lock.locked()))
-                    if failure is not None:
-                        original = _first_cleanup_failure(original, failure)
-            finally:
-                if original is not None:
-                    raise original
 
 
 def _note_cleanup(original: BaseException, failure: BaseException) -> None:
@@ -600,481 +420,153 @@ def _first_cleanup_failure(original: BaseException | None, failure: BaseExceptio
     return original
 
 
-@contextmanager
-def _cleanup_io(original: BaseException | None, failures: list[BaseException], *,
-                translate_os_error: bool = True) -> Iterator[None]:
-    """Use this invocation's explicit primary and failure list, never ambient exception state."""
-    try:
-        yield
-    except BaseException as failure:
-        try:
-            failures.append(failure)
-        except BaseException:
-            pass  # Failure bookkeeping must not replace a primary either.
-        winner = _first_cleanup_failure(original, failure)
-        if original is None:
-            # Translate only at the ledger boundary, after close retries have
-            # chosen their winner and attached secondary diagnostics to it.
-            reported = (PathRefused("the file system refused a scratch operation")
-                        if translate_os_error and isinstance(failure, OSError) else failure)
-            _note_cleanup(reported, failure)
-            if reported is failure:
-                raise
-            raise reported from None
-        if winner is not original:
-            raise
+def _process_start(pid: int) -> int | None:
+    """Windows creation FILETIME, None for a dead PID, OSError for unknown.
 
-
-class _ScratchCleanup:
-    """One invocation's attempted and completed cleanup steps, including re-entry."""
-
-    def __init__(self) -> None:
-        self.close_attempted = self.close_completed = False
-        self.delete_attempts = 0
-        self.delete_completed = False
-
-
-def _remove_scratch(path: Path, failures: list[BaseException],
-                    state: _ScratchCleanup) -> BaseException | None:
-    """Finish deletion, returning an abort for the finalizer to propagate afterwards."""
-    def remove() -> None:
-        state.delete_attempts += 1
-        path.unlink(missing_ok=True)
-        state.delete_completed = True
-
-    failure = _retry_cleanup(remove, attempts=3 - state.delete_attempts,
-                             finished=lambda: state.delete_completed)
-    if isinstance(failure, Exception):
-        raise failure
-    return failure
-
-
-def _retry_cleanup(action: Callable[[], Any], *, attempts: int = 3,
-                   finished: Callable[[], bool] | None = None) -> BaseException | None:
-    """Complete one synchronous step, retaining the first failure at the winning rank."""
-    original: BaseException | None = None
-    for _ in range(attempts):
-        try:
-            if finished is not None and finished():
-                break
-            action()
-        except BaseException as failure:
-            original = _first_cleanup_failure(original, failure)
-        else:
-            break
-    return original
-
-
-class _RawClose:
-    """An untransferred fd: prove closure before retrying its reusable number."""
-
-    def __init__(self, fd: int | None = None) -> None:
-        self.fd, self.closed, self.attempted = fd, False, False
-        self.attempts = 0
-        self.identity: tuple[int, int] | None = None
-
-    def __call__(self) -> None:
-        if self.fd is None or self.attempted:
-            return
-        def close() -> None:
-            self.attempts += 1
-            try:
-                before = os.fstat(self.fd)
-            except OSError as failure:
-                if failure.errno == errno.EBADF:
-                    self.closed = True
-                raise
-            identity = (before.st_dev, before.st_ino)
-            if self.identity is None:
-                self.identity = identity
-            elif self.identity != identity:
-                self.closed = True  # The original fd closed and its number was reused.
-                return
-            try:
-                os.close(self.fd)
-            except BaseException as failure:
-                # An interrupt can arrive after the native close took effect.
-                # Only a separate fstat proving EBADF permits skipping it.
-                try:
-                    after = os.fstat(self.fd)
-                except BaseException as check:
-                    if isinstance(check, OSError) and check.errno == errno.EBADF:
-                        self.closed = True
-                    else:
-                        failure = _first_cleanup_failure(failure, check)
-                else:
-                    self.closed = (after.st_dev, after.st_ino) != self.identity
-                raise failure
-            self.closed = True
-
-        failure = _retry_cleanup(close, attempts=3 - self.attempts, finished=lambda: self.closed)
-        self.attempted = True
-        if failure is not None:
-            raise failure
-
-
-_PROCESS_OWNER = uuid.uuid4().hex
-# Keep strong object ownership, never recover a numeric fd from a disk marker.
-_PENDING_RESEARCH: dict[str, tuple[Path, _RawClose | None, Any]] = {}
-_PENDING_REPLAY_LOCK = RLock()
-
-
-def _pending_folder(folder: Path) -> Path:
-    pending = folder.parent / "pending-cleanup"
-    try:
-        found = os.lstat(pending)
-    except FileNotFoundError:
-        return pending
-    if (not stat.S_ISDIR(found.st_mode) or stat.S_ISLNK(found.st_mode)
-            or getattr(found, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
-        raise PathRefused("research cleanup journal must be a plain directory")
-    return pending
-
-
-def _keep_pending(folder: Path, path: Path, raw: _RawClose | None, owner: Any, *,
-                  token: str | None = None) -> None:
-    """Persist a relative scratch name and process/object owner before returning failure."""
-    token = uuid.uuid4().hex if token is None else token
-    _PENDING_RESEARCH[token] = (path, raw, owner)
-    pending = _pending_folder(folder)
-    record = {"version": 1, "owner": {"pid": os.getpid(), "instance": _PROCESS_OWNER, "token": token,
-                                       "kind": "stream" if owner is not None else "raw",
-                                       "fd": raw.fd if raw is not None else None},
-              "scratch": path.name}
-
-    def write() -> None:
-        from g6.core.storage import contained, plain_file
-
-        pending.mkdir(parents=True, exist_ok=True)
-        target = contained(pending, token + ".pending", refuse_links=True)
-        try:
-            os.lstat(target)
-        except FileNotFoundError:
-            pass
-        else:
-            plain_file(target)
-        with target.open("w", encoding="utf-8", newline="\n") as handle:
-            json.dump(record, handle, sort_keys=True)
-            handle.write("\n")
-            handle.flush()
-            os.fsync(handle.fileno())
-
-    failure = _retry_cleanup(write)
-    if failure is not None:
-        if isinstance(failure, Exception):
-            reported = _Refused(CLEANUP_FAILED, "research pending cleanup could not be recorded")
-            _note_cleanup(reported, failure)
-            raise reported from None
-        raise failure
-
-
-def _physical_stream(stream: Any) -> Any:
-    if callable(getattr(stream, "close", None)):
-        return stream
-    return getattr(stream, "raw", getattr(stream, "stream", None))
-
-
-def _close_pending(raw: _RawClose | None, owner: Any) -> bool:
-    if isinstance(owner, _OwnedStream):
-        return not owner._stream._closed or owner._lock.locked()
-    if owner is not None:
-        for _ in range(4):
-            closed = getattr(owner, "closed", None)
-            if isinstance(closed, bool):
-                return not closed
-            owner = getattr(owner, "raw", getattr(owner, "stream", None))
-        return True
-    return raw is not None and raw.fd is not None and not raw.closed
-
-
-def _process_alive(pid: int) -> bool:
-    """Probe ownership without sending a signal or touching another process's fds."""
+    Only standard-library ctypes is used. Query the creation time and exit code
+    on the same process handle so PID reuse cannot splice two observations.
+    No signal is sent and no descriptor number is retained or closed.
+    """
     if os.name != "nt":
-        # Conservatively keep a foreign owner's marker on unsupported hosts.
-        return True
+        raise OSError("research scratch owner cannot be checked on this host")
     import ctypes
     from ctypes import wintypes
 
     api = ctypes.WinDLL("kernel32", use_last_error=True)
     api.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
     api.OpenProcess.restype = wintypes.HANDLE
+    api.GetProcessTimes.argtypes = [wintypes.HANDLE, *([ctypes.POINTER(wintypes.FILETIME)] * 4)]
+    api.GetProcessTimes.restype = wintypes.BOOL
     api.GetExitCodeProcess.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
+    api.GetExitCodeProcess.restype = wintypes.BOOL
     api.CloseHandle.argtypes = [wintypes.HANDLE]
-    handle = api.OpenProcess(0x1000, False, pid)  # query limited information only
+    api.CloseHandle.restype = wintypes.BOOL
+    handle = api.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
     if not handle:
-        if ctypes.get_last_error() == 87:  # no process with that id
-            return False
-        raise OSError("research cleanup owner could not be checked")
+        if ctypes.get_last_error() == 87:  # ERROR_INVALID_PARAMETER: PID does not exist
+            return None
+        raise OSError("research scratch owner could not be checked")
     try:
+        created, exited, kernel, user = (wintypes.FILETIME() for _ in range(4))
+        if not api.GetProcessTimes(handle, ctypes.byref(created), ctypes.byref(exited),
+                                   ctypes.byref(kernel), ctypes.byref(user)):
+            raise OSError("research scratch owner could not be checked")
         code = wintypes.DWORD()
         if not api.GetExitCodeProcess(handle, ctypes.byref(code)):
-            raise OSError("research cleanup owner could not be checked")
-        return code.value == 259  # STILL_ACTIVE
+            raise OSError("research scratch owner could not be checked")
+        if code.value != 259 or exited.dwHighDateTime or exited.dwLowDateTime:  # STILL_ACTIVE
+            return None
+        return (created.dwHighDateTime << 32) | created.dwLowDateTime
     finally:
         api.CloseHandle(handle)
 
 
-def _recover_pending_research(folder: Path | None = None, *, probe: bool = False) -> int:
-    """Serialize replay so two callers cannot retry the same descriptor concurrently."""
-    folder = _scratch_folder(pending_only=probe) if folder is None else folder
-    if folder is None:
-        return 0
-    if (not _pending_folder(folder).exists()
-            and not any(path.parent == folder for path, _, _ in _PENDING_RESEARCH.values())):
-        return 0
-    if _PENDING_REPLAY_LOCK._is_owned():
-        raise _Refused(CLEANUP_FAILED, "research cleanup is already in progress")
-    original: BaseException | None = None
+_RUN_OWNER = re.compile(r"([1-9][0-9]{0,9})-([1-9][0-9]{0,19})-[0-9a-f]{32}")
+
+
+def _sweep_research_scratch() -> tuple[int, int]:
+    """Remove only plain run directories whose PID/start owner is provably dead.
+
+    Return (removed, failed). Unknown/malformed/live owners are left alone and
+    never block a call. Concurrent sweepers need no lock: absence is success.
+    No journal, retained object, or reusable numeric fd participates in recovery.
+    """
+    removed = failed = 0
     try:
-        if not _PENDING_REPLAY_LOCK.acquire(blocking=False):
-            raise _Refused(CLEANUP_FAILED, "research cleanup is already in progress")
-        return _recover_pending_journal(folder)
-    except BaseException as failure:
-        original = failure
-        raise
-    finally:
-        if _PENDING_REPLAY_LOCK._is_owned():
-            failure = _retry_cleanup(_PENDING_REPLAY_LOCK.release,
-                                     finished=lambda: not _PENDING_REPLAY_LOCK._is_owned())
-            if failure is not None:
-                raise _first_cleanup_failure(original, failure)
-
-
-def _recover_pending_journal(folder: Path | None = None, *, probe: bool = False) -> int:
-    """Replay only journal-owned cleanup. Foreign live owners remain reported and pending."""
-    from g6.core.storage import contained, plain_file
-
-    folder = _scratch_folder(pending_only=probe) if folder is None else folder
-    if folder is None:
-        return 0
-    # Retry an interrupted journal write with the same ownership token.
-    for token, (path, raw, owner) in list(_PENDING_RESEARCH.items()):
-        if path.parent == folder:
-            _keep_pending(folder, path, raw, owner, token=token)
-    pending = _pending_folder(folder)
-    if not pending.exists():
-        return 0
-    recovered = 0
-    original: BaseException | None = None
-    for marker in sorted(pending.glob("*.pending")):
+        folder = _scratch_folder(probe=True)
+        if folder is None:
+            return removed, failed
+        runs = list(folder.iterdir())
+    except Exception:
+        return removed, 1
+    for run in runs:
+        match = _RUN_OWNER.fullmatch(run.name)
+        if match is None:
+            continue
+        pid, start = int(match[1]), int(match[2])
+        if pid > 0xFFFFFFFF or start > 0xFFFFFFFFFFFFFFFF:
+            continue
         try:
-            plain_file(marker)
-            if marker.stat().st_size > 4096:
-                raise ValueError("research cleanup marker is invalid")
-            record = json.loads(marker.read_text(encoding="utf-8"))
-            identity = record["owner"]
-            token, scratch = identity["token"], record["scratch"]
-            if (record["version"] != 1 or not isinstance(token, str) or not re.fullmatch(r"[0-9a-f]{32}", token)
-                    or marker.name != token + ".pending" or not isinstance(scratch, str)
-                    or not re.fullmatch(r"[A-Za-z0-9_-]+\.jsonl", scratch)
-                    or type(identity["pid"]) is not int or identity["pid"] <= 0):
-                raise ValueError("research cleanup marker is invalid")
-            path = contained(folder, scratch, refuse_links=True)
-            retained = _PENDING_RESEARCH.get(token)
-            failure: BaseException | None = None
-            close_pending = False
-            if identity["instance"] == _PROCESS_OWNER:
-                if identity["pid"] != os.getpid() or retained is None or retained[0] != path:
-                    raise ValueError("research cleanup owner is unavailable")
-                _, raw, owner = retained
-                try:
-                    if isinstance(owner, _OwnedStream):
-                        owner._stream.__exit__(None, None, None)
-                    elif owner is not None:
-                        interrupted = _retry_cleanup(_physical_stream(owner).close)
-                        if interrupted is not None:
-                            raise interrupted
-                    elif raw is not None:
-                        raw.attempted = False
-                        raw.attempts = 0
-                        raw()
-                except BaseException as interrupted:
-                    failure = interrupted
-                finally:
-                    if isinstance(owner, _OwnedStream) and owner._lock.locked():
-                        release = _retry_cleanup(owner._lock.release, finished=lambda: not owner._lock.locked())
-                        if release is not None:
-                            failure = _first_cleanup_failure(failure, release)
-                close_pending = _close_pending(raw, owner)
-            elif identity["pid"] != os.getpid() and _process_alive(identity["pid"]):
-                raise ValueError("research cleanup owner is still running")
-            # A dead process's descriptors were closed by the OS. Never close
-            # the marker's descriptor number in this process, even after reuse.
-            deletion = _retry_cleanup(lambda: path.unlink(missing_ok=True))
-            if deletion is not None:
-                failure = _first_cleanup_failure(failure, deletion)
-            if not close_pending and not path.exists():
-                removal = _retry_cleanup(lambda: marker.unlink(missing_ok=True))
-                if removal is not None:
-                    failure = _first_cleanup_failure(failure, removal)
-                if not marker.exists():
-                    _PENDING_RESEARCH.pop(token, None)
-                    recovered += 1
-            if close_pending and failure is None:
-                failure = OSError("research cleanup remains pending")
-            if failure is not None:
-                raise failure
-        except BaseException as failure:
-            original = _first_cleanup_failure(original, failure)
-    if original is not None:
-        if not isinstance(original, Exception):
-            raise original
-        raise _Refused(CLEANUP_FAILED, "research scratch cleanup remains pending") from None
-    return recovered
+            found = run.lstat()
+        except Exception:
+            continue  # An unreadable directory is not evidence of death.
+        if (not stat.S_ISDIR(found.st_mode) or stat.S_ISLNK(found.st_mode)
+                or getattr(found, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+            continue
+        try:
+            current = _process_start(pid)
+        except Exception:
+            continue  # Unreadable ownership is not evidence of death.
+        if current is not None and current == start:
+            continue
+        try:
+            shutil.rmtree(run)
+            removed += 1
+        except FileNotFoundError:
+            pass  # Another sweeper finished this run first.
+        except Exception:
+            failed += 1
+    return removed, failed
 
 
 @contextmanager
 def _ledger_file(text: str) -> Iterator[Path]:
-    """``text`` in a scratch file under ``G6_HOME`` for ECHA's own file reader, removed afterwards."""
+    """One run directory, one stream close and one best-effort directory deletion.
+
+    A stop can interrupt any instruction. Any remaining scratch is discoverable
+    by its owner's PID and creation time after that process dies. Never replay a
+    close or retry a numeric fd, even if an earlier close did not return.
+    """
     if not text.strip():
         raise _Refused(INPUT_INVALID, "ledger_jsonl is required: the ledger's JSON lines, one entry a line")
-    fd = None
-    scratch_path = None
-    name = None
-    owned_stream = None  # The transferred descriptor belongs only to this stream.
-    raw_close = _RawClose()  # Construct the guard before any descriptor exists.
+    run = None
+    stream = None
     original: BaseException | None = None
-    failures: list[BaseException] = []
-    state = _ScratchCleanup()
-
-    def delete() -> BaseException | None:
-        if state.delete_completed or state.delete_attempts >= 3:
-            return None
-        try:
-            if scratch_path is not None:
-                return _remove_scratch(scratch_path, failures, state)
-            if name is not None:
-                return _remove_scratch(folder.joinpath(name), failures, state)
-        except BaseException as failure:
-            if isinstance(failure, Exception):
-                raise
-            # An abort before entering the remover has not had its retry.
-            with _cleanup_io(failure, failures):
-                if scratch_path is not None:
-                    _remove_scratch(scratch_path, failures, state)
-                elif name is not None:
-                    _remove_scratch(folder.joinpath(name), failures, state)
-            return failure
-        return None
-
-    def cleanup() -> None:
-        nonlocal original
-        try:
-            try:
-                with _cleanup_io(original, failures):
-                    if state.close_attempted or state.close_completed:
-                        pass
-                    elif owned_stream is not None:
-                        state.close_attempted = True
-                        exc = ((type(original), original, original.__traceback__)
-                               if original is not None else (None, None, None))
-                        try:
-                            owned_stream.__exit__(*exc)
-                        except BaseException as failure:
-                            if not isinstance(failure, Exception):
-                                # The call itself can be interrupted before the
-                                # owner starts. Complete it synchronously before
-                                # _cleanup_io records/preserves the primary.
-                                with _cleanup_io(failure, failures):
-                                    owned_stream.__exit__(*exc)
-                            raise
-                    elif raw_close is not None:
-                        state.close_attempted = True
-                        try:
-                            raw_close()
-                        except BaseException as failure:
-                            if not raw_close.attempted:
-                                with _cleanup_io(failure, failures):
-                                    raw_close()
-                            raise
-            except BaseException as failure:
-                # Deletion must use the winning close failure too, so its own
-                # failure cannot displace a stop request during this finally.
-                original = _first_cleanup_failure(original, failure)
-                raise
-            finally:
-                state.close_completed = not _close_pending(raw_close, owned_stream)
-                with _cleanup_io(original, failures):
-                    try:
-                        abort = delete()
-                    except BaseException as failure:
-                        if isinstance(failure, Exception):
-                            raise
-                        with _cleanup_io(failure, failures):
-                            delete()
-                        abort = failure
-                    if abort is not None:
-                        if original is None:
-                            original = abort
-                        raise abort
-        except BaseException as failure:
-            if original is None and isinstance(failure, Exception):
-                original = failure
-            raise
-
     try:
-        try:
-            folder = _scratch_folder()
-            _recover_pending_research(folder)
-            with _scratch_io():
-                folder.mkdir(parents=True, exist_ok=True)
-                # The finally owns the returned fd until the prebuilt guard
-                # takes it in one assignment. No cleanup-path construction can
-                # run before that handoff; a stop on the handoff closes it too.
-                try:
-                    fd, name = tempfile.mkstemp(suffix=".jsonl", dir=folder)
-                    raw_close.fd = fd
-                finally:
-                    if fd is not None and raw_close.fd is None:
-                        raw_close.fd = fd
-                        with _cleanup_io(sys.exception(), failures):
-                            raw_close()
-                scratch_path = Path(name)
-            with _scratch_io():
-                owned_stream = os.fdopen(fd, "w", encoding="utf-8", newline="\n")
-                owned_stream = _OwnedStream(owned_stream)
-                stream = owned_stream
-                out = stream.__enter__()
-                out.write(text)
-                with _cleanup_io(None, failures):
-                    owned_stream.__exit__(None, None, None)
-            yield scratch_path
-        except BaseException as failure:
-            original = failure
-            raise
-        finally:
-            cleanup()
+        folder = _scratch_folder()
+        with _scratch_io():
+            start = _process_start(os.getpid())
+            if start is None or start <= 0:
+                raise PathRefused("research scratch owner could not be determined")
+            folder.mkdir(parents=True, exist_ok=True)
+            run = folder / f"{os.getpid()}-{start}-{uuid.uuid4().hex}"
+            run.mkdir()
+            scratch_path = run / "ledger.jsonl"
+            stream = open(scratch_path, "x", encoding="utf-8", newline="\n")
+            stream.write(text)
+            stream.flush()  # ECHA reads the file while this object still owns it.
+        yield scratch_path
     except BaseException as failure:
-        # Entry is not a step attempt. Finish steps the interrupted finalizer
-        # never reached; its state skips completed or exhausted steps and keeps
-        # the same per-step budgets when this is a second entry.
-        original = _first_cleanup_failure(original, failure)
-        with _cleanup_io(original, failures):
-            cleanup()
-        if original is not None:
-            raise original
+        original = failure
         raise
     finally:
-        # This obligation survives both normal unwinding and interrupted entry
-        # to the cleanup function. Keep the actual stream/raw owner alive too.
-        if fd is not None and name is not None:
-            with _cleanup_io(original, failures):
-                path = scratch_path if scratch_path is not None else folder.joinpath(name)
-                owner = owned_stream
-                close_pending = _close_pending(raw_close, owner)
-                if close_pending or path.exists():
-                    _keep_pending(folder, path, raw_close, owner)
-                    failure = _Refused(CLEANUP_FAILED, "research scratch cleanup remains pending")
-                    if original is None:
-                        raise failure
-                    _note_cleanup(original, failure)
-        # Publish the collected secondary status after cleanup or its recovery,
-        # even when a failure was captured after the reporting wrapper returned.
-        if failures and original is not None:
-            try:
-                original._g6_research_cleanup_failed = True
-            except BaseException:
-                pass
+        # No retry or entry-recovery machinery. Each operation is attempted
+        # once; rank every observed failure before deciding what escapes.
+        body_failed = original is not None
+        cleanup_failed = False
+        try:
+            if stream is not None:
+                try:
+                    stream.close()
+                except BaseException as failure:
+                    cleanup_failed = True
+                    original = _first_cleanup_failure(original, failure)
+        finally:
+            if run is not None:
+                try:
+                    shutil.rmtree(run)
+                except BaseException as failure:
+                    cleanup_failed = True
+                    original = _first_cleanup_failure(original, failure)
+        if cleanup_failed and original is not None:
+            # A lone cleanup failure also receives the stable diagnostic.
+            _note_cleanup(original, original)
+            if not body_failed and isinstance(original, OSError):
+                reported = PathRefused("the file system refused a scratch operation")
+                _note_cleanup(reported, original)
+                raise reported from None
+        if original is not None:
+            raise original
 
 
 def _jsonl(entries: list[dict]) -> str:
@@ -1306,10 +798,17 @@ class ResearchBlock(AIBlock[ResearchInput, dict, dict]):
         """
         op = raw.get("op")
         if op not in _RUN:
+            try:
+                ResearchInput.model_validate(raw)
+            except ValidationError:
+                # These calls can end at the door's typed-validation refusal
+                # without reaching infer. They still offer the entry sweep.
+                _sweep_research_scratch()
             return None
         try:
             ResearchInput.model_validate(raw, strict=True)
         except ValidationError as exc:
+            _sweep_research_scratch()
             errors = exc.errors(include_input=False, include_context=False, include_url=False)
             if any(error["type"] in ("extra_forbidden", "string_unicode") for error in errors):
                 return None
@@ -1324,11 +823,9 @@ class ResearchBlock(AIBlock[ResearchInput, dict, dict]):
     def infer(self, data: ResearchInput) -> Result[dict]:
         with _opted_in():
             try:
-                # Ledger calls resolve their home once, inside _ledger_file.
-                # Other calls also offer recovery without allocating scratch.
-                if data.op not in {"echa_verify_ledger", "echa_evaluate_claims"} and not (
-                        data.op == "echa_certificate_view" and data.ledger_jsonl):
-                    _recover_pending_research(probe=True)
+                # Every call, including help and ops, offers dead-owner
+                # cleanup. Live or unknown owners never delay dispatch.
+                _sweep_research_scratch()
                 if data.op == "ops":
                     return Result.ok(_answer("ops", data, ops=list(_OPS), sensitive=[]))
                 if data.op == "help":

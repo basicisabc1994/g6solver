@@ -8,6 +8,8 @@ import os
 import pytest
 
 
+# LEAD NOTE 2026-12-10 (rescomp-fu3 r2): retired by the crash-consistency ruling; see outcome node tests/research/test_research_component_fu3_repair2.py::test_first_exception_in_winning_rank_keeps_identity
+@pytest.mark.skip(reason="Retired by the crash-consistency ruling; see .build/report.md")
 @pytest.mark.parametrize("first_type,second_type", [
     (KeyboardInterrupt, OSError),
     (OSError, KeyboardInterrupt),

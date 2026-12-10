@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
-"""``g6 doctor``: check this installation and finish pending research cleanup; call no network.
+"""``g6 doctor``: check this installation and sweep abandoned research scratch; call no network.
 
 Each check is ``ok``, ``warn`` (works, with a limitation) or ``fail`` (something the user must fix),
-with a plain-language fix. Checks import components and replay only pending research cleanup. On Linux the isolation
+with a plain-language fix. Checks import components and sweep only dead research owners. On Linux the isolation
 check also starts bubblewrap's test run, in temporary folders it removes, as every first confined run does.
 
 ``g6 doctor --report <traceback file>`` (merged from the archive's diagnostic collector) builds one local error report
@@ -340,17 +340,16 @@ def _patch_review(setting: str | None = None) -> Check:
 
 
 def _research_cleanup() -> Check:
-    """Complete only research's pending resource journal, with path-free diagnostics."""
-    from g6.research.component import CLEANUP_FAILED, _recover_pending_research
+    """Sweep only provably dead research owners, with path-free diagnostics."""
+    from g6.research.component import CLEANUP_FAILED, _sweep_research_scratch
 
-    try:
-        completed = _recover_pending_research()
-    except Exception:
-        return Check("research cleanup", "fail", f"{CLEANUP_FAILED}: research cleanup remains pending",
-                     "Retry g6 doctor after the owning process finishes or the storage fault is resolved.")
+    completed, failed = _sweep_research_scratch()
+    if failed:
+        return Check("research cleanup", "fail", f"{CLEANUP_FAILED}: abandoned research scratch could not be swept",
+                     "Retry g6 doctor after the storage fault is resolved; live and unknown owners are left alone.")
     return Check("research cleanup", "warn" if completed else "ok",
-                 f"{CLEANUP_FAILED}: completed {completed} pending research cleanup(s)" if completed else
-                 "no pending research cleanup")
+                 f"swept {completed} abandoned research scratch run(s)" if completed else
+                 "no abandoned research scratch; live and unknown owners are left alone")
 
 
 def run_checks(env: dict[str, str] | None = None) -> list[Check]:

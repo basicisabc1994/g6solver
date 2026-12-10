@@ -87,6 +87,8 @@ def private_reply(reply, *paths):
     assert re.search(r"[A-Za-z]:[\\/]|/", wire) is None, wire
 
 
+# LEAD NOTE 2026-12-10 (rescomp-fu3 r2): retired by the crash-consistency ruling; see outcome node tests/research/test_research_component_fu3_repair2.py::test_scratch_oserrors_keep_storage_envelope
+@pytest.mark.skip(reason="Retired by the crash-consistency ruling; see .build/report.md")
 @pytest.mark.parametrize("door", ["python", "mcp"])
 @pytest.mark.parametrize("op", ["echa_verify_ledger", "echa_evaluate_claims", "echa_certificate_view"])
 @pytest.mark.parametrize("stage", ["mkstemp", "fdopen", "write", "read", "unlink"])

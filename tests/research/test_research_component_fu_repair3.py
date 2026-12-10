@@ -96,6 +96,8 @@ def test_encoded_paths_remain_private(listed, door, rounds, route):
     assert "fu-r3-private" not in serialized
 
 
+# LEAD NOTE 2026-12-10 (rescomp-fu3 r2): retired by the crash-consistency ruling; see outcome node tests/research/test_research_component_fu3_repair2.py::test_one_checked_home_owns_allocation
+@pytest.mark.skip(reason="Retired by the crash-consistency ruling; see .build/report.md")
 @pytest.mark.parametrize("door", ["python", "mcp"])
 @pytest.mark.parametrize("second", ["relative", "empty"])
 def test_one_home_object_is_checked_and_used(listed, monkeypatch, door, second):
@@ -191,6 +193,8 @@ def test_home_lookup_cancellation_propagates_unchanged(listed, monkeypatch, door
     assert caught.value is abort
 
 
+# LEAD NOTE 2026-12-10 (rescomp-fu3 r2): retired by the crash-consistency ruling; see outcome node tests/research/test_research_component_fu3_repair2.py::test_interrupted_run_swept_after_owner_dies
+@pytest.mark.skip(reason="Retired by the crash-consistency ruling; see .build/report.md")
 @pytest.mark.parametrize("door", ["python", "mcp"])
 @pytest.mark.parametrize("abort_type", CANCELLATIONS)
 @pytest.mark.parametrize("deny_unlink", [False, True])
