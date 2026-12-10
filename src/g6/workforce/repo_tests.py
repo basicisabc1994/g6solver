@@ -2451,12 +2451,12 @@ class _Counted:
         if self.tracing and sys.gettrace() == self.trace_imports:
             sys.settrace(self.previous_trace)
         status = getattr(session, "exitstatus", None)
-        # A failed import prevented collection; pytest's _notfound for a descendant selector says nothing
+        # A failed collection prevented discovery; pytest's _notfound for a descendant selector says nothing
         # about whether that test exists. Keep genuine missing selections, including in other files.
-        broken_imports = set(self.import_context) & (set(self.messages) - set(self.test_outcomes))
+        broken_collections = set(self.messages) - set(self.test_outcomes)
         self.not_found_ids = {node for node in self.not_found_ids
                               if not any(node == parent or node.startswith(parent + "::")
-                                         for parent in broken_imports)}
+                                         for parent in broken_collections)}
         xmlpath = getattr(getattr(getattr(session, "config", None), "option", None), "xmlpath", None)
         if xmlpath:
             with open(os.path.expanduser(os.path.expandvars(str(xmlpath))) + ".imports.json",
