@@ -30,10 +30,9 @@ def install(server) -> None:
         return
     from g6.metaharness.surface import _blocked, _wire_caller, wire_boundary, wire_tool
     from g6.metaharness.schema import WORKFLOW_INVALID
+    from g6.mcp.cloud_consent import MiddlewareFailure
     from fastmcp.server.middleware import Middleware
     from fastmcp.tools.tool import ToolResult
-    from fastmcp.exceptions import ToolError
-    from pydantic import ValidationError
     from g6.mcp.consent_transport import install as install_transport, refusal_content, _request_key, prepare
 
     class OutputSchema(Middleware):
@@ -66,11 +65,11 @@ def install(server) -> None:
                 finally:
                     _wire_caller.reset(token)
             except Exception as exc:
-                # Under-cap argument validation remains FastMCP's error. Consent
-                # wraps its own failures, including validation-shaped exceptions,
-                # so none of its internal errors can take this branch.
-                if isinstance(exc, ValidationError) or (
-                        isinstance(exc, ToolError) and isinstance(exc.__cause__, ValidationError)):
+                # Only consent's own failures become measured envelopes. Other
+                # middleware can reject malformed input before validation (for
+                # example, a job lookup with an unhashable caller argument).
+                # Keep those failures on FastMCP's original error path as well.
+                if not isinstance(exc, MiddlewareFailure):
                     if supported:
                         session._g6_output_schemas.pop(key, None)
                     raise
