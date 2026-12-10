@@ -44,7 +44,7 @@ class _OsWithChainStat:
     def __getattr__(self, name):
         return getattr(os, name)
 
-    def stat(self, path, *args, **kwargs):
+    def _answer(self, real, path, *args, **kwargs):
         if isinstance(path, _ChainPath):
             if path.chain_unreadable():
                 raise PermissionError(errno.EACCES, "injected unreadable run chain")
@@ -55,7 +55,14 @@ class _OsWithChainStat:
             answer = self._fake(path)
             if answer is not None:
                 return answer
-        return os.stat(path, *args, **kwargs)
+        return real(path, *args, **kwargs)
+
+    def stat(self, path, *args, **kwargs):
+        return self._answer(os.stat, path, *args, **kwargs)
+
+    # LEAD NOTE 2026-12-10 (w4c fu4 r2, ruling A): the doubles model os.lstat as they model os.stat.
+    def lstat(self, path, *args, **kwargs):
+        return self._answer(os.lstat, path, *args, **kwargs)
 
 
 def install_chain_stat(monkeypatch, fake=None):
