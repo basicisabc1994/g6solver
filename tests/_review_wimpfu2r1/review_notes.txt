@@ -1,0 +1,207 @@
+G6 claude/050-wire-improve-fu2 - adversarial review 1
+Range: 166aad8cec2177bfd8bd0aa0c76fee58e04a34e0..abcda302b9675b87d0cdd4dfb0ed47cb28d42239
+
+1. VERDICT
+
+REQUEST CHANGES. Five reproduced findings, all must-close under the stated claims.
+F1 and F2 are new numeric regressions. F3 and F5 also reproduce at the base.
+F4 exposes an inherited diagnostic problem through the new staging path.
+This is evidence within the tested Windows/Python 3.12 scope, not proof of completeness.
+
+Intent: transact only the statusLine value under the settings directory identity lock;
+preserve all unrelated settings; fence replaced or unreadable directories; recover each
+interrupted transaction; keep every byte when refusing; use stable, actionable diagnostics.
+Principal risk checks are the authored crash/number, identity-read, path-resolution,
+cross-volume-error, real-rename and refusal-text tests in test_review.py.
+
+Reproduce (offline, from repository root):
+  python tests/_review_wimpfu2r1/run_review.py abcda302 test_review.py
+  python tests/_review_wimpfu2r1/run_review.py 166aad8c test_review.py
+Append ::TEST_NODE to test_review.py to run one node. Quote parametrized node IDs.
+
+The runner git-archives the named revision's src, tests and pyproject.toml into
+snapshot-REV under this review directory. PYTHONPATH points to that snapshot's src
+and root, and an autouse check verifies the imported g6 comes from it. Authored tests
+are copied to the snapshot root. Every node has a 45-second hard process deadline;
+child crash probes have 15-second timeouts. All homes and temporary files are inside
+this review directory; both host programs name nonexistent worktree paths. No models,
+network, real Claude settings, production edits, commits or external writes were used.
+
+Final authored results:
+  abcda302: 20 failed, 19 passed (39 nodes).
+  166aad8c: 4 failed, 23 passed, 12 intentional skips.
+The base's leading-zero-exponent-owned failure is an improvement at head, not a finding.
+The 12 base skips are staging behavior absent at that revision, not sandbox failures.
+Logs: result-abcda302-b4674f9a.txt and result-166aad8c-b4674f9a.txt.
+
+2. FINDINGS
+
+All nodes below live in tests/_review_wimpfu2r1/test_review.py and were seen failing
+on abcda302. Source line numbers refer to abcda302.
+
+F1 [P1, must-close, new]: non-owned opaque numbers block crash recovery and a
+refusal deletes crash staging.
+Representative nodes:
+  test_review.py::test_unowned_opaque_number_does_not_block_crash_recovery[recover]
+  test_review.py::test_refusing_numeric_recovery_keeps_crash_evidence[recover]
+Both also fail for [install], [remove] and [doctor]. Additional failing shapes:
+  test_review.py::test_unowned_opaque_number_round_trip_during_recovery[scalar]
+  test_review.py::test_unowned_opaque_number_round_trip_during_recovery[array]
+  test_review.py::test_unowned_opaque_number_round_trip_during_recovery[object]
+Failure lines: test_review.py:108, "assert ok"; test_review.py:122, "assert after == before";
+test_review.py:244, "assert ok".
+Reproduction: install; kill the real removal process just before settings replacement;
+change only the unrelated number from 1.0 to 1e9999999; attempt recovery/removal/setup/doctor.
+The unchanged owned statusLine matches, but recovery refuses with UNMANAGED and deletes
+tmp/statusline/.g6-settings-<transaction>. Every retry still refuses until the unrelated
+number is edited. The live settings bytes remain intact, but the observer stays installed.
+Cause: src/g6/cli/setup.py:870 compares the entire restored settings object to the old
+backup through _json_same; the new bound at :313/:314 raises on unrelated numeric data.
+The journal step at :861 and deletion at :863 precede that fallible comparison.
+166aad8c: all 11 nodes PASS. Violates A/B/D and the refusal-evidence correction.
+Keep bounded arithmetic for ownership; do not require normalization of unrelated keys
+to decide whether the restored settings need serialization. Validate before retirement.
+
+F2 [P2, must-close, new]: changed opaque owned numbers lose CHANGED and the operator step.
+Node:
+  test_review.py::test_unmanaged_owned_number_refusal_includes_changed_and_operator_step[remove]
+Also fails for [install], [recover] and [doctor].
+Failure line: test_review.py:295, "assert 'G6_E_STATUSLINE_CHANGED' in diagnostic".
+Reproduction: install with statusLine.opaque=1.0, then change only that member to
+1e9999999. All entry points refuse without changing bytes, but report only
+"G6_E_STATUSLINE_UNMANAGED: number exponent is not managed by G6; numeric comparison
+exceeds the supported bound". No file-specific manual edit step is supplied. Doctor's
+fix merely suggests retrying removal after resolving changed settings, which still refuses.
+Cause: src/g6/cli/setup.py:654 lets _UnmanagedNumber from :314 escape before the
+_statusline_changed wrapper at :656. src/g6/cli/doctor.py:359 selects its manual edit
+step only when CHANGED is present, so it falls through to the generic retry at :360.
+166aad8c: all four nodes PASS. Violates B/E. UNMANAGED may remain, but the refusal
+also needs the CHANGED code and the relative settings-file operator step.
+
+F3 [P2, must-close, inherited]: losing directory identity after building uses the
+initial-identity diagnostic instead of DIRECTORY_CHANGED / G6 stopped writing.
+Node:
+  test_review.py::test_identity_read_failure_after_build_start_is_directory_changed
+Failure line: test_review.py:146, "assert 'G6_E_STATUSLINE_DIRECTORY_CHANGED' in diagnostic".
+The builder has captured its identity and completed preview. A deterministic directory
+handle-query OSError is then injected. No settings/evidence bytes change, but the result
+is G6_E_STATUSLINE_IDENTITY and lacks "G6 stopped writing".
+Cause: src/g6/cli/_statusline_lock.py:171 queries identity before entering the held
+context. This occurs at src/g6/cli/setup.py:988, before its starting-identity recheck
+at :989, so the after-start failure never reaches check_directory's changed diagnostic.
+166aad8c: FAILS the same assertion. This is a current C/documentation contract gap,
+not evidence of a write into a replaced directory.
+
+F4 [P2, must-close, inherited classifier exposed by new staging]: path-resolution OS
+errors lose every G6_E_STATUSLINE code.
+Nodes:
+  test_review.py::test_staging_resolution_os_error_has_statusline_io_code[stage]
+  test_review.py::test_staging_resolution_os_error_has_statusline_io_code[records]
+Failure line: test_review.py:212, "assert 'G6_E_STATUSLINE_IO' in diagnostic".
+A deterministic PermissionError is injected while resolving G6's stage or evidence path.
+Result: "nothing was changed (state path under G6_HOME: the file system could not answer
+about a name or a folder on the path, so G6 cannot check it)". No status-line code is given.
+The real junction control also fails:
+  test_review.py::test_tmp_junction_out_of_home_has_statusline_code
+at test_review.py:190, asserting a status-line code. A tmp/statusline junction pointing
+outside G6_HOME is safely refused but only emits storage's raw PathRefused wording.
+Cause: src/g6/core/storage.py:55 translates the OS error to PathRefused; the status-line
+boundary at src/g6/cli/setup.py:603 returns that text without assigning a status-line code.
+The new call at setup.py:243 routes all evidence/settings staging through this path.
+166aad8c: [records] FAILS identically; [stage] and the junction control intentionally
+SKIP because the old implementation never uses that staging path. Violates E's OS-code
+rule. Real junction creation succeeded; the PermissionError itself was fault-injected.
+
+F5 [P2, must-close under the no-byte ruling, inherited error handling]: a refused
+atomic settings replacement leaves durable G6 state behind.
+Node:
+  test_review.py::test_cross_volume_refusal_preserves_all_prior_bytes
+Failure line: test_review.py:167, "assert after == before".
+Inject EXDEV only when os.replace targets settings.json, the documented cross-volume
+failure boundary. Setup reports G6_E_STATUSLINE_IO / nothing installed and rolls settings
+back, but creates allowances/settings.json and setup/statusline/<identity>.generation.
+Those files did not exist before the refusing command and survive rollback.
+Cause: src/g6/cli/setup.py:997 advances the transaction generation and :1004 saves the
+allowance profile before :1009 tries settings replacement. Rollback at :1021 retires
+transaction files without restoring these writes.
+166aad8c: FAILS identically with the same injected replacement error. The branch's new
+cross-volume staging path makes this failure relevant, but this test does NOT establish
+behavior on a physical second volume. It proves the EXDEV refusal handling only.
+Violates the stated rule that any refusing command changes no byte. Do not silently
+weaken the generation fence to satisfy that rule; reconcile the transaction design.
+
+3. ANSWERS TO (a)-(f)
+
+(a) Selected install/remove/rollback/migration/recovery paths stage outside Claude config.
+Static G6_HOME-inside-Claude (including a real G6_HOME junction into it) refuses staging.
+An escaping tmp/statusline junction refuses safely but lacks a status-line code (F4).
+Fault-injected staging-resolution access denial has F4's diagnostic gap. EXDEV has F5's
+preservation gap; physical second-volume replacement was not attempted.
+Journal-named crash staging is retired on successful recovery and retained on ordinary
+ownership refusals, as the lead tests assert, but F1 deletes it on a numeric refusal.
+Observation, NOT an additional finding: a real crash just before backup replacement
+leaves an anonymous backup staging file which survives successful recovery. This passes
+test_unbound_backup_staging_retained_after_successful_recovery on both revisions. The
+temp is not the journal's named staging and G6 has no demonstrated automated cleanup for
+it. This review does not ask G6 to treat an arbitrary temp name as ownership evidence.
+
+(b) Builder replacement and mapped identity guards pass. All nine authored Windows real
+rename probes (install/remove/rollback x write/flush/sync), without the archived skips,
+PASS at head. No replacement-directory write was reproduced. The after-build/pre-lock
+identity-read failure instead exposes F3. Actual subst/remount races were not exercised.
+
+(c) Re-ran all 32 prior real-process contention nodes: all 16 holder/contender pairs
+(install/remove/recover/doctor), each with preservation and diagnostic checks, PASS.
+These establish busy/retry with no IO/unknown and no settings/evidence mutation at the
+tested journal-write pause. No busy-code finding. They do not cover every possible
+pause before any journal exists.
+
+(d) Eight authored unchanged-number/key-order controls PASS at head: huge/tiny exponents,
+4,500 leading exponent zeros, and 4,500 mantissa digits, in owned/unowned locations.
+The base fails only the leading-zero-exponent-owned control. Existing scalar arithmetic
+bound tests also pass at head. The number claims nevertheless fail for intervening
+non-owned saves during recovery (F1) and changed owned opaque-number guidance (F2).
+
+(e) Ordinary changed/unmanaged refusals and the contention regression set pass. F2/F3/F4
+are the remaining reproduced diagnostic exceptions; doctor shares F1/F2 and their
+refusal behavior. Paths in these observed messages use named roots or no path; no raw
+absolute OS-error path leak was reproduced. F5 is a refusal-preservation exception.
+
+(f) No unsupported weakening finding. At abcda302, the initial crashcuts exclusion has
+been reverted: the final crashcuts tree comparison includes all G6_HOME file bytes.
+The text-note edits keep byte/identity assertions and replace only the expected wording.
+The nine retired open-handle outcomes map to actual staging/build/final-replace/identity
+checks; selected targets PASS, and our nine real rename probes also PASS. The doctor
+mapping's successful recovery targets and refusing targets PASS. No new MCP tool or
+product UI surface is introduced by the reviewed production diff. Revert proofs stated
+in commit messages were read, not independently recreated with source mutations.
+
+Regression evidence, not reviewer-authored findings:
+  62 passed in result-abcda302-f0ea137a.txt:
+    test_adversarial.py::test_real_process_contention
+    test_adversarial.py::test_nothing_staged_in_claude_config
+    test_adversarial.py::test_replacement_during_build_cannot_inherit_transaction
+    regression_core_test_wire_improve_fu_repair3c.py::test_changed_identity_at_open_staging_mutation
+    regression_core_test_wire_improve_fu_repair3c.py::test_replacement_after_begin_cannot_be_claimed
+    regression_test_wire_improve_fu2_repair1c2.py
+  323 passed in result-abcda302-9d9d7556.txt:
+    test_crashcuts.py (all 288 nodes)
+    regression_test_wire_improve_fu2_repair1c.py
+    regression_core_test_wire_improve_fu2_repair1.py
+Use the same runner and append these file/node arguments to repeat those selections.
+
+4. UNREPRODUCED SUSPICIONS / COVERAGE LIMITS
+
+No other defect is asserted. Actual separate-volume filesystem behavior, subst/remount
+identity changes, and junction retargeting during the staging path's resolution/open
+interval were not independently established. EXDEV and identity/access errors above are
+explicit fault injections at production boundaries, not physical-volume or ACL tests.
+No claim is made about POSIX execution from this Windows run. The acknowledged final
+compare/replace syscall gap and all explicitly excluded failures are not findings here.
+
+5. TESTS THE SANDBOX STOPPED
+
+None. Real junction creation and all nine head real-rename probes succeeded. Intentional
+base-version skips are explained above; no WinError 5, temp ACL or link-creation block
+was counted as a product failure. Review files are kept on disk under this directory;
+the repository's existing ignore rules ignore the review directory. No files were staged.
