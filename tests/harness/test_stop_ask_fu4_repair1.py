@@ -282,7 +282,14 @@ def test_unexpected_stop_exception_is_a_refusal(tmp_path, attributed_sink, monke
     else:
         monkeypatch.setattr(control, "_ask", explode)
     result = loop.advance(tmp_path, TASK, "HEAD", tmp_path)
-    assert result.code == REFUSED and result.action == loop.STOP
+    # LEAD NOTE 2026-12-10 (w2b fu4 r2c, ruling F-2): an exception raised inside the review step (admission helper,
+    # ask, decision write, decision save) is an unrelated step error, not a definitive admission refusal: the
+    # nonsticky stop_step_error with no refusal status recorded (was question_recovery_refused). Failures before
+    # the step (load, gate) keep the refusal envelope.
+    step_error = where in ("admission", "ask", "decision", "decision-save")
+    assert result.code == ("stop_step_error" if step_error else REFUSED) and result.action == loop.STOP
+    if step_error:
+        assert control._load(tmp_path).get("status") not in (REFUSED, UNKNOWN)
     assert not [r for r in rows if r.kind == "control_decision"]
     assert loop._load(tmp_path).get("check_repairs", 0) == 0
 

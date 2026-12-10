@@ -49,7 +49,11 @@ def test_failed_review_decision_expires_before_a_step_without_review(rig, monkey
         # spends nothing. Its pending decision expires as at base (control.stopping's cleanup records one
         # decision with no continuation); the envelope itself writes no control_decision.
         failed = loop.advance(rig.root, TASK, "HEAD", rig.session)
-        assert failed.action == loop.STOP and failed.code == "question_recovery_refused"
+        # LEAD NOTE 2026-12-10 (w2b fu4 r2c, ruling F-2): the step error is the nonsticky stop_step_error (was
+        # question_recovery_refused): nothing spent, no refusal status recorded, the next Stop proceeds normally.
+        assert failed.action == loop.STOP and failed.code == "stop_step_error"
+        assert control._load(rig.session).get("status") not in (control.RECOVERY_REFUSED,
+                                                                control.RECOVERY_UNKNOWN)
         decisions = [e.data["extra_continuations"] for e in of(events(rig.frame), "control_decision")]
         assert decisions == [0]
         cleared = control._load(rig.session)
@@ -66,7 +70,9 @@ def test_failed_review_decision_expires_before_a_step_without_review(rig, monkey
     # LEAD NOTE (w2b fu4 r1, 2026-12-10): was status "expired". The expiry still happens on the failed step (the
     # one decision above); the envelope then records its refusal over that status, and the later step, finding
     # nothing pending and no recovery evidence, reconciles it.
-    assert state["pending"] is False and state["status"] == "reconciled"
+    # LEAD NOTE 2026-12-10 (w2b fu4 r2c, ruling F-2): the nonsticky step error records no refusal over the expiry, so
+    # the status is "expired" again, as before fu4 (the "reconciled" restatement above followed the old refusal).
+    assert state["pending"] is False and state["status"] == "expired"
     assert state["used"] == 0
 
 

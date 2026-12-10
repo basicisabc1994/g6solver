@@ -44,7 +44,10 @@ def test_a_decision_left_pending_by_a_failed_step_is_acted_on_by_a_later_step_th
     # expires exactly as at base (control.stopping's cleanup records the one defer with no continuation);
     # the envelope itself writes no control_decision and leaves nothing pending.
     failed = loop.advance(rig.root, TASK, "HEAD", rig.session, said=OVERCLAIM)
-    assert failed.action == loop.STOP and failed.code == "question_recovery_refused"
+    # LEAD NOTE 2026-12-10 (w2b fu4 r2c, ruling F-2): the step error is the nonsticky stop_step_error (was
+    # question_recovery_refused): nothing spent, no refusal status recorded, the next Stop proceeds normally.
+    assert failed.action == loop.STOP and failed.code == "stop_step_error"
+    assert control._load(rig.session).get("status") not in (control.RECOVERY_REFUSED, control.RECOVERY_UNKNOWN)
     decisions = [(e.data["action"], e.data["extra_continuations"]) for e in of(events(rig.frame), "control_decision")]
     assert [action for action, _ in decisions] == ["defer"]
     assert decisions == [("defer", 0)]
