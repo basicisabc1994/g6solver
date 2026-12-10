@@ -346,11 +346,10 @@ def run_checks(env: dict[str, str] | None = None) -> list[Check]:
     from g6.cli._statusline_lock import DIRECTORY_CHANGED, IDENTITY_ERROR, identity_operator_step
 
     recovery_messages = []
-    recovered = recover_statusline(recovery_messages.append, read_only=True)
+    recovered = recover_statusline(recovery_messages.append)
     recovery_detail = ("not installed; the Claude settings directory does not exist"
                        if recovered and not _claude_settings().parent.exists()
-                       else "status-line evidence matches the current settings; "
-                            "g6 setup --remove-statusline can recover or remove the observer")
+                       else "no interrupted status-line transaction remains")
     recovery = Check("status line", "ok" if recovered else "warn",
                      recovery_detail if recovered else " ".join(recovery_messages),
                      (identity_operator_step(_claude_settings())
