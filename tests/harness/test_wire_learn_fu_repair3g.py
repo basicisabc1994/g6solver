@@ -192,8 +192,7 @@ def test_real_mcp_in_scope_grant_asks_and_records_exactly_once(mcp_world):
 
     async def call():
         async with core.Client(core.build_server(), elicitation_handler=approve) as client:
-            return await core.finished(client, core.data(await client.call_tool("g6_mission_create", {
-                "repo": str(root), "objective": "preserve accepts", "module": "policy.py", "function": "accepts"})))
+            return await fu2._submit_grant(core, client, mid, root)
 
     with _watch_execution() as (_, scratch):
         got = asyncio.run(call())
@@ -216,8 +215,7 @@ def test_real_mcp_frozen_alias_refuses_before_dialog(mcp_world):
 
     async def call():
         async with core.Client(core.build_server(), elicitation_handler=no_dialog) as client:
-            return await core.finished(client, core.data(await client.call_tool("g6_mission_create", {
-                "repo": str(root), "objective": "preserve accepts", "module": "policy.py", "function": "accepts"})))
+            return await fu2._submit_grant(core, client, mid, root)
 
     literal_alias.write_bytes(b"ALIAS_MUST_NOT_BE_EXECUTED\n")
     # LEAD NOTE 2026-12-09 (wlearn-fu repair 3 step 4, CRLF checkout): the invariant is "unchanged by the

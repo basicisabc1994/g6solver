@@ -14,7 +14,12 @@ dialog. Only the person can confirm: no argument does, you never answer for them
 After a decline, a cancel or a client with no dialog, the mission stays unconfirmed and takes no patch: ask the person,
 and offer no other way. The recorded name is not authenticated.
 
-Then change only the permitted file and call `g6_mission_submit` with the folder. It reviews your working tree with the
+Then change only the permitted file and call `g6_mission_submit` with the mission ID and folder. Its dialog asks the
+person for the existing mission's exact patch execution grant, showing the base HEAD and patch-tree digest, before
+anything runs. A patch that cannot be materialized is refused before the dialog; decline or no dialog grants nothing
+and uses no attempt. An already granted digest asks nothing. This grant lets approved learned probes replay that
+exact patch at close. `g6_mission_create` always starts a new mission from a clean commit.
+Submit reviews your working tree with the
 frozen tests as its stated checks. A reproduced defect or a sign the tests cannot be believed holds the patch back: it
 uses an attempt and the mission cannot close on it. Otherwise the mission judges the same text on its frozen copy.
 Insufficient evidence blocks nothing, and the mission says so: tell the person. A change to a test is refused. Show

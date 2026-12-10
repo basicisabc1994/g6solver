@@ -67,7 +67,11 @@ def test_existing_mcp_grant_door_replays_the_change_at_close(tmp_path, monkeypat
     if committed:
         core._commit(rig.repo, {})
     rig.asked.clear()
-    granted = asyncio.run(call("g6_mission_create", **arguments))
+    async def grant():
+        async with rig.client() as client:
+            return await fu2._submit_grant(core, client, mid, rig.repo)
+
+    granted = asyncio.run(grant())
     assert "mission_id" in granted, granted
     assert len(rig.asked) == 1
     seen = fu2._observe(monkeypatch)

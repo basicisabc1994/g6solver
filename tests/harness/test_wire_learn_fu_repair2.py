@@ -31,6 +31,24 @@ def _mcp_helpers():
     return module
 
 
+async def _submit_grant(core, client, mission_id, repo):
+    """Drive consent through submit, then expose status for these grant-only scenarios.
+
+    Their missions have not advanced to a patch step. Submit records consent and
+    retains that existing refusal; status supplies the old grant route's envelope.
+    A refused grant is returned unchanged, so all refusal assertions still apply.
+    """
+    wf = api.bind()
+    before = list(wf.missions.scope.evidence(wf.venture_id, kind=coding.EXECUTION_ALLOWED))
+    found = await core.finished(client, core.data(await client.call_tool("g6_mission_submit", {
+        "mission_id": mission_id, "repo": str(repo)})))
+    after = list(wf.missions.scope.evidence(wf.venture_id, kind=coding.EXECUTION_ALLOWED))
+    if len(after) > len(before):
+        assert found.get("completion_state") == "blocked-escalated", found
+        return core.data(await client.call_tool("g6_mission_status", {"mission_id": mission_id}))
+    return found
+
+
 def _expected(files):
     digest = hashlib.sha256()
     for name in sorted(files):
@@ -200,7 +218,11 @@ def test_mcp_create_clarify_grant_and_learned_probe_on_patch_at_close(tmp_path, 
     asyncio.run(call("g6_mission_confirm", mission_id=mid))
     (rig.repo / "calc.py").write_bytes(core.FIXED.encode())
     rig.asked.clear()
-    granted = asyncio.run(call("g6_mission_create", **arguments))
+    async def grant():
+        async with rig.client() as client:
+            return await _submit_grant(core, client, mid, rig.repo)
+
+    granted = asyncio.run(grant())
     assert granted.get("mission_id") == mid, granted
     [question] = rig.asked
     tree = {p.relative_to(bench._repo(standard["snapshot"], wf.venture_id)).as_posix(): p.read_bytes()
@@ -238,19 +260,30 @@ def test_mcp_patch_grant_cannot_escape_its_displayed_terms(tmp_path, monkeypatch
     before = list(wf.missions.scope.evidence(wf.venture_id, kind=coding.EXECUTION_ALLOWED))
     (rig.repo / "calc.py").write_bytes(core.FIXED.encode())
     rig.asked.clear()
+
+    def submit(handler=core.named):
+        async def flow():
+            async with rig.client(handler) as client:
+                return await _submit_grant(core, client, mid, rig.repo)
+        return asyncio.run(flow())
+
     if mode == "decline":
-        got = rig.create(core.declined)
+        got = submit(core.declined)
         assert got["consent_status"] == "declined"
     elif mode == "changed_after_dialog":
         from g6.mcp import mission
-        request = mission.execution(str(rig.repo))
+        request = mission.submission_execution(mid, str(rig.repo))
         assert "lines" in request
-        (rig.repo / "calc.py").write_bytes(b"def double(x): return 0\n")
-        got = mission.create(request["name"], core.OBJECTIVE, lines=request["lines"], who="Ada")
+
+        async def change(message, response_type, params, context):
+            (rig.repo / "calc.py").write_bytes(b"def double(x): return 0\n")
+            return response_type(value="Ada")
+
+        got = submit(change)
         assert got["completion_state"] == "blocked-escalated"
     elif mode == "out_of_scope":
         (rig.repo / "new.py").write_bytes(b"EXTRA = True\n")
-        got = rig.create()
+        got = submit()
         assert got["warning_card"]["code"] == "G6_E_MISSION_OUT_OF_SCOPE"
         assert rig.asked == []
     else:
@@ -259,7 +292,15 @@ def test_mcp_patch_grant_cannot_escape_its_displayed_terms(tmp_path, monkeypatch
         rig.create()
         (rig.repo / "calc.py").write_bytes(core.FIXED.encode())
         rig.asked.clear()
-        got = rig.create()
+        # Naming the original mission now resolves the old ambiguity. The first
+        # submit grants that mission; retry asks nothing and keeps the existing
+        # unconfirmed-mission refusal, without recording another grant.
+        named = submit()
+        assert named["mission_id"] == mid and len(rig.asked) == 1
+        assert f"Mission: {mid}." in rig.asked[0]
+        before = list(wf.missions.scope.evidence(wf.venture_id, kind=coding.EXECUTION_ALLOWED))
+        rig.asked.clear()
+        got = submit()
         assert got["completion_state"] == "blocked-escalated" and rig.asked == []
     assert list(wf.missions.scope.evidence(wf.venture_id, kind=coding.EXECUTION_ALLOWED)) == before
     assert wf.missions.get(mid)["status"] == "awaiting_plan"

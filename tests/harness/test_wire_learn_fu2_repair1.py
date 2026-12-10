@@ -9,7 +9,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from g6.workforce import api, bench, calls, coding, repo_tests, truth
+from g6.workforce import api, bench, calls, coding, coding_learning as cl, repo_tests, truth
 
 from .test_wire_learn_fu_repair2 import _mcp_helpers
 
@@ -18,6 +18,151 @@ CHANGED = "G6_E_WORKFORCE_PROBE_CONTENT_CHANGED"
 NODE = "tests/test_policy.py::test_accepts"
 BAD_NODES = ["-otestpaths=x q::z", "-p x::y", "-q", "[t]ests/test_policy.py::test_accepts",
              "tests/test_policy].py::test_accepts", "tests/*.py::test_accepts", "tests/test_?.py::test_accepts"]
+
+
+def _submit_mcp(core, rig, mid, handler):
+    async def call():
+        async with rig.client(handler) as client:
+            return await core.finished(client, core.data(await client.call_tool(
+                "g6_mission_submit", {"mission_id": mid, "repo": str(rig.repo)})))
+
+    return asyncio.run(call())
+
+
+@pytest.fixture
+def submitted_patch(tmp_path, monkeypatch, declared_mcp_grants):
+    core = _mcp_helpers()
+    rig = core.Rig(tmp_path, monkeypatch)
+    mid = rig.create()["mission_id"]
+    rig.confirm(mid)
+    rig.waiting_for_a_patch()  # only downstream review and submission executors are synthetic
+    (rig.repo / "calc.py").write_bytes(core.FIXED.encode())
+    rig.asked.clear()
+    return core, rig, mid
+
+
+def _grants(wf):
+    return list(wf.missions.scope.evidence(wf.venture_id, kind=coding.EXECUTION_ALLOWED))
+
+
+def _submission_state(wf, mid):
+    return wf.missions.get(mid), wf.missions.events(mid), wf.ledger.attempts(mid, "patch")
+
+
+def test_submit_dialog_binds_exact_patch_and_close_replays_it(submitted_patch, monkeypatch):
+    from g6.learning import PromotionPolicy
+    from g6.mcp import mission
+    from .test_wire_learn_fu_repair2 import _expected, _observe, r1
+
+    core, rig, mid = submitted_patch
+    wf, before = rig.wf, _grants(rig.wf)
+    standard = coding.frozen(wf, mid)
+    policy = PromotionPolicy(min_pairs=5, min_discordant=3, alpha=0.2)
+    key = {k: standard["task_signature"][k] for k in r1.KEY}
+    with cl.store(wf, promotion_policy=policy) as probes:
+        theory = cl.propose(probes, key, {"module": "calc.py", "function": "double", "input": [3],
+                                         "baseline_output": 7, "candidate_output": 6})
+        variants = [cl.LabelledVariant({"calc.py": str(i)}, regression=i < 3,
+                                       label_source={"kind": "hidden_evaluator", "run_id": str(i)}) for i in range(5)]
+        decision = cl.validate(probes, theory.theory_id, variants, lambda probe, files: {
+            "executed": True, "value": 6 if int(files["calc.py"]) < 3 else 7,
+            "execution_id": "labelled-variant"}, policy=policy)
+        cl.approve(probes, decision, lambda lines: "Fixture person")
+    snapshot = bench._repo(standard["snapshot"], wf.venture_id)
+    tree = dict(bench._replay_tree(snapshot, {"calc.py": core.FIXED}))
+    digest = _expected(tree)
+    expected_lines = [*[line.format(repository=standard["repository"],
+                                    revision=standard["baseline_revision"], digest=digest)
+                        for line in coding.EXECUTION_TERMS],
+                      f"Mission: {mid}. Base HEAD: {standard['baseline_revision']}. Patch-tree digest: {digest}.",
+                      "This grant covers that exact frozen snapshot plus patch for learned probes. A different patch "
+                      "needs another grant; it does not confirm the standard or submit the patch."]
+    expected_question = "\n".join([f"Folder: {rig.repo}", *expected_lines, mission.IN_PLACE, mission.NAME])
+
+    async def approve(message, response_type, params, context):
+        assert message == expected_question
+        assert _grants(wf) == before and rig.reviewed == [] and rig.submitted == []
+        return response_type(value="Fixture person")
+
+    got = _submit_mcp(core, rig, mid, approve)
+    assert rig.asked == [expected_question]
+    assert got["mission"]["mission_id"] == mid and rig.submitted == [{"calc.py": core.FIXED}]
+    grants = _grants(wf)
+    assert len(grants) == len(before) + 1
+    grant = next(g["detail"] for g in grants if g["detail"]["digest"] == digest)
+    assert grant["revision"] == standard["baseline_revision"] and grant["lines"] == expected_lines
+    assert grant["decided_by"] == "approver:Fixture person"
+    seen = _observe(monkeypatch)
+    monkeypatch.setattr(type(wf.ledger), "last_artifact", lambda self, *args: {
+        "content": {"files": {"calc.py": core.FIXED}}, "artifact_id": "patch", "run_id": "run"})
+    wf.missions.cancel(mid, reason="fixture closes the submitted mission", actor="code")
+    row = cl.at_close(wf, mid)
+    [finding] = row["review"]["probes"]
+    assert finding["actual"] == 6 and seen == [tree]
+    assert _grants(wf) == grants
+
+
+@pytest.mark.parametrize("support", ["decline", "no-dialog"])
+def test_submit_without_consent_grants_nothing_and_uses_no_attempt(submitted_patch, support):
+    core, rig, mid = submitted_patch
+    wf, before, state = rig.wf, _grants(rig.wf), _submission_state(rig.wf, mid)
+    got = _submit_mcp(core, rig, mid, core.declined if support == "decline" else None)
+    expected = "G6_E_CONSENT_DECLINED" if support == "decline" else "G6_E_CONSENT_NO_DIALOG"
+    assert got["warning_card"]["code"] == expected
+    assert _grants(wf) == before and _submission_state(wf, mid) == state
+    assert rig.reviewed == [] and rig.submitted == []
+
+
+def test_submit_probe_refusal_precedes_dialog(submitted_patch, monkeypatch):
+    core, rig, mid = submitted_patch
+    before, state = _grants(rig.wf), _submission_state(rig.wf, mid)
+
+    def refuse(*args, **kwargs):
+        raise ValueError(CHANGED + ": fixture materialization refused")
+
+    monkeypatch.setattr(bench, "_probe_tree", refuse)
+    got = _submit_mcp(core, rig, mid, core.named)
+    assert got["warning_card"]["code"] == CHANGED
+    assert rig.asked == [] and _grants(rig.wf) == before
+    assert _submission_state(rig.wf, mid) == state and rig.reviewed == [] and rig.submitted == []
+
+
+def test_submit_already_granted_digest_asks_nothing(submitted_patch):
+    core, rig, mid = submitted_patch
+    first = _submit_mcp(core, rig, mid, core.named)
+    assert len(rig.asked) == 1
+    grants = _grants(rig.wf)
+    rig.asked.clear()
+    again = _submit_mcp(core, rig, mid, None)
+    assert first["mission"]["mission_id"] == again["mission"]["mission_id"] == mid
+    assert rig.asked == [] and _grants(rig.wf) == grants
+
+
+def test_submit_changed_during_dialog_never_grants_or_runs(submitted_patch):
+    core, rig, mid = submitted_patch
+    before = _grants(rig.wf)
+
+    async def change(message, response_type, params, context):
+        (rig.repo / "calc.py").write_bytes(b"def double(x): return 0\n")
+        return response_type(value="Fixture person")
+
+    got = _submit_mcp(core, rig, mid, change)
+    assert got["completion_state"] == "blocked-escalated"
+    assert _grants(rig.wf) == before and rig.reviewed == [] and rig.submitted == []
+
+
+def test_submit_listed_input_schema_stays_byte_identical():
+    core = _mcp_helpers()
+
+    async def listed():
+        async with core.Client(core.build_server()) as client:
+            return next(tool.inputSchema for tool in await client.list_tools() if tool.name == "g6_mission_submit")
+
+    # Captured from Client.list_tools at the completion's parent, before Context injection.
+    before = (b'{"properties":{"claim":{"default":"","type":"string"},"mission_id":{"type":"string"},'
+              b'"repo":{"type":"string"},"timeout_s":{"default":300,"type":"integer"}},'
+              b'"required":["mission_id","repo"],"type":"object"}')
+    assert json.dumps(asyncio.run(listed()), sort_keys=True, separators=(",", ":")).encode() == before
 
 
 @pytest.mark.usefixtures("declared_mcp_grants")

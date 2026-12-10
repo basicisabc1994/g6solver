@@ -300,7 +300,6 @@ def test_existing_mcp_door_refuses_before_dialog(world, monkeypatch):
     monkeypatch.setattr(mission.repo_tests, "_git", lambda source, *args: (
         b"" if args[0] == "status" else standard["baseline_revision"].encode()))
     monkeypatch.setattr(mission.repo_tests, "change", lambda *args: type("Change", (), {"files": []})())
-    monkeypatch.setattr(mission, "_open_coding", lambda *args: [])
     monkeypatch.setattr(mission, "register", lambda *args: standard["snapshot"])
     # A literal stream filename cannot be made on Windows; inject only the capture boundary.
     monkeypatch.setattr(Path, "rglob", lambda path, pattern: iter([root / "file:stream"]) if path == root else iter([]))

@@ -81,8 +81,8 @@ DRAFT =f"{WHO}: usable with caution; g6_mission_certificate says what the eviden
 # COPY: A brief's instructions on this surface, in place of ``coding.OBJECTIVE_INSTRUCTIONS``: the patch is the tree.
 SUBMIT_HERE = ("Change only the source files in scope in the working tree and do not change the tests. Running "
                "approved learned probes to judge this patch at close requires an exact patch execution grant. "
-               "This MCP surface currently has no route to ask for that grant; without one those probes do not run. "
-               "Call g6_mission_submit with this mission_id and the repository's folder to submit. G6 runs the "
+               "Call g6_mission_submit with this mission_id and the repository's folder: its dialog asks the person "
+               "for that grant, showing the base HEAD and exact patch-tree digest, then submits. G6 runs the "
                "frozen tests after each submission and tells you what failed.")
 #: The library names a mission's steps as an earlier server did, and offers its terminal for a person's: as this surface
 #: offers each of them.
@@ -90,14 +90,14 @@ _TOOLS = {"create": "g6_mission_create", "status": "g6_mission_status", "submit"
           "accept": "g6_mission_clarify"}
 MCP_GUIDANCE = {
     "confirm": "Call g6_mission_confirm; the person answers in the client's dialog.",
-    "allow": "This MCP surface has no execution-grant route for an existing mission's patch; without an exact "
-             "grant, learned probes at close do not run. g6_mission_create starts a new mission only.",
+    "allow": "Call g6_mission_submit with this mission_id and the repository's folder; the person allows the exact "
+             "patch execution grant in the client's dialog. g6_mission_create starts a new mission only.",
     "submit": SUBMIT_HERE,
 }
 _NAMED = re.compile(r"\bmission_(create|status|submit|accept)\b")
 _DIALOG = {"confirm": "call g6_mission_confirm, which asks the person in the client's dialog",
-           "allow": "this MCP surface has no execution-grant route for an existing mission's patch; "
-                    "without an exact grant, learned probes at close do not run"}
+           "allow": "call g6_mission_submit with this mission_id and the repository's folder, which asks the person "
+                    "for the exact patch execution grant in the client's dialog"}
 #: The library's fixed terminal instruction for a person's step (``g6.workforce.runtime``), as it writes it.
 _TERMINAL = re.compile(r'(?:confirm it at your terminal: )?`?python -P -m g6\.workforce\.decide (confirm|allow) \S+ '
                        r'--reason "\.\.\."`?')
@@ -263,6 +263,49 @@ def execution(repo: str) -> dict:
     return _guarded(work)
 
 
+def _patch_execution(wf: Any, root: Path, mission_id: str) -> dict:
+    """The named open mission's exact frozen snapshot plus the working tree's in-scope patch.
+
+    execution_terms performs the materialization probe before any dialog or recording.
+    Neither another open mission nor the checkout's current HEAD selects this grant.
+    """
+    coding._refuse_links(root)
+    mission = wf.missions.get(mission_id)
+    standard = coding.frozen(wf, mission_id)
+    name = _name(root)
+    if (mission["venture_id"] != wf.venture_id or mission["status"] in ("done", "cancelled")
+            or not standard or standard["repository"] != name):
+        raise ValueError(NOT_WAITING)
+    found = repo_tests.change(root, standard["baseline_revision"])
+    changed = _changed(found)
+    if not changed or found.unseen or found.submodule_changes:
+        raise ValueError(NO_CHANGE)
+    allowed = standard["permissions"]["files"]
+    outside = [rel for rel in changed if rel not in allowed or rel in found.outside_links]
+    if outside:
+        raise ValueError(OUT_OF_SCOPE.format(files=", ".join(shown(rel) for rel in outside[:10]),
+                                            allowed=", ".join(allowed)))
+    paths = {rel: repo_tests._disk(root, rel) for rel in changed}
+    if any(path is None or not path.is_file() for path in paths.values()):
+        raise ValueError("The patch execution grant cannot read every changed file; nothing was granted or run.")
+    files = {repo_tests._in(rel): path.read_bytes().decode("utf-8") for rel, path in paths.items()}
+    return {"repository": name, "files": files,
+            "terms": coding.execution_terms(wf, name, mission_id=mission_id, files=files)}
+
+
+def submission_execution(mission_id: str, repo: str) -> dict:
+    """Preflight submit's grant without running code or using an attempt; only wire args select the mission."""
+    def work() -> dict:
+        wf = api.bind()
+        terms = _patch_execution(wf, repo_tests.checked_repo(repo), mission_id)["terms"]
+        if coding.execution_allowed(wf, terms["repository"], terms["revision"], terms["digest"]):
+            return {"mission_id": mission_id}
+        return {"mission_id": mission_id, "lines": terms["lines"],
+                "question": "\n".join([f"Folder: {repo}", *terms["lines"], IN_PLACE, NAME])}
+
+    return _guarded(work)
+
+
 def create(name: str, objective: str, *, lines: list[str] | None = None, who: str = "", module: str = "",
            function: str = "", helpers: list[str] | None = None, risk: str = "R2", budget_cents: int = 0) -> dict:
     """Record the person's permission (``lines``, ``who``), when one was asked, and freeze the standard."""
@@ -338,12 +381,23 @@ def _reviewed(wf: Any, mission_id: str, found: dict) -> dict:
     return {**found, "review": review} if review else found
 
 
-def submit(mission_id: str, repo: str, *, claim: str = "", timeout_s: int = 300) -> dict:
+def submit(mission_id: str, repo: str, *, claim: str = "", timeout_s: int = 300,
+           lines: list[str] | None = None, who: str = "") -> dict:
     """The check step: ``review_patch`` on the agent's working tree, then the same text to the mission with what the
     review found (``HELD`` holds it back, as the module says). An unconfirmed mission, a change outside the standard's
     permission and a review that refused leave the mission as it was, and use no attempt."""
     def work() -> dict:
         wf = api.bind()
+        if lines is not None:
+            # Re-read after the dialog. Only the exact displayed terms can be recorded;
+            # an empty list means preflight found a persisted grant, which must still exist.
+            patch = _patch_execution(wf, repo_tests.checked_repo(repo), mission_id)
+            terms = patch["terms"]
+            if lines:
+                api.allow_execution(wf, patch["repository"], _bound(lines, who),
+                                    reason="allowed in the client's dialog", mission_id=mission_id, files=patch["files"])
+            elif not coding.execution_allowed(wf, terms["repository"], terms["revision"], terms["digest"]):
+                raise ValueError(LINES_CHANGED)
         if wf.runtime.confirmation_pending(mission_id):
             return blocked_reply(UNCONFIRMED)
         if not any(spec.key == "patch" for spec in wf.runtime.awaiting(mission_id)):
@@ -464,4 +518,4 @@ def premortem(repo: str, task: str, intent: dict | None = None) -> dict:
 
 
 __all__ = ["asked", "certificate", "clarify", "confirm", "create", "execution", "finish", "premortem",
-           "premortem_body", "refused", "register", "reply", "status", "submit"]
+           "premortem_body", "refused", "register", "reply", "status", "submission_execution", "submit"]

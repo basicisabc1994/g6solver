@@ -21,7 +21,7 @@ CHANGED = "G6_E_WORKFORCE_PROBE_CONTENT_CHANGED:"
 
 @pytest.mark.usefixtures("declared_mcp_grants")
 def test_clean_tree_still_replays_through_existing_mcp_door(tmp_path, monkeypatch):
-    # Reuse the complete create -> clarify -> consent -> patch -> close -> MCP status
+    # Reuse the complete create -> clarify -> submit consent -> patch -> close -> MCP status
     # scenario. Its execution adapter reads ordinary paths and evaluates the patched function.
     fu3.test_existing_mcp_grant_door_replays_the_change_at_close(tmp_path, monkeypatch, committed=False)
 
@@ -223,7 +223,11 @@ def test_existing_mcp_door_close_uses_exact_approved_bytes(tmp_path, monkeypatch
     if committed:
         core._commit(rig.repo, {})
     rig.asked.clear()
-    granted = asyncio.run(call("g6_mission_create", **arguments))
+    async def grant():
+        async with rig.client() as client:
+            return await fu2._submit_grant(core, client, mid, rig.repo)
+
+    granted = asyncio.run(grant())
     assert "mission_id" in granted, granted
     assert len(rig.asked) == 1
     approved = list(wf.missions.scope.evidence(wf.venture_id, kind=coding.EXECUTION_ALLOWED))

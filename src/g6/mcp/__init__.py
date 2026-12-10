@@ -751,7 +751,7 @@ def _metaharness_tools(server: Any, surface: Any, context_type: Any) -> None:
             return refusal(consent, nothing="Nothing was recorded.")
         return jobs.start(lambda: mission.confirm(mission_id, lines, sha, consent.answer))
 
-    def g6_mission_submit(mission_id: str, repo: str, claim: str = "", timeout_s: int = 300) -> dict:
+    async def g6_mission_submit(mission_id: str, repo: str, ctx: Any, claim: str = "", timeout_s: int = 300) -> dict:
         """Check your change in repo, the repository's folder, against the frozen standard. G6 never writes code: you
         change the one permitted file in the working tree, and G6 runs g6_review_patch's assessment there with the
         frozen tests as the stated checks, then the mission judges the same text on its frozen copy (so a patch that
@@ -766,9 +766,22 @@ def _metaharness_tools(server: Any, surface: Any, context_type: Any) -> None:
         outcome is qualified-draft at best, or blocked-escalated. merge is always requires_separate_approval: merging is
         the person's own decision. This is sensitive; the person must allow it themselves. Tell the person."""
         from g6.mcp import mission
+        from g6.mcp.consent import refusal, request_consent
 
-        return mission.refused() or jobs.start(
-            lambda: mission.submit(mission_id, repo, claim=claim, timeout_s=timeout_s), compact=mission.finish)
+        denied = mission.refused()
+        if denied is not None:
+            return denied
+        found = mission.submission_execution(mission_id, repo)
+        if "mission_id" not in found:
+            return found
+        lines, who = found.get("lines", []), ""
+        if lines:
+            consent = await request_consent(ctx, found["question"])
+            if consent.status != "accepted":
+                return refusal(consent, nothing="Nothing was recorded.")
+            who = consent.answer
+        return jobs.start(lambda: mission.submit(mission_id, repo, claim=claim, timeout_s=timeout_s,
+                                                lines=lines, who=who), compact=mission.finish)
 
     def g6_mission_status(mission_id: str, detail: str = "summary") -> dict:
         """A mission's state, what it waits for and its result; detail="full" adds every step, check and receipt.
