@@ -254,12 +254,6 @@ def owned_by(artifact, ledger: Path, owner):
                 raise RecoveryRefused(_RECOVERY_REFUSED)
         except FileNotFoundError:
             records[kind] = None
-        except RecoveryUnknown:
-            if kind == "intent":
-                # Only unreadable intent I/O permits the ledger fallback. It
-                # saves debt, grants no admission and leaves this read unknown.
-                _fallback_owed_answer(ledger, records.get("state"))
-            raise
         except (ValueError, UnicodeError) as exc:
             raise RecoveryRefused(_RECOVERY_REFUSED) from exc
 
@@ -527,8 +521,13 @@ def owned_by(artifact, ledger: Path, owner):
 
 def _read_slots(path: Path) -> dict:
     held = _decode_evidence(_evidence_bytes(path))
-    return (held if isinstance(held, dict) and type(held.get("used")) is int and held["used"] >= 0
-            else {"used": MAX_QUESTIONS})
+    if not isinstance(held, dict) or type(held.get("used")) is not int or held["used"] < 0:
+        return {"used": MAX_QUESTIONS}
+    delivered = held.get("delivered", [])
+    if (not isinstance(delivered, list) or len(delivered) > MAX_QUESTIONS
+            or any(not _hex(ident) for ident in delivered) or len(set(delivered)) != len(delivered)):
+        raise RecoveryRefused(_RECOVERY_REFUSED)
+    return held
 
 
 def mount(transport: Transport | None) -> None:
@@ -624,44 +623,6 @@ def _valid_owed(owed) -> bool:
             and _hex(owed["answer_event"]) and _hex(owed["pre"])
             and type(owed["ordinal"]) is int and 1 <= owed["ordinal"] <= MAX_QUESTIONS
             and _owner(owed["owner"]))
-
-
-def _fallback_owed_answer(path: Path, state) -> None:
-    """Preserve a recorded receipt only when the intent cannot be read.
-
-    The owner preallocates the dispatch id. Match that exact dispatch and receipt
-    in the attributed ledger; never guess from the latest answer. Uncertainty
-    leaves all evidence in place and the original intent read still fails.
-    """
-    from g6.harness import session_frame
-    from g6.harness.workflow.typed_writer import event_id
-
-    if (not isinstance(state, dict) or state.get("start_outcome") != "started"
-            or not _owner(state.get("owner")) or state.get("owed_answer")):
-        return
-    boundary = _START_BOUNDARIES.get(path)
-    if boundary is None:
-        frame = session_frame.current()
-        boundary = frame.boundary if frame is not None else None
-    if boundary is None or not getattr(boundary, "run", ""):
-        return
-    try:
-        sent = event_id(boundary.run, "question_dispatched", state["owner"]["request_id"])
-        rows = list(boundary.record.events(task=boundary.task))
-        dispatches = [e for e in rows if e.kind == "question_dispatched" and e.event_id == sent
-                      and e.data.get("status") == "sent" and e.data.get("channel") == "scripted"]
-        replies = [e for e in rows if e.kind == "question_received" and e.data.get("dispatch_event") == sent
-                   and e.data.get("result") == "answered" and _hex(e.data.get("answer_sha256"))]
-        if len(dispatches) != 1 or len(replies) != 1:
-            return
-        data = dispatches[0].data
-        owed = dict(answer_event=replies[0].event_id, pre=data.get("pre_checkpoint_sha256"),
-                    ordinal=data.get("ordinal"), owner=state["owner"])
-        if _valid_owed(owed):
-            with recovery_lock():
-                owned_by(("state", "owe", (state, owed)), path, state["owner"])
-    except (OSError, ValueError, AttributeError, KeyError):
-        return  # A fallback cannot replace the original retryable read failure.
 
 
 def _atomic_slot_file(path: Path, data: bytes) -> None:
@@ -785,6 +746,55 @@ def _recover_start(path: Path) -> str | None:
         raise RecoveryUnknown(f"{_RECOVERY_UNKNOWN}: {exc}") from exc
 
 
+def _promote_owed(path: Path, intent=None) -> None:
+    """Promote admitted caches into the sole debt record, never into pending.
+
+    Only a readable started intent can request receipt replay, and only for its
+    own dispatch. An unavailable ledger retains that intent, uncounted (Q4).
+    The live waiter can settle a known non-answer without consulting a ledger.
+    """
+    with recovery_lock():
+        intent = owned_by("intent", path, None) if intent is None else intent
+        if intent is None:
+            return
+        owed = intent.get("owed_answer")
+        if owed is None:
+            live = _LIVE_STATES.get(path.resolve(), {})
+            settled = any(start.get("request_id") == intent["request_id"] and start["settled"]
+                          for start in live.get("starts", {}).values())
+            if (intent["step"] != "started" or settled or intent["channel"] != "scripted"
+                    or not intent["dispatch_event"]):
+                return
+        try:
+            state_owed = _slot_state(path).get("owed_answer")
+            if owed is None:
+                if state_owed and state_owed["owner"] == intent["owner"]:
+                    return
+                boundary = _start_boundary(path, intent)
+                rows = list(boundary.record.events(task=boundary.task))
+                sent = intent["dispatch_event"]
+                dispatches = [e for e in rows if e.kind == "question_dispatched" and e.event_id == sent
+                              and e.data.get("status") == "sent" and e.data.get("channel") == "scripted"]
+                if len(dispatches) != 1:
+                    raise OwedWriteFailed(_RECOVERY_UNKNOWN)  # Missing ledger is not a settled non-answer.
+                replies = [e for e in rows if e.kind == "question_received"
+                           and e.data.get("dispatch_event") == sent and e.data.get("result") == "answered"
+                           and _hex(e.data.get("answer_sha256"))]
+                if len(dispatches) == len(replies) == 1:
+                    data = dispatches[0].data
+                    owed = dict(answer_event=replies[0].event_id, pre=data.get("pre_checkpoint_sha256"),
+                                ordinal=data.get("ordinal"), owner=intent["owner"])
+                    if not _valid_owed(owed):
+                        raise RecoveryRefused(_RECOVERY_REFUSED)
+                    owned_by(("intent", "owe", (intent, owed)), path, intent["owner"])
+            if owed and state_owed != owed:
+                owned_by(("state", "owe", (intent, owed)), path, intent["owner"])
+        except RecoveryRefused:
+            raise
+        except Exception as exc:  # noqa: BLE001 - unreadable receipt/copy retains the admitted intent (Q4)
+            raise OwedWriteFailed(_RECOVERY_UNKNOWN) from exc
+
+
 def _recover_start_owned(path: Path) -> str | None:
     """Replay one start intent on every open; clear it only after terminal cleanup."""
     from g6.harness import session_frame
@@ -796,16 +806,7 @@ def _recover_start_owned(path: Path) -> str | None:
     if intent is None:
         _START_BOUNDARIES.pop(path, None)
         return
-    if intent.get("owed_answer"):
-        # Never consume write-ahead evidence before the only durable redo record
-        # has been published. A failed copy is Q4, outside the T9 retry bound.
-        try:
-            if _slot_state(path).get("owed_answer") != intent["owed_answer"]:
-                owned_by(("state", "owe", (intent, intent["owed_answer"])), path, intent["owner"])
-        except RecoveryRefused:
-            raise
-        except OSError as exc:
-            raise OwedWriteFailed(_RECOVERY_UNKNOWN) from exc
+    _promote_owed(path, intent)
     if intent["step"] not in ("started", "cancelled"):
         if intent["step"] != "restored":
             _restore_start(path, intent)
@@ -921,8 +922,13 @@ def _publish_slots(path: Path, slots: dict) -> None:
     identity = owned_by("identity", path, None)
     _prepare_slots(path, previous)
     try:
-        path.write_bytes(json.dumps(dict(slots, record_id=identity["record_id"],
-                                        generation=_slot_state(path)["generation"])).encode("utf-8"))
+        data = json.dumps(dict(slots, record_id=identity["record_id"],
+                               generation=_slot_state(path)["generation"])).encode("utf-8")
+        if "delivered" in slots:
+            # Consumption/replacement and its fence are one durable publication.
+            _atomic_slot_file(path, data)
+        else:
+            path.write_bytes(data)
         _finish_slots(path)
     except Exception:
         _restore_slots(path, previous)
@@ -994,30 +1000,31 @@ def merge_owed_answer(folder: Path) -> None:
         owed = held["state"]["owed_answer"]
         current = held["intent"]
         retained = current is not None and current["owner"] == owed["owner"]
-        slots = None
-        try:
-            if retained:
-                if current["step"] != "started":
-                    raise RecoveryRefused(_RECOVERY_REFUSED)
-                slots = _read_slots_or_cap(path, transient=True)
-            else:
-                slots = _open_slots(Path(folder), stop=True)
-                if _blocked_recovery(path):
-                    raise RecoveryRefused(_RECOVERY_REFUSED)
-            pending = slots.get("pending") or {}
-            already = pending.get("answer_event") == owed["answer_event"]
-            newer = bool(pending and slots["used"] > owed["ordinal"] and not already)
-            if not already and not newer:
-                slots.update(used=max(slots["used"], owed["ordinal"]),
-                             pending={"answer_event": owed["answer_event"], "pre": owed["pre"]})
-                if retained:
-                    _atomic_slot_file(path, json.dumps(slots).encode("utf-8"))
-                else:
-                    _publish_slots(path, slots)
-        finally:
-            # Reply and redo record precede even a failing terminal cleanup.
-            if _recover_start(path) == _RECOVERY_REFUSED:
+        if retained:
+            if current["step"] != "started":
                 raise RecoveryRefused(_RECOVERY_REFUSED)
+            slots = _read_slots_or_cap(path, transient=True)
+        else:
+            slots = _open_slots(Path(folder), stop=True)
+            if _blocked_recovery(path):
+                raise RecoveryRefused(_RECOVERY_REFUSED)
+        pending = slots.get("pending") or {}
+        already = (pending.get("answer_event") == owed["answer_event"]
+                   or owed["answer_event"] in slots.get("delivered", []))
+        newer = bool(pending and slots["used"] > owed["ordinal"] and not already)
+        if not already and not newer:
+            if pending:
+                slots["delivered"] = [*slots.get("delivered", []), pending["answer_event"]]
+            slots.update(used=max(slots["used"], owed["ordinal"]),
+                         pending={"answer_event": owed["answer_event"], "pre": owed["pre"]})
+            if retained:
+                _atomic_slot_file(path, json.dumps(slots).encode("utf-8"))
+            else:
+                _publish_slots(path, slots)
+        # Failed delivery retains the intent cache as well as the sole debt
+        # record. Only a delivered/fenced checkpoint permits terminal cleanup.
+        if _recover_start(path) == _RECOVERY_REFUSED:
+            raise RecoveryRefused(_RECOVERY_REFUSED)
         if retained:
             _publish_slots(path, slots)
         state = _slot_state(path)
@@ -1046,24 +1053,27 @@ def dispatch(boundary, folder, question: str, *, candidate_event: str, pre_check
              clock=None, _before_dispatch=None) -> Dispatch:
     """Dispatch after complete owned admission; retryable I/O raises RecoveryUnknown (an OSError)."""
     path = (Path(folder) / SLOTS).resolve()
+    start = {"settled": True}
     with (recovery_lock() if _before_dispatch is not None else _MOUNT_LOCK):
         live = _LIVE_STATES.setdefault(path, {"users": 0, "state": None})
         live["users"] += 1
+        live.setdefault("starts", {})[id(start)] = start
     try:
         return _dispatch(boundary, folder, question, candidate_event=candidate_event,
                          pre_checkpoint_sha256=pre_checkpoint_sha256, clock=clock,
-                         _before_dispatch=_before_dispatch)
+                         _before_dispatch=_before_dispatch, _live_start=start)
     except RecoveryRefused:
         return Dispatch("unavailable", 0, result=_RECOVERY_REFUSED)
     finally:
         with _MOUNT_LOCK:
+            del live["starts"][id(start)]
             live["users"] -= 1
             if not live["users"]:
                 del _LIVE_STATES[path]
 
 
 def _dispatch(boundary, folder, question: str, *, candidate_event: str, pre_checkpoint_sha256: str,
-              clock=None, _before_dispatch=None) -> Dispatch:
+              clock=None, _before_dispatch=None, _live_start=None) -> Dispatch:
     """Use one slot and send ``question`` through the mounted transport, recording ``question_dispatched`` before the
     send and ``question_received`` after it. Wait at most ``MAX_SECONDS`` on the worker; a timeout spends the slot
     and records an error. A late worker cannot publish its reply. With no transport: ``unavailable``, no send.
@@ -1125,6 +1135,8 @@ def _dispatch(boundary, folder, question: str, *, candidate_event: str, pre_chec
         previous = _evidence_bytes(slot_path) if slot_path.exists() else None
         sent = None
         request_id = hashlib.sha256(uuid.uuid4().bytes).hexdigest()
+        if _live_start is not None:
+            _live_start["request_id"] = request_id
         # Observer-only boundaries may omit attribution; encode that absence as
         # text, never as a null required field in a durable recovery intent.
         attribution = {key: getattr(boundary, key, "") for key in ("task", "run", "session_id", "phase")}
@@ -1254,6 +1266,10 @@ def _dispatch(boundary, folder, question: str, *, candidate_event: str, pre_chec
         if _hex(getattr(reply, key)):
             data[key] = getattr(reply, key)
     received = ""
+    if _live_start is not None:
+        # Only live knowledge of a waiting/non-answer start can skip receipt
+        # replay. Once an answered receipt may exist, disk recovery must settle it.
+        _live_start["settled"] = not bool(answer_sha256)
     if _id(sent):
         received = _id(session_frame.write(boundary, "question_received", dict(data, dispatch_event=_id(sent))))
     try:
@@ -1336,8 +1352,9 @@ def _checkpoint(boundary, folder, post_checkpoint_sha256: str | None) -> str:
         data = dict(answer_event=pending["answer_event"], pre_checkpoint_sha256=pending["pre"], status=status)
         if status != "missing":
             data["post_checkpoint_sha256"] = post_checkpoint_sha256
-        session_frame.write(boundary, "answer_checkpoint", data)
+        session_frame.write(boundary, "answer_checkpoint", data, occurrence_id=pending["answer_event"])
         remaining = dict(slots)
         remaining.pop("pending", None)
+        remaining["delivered"] = [*slots.get("delivered", []), pending["answer_event"]]
         _publish_slots(folder / SLOTS, remaining)
         return status

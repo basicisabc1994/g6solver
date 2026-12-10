@@ -970,6 +970,9 @@ def _question_recovery_check(session: Path) -> str:
                 raise
             if held["primary_error"]:
                 raise OSError("unreadable question primary")
+            if state.get("status") == RECOVERY_REFUSED:
+                question_transport._promote_owed(path, held["intent"])
+                held = question_transport.owned_by("inventory", path, None)
             # T6/T17: repay the checkpoint before any clearing or review read.
             if held["state"].get("owed_answer"):
                 recovering = True

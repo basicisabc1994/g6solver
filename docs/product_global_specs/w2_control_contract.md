@@ -364,14 +364,22 @@ The worker records `question_received` before terminal cleanup, then durably rec
 single owned `question_slots.json.state` recovery record before reading the primary to merge the checkpoint.
 Its retained start intent carries the answer payload before that owed-record write. Replay consumes the intent
 only after the owed record is durable; a transient copy failure retains the intent and is uncounted (Q4).
-A missing live `.state` is unknown and is never recreated from the in-memory mirror. An unreadable intent may
-fall back to its exact dispatched/received ledger events to preserve debt, without authorizing cleanup or spend.
-There is no new sidecar. `merge_owed_answer` retries idempotently, restoring a newer failed reservation first,
-preserving a newer pending answer, and removing the owed field only after successful publication. Recovery rewrites
+A missing live `.state` is unknown and is never recreated from the in-memory mirror. An unreadable intent returns
+unknown without writing question evidence. Only replay of a readable, admitted started intent without an owed
+answer may settle its own dispatch receipt from the ledger; a ledger read or owed-copy fault retains the intent,
+returns unknown with a retry step, and is uncounted (Q4). The intent and receipt are caches that can only promote
+debt into `.state`, the sole carrier of record. There is no new sidecar. `merge_owed_answer` alone delivers debt,
+restoring a newer failed reservation first, preserving a newer pending answer, and removing the owed field only
+after successful publication or finding the id already pending or delivered. The primary's `delivered` list keeps
+at most three answer ids, published atomically with consumption or replacement of pending. A retried
+`answer_checkpoint` uses the answer id as its ledger occurrence identity. Recovery rewrites
 carry the field forward. Every path clearing `cleanup_error` first merges the owed answer, before the next review's
 checkpoint read or decision staging. Staging carries `cleanup_error` forward rather than dropping it.
-A refused gate attempts to repay an owed answer while retaining refusal and spend. Before removing recovery
-sidecars, the operator must preserve every owed answer by merging it into the primary or keeping its debt record.
+A refused gate first promotes intent/receipt debt into `.state`, then merges it, retaining refusal and spend;
+a failed promotion or merge preserves the debt copies. Before removing recovery sidecars, the operator must
+preserve every owed answer by merging it into the primary or keeping its debt record, and must keep the primary
+and its delivered ids. If both owed writes fail on a boundary without a readable ledger, delivery remains owed
+as a release limit: the next Stop reports unknown with a recovery step and retains the intent.
 
 A gate preserves the exact review `text` and `note`, including ALREADY_ENDED, ALREADY_READ and NOTHING_CHANGED.
 `Step.gate` carries its separate explanation; the hook appends it after the report. MCP exposes the additive
