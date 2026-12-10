@@ -460,6 +460,13 @@ def _process_start(pid: int) -> int | None:
 _RUN_OWNER = re.compile(r"([1-9][0-9]{0,9})-([1-9][0-9]{0,19})-[0-9a-f]{32}")
 
 
+def _is_absence(failure: OSError) -> bool:
+    """Windows also maps unreachable storage to ENOENT; that is not absence."""
+    return failure.errno in (errno.ENOENT, errno.ENOTDIR) and (
+        os.name != "nt" or getattr(failure, "winerror", None) in (None, 2, 3)
+    )
+
+
 def _removed_by_peer(run: Path, deadline: float) -> bool:
     """Only explicit absence is success; unreadable/delete-pending is unknown.
 
@@ -470,7 +477,7 @@ def _removed_by_peer(run: Path, deadline: float) -> bool:
         try:
             os.lstat(run)
         except OSError as failure:
-            if failure.errno in (errno.ENOENT, errno.ENOTDIR):
+            if _is_absence(failure):
                 return True
         except Exception:
             pass  # Any other observation is unknown, never evidence of absence.
@@ -486,8 +493,9 @@ def _sweep_research_scratch(folder: Path) -> tuple[int, int]:
 
     Return (removed, pending). Unknown/malformed/live owners are left alone and
     never block a call. Concurrent sweepers need no lock: absence is success.
-    A failed removal is rechecked with lstat; only ENOENT/ENOTDIR establishes
-    absence. Still-present or unreadable runs are pending, never known clean.
+    A failed removal is rechecked with lstat; ENOENT/ENOTDIR establishes absence
+    only with winerror None/2/3 on Windows. Unreadable entries with dead owners
+    and failed removals without confirmed absence are pending, never known clean.
     All failed removals share a one-second retry deadline and bounded attempts.
     The caller supplies its gated home's resolved scratch folder. The sweep
     never looks up, gates or resolves home again.
@@ -497,8 +505,8 @@ def _sweep_research_scratch(folder: Path) -> tuple[int, int]:
     deadline = None
     try:
         runs = list(folder.iterdir())
-    except FileNotFoundError:
-        return removed, pending
+    except FileNotFoundError as failure:
+        return removed, 0 if _is_absence(failure) else 1
     except Exception:
         return removed, 1
     for run in runs:
@@ -510,9 +518,12 @@ def _sweep_research_scratch(folder: Path) -> tuple[int, int]:
             continue
         try:
             found = run.lstat()
-        except Exception:
-            continue  # An unreadable directory is not evidence of death.
-        if (not stat.S_ISDIR(found.st_mode) or stat.S_ISLNK(found.st_mode)
+        except Exception as failure:
+            if isinstance(failure, OSError) and _is_absence(failure):
+                continue  # A peer removed the entry after enumeration.
+            found = None  # Check ownership before reporting unreadability.
+        if found is not None and (
+                not stat.S_ISDIR(found.st_mode) or stat.S_ISLNK(found.st_mode)
                 or getattr(found, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
             continue
         try:
@@ -521,6 +532,9 @@ def _sweep_research_scratch(folder: Path) -> tuple[int, int]:
             continue  # Unreadable ownership is not evidence of death.
         if current is not None and current == start:
             continue
+        if found is None:
+            pending += 1
+            continue  # A dead owner does not make an unreadable entry safe to delete.
         try:
             shutil.rmtree(run)
             removed += 1
