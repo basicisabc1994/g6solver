@@ -45,6 +45,11 @@ def test_export_then_restart_on_active_keeps_active(monkeypatch, setup, tmp_path
     assert json.loads((tmp_path / "backup.json").read_bytes())["domains"] == active["domains"]
 
 
+# Lead note (2026-12-10, R2-5): a ruled 0.5.0 release limit (RELEASE_LIMITS_050,
+# expose-inert-fu3 R2-5). The export receipt keeps its anti-rollback check; the
+# refusal names the receipt and how to retire it, asserted by
+# tests/core/test_expose_inert_fu3_repair3.py::test_export_receipt_refusal_names_receipt_and_retirement.
+@pytest.mark.xfail(strict=True, reason="0.5.0 release limit R2-5: an export receipt blocks loading an older copy of its target until a restart retires it")
 def test_export_receipt_does_not_block_loading_an_older_copy_of_the_target(monkeypatch, setup, tmp_path):
     """Rule 2 probe: an export's target receipt is not live authority over that file."""
     server, _, _ = setup
