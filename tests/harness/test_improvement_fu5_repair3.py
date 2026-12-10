@@ -205,8 +205,21 @@ def test_f3_unreadable_state_delete_keeps_code_and_progress(context, monkeypatch
 
     with monkeypatch.context() as patch:
         if damage == "metadata":
+            chain = record.run_chain(TASK, run).path
+            before = chain.read_bytes()
             patch.setattr(os, "lstat", denied)
         result = lifecycle.delete(record.project, scope="run", ident=run, by="Ada", now=T0)
+    if damage == "metadata":
+        # LEAD NOTE 2026-12-11 (w4c fu6 completion 2): formerly removed > 0 and the run
+        # gone; unknown lstat may hide another spelling of live state, so remove nothing.
+        assert result["status"] == "incomplete"
+        assert result["code"] == CODE
+        assert result["removed"] == 0
+        assert chain.exists() and chain.read_bytes() == before
+        assert "session" in result["why"].lower() and "cannot be checked" in result["why"].lower()
+        assert "ask again" in result["why"].lower() or "retry" in result["why"].lower()
+        envelope(result)
+        return
     assert result["status"] == "incomplete"
     assert result["code"] == CODE
     assert result["removed"] > 0  # Earlier scope removal must survive the failed session cleanup.
