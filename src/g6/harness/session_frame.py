@@ -13,6 +13,7 @@ import os
 import threading
 import time
 import uuid
+import warnings
 from collections import Counter
 from collections.abc import Mapping
 from contextlib import contextmanager
@@ -37,6 +38,7 @@ _INVOCATION = ContextVar("g6_session_frame_invocation", default=None)
 _REVIEW = ContextVar("g6_session_frame_review", default=None)
 _STORED = ("written", "duplicate")
 _MAX_MANIFEST_BYTES = 16 * 1024 * 1024
+_NO_OPENING_BASELINE = object()
 PRE_LEARNING_REUSE_SECONDS = 5.0
 
 # Frozen bootstrap identities, relative to the running package's parent (normally src).
@@ -380,7 +382,7 @@ class Review:
     """One review meter; product callers open readings without enforcing guards."""
 
     def __init__(self, boundary, trigger, checkpoint_sha256, *, cell_inputs=None,
-                 minimum_seconds=0.0, cleanup_confirmed=False):
+                 minimum_seconds=0.0, cleanup_confirmed=False, _opened=_NO_OPENING_BASELINE):
         self._owning_invocation = boundary.invocation_id
         # Keep the record's original attribution separate from the identity
         # that distinguishes this review's fresh decisions from another's.
@@ -391,6 +393,7 @@ class Review:
         self.boundary = boundary
         self.mode = "slow"
         self.competence = self.mode_result = self.invoked = None
+        self.record_error = None
         self.trigger, self.checkpoint_sha256 = trigger, checkpoint_sha256
         self.minimum_seconds, self.cleanup_confirmed = minimum_seconds, cleanup_confirmed
         self._scope = None
@@ -410,7 +413,11 @@ class Review:
             window_state = trained_route._WINDOW
             events = trained_route._cold_events(boundary)
             if events is not None:
-                self._opened = frozenset(event.event_id for event in events)
+                # Only a snapshot taken before construction proves past history.
+                # This read validates availability; events arriving during it
+                # must remain inside the window. Direct constructors without a
+                # preconstruction snapshot conservatively exclude no events.
+                self._opened = frozenset() if _opened is _NO_OPENING_BASELINE else _opened
         except Exception:
             pass
         route_token = route_state.set(None) if route_state is not None else None
@@ -462,24 +469,34 @@ class Review:
             return False
 
     def _discard_opening(self):
-        """Close the unused meter and label its snapshots using the existing correction format."""
+        """Close the unused meter; a failed correction remains an explicit audit failure."""
         self._scope.__exit__(None, None, None)
+        recorded = True
         for result in self.budget.writes:
             if not _observation_allowed():
+                recorded = False
                 break
             if result.status not in _STORED:
                 continue
             try:
                 held = self.boundary.record
                 note = dict(target=result.event_id, note="DISCARDED", by="g6.review")
-                held.annotate(record.Event(
+                annotated = held.annotate(record.Event(
                     project=held.project, task=self.boundary.task, run=self.boundary.run,
                     event_id=record.event_id(self.boundary.run, "annotation", digest(note)),
                     kind="annotation", at=record.now(), provenance="attributed_label",
                     sources=(record.workflow_source(held.project),), baseline_sha256="",
                     artifact_sha256=self.checkpoint_sha256, data=note))
+                if annotated is not True:
+                    recorded = False
             except Exception:
-                pass  # Optional record failures cannot replace review work or authorize a link.
+                recorded = False
+        if not recorded:
+            self.record_error = "G6_E_WORKFLOW_RECORD_UNREADABLE"
+            warnings.warn(
+                "G6_E_WORKFLOW_RECORD_UNREADABLE: unused review meter could not be marked DISCARDED",
+                RuntimeWarning, stacklevel=2)
+        return recorded
 
     @contextmanager
     def _readings(self):
@@ -508,9 +525,13 @@ class Review:
                 self._token = _REVIEW.set(self)
                 self._depth = 1
                 before = self.budget.writes[0] if self.budget.writes else None
-                if (_observation_allowed() and before and before.status in _STORED and self.mode_result
+                if (_observation_allowed() and self.mode_result
                         and self.mode_result.status in _STORED):
-                    if self._mode_is_current():
+                    # An unreadable/missing budget is not an absent decision.
+                    # Always close the decision window before considering its
+                    # separate opening-budget prerequisite for the link.
+                    current_mode = self._mode_is_current()
+                    if current_mode and before and before.status in _STORED:
                         self.invoked = write(self.boundary, "review_invoked", dict(
                             checkpoint_sha256=self.checkpoint_sha256, trigger=self.trigger,
                             budget_event=before.event_id, mode_event=self.mode_result.event_id),
@@ -753,8 +774,17 @@ class Frame:
                 and active.boundary.task == boundary.task and active.boundary.run == boundary.run
                 and active._owning_invocation == boundary.invocation_id):
             return active
+        opened = None
+        try:
+            from g6.harness import trained_route
+
+            events = trained_route._cold_events(boundary)
+            if events is not None:
+                opened = frozenset(event.event_id for event in events)
+        except Exception:
+            pass  # Unknown history cannot authorize a decision or link.
         return Review(boundary, trigger, checkpoint_sha256, cell_inputs=cell_inputs,
-                      minimum_seconds=minimum_seconds, cleanup_confirmed=cleanup_confirmed)
+                      minimum_seconds=minimum_seconds, cleanup_confirmed=cleanup_confirmed, _opened=opened)
 
     def bind_state(self, checkpoint_sha256, base_sha256, candidate_sha256, status):
         try:
