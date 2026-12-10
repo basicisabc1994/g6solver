@@ -24,7 +24,7 @@ from g6.harness.workflow._session_locks import held, session_gate
 from g6.harness.workflow._store import (OFF_CODE, RecordLockFailed, RecordOff, RecordUnreadable,
                                        _settlement_seen, _settling, admit)
 from g6.harness.workflow.record import (TIME_FORMAT, Event, EventRefused, ProjectRecord, Ref, event_id, format_time,
-                                       now, workflow_source)
+                                       _SessionHintUnreadable, now, workflow_source)
 from g6.harness.workflow.session_store import (SessionRefused, close_session, load_accounting, load_session,
                                                _cleanup_legacy, reserve_sequence, session_path, write_state)
 from g6.workforce.receipt_store import _locked
@@ -165,8 +165,16 @@ def _append(record: ProjectRecord, event: Event, usage: dict, entries: list[dict
                                          charge=addition + 16):
                 raise RecordUnreadable("the event already holds its reservation")
             raise EventRefused("the run is no longer held")
-        if not record.append(event):
-            raise OSError
+        try:
+            if not record.append(event):
+                raise OSError
+        except _SessionHintUnreadable:
+            # The hint failed before the ledger append. Withdraw only this reservation from current state;
+            # other append failures keep their existing unknown-outcome/gap rules.
+            if not _withdraw_reservation(record, event, previous_state, previous_usage, existed=existed,
+                                         charge=addition + 16):
+                raise RecordUnreadable("the event already holds its reservation") from None
+            raise
     usage.update(updated)
     entries.append({})
     return event

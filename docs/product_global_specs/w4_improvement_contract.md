@@ -156,10 +156,15 @@ withdrawal and publication; only a brand-new session starts a clock.
 Task/run deletion, expiry and project deletion remove the state file and any legacy peers. Whole-session removal
 deletes obsolete legacy peers before the state file, so a blocked peer cannot expose an older pair after partial
 deletion. Removal never restores deleted bytes. No leftover temp or obsolete journal can rewind a session or undo
-partial deletion. Before every ledger append taking a session position, the record writer writes a session/run
-locator hint, including approved, declined, missing and invalid approvals. These hints carry no event authority:
+partial deletion. Before every ledger append taking a session position, the record writer ensures a session/run
+locator hint is written, including approved, declined, missing and invalid approvals. These hints carry no event authority:
 malformed, foreign or unrelated hints cannot establish a position, and a chain without a matching session event
-supplies no evidence. An approval
+supplies no evidence. An unreadable hint or failed hint-directory listing is unknown with
+`G6_E_WORKFLOW_RECORD_UNREADABLE` (`missing` / `record_unreadable` for typed writes): the next writer takes no
+position, appends nothing and publishes no state. Only lstat ENOENT/ENOTDIR proves a hint name or directory absent;
+links and non-regular names are unknown. Identical hint bytes require no replacement. A refused hint write before
+the ledger append withdraws only its own ordinary reservation from current state, leaving no sequence gap.
+An approval
 may reach the ledger before state publication; a later typed writer advances from checked approval events in
 its held run set, never from recovery files. A reader blocking publication on Windows leaves the old state whole
 and reports unknown; the ledger event preserves the approval for a later writer.

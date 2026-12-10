@@ -14,6 +14,7 @@ its kind and the id its origin gave it, so a retried call is one event.
 """
 from __future__ import annotations
 
+import errno
 import math
 import os
 import re
@@ -77,6 +78,10 @@ class _EventIdConflict(EventRefused):
     """An approval identity cannot stand for different event bytes."""
 
     code = "G6_E_WORKFLOW_EVENT_ID_CONFLICT"
+
+
+class _SessionHintUnreadable(RecordUnreadable):
+    """The locator failed before the event append; an ordinary reservation may be withdrawn."""
 
 
 def _check_approval_receipt(kind: str, data: Mapping) -> None:
@@ -390,21 +395,41 @@ class ProjectRecord:
 
         folder = state_path("improvement", "record_approvals")
         try:
-            paths = tuple(folder.glob("*.json"))
+            named = os.lstat(folder)
+        except OSError as failure:
+            if failure.errno in (errno.ENOENT, errno.ENOTDIR):
+                return ()
+            raise RecordUnreadable("the session locator directory cannot be stated") from None
+        if (not stat.S_ISDIR(named.st_mode)
+                or getattr(named, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+            raise RecordUnreadable("the session locator directory is not a directory")
+        try:
+            # glob can suppress listing errors: an unreadable directory is never an empty inventory.
+            paths = tuple(path for path in folder.iterdir() if path.name.endswith(".json"))
         except OSError:
-            return ()
+            raise RecordUnreadable("the session locator directory cannot be read") from None
         found = set()
         for path in paths:
             try:
+                os.lstat(path)
+            except OSError as failure:
+                if failure.errno in (errno.ENOENT, errno.ENOTDIR):
+                    continue
+                raise RecordUnreadable("a session locator cannot be stated") from None
+            try:
                 if plain_file(path).st_size > 4 * 1024 * 1024:
                     continue
-                stored = json_value(path.read_bytes())
+                content = path.read_bytes()
+            except (OSError, ValueError, RecursionError, MemoryError):
+                raise RecordUnreadable("a session locator cannot be read") from None
+            try:
+                stored = json_value(content)
                 locator = stored.get("projects", {}).get(self.project, {})
                 if (locator.get("session") == session_id and locator.get("project") == self.project
                         and isinstance(locator.get("task"), str) and _HEX64.fullmatch(locator["task"])
                         and isinstance(locator.get("run"), str) and _HEX32.fullmatch(locator["run"])):
                     found.add((locator["task"], locator["run"]))
-            except (OSError, ValueError, TypeError, AttributeError, RecursionError, MemoryError):
+            except (ValueError, TypeError, AttributeError, RecursionError, MemoryError):
                 continue
         return tuple(sorted(found))
 
@@ -584,8 +609,21 @@ def _write_session_hint(chain: Chain, event: Event) -> None:
     session = event.data["session_id"]
     name = "session-" + digest(["workflow.session_run", event.project, session, event.task, event.run]) + ".json"
     locator = dict(project=event.project, session=session, task=event.task, run=event.run)
-    write_whole(state_path("improvement", "record_approvals", name),
-                canonical({"projects": {event.project: locator}}))
+    path = state_path("improvement", "record_approvals", name)
+    text = canonical({"projects": {event.project: locator}})
+    try:
+        try:
+            os.lstat(path)
+        except OSError as failure:
+            if failure.errno not in (errno.ENOENT, errno.ENOTDIR):
+                raise
+        else:
+            plain_file(path)
+            if path.read_bytes() == text.encode("utf-8"):
+                return  # A reader need not release an identical hint for replacement.
+        write_whole(path, text)
+    except (OSError, ValueError, RecursionError, MemoryError):
+        raise _SessionHintUnreadable("the session locator could not be written") from None
 
 
 __all__ = ["ANNOTATION_KINDS", "ApprovalExists", "CODE", "Event", "EventRefused", "ORIGINS", "PROVENANCE", "ProjectRecord",
