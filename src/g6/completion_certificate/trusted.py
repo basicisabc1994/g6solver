@@ -22,6 +22,15 @@ LAYOUT = "G6_E_CERTIFICATE_LAYOUT"
 OUTPUT = "G6_E_LEAN_OUTPUT_UNRECOGNISED"
 ELAB = "G6_E_LEAN_ELABORATION_FAILED"
 DETAIL_CAP = 400
+RAW_DETAIL_CAP = 65_536
+PATH_WITHHELD = "G6_E_DIAGNOSTIC_PATH_WITHHELD"
+WITHHELD_FIELD = f"[{PATH_WITHHELD}] [withheld: local path G6 could not mask exactly]"
+_G6_CODE = re.compile(r"G6_E_[A-Z0-9_]+")
+_POSITION = re.compile(r"^[^\r\n]+?:[0-9]+:[0-9]+:[ \t]*", re.MULTILINE)
+_PATH_CONTINUATION = re.compile(r'''\s+([^\s`"'()\[\]{},;=<>]+)''')
+_ROOTED_PATH = re.compile(
+    r"[A-Za-z]:[^\s]|\\\\|(?i:file://|/(?:users|home)\b|%HOME[^%\r\n]*%|%USERPROFILE%|\\Users\\)"
+    r"|~|(?<![\w./\\-])[/\\][^\s/\\]+[/\\](?=[^\s/\\])")
 Execute = Callable[[str, list[str], str | None], tuple[int, str]]
 _TOKENS = re.compile(r"_root_\.[A-Za-z_][A-Za-z0-9_'.]*|[A-Za-z_][A-Za-z0-9_'.]*|\.[A-Za-z_][A-Za-z0-9_']*|"
                      r"[0-9]+|->|[∀→∧∨≤=+*/<(),:-]")
@@ -30,9 +39,13 @@ _OPS = {"→": 1, "->": 1, "∨": 2, "∧": 3, "=": 4, "≤": 4, "<": 4,
 
 
 def _mask_paths(value: str) -> str:
+    # Bound work before tokenisation, on whole raw characters. The investigator's
+    # _withhold_rooted_paths uses a narrower, root-dependent grammar and no reason
+    # code; this boundary must also reject drive-relative/home forms anywhere.
+    value = value[:RAW_DETAIL_CAP]
     # A Lean position field is structural: EVERYTHING before :line:column:
     # on each physical line belongs to the file name, including spaces.
-    value = re.sub(r"^[^\r\n]+?:[0-9]+:[0-9]+:[ \t]*", "<path>: ", value, flags=re.MULTILINE)
+    value = _POSITION.sub(lambda m: m.group() if _G6_CODE.search(m.group()) else "<path>: ", value)
     # The runner quotes the entire setting as JSON, including embedded escapes.
     # Its value is private even when it names a relative program rather than
     # an absolute path. Consume the structural value before generic tokens.
@@ -44,19 +57,33 @@ def _mask_paths(value: str) -> str:
                 or (token.startswith("/") and len([p for p in token.split("/") if p]) >= 2)
                 or (token.startswith("~") and (token == "~" or "/" in token or "\\" in token)))
 
+    withheld = False
+
     def mask(match: re.Match) -> str:
+        nonlocal withheld
         quoted, content = match.group(1, 2)
         token = content if quoted else match.group()
         if absolute(token):
+            # A following component can belong to an unquoted, space-bearing
+            # path. Leave its root for the fail-closed pass rather than mask a
+            # guessed prefix and expose the remaining private components.
+            continuation = _PATH_CONTINUATION.match(value, match.end()) if not quoted else None
+            if continuation and ("/" in continuation[1] or "\\" in continuation[1]):
+                return token
             return quoted + "<path>" + quoted if quoted else "<path>"
-        return quoted + _mask_paths(content) + quoted if quoted else token
+        if quoted:
+            inner = _mask_paths(content)
+            withheld |= inner == WITHHELD_FIELD
+            return quoted + inner + quoted
+        return token
 
     # Quotes delimit one token. A Windows path's internal backslash-separated
     # folders can contain spaces even when the backend did not quote the path.
     # Keep following prose outside the final (whitespace-delimited) component.
-    return re.sub(r'''([`"'])([^\r\n]*?)\1|'''
-                  r'''[A-Za-z]:\\(?:[^\\\r\n`"'()\[\]{},;=<>]*\\)*[^\s\\`"'()\[\]{},;=<>]*|'''
-                  r'''[^\s`"'()\[\]{},;=<>]+''', mask, value)
+    masked = re.sub(r'''([`"'])([^\r\n]*?)\1|'''
+                    r'''[A-Za-z]:\\(?:[^\\\r\n`"'()\[\]{},;=<>]*\\)*[^\s\\`"'()\[\]{},;=<>]*|'''
+                    r'''[^\s`"'()\[\]{},;=<>]+''', mask, value)
+    return WITHHELD_FIELD if withheld or _ROOTED_PATH.search(masked) else masked
 
 
 def _escape_detail(value: str, budget: int, *, mask_paths: bool = True) -> str:
@@ -84,8 +111,8 @@ def format_detail(stage: str, identifier: str, message: str, *, mask_paths: bool
 
     # Lean's text diagnostics start with file:line:column:. Remove that field
     # by its message structure, even when the file is a relative name.
-    position = re.match(r"^[^\r\n]+?:[0-9]+:[0-9]+:[ \t]*", message) if mask_paths else None
-    if position:
+    position = _POSITION.match(message) if mask_paths else None
+    if position and not _G6_CODE.search(position.group()):
         message = message[position.end():]
     identifier = _mask_paths(identifier).rsplit(".", 1)[-1]
     ident = escape(identifier, DETAIL_CAP // 4)
@@ -101,7 +128,7 @@ def runner_detail(refusal: Refusal) -> str:
         # The runner has already escaped each character without splitting units.
         # Decode once before adding context, so the final pass escapes only once.
         message = json.loads('"' + message + '"')
-        return format_detail("runner", "boundary", message, mask_paths=True)
+        return format_detail("runner", "boundary", message, mask_paths=False)
     return format_detail("runner", "boundary", refusal.reason)
 
 

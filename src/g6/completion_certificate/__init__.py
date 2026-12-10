@@ -13,4 +13,5 @@ __g6_refusals__ = {
     "G6_E_CERTIFICATE_LAYOUT": "none",
     "G6_E_CERTIFICATE_MALFORMED": "none",
     "G6_E_CERTIFICATE_STRENGTH": "none",
+    "G6_E_DIAGNOSTIC_PATH_WITHHELD": "none",
 }

@@ -202,6 +202,27 @@ def test_an_undeclared_code_resolves_to_the_person() -> None:
     assert found.fix_by == "person" and not found.declared
 
 
+def test_diagnostic_path_withheld_is_declared_and_has_no_automatic_remedy() -> None:
+    from g6.core import refusals, selector
+    from g6.skills import corpus
+
+    code = "G6_E_DIAGNOSTIC_PATH_WITHHELD"
+    package = refusals.package_declarations()["completion_certificate"][code]
+    cached = corpus.load()["refusals"]["completion_certificate"][code]
+    assert cached == [package.fix_by, package.words, package.setup]
+    assert package.fix_by == "none"
+    assert code not in refusals.LAYERS
+    assert package.owner == "component:completion_certificate"
+    for component in ("", "completion_certificate"):
+        found = refusals.resolve(code, component=component)
+        assert found.declared and found.fix_by == "none"
+        assert found.owner == package.owner
+    unrelated = refusals.resolve(code, component="lean")
+    assert not unrelated.declared and unrelated.fix_by == "person"
+    remedy = selector.remedy_for(code)
+    assert remedy["fix_by"] == "none" and remedy["tell_person"] and remedy["call"] is None
+
+
 def test_a_named_component_never_borrows_another_components_declaration() -> None:
     from g6.core import refusals
 
