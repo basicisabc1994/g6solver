@@ -64,7 +64,12 @@ def test_session_existence_uses_lstat_and_never_publishes_unknown(monkeypatch, o
 
     def attempt():
         if operation == "append":
-            tw._append(held, replace(own, kind="candidate_approval"), dict(usage), [])
+            # LEAD NOTE 2026-12-10 (w4c fu4 r2c step 2, ruling P2): input only. A candidate_approval with hook data
+            # fails typed construction before _append is called; valid approval data reaches the session-name probe.
+            # The outcome asserts are unchanged.
+            approval = replace(own, kind="candidate_approval", data={
+                **sample("candidate_approval"), "session_id": SESSION, "seq": 1, "approval_sha256": "c" * 64})
+            tw._append(held, approval, dict(usage), [])
         else:
             assert tw._withdraw_reservation(held, own, state, usage)
 

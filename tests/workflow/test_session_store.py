@@ -2173,6 +2173,18 @@ def test_rl_h_withdrawal_removes_new_reservation_and_preserves_prior_positions(d
         assert kept["index"]["next_seq"] == 7
         assert kept["accounting"]["event_count"] == 7
         assert kept["index"]["current_task"] == OTHER_TASK
+    elif previous:
+        # LEAD NOTE 2026-12-10 (w4c fu4 r2c step 2, ruling P1): a withdrawal removes ONLY this reservation from the
+        # current state. The session existed with seven prior positions and OTHER_TASK's binding; removing the run
+        # files during project deletion does not authorize erasing them (was: the state file is gone). The new
+        # reservation is gone, the prior positions and binding survive, and no absent run stays listed.
+        kept = json.loads(d.files[str(state)])
+        assert kept["index"]["next_seq"] == 7
+        assert kept["index"]["current_task"] == OTHER_TASK
+        assert kept["accounting"]["event_count"] == 7
+        assert kept["accounting"]["new_bytes"] == accounting()["new_bytes"]
+        assert kept["accounting"]["runs"] == []
+        assert str(d.index) not in d.files and str(d.usage) not in d.files
     else:
         assert str(state) not in d.files
         assert str(d.index) not in d.files and str(d.usage) not in d.files
