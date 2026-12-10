@@ -216,6 +216,13 @@ def test_real_missing_folder_is_clean_before_home_exists(home, dead_owner):
     assert_verdict(doctor(), 0)
 
 
+# Lead note (review 4 R4-1, ruled a release limit): strict xfail until the sweep stops reading winerror 3 as peer absence.
+@pytest.mark.xfail(
+    strict=True,
+    raises=AssertionError,
+    reason="a dead research run on a drive that vanishes mid-sweep can be counted removed by a peer; "
+    "doctor may say clean until the volume returns",
+)
 def test_real_vanished_drive_is_not_peer_absence(home, dead_owner, monkeypatch):
     """The OS itself reports a vanished drive letter (removed media, detached VHD, deleted SUBST) as winerror 3.
 
