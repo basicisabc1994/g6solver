@@ -7,12 +7,9 @@ Only the OS confinement boundary is doubled; both paths execute the production b
 """
 from __future__ import annotations
 
-import json
-from pathlib import Path
 import subprocess
 import sys
 import textwrap
-from xml.etree import ElementTree as ET
 
 import pytest
 
