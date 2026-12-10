@@ -113,4 +113,11 @@ def test_junction_folder_alias_keeps_one_durable_lineage(monkeypatch, setup, tmp
     reply = call(monkeypatch, server, 'describe_domain', {'name': 'toy'})
     warn(reply)
     assert reply['n_records'] == 41, reply
-    assert len(server._library._saved_generations) == 1
+    # LEAD NOTE 2026-12-10 (expose-inert-fu4, EX3R3-1: evidence is keyed by the named spelling, so the real
+    # path and the junction are two keys). The intent "one durable lineage" stays: exactly one key per named
+    # spelling, all carrying the same generation and digest, so one distinct lineage.
+    library = server._library
+    keys = {library._state_key(str(path)), library._state_key(str(via_alias))}
+    assert len(keys) == 2 and set(library._saved_generations) == keys, library._saved_generations
+    assert len({library._saved_generations[key] for key in keys}) == 1, library._saved_generations
+    assert len({library._saved_digests.get(key) for key in keys}) == 1, library._saved_digests
