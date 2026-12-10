@@ -369,6 +369,10 @@ def _in_place(params: dict, venture: str | None) -> dict:
     if not isinstance(tests, list) or not tests:
         return _refused(repo_tests.SAID["no_tests"])
     try:
+        for nodeid in tests:
+            problem = truth._test_selection_error(nodeid)
+            if problem:
+                raise ValueError(problem)
         source = _repo(params.get("repo"), venture)
     except ValueError as exc:
         return _refused(str(exc))
@@ -461,6 +465,9 @@ def _tests(tests: Any) -> list[str]:
     if not isinstance(tests, list) or not tests:
         raise ValueError("name at least one test to run ('<file>::<test>')")
     for nodeid in tests:
+        problem = truth._test_selection_error(nodeid)
+        if problem:
+            raise ValueError(problem)
         if not isinstance(nodeid, str) or "::" not in nodeid:
             raise ValueError(f"a test is '<file>::<test>', got {nodeid!r}")
         _inside(nodeid.split("::")[0])
@@ -635,7 +642,9 @@ class _ReplaySource(Path):
 
 
 def _refuse_device_path(path: Path) -> None:
-    """Refuse the shared storage/research device inventory before any ordinary open, on every platform."""
+    """Refuse Windows reserved device stems before any ordinary open on Windows."""
+    if os.name != "nt":
+        return
     for part in path.parts:
         stem = part.rstrip(" .").split(".", 1)[0].rstrip(" ").lower()
         # Windows also reserves the superscript spellings of these device digits.

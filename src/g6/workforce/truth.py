@@ -321,6 +321,14 @@ def recorded(report: dict | None) -> dict | None:
     return out
 
 
+def _test_selection_error(nodeid: str) -> str:
+    """A test selection is a literal path plus optional node suffix, never a pytest option or path glob."""
+    if (not isinstance(nodeid, str) or nodeid.startswith("-")
+            or any(char in nodeid.partition("::")[0] for char in "[]*?")):
+        return "G6_E_INPUT_VALIDATION: A test selection must be literal, without a leading '-' or path glob."
+    return ""
+
+
 def run_isolated(nodeid: str, repo: Path, timeout: float | None = None) -> bool:
     """One test node of code G6 did not write (the workforce's test bench): ``python -I`` (no PYTHONPATH, user
     site or current directory on the path), the real pytest imported before the repository joins the path, an
@@ -338,6 +346,11 @@ def run_isolated(nodeid: str, repo: Path, timeout: float | None = None) -> bool:
     process with the recorder, so code aimed at the recorder itself is not excluded.
     ``timeout``: a shorter limit than ``TIMEOUT_S`` (a learning round's replay of one probe, R3 review C1)."""
     LAST_RUN.clear()
+    problem = _test_selection_error(nodeid)
+    if problem:
+        LAST_RUN.update(nodeid=nodeid, rc=None, started=False, timed_out=False, tally=None, stdout="", stderr=problem,
+                        refused=problem)
+        return False
     # as the operating system names it, so --rootdir and --confcutdir name the folder the child starts in (macOS reaches
     # every temp folder through a link, /var to /private/var)
     repo = Path(repo).resolve()
@@ -360,9 +373,9 @@ def run_isolated(nodeid: str, repo: Path, timeout: float | None = None) -> bool:
             return False
         if confined.backend is not None:
             env["TMPDIR"] = _own_temp(config_dir)
-        cmd = [python, "-I", "-c", _ISOLATED_BOOT, str(repo), str(result), nodeid, "-q", "-p",
+        cmd = [python, "-I", "-c", _ISOLATED_BOOT, str(repo), str(result), "-q", "-p",
                "no:cacheprovider", *no_null_device(config_dir), "--rootdir", str(repo), f"--confcutdir={repo}", "-c",
-               str(config), "--import-mode=prepend"]
+               str(config), "--import-mode=prepend", "--", nodeid]
         try:
             proc = _run_owned(cmd, repo, env, limit, confined)
         except component_process.ExecutionInterrupted as exc:

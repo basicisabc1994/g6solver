@@ -4124,6 +4124,12 @@ def _test_id(repo: Path, test: str, what: str = "test") -> str:
     """A test (or, ``what``, a module) as pytest, which opens it, is given it: a file git listed (``GitName``) as the system
     is given it (``_on_disk``), its shape judged on the name and inside by ``_within``, the one containment rule (repair 3,
     item 3); a caller's id as ``inside`` accepts it."""
+    if what == "test":
+        from g6.workforce.truth import _test_selection_error
+
+        problem = _test_selection_error(test)
+        if problem:
+            raise RepoRefused("G6_E_INPUT_VALIDATION", problem)
     if not isinstance(test, GitName):
         return inside(repo, test, what)
     problem = shape_problem(test, what)
@@ -4256,12 +4262,13 @@ def _run(repo: Path, tests: list[str], *, roots: tuple[str, ...], timeout_s: int
         cmd = [python, "-I", "-B", "-X", "utf8", "-c", _COLLECTION_BOOT if collect_only else _BOOT,
                json.dumps(entries), "1" if network else "0",
                target, source, str(counted), str(variables), str(own / "loaded.json"), str(LOADED_LIMIT),
-               *([str(repo)] if collect_only else []), *ids, "-q",
+               *([str(repo)] if collect_only else []), "-q",
                "-p", "no:cacheprovider",
                f"--junitxml={report}", *own_config, f"--log-file={own / 'pytest.log'}",
                "--log-file-level=100"]
         if collect_only:
             cmd.append("--collect-only")
+        cmd.extend(["--", *ids])
         mine = confine.owned(repo)
         reads = confine.interpreter_paths(python)
         environment = tuple(path for path in _environment_of(python) if not any(

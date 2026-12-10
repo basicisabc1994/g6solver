@@ -251,11 +251,9 @@ def execution(repo: str) -> dict:
     def work() -> dict:
         wf = api.bind()
         root = repo_tests.checked_repo(repo)
-        head = repo_tests._git(root, "rev-parse", "HEAD").decode().strip()
-        # An existing mission replays its frozen snapshot plus the submitted bytes, even after a commit.
-        # A fresh checkout may translate newlines; its digest cannot grant that different replay tree.
-        if (_changed(repo_tests.change(root, "HEAD"))
-                or any(standard["baseline_revision"] != head for _, standard in _open_coding(wf, _name(root)))):
+        # Committed changes belong to a fresh mission at HEAD. An older open
+        # mission's baseline alone must never turn create into a patch grant.
+        if _changed(repo_tests.change(root, "HEAD")):
             terms = _patch_execution(wf, root)["terms"]
             question = [f"Folder: {repo}", *terms["lines"], IN_PLACE, NAME]
             # The existing tool carries this internal value straight to create.
