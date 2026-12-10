@@ -256,9 +256,10 @@ def _withdraw_reservation(record: ProjectRecord, event: Event, state: dict, usag
             seq = event.data["seq"]
             reserved = current["next_seq"] > seq
             next_seq = current["next_seq"] - int(reserved and current["next_seq"] == seq + 1)
+            # Every current locator needs a present run. An older absent locator must not
+            # keep a brand-new reservation alive or stand in for retained event evidence.
             runs = [pair for pair in accounting["runs"]
-                    if pair != [event.task, int(event.run, 16)] or
-                    _ordinary_stat(record.run_chain(pair[0], f"{pair[1]:032x}").path) is not None]
+                    if _ordinary_stat(record.run_chain(pair[0], f"{pair[1]:032x}").path) is not None]
             updated = {**accounting, "runs": runs, "event_count": accounting["event_count"] - int(reserved),
                        "new_bytes": accounting["new_bytes"] - (charge if reserved else 0)}
             if updated["event_count"] < 0 or updated["new_bytes"] < 0:
@@ -271,11 +272,8 @@ def _withdraw_reservation(record: ProjectRecord, event: Event, state: dict, usag
                 except OSError as failure:
                     if failure.errno not in (errno.ENOENT, errno.ENOTDIR):
                         raise RecordUnreadable("the current task cannot be stated") from None
-                    tasks = {pair[0] for pair in runs}
-                    if not tasks:
-                        candidates = [(task, run) for task, run in usage["runs"] if task != event.task]
-                    if tasks:
-                        current = {**current, "current_task": sorted(tasks)[0]}
+                    candidates = sorted({(task, run) for task, run in [*runs, *usage["runs"]]
+                                         if task != event.task})
                 else:
                     if (not stat.S_ISDIR(task_info.st_mode)
                             or getattr(task_info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
