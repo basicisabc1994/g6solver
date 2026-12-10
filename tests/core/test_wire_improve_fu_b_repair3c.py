@@ -112,6 +112,7 @@ def test_g6_help_deep_output_refusal_is_normal_envelope(tmp_path, monkeypatch):
 
 def test_g6_help_ordinary_reply_keeps_help_text(tmp_path, monkeypatch):
     from g6.core import discovery
+    from g6.core.agent_guidance import text_for_agent
     from g6.mcp.workflow import HELP as workflow_help
 
     server = full_server(tmp_path, monkeypatch)
@@ -122,7 +123,11 @@ def test_g6_help_ordinary_reply_keeps_help_text(tmp_path, monkeypatch):
 
     result = asyncio.run(call())
     assert not result.is_error, result.content
-    expected = discovery.HELP + " " + workflow_help
+    # Lead note 2026-12-10: the wire surface masks setting names in agent-facing
+    # text (ruled wire policy), so the ordinary reply is the masked help text.
+    expected = text_for_agent(discovery.HELP + " " + workflow_help)
+    assert expected.startswith("What to do next: call g6_select")
+    assert "Build agents from parts you can check" in expected
     assert len(result.content) == 1
     assert result.content[0].text == expected
     assert result.structured_content == {"result": expected}
