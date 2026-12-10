@@ -57,7 +57,9 @@ def test_corrupt_durable_successor_tighten_is_complete_refusal(monkeypatch, setu
     live_generation = server._library._generation
     for _ in range(2):
         reply = call(monkeypatch, server, "tighten_abstraction", {"entry_id": original["entry_id"], "budget": 20})
-        blocked(reply, "tighten_abstraction")
+        # LEAD NOTE 2026-12-10 (expose-fu3 R2-4): the scenario names its corrupt cause; the helper no longer reads the reply text.
+        blocked(reply, "tighten_abstraction", cause={
+            "bad-generation": "invalid saved library generation", "missing-library": "Saved library missing"}.get(damage))
         assert reply["new_entry"] is None
         assert path.read_bytes() == damaged
         # LEAD NOTE 2026-12-09 (expose-fu2 repair 3, item B): entries never silently

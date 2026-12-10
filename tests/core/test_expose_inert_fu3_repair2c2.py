@@ -24,6 +24,8 @@ def empty_reply(reply):
 
 @pytest.mark.parametrize("operation,args", OPERATIONS)
 def test_startup_missing_library_serves_empty_normally(monkeypatch, setup, tmp_path, operation, args):
+    # LEAD NOTE 2026-12-10 (expose-fu3 r3, one evidence rule): the fixture really saved this state file (generation,
+    # entries) before its library was removed, so startup is LIBRARY_CORRUPT; the true first run is the fresh_home node.
     from g6.abstraction import Library
 
     server, original, _ = setup
@@ -40,27 +42,16 @@ def test_startup_missing_library_serves_empty_normally(monkeypatch, setup, tmp_p
     def transport():
         reached.append(True)
         for _ in range(2):
-            empty_reply(call(monkeypatch, server, "leaderboard", {}))
             arguments = read_args(operation, args, original["entry_id"])
             if operation == "tighten_abstraction":
                 arguments["entry_id"] = original["entry_id"]
-            reply = call(monkeypatch, server, operation, arguments)
-            assert reply.get("warning_card", {}).get("code") != "G6_E_LIBRARY_CORRUPT", reply
-            assert "Saved library missing" not in json.dumps(reply), reply
-            if operation in {"leaderboard", "describe_domain"}:
-                assert "error" not in reply, reply
-                if operation == "leaderboard":
-                    empty_reply(reply)
-                else:
-                    assert reply["name"] == "toy" and reply["n_records"] == 40, reply
-            else:
-                # Entry-dependent tools retain the ordinary absent-entry refusal.
-                blocked(reply, operation)
-                assert "no library entry" in reply["error"], reply
+            for name, sent in (("leaderboard", {}), (operation, arguments)):
+                reply = call(monkeypatch, server, name, sent)
+                blocked(reply, name, cause="Saved library missing")
+                assert reply["error"] == "ValueError: Saved library missing", reply
             assert not server._library.entries
-            assert server._library._disk_error is None
+            assert server._library._disk_error is not None
             assert path.read_bytes() == saved
-
     monkeypatch.setattr(server.mcp, "run", transport)
     server.main()
     assert reached == [True]
@@ -140,19 +131,17 @@ def test_empty_startup_then_save_confirms_library(monkeypatch, tmp_path):
     monkeypatch.setattr(server, "_domains", server._LiveDomains())
     reached = []
 
+    # LEAD NOTE 2026-12-10 (expose-fu3 r3, one evidence rule): intent is now "a state file with a generation but no
+    # library is corrupt". generation 3 is evidence a library existed, so startup refuses and nothing is overwritten;
+    # the true first run (no state file) is test_fresh_home_starts_lists_and_saves_through_mcp.
     def transport():
         reached.append(True)
-        empty_reply(call(monkeypatch, server, "leaderboard", {}))
-        reply = call(monkeypatch, server, "save_state", {"path": path.name})
-        assert "error" not in reply and reply["saved"] == path.name, reply
-        data = json.loads(path.read_bytes())
-        assert data["generation"] == 4 and data["library"]["entries"] == []
-        del data["library"]
-        path.write_text(json.dumps(data), encoding="utf-8")
         damaged = path.read_bytes()
         reply = call(monkeypatch, server, "leaderboard", {})
         blocked(reply, "leaderboard", cause="Saved library missing")
         assert reply["error"] == "ValueError: Saved library missing", reply
+        reply = call(monkeypatch, server, "save_state", {"path": path.name})
+        assert "error" in reply and reply.get("saved") is None, reply
         assert path.read_bytes() == damaged
 
     monkeypatch.setattr(server.mcp, "run", transport)

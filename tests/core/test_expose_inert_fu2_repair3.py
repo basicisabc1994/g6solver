@@ -197,28 +197,6 @@ def test_faults_entering_both_inner_recoveries_use_disk(monkeypatch, setup, tmp_
     equal_disk(server, path)
 
 
-# LEAD NOTE 2026-12-10 (expose-fu3): at startup a missing saved library is an empty, normal library, not a refusal
-def empty_normal_startup(reply, operation):
-    from g6.invariants import check_envelope
-    assert isinstance(reply, dict), repr(reply)
-    assert check_envelope(reply) == [], reply
-    assert all(field in reply for field in ("completion_state", "warning_card", "evidence", "request_id", "run_id"))
-    assert reply["request_id"] and reply["run_id"]
-    assert reply["verification_report"]["operation"] == operation
-    assert reply["warning_card"]["code"] != "G6_E_LIBRARY_CORRUPT", reply
-    assert "Saved library missing" not in json.dumps(reply), reply
-    if operation in {"leaderboard", "describe_domain"}:
-        assert reply["completion_state"] not in {"blocked-escalated", "verified"}, reply
-        assert "error" not in reply, reply
-        if operation == "leaderboard":
-            assert reply["leaderboard"] == [] and reply["promotable_kinds"] == [], reply
-        else:
-            assert reply["name"] == "toy" and reply["n_records"] == 40, reply
-    else:
-        # An empty library has no such entry: the ordinary absent-entry refusal, never LIBRARY_CORRUPT.
-        blocked(reply, operation)
-        assert "no library entry" in reply["error"], reply
-
 
 @pytest.mark.parametrize("damage", ["partial-json", "missing-library", "bad-generation", "bad-entry", "bad-domain"])
 def test_damaged_startup_serves_complete_refusal(monkeypatch, setup, tmp_path, damage):
@@ -242,20 +220,18 @@ def test_damaged_startup_serves_complete_refusal(monkeypatch, setup, tmp_path, d
     def transport():
         for operation, args in READ_CASES:
             reply = call(monkeypatch, server, operation, read_args(operation, args, "quarantined-entry"))
-            if damage == "missing-library":  # LEAD NOTE 2026-12-10 (expose-fu3): startup missing library is empty and normal
-                empty_normal_startup(reply, operation)
-            else:
-                blocked(reply, operation, cause="invalid saved library generation" if damage == "bad-generation" else None)
+            # LEAD NOTE 2026-12-10 (expose-fu3 r3, one evidence rule): this state file was really saved (generation,
+            # entries) and then lost its library, so startup is LIBRARY_CORRUPT; the true first run is the fresh_home node.
+            blocked(reply, operation, cause={"bad-generation": "invalid saved library generation",
+                                             "missing-library": "Saved library missing"}.get(damage))
             replies.append(reply)
 
     monkeypatch.setattr(server.mcp, "run", transport)
     server.main()
     assert replies
-    if damage == "missing-library":  # LEAD NOTE 2026-12-10 (expose-fu3): the startup leaderboard is ok and empty
-        empty_normal_startup(replies[0], "leaderboard")
-        assert server._library._disk_error is None
-    else:
-        blocked(replies[0], "leaderboard", cause="invalid saved library generation" if damage == "bad-generation" else None)
+    # LEAD NOTE 2026-12-10 (expose-fu3 r3, one evidence rule): a saved generation without its library is corrupt at startup.
+    blocked(replies[0], "leaderboard", cause={"bad-generation": "invalid saved library generation",
+                                              "missing-library": "Saved library missing"}.get(damage))
     assert path.read_bytes() == damaged
     assert not server._library.entries
 
