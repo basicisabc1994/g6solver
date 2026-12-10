@@ -381,7 +381,7 @@ class ProjectRecord:
                      and event.data.get("approval_sha256") == receipt)
 
     def session_approval_runs(self, session_id: str) -> tuple[tuple[str, str], ...]:
-        """Existing receipt locators discover an approval cut before state publication.
+        """Receipt and session/run locators discover appends cut before state publication.
 
         A locator is only a hint. The caller checks the actual chain before using any position.
         Unrelated or damaged locators do not widen this session's read scope.
@@ -566,10 +566,26 @@ class ProjectRecord:
         with chain.open() as held:
             if _written_retry(held.entries(), event):
                 return False
+            _write_session_hint(chain, event)
             try:
                 return held.append(event.kind, event.event_id, event.to_body())
             except LedgerError as refused:
                 raise EventRefused(str(refused)[:300]) from None
+
+
+def _write_session_hint(chain: Chain, event: Event) -> None:
+    """Locate every positioned append before writing it; the hint itself proves no event or position."""
+    from g6.harness.workflow._store import write_whole
+    from g6.harness.workflow.typed_schema import REGISTRY, validate
+
+    if event.kind not in REGISTRY or validate(event.kind, event.data):
+        return
+    admit(chain.path)
+    session = event.data["session_id"]
+    name = "session-" + digest(["workflow.session_run", event.project, session, event.task, event.run]) + ".json"
+    locator = dict(project=event.project, session=session, task=event.task, run=event.run)
+    write_whole(state_path("improvement", "record_approvals", name),
+                canonical({"projects": {event.project: locator}}))
 
 
 __all__ = ["ANNOTATION_KINDS", "ApprovalExists", "CODE", "Event", "EventRefused", "ORIGINS", "PROVENANCE", "ProjectRecord",

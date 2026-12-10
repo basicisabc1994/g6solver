@@ -476,6 +476,35 @@ def _session_holds(record: ProjectRecord, scope: str, ident: str) -> bool:
     return False
 
 
+def _check_session_deletion(record: ProjectRecord, scope: str, ident: str) -> None:
+    """Do not lose ownership evidence by deleting the task/run before checking damaged state.
+
+    Ledger events cannot exclude an accepted current-task binding with no event yet. No damaged
+    bytes, unrelated event or obsolete legacy copy can prove that this scope owns no session file.
+    """
+    from g6.harness.workflow.session_store import _read_state
+
+    if scope == "project":
+        return  # Whole-project removal needs no session decoding.
+    for session, path in _session_paths(record):
+        index = path.with_name(session + policy.SESSION_STATE)
+        try:
+            if _read_state(index, session) is None and path == index:
+                raise RecordUnreadable("a listed session state can no longer be read")
+            continue
+        except (OSError, RecordUnreadable, ValueError, TypeError, RecursionError, MemoryError):
+            pass
+        # Recheck damage under the gate. A busy but readable unrelated session is not a blocker.
+        gate = path.with_name(session + policy.SESSION_WRITER)
+        with _locked(gate), held(gate), _locked(index), held(index):
+            try:
+                if _read_state(index, session) is None and path == index:
+                    raise RecordUnreadable("a listed session state can no longer be read")
+                continue
+            except (OSError, RecordUnreadable, ValueError, TypeError, RecursionError, MemoryError):
+                raise _RemovalFailed(0, unreadable_scan=True) from None
+
+
 def _delete_sessions(record: ProjectRecord, scope: str, ident: str) -> int:
     """Scrub readable scope references, one session at a time, until an empty pass (at most three passes)."""
     removed = 0
@@ -501,6 +530,15 @@ def _delete_sessions(record: ProjectRecord, scope: str, ident: str) -> int:
                             affected = named = True
                             removed += _remove(paths)
                         continue
+                    # Recheck after scope removal too: damage between the preflight and this gate
+                    # must leave an unfinished receipt, never a false successful deletion.
+                    if path == index or os.path.lexists(index):
+                        from g6.harness.workflow.session_store import _read_state
+
+                        named = True
+                        if _read_state(index, session) is None:
+                            raise RecordUnreadable("a listed session state can no longer be read")
+                        named = False
                     readable = _read_session_files(record, session, index)
                     if not any(_names_scope(body, scope, ident) for _, body in readable):
                         continue
@@ -747,6 +785,7 @@ def _delete_locked(record: ProjectRecord, *, scope: str, ident: str, moment: dat
         try:
             _receipt(record, scope, ident, 0, moment, "deletion_unfinished")
             started = True
+            _check_session_deletion(record, scope, ident)
             if line_only:
                 removed += _drop_export(record, written_before=datetime.strptime(
                     unfinished_at, TIME_FORMAT).replace(tzinfo=UTC), scope=scope, ident=ident)

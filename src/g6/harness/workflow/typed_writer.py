@@ -20,7 +20,7 @@ from typing import Literal
 
 from g6.core.ledger import canonical, digest
 from g6.harness.workflow import policy, typed_schema as schema
-from g6.harness.workflow._session_locks import held
+from g6.harness.workflow._session_locks import held, session_gate
 from g6.harness.workflow._store import (OFF_CODE, RecordLockFailed, RecordOff, RecordUnreadable,
                                        _settlement_seen, _settling, admit)
 from g6.harness.workflow.record import (TIME_FORMAT, Event, EventRefused, ProjectRecord, Ref, event_id, format_time,
@@ -73,14 +73,16 @@ def _held(record: ProjectRecord, session_id: str,
         usage = load_accounting(record, session_id)
         chains = {(task, f"{run:032x}"): record.run_chain(task, f"{run:032x}").entries()
                   for task, run in usage["runs"]}
-    # A cut after the approval append can precede publication of its run identity. Discover that
+    # A cut after an append can precede publication of its run identity. Discover that
     # evidence even when the next call belongs to another run. Recovery files never supply authority.
     if record is not None and hasattr(record, "session_approval_runs"):
         for task, run in record.session_approval_runs(session_id):
             if (task, run) in chains:
                 continue
             entries = record.run_chain(task, run).entries()
-            if any(entry["kind"] == "candidate_approval"
+            if any(entry["kind"] in schema.REGISTRY
+                   and type(entry["body"]["data"].get("w_version")) is int
+                   and entry["body"]["data"]["w_version"] == 1
                    and entry["body"]["data"].get("session_id") == session_id for entry in entries):
                 chains[task, run] = entries
     for entries in chains.values():
@@ -124,6 +126,8 @@ def _append(record: ProjectRecord, event: Event, usage: dict, entries: list[dict
         existed = os.path.lexists(index) or any(os.path.lexists(p) for p in (
             index.with_name(event.data["session_id"] + policy.SESSION_SUFFIX),
             index.with_name(event.data["session_id"] + policy.SESSION_ACCOUNTING)))
+    updated["runs"] = [list(pair) for pair in sorted(
+        {tuple(pair) for pair in previous_usage["runs"]} | {tuple(pair) for pair in updated["runs"]})]
     if event.kind == "candidate_approval":
         # No disk reservation to withdraw: only strict checked absence may discard the in-memory proposal.
         # Admission precedes the append. Even a later switch-off must retain a stored/unknown position.
@@ -155,11 +159,12 @@ def _append(record: ProjectRecord, event: Event, usage: dict, entries: list[dict
     else:
         options = {"minimum": event.data["seq"]} if event.data["seq"] > previous_state["next_seq"] else {}
         seq = reserve_sequence(record, event.data["session_id"], event.task, accounting=updated, **options)
+        event = dataclasses.replace(event, data={**event.data, "seq": seq})
         if _ordinary_stat(record.run_chain(event.task, event.run).path) is None:
-            if not _withdraw_reservation(record, event, previous_state, previous_usage, existed=existed):
+            if not _withdraw_reservation(record, event, previous_state, previous_usage, existed=existed,
+                                         charge=addition + 16):
                 raise RecordUnreadable("the event already holds its reservation")
             raise EventRefused("the run is no longer held")
-        event = dataclasses.replace(event, data={**event.data, "seq": seq})
         if not record.append(event):
             raise OSError
     usage.update(updated)
@@ -186,45 +191,78 @@ def _require_approval_absent(record: ProjectRecord, event: Event) -> None:
 
 
 def _ordinary_stat(path):
-    """Only ENOENT/ENOTDIR prove absence; Path.exists() can hide other stat errors."""
+    """Only lstat ENOENT/ENOTDIR prove absence of the name, never a missing link target."""
     try:
-        return os.stat(path)
+        named = os.lstat(path)
     except OSError as failure:
         if failure.errno in (errno.ENOENT, errno.ENOTDIR):
             return None
         raise RecordUnreadable("the reserved run cannot be stated") from None
+    if (not stat.S_ISREG(named.st_mode) or getattr(named, "st_nlink", 1) > 1
+            or getattr(named, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+        raise RecordUnreadable("the reserved run is not a regular file")
+    try:
+        current = os.stat(path)
+    except OSError:
+        raise RecordUnreadable("the reserved run can no longer be stated") from None
+    if (not stat.S_ISREG(current.st_mode) or getattr(current, "st_nlink", 1) > 1
+            or getattr(current, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+        raise RecordUnreadable("the reserved run is not a regular file")
+    return current
 
 
 def _withdraw_reservation(record: ProjectRecord, event: Event, state: dict, usage: dict, *,
-                          existed: bool = True) -> bool:
+                          existed: bool = True, charge: int = 0) -> bool:
     """Under the writer gate, withdraw only on proven absence; unknown reads retain every position."""
     from g6.harness.workflow.lifecycle import _remove
 
-    chain = record.run_chain(event.task, event.run)
-    if _ordinary_stat(chain.path) is not None:
-        # Positive stat must remain a required read: disappearance during open is unknown, not an empty chain.
-        token = _settling.set(True)
-        seen_token = _settlement_seen.set({chain.path})
-        try:
-            with chain.open(write=False) as opened:
-                if any(entry["id"] == event.event_id for entry in opened.entries()):
-                    return False
-        finally:
-            _settlement_seen.reset(seen_token)
-            _settling.reset(token)
     session = event.data["session_id"]
     index = session_path(record, session)
-    runs = [pair for pair in usage["runs"]
-            if _ordinary_stat(record.run_chain(pair[0], f"{pair[1]:032x}").path) is not None]
-    task_info = _ordinary_stat(record.root / "tasks" / state["current_task"]) if not runs else None
-    with _locked(index), held(index):
-        if not existed or not runs and (task_info is None or not stat.S_ISDIR(task_info.st_mode)):
-            _remove([index, index.with_name(index.name + policy.PART)])
-            return True
-        tasks = sorted({pair[0] for pair in runs})
-        current = state["current_task"]
-        write_state(index, {**state, "current_task": current if not tasks or current in tasks else tasks[0]},
-                    {**usage, "runs": runs})
+    with session_gate(index, session=session, locker=_locked):
+        chain = record.run_chain(event.task, event.run)
+        if _ordinary_stat(chain.path) is not None:
+            # A positive observation followed by disappearance is unknown, never an empty chain.
+            token = _settling.set(True)
+            seen_token = _settlement_seen.set({chain.path})
+            try:
+                with chain.open(write=False) as opened:
+                    if any(entry["id"] == event.event_id for entry in opened.entries()):
+                        return False
+            finally:
+                _settlement_seen.reset(seen_token)
+                _settling.reset(token)
+        with _locked(index), held(index):
+            # The old arguments describe the caller's reservation, never the publication to restore.
+            if not any(os.path.lexists(path) for path in (
+                    index, index.with_name(session + policy.SESSION_SUFFIX),
+                    index.with_name(session + policy.SESSION_ACCOUNTING))):
+                return True  # Deletion already removed it; withdrawal must never recreate it.
+            current = load_session(record, session, event.task)
+            accounting = load_accounting(record, session)
+            seq = event.data["seq"]
+            reserved = current["next_seq"] > seq
+            next_seq = current["next_seq"] - int(reserved and current["next_seq"] == seq + 1)
+            runs = [pair for pair in accounting["runs"]
+                    if pair != [event.task, int(event.run, 16)] or
+                    _ordinary_stat(record.run_chain(pair[0], f"{pair[1]:032x}").path) is not None]
+            updated = {**accounting, "runs": runs, "event_count": accounting["event_count"] - int(reserved),
+                       "new_bytes": accounting["new_bytes"] - (charge if reserved else 0)}
+            if updated["event_count"] < 0 or updated["new_bytes"] < 0:
+                raise RecordUnreadable("the reservation charge cannot be established")
+            # A removed task may be replaced by a retained run's task; a later accepted binding wins.
+            if current["current_task"] == event.task and runs:
+                try:
+                    os.stat(record.root / "tasks" / event.task)
+                except OSError as failure:
+                    if failure.errno not in (errno.ENOENT, errno.ENOTDIR):
+                        raise RecordUnreadable("the current task cannot be stated") from None
+                    current = {**current, "current_task": sorted(pair[0] for pair in runs)[0]}
+            # Only an otherwise empty newly-created session may disappear. Later bindings/closure survive.
+            if (not existed and not next_seq and not runs and not current["closed"]
+                    and current["current_task"] == event.task):
+                _remove([index, index.with_name(index.name + policy.PART)])
+                return True
+            write_state(index, {**current, "next_seq": next_seq}, updated)
     return True
 
 
@@ -369,6 +407,7 @@ def append_typed(record: ProjectRecord, task: str, run: str, kind: str, *, sessi
             # An index ahead of accounting names reserved positions without events, never a dead session.
             usage["event_count"] = max(usage["event_count"], state["next_seq"], len(events))
             usage["new_bytes"] = max(usage["new_bytes"], actual_bytes)
+            runs |= {(e.task, e.run) for e in events}
             usage["runs"] = [[t, int(r, 16)] for t, r in sorted(runs)]
             size = usage["new_bytes"]
             if state["closed"] or any(e.kind == "session_close" for e in events):

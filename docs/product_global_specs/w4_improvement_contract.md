@@ -117,7 +117,8 @@ when re-statted after that scan, and hold no approved event is voided and atomic
 with the current caller's destination before any new event write.
 The strict absence check (successful parent listing plus lstat) is confined to approval settlement and
 failed-approval withdrawal scans;
-ordinary workflow store and session operations retain their existing absence and error behavior.
+ordinary workflow store and session operations retain their existing absence and error behavior except for the
+ordinary reservation withdrawal rule below.
 Within settlement, a file seen present and later missing is an unknown concurrent change, never empty history;
 approval refuses without changing the pending journal or consuming its receipt, and releases its mutex for retry.
 The raw record writer validates an explicitly supplied approval receipt as a non-empty SHA-256 string before
@@ -151,10 +152,22 @@ An existing session keeps its original expiry-sweep file timestamp unchanged thr
 withdrawal and publication; only a brand-new session starts a clock.
 Task/run deletion, expiry and project deletion remove the state file and any legacy peers. Whole-session removal
 deletes obsolete legacy peers before the state file, so a blocked peer cannot expose an older pair after partial
-deletion. Removal never restores deleted bytes. No leftover temp or obsolete journal can rewind a session or undo partial deletion. An approval
+deletion. Removal never restores deleted bytes. No leftover temp or obsolete journal can rewind a session or undo
+partial deletion. Before every ledger append taking a session position, the record writer writes a session/run
+locator hint, including approved, declined, missing and invalid approvals. These hints carry no event authority:
+malformed, foreign or unrelated hints cannot establish a position, and a chain without a matching session event
+supplies no evidence. An approval
 may reach the ledger before state publication; a later typed writer advances from checked approval events in
 its held run set, never from recovery files. A reader blocking publication on Windows leaves the old state whole
 and reports unknown; the ledger event preserves the approval for a later writer.
+For ordinary reservation withdrawal, only `os.lstat` of the run chain itself returning ENOENT or ENOTDIR proves
+absence of that name. A dangling link, any link or non-regular chain, or a failed `os.stat` after a positive lstat
+is unknown with `G6_E_WORKFLOW_RECORD_UNREADABLE`; its position is retained. Withdrawal reads the current state
+under the session writer gate, subtracts only its own reservation and accounting charge, and preserves later
+bindings, closure and other writers' positions. A later higher position is never renumbered; its gap remains.
+Task/run deletion cannot certify completion while a damaged session state could still own references to that
+scope. It returns the existing `incomplete` result and `deletion_unfinished` receipt reason until repair permits
+checked cleanup. Whole-project deletion can remove damaged state without decoding it.
 Invalid receipts refused during event construction also carry `field_type`, before any store access.
 A closed original session cannot strand an unused receipt or block another project's approval. A crash after
 the event but before its approval row reuses that event on retry. A missing or off
