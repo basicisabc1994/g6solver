@@ -14,7 +14,9 @@ from pathlib import Path
 
 def on_disk(path: Path) -> Path:
     """Use the listed spelling of a Windows name, without resolving links or inventing absence."""
-    if os.name != "nt":
+    # Concrete paths need an OS directory lookup; path adapters keep their own
+    # spelling and I/O semantics and need not expose a parent directory.
+    if os.name != "nt" or not isinstance(path, Path):
         return path
     try:
         return next((entry for entry in path.parent.iterdir()

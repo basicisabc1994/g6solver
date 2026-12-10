@@ -402,8 +402,8 @@ def _session_times(record: ProjectRecord) -> dict[str, list[str]]:
     return times
 
 
-def _session_paths(record: ProjectRecord) -> list[tuple[str, Path]]:
-    """One representative: published state, legacy index, usage, then an unpublished temp."""
+def _session_inventory(record: ProjectRecord) -> list[tuple[str, Path]]:
+    """List session names without choosing a representative or consuming a cleanup pass."""
     folder = record.root / policy.SESSIONS
     # glob suppresses listing failures on Python 3.12. Unknown inventory must reach
     # deletion's incomplete boundary, and expiry's best-effort warning boundary.
@@ -414,27 +414,36 @@ def _session_paths(record: ProjectRecord) -> list[tuple[str, Path]]:
                  if os.path.normcase(path.name).endswith((policy.SESSION_SUFFIX, policy.SESSION_SUFFIX + policy.PART))]
     except OSError:
         raise RecordUnreadable("the sessions inventory cannot be read") from None
-    found = {}
-    def rank(path):
-        name = os.path.normcase(path.name)
-        return (name.endswith(policy.PART), 0 if name.endswith(policy.SESSION_STATE) else
-                2 if name.endswith(policy.SESSION_ACCOUNTING) else 1, name)
-    for path in sorted(paths, key=rank):
+    found = []
+    for path in paths:
         name = path.name[:-len(policy.PART)] if os.path.normcase(path.name).endswith(policy.PART) else path.name
         suffix = (policy.SESSION_STATE if os.path.normcase(name).endswith(policy.SESSION_STATE) else
                   policy.SESSION_ACCOUNTING if os.path.normcase(name).endswith(policy.SESSION_ACCOUNTING)
                   else policy.SESSION_SUFFIX)
         session = name[:-len(suffix)]
         if _HEX64.fullmatch(os.path.normcase(session)):
-            found.setdefault(os.path.normcase(session), (session, path))
+            found.append((session, path))
+    return found
+
+
+def _session_paths(record: ProjectRecord) -> list[tuple[str, Path]]:
+    """One representative: published state, legacy index, usage, then an unpublished temp."""
+    def rank(item):
+        name = os.path.normcase(item[1].name)
+        return (name.endswith(policy.PART), 0 if name.endswith(policy.SESSION_STATE) else
+                2 if name.endswith(policy.SESSION_ACCOUNTING) else 1, name)
+    found = {}
+    for session, path in sorted(_session_inventory(record), key=rank):
+        found.setdefault(os.path.normcase(session), (session, path))
     return sorted(found.values())
 
 
 def _check_session_names(record: ProjectRecord) -> None:
     """Unknown metadata cannot authorise any removal, including removal of the session's run."""
-    for _, path in _session_paths(record):
+    folder = record.root / policy.SESSIONS
+    for _, path in _session_inventory(record):
         try:
-            if not _fs_probe.exists(path):
+            if not _fs_probe.exists(folder / path.name):
                 raise RecordUnreadable("a listed session name can no longer be stated")
         except OSError:
             raise RecordUnreadable("a session name cannot be stated") from None
@@ -621,7 +630,7 @@ def _delete_sessions(record: ProjectRecord, scope: str, ident: str) -> int:
                     # Unreadable/unrelated legacy parts are not deletion authority and remain untouched.
                     paths = [p for p in paths if not os.path.normcase(p.name).endswith(policy.PART)
                              or os.path.normcase(p.name) == os.path.normcase(index.name + policy.PART)
-                             or p in parts]
+                             or any(os.path.normcase(str(p)) == os.path.normcase(str(part)) for part in parts)]
                     staying = sorted({tuple(pair) for _, body in (authority or readable)
                                       for pair in body.get("accounting", body).get("runs", [])
                                       if not (os.path.normcase(pair[0]) == os.path.normcase(ident)
