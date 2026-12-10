@@ -89,22 +89,13 @@ def test_damaged_startup_reaches_transport_with_complete_refusal(monkeypatch, se
         escaped.append(f"{type(exc).__name__}: {exc}")
     assert path.read_bytes() == damaged
     assert not escaped and reached, {"startup_exception": escaped, "transport_reached": bool(reached)}
+    # LEAD NOTE 2026-12-10 (expose-fu3 r3, one evidence rule): persistence() really saved this state file, so a
+    # missing library at startup is LIBRARY_CORRUPT "Saved library missing"; the true first run is the fresh_home node.
+    blocked(reached[0], "leaderboard")
     if damage == "missing-library":
-        # LEAD NOTE 2026-12-10 (expose-fu3): at startup a missing library is an empty, normal library; the leaderboard is ok and empty
-        from g6.invariants import check_envelope
-        reply = reached[0]
-        assert "escaped" not in reply, reply
-        assert check_envelope(reply) == [], reply
-        assert all(field in reply for field in ("completion_state", "warning_card", "evidence", "request_id", "run_id"))
-        assert reply["request_id"] and reply["run_id"]
-        assert reply["completion_state"] not in {"blocked-escalated", "verified"}, reply
-        assert "error" not in reply, reply
-        assert reply["warning_card"]["code"] != "G6_E_LIBRARY_CORRUPT", reply
-        assert reply["leaderboard"] == [] and reply["promotable_kinds"] == [], reply
-        assert reply["verification_report"]["operation"] == "leaderboard"
-        assert not server._library.entries and server._library._disk_error is None
-    else:
-        blocked(reached[0], "leaderboard")
+        assert reached[0]["warning_card"]["code"] == "G6_E_LIBRARY_CORRUPT", reached[0]
+        assert reached[0]["error"] == "ValueError: Saved library missing", reached[0]
+        assert not server._library.entries and server._library._disk_error is not None
 
 
 @pytest.mark.parametrize("fault", [RuntimeError, KeyboardInterrupt, SystemExit])

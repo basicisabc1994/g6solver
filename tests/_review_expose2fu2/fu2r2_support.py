@@ -50,7 +50,9 @@ def other_instance(server):
 
 
 # LEAD NOTE 2026-12-10 (expose-inert-fu3 GREEN): only the two corrupt causes carry LIBRARY_CORRUPT.
-CORRUPT_CAUSES = ("Saved library content changed without a new generation", "invalid saved library generation")
+# LEAD NOTE 2026-12-10 (expose-fu3 r3, one evidence rule): a saved library that went missing is the third corrupt cause.
+CORRUPT_CAUSES = ("Saved library content changed without a new generation", "invalid saved library generation",
+                  "Saved library missing")
 
 
 def expected_code(reply):
