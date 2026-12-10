@@ -91,7 +91,9 @@ def test_damaged_startup_reaches_transport_with_complete_refusal(monkeypatch, se
     assert not escaped and reached, {"startup_exception": escaped, "transport_reached": bool(reached)}
     # LEAD NOTE 2026-12-10 (expose-fu3 r3, one evidence rule): persistence() really saved this state file, so a
     # missing library at startup is LIBRARY_CORRUPT "Saved library missing"; the true first run is the fresh_home node.
-    blocked(reached[0], "leaderboard")
+    # LEAD NOTE 2026-12-10 (EX3R3-3, as R2-4): each damage names its own corrupt cause; partial JSON names none.
+    blocked(reached[0], "leaderboard", cause={"missing-library": "Saved library missing",
+                                              "bad-generation": "invalid saved library generation"}.get(damage))
     if damage == "missing-library":
         assert reached[0]["warning_card"]["code"] == "G6_E_LIBRARY_CORRUPT", reached[0]
         assert reached[0]["error"] == "ValueError: Saved library missing", reached[0]

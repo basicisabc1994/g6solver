@@ -55,20 +55,23 @@ CORRUPT_CAUSES = ("Saved library content changed without a new generation", "inv
                   "Saved library missing")
 
 
-def expected_code(reply):
-    error = str(reply.get("error") or "")
-    if any(cause in error for cause in CORRUPT_CAUSES):
+# LEAD NOTE 2026-12-10 (expose-inert-fu3 review 3, EX3R3-3, as R2-4): the expected code comes from the
+# cause the test scenario names, never from the reply under test (its text is ignored).
+def expected_code(reply=None, *, cause=None):
+    if cause in CORRUPT_CAUSES:
         return "G6_E_LIBRARY_CORRUPT"
     return "G6_E_ABSTRACTION_NOT_TIGHTENED"
 
 
-def blocked(reply, operation="tighten_abstraction"):
+def blocked(reply, operation="tighten_abstraction", *, cause=None):
     assert "escaped" not in reply, reply
     assert reply["completion_state"] == "blocked-escalated", {
         "state": reply.get("completion_state"), "evidence": reply.get("evidence"),
         "new_entry": (reply.get("new_entry") or {}).get("entry_id")}
-    # LEAD NOTE 2026-12-10 (expose-inert-fu3 GREEN): NOT_TIGHTENED everywhere except the two corrupt causes.
-    assert reply["warning_card"]["code"] == expected_code(reply), reply
+    # LEAD NOTE 2026-12-10 (EX3R3-3, as R2-4): NOT_TIGHTENED unless the caller names one of the corrupt causes.
+    assert reply["warning_card"]["code"] == expected_code(cause=cause), reply
+    if cause is not None:
+        assert cause in str(reply.get("error") or ""), reply
     assert reply["request_id"] and reply["run_id"]
     assert reply["evidence"]["entry_id"] is None
     assert reply["evidence"]["module_status"] == ""
