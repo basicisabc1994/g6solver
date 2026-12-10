@@ -96,6 +96,8 @@ RETIRED = ("A person approved this change, so G6 retired its learned check for {
 # COPY: Why a replay gave no evidence.
 NOT_ALLOWED = ("G6_E_WORKFORCE_PROBE_EXECUTION_NOT_ALLOWED: No person allowed G6 to run this repository's code at "
                "the mission's revision and content digest, so the probe did not run.")
+MISSION_NOT_ALLOWED = ("G6_E_WORKFORCE_PROBE_EXECUTION_NOT_ALLOWED: No approval for this mission's patch "
+                       "(mission {mission_id}); nothing ran.")
 MOVED = ("G6_E_WORKFORCE_PROBE_CONTENT_CHANGED: The captured replay content differs from the approved digest; "
          "nothing ran.")
 NO_VALUE = "The replay gave no value at the probe input: the function raised there, ran too long, or did not run."
@@ -346,12 +348,13 @@ def _allowed(wf, standard: Mapping[str, Any]) -> bool:
 def _replay(wf, standard: Mapping[str, Any], probe: Mapping[str, Any], files: Mapping[str, str]) -> dict:
     out = {"executed": False, "value": None, "execution_id": "", "reason": ""}
     mission_id = standard.get("mission_id")
+    not_allowed = MISSION_NOT_ALLOWED.format(mission_id=mission_id) if mission_id is not None else NOT_ALLOWED
     # A grant may cover the submitted patch without covering the frozen baseline. This preflight only avoids
     # reading a snapshot when no grant exists for this repository; the captured bytes are checked below.
     if not any(e["detail"].get("repository") == standard["repository"]
                and e["detail"].get("mission_id") in (None, mission_id)
                for e in wf.missions.scope.evidence(wf.venture_id, kind=coding.EXECUTION_ALLOWED, limit=100_000)):
-        return {**out, "reason": NOT_ALLOWED}
+        return {**out, "reason": not_allowed}
     try:
         source = bench._repo(standard["snapshot"], wf.venture_id)
     except ValueError as exc:
@@ -374,6 +377,14 @@ def _replay(wf, standard: Mapping[str, Any], probe: Mapping[str, Any], files: Ma
     if not allowed and content == standard["baseline_digest"]:
         allowed = coding.execution_allowed(wf, standard["repository"], None, content)
     if not allowed:
+        if mission_id is not None:
+            # Only a grant for this mission can establish that its patch bytes
+            # changed. An unscoped baseline or another mission is no approval.
+            granted = any(e["detail"].get("repository") == standard["repository"]
+                          and e["detail"].get("mission_id") == mission_id
+                          for e in wf.missions.scope.evidence(
+                              wf.venture_id, kind=coding.EXECUTION_ALLOWED, limit=100_000))
+            return {**out, "reason": MOVED if granted else not_allowed}
         return {**out, "reason": MOVED if _allowed(wf, standard) else NOT_ALLOWED}
     with tempfile.TemporaryDirectory(prefix="g6_learned_probe_") as directory:
         scratch = Path(directory)

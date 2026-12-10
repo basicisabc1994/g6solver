@@ -329,11 +329,47 @@ def _test_selection_error(nodeid: str) -> str:
     """
     component = r"[A-Za-z0-9_][A-Za-z0-9_.-]*"
     name = r"[A-Za-z_][A-Za-z0-9_]*(?:\[[A-Za-z0-9_.-]+\])?"
-    if (not isinstance(nodeid, str)
-            or re.fullmatch(rf"{component}(?:/{component})*(?:::{name})*", nodeid) is None
-            or any(part.endswith(".") for part in nodeid.partition("::")[0].split("/"))):
-        return "G6_E_INPUT_VALIDATION: A test selection must be a literal relative path with optional named nodes."
-    return ""
+    prefix = "G6_E_INPUT_VALIDATION: A test selection must "
+    if not isinstance(nodeid, str):
+        return prefix + "be text."
+    head, sep, tail = nodeid.partition("::")
+    if (re.fullmatch(rf"{component}(?:/{component})*(?:::{name})*", nodeid) is not None
+            and not any(part.endswith(".") for part in head.split("/"))):
+        return ""
+    # The grammar above remains the authority. Diagnose a rejected spelling
+    # without normalizing it or consulting the disk, before any writer/runner.
+    if not nodeid:
+        return prefix + "not be empty."
+    if nodeid.startswith("-"):
+        return prefix + "be without a leading '-'."
+    if (head.startswith(("/", "\\")) or re.match(r"[A-Za-z]:", head)
+            or ".." in re.split(r"[/\\]", head)):
+        return prefix + "stay inside the repository."
+    if "\\" in nodeid or any(part.endswith((".", " ")) for part in head.split("/")):
+        return prefix + "use no alias spelling (trailing dot/space, backslash)."
+    if "@" in nodeid:
+        return prefix + "contain no '@'."
+    if any(char in nodeid for char in "*?") or any(char in head for char in "[]"):
+        return prefix + "contain no glob."
+    if any(ord(char) < 32 or ord(char) == 127 for char in nodeid):
+        return prefix + "contain no control characters."
+    if any(char.isspace() for char in nodeid):
+        return prefix + "contain no whitespace."
+    if not nodeid.isascii():
+        return prefix + "use only ASCII characters (no Unicode dashes)."
+    if ":" in head or any(":" in part for part in tail.split("::")):
+        return prefix + "contain no stream or single-colon spelling."
+    if re.fullmatch(rf"{component}(?:/{component})*", head) is None:
+        return prefix + ("use nonempty path components starting with a letter, digit or '_', followed only "
+                         "by letters, digits, '_', '.' or '-'.")
+    if sep:
+        for part in tail.split("::"):
+            identifier, bracket, parameter = part.partition("[")
+            if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", identifier) is None:
+                return prefix + "use ASCII identifiers for named nodes."
+            if bracket and re.fullmatch(r"[A-Za-z0-9_.-]+\]", parameter) is None:
+                return prefix + "use nonempty literal parameter ids containing only letters, digits, '_', '.' or '-'."
+    return prefix + "use ASCII identifiers for named nodes."
 
 
 def run_isolated(nodeid: str, repo: Path, timeout: float | None = None) -> bool:
