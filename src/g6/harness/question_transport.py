@@ -981,14 +981,12 @@ def _dispatch(boundary, folder, question: str, *, candidate_event: str, pre_chec
                             except OSError:
                                 pass  # Keep the owned envelope for the next Stop.
                         raise
-                except Exception as exc:
+                except Exception:
                     # An Exception during cleanup cannot replace a stop signal.
                     if interrupted is None or isinstance(interrupted, Exception):
-                        if not callback_finished:
-                            raise
-                        from g6.harness import control
-
-                        control._post_spend_error(folder, exc)
+                        # Dispatch callers must observe failed cancellation. The
+                        # Stop envelope preserves an already committed decision.
+                        raise
                 finally:
                     start_confirmed.set()
     if transport is not None:
@@ -1035,35 +1033,45 @@ def _dispatch(boundary, folder, question: str, *, candidate_event: str, pre_chec
     if _id(sent):
         received = _id(session_frame.write(boundary, "question_received", dict(data, dispatch_event=_id(sent))))
     try:
-        if received and answer_sha256:
-            with _MOUNT_LOCK:
-                # The confirmed start still owns this generation. Keep the
-                # answer checkpoint in its primary BEFORE consuming any recovery
-                # evidence, so a cleanup failure cannot lose or replay the reply.
-                held = owned_by("inventory", slot_path, None)
-                if held["intent"] is not None and (held["intent"]["step"] != "started"
-                                                  or held["intent"]["owner"] != intent["owner"]):
-                    raise RecoveryRefused(_RECOVERY_REFUSED)
-                slots = _read_slots_or_cap(slot_path, transient=True)
-                slots.update(used=max(slots["used"], ordinal),
-                             pending={"answer_event": received, "pre": pre_checkpoint_sha256})
-                if held["intent"] is None:
-                    _publish_slots(slot_path, slots)  # A status reader already completed the start's cleanup.
-                else:
-                    _atomic_slot_file(slot_path, json.dumps(slots).encode("utf-8"))
-    finally:
-        # Wait and publish question_received before terminal cleanup. A spent
-        # Stop always keeps CONTINUE; the surviving owned intent is its redo log.
-        try:
-            with recovery_lock():
+        # Completion waits for any reservation already holding the lock. Only
+        # admission uses the nonblocking gate: this worker has already sent and
+        # recorded its reply, and must merge into the newest admitted primary.
+        with _MOUNT_LOCK:
+            retained = False
+            try:
+                if received and answer_sha256:
+                    held = owned_by("inventory", slot_path, None)
+                    current = held["intent"]
+                    retained = current is not None and current["owner"] == intent["owner"]
+                    if retained:
+                        if current["step"] != "started":
+                            raise RecoveryRefused(_RECOVERY_REFUSED)
+                        slots = _read_slots_or_cap(slot_path, transient=True)
+                    else:
+                        # Another reservation may have failed while this worker
+                        # waited. Restore it FIRST; its backup predates this reply.
+                        slots = _open_slots(folder, stop=True)
+                    slots.update(used=max(slots["used"], ordinal),
+                                 pending={"answer_event": received, "pre": pre_checkpoint_sha256})
+                    if retained:
+                        # Keep the checkpoint before fallible terminal cleanup.
+                        _atomic_slot_file(slot_path, json.dumps(slots).encode("utf-8"))
+                    else:
+                        _publish_slots(slot_path, slots)
+            finally:
+                # Wait and publish question_received before terminal cleanup.
                 if _recover_start(slot_path) == _RECOVERY_REFUSED:
                     raise RecoveryRefused(_RECOVERY_REFUSED)
-        except Exception as exc:  # noqa: BLE001 - cleanup cannot revoke a committed continuation
-            if not callback_finished:
-                raise
-            from g6.harness import control
+            if retained:
+                # An answer is its own primary transaction, even when it was
+                # first retained under the start owner to survive cleanup faults.
+                _publish_slots(slot_path, slots)
+    except Exception as exc:  # noqa: BLE001 - cleanup cannot revoke a committed continuation
+        if not callback_finished:
+            raise
+        from g6.harness import control
 
-            control._post_spend_error(folder, exc)
+        control._post_spend_error(folder, exc)
     return Dispatch("sent" if transport is not None else "unavailable", ordinal, reply.result, answer, answer_sha256,
                     _id(sent), received)
 
