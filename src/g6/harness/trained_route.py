@@ -11,7 +11,7 @@ cell (eligibility, no greater false decline and no lower catch rate, was fixed w
 take fast, then the lower variant digest. Nothing is fitted or learned here, and no model is called. The mode only
 picks the review's existing fast or slow allowance: no check is waived and no cap is raised. Every other case keeps the
 cold rule, and the reply's ``mode_route`` says which route ran and why. ``G6_LEARNED_ROUTER=off`` reads nothing.
-The calibration, policy and trained mode acknowledgements must name schema-valid records read back from this review;
+The calibration, policy and mode acknowledgements must name schema-valid records read back from this review;
 status alone never establishes that a policy was recorded. A finite read timeout is ``deadline`` at every stage.
 """
 from __future__ import annotations
@@ -175,7 +175,7 @@ def _record_ids(boundary):
     """Snapshot before a decision's write, so an earlier review's record cannot stand in for this one."""
     try:
         return frozenset(e.event_id for e in boundary.record.events(task=boundary.task, run=boundary.run))
-    except Exception:  # noqa: BLE001 - no readable store means no trained decision
+    except Exception:  # noqa: BLE001 - no readable store means no proven decision
         return None
 
 
@@ -203,7 +203,7 @@ def _recorded(boundary, result, kind, expected, before):
                 or any(data.get(key) != value for key, value in expected.items())):
             return None
         return event
-    except Exception:  # noqa: BLE001 - an unreadable or unusable record never trains
+    except Exception:  # noqa: BLE001 - an unreadable or unusable record proves no decision
         return None
 
 
@@ -287,11 +287,9 @@ def select(boundary, cell, risk, known, *, competence_event):
     mode, choice_reason = control_data.cold_mode(risk, novelty, False)
     data = dict(mode=mode, router_kind="cold_rule", risk=risk, novelty=novelty,
                 competence_event=competence_event, choice_reason=choice_reason)
-    # A cold decision needs no trained prerequisite proof. If the record cannot
-    # be read, retain the writer's identified acknowledgement of the cold mode;
-    # a readable store must still back it, and an identity-free ack proves nothing.
-    stored = (_identity(result) if before is None else
-              _recorded(boundary, result, "mode_selected", data, before) is not None)
+    # Every mode needs this review's new matching record, including cold decisions.
+    # Without a readable before snapshot and read-back, the acknowledgement is unproven.
+    stored = _recorded(boundary, result, "mode_selected", data, before) is not None
     _set_route(dict(router="cold_rule", mode=mode if stored else "slow", reason=reason if stored else "not_recorded"))
     return (mode, result) if stored else ("slow", None)
 
