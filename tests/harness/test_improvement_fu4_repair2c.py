@@ -246,6 +246,66 @@ def test_every_approval_receipt_writer_requires_the_dialog_answer(session):
     assert got.status != "approved"
     assert T.typed(s, "candidate_approval")[-1].data["actor"] == "none"
 
+
+# LEAD NOTE 2026-12-10 (w4c fu4 review 2 (h), repair 3 ruling): the guard above checks the current writer's shape.
+# This node fails if ANY new writer of approval receipts appears anywhere: every "client_consent" string in G6's
+# modules is in an allowed function, and every append into the metaharness ledger names its kind as a literal or a
+# constant that is not the receipt kind (MetaHarness._keep's callers likewise).
+ALLOWED_RECEIPT_TEXT = {("g6/harness/improvement.py", "_consent"), ("g6/harness/improvement.py", "activate"),
+                        ("g6/metaharness/store.py", "RunLedger._rules"), ("g6/metaharness/surface.py", "Surface.approve")}
+
+
+def _scoped_nodes(tree):
+    """(qualified scope name, node) for every node, the scope being the innermost class/function path."""
+    out = []
+
+    def visit(node, prefix):
+        for child in ast.iter_child_nodes(node):
+            name = prefix
+            if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                name = f"{prefix}{child.name}."
+            out.append((prefix.rstrip("."), child))
+            visit(child, name)
+    visit(tree, "")
+    return out
+
+
+def test_no_new_approval_receipt_writer_anywhere():
+    import g6
+
+    root = Path(g6.__file__).parent
+    texts, unresolved, keep_kinds = set(), [], []
+    for path in sorted(root.rglob("*.py")):
+        rel = path.relative_to(root.parent).as_posix()
+        tree = ast.parse(path.read_bytes(), rel)
+        constants = {t.id: n.value.value for n in tree.body if isinstance(n, ast.Assign)
+                     and isinstance(n.value, ast.Constant) for t in n.targets if isinstance(t, ast.Name)}
+        for scope, node in _scoped_nodes(tree):
+            if isinstance(node, ast.Constant) and node.value == "client_consent":
+                texts.add((rel, scope))
+            if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)):
+                continue
+            if node.func.attr == "_keep" and rel.startswith("g6/metaharness/") and len(node.args) == 3:  # MetaHarness._keep
+                kind = node.args[0] if node.args else None
+                keep_kinds.append((rel, scope, kind.value if isinstance(kind, ast.Constant) else None))
+            if (node.func.attr == "append" and rel.startswith("g6/metaharness/")
+                    and "ledger" in ast.unparse(node.func.value).lower() and node.args):
+                kind = node.args[0]
+                if isinstance(kind, ast.Constant):
+                    value = kind.value
+                elif isinstance(kind, ast.Name) and kind.id in constants:
+                    value = constants[kind.id]
+                elif (rel, scope, ast.unparse(kind)) == ("g6/metaharness/api.py", "MetaHarness._keep", "kind"):
+                    continue  # checked through its callers below
+                else:
+                    unresolved.append((rel, scope, ast.unparse(kind)))
+                    continue
+                if value == "client_consent":
+                    assert (rel, scope) == ("g6/metaharness/surface.py", "Surface.approve"), (rel, scope)
+    assert texts == ALLOWED_RECEIPT_TEXT, texts ^ ALLOWED_RECEIPT_TEXT
+    assert unresolved == [], unresolved
+    assert keep_kinds and all(kind is not None and kind != "client_consent" for _, _, kind in keep_kinds), keep_kinds
+
 def test_corrupt_reload_is_closed_coded_and_releases_state_mutex(session, monkeypatch):
     s = session
     harness, made = T.enrol(s.imp)
