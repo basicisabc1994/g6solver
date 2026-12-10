@@ -449,6 +449,12 @@ def submit(mission_id: str, repo: str, *, claim: str = "", timeout_s: int = 300,
             def fresh() -> None:
                 if digest(repo_tests.snapshot(root)) != artifact:
                     raise ValueError(PATCH_CHANGED)
+                # Re-read submit's awaiting boundary after review and confirmation. Do not require a plan here:
+                # admission belongs to awaiting(); the runtime still checks the final submission as before.
+                state = wf.missions.get(mission_id)["status"]
+                if state in ("closing", "done", "cancelled") or not any(
+                        spec.key == "patch" for spec in wf.runtime.awaiting(mission_id)):
+                    raise ValueError(NOT_WAITING)
 
             api.allow_execution(wf, patch["repository"], _bound(lines, who),
                                 reason="allowed in the client's dialog", mission_id=mission_id, files=patch["files"],
@@ -460,8 +466,15 @@ def submit(mission_id: str, repo: str, *, claim: str = "", timeout_s: int = 300,
                         "reliability_label": "blocked-escalated"}
         if patch is not None:
             note = "Results describe the granted captured patch."
-            if digest(repo_tests.snapshot(root)) != artifact:
-                note += " The captured patch differs from the live tree."
+            # This read only qualifies the disclosure; submission has already happened.
+            # An unreadable live tree establishes neither equality nor a difference.
+            try:
+                differs = digest(repo_tests.snapshot(root)) != artifact
+            except Exception:
+                note += " The live tree could not be read; comparison with the captured patch is unavailable."
+            else:
+                if differs:
+                    note += " The captured patch differs from the live tree."
             # finish retains the mission reply in both compact and full output.
             mission = {**mission, "captured_patch": {"digest": terms["digest"], "note": note}}
         return {**reviewed, "mission": mission}

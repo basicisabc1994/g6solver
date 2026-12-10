@@ -76,8 +76,9 @@ def allow_execution(wf: service.Workforce, repo: str, approver: Approver, *, rea
     its permission (``NotConfirmed`` when it refuses). ``create_coding_mission`` runs nothing of a repository until a
     permission for exactly the revision and content it would run is recorded (audit 010 WF-007); a new commit needs a
     new one. With ``mission_id`` and ``files``, grant the mission's base HEAD and frozen snapshot plus patch instead.
-    After approval, ``before_record`` runs immediately before recording; if it raises, nothing is recorded and the
-    error propagates. Returns the repository, revision and content digest allowed."""
+    After approval, ``before_record`` runs before recording; if it raises, nothing is recorded and the error
+    propagates. Mission patch grants also pass the runtime's size cap before recording.
+    Returns the repository, revision and content digest allowed."""
     terms = (coding.execution_terms(wf, repo) if mission_id is None and files is None
              else coding.execution_terms(wf, repo, mission_id=mission_id, files=files))
     started = datetime.now(UTC)
@@ -88,6 +89,8 @@ def allow_execution(wf: service.Workforce, repo: str, approver: Approver, *, rea
     identity = f"approver:{who.strip()}"
     if before_record is not None:
         before_record()
+    if mission_id is not None and files is not None:
+        wf.runtime.check_submission_size({"files": dict(files)})
     coding.allow_execution(wf, terms, reason=reason, decided_by=identity,
                            principal=principal(identity, channel="approver"), timing=(started, ended))
     return {key: terms[key] for key in ("repository", "revision", "digest")}
