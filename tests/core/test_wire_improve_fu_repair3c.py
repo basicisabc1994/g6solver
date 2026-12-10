@@ -183,6 +183,32 @@ MUTATION_CASES += [("install", "settings", 1, "create"), ("remove", "remove-sett
 
 @pytest.mark.parametrize("operation,boundary,occurrence,edge", MUTATION_CASES)
 def test_directory_replaced_at_mutation(monkeypatch, tmp_path, operation, boundary, occurrence, edge):
+    # LEAD NOTE 2026-12-10 (wimp A r3c): Windows refuses renaming a directory that holds G6's open staging handle:
+    if os.name == "nt" and (operation, boundary, occurrence, edge) in OPEN_STAGE_CASES:
+        pytest.skip("Windows refuses renaming a directory that holds G6's open staging handle")
+    exercise_mutation(monkeypatch, tmp_path, operation, boundary, occurrence, edge)
+
+
+OPEN_STAGE_CASES = [(operation, boundary, 1, edge)
+                    for operation, boundary in (("install", "settings"), ("remove", "remove-settings-file"),
+                                                ("rollback", "rollback-settings-file"))
+                    for edge in ("write", "flush", "sync")]
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows open staging handle control")
+@pytest.mark.parametrize("operation,boundary,occurrence,edge", OPEN_STAGE_CASES)
+def test_windows_open_staging_handle_refuses_directory_rename(
+        monkeypatch, tmp_path, operation, boundary, occurrence, edge):
+    exercise_mutation(monkeypatch, tmp_path, operation, boundary, occurrence, edge, mode="os-refusal")
+
+
+@pytest.mark.parametrize("operation,boundary,occurrence,edge", OPEN_STAGE_CASES)
+def test_changed_identity_at_open_staging_mutation(
+        monkeypatch, tmp_path, operation, boundary, occurrence, edge):
+    exercise_mutation(monkeypatch, tmp_path, operation, boundary, occurrence, edge, mode="identity")
+
+
+def exercise_mutation(monkeypatch, tmp_path, operation, boundary, occurrence, edge, *, mode="swap"):
     """Resolve a mutation callable after the preceding identity check.
 
     These proxies keep the real filesystem operation. Moving the directory
@@ -202,22 +228,45 @@ def test_directory_replaced_at_mutation(monkeypatch, tmp_path, operation, bounda
                 "receipt-file": record}
     ordinary_bytes, ordinary_os = setup._write_bytes, setup.os
     ordinary_json = setup._write_json
+    ordinary_identity = locks._directory_identity
     held = tmp_path / "held-directory"
+    replacement = tmp_path / "replacement-directory"
+    if mode != "swap":
+        replacement.mkdir()
+        (replacement / "settings.json").write_bytes(
+            b'{"statusLine":{"type":"command","command":"echo independent"},"theme":"replacement"}')
+    replacement_before = snapshot(replacement) if mode != "swap" else None
+    changed_identity = ordinary_identity(replacement) if mode == "identity" else None
     before = []
     active = []
     states = []
     reached = []
     failed_receipt = []
     calls_after_swap = []
+    refused = []
+    destinations = []
+    streams = []
 
     def resolve(label, action):
         if active and active[-1] and label == edge:
             reached.append(True)
         if active and active[-1] and label == edge and len(reached) == occurrence and not before:
-            target.parent.rename(held)
-            target.parent.mkdir()
-            target.write_bytes(b'{"theme":"replacement"}')
-            before.append((snapshot(held), snapshot(target.parent), snapshot(Path(os.environ["G6_HOME"]))))
+            if mode == "os-refusal" and not refused:
+                assert any(not stream.closed for stream in streams), "G6's staging handle must still be open"
+                try:
+                    target.parent.rename(held)
+                except PermissionError as exc:
+                    assert exc.winerror in (5, 32), exc
+                    refused.append(exc)
+                    raise
+                pytest.fail("Windows allowed a rename with G6's staging handle open")
+            elif mode == "identity":
+                before.append((snapshot(target.parent), replacement_before, snapshot(Path(os.environ["G6_HOME"]))))
+            elif mode == "swap":
+                target.parent.rename(held)
+                target.parent.mkdir()
+                target.write_bytes(b'{"theme":"replacement"}')
+                before.append((snapshot(held), snapshot(target.parent), snapshot(Path(os.environ["G6_HOME"]))))
 
         def invoke(*a, **kw):
             if before:
@@ -252,11 +301,14 @@ def test_directory_replaced_at_mutation(monkeypatch, tmp_path, operation, bounda
             if name == "fdopen":
                 def fdopen(*a, **kw):
                     stream = action(*a, **kw)
+                    if active and active[-1]:
+                        streams.append(stream)
                     return Stream(stream) if active and active[-1] else stream
                 return fdopen
             return action
 
     def write(path, data, **kw):
+        destinations.append(path)
         active.append((path == selected.get(boundary) and (operation != "rollback" or failed_receipt))
                       or (path == journal and states and states[-1] == boundary))
         try:
@@ -279,18 +331,34 @@ def test_directory_replaced_at_mutation(monkeypatch, tmp_path, operation, bounda
         patch.setattr(setup, "_write_bytes", write)
         patch.setattr(setup, "_write_json", write_json)
         patch.setattr(setup, "os", OS())
+        if mode == "identity":
+            patch.setattr(locks, "_directory_identity", lambda path:
+                          changed_identity if before and path == target.parent else ordinary_identity(path))
         if operation == "remove":
             assert setup.remove_statusline(said.append) == 2, said
         elif operation == "migration":
             assert not setup.recover_statusline(said.append), said
         else:
             setup.statusline(args("--statusline"), lambda _: "no", said.append)
+    if mode == "os-refusal":
+        assert refused, "Windows open staging handle boundary was not exercised"
+        assert not held.exists()
+        assert snapshot(replacement) == replacement_before
+        state = Path(os.environ["G6_HOME"])
+        assert all(path.is_relative_to(target.parent) or path.is_relative_to(state) for path in destinations)
+        diagnostic = " ".join(said)
+        assert "Traceback" not in diagnostic, said
+        assert "G6_E_STATUSLINE_" in diagnostic, said
+        return
     assert before, "mutation boundary was not exercised"
     assert "G6_E_STATUSLINE_DIRECTORY_CHANGED" in " ".join(said), said
+    assert "unknown" in " ".join(said), said
     assert not calls_after_swap, calls_after_swap
-    assert snapshot(held) == before[0][0]
-    assert snapshot(target.parent) == before[0][1]
+    assert snapshot(target.parent if mode == "identity" else held) == before[0][0]
+    assert snapshot(replacement if mode == "identity" else target.parent) == before[0][1]
     assert snapshot(Path(os.environ["G6_HOME"])) == before[0][2]
+    if mode == "identity":
+        replacement_is_independent(monkeypatch, replacement / "settings.json")
 
 
 @pytest.mark.parametrize("entry", ["setup", "recover", "remove"])
@@ -353,6 +421,7 @@ def test_install_remove_control():
 
 
 def test_aborted_old_install_cannot_own_replacement(monkeypatch, tmp_path):
+    # LEAD NOTE 2026-12-10 (wimp A r3c): item 4 aborts at begin; the replacement installs after the abort.
     target, _ = seed()
     ordinary = setup._statusline_begin
     held = tmp_path / "held-directory"
@@ -372,6 +441,7 @@ def test_aborted_old_install_cannot_own_replacement(monkeypatch, tmp_path):
         setup.statusline(args("--statusline"), lambda _: "no", said.append)
     assert snapshots
     assert "G6_E_STATUSLINE_DIRECTORY_CHANGED" in " ".join(said), said
+    assert "unknown" in " ".join(said), said
     assert snapshot(held) == snapshots[0][0]
     assert snapshot(target.parent) == snapshots[0][1]
     # A fresh operation identifies and locks the replacement independently.
@@ -379,3 +449,119 @@ def test_aborted_old_install_cannot_own_replacement(monkeypatch, tmp_path):
     install()
     assert setup.remove_statusline(lambda _: None) == 0
     assert json.loads(target.read_bytes()) == json.loads(newer)
+
+
+def replacement_is_independent(monkeypatch, target):
+    """Foreign evidence cannot claim, recover or retire this directory."""
+    from g6.cli import doctor
+    from g6.core import keys
+
+    original = target.read_bytes()
+    before = snapshot(target.parent)
+    identity = list(locks.directory_identity(target))
+    key = locks.identity_key(identity)
+    evidence = Path(os.environ["G6_HOME"]) / "setup" / "statusline"
+    saved = snapshot(evidence)
+    assert not any(name.startswith(key) for name in saved), saved.keys()
+
+    def no_claim(value):
+        if isinstance(value, dict):
+            assert value.get("identity") != identity, value
+            for child in value.values():
+                no_claim(child)
+        elif isinstance(value, list):
+            for child in value:
+                no_claim(child)
+
+    for name, payload in saved.items():
+        if name.endswith(".json") and not name.endswith(".backup.json"):
+            no_claim(json.loads(payload))
+
+    with monkeypatch.context() as patch:
+        patch.setenv("CLAUDE_CONFIG_DIR", str(target.parent))
+        said = []
+        assert setup.recover_statusline(said.append), said
+        assert snapshot(target.parent) == before
+        # Keep doctor's real status-line recovery, isolating unrelated probes.
+        for name in ("_python", "_package", "_home", "_sqlite", "_keys", "_model", "_isolation",
+                     "_components", "_names", "_codex_hook", "_patch_review"):
+            patch.setattr(doctor, name, lambda *a, **kw: doctor.Check("unrelated", "ok", "fixture"))
+        patch.setattr(doctor, "_extras", lambda: [])
+        patch.setattr(doctor, "_confined_git", lambda: None)
+        patch.setattr(keys, "read", lambda: {})
+        health = next(check for check in doctor.run_checks(env={}) if check.name == "status line")
+        assert health.status == "ok", health.detail
+        assert snapshot(target.parent) == before
+        assert snapshot(evidence) == saved
+        install()
+        record = setup._statusline_record(target)[0]
+        assert json.loads(record.read_bytes())["identity"] == identity
+        assert setup.remove_statusline(said.append) == 0, said
+        assert json.loads(target.read_bytes()) == json.loads(original)
+        assert not list(target.parent.glob(".g6-settings-*"))
+    for name, payload in saved.items():
+        assert (evidence / name).read_bytes() == payload
+
+
+@pytest.mark.parametrize("operation", ["install", "remove"])
+@pytest.mark.parametrize("step", ["staging-write", "journal-write", "final-replace"])
+def test_replacement_after_begin_cannot_be_claimed(monkeypatch, tmp_path, operation, step):
+    """Removing a last-moment identity guard would corrupt the replacement."""
+    target, _ = seed()
+    if operation == "remove":
+        install()
+    _, journal = setup._statusline_files(target)
+    ordinary_begin, ordinary_bytes, ordinary_os = setup._statusline_begin, setup._write_bytes, setup.os
+    held = tmp_path / "held-directory"
+    begun, before, active = [], [], []
+
+    def begin(path, **fields):
+        entry = ordinary_begin(path, **fields)
+        begun.append(entry.copy())
+        return entry
+
+    def swap():
+        assert begun, "replacement must follow a successful begin"
+        assert journal.exists(), "begin must have durably prepared the old journal"
+        target.parent.rename(held)
+        target.parent.mkdir()
+        target.write_bytes(b'{"statusLine":{"type":"command","command":"echo newer original"},"theme":"newer"}')
+        (target.parent / "sentinel.bin").write_bytes(b"replacement sentinel\x00\xff")
+        before.append((snapshot(held), snapshot(target.parent), snapshot(Path(os.environ["G6_HOME"]))))
+
+    def write(path, data, **kw):
+        if begun and not before and ((step == "staging-write" and path == target)
+                                     or (step == "journal-write" and path == journal)):
+            swap()
+        active.append(path == target)
+        try:
+            return ordinary_bytes(path, data, **kw)
+        finally:
+            active.pop()
+
+    class OS:
+        def __getattr__(self, name):
+            action = getattr(ordinary_os, name)
+            # Resolve the callable before _statusline_mutate checks identity;
+            # the real staging handle is already closed at final replacement.
+            if (name == "replace" and step == "final-replace" and active and active[-1] and not before):
+                swap()
+            return action
+
+    said = []
+    with monkeypatch.context() as patch:
+        patch.setattr(setup, "_statusline_begin", begin)
+        patch.setattr(setup, "_write_bytes", write)
+        patch.setattr(setup, "os", OS())
+        if operation == "remove":
+            assert setup.remove_statusline(said.append) == 2, said
+        else:
+            setup.statusline(args("--statusline"), lambda _: "no", said.append)
+    assert begun and before, f"post-begin {step} boundary was not exercised"
+    assert "G6_E_STATUSLINE_DIRECTORY_CHANGED" in " ".join(said), said
+    assert "unknown" in " ".join(said), said
+    assert snapshot(held) == before[0][0]
+    assert snapshot(target.parent) == before[0][1]
+    assert snapshot(Path(os.environ["G6_HOME"])) == before[0][2]
+    assert set(before[0][1]) == {"settings.json", "sentinel.bin"}
+    replacement_is_independent(monkeypatch, target)

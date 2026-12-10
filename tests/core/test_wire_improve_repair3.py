@@ -73,6 +73,9 @@ def test_edit_after_build_before_replace_is_preserved(monkeypatch):
 
         def write(self, value):
             result = self.stream.write(value)
+            # LEAD NOTE 2026-12-10 (wimp A r3c): the staging write passes memoryview chunks; the hook inspects bytes(value).
+            if isinstance(value, (bytes, bytearray, memoryview)):
+                value = bytes(value)
             marker = b"g6._allowance.statusline" if isinstance(value, bytes) else "g6._allowance.statusline"
             if marker in value:
                 target.write_text(json.dumps(newer), encoding="utf-8")
