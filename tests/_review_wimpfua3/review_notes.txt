@@ -1,0 +1,157 @@
+G6 wire-improve-fu adversarial follow-up review 3
+Reviewed range: d55a9273..166aad8c
+
+1. Verdict
+
+NOT GREEN. Five reproduced must-close items remain under claims A-E. No
+production changes or commits were made. All new checks and generated evidence
+are confined to this review directory. No network, model, codex or claude program
+was used. User settings were replaced by worktree-only fixture settings.
+
+Intent: serialize statusLine ownership by directory identity, recover interrupted
+transactions without overwriting user edits, retain exact JSON numbers, and give
+truthful, private, actionable refusals. Checks below cover those requirements.
+
+2. Findings
+
+FUA3-1 (P1, must-close): Windows contention is misreported as failed recovery/I/O.
+Node: test_adversarial.py::test_real_process_contention[diagnostic-install-recover]
+The node parameters are assertion, contender, holder. All 16 diagnostic pairs fail.
+Failure line: test_adversarial.py:138 (missing "lock is busy").
+Cause: src/g6/cli/_statusline_lock.py:162-164 wraps the existing-lock OSError in
+ValueError with its cause intact. src/g6/cli/setup.py:554-564 classifies that cause
+as generic G6_E_STATUSLINE_IO and discards the busy explanation. The branches at
+setup.py:878-881 and 1039-1040 then describe recovery/removal as unfinished with
+unknown state. doctor.py:360 additionally suggests removal instead of waiting.
+User effect: an ordinary concurrent installer looks like failed recovery requiring
+manual inspection/removal. The explicit lead item is reproduced independently.
+d55a9273: the diagnostic nodes PASS; it retains the busy explanation and does not
+emit IO or unknown. The older generic recovery wording is still imperfect, but
+that is not the failure asserted by these nodes.
+Safety control: all 16 preservation pairs PASS at both revisions. While the
+holder is paused, the contender leaves file bytes, inodes, mtimes, modes and the
+directory tree unchanged for settings, receipts, journals and backups. The held
+lock itself is excluded from reads because Windows opens it exclusively.
+
+FUA3-2 (P1, must-close): an old builder installs into a replacement directory.
+Node: test_adversarial.py::test_replacement_during_build_cannot_inherit_transaction
+Failure line: test_adversarial.py:213 (replacement settings were modified).
+Cause: src/g6/cli/setup.py:901 saves only the generation tuple before building;
+setup.py:949-953 takes a fresh identity lock and compares generation/file state
+without comparing the starting directory identity. Empty generations from two
+different directories both equal (None, None). Move the original settings inode
+into the replacement during preview and the file comparison also passes.
+User effect: the transaction writes settings and installation evidence for a
+directory that replaced the one on which the build started. This happens before
+the final write comparison, outside known F1.
+d55a9273: FAILS the same preservation assertion.
+
+FUA3-3 (P2, must-close): full settings JSON is staged inside Claude's config dir.
+Nodes: test_adversarial.py::test_nothing_staged_in_claude_config[install]
+       test_adversarial.py::test_nothing_staged_in_claude_config[remove]
+Failure line: test_adversarial.py:160.
+Cause: src/g6/cli/setup.py:418 returns target.parent / staging_name;
+setup.py:242-248 creates and writes that sibling before replacing settings.json.
+User effect: both operations create an extra full copy of the user's settings
+inside the Claude directory, contradicting explicit claim A even though successful
+operations later remove that staging name.
+d55a9273: both nodes FAIL identically.
+
+FUA3-4 (P2, must-close): pre-write refusals still say unknown.
+Nodes: test_adversarial.py::test_prewrite_refusal_never_says_unknown[changed-remove]
+       (all eight changed/unmanaged x operation nodes fail at line 294)
+       test_adversarial.py::test_prewrite_directory_replacement_text[remove]
+       (remove/recover/doctor fail at line 189; install fails at line 188)
+Cause: src/g6/cli/setup.py:589 and 599 include "unknown" in non-OS preflight
+refusals; src/g6/cli/_statusline_lock.py:129 includes it even for a positively
+identified directory replacement. setup.py:989 says "nothing was installed"
+rather than the ruled "nothing was changed" before begin writes anything.
+The tests snapshot both settings directories and evidence before the refusal and
+confirm no writes occurred. Doctor repeats the same wording.
+d55a9273: the eight changed/unmanaged nodes FAIL too (some first fail the missing
+"nothing was changed" clause); four directory-change wording nodes SKIP because
+the base predates those guards.
+
+FUA3-5 (P2, must-close): valid exact JSON numbers can install but cannot remove.
+Node: test_adversarial.py::test_valid_json_large_exponent_round_trip
+Failure line: test_adversarial.py:272 (remove returns 2 instead of 0).
+Cause: src/g6/cli/setup.py:302 converts the exponent through int(), which raises
+at Python's normal 4300-digit decimal conversion limit. setup.py:331-335 catches
+that ValueError and treats even an unchanged value as unequal.
+User effect: a roughly 4.4 KB valid exponent is preserved at installation, but
+the untouched installed statusLine is subsequently refused as CHANGED. The
+observer cannot be removed through the advertised command.
+d55a9273: FAILS earlier at line 270; installation replaces the number with Infinity.
+This case assumes Python's standard decimal conversion cap, as observed here.
+
+3. Requested focus areas and lead notes
+
+(a) Directory replacement while held is guarded in the exercised repair matrix.
+Our junction alias/remap controls pass. Our 24 identity-read-failure controls pass
+for mkdir/create/write/flush/sync/replace across install/remove/recover/doctor,
+with no writes after the injected read failure. The build-to-lock gap remains
+FUA3-2. Subst drive remapping was not exercised.
+
+(b) All 16 real two-process operation pairs were tested. Preservation passes;
+all 16 busy diagnostics fail at head (FUA3-1). The competing process remains
+alive and retains its lock throughout the comparison.
+
+(c) test_crashcuts.py passes 288 nodes: process death immediately before/after
+24 durable commits/deletions for installation, removal and spelling migration;
+then recovery by ordinary setup or doctor after no edit, an unrelated-key edit,
+or a statusLine edit. A changed owned value preserves settings and durable
+evidence and refuses, except before the first ownership journal or after final
+retirement, when no ownership exists. These are process-death commit cuts, not a
+claim about power-loss durability or every possible machine instruction.
+
+(d) No new overwrite of an intervening user save or unrelated key was reproduced
+in those crash cuts. Known F1 is not re-reported. FUA3-2 mutates the replacement
+directory, and FUA3-3 breaks the explicit staging-location claim.
+
+(e) Relative-root operator guidance and masked OS errors pass the archived
+repair matrix. FUA3-1 and FUA3-4 still give misleading refusal text; doctor shares
+both. No separate unusable path guidance finding is asserted.
+
+(f) The pre-begin replacement lead note (a681cc57) and its retained assertions
+in tests/_review_wimpfua2/test_recovery.py:216 and repair3c.py:444 demand "unknown"
+even though no writes occurred. This conflicts with the later E ruling. Repair3e
+lines 95 and 146 forbid only "state is unknown", allowing the shorter misleading
+"unknown" wording to pass. Our FUA3-4 nodes assert the full rule and fail.
+The component-list stub, memoryview conversion and drive-pattern corrections
+look consistent with their stated fixture purposes; the associated 450 repair
+checks pass, with nine expected Windows rename skips.
+
+4. Unreproduced suspicions / limits
+
+No additional suspected defect is counted. Subst-drive remapping, power-loss
+durability and exhaustive instruction-level scheduling remain unestablished.
+The known credit/size lane, old failing command crash rows, old wrapper warning,
+F1 and unrelated timeouts were not promoted into findings.
+
+5. Sandbox-stopped tests
+
+None of the new tests was stopped by the sandbox. Junction creation and
+retargeting succeeded. The nine archived repair skips are explicit Windows
+open-staging-directory-rename skips; the corresponding Windows OS-refusal and
+logic-level identity tests ran. No passing result is inferred from a skip.
+
+Reproduction (all tests have a 45-second per-node watchdog; subprocesses also
+have 8-12-second deadlines):
+  python tests/_review_wimpfua3/run_review.py 166aad8c test_adversarial.py
+  python tests/_review_wimpfua3/run_review.py d55a9273 test_adversarial.py
+  python tests/_review_wimpfua3/run_review.py 166aad8c test_crashcuts.py
+  python tests/_review_wimpfua3/run_review.py 166aad8c regression_core_test_wire_improve_fu_repair3.py regression_core_test_wire_improve_fu_repair3c.py regression_core_test_wire_improve_fu_repair3d.py regression_core_test_wire_improve_fu_repair3e.py
+
+The runner git-archives the named revision's src, tests and pyproject.toml,
+loads production exclusively from that snapshot's src/root, copies the new tests
+to the snapshot root to avoid archived conftest side effects, and installs the
+worktree-only environment in every process. Result logs redact local root names.
+
+Final observed results:
+  head test_adversarial.py: 32 failed, 42 passed
+  base test_adversarial.py: 12 failed, 33 passed, 29 skipped (missing newer guards)
+  head test_crashcuts.py: 288 passed
+  head archived repair3/3c/3d/3e: 450 passed, 9 expected Windows skips
+The 32 head failures group into the five findings above; they are not 32 distinct
+defects. The short single-node log predates the final test line numbering; the
+full test_adversarial.py logs contain the final lines cited in this report.
