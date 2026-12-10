@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """Isolation diagnostics are safe before reaching runners and result copies."""
 from __future__ import annotations
 
@@ -22,11 +23,16 @@ class ReasonPlan(confine.Plan):
     non_path_reason: object = None
 
 
-def refuse(entry, tmp_path, monkeypatch, value=ABSENT, error=None):
+def refuse(entry, tmp_path, monkeypatch, value=ABSENT, error=None, copies=None):
     """Use real refusal entry points; no executable is ever started."""
+    if copies is None:
+        copies = []
+
     class RaisingPlan(confine.Plan):
         def __getattribute__(self, name):
             if name == "non_path_reason":
+                if isinstance(error, BaseException):
+                    raise error
                 raise error("synthetic backend probe failed")
             return super().__getattribute__(name)
 
@@ -59,9 +65,8 @@ def refuse(entry, tmp_path, monkeypatch, value=ABSENT, error=None):
         raw = generator.generate(spec, NONCE)
         result = checker.check_certificate(raw, document(spec, raw), spec=spec, lean=str(program))
         assert result["reason_code"] == ISOLATION_UNAVAILABLE
-        return [result["detail"]]
-
-    copies = []
+        copies.append(result["detail"])
+        return copies
 
     def work(state):
         try:
@@ -119,12 +124,23 @@ def test_present_reason_escapes_controls_in_every_copy(entry, reason, escaped, t
 
 
 @pytest.mark.parametrize("entry", ENTRY)
-@pytest.mark.parametrize("error", [AttributeError, ValueError, RuntimeError, OSError,
-                                 BaseException, KeyboardInterrupt, SystemExit])
+@pytest.mark.parametrize("error", [AttributeError, ValueError, RuntimeError, OSError])
 def test_raising_attribute_keeps_code_and_interim(entry, error, tmp_path, monkeypatch):
     for text in refuse(entry, tmp_path, monkeypatch, error=error):
         assert INTERIM in text
         assert "synthetic backend probe" not in text
+
+
+@pytest.mark.parametrize("entry", ENTRY)
+@pytest.mark.parametrize("error", [KeyboardInterrupt, SystemExit])
+def test_stop_attribute_propagates_without_reply(entry, error, tmp_path, monkeypatch):
+    stop = error("synthetic backend probe stopped")
+    recorded, returned = [], []
+    with pytest.raises(error) as raised:
+        returned.append(refuse(entry, tmp_path, monkeypatch, error=stop, copies=recorded))
+    assert raised.value is stop
+    assert recorded == []
+    assert returned == []
 
 
 @pytest.mark.parametrize("entry", ENTRY)

@@ -78,7 +78,7 @@ def _isolation_refusal(plan: confine.Plan) -> IsolationRefusal:
     count = len(set(plan.confinement.read_only)) if plan.confinement is not None else None
     try:
         reason = getattr(plan, "non_path_reason", None)
-    except BaseException:  # Any failure of this optional diagnostic means absent.
+    except Exception:  # Optional diagnostic failures mean absent; stop signals propagate.
         reason = None
     return IsolationRefusal(count, reason)
 
