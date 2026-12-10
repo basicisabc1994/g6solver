@@ -538,7 +538,7 @@ LAYERS: dict[str, tuple[str, ...]] = {
     "G6_E_LEARNING_HISTORY_REFUSED": ("person", "mcp",
         "G6 could not safely read or forget the local history. Nothing was erased; tell the person why."),
     "G6_E_LIBRARY_CATALOGUE": ("none", "workspace"),
-    "G6_E_LIBRARY_CORRUPT": ("none", "workspace abstraction"),
+    "G6_E_LIBRARY_CORRUPT": ("none", "workspace"),
     "G6_E_LIBRARY_EXTRA_VALUE": ("person", "workspace"),
     "G6_E_LIBRARY_INPUT_INVALID": ("input", "workspace"),
     "G6_E_LIBRARY_INSTALL_PARTIAL": ("person", "workspace"),

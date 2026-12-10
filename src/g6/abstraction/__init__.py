@@ -81,6 +81,7 @@ __g6_refusals__ = {
     "G6_E_ABSTRACTION_NOT_TIGHTENED": "person",
     "G6_E_ABSTRACTION_PATH_REFUSED": "none",
     "G6_E_ABSTRACTION_REVIEW_REQUIRED": "person",
+    "G6_E_LIBRARY_CORRUPT": "none",
     "G6_E_SENSITIVE_COMPONENT_DENIED": ("person",
         "This op is sensitive. The person decides whether to allow it themselves. Tell the person and stop."),
 }
