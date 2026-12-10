@@ -1242,12 +1242,14 @@ class Step:
     ``WAIT``, when this step did nothing, as another of the session was running or the person must answer first. ``code``: the
     stable code of a call that tested nothing or left no clean review, for a surface with G6's envelope. ``note``: with no
     loop report, the message a hook shows the person in its place, including a model-free default review.
-    ``ending``: on a stop, how the run ended, one of ``patch_report.ENDINGS``."""
+    ``ending``: on a stop, how the run ended, one of ``patch_report.ENDINGS``.
+    ``gate``: a separate recovery explanation; the review's text and note stay exact."""
     action: str
     text: str = ""
     code: str = ""
     note: str = ""
     ending: str = ""
+    gate: str = ""
 
 
 def _load(session: Path) -> dict:
@@ -1966,10 +1968,8 @@ def advance(repo: str | Path, task: str, base: str, session: str | Path, *, scou
         session = Path(session)
         session.mkdir(parents=True, exist_ok=True, mode=0o700)
         settle()
-        with _held(session):
-            status = control._load(session).get("status")
-            if (status in (control.RECOVERY_REFUSED, control.RECOVERY_UNKNOWN)
-                    and (code := control._question_recovery_refused(session))):
+        with _held(session), control.held(session):
+            if code := control.gate(session):
                 return Step(STOP, code=code, note=control._stop_note(code))
             # W2: the review this step runs reads what the agent said; an admitted ask or defer (none is admitted
             # by default) may continue the stop once.
@@ -1982,9 +1982,11 @@ def advance(repo: str | Path, task: str, base: str, session: str | Path, *, scou
                     return control._recovery_step(session, Step(STOP), exc, review=True)
                 return control.stop_or_ask(session, step)
     except WorkspaceRefused:
-        return Step(WAIT, ALREADY_RUNNING, BUSY)
+        return Step(WAIT, ALREADY_RUNNING, control._transition(control.StopState.CLEAR, "workspace_busy").code)
     except Exception as exc:  # noqa: BLE001 - no unexpected failure may escape a Stop hook
-        return control._recovery_step(session, Step(STOP), exc)
+        code = control._stop_error(exc, unlocked=True)
+        return Step(STOP, code=code, note=control._stop_note(code) +
+                    " This error was not persisted; the next Stop retries.")
 
 
 def _advance(repo: str | Path, task: str, base: str, session: Path, scout: Host | None, critic: LLMCaller | None,

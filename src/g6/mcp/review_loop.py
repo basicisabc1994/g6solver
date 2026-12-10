@@ -108,6 +108,8 @@ def _step(repo: str, task: str, session: str, base: str = "HEAD", reason: str = 
             text, code, ending, why, note = f"{CHANGED}\n\n{text}", code or loop.NO_CLEAN_REVIEW, "untested", CHANGED, CHANGED
     said = {"action": done.action, "text": text} if done.action == loop.CONTINUE else {
         "action": done.action, "report": text, "ending": ending, **({"note": note} if note else {})}
+    if done.gate:
+        said["gate_note"] = done.gate
     if done.action == loop.STOP:
         from g6.harness import patch_report
         from g6.harness.workflow import evidence as workflow_evidence

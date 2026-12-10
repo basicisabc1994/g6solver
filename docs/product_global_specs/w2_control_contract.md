@@ -329,7 +329,37 @@ If the final ask decision cannot be recorded or the worker cannot start,
 `question_dispatch_cancelled` corrects the dispatch with reason `decision_unrecorded` or `worker_not_started`,
 respectively; no question is sent or slot spent.
 Recovery checks every artifact's attempt owner and ledger identity together; `question_recovery_refused` retains unknown or legacy crash evidence without sending or writing events, and requires the operator to archive the session, reconcile the primary and backups while preserving spent slots, then remove only the reconciled recovery sidecars before retrying.
-A refused Stop spends no continuation or repair allowance or `control_decision`; transient recovery I/O or a busy recovery lock returns `question_recovery_unknown` and retries on the next Stop, with a durable limit of three consecutive failures, while only definitive admission/schema refusal, definitively corrupt Stop state or recovery retry exhaustion returns sticky `question_recovery_refused` with the operator step (the unchanged primary retains its generation); a continuation requires a stored decision receipt and native ledger readback, a missing receipt returns `question_recovery_unknown` with no spend, any bookkeeping exception after commitment preserves CONTINUE and retries only cleanup, and the worker's reply is recorded before terminal cleanup; an unrelated Stop error returns the nonsticky `stop_step_error` without recovery writes, and unreadable Stop state remains unchanged with `question_recovery_unknown` and a separate durable retry count capped at three until readable (read retry exhaustion does not establish corruption); evidence reads are limited to 1 MiB and 64 nesting levels before JSON parsing, with primary cap failures retaining the `cap_refused` audit.
+A refused Stop spends no continuation or repair allowance or `control_decision`. Stop recovery follows
+`control.TRANSITIONS` (T1–T19), with eight derived states: CLEAR, PENDING, COMMITTED, CLEANUP_OWED,
+UNKNOWN(n), REFUSED, CORRUPT and UNREAD. `control._store` is the only production writer of `control.json`,
+including exact-byte rollback, and requires the session lock; an unlocked call raises a programming error.
+Before that lock, an exception writes nothing, returns the nonsticky `stop_step_error` with a retry note,
+and the next Stop retries; workspace contention returns WAIT. The state read belongs to the locked gate.
+
+Transient recovery I/O or a busy recovery lock returns `question_recovery_unknown`. Only faults while replaying
+admitted open owned recovery evidence increment `recovery_failures`, with a limit of three. Busy locks, unread
+primaries and pre-commit I/O do not increment it. Only definitive admission/schema refusal, definitively corrupt
+Stop state or exhaustion of those owned retries returns sticky `question_recovery_refused` with the operator step.
+The unchanged primary retains its generation. A continuation requires a stored decision receipt and native ledger
+readback; a missing receipt restores the staged counters and returns unknown with no spend. Every bookkeeping
+exception after commitment preserves CONTINUE and retries only cleanup. Unrelated review errors return the
+nonsticky `stop_step_error` without recovery writes. Unreadable Stop state remains byte-identical with unknown
+and a separate `control.json.read-retry` count capped at three until readable; read exhaustion proves no corruption.
+Evidence reads are limited to 1 MiB and 64 nesting levels before JSON parsing, with primary cap failures retaining
+the `cap_refused` audit. BaseException retains its propagation and commit-boundary semantics.
+
+The worker records `question_received` before terminal cleanup, then durably records `owed_answer` in the existing
+single owned `question_slots.json.state` recovery record before reading the primary to merge the checkpoint.
+There is no new sidecar. `merge_owed_answer` retries idempotently, restoring a newer failed reservation first,
+preserving a newer pending answer, and removing the owed field only after successful publication. Recovery rewrites
+carry the field forward. Every path clearing `cleanup_error` first merges the owed answer, before the next review's
+checkpoint read or decision staging. Staging carries `cleanup_error` forward rather than dropping it.
+
+A gate preserves the exact review `text` and `note`, including ALREADY_ENDED, ALREADY_READ and NOTHING_CHANGED.
+`Step.gate` carries its separate explanation; the hook appends it after the report. MCP exposes the additive
+`gate_note` beside the unchanged review report and note. The top-level code belongs to what decided the reply:
+when a gate stops the step its code wins, with the review report retained; otherwise the review code stays and
+any gate note is informational.
 `reconciled`: a refused status was cleared with no remaining evidence.
 `expired`: a pending decision lapsed before a step of its own review acted on it (its step ended, a newer review replaced it, or a step from another review found it).
 `consumed`: a later step of the same review took up a pending decision, continuing it or closing it because it could not be continued, so it can't be used again.

@@ -26,7 +26,8 @@ import sys
 import time
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import replace
+from dataclasses import dataclass, replace
+from enum import Enum
 from pathlib import Path
 
 from g6.core.ledger import digest
@@ -64,6 +65,33 @@ _OBSERVABLES = {"accepted_check_at_base_commit": "accepted_check_at_base_commit"
 #: A Stop's session folder and what the agent said as it stopped, for the review that Stop runs.
 _STOP: ContextVar[tuple[Path, str, dict] | None] = ContextVar("g6_control_stop", default=None)
 _REVIEW: ContextVar[dict | None] = ContextVar("g6_control_review", default=None)
+_HELD: ContextVar[Path | None] = ContextVar("g6_control_held", default=None)
+
+
+@contextmanager
+def held(session):
+    """Mark the session lock already acquired by the caller; never acquire it here."""
+    token = _HELD.set(Path(session))
+    try:
+        yield
+    finally:
+        _HELD.reset(token)
+
+
+def _store(session, payload, *, name=STATE) -> bool:
+    """The only production writer of Stop state, including exact-byte rollback."""
+    session = Path(session)
+    if _HELD.get() != session:
+        raise RuntimeError("Stop state write requires the session lock")
+    if payload is None:
+        (session / name).unlink(missing_ok=True)
+        return True
+    if isinstance(payload, bytes):
+        from g6.harness.question_transport import _atomic_slot_file
+
+        _atomic_slot_file(session / name, payload)
+        return True
+    return _save(session, payload, **({"_name": name} if name != STATE else {}))
 #: Python-only seams. ``admission(signal)``: the host's loaded ``signal_admission.Admission`` for a class, or None.
 #: Nothing shipped supplies one, so nothing is admitted. ``base_runner``: the one confined base run of a diagnosis.
 admission = lambda signal: None   # noqa: E731
@@ -290,6 +318,15 @@ def escalation_budget(review):
 @contextmanager
 def stopping(session, said: str):
     """A Stop step: its session folder and the agent's closing words, for the review this step runs."""
+    # Python observers also use this context directly. Give those callers the
+    # same real lock as advance; an already locked Stop must never acquire twice.
+    if _HELD.get() != Path(session):
+        from g6.harness.completion_loop import _held
+
+        Path(session).mkdir(parents=True, exist_ok=True, mode=0o700)
+        with _held(Path(session)), held(session), stopping(session, said):
+            yield
+        return
     owner = {}
     token = _STOP.set((Path(session), said if isinstance(said, str) else "", owner))
     completed = False
@@ -401,13 +438,17 @@ def _events(frame, assessment: dict, text: str, read: dict | None, stop, artifac
         control_data.write_decision(boundary, dict(decided, extra_continuations=0), **links)
         return
     prior = _load(stop[0])
+    if prior.get("corrupt") is True:
+        return  # Derived corruption is never staged or used to replace the kept bytes.
     if prior.get("pending") is True:
         _finish_decision(stop[0], prior, boundary, "expired")
     stop[2].update(review_event=review["event"], boundary=boundary, candidates=list(candidates), review=review)
     # Keep the decision pending until the producing step has a reply. An exception expires it with zero continuations.
-    _save(stop[0], {"action": decided["action"], "calibrated": decided["calibrated"], "needed": decided["needed"],
-                    "used": prior.get("used", 0), "review_event": review["event"], "pending": True,
-                    "decided": decided, "links": links, "artifact": artifact,
+    staged = _transition(StopState.CLEAR, "stage")
+    _store(stop[0], {**prior, "action": decided["action"], "calibrated": decided["calibrated"], "needed": decided["needed"],
+                    "used": prior.get("used", 0), "review_event": review["event"],
+                    "pending": staged.target == StopState.PENDING.value,
+                    "decided": decided, "links": links, "artifact": artifact, "decision_event": "",
                     "pre_checkpoint": review["checkpoint"]})
 
 
@@ -520,14 +561,89 @@ class StopStateUnreadable(OSError):
     """The spent counters could not be read; never replace them with defaults."""
 
 
-def _stop_error(error, *, corrupt=False, exhausted=False, committed=False, review=False) -> str:
+class StopState(str, Enum):
+    CLEAR = "CLEAR"
+    PENDING = "PENDING"
+    COMMITTED = "COMMITTED"
+    CLEANUP_OWED = "CLEANUP_OWED"
+    UNKNOWN = "UNKNOWN"
+    REFUSED = "REFUSED"
+    CORRUPT = "CORRUPT"
+    UNREAD = "UNREAD"
+
+
+@dataclass(frozen=True)
+class Transition:
+    sources: frozenset[StopState]
+    event: str
+    target: str
+    code: str = ""
+    write: str = "nothing"
+    spend: int = 0
+    failure_delta: int = 0
+
+
+_ALL = frozenset(StopState)
+_RETRYABLE = _ALL - {StopState.REFUSED, StopState.CORRUPT}
+# The approved table. Dynamic targets (prior, recovered, gate, MAX) are resolved
+# using persisted state and owned evidence at the named transition's site.
+TRANSITIONS = {
+    "T1": Transition(_ALL, "unlocked_error", "prior", "stop_step_error"),
+    "T2": Transition(_ALL, "workspace_busy", "prior", "G6_E_LOOP_BUSY"),
+    "T3": Transition(_ALL, "unread", "UNREAD", RECOVERY_UNKNOWN, "read_retry"),
+    "T4": Transition(_ALL, "corrupt", "CORRUPT", RECOVERY_REFUSED),
+    "T5": Transition(frozenset({StopState.REFUSED}), "evidence_present", "REFUSED", RECOVERY_REFUSED),
+    "T6": Transition(frozenset({StopState.UNKNOWN, StopState.REFUSED, StopState.CLEANUP_OWED}),
+                     "recovered", "CLEAR", write="reconciled"),
+    "T7": Transition(_RETRYABLE, "definitive", "REFUSED", RECOVERY_REFUSED, "refused"),
+    "T8": Transition(_RETRYABLE, "transient", "UNKNOWN", RECOVERY_UNKNOWN, "unknown"),
+    "T9": Transition(_RETRYABLE, "owned_failure", "UNKNOWN_or_REFUSED_at_MAX", RECOVERY_UNKNOWN,
+                     "unknown", failure_delta=1),
+    "T10": Transition(frozenset({StopState.CLEAR}), "review_error", "CLEAR", "stop_step_error"),
+    "T11": Transition(frozenset({StopState.CLEAR}), "stage", "PENDING", write="decision_fields"),
+    "T12": Transition(frozenset({StopState.PENDING}), "no_continuation", "CLEAR", write="consumed_or_expired"),
+    "T13": Transition(frozenset({StopState.PENDING}), "gate_stopped", "gate"),
+    "T14": Transition(frozenset({StopState.PENDING}), "confirmed", "COMMITTED", write="decision_event", spend=1),
+    "T15": Transition(frozenset({StopState.PENDING}), "unconfirmed", "prior", write="restore_then_classify"),
+    "T16": Transition(frozenset({StopState.COMMITTED}), "after_commit_error", "CLEANUP_OWED", write="cleanup_error"),
+    "T17": Transition(frozenset({StopState.CLEANUP_OWED}), "cleanup_retry", "recovered_or_CLEANUP_OWED"),
+    "T18": Transition(_ALL, "base_exception", "propagate"),
+    "T19": Transition(frozenset({StopState.REFUSED}), "operator_reconciled", "CLEAR", write="reconciled"),
+}
+
+
+def _state(state: dict, *, owed=False) -> StopState:
+    if state.get("corrupt"):
+        return StopState.CORRUPT
+    if state.get("status") == RECOVERY_REFUSED:
+        return StopState.REFUSED
+    if state.get("cleanup_error") or owed:
+        return StopState.CLEANUP_OWED
+    if state.get("status") == RECOVERY_UNKNOWN:
+        return StopState.UNKNOWN
+    if state.get("pending"):
+        return StopState.PENDING
+    if state.get("decision_event"):
+        return StopState.COMMITTED
+    return StopState.CLEAR
+
+
+def _transition(state: StopState, event: str) -> Transition:
+    """Unlisted state/event pairs are unreachable and fail as programming errors."""
+    for row in TRANSITIONS.values():
+        if row.event == event and state in row.sources:
+            return row
+    raise RuntimeError(f"unreachable Stop transition: {state.value}/{event}")
+
+
+def _stop_error(error, *, corrupt=False, exhausted=False, committed=False, review=False, unlocked=False) -> str:
     """The single Stop classification table (in precedence order).
 
     Committed outcome                         CONTINUE; retry only bookkeeping
     DEFINITIVE: admission/schema refusal      sticky question_recovery_refused
     DEFINITIVE: confirmed corrupt Stop state  sticky question_recovery_refused
     DEFINITIVE: bounded recovery exhaustion   sticky question_recovery_refused
-    Transient recovery I/O / RecoveryUnknown   question_recovery_unknown + bounded retry
+    Transient recovery I/O / RecoveryUnknown   question_recovery_unknown (only T9 counts)
     Everything else                          nonsticky stop_step_error
 
     An unrelated review exception, even OSError, is not recovery I/O. Unread
@@ -536,13 +652,15 @@ def _stop_error(error, *, corrupt=False, exhausted=False, committed=False, revie
     """
     from g6.harness.question_transport import RecoveryRefused, RecoveryUnknown
 
+    if unlocked:
+        return _transition(StopState.CLEAR, "unlocked_error").code
     if committed:
-        return ""
+        return _transition(StopState.COMMITTED, "after_commit_error").code
     if corrupt or exhausted or isinstance(error, RecoveryRefused):
-        return RECOVERY_REFUSED
+        return _transition(StopState.CLEAR, "corrupt" if corrupt else "definitive").code
     if isinstance(error, RecoveryUnknown) or (isinstance(error, OSError) and not review):
-        return RECOVERY_UNKNOWN
-    return "stop_step_error"
+        return _transition(StopState.CLEAR, "transient").code
+    return _transition(StopState.CLEAR, "review_error").code
 
 
 def _load(session: Path) -> dict:
@@ -573,6 +691,8 @@ def _load(session: Path) -> dict:
         if (not isinstance(held, dict)
                 or ("used" in held and (type(held["used"]) is not int or held["used"] < 0))
                 or ("pending" in held and type(held["pending"]) is not bool)
+                or ("recovery_failures" in held and (type(held["recovery_failures"]) is not int
+                                                     or held["recovery_failures"] < 0))
                 or ("status" in held and not isinstance(held["status"], str))):
             raise ValueError("invalid Stop state")
     except (ValueError, RecursionError, MemoryError, EvidenceCap) as exc:
@@ -600,10 +720,10 @@ def _unreadable_stop_state(session: Path) -> str:
                 failures = MAX_RECOVERY_FAILURES
         except FileNotFoundError:
             failures = 0
-        _save(session, {"recovery_failures": min(failures + 1, MAX_RECOVERY_FAILURES)}, _name=READ_RETRY)
+        _store(session, {"recovery_failures": min(failures + 1, MAX_RECOVERY_FAILURES)}, name=READ_RETRY)
     except Exception:  # noqa: BLE001 - diagnostics cannot authorize overwriting unread counters
         pass
-    return RECOVERY_UNKNOWN
+    return _transition(StopState.UNREAD, "unread").code
 
 
 def _save(session: Path, state: dict, *, _name=STATE) -> bool:
@@ -649,13 +769,14 @@ def _continuable(session: Path) -> bool:
 
 def _finish_decision(session: Path, state: dict, boundary, status: str, *, continued=False, occurrence_id=None) -> str:
     """Write the final reply's continuation count, then consume or expire its review-bound pending state."""
-    decided = dict(state.get("decided") or {}, extra_continuations=1 if continued else 0)
+    row = _transition(StopState.PENDING, "confirmed" if continued else "no_continuation")
+    decided = dict(state.get("decided") or {}, extra_continuations=row.spend)
     links = {"competence_event": None, **state.get("links", {})}
     options = {"occurrence_id": occurrence_id} if occurrence_id is not None else {}
     # Stage the complete spent state before publishing a decision. A failed
     # state write cannot leave an event authorizing an unremembered continuation.
     state.update(pending=False, status=status, decision_event="", decided=decided)
-    if not _save(session, state):
+    if not _store(session, state):
         from g6.harness.question_transport import RecoveryUnknown
         raise RecoveryUnknown(RECOVERY_UNKNOWN)
     from g6.harness.question_transport import RecoveryUnknown
@@ -691,7 +812,7 @@ def _finish_decision(session: Path, state: dict, boundary, status: str, *, conti
         state["decision_event"] = event or ""
         interrupted = sys.exception()
         try:
-            if not _save(session, state):
+            if not _store(session, state):
                 raise RecoveryUnknown(RECOVERY_UNKNOWN)
         except Exception as exc:  # noqa: BLE001 - a confirmed decision's acknowledgement cannot revoke its spend
             if event:
@@ -707,33 +828,45 @@ def _finish_decision(session: Path, state: dict, boundary, status: str, *, conti
     return event or ""
 
 
-def _recovery_failure(session: Path, *, error) -> str:
-    """Persist a refusal or the bounded retry count without spending an allowance."""
+def _recovery_failure(session: Path, *, error, owned=False) -> str:
+    """Record T7/T8/T9; only a fault inside admitted owned recovery counts."""
     try:
         state = _load(session)
     except Exception as exc:  # noqa: BLE001 - never replace unread or unrelated state with defaults
         return (_unreadable_stop_state(session) if isinstance(exc, StopStateUnreadable)
                 else _stop_error(exc))
-    if state.get("corrupt") is True:
-        return _stop_error(error, corrupt=True)
+    current = _state(state)
+    if current == StopState.CORRUPT:
+        return _transition(current, "corrupt").code
     code = _stop_error(error)
+    if current == StopState.REFUSED:
+        return _transition(current, "evidence_present").code
+    if code not in (RECOVERY_REFUSED, RECOVERY_UNKNOWN):
+        return code
+    event = "definitive" if code == RECOVERY_REFUSED else "owned_failure" if owned else "transient"
+    row = _transition(current, event)
     failures = state.get("recovery_failures", 0)
     if type(failures) is not int or failures < 0:
-        code = _stop_error(error, corrupt=True)
-        failures = MAX_RECOVERY_FAILURES
-    if code == RECOVERY_UNKNOWN:
-        failures += 1
-    code = _stop_error(error, exhausted=failures >= MAX_RECOVERY_FAILURES
-                       or state.get("status") == RECOVERY_REFUSED, corrupt=code == RECOVERY_REFUSED)
+        return _stop_error(error, corrupt=True)
+    failures = min(failures + row.failure_delta, MAX_RECOVERY_FAILURES)
+    code = (_stop_error(error, exhausted=True) if row.failure_delta and failures == MAX_RECOVERY_FAILURES
+            else row.code)
     state.setdefault("used", 0)
-    state.update(pending=False, status=RECOVERY_REFUSED if code == RECOVERY_REFUSED else RECOVERY_UNKNOWN,
-                 decision_event="", recovery_failures=failures)
-    if not _save(session, state):
+    if current == StopState.CLEANUP_OWED and state.get("decision_event"):
+        # T17 cannot revoke a committed decision, even when its cleanup fails.
+        state["cleanup_error"] = code
+    else:
+        state["status"] = code
+        if code == RECOVERY_REFUSED:
+            state.update(pending=False, decision_event="")
+    if row.failure_delta:
+        state["recovery_failures"] = failures
+    if not _store(session, state):
         return _stop_error(OSError("Stop retry state was not stored"))
     return code
 
 
-def _recovery_code(session: Path, error, *, review=False) -> str:
+def _recovery_code(session: Path, error, *, review=False, owned=False) -> str:
     """Apply the table, persisting only recovery I/O and definitive evidence."""
     stop = _STOP.get()
     if not review and stop is not None and stop[0] == Path(session):
@@ -742,7 +875,7 @@ def _recovery_code(session: Path, error, *, review=False) -> str:
     if isinstance(error, StopStateUnreadable):
         return _unreadable_stop_state(Path(session))
     if code in (RECOVERY_UNKNOWN, RECOVERY_REFUSED):
-        return _recovery_failure(Path(session), error=error)
+        return _recovery_failure(Path(session), error=error, owned=owned)
     return code
 
 
@@ -752,7 +885,22 @@ def _recovery_step(session: Path, step, error, *, review=False):
         code = _recovery_code(Path(session), error, review=review)
     except Exception as exc:  # noqa: BLE001 - even a failure to record recovery cannot escape Stop
         code = _stop_error(exc)
+    return _gated(step, code)
+
+
+def _gated(step, code, *, pending=False):
+    """The gate decides the reply code while leaving the review report intact."""
     from g6.harness.completion_loop import STOP
+
+    if not code:
+        return step
+    if pending:
+        _transition(StopState.PENDING, "gate_stopped")
+        stop = _STOP.get()
+        if stop is not None:
+            stop[2]["stop_error"] = True  # T13's gate owns the pending outcome, not expiry.
+    if step.text or step.note:
+        return replace(step, action=STOP, code=code, gate=_stop_note(code))
     return replace(step, action=STOP, code=code, note=_stop_note(code))
 
 
@@ -765,11 +913,14 @@ def _stop_note(code: str) -> str:
 def _post_spend_error(session: Path, error, *, committed_state=None) -> str:
     """Record pending bookkeeping without changing the committed status or spend."""
     code = _stop_error(error, committed=True)
+    if _HELD.get() != Path(session):
+        return code  # Direct dispatch/late callers retain qt evidence, never Stop state.
     try:
         state = dict(committed_state) if committed_state is not None else _load(Path(session))
         if state.get("decision_event"):
-            state["cleanup_error"] = _stop_error(error)
-            _save(Path(session), state)
+            row = _transition(StopState.COMMITTED, "after_commit_error")
+            state[row.write] = _stop_error(error)
+            _store(Path(session), state)
     except Exception:  # noqa: BLE001 - the owned intent also durably records unfinished cleanup
         pass
     return code
@@ -790,33 +941,62 @@ def _question_recovery_check(session: Path) -> str:
     """
     from g6.harness import question_transport
 
+    recovering = False
     try:
         session = Path(session)
         state = _load(session)
         if state.get("corrupt") is True:
             return _stop_error(None, corrupt=True)
+        if state.get("cleanup_error"):
+            _transition(StopState.CLEANUP_OWED, "cleanup_retry")
         path = session / question_transport.SLOTS
         with question_transport.recovery_lock():
             held = question_transport.owned_by("inventory", path, None)
             if state.get("status") == RECOVERY_REFUSED and held["present"]:
-                return _stop_error(None, exhausted=True)
+                return _transition(StopState.REFUSED, "evidence_present").code
             if held["primary_error"]:
                 raise OSError("unreadable question primary")
+            # T6/T17: repay the checkpoint before any clearing or review read.
+            if held["state"].get("owed_answer"):
+                recovering = True
+                question_transport.merge_owed_answer(session)
+                recovering = False
+                held = question_transport.owned_by("inventory", path, None)
             if held["intent"] is not None or held["marker"] is not None or held["state"]["mid_write"]:
+                recovering = True
                 question_transport._open_slots(session, stop=True)
                 if question_transport._blocked_recovery(path):
                     raise question_transport.RecoveryUnknown(RECOVERY_UNKNOWN)
+                recovering = False
         if (state.get("status") in (RECOVERY_REFUSED, RECOVERY_UNKNOWN)
                 or state.get("recovery_failures") or state.get("cleanup_error")):
-            if state.get("status") in (RECOVERY_REFUSED, RECOVERY_UNKNOWN):
-                state["status"] = "reconciled"
-            state.update(recovery_failures=0)
+            row = (_transition(StopState.REFUSED, "operator_reconciled")
+                   if state.get("status") == RECOVERY_REFUSED else
+                   _transition(StopState.CLEANUP_OWED if state.get("cleanup_error") else StopState.UNKNOWN, "recovered"))
+            state.update(status=row.write, pending=False, recovery_failures=0)
             state.pop("cleanup_error", None)
-            if not _save(session, state):
+            if not _store(session, state):
                 raise OSError("Stop recovery state was not stored")
         return ""
     except Exception as exc:  # noqa: BLE001 - the shared table owns every failure class
-        return _recovery_code(session, exc)
+        return _recovery_code(session, exc, owned=recovering)
+
+
+def gate(session: Path) -> str:
+    """Pre-review gate, including the state read, entirely inside the session lock."""
+    from g6.harness import question_transport
+
+    try:
+        state = _load(Path(session))
+        if (state.get("status") in (RECOVERY_REFUSED, RECOVERY_UNKNOWN) or state.get("cleanup_error")
+                or question_transport.has_owed_answer(Path(session))):
+            return _question_recovery_refused(Path(session))
+        return ""
+    except Exception as exc:  # noqa: BLE001 - the state read is part of the locked gate
+        try:
+            return _recovery_code(Path(session), exc)
+        except Exception as secondary:  # noqa: BLE001 - recording cannot escape the Stop envelope
+            return _stop_error(secondary)
 
 
 def stop_or_ask(session, step):
@@ -836,12 +1016,12 @@ def stop_or_ask(session, step):
                   and state["used"] < control_data.MAX_EXTRA_CONTINUATIONS and _continuable(Path(session)))
         if (step.action == loop.STOP and (not asking or state.get("status") in (RECOVERY_REFUSED, RECOVERY_UNKNOWN))
                 and (code := _question_recovery_refused(Path(session)))):
-            return replace(step, code=code, note=_stop_note(code))
+            return _gated(step, code, pending=state.get("pending") is True)
         if state.get("pending") is not True:
             return step
         if not state.get("review_event") or state["review_event"] != owner.get("review_event"):
             state.update(pending=False, status="expired")
-            _save(Path(session), state)
+            _store(Path(session), state)
             return step
         if (step.action != loop.STOP or state.get("action") not in ("ask", "defer")
                 or state.get("calibrated") is not True or type(state.get("used")) is not int
@@ -864,11 +1044,12 @@ def stop_or_ask(session, step):
                     previous[name] = None
             completed = False
             try:
-                held["check_repairs"] = held.get("check_repairs", 0) + 1
+                confirmation = _transition(StopState.PENDING, "confirmed")
+                held["check_repairs"] = held.get("check_repairs", 0) + confirmation.spend
                 for key in ("done", "reviewed", "started"):
                     held.pop(key, None)
                 loop._save(Path(session), held)
-                state["used"] += 1
+                state["used"] += confirmation.spend
                 if state["action"] == "ask" and not sendable:
                     state["action"] = state["decided"]["action"] = "defer"
                 event = _finish_decision(Path(session), state, owner.get("boundary"), "consumed", continued=True,
@@ -880,12 +1061,17 @@ def stop_or_ask(session, step):
                 # published, its spend stands even if acknowledgement failed.
                 if not completed and not state.get("decision_event"):
                     interrupted = sys.exception()
+                    if interrupted is not None and not isinstance(interrupted, Exception):
+                        _transition(StopState.PENDING, "base_exception")
+                    _transition(StopState.PENDING, "unconfirmed")
                     state.clear()
                     state.update(prior_state)
                     try:
                         for name, data in previous.items():
                             path = Path(session) / name
-                            if data is None:
+                            if name == STATE:
+                                _store(session, data)
+                            elif data is None:
                                 path.unlink(missing_ok=True)
                             elif not path.exists() or path.read_bytes() != data:
                                 question_transport._atomic_slot_file(path, data)
@@ -909,7 +1095,7 @@ def stop_or_ask(session, step):
                     return _recovery_step(Path(session), step, exc)
         if state.get("pending") is True:
             if code := _question_recovery_refused(Path(session)):
-                return replace(step, code=code, note=_stop_note(code))
+                return _gated(step, code, pending=True)
             finish(False)  # no selected question, frame or checkpoint reached dispatch: only a deferral
         needed = state.get("needed") if state.get("needed") in control_data.NEEDED else "unknown"
         return loop.Step(loop.CONTINUE, CONTINUE_TEXT.format(needed=needed.replace("_", " ")))

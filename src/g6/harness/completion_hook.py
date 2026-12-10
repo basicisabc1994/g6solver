@@ -515,6 +515,8 @@ def _stop_bound(event: dict, asked: dict, run: Path, *, provider: str) -> dict:
     if step.note:      # no loop ran, so nothing but this tells the next prompt that a turn ended
         (run / TURN_ENDED).touch()
     said = step.text or step.note
+    if step.gate:
+        said = said + "\n\n" + step.gate if said else step.gate
     if said and notice:
         said += "\n\n" + notice
     if step.text and workflow_policy.enabled()[0]:    # after the whole report: the optional view of the task

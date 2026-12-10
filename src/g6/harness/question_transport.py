@@ -233,6 +233,14 @@ def owned_by(artifact, ledger: Path, owner):
     outcomes = ("ledger", "unconfirmed", "restoring", "restored", "cancelled", "started")
     if "owner" in state and (not _owner(state["owner"]) or state.get("start_outcome") not in outcomes):
         raise RecoveryRefused(_RECOVERY_REFUSED)
+    if "owed_answer" in state:
+        owed = state["owed_answer"]
+        if ("owner" not in state or not isinstance(owed, dict)
+                or set(owed) != {"answer_event", "pre", "ordinal", "owner"}
+                or not _hex(owed["answer_event"]) or not _hex(owed["pre"])
+                or type(owed["ordinal"]) is not int or not 1 <= owed["ordinal"] <= MAX_QUESTIONS
+                or not _owner(owed["owner"])):
+            raise RecoveryRefused(_RECOVERY_REFUSED)
     # Older internal writers may publish a record without its id during the
     # guarded write. _finish_slots installs the id before declaring it complete.
     if (state["mid_write"] and isinstance(value, dict) and "record_id" not in value
@@ -691,6 +699,8 @@ def _mark_slots(path: Path, state: dict) -> None:
     if "owner" in state:
         state.setdefault("ledger_id", owned_by("identity", path, None))
         held = owned_by("inventory", path, None)
+        if held["state"].get("owed_answer"):
+            state["owed_answer"] = held["state"]["owed_answer"]
         prior = held["intent"] or held["marker"] or held["state"]
         for key in ("restore_sha256", "absent"):
             if key in prior:
@@ -810,6 +820,86 @@ def _restore_slots(path: Path, previous: bytes | None) -> None:
                               owner=actor["owner"], ledger_id=actor["ledger_id"],
                               start_outcome=state.get("start_outcome", "ledger")))
         _discard_slots_backup(path)
+
+
+def has_owed_answer(folder: Path) -> bool:
+    """A cheap trigger only; the merge admits the whole evidence set before use."""
+    try:
+        state = _decode_evidence(_evidence_bytes(Path(folder) / (SLOTS + ".state")))
+    except FileNotFoundError:
+        return False
+    except (ValueError, UnicodeError) as exc:
+        raise RecoveryRefused(_RECOVERY_REFUSED) from exc
+    if not isinstance(state, dict):
+        raise RecoveryRefused(_RECOVERY_REFUSED)
+    return "owed_answer" in state
+
+
+def _remember_owed_answer(path: Path, intent: dict, received: str, pre: str, ordinal: int) -> None:
+    """Write the reply's redo field before any fallible primary read or cleanup.
+
+    The mount lock serializes this patch with reservations. Read just the existing
+    recovery record here: inventory reads the primary and may be the failing step.
+    """
+    target = path.with_name(path.name + ".state")
+    state = _decode_evidence(_evidence_bytes(target))
+    if (not isinstance(state, dict) or state.get("ledger_id") != intent["ledger_id"]
+            or not _owner(state.get("owner")) or type(state.get("generation")) is not int
+            or state["generation"] < intent["generation"]):
+        raise RecoveryRefused(_RECOVERY_REFUSED)
+    existing = state.get("owed_answer")
+    if existing and existing["ordinal"] > ordinal:
+        return  # A delayed older reply cannot displace a newer owed checkpoint.
+    state["owed_answer"] = dict(answer_event=received, pre=pre, ordinal=ordinal, owner=intent["owner"])
+    _atomic_slot_file(target, json.dumps(state).encode("utf-8"))
+
+
+def merge_owed_answer(folder: Path) -> None:
+    """Idempotently repay the answer checkpoint in the single .state record.
+
+    Restore a newer failed reservation first, retain the checkpoint before start
+    cleanup, then publish its own transaction. Remove the redo field only after
+    publication succeeds. All .state rewrites carry it through recovery.
+    """
+    with _MOUNT_LOCK:
+        path = Path(folder) / SLOTS
+        if not has_owed_answer(folder):
+            return
+        held = owned_by("inventory", path, None)
+        owed = held["state"]["owed_answer"]
+        current = held["intent"]
+        retained = current is not None and current["owner"] == owed["owner"]
+        slots = None
+        try:
+            if retained:
+                if current["step"] != "started":
+                    raise RecoveryRefused(_RECOVERY_REFUSED)
+                slots = _read_slots_or_cap(path, transient=True)
+            else:
+                slots = _open_slots(Path(folder), stop=True)
+                if _blocked_recovery(path):
+                    raise RecoveryRefused(_RECOVERY_REFUSED)
+            pending = slots.get("pending") or {}
+            already = pending.get("answer_event") == owed["answer_event"]
+            newer = bool(pending and slots["used"] > owed["ordinal"] and not already)
+            if not already and not newer:
+                slots.update(used=max(slots["used"], owed["ordinal"]),
+                             pending={"answer_event": owed["answer_event"], "pre": owed["pre"]})
+                if retained:
+                    _atomic_slot_file(path, json.dumps(slots).encode("utf-8"))
+                else:
+                    _publish_slots(path, slots)
+        finally:
+            # Reply and redo record precede even a failing terminal cleanup.
+            if _recover_start(path) == _RECOVERY_REFUSED:
+                raise RecoveryRefused(_RECOVERY_REFUSED)
+        if retained:
+            _publish_slots(path, slots)
+        state = _slot_state(path)
+        if state.get("owed_answer") == owed:
+            state.pop("owed_answer")
+            # This is a patch of the existing record, never a second sidecar.
+            _atomic_slot_file(path.with_name(path.name + ".state"), json.dumps(state).encode("utf-8"))
 
 
 def _plain_reply(found) -> Reply:
@@ -1037,35 +1127,11 @@ def _dispatch(boundary, folder, question: str, *, candidate_event: str, pre_chec
         # admission uses the nonblocking gate: this worker has already sent and
         # recorded its reply, and must merge into the newest admitted primary.
         with _MOUNT_LOCK:
-            retained = False
-            try:
-                if received and answer_sha256:
-                    held = owned_by("inventory", slot_path, None)
-                    current = held["intent"]
-                    retained = current is not None and current["owner"] == intent["owner"]
-                    if retained:
-                        if current["step"] != "started":
-                            raise RecoveryRefused(_RECOVERY_REFUSED)
-                        slots = _read_slots_or_cap(slot_path, transient=True)
-                    else:
-                        # Another reservation may have failed while this worker
-                        # waited. Restore it FIRST; its backup predates this reply.
-                        slots = _open_slots(folder, stop=True)
-                    slots.update(used=max(slots["used"], ordinal),
-                                 pending={"answer_event": received, "pre": pre_checkpoint_sha256})
-                    if retained:
-                        # Keep the checkpoint before fallible terminal cleanup.
-                        _atomic_slot_file(slot_path, json.dumps(slots).encode("utf-8"))
-                    else:
-                        _publish_slots(slot_path, slots)
-            finally:
-                # Wait and publish question_received before terminal cleanup.
-                if _recover_start(slot_path) == _RECOVERY_REFUSED:
-                    raise RecoveryRefused(_RECOVERY_REFUSED)
-            if retained:
-                # An answer is its own primary transaction, even when it was
-                # first retained under the start owner to survive cleanup faults.
-                _publish_slots(slot_path, slots)
+            if received and answer_sha256:
+                _remember_owed_answer(slot_path, intent, received, pre_checkpoint_sha256, ordinal)
+                merge_owed_answer(folder)
+            elif _recover_start(slot_path) == _RECOVERY_REFUSED:
+                raise RecoveryRefused(_RECOVERY_REFUSED)
     except Exception as exc:  # noqa: BLE001 - cleanup cannot revoke a committed continuation
         if not callback_finished:
             raise
