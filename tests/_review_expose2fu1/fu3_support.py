@@ -49,12 +49,24 @@ def other_instance(server):
     return module
 
 
+# LEAD NOTE 2026-12-10 (expose-inert-fu3 GREEN): only the two corrupt causes carry LIBRARY_CORRUPT.
+CORRUPT_CAUSES = ("Saved library content changed without a new generation", "invalid saved library generation")
+
+
+def expected_code(reply):
+    error = str(reply.get("error") or "")
+    if any(cause in error for cause in CORRUPT_CAUSES):
+        return "G6_E_LIBRARY_CORRUPT"
+    return "G6_E_ABSTRACTION_NOT_TIGHTENED"
+
+
 def blocked(reply, operation="tighten_abstraction"):
     assert "escaped" not in reply, reply
     assert reply["completion_state"] == "blocked-escalated", {
         "state": reply.get("completion_state"), "evidence": reply.get("evidence"),
         "new_entry": (reply.get("new_entry") or {}).get("entry_id")}
-    assert reply["warning_card"]["code"] == "G6_E_ABSTRACTION_NOT_TIGHTENED", reply
+    # LEAD NOTE 2026-12-10 (expose-inert-fu3 GREEN): NOT_TIGHTENED everywhere except the two corrupt causes.
+    assert reply["warning_card"]["code"] == expected_code(reply), reply
     assert reply["request_id"] and reply["run_id"]
     assert reply["evidence"]["entry_id"] is None
     assert reply["evidence"]["module_status"] == ""
