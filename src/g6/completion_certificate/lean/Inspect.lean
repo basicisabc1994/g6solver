@@ -194,7 +194,7 @@ def cleanBoundary (_base env : Environment) (req : Json) : MetaM Unit := do
   let some (.defnInfo expectedDispatcher) := clean.find? (own "Obl.claim") |
     failureAt (own "Obl.claim") "missing clean claim dispatcher"
   unless dispatcher.type == expectedDispatcher.type && dispatcher.value == expectedDispatcher.value do
-    failureAt (own "Obl.claim") "clean structural dispatcher mismatch"
+    failureAt (own "Obl.claim") "clean structural claim mismatch: dispatcher mismatch"
   let seen ← cleanReferences env clean (own "Obl.claim") dispatcher.type
   let _ ← cleanReferences env clean (own "Obl.claim") dispatcher.value seen
   let expected := fun kind i => do

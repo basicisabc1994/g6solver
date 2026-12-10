@@ -247,8 +247,8 @@ field is parsed and removed. Path masking operates on whole tokens: only
 absolute drive-letter paths, UNC paths, POSIX paths beginning with `/` and
 containing at least two segments, and `~` home-relative paths are masked.
 Quoted paths may contain spaces. On every diagnostic line, the whole prefix
-before `:line:column:` is the file path, including spaces. The runner quotes
-a missing program setting's entire value, so masking consumes that whole value.
+before `:line:column:` is the file path, including spaces. A missing-Lean
+message names `G6_LEAN` and gives the install guidance without echoing its value.
 Ordinary slash words such as `def/theorem`
 and relative tokens such as `a/b` remain intact, as does text after a path.
 The fixed Lean inspector also caps its detail at the source using that same
@@ -271,6 +271,11 @@ code with the environment diff. No submitted definition can supply a meaning for
 an otherwise unknown expected name. Clean compilation errors, missing names,
 malformed replies and resource limits refuse under the existing layout,
 elaboration, output and runner codes.
+
+Names and aliases already present in the Prelude remain usable in expected
+statements. An alias introduced only by the submitted world cannot resolve
+there. Dispatcher identity failures report a clean structural claim mismatch;
+the dispatcher and executable dependency binding still applies before reduction.
 
 Before normalization in Clean, the submitted claim dispatcher must have exactly
 the clean dispatcher's type and value. Every referenced constant must exist in

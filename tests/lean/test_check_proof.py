@@ -89,12 +89,17 @@ def test_no_lean_is_refused_and_says_how_to_install_it(run, no_lean: Path) -> No
     _blocked(result, LEAN_MISSING)
     action = result.warning_card["suggested_action"]
     assert action == LEAN_ACTION
-    no_setup(result.model_dump(mode="json"))
+    # LEAD NOTE 2026-12-10 (certk fu2 r3c): the missing-Lean message names the setting, never the path.
+    no_setup(result.model_dump_json().replace(LEAN_ENV, "<setting>"))
     from g6.lean.envelope import INSTALL_LEAN
     from g6.lean import __g6_outside__
     assert "elan" in INSTALL_LEAN and LEAN_ENV in INSTALL_LEAN and "never installs" in INSTALL_LEAN
     assert any(program.describe()["install"] == INSTALL_LEAN for program in __g6_outside__)
-    assert result.evidence[0]["external_program_ran"] is False and str(no_lean) in result.reason
+    assert result.evidence[0]["external_program_ran"] is False
+    assert LEAN_ENV in result.reason and INSTALL_LEAN in result.reason
+    assert all(value not in result.reason for value in (str(no_lean), no_lean.as_posix(), no_lean.name))
+    import re
+    assert not re.search(r"[A-Za-z]:[\\/]|\\\\|/(?:[^/\s]+/)|~[\\/]", result.reason)
 
 
 def test_no_lean_on_path_is_refused(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:

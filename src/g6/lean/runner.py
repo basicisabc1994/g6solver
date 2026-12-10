@@ -27,7 +27,6 @@ from __future__ import annotations
 from g6.core.guidance_builders import confine_not_started, confine_record, confine_refused
 
 import os
-import json
 import subprocess
 import tempfile
 from pathlib import Path
@@ -37,7 +36,7 @@ from g6.core import component_process, confine
 from g6.core.errors import ISOLATION_UNAVAILABLE
 from g6.core.outside import find_program
 from g6.core.process_tree import ProcessTreeError
-from g6.lean.envelope import LEAN_ENV, LEAN_MISSING, OUTPUT_TOO_LARGE, RUN_FAILED, TIME_LIMIT, Refusal
+from g6.lean.envelope import INSTALL_LEAN, LEAN_ENV, LEAN_MISSING, OUTPUT_TOO_LARGE, RUN_FAILED, TIME_LIMIT, Refusal
 from g6.lean.lean_output import FILE_NAME
 
 DEFAULT_TIME_LIMIT_S = 60.0
@@ -51,18 +50,16 @@ _TAIL = 8000
 
 def find_lean() -> str:
     """The ``lean`` executable: ``G6_LEAN`` when it is set, else ``lean`` on PATH. Refused when there is none. The
-    refusal is the agent's to read, so it does not name the setting (the person's install steps, ``INSTALL_LEAN``, do)."""
+    refusal names the setting and install guidance, never its private value."""
     named = os.environ.get(LEAN_ENV, "").strip()
     if named:
         found = find_program(named) or (named if Path(named).is_file() else None)
         if not found:
-            raise Refusal(LEAN_MISSING, f"a setting named in G6's documentation names {json.dumps(named)}, which is not a program "
-                                        "here; G6 never installs Lean")
+            raise Refusal(LEAN_MISSING, f"{LEAN_ENV} does not name an available Lean program. {INSTALL_LEAN}")
         return found
     found = find_program("lean")
     if not found:
-        raise Refusal(LEAN_MISSING, "no lean on PATH and no setting named in G6's documentation names one; G6 never "
-                                    "installs Lean")
+        raise Refusal(LEAN_MISSING, f"No lean on PATH and {LEAN_ENV} is unset. {INSTALL_LEAN}")
     return found
 
 
