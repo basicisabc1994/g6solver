@@ -124,8 +124,18 @@ def test_present_reason_escapes_controls_in_every_copy(entry, reason, escaped, t
 
 
 @pytest.mark.parametrize("entry", ENTRY)
-@pytest.mark.parametrize("error", [AttributeError, ValueError, RuntimeError, OSError])
+@pytest.mark.parametrize("error", [AttributeError, ValueError, RuntimeError, OSError, BaseException])
 def test_raising_attribute_keeps_code_and_interim(entry, error, tmp_path, monkeypatch):
+    if error is BaseException:
+        # Lead note: the diagnostic catches Exception only, so a plain BaseException
+        # is not turned into the interim reply; it propagates unchanged, with no copy.
+        stop = BaseException("synthetic backend probe stopped")
+        recorded = []
+        with pytest.raises(BaseException) as raised:
+            refuse(entry, tmp_path, monkeypatch, error=stop, copies=recorded)
+        assert raised.value is stop
+        assert recorded == []
+        return
     for text in refuse(entry, tmp_path, monkeypatch, error=error):
         assert INTERIM in text
         assert "synthetic backend probe" not in text
