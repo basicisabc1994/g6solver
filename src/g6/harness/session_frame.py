@@ -398,7 +398,7 @@ class Review:
                     and isinstance(self.route, dict) and self.route.get("router") == "cold_rule"
                     and self.route.get("reason") in ("unreadable", "deadline")
                     and self.route.get("mode") in ("fast", "slow")):
-                # An unusable policy applies the cold rule without writing a mode
+                # A hashing failure applies the cold rule without writing a mode
                 # decision. An unproven acknowledgement (not_recorded) still changes nothing.
                 self.mode = self.route["mode"]
         except Exception:

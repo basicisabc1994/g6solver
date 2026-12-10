@@ -526,7 +526,8 @@ def test_t02_record_off_finish_is_missing(bound, monkeypatch):
     ("ContainmentFailure", RuntimeError, {}, "error", "isolation"),
     ("BudgetExhausted", RuntimeError, {}, "refused", "budget"),
     ("TimeoutError", TimeoutError, {}, "timeout", "budget"),
-    ("GeneratorExit", GeneratorExit, {}, "error", "internal"),
+    # LEAD NOTE 2026-12-10 (w2b-p2-fu correction step 2): GeneratorExit is a stop, recorded cancelled/stopped.
+    ("GeneratorExit", GeneratorExit, {}, "cancelled", "stopped"),
     ("RuntimeError", RuntimeError, {}, "error", "internal"),
 ])
 @pytest.mark.parametrize("subclass", [False, True])
