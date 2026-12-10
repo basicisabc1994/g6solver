@@ -961,13 +961,13 @@ def _dispatch(boundary, folder, question: str, *, candidate_event: str, pre_chec
                                         owner=intent["owner"], ledger_id=intent["ledger_id"], start_outcome="started"))
             accepted = True
             start_confirmed.set()
-            _recover_start(slot_path)
         finally:
             if not accepted:
                 interrupted = sys.exception()
                 try:
                     try:
-                        _recover_start(slot_path)
+                        if _recover_start(slot_path) == _RECOVERY_REFUSED:
+                            raise RecoveryRefused(_RECOVERY_REFUSED)
                     except RecoveryRefused:
                         raise
                     except OSError:
@@ -981,10 +981,14 @@ def _dispatch(boundary, folder, question: str, *, candidate_event: str, pre_chec
                             except OSError:
                                 pass  # Keep the owned envelope for the next Stop.
                         raise
-                except Exception:
+                except Exception as exc:
                     # An Exception during cleanup cannot replace a stop signal.
                     if interrupted is None or isinstance(interrupted, Exception):
-                        raise
+                        if not callback_finished:
+                            raise
+                        from g6.harness import control
+
+                        control._post_spend_error(folder, exc)
                 finally:
                     start_confirmed.set()
     if transport is not None:
@@ -1030,12 +1034,36 @@ def _dispatch(boundary, folder, question: str, *, candidate_event: str, pre_chec
     received = ""
     if _id(sent):
         received = _id(session_frame.write(boundary, "question_received", dict(data, dispatch_event=_id(sent))))
-    if received and answer_sha256:
-        with _MOUNT_LOCK:
-            slots = _slots(folder)
-            slots.update(used=max(slots["used"], ordinal),
-                         pending={"answer_event": received, "pre": pre_checkpoint_sha256})
-            _publish_slots(folder / SLOTS, slots)
+    try:
+        if received and answer_sha256:
+            with _MOUNT_LOCK:
+                # The confirmed start still owns this generation. Keep the
+                # answer checkpoint in its primary BEFORE consuming any recovery
+                # evidence, so a cleanup failure cannot lose or replay the reply.
+                held = owned_by("inventory", slot_path, None)
+                if held["intent"] is not None and (held["intent"]["step"] != "started"
+                                                  or held["intent"]["owner"] != intent["owner"]):
+                    raise RecoveryRefused(_RECOVERY_REFUSED)
+                slots = _read_slots_or_cap(slot_path, transient=True)
+                slots.update(used=max(slots["used"], ordinal),
+                             pending={"answer_event": received, "pre": pre_checkpoint_sha256})
+                if held["intent"] is None:
+                    _publish_slots(slot_path, slots)  # A status reader already completed the start's cleanup.
+                else:
+                    _atomic_slot_file(slot_path, json.dumps(slots).encode("utf-8"))
+    finally:
+        # Wait and publish question_received before terminal cleanup. A spent
+        # Stop always keeps CONTINUE; the surviving owned intent is its redo log.
+        try:
+            with recovery_lock():
+                if _recover_start(slot_path) == _RECOVERY_REFUSED:
+                    raise RecoveryRefused(_RECOVERY_REFUSED)
+        except Exception as exc:  # noqa: BLE001 - cleanup cannot revoke a committed continuation
+            if not callback_finished:
+                raise
+            from g6.harness import control
+
+            control._post_spend_error(folder, exc)
     return Dispatch("sent" if transport is not None else "unavailable", ordinal, reply.result, answer, answer_sha256,
                     _id(sent), received)
 

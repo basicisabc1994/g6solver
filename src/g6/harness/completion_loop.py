@@ -1961,23 +1961,16 @@ def advance(repo: str | Path, task: str, base: str, session: str | Path, *, scou
     A step reads its round from the state and then writes that round's files, so two at once would undo each other: a call
     that finds another running does nothing, and says ``WAIT``."""
     from g6.harness import control
-    from g6.harness.question_transport import RecoveryRefused, RecoveryUnknown
 
     try:
         session = Path(session)
         session.mkdir(parents=True, exist_ok=True, mode=0o700)
         settle()
         with _held(session):
-            try:
-                status = control._load(session).get("status")
-            except control.StopStateUnreadable:
-                return control._recovery_step(session, Step(STOP), definitive=False, unreadable=True)
+            status = control._load(session).get("status")
             if (status in (control.RECOVERY_REFUSED, control.RECOVERY_UNKNOWN)
                     and (code := control._question_recovery_refused(session))):
-                return Step(STOP, code=code,
-                            note=("Question recovery is temporarily unknown; retry Stop."
-                                  if code == control.RECOVERY_UNKNOWN else
-                                  "Archive the session and reconcile question recovery evidence before retrying."))
+                return Step(STOP, code=code, note=control._stop_note(code))
             # W2: the review this step runs reads what the agent said; an admitted ask or defer (none is admitted
             # by default) may continue the stop once.
             with control.stopping(session, said):
@@ -1985,23 +1978,13 @@ def advance(repo: str | Path, task: str, base: str, session: str | Path, *, scou
                     step = _advance(repo, task, base, session, scout, critic, said, answered, agent)
                 except WorkspaceRefused:
                     raise
-                except control.StopStateUnreadable:
-                    raise  # Leave the stopping context without expiring unread state.
-                except RecoveryRefused:
-                    return control._recovery_step(session, Step(STOP))
-                except RecoveryUnknown:
-                    return control._recovery_step(session, Step(STOP), definitive=False)
-                except Exception:  # noqa: BLE001 - review errors are not recovery/admission evidence
-                    return Step(STOP, "The Stop step failed internally; retry Stop.", "stop_step_error")
+                except Exception as exc:  # noqa: BLE001 - review errors use the same Stop classification
+                    return control._recovery_step(session, Step(STOP), exc, review=True)
                 return control.stop_or_ask(session, step)
     except WorkspaceRefused:
         return Step(WAIT, ALREADY_RUNNING, BUSY)
-    except control.StopStateUnreadable:
-        return control._recovery_step(session, Step(STOP), definitive=False, unreadable=True)
-    except Exception:  # noqa: BLE001 - no unexpected failure may escape a Stop hook
-        # This is the recovery gate's last-resort envelope, not evidence of a
-        # definitive admission failure. Do not persist a status or retry count.
-        return Step(STOP, "The Stop gate could not complete; retry Stop.", control.RECOVERY_REFUSED)
+    except Exception as exc:  # noqa: BLE001 - no unexpected failure may escape a Stop hook
+        return control._recovery_step(session, Step(STOP), exc)
 
 
 def _advance(repo: str | Path, task: str, base: str, session: Path, scout: Host | None, critic: LLMCaller | None,

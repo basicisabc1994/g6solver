@@ -299,7 +299,8 @@ def stopping(session, said: str):
     finally:
         try:
             state = _load(Path(session)) if completed else {}
-            if state.get("pending") is True and state.get("review_event") == owner.get("review_event"):
+            if (not owner.get("stop_error") and state.get("pending") is True
+                    and state.get("review_event") == owner.get("review_event")):
                 _finish_decision(Path(session), state, owner.get("boundary"), "expired")
         except Exception:  # noqa: BLE001 - an observer never replaces the step's exception
             pass
@@ -519,6 +520,31 @@ class StopStateUnreadable(OSError):
     """The spent counters could not be read; never replace them with defaults."""
 
 
+def _stop_error(error, *, corrupt=False, exhausted=False, committed=False, review=False) -> str:
+    """The single Stop classification table (in precedence order).
+
+    Committed outcome                         CONTINUE; retry only bookkeeping
+    DEFINITIVE: admission/schema refusal      sticky question_recovery_refused
+    DEFINITIVE: confirmed corrupt Stop state  sticky question_recovery_refused
+    DEFINITIVE: bounded recovery exhaustion   sticky question_recovery_refused
+    Transient recovery I/O / RecoveryUnknown   question_recovery_unknown + bounded retry
+    Everything else                          nonsticky stop_step_error
+
+    An unrelated review exception, even OSError, is not recovery I/O. Unread
+    Stop counters have a separate capped read retry; its exhaustion never proves
+    corruption. BaseException stop requests are never caught by this table.
+    """
+    from g6.harness.question_transport import RecoveryRefused, RecoveryUnknown
+
+    if committed:
+        return ""
+    if corrupt or exhausted or isinstance(error, RecoveryRefused):
+        return RECOVERY_REFUSED
+    if isinstance(error, RecoveryUnknown) or (isinstance(error, OSError) and not review):
+        return RECOVERY_UNKNOWN
+    return "stop_step_error"
+
+
 def _load(session: Path) -> dict:
     from g6.harness.question_transport import EvidenceCap, _decode_evidence, _evidence_bytes
 
@@ -526,27 +552,36 @@ def _load(session: Path) -> dict:
         (Path(session) / (STATE + ".pending.tmp")).unlink(missing_ok=True)
     except OSError:
         pass  # Cleanup must never hide the durable state or reset its spent count.
+    def corrupt(error):
+        code = _stop_error(error, corrupt=True)
+        return dict(used=control_data.MAX_EXTRA_CONTINUATIONS, pending=False,
+                    status=RECOVERY_REFUSED if code == RECOVERY_REFUSED else RECOVERY_UNKNOWN,
+                    recovery_failures=MAX_RECOVERY_FAILURES, corrupt=True)
+
     try:
-        # A process may have died before publishing its temporary file. It is
-        # never authority and cannot replace the last complete Stop state.
-        held = _decode_evidence(_evidence_bytes(Path(session) / STATE))
+        data = _evidence_bytes(Path(session) / STATE)
+    except FileNotFoundError:
+        return {}
+    except EvidenceCap as exc:
+        return corrupt(exc)
+    except OSError as exc:
+        raise StopStateUnreadable(_stop_error(exc)) from exc
+    try:
+        # Only decoding/schema failure proves corruption. An unrelated exception
+        # from the read or subsequent housekeeping must reach the shared table.
+        held = _decode_evidence(data)
         if (not isinstance(held, dict)
                 or ("used" in held and (type(held["used"]) is not int or held["used"] < 0))
                 or ("pending" in held and type(held["pending"]) is not bool)
                 or ("status" in held and not isinstance(held["status"], str))):
             raise ValueError("invalid Stop state")
-        try:
-            (Path(session) / READ_RETRY).unlink(missing_ok=True)
-        except OSError:
-            pass
-        return held
-    except FileNotFoundError:
-        return {}
-    except (ValueError, RecursionError, MemoryError, EvidenceCap):
-        return dict(used=control_data.MAX_EXTRA_CONTINUATIONS, pending=False,
-                    status=RECOVERY_REFUSED, recovery_failures=MAX_RECOVERY_FAILURES, corrupt=True)
-    except OSError as exc:
-        raise StopStateUnreadable(RECOVERY_UNKNOWN) from exc
+    except (ValueError, RecursionError, MemoryError, EvidenceCap) as exc:
+        return corrupt(exc)
+    try:
+        (Path(session) / READ_RETRY).unlink(missing_ok=True)
+    except OSError:
+        pass
+    return held
 
 
 def _unreadable_stop_state(session: Path) -> str:
@@ -623,75 +658,128 @@ def _finish_decision(session: Path, state: dict, boundary, status: str, *, conti
     if not _save(session, state):
         from g6.harness.question_transport import RecoveryUnknown
         raise RecoveryUnknown(RECOVERY_UNKNOWN)
+    from g6.harness.question_transport import RecoveryUnknown
+    from g6.harness.workflow_boundary import EventBoundary
+
+    def read_back(expected):
+        return next((row.event_id for row in boundary.record.events(task=boundary.task)
+                     if row.kind == "control_decision" and row.event_id == expected
+                     and row.data.get("extra_continuations") == decided["extra_continuations"]
+                     and row.data.get("action") == decided["action"]), None)
+
     event = None
     try:
-        event = _id(control_data.write_decision(boundary, decided, **links, **options)) if boundary else None
+        receipt = _id(control_data.write_decision(boundary, decided, **links, **options)) if boundary else None
+        if receipt and isinstance(boundary, EventBoundary):
+            # A native writer receipt alone cannot commit the spend. Read back
+            # the exact decision from the durable ledger, including its count.
+            event = read_back(receipt)
+        else:
+            event = receipt  # Observer-only Python boundaries have no durable ledger.
     finally:
-        if not event and boundary is not None and occurrence_id is not None:
+        if (not event and sys.exception() is not None and isinstance(boundary, EventBoundary)
+                and occurrence_id is not None):
             # A stop signal may arrive after ledger publication but before the
             # writer returns its receipt. Look up this exact preallocated event,
             # so finally-cleanup never rolls back a decision already published.
             try:
                 from g6.harness.workflow.record import event_id
                 expected = event_id(boundary.run, "control_decision", occurrence_id)
-                event = next((row.event_id for row in boundary.record.events(task=boundary.task)
-                              if row.kind == "control_decision" and row.event_id == expected), None)
+                event = read_back(expected)
             except Exception:  # noqa: BLE001 - an unavailable receipt cannot establish publication
                 pass
         state["decision_event"] = event or ""
+        interrupted = sys.exception()
         try:
-            _save(session, state)
-        except Exception:  # noqa: BLE001 - only the acknowledgement changed; spent state is already durable
-            pass
+            if not _save(session, state):
+                raise RecoveryUnknown(RECOVERY_UNKNOWN)
+        except Exception as exc:  # noqa: BLE001 - a confirmed decision's acknowledgement cannot revoke its spend
+            if event:
+                _post_spend_error(session, exc, committed_state=state)
+            elif interrupted is not None and not isinstance(interrupted, Exception):
+                _stop_error(exc)  # An observer error cannot replace the propagating stop signal.
+            else:
+                raise
+    if continued and not event:
+        # A missing WriteResult is the typed writer's ordinary failure mode.
+        # The caller restores the staged counters before classifying this error.
+        raise RecoveryUnknown(_stop_error(RecoveryUnknown(RECOVERY_UNKNOWN)))
     return event or ""
 
 
-def _recovery_failure(session: Path, *, definitive: bool) -> str:
+def _recovery_failure(session: Path, *, error) -> str:
     """Persist a refusal or the bounded retry count without spending an allowance."""
     try:
         state = _load(session)
-    except StopStateUnreadable:
-        return _unreadable_stop_state(session)
+    except Exception as exc:  # noqa: BLE001 - never replace unread or unrelated state with defaults
+        return (_unreadable_stop_state(session) if isinstance(exc, StopStateUnreadable)
+                else _stop_error(exc))
     if state.get("corrupt") is True:
-        return RECOVERY_REFUSED
+        return _stop_error(error, corrupt=True)
+    code = _stop_error(error)
     failures = state.get("recovery_failures", 0)
     if type(failures) is not int or failures < 0:
-        definitive = True
+        code = _stop_error(error, corrupt=True)
         failures = MAX_RECOVERY_FAILURES
-    if not definitive:
+    if code == RECOVERY_UNKNOWN:
         failures += 1
-    code = (RECOVERY_REFUSED if definitive or failures >= MAX_RECOVERY_FAILURES
-            or state.get("status") == RECOVERY_REFUSED else RECOVERY_UNKNOWN)
+    code = _stop_error(error, exhausted=failures >= MAX_RECOVERY_FAILURES
+                       or state.get("status") == RECOVERY_REFUSED, corrupt=code == RECOVERY_REFUSED)
     state.setdefault("used", 0)
-    state.update(pending=False, status=code, decision_event="", recovery_failures=failures)
+    state.update(pending=False, status=RECOVERY_REFUSED if code == RECOVERY_REFUSED else RECOVERY_UNKNOWN,
+                 decision_event="", recovery_failures=failures)
     if not _save(session, state):
-        return RECOVERY_REFUSED  # No durable retry budget: authorize nothing.
+        return _stop_error(OSError("Stop retry state was not stored"))
     return code
 
 
-def _recovery_step(session: Path, step, *, definitive=True, unreadable=False):
-    """Last-resort Stop envelope, including failures in the refusal gate itself."""
+def _recovery_code(session: Path, error, *, review=False) -> str:
+    """Apply the table, persisting only recovery I/O and definitive evidence."""
+    stop = _STOP.get()
+    if not review and stop is not None and stop[0] == Path(session):
+        stop[2]["stop_error"] = True  # Do not expire/publish a failed step's pending decision.
+    code = _stop_error(error, review=review)
+    if isinstance(error, StopStateUnreadable):
+        return _unreadable_stop_state(Path(session))
+    if code in (RECOVERY_UNKNOWN, RECOVERY_REFUSED):
+        return _recovery_failure(Path(session), error=error)
+    return code
+
+
+def _recovery_step(session: Path, step, error, *, review=False):
+    """Never-crash Stop envelope; unrelated errors cannot write recovery state."""
     try:
-        code = (_unreadable_stop_state(Path(session)) if unreadable
-                else _recovery_failure(Path(session), definitive=definitive))
-    except OSError:
-        code = RECOVERY_UNKNOWN
-    except Exception:  # noqa: BLE001 - even unreadable Stop state must not escape the hook
-        code = RECOVERY_REFUSED
+        code = _recovery_code(Path(session), error, review=review)
+    except Exception as exc:  # noqa: BLE001 - even a failure to record recovery cannot escape Stop
+        code = _stop_error(exc)
     from g6.harness.completion_loop import STOP
-    return replace(step, action=STOP, code=code,
-                   note=("Question recovery is temporarily unknown; retry Stop."
-                         if code == RECOVERY_UNKNOWN else
-                         "Archive the session and reconcile question recovery evidence before retrying."))
+    return replace(step, action=STOP, code=code, note=_stop_note(code))
+
+
+def _stop_note(code: str) -> str:
+    return {RECOVERY_UNKNOWN: "Question recovery is temporarily unknown; retry Stop.",
+            RECOVERY_REFUSED: "Archive the session and reconcile question recovery evidence before retrying."}.get(
+                code, "The Stop step failed internally; retry Stop.")
+
+
+def _post_spend_error(session: Path, error, *, committed_state=None) -> str:
+    """Record pending bookkeeping without changing the committed status or spend."""
+    code = _stop_error(error, committed=True)
+    try:
+        state = dict(committed_state) if committed_state is not None else _load(Path(session))
+        if state.get("decision_event"):
+            state["cleanup_error"] = _stop_error(error)
+            _save(Path(session), state)
+    except Exception:  # noqa: BLE001 - the owned intent also durably records unfinished cleanup
+        pass
+    return code
 
 
 def _question_recovery_refused(session: Path) -> str:
     try:
         return _question_recovery_check(session)
-    except StopStateUnreadable:
-        return _unreadable_stop_state(Path(session))
-    except Exception:  # noqa: BLE001 - a failure to persist refusal is still a refusal
-        return RECOVERY_REFUSED
+    except Exception as exc:  # noqa: BLE001 - classification applies to the gate's own errors too
+        return _recovery_code(Path(session), exc)
 
 
 def _question_recovery_check(session: Path) -> str:
@@ -706,31 +794,29 @@ def _question_recovery_check(session: Path) -> str:
         session = Path(session)
         state = _load(session)
         if state.get("corrupt") is True:
-            return RECOVERY_REFUSED
+            return _stop_error(None, corrupt=True)
         path = session / question_transport.SLOTS
         with question_transport.recovery_lock():
             held = question_transport.owned_by("inventory", path, None)
             if state.get("status") == RECOVERY_REFUSED and held["present"]:
-                return RECOVERY_REFUSED
+                return _stop_error(None, exhausted=True)
             if held["primary_error"]:
                 raise OSError("unreadable question primary")
             if held["intent"] is not None or held["marker"] is not None or held["state"]["mid_write"]:
                 question_transport._open_slots(session, stop=True)
                 if question_transport._blocked_recovery(path):
                     raise question_transport.RecoveryUnknown(RECOVERY_UNKNOWN)
-        if state.get("status") in (RECOVERY_REFUSED, RECOVERY_UNKNOWN):
-            state.update(status="reconciled", recovery_failures=0)
+        if (state.get("status") in (RECOVERY_REFUSED, RECOVERY_UNKNOWN)
+                or state.get("recovery_failures") or state.get("cleanup_error")):
+            if state.get("status") in (RECOVERY_REFUSED, RECOVERY_UNKNOWN):
+                state["status"] = "reconciled"
+            state.update(recovery_failures=0)
+            state.pop("cleanup_error", None)
             if not _save(session, state):
                 raise OSError("Stop recovery state was not stored")
         return ""
-    except StopStateUnreadable:
-        return _unreadable_stop_state(session)
-    except (question_transport.RecoveryRefused, ValueError):
-        return _recovery_failure(session, definitive=True)
-    except OSError:
-        return _recovery_failure(session, definitive=False)
-    except Exception:  # noqa: BLE001 - the Stop gate always fails closed
-        return _recovery_failure(session, definitive=True)
+    except Exception as exc:  # noqa: BLE001 - the shared table owns every failure class
+        return _recovery_code(session, exc)
 
 
 def stop_or_ask(session, step):
@@ -750,7 +836,7 @@ def stop_or_ask(session, step):
                   and state["used"] < control_data.MAX_EXTRA_CONTINUATIONS and _continuable(Path(session)))
         if (step.action == loop.STOP and (not asking or state.get("status") in (RECOVERY_REFUSED, RECOVERY_UNKNOWN))
                 and (code := _question_recovery_refused(Path(session)))):
-            return replace(step, code=code)
+            return replace(step, code=code, note=_stop_note(code))
         if state.get("pending") is not True:
             return step
         if not state.get("review_event") or state["review_event"] != owner.get("review_event"):
@@ -787,7 +873,7 @@ def stop_or_ask(session, step):
                     state["action"] = state["decided"]["action"] = "defer"
                 event = _finish_decision(Path(session), state, owner.get("boundary"), "consumed", continued=True,
                                          occurrence_id=occurrence_id)
-                completed = True
+                completed = bool(event)
                 return event
             finally:
                 # Stop signals propagate after cleanup. Once the decision was
@@ -812,30 +898,22 @@ def stop_or_ask(session, step):
                 result = _ask(Path(session), state, owner, before_dispatch=finish)
                 if (state.get("pending") is True and result is not None
                         and result.result in (RECOVERY_REFUSED, RECOVERY_UNKNOWN)):
-                    return _recovery_step(Path(session), step, definitive=result.result == RECOVERY_REFUSED)
-            except question_transport.RecoveryUnknown:
-                if state.get("pending") is True:
-                    return _recovery_step(Path(session), step, definitive=False)
-            except OSError:
-                # A failed new publication whose owned rollback completed may
-                # still defer as before. Read/recovery uncertainty is returned
-                # by dispatch with its explicit code and never reaches here.
-                if state.get("pending") is True and (code := _question_recovery_refused(Path(session))):
-                    return replace(step, code=code)
-            except Exception:  # noqa: BLE001 - an unexpected ask cannot authorize a deferral
-                return _recovery_step(Path(session), step)
+                    error_type = (question_transport.RecoveryRefused if result.result == RECOVERY_REFUSED
+                                  else question_transport.RecoveryUnknown)
+                    return _recovery_step(Path(session), step, error_type(result.result))
+            except Exception as exc:  # noqa: BLE001 - committed outcomes survive every bookkeeping error
+                if state.get("decision_event") and state.get("pending") is False:
+                    _post_spend_error(Path(session), exc)
+                else:
+                    return _recovery_step(Path(session), step, exc)
         if state.get("pending") is True:
             if code := _question_recovery_refused(Path(session)):
-                return replace(step, code=code)
+                return replace(step, code=code, note=_stop_note(code))
             finish(False)  # no selected question, frame or checkpoint reached dispatch: only a deferral
         needed = state.get("needed") if state.get("needed") in control_data.NEEDED else "unknown"
         return loop.Step(loop.CONTINUE, CONTINUE_TEXT.format(needed=needed.replace("_", " ")))
-    except StopStateUnreadable:
-        return _recovery_step(Path(session), step, definitive=False, unreadable=True)
-    except OSError:
-        return _recovery_step(Path(session), step, definitive=False)
-    except Exception:  # noqa: BLE001 - the Stop hook must never raise or authorize an uncertain continuation
-        return _recovery_step(Path(session), step)
+    except Exception as exc:  # noqa: BLE001 - the Stop hook must never raise or authorize an uncertain continuation
+        return _recovery_step(Path(session), step, exc)
 
 
 def _ask(session: Path, state: dict, owner: dict, *, before_dispatch):
