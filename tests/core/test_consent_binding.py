@@ -578,7 +578,8 @@ def test_each_loop_act_builds_its_dialog_from_its_binding_and_passes_that_bindin
         assert ", ".join(ast.unparse(a) for a in found.args) == selected
         text = ast.unparse(handler)
         assert f"found = mission.{preflight}({selected})" in text
-        assert "lines, who = found.get('lines'" in text
+        # LEAD NOTE 2026-12-10 (wlearn-fu2 step 3): ast.unparse parenthesizes the assigned tuple.
+        assert "lines, who = (found.get('lines'" in text
         [asked] = _calls(handler, "request_consent")
         assert [ast.unparse(a) for a in asked.args] == ["ctx", "found['question']"]
         [acted] = _calls(handler, act)
