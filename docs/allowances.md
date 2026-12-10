@@ -122,6 +122,19 @@ Without installation evidence, a live G6 wrapper is an unmanaged G6 status line:
 that cannot safely migrate (including an interrupted old journal or ambiguous receipts). Check access to the
 named settings directory and inspect `G6_HOME/setup/statusline` by hand before retrying. The old evidence is kept.
 
+An absent Claude settings directory is "not installed", with no identity refusal or directory creation during
+setup, doctor or removal no-ops. A lock helper that needs a directory creates it before querying its identity.
+Receipts and journals record device/inode (Windows volume/file index), using the saved settings path only as a hint.
+Their identity follows a renamed directory and never grants ownership to a replacement at its former path.
+Foreign identities and concurrently retired foreign evidence are ignored, including during legacy migration.
+Old spelling receipts migrate only when their spelling key and directory match; ambiguous matching evidence refuses.
+Every write and retirement step rechecks the locked identity. A replaced or now unknown directory aborts with
+`G6_E_STATUSLINE_DIRECTORY_CHANGED`, preserving the other directory's journal. Inspect the settings directory and
+`G6_HOME/setup/statusline` by hand before retrying. The documented final compare/replace user-save gap remains.
+Settings and evidence use exact JSON number tokens. Canonical comparison preserves integer/float/boolean distinctions
+without binary float rounding, and untouched numbers retain their original spelling when rewritten. Nonstandard
+NaN and Infinity values refuse with `G6_E_STATUSLINE_CHANGED` when encountered in settings; writers never emit them.
+
 The wrapper starts the original command first and hands it the original stdin bytes exactly once. The command keeps
 the caller's own stdout and stderr, so its bytes arrive as it writes them, and its exit code is the wrapper's. Every
 option value in the generated command is attached to its option, so an accepted token such as `--` or `-local` is a

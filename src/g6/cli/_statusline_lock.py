@@ -1,11 +1,14 @@
 # SPDX-License-Identifier: Apache-2.0
 """One process lock per filesystem Claude settings directory, entirely in G6_HOME."""
 from contextlib import contextmanager
+from contextvars import ContextVar
 import hashlib
 import os
 
 
 IDENTITY_ERROR = "G6_E_STATUSLINE_IDENTITY"
+DIRECTORY_CHANGED = "G6_E_STATUSLINE_DIRECTORY_CHANGED"
+_held_directory = ContextVar("statusline_directory", default=None)
 
 
 def _directory_identity(directory):
@@ -62,21 +65,58 @@ def identity_refusal(target):
                       f"cannot be safely established. {identity_operator_step(target)}")
 
 
-def directory_key(target):
+def directory_identity(target):
     try:
         device, inode = _directory_identity(target.parent)
         if not inode:
             raise ValueError("no file index")
     except (OSError, ValueError):
         raise identity_refusal(target) from None
+    return device, inode
+
+
+def identity_key(identity):
+    device, inode = identity
     return hashlib.sha256(f"directory:{device}:{inode}".encode("ascii")).hexdigest()
+
+
+def check_directory():
+    """Every mutation stays bound to the directory for which the lock was taken."""
+    held = _held_directory.get()
+    if held is not None:
+        target, identity, failed = held
+        try:
+            same = not failed and directory_identity(target) == identity
+        except ValueError:
+            same = False
+        if not same:
+            held[2] = True
+            raise ValueError(f"{DIRECTORY_CHANGED}: the locked settings directory changed or is now unknown; "
+                             f"G6 stopped writing. {identity_operator_step(target)}")
+
+
+def bound_identity(target):
+    held = _held_directory.get()
+    if held is not None and target.parent == held[0].parent:
+        check_directory()
+        return held[1]
+    return directory_identity(target)
+
+
+def directory_key(target):
+    check_directory()
+    return identity_key(bound_identity(target))
 
 
 @contextmanager
 def settings_lock(target):
     from g6.core.storage import state_path
 
-    key = directory_key(target)
+    # Creation is inside the lock helper, before taking the identity. Read-only
+    # setup/doctor/remove no-ops never enter here for an absent directory.
+    target.parent.mkdir(parents=True, exist_ok=True)
+    identity = directory_identity(target)
+    key = identity_key(identity)
     path = state_path("setup", "statusline", key + ".lock")
     path.parent.mkdir(parents=True, exist_ok=True)
     flags = os.O_RDWR | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
@@ -101,7 +141,10 @@ def settings_lock(target):
         except OSError as exc:
             os.close(fd)
             raise ValueError("another status-line installer owns this settings directory") from exc
+    token = _held_directory.set([target, identity, False])
     try:
+        check_directory()
         yield
     finally:
+        _held_directory.reset(token)
         os.close(fd)

@@ -746,6 +746,9 @@ LAYERS: dict[str, tuple[str, ...]] = {
     "G6_E_SOURCE_INSTRUCTIONS": ("none", "bundles"),
     "G6_E_STATUSLINE_CHANGED": ("person", "cli",
         "Edit statusLine in the settings path named by the refusal by hand."),
+    "G6_E_STATUSLINE_DIRECTORY_CHANGED": ("person", "cli",
+        "Check the settings directory and inspect the status-line records in "
+        "G6_HOME/setup/statusline by hand before retrying."),
     "G6_E_STATUSLINE_IDENTITY": ("person", "cli",
         "Check access to the settings directory and inspect the status-line records in "
         "G6_HOME/setup/statusline by hand before retrying."),

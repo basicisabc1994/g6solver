@@ -293,6 +293,13 @@ G6 could not establish the settings directory's filesystem identity or safely mi
 Check access to the named settings directory and inspect `G6_HOME/setup/statusline` by hand before retrying.
 An old spelling-keyed receipt with an interrupted journal, or ambiguous records, is preserved with that refusal.
 
+A missing Claude settings directory is a clean "not installed" state. Installation records store its device and
+inode (volume and file index on Windows); the saved path is a hint. Renaming a directory retains its receipt;
+a replacement at its old path cannot inherit it. Evidence for other directory identities is ignored. Before each
+write or retirement step, G6 checks the locked directory again. A replacement or lost identity stops writes with
+`G6_E_STATUSLINE_DIRECTORY_CHANGED`; inspect the settings directory and `G6_HOME/setup/statusline` before retrying.
+JSON numbers retain their original tokens, including large decimals and exponents; NaN and Infinity are refused.
+
 If the client already has an entry called `g6`, setup leaves it as it is and stops. See it with `claude mcp get g6` (or
 `codex mcp get g6`). To replace it, remove it with `claude mcp remove --scope user g6` (or `codex mcp remove g6`), then
 run `g6 setup` again.
