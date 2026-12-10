@@ -17,6 +17,7 @@ from g6.core import fs_probe as _fs_probe
 from g6.core.decoder_limits import json_value as _decode_json
 
 import json
+import os
 import re
 import shutil
 import stat
@@ -383,19 +384,20 @@ def _session_paths(record: ProjectRecord) -> list[tuple[str, Path]]:
         if _through_link(folder, record.root) or not _fs_probe.is_dir(folder):
             return []
         paths = [path for path in folder.iterdir()
-                 if path.name.endswith((policy.SESSION_SUFFIX, policy.SESSION_SUFFIX + policy.PART))]
+                 if os.path.normcase(path.name).endswith((policy.SESSION_SUFFIX, policy.SESSION_SUFFIX + policy.PART))]
     except OSError:
         raise RecordUnreadable("the sessions inventory cannot be read") from None
     found = {}
     def rank(path):
-        name = path.name
+        name = os.path.normcase(path.name)
         return (name.endswith(policy.PART), 0 if name.endswith(policy.SESSION_STATE) else
                 2 if name.endswith(policy.SESSION_ACCOUNTING) else 1, name)
     for path in sorted(paths, key=rank):
-        name = path.name.removesuffix(policy.PART)
-        suffix = (policy.SESSION_STATE if name.endswith(policy.SESSION_STATE) else
-                  policy.SESSION_ACCOUNTING if name.endswith(policy.SESSION_ACCOUNTING) else policy.SESSION_SUFFIX)
-        session = name.removesuffix(suffix)
+        name = path.name[:-len(policy.PART)] if os.path.normcase(path.name).endswith(policy.PART) else path.name
+        suffix = (policy.SESSION_STATE if os.path.normcase(name).endswith(policy.SESSION_STATE) else
+                  policy.SESSION_ACCOUNTING if os.path.normcase(name).endswith(policy.SESSION_ACCOUNTING)
+                  else policy.SESSION_SUFFIX)
+        session = name[:-len(suffix)]
         if _HEX64.fullmatch(session):
             found.setdefault(session, path)
     return sorted(found.items())
@@ -513,7 +515,7 @@ def _check_session_deletion(record: ProjectRecord, scope: str, ident: str, *, se
                     raise RecordUnreadable("a listed session state can no longer be read")
                 continue
             except (OSError, RecordUnreadable, ValueError, TypeError, RecursionError, MemoryError):
-                raise _RemovalFailed(0, unreadable_scan=True) from None
+                raise RecordUnreadable("the session state cannot be read") from None
 
 
 def _delete_sessions(record: ProjectRecord, scope: str, ident: str) -> int:
@@ -937,13 +939,13 @@ def _expire_one(project: str, *, now: datetime | None = None) -> dict:
                 folder = record.root / "tasks" / task
                 try:
                     runs = sorted(p for p in (folder / "runs").iterdir()
-                                  if p.name.endswith(policy.RUN_SUFFIX)) if not _through_link(
+                                  if os.path.normcase(p.name).endswith(policy.RUN_SUFFIX)) if not _through_link(
                         folder / "runs", record.root) and _fs_probe.is_dir(folder / "runs") else ()
                 except OSError:
                     runs = ()
                     _expiry_warning(warnings, "runs dir", f"tasks/{task}/runs")
                 for run_file in runs:
-                    run = run_file.name.removesuffix(policy.RUN_SUFFIX)
+                    run = run_file.name[:-len(policy.RUN_SUFFIX)]
                     try:
                         chain = record.run_chain(task, run)
                         with _locked(chain.path):
@@ -1143,6 +1145,8 @@ def _deletion(record: ProjectRecord, row: dict, events: dict[str, Event], moment
         result = delete(record.project, scope=scope, ident=record.project if scope == "project" else ident,
                         by=by, now=moment, _locked_record=record)
         if result["status"] == "incomplete":
+            if result.get("code") == RecordUnreadable.code:
+                raise RecordUnreadable(result["why"])
             raise ValueError(result["why"])
         return result["status"] == "deleted"
     return write
@@ -1272,15 +1276,27 @@ def apply_corrections(project: str, *, now: datetime | None = None) -> dict:
         if problems:
             return {"status": "refused", "applied": 0, "already": 0, "problems": [*problems, *cleanup_problems][:20]}
         done = []
+        unreadable = False
         for number, write in enumerate(writes, 1):
             try:
                 done.append(write())
+            except RecordUnreadable as bad:
+                unreadable = True
+                problems.append(f"entry {number}: {bad.why}")
             except ValueError as bad:
                 problems.append(f"entry {number}: {bad}")
         if any(done):
             drop_old_export()                                # what an earlier export showed has changed
-    return {"status": "incomplete" if problems else "applied" if any(done) else "nothing",
-            "applied": sum(done), "already": len(done) - sum(done), "problems": [*problems, *cleanup_problems][:20]}
+    result = {"status": "incomplete" if problems else "applied" if any(done) else "nothing",
+              "applied": sum(done), "already": len(done) - sum(done), "problems": [*problems, *cleanup_problems][:20]}
+    if unreadable:
+        from g6.core.guidance_builders import envelope_fields, warning_card
+
+        return {**result, "code": RecordUnreadable.code, **envelope_fields(
+            reliability_label="qualified-draft", warning_card=warning_card(
+                RecordUnreadable.code, "Part of the record cannot be read; a deletion is incomplete.",
+                "Check access to the workflow record and retry the corrections."), evidence=[])}
+    return result
 
 
 __all__ = ["ACTIONS", "BINDINGS", "CORRECTIONS_SCHEMA", "HOW_TO_CORRECT", "INSPECTION_SCHEMA", "MAX_CORRECTIONS_BYTES", "SCOPES",

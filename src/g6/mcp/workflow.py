@@ -444,9 +444,9 @@ def _expiry(project: str) -> dict:
     """Best-effort housekeeping cannot replace the requested export or correction answer."""
     try:
         return lifecycle.expire(project)
-    except (OSError, RecordUnreadable):
+    except Exception:  # noqa: BLE001 - housekeeping never replaces the requested answer
         warnings = []
-        lifecycle._expiry_warning(warnings)
+        lifecycle._expiry_warning(warnings, "record root", ".")
         return {"status": "nothing", "removed": 0, "unknown": 1, "warnings": warnings}
 
 

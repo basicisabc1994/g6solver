@@ -253,6 +253,11 @@ with `G6_E_IMPROVEMENT_STORE_LINK_BROKEN` and a recovery step, while still recor
 `improvement_checked` with reason `unknown`. Unreadable improvement history or a
 dangling history link also stops with unknown counts; no counter is reset.
 
+The store-link code, `why` and `next_step` are internal-only diagnostics returned by
+the Python `improvement.check()` call. `session_frame._improvement_checked()` discards
+that return value; the recorded standing includes `stopped` / `unknown`, but these
+diagnostics do not reach the person's hook or MCP reply.
+
 Source capture skips a positively identified dangling link as contentless. Its
 `SourceCapture.not_captured` inventory lists the repository-relative name and
 `dangling link, not captured`; mapping entries keep identities over the remaining
