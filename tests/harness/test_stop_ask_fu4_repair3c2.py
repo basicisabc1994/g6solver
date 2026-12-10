@@ -79,7 +79,7 @@ def test_committed_failed_start_refusal_records_cleanup_and_keeps_prior_answer(
     for _ in range(2):
         assert loop.advance(tmp_path, TASK, "HEAD", tmp_path).code == ""
         assert spent(tmp_path, rows) == (1, 1, [("ask", 1)])
-        assert control._load(tmp_path)["status"] == "consumed"
+        assert control._load(tmp_path)["status"] == "reconciled"  # LEAD NOTE (w2b fu5): design T17 -> T6, status reconciled
         assert not control._load(tmp_path).get("cleanup_error")
         assert slot.read_bytes() == previous
         assert json.loads(slot.read_bytes())["pending"]["answer_event"] == earlier.answer_event
