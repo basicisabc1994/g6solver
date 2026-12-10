@@ -242,3 +242,85 @@ def test_owned_collection_retirement_requires_structured_root(tmp_path):
     assert found["result"] == "failed" and found["collection"], found
     assert vs._repository_noncollection(found)
     assert vs.evidence_class(found) == vs.CHECK_ERROR
+
+
+@pytest.mark.parametrize("binding", ["valid", "mismatched-nonce", "missing-owner", "unreadable-owner"])
+def test_legacy_capture_binding_preserves_diagnostic_only(tmp_path, binding):
+    # Removing the legacy-only custody exception breaks the valid row; relaxing
+    # receipt binding breaks the other rows. Neither route grants owned evidence.
+    report = tmp_path / "junit.xml"
+    report.write_text('<testsuite><testcase name="test_added.py"><error message="collection failure">'
+                      "ImportError: cannot import name 'missing' from 'helpers'</error></testcase></testsuite>",
+                      encoding="utf-8")
+    owner = {"nonce": "parent-nonce", "pid": 12345}
+    receipt = Path(str(report) + ".imports-owner.json")
+    if binding == "unreadable-owner":
+        receipt.write_bytes(b"\xff")
+    elif binding != "missing-owner":
+        receipt.write_text(json.dumps(owner), encoding="utf-8")
+    envelope = {**owner, "contexts": {
+        "test_added.py": {"complete": True, "paths": [str(tmp_path)], "modules": {}}}}
+    if binding == "mismatched-nonce":
+        envelope["nonce"] = "other-run"
+    Path(str(report) + ".imports.json").write_text(json.dumps(envelope), encoding="utf-8")
+    counts = rt._counts(report, tmp_path, (tmp_path,), capture_nonce="parent-nonce", capture_pid=12345)
+    assert bool(counts.get("import_custody_error")) == (binding != "valid"), counts
+    verdict = rt._judge(2, counts, "", [])
+    assert verdict == ("failed" if binding == "valid" else "collection_error"), counts
+    assert counts["import_failure_reason"] == "check_error", counts
+    assert not counts.get("unresolved_imports"), counts
+    raw = rt._not_run_report("")
+    raw.update(verdict=verdict, rootdir="", test_outcomes={}, collected_ids=[],
+               failure_messages={"test_added.py": "collection failure"},
+               import_failure_reason=counts["import_failure_reason"],
+               loaded_complete=True, loaded_outside={})
+    for projected in (raw, patch_review._confined(raw)):
+        found = vs.reading(projected, "test_added.py")
+        assert found["result"] == "error" and found["reason"] == "check_error", found
+        assert vs.evidence_class(found) == vs.CHECK_ERROR
+        assert not vs._repository_noncollection(found)
+        assert vs.classify("preserve", found, found)["result"] == vs.CHECK_ERROR
+
+
+def test_legacy_capture_cannot_hide_an_unclassifiable_structured_root(tmp_path):
+    # Exempting the whole run because it contains any legacy capture would hide
+    # this second, genuinely unclassifiable structured import.
+    report = tmp_path / "junit.xml"
+    report.write_text('<testsuite><testcase name="test_legacy.py"><error message="collection failure">'
+                      'legacy</error></testcase><testcase name="test_unknown.py">'
+                      '<error message="collection failure">unknown</error></testcase></testsuite>', encoding="utf-8")
+    owner = {"nonce": "parent-nonce", "pid": 12345}
+    Path(str(report) + ".imports-owner.json").write_text(json.dumps(owner), encoding="utf-8")
+    legacy = {"complete": True, "paths": [str(tmp_path)], "modules": {}}
+    unknown = {**legacy, "failure": {"kind": "ImportError", "name": None, "path": None}}
+    Path(str(report) + ".imports.json").write_text(json.dumps({**owner, "contexts": {
+        "test_legacy.py": legacy, "test_unknown.py": unknown}}), encoding="utf-8")
+    counts = rt._counts(report, tmp_path, (tmp_path,), capture_nonce="parent-nonce", capture_pid=12345)
+    assert counts.get("import_custody_error"), counts
+    assert counts["import_failure_reason"] == "check_error", counts
+    assert not counts.get("unresolved_imports"), counts
+
+
+def test_collection_wrapper_preserves_structured_owned_import_root(tmp_path):
+    # Proposed correction of the earlier companion: pytest raises CollectError
+    # from the actual ImportError. Collapsing those facts would lose wrapper type.
+    from tests.harness.test_learning_w3b_fu2_repair3 import _launch
+
+    tree = tmp_path / "tree"
+    tree.mkdir()
+    (tree / "helpers.py").write_text("VALUE = 1\n", encoding="utf-8")
+    (tree / "test_added.py").write_text(
+        "from helpers import missing\n\ndef test_added():\n    pass\n", encoding="utf-8")
+    found, _, raw = _launch(tree, tmp_path / "run")
+    envelope = json.loads((tmp_path / "run/junit.xml.imports.json").read_text(encoding="utf-8"))
+    context = envelope["contexts"]["test_added.py"]
+    assert context["raised_kind"] == "CollectError", context
+    [root] = context["failures"]
+    assert root["complete"] is True
+    assert root["failure"]["kind"] == "ImportError"
+    assert root["failure"]["name"] == "helpers"
+    assert "message" not in root["failure"]
+    assert rt.read_report(raw).valid, raw
+    assert found["result"] == "failed" and found["collection"], found
+    assert vs._repository_noncollection(found)
+    assert vs.evidence_class(found) == vs.CHECK_ERROR

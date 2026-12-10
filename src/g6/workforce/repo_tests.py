@@ -3252,6 +3252,7 @@ def _counts(report: Path, repo: Path, roots: tuple[Path, ...], *, capture_nonce:
         tests.setdefault(key, []).extend(case)
     total = dict.fromkeys(("tests", "passed", "failures", "errors", "skipped", "collection", "placed", "outside"), 0)
     unresolved, importing_failure, environment_import, unclassifiable = set(), False, False, False
+    unclassifiable_root = False
     for key, children in tests.items():
         failures = [child for child in children if child.tag == "failure"]
         errors = [child for child in children if child.tag == "error"]
@@ -3275,13 +3276,17 @@ def _counts(report: Path, repo: Path, roots: tuple[Path, ...], *, capture_nonce:
             unresolved.update(facts.get("unresolved", []))
             environment_import |= facts.get("reason") == "environment"
             unclassifiable |= facts.get("reason") == "check_error"
+            # An agreeing complete legacy capture has custody, but no
+            # structured exception authority. Another unclassifiable root
+            # in the same run must still fail closed.
+            unclassifiable_root |= facts.get("reason") == "check_error" and not facts.get("legacy")
             if facts.get("legacy"):
                 total["legacy_import_capture"] = True
             blames.add(blame)
         total["collection"] += collection
         total["placed"] += collection and "" not in blames
         total["outside"] += bool(blames) and blames <= {"outside", "unresolved"} and (collection or "outside" in blames)
-    if importing_failure and (custody_error or unclassifiable):
+    if importing_failure and (custody_error or unclassifiable_root):
         total["import_custody_error"] = custody_error or "no classifiable root failure-point capture"
     if unresolved and not custody_error:
         total["unresolved_imports"] = sorted(unresolved)
