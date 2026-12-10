@@ -42,13 +42,6 @@ source = lambda: None   # noqa: E731
 _ROUTE: ContextVar[dict | None] = ContextVar("g6_trained_route", default=None)
 
 
-class _HashFailure(tuple):
-    """Keep the reader's three values and reason code, but acknowledge no mode after a failed hash."""
-
-    def __new__(cls, reason):
-        return super().__new__(cls, (None, None, reason))
-
-
 def _pairs(items):
     result = {}
     for key, value in items:
@@ -110,11 +103,8 @@ def read(path, *, clock=time.monotonic) -> tuple[str | None, dict | None, str]:
             return None, None, "deadline"
         if len(raw) > MAX_POLICY_BYTES:
             return None, None, "unreadable"
-        try:
-            digest = sha256(raw)
-        except Exception:  # noqa: BLE001 - hashing failures retain their code without acknowledging a mode
-            return _HashFailure(failed())
-    except Exception:  # noqa: BLE001 - an unreadable policy routes nothing, including a failed digest
+        digest = sha256(raw)
+    except Exception:  # noqa: BLE001 - an unusable policy keeps the cold rule, including a failed digest
         return None, None, failed()
     try:
         value = json_value(raw, object_pairs_hook=_pairs, parse_constant=_nonfinite)
@@ -263,11 +253,9 @@ def select(boundary, cell, risk, known, *, competence_event):
         return None
     from g6.harness.precoding import switched_off
 
-    chosen, reason, digest, hash_failed = None, "off", None, False
+    chosen, reason, digest = None, "off", None
     if not switched_off(LEARNED_ROUTER):
-        reading = read(path)
-        digest, policy, reason = reading
-        hash_failed = isinstance(reading, _HashFailure)
+        digest, policy, reason = read(path)
         if policy is not None:
             chosen, reason = _judge(boundary, policy, digest, cell, known)
             status = "used" if chosen else "rejected" if reason in ("not_admitted", "not_recorded", "stale") else "admitted"
@@ -281,12 +269,6 @@ def select(boundary, cell, risk, known, *, competence_event):
             if _recorded(boundary, recorded, "routing_policy", data, before) is None:
                 chosen, reason = None, "not_recorded"
     novelty = control_data.novelty(known)
-    if hash_failed:
-        # Only hashing failures skip the mode write. Other unusable policies still
-        # record their cold decision before review_invoked, without a policy digest.
-        mode = control_data.cold_mode(risk, novelty, False)[0]
-        _set_route(dict(router="cold_rule", mode=mode, reason=reason))
-        return mode, None
     if chosen is not None:
         data = dict(mode=chosen["mode"], router_kind="trained", policy_sha256=digest,
                     risk=risk, novelty=novelty, competence_event=competence_event, choice_reason="measured_cost")
