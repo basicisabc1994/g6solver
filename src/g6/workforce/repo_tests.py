@@ -380,8 +380,8 @@ REPORT_FIELDS = {
     "missing_modules": ReportField([str], [], "names from ModuleNotFoundError objects", "exact text names"),
     "unresolved_imports": ReportField([str], [], "unresolved names in a complete parent-bound import capture",
                                      "absent owned search-path candidates; deletion needs parent path delta and other-tree load"),
-    "import_failure_reason": ReportField(str, "", "parent-bound root import disposition",
-                                        "environment until other-tree ownership is established; check_error for unnamed roots"),
+    "import_failure_reason": ReportField((str, {str: str}), "", "parent-bound root import disposition",
+                                        "environment until ownership is established; missing contexts are scoped by JUnit address"),
     "probe_observations": ReportField((list, str, type(None)), None, "G6 probe payload or its read error",
                                       "bounded exact JSON input/output pairs, or an error or no payload",
                                       predicate=_payload_shape),
@@ -557,6 +557,17 @@ def read_phases(raw: object) -> PhaseRecord:
     return PhaseRecord(items, bool(valid))
 
 
+def _junit_address(node: str) -> tuple[str, str]:
+    """Map a structured pytest identity to its JUnit address; parameters are opaque."""
+    path, separator, selected = node.partition("::")
+    if not separator:
+        return "", path.replace("/", ".").removesuffix(".py")
+    names, bracket, parameter = selected.partition("[")
+    address = names.split("::")
+    address[-1] += bracket + parameter
+    return ".".join([path.replace("/", ".").removesuffix(".py"), *address[:-1]]), address[-1]
+
+
 @dataclass(frozen=True)
 class RunReport:
     """A detached reading. Even an unknown report retains typed identity hints.
@@ -597,6 +608,36 @@ class RunReport:
         """A check's own failed collections, including a parent that could not collect it."""
         return frozenset(node for node in self.collection_errors
                          if node == "" or report_covers(check, node) or report_covers(node, check))
+
+    def import_reason_for(self, check: str) -> str:
+        """Uncaptured failures with valid run custody withhold only their own scope."""
+        reason = self.data.get("import_failure_reason", "")
+        if isinstance(reason, str):
+            return reason
+        addresses = {}
+        for key, value in reason.items():
+            if value not in ("environment", "check_error"):
+                return "check_error"
+            if key == "":
+                continue
+            if value != "check_error":
+                return "check_error"
+            try:
+                address = _decode_json(key)
+            except (ValueError, RecursionError, MemoryError):
+                return "check_error"
+            if not (type(address) is list and len(address) == 2 and all(type(p) is str for p in address)):
+                return "check_error"
+            addresses[tuple(address)] = value
+        prefix = self.rootdir + "/" if self.rootdir else ""
+        selected = {check, *self.phases, *self.collection_errors_for(check)}
+        for node in selected:
+            if report_covers(check, node) or report_covers(node, check):
+                relative = node.removeprefix(prefix)
+                if (addresses.get(_junit_address(relative)) == "check_error"
+                        or addresses.get(("", relative)) == "check_error"):
+                    return "check_error"
+        return reason.get("", "")
 
     def body_result(self, check: str) -> str:
         """A positive body match for this requested scope, or unknown. The one statement of what a run shows of a
@@ -2318,13 +2359,19 @@ class _Counted:
             sys.settrace(self.trace_imports)
     def trace_imports(self, frame, event, arg):
         if event == "exception" and isinstance(arg[1], ImportError):
-            import importlib.machinery, os, sys, zipimport
+            import dis, importlib.machinery, os, sys, zipimport
             error = arg[1]
             if id(error) not in self.import_failures:
                 context = {"paths": [], "modules": {}, "complete": True,
                            "failure": {"kind": "ModuleNotFoundError" if isinstance(error, ModuleNotFoundError)
                                        else "ImportError", "name": error.name, "path": error.path}}
                 try:
+                    # IMPORT_FROM supplies the missing child name even for a namespace
+                    # package, whose ImportError has only the parent's .name and no .path.
+                    instruction = (next((item for item in dis.get_instructions(frame.f_code)
+                                         if item.offset == frame.f_lasti), None) if frame is not None else None)
+                    if instruction is not None and instruction.opname == "IMPORT_FROM":
+                        context["failure"]["from_name"] = instruction.argval
                     def resolved(entries):
                         paths = []
                         for entry in entries:
@@ -2553,7 +2600,9 @@ class _Loaded:
                         if len(inside) >= limit:
                             complete = False
                             break
-                        inside[name] = os.path.relpath(here, tree).replace(os.sep, "/")
+                        # Preserve the directory entry's spelling for source-inventory
+                        # vetoes; module identity comparisons normalize both operands.
+                        inside[name] = os.path.relpath(os.path.realpath(path), os.path.realpath(os.getcwd())).replace(os.sep, "/")
                         continue
                     if within(here, std):
                         continue
@@ -3055,6 +3104,20 @@ def _file_here(name: str, repo: Path) -> bool:
     return not (_THEIRS & set(parts) or parts[:1] and parts[0] in _ENVIRONMENTS)
 
 
+def _exact_path_exists(path: Path, root: Path) -> bool:
+    """Check real entry spelling below an owned root on case-insensitive disks."""
+    here = root
+    for part in path.relative_to(root).parts:
+        try:
+            with os.scandir(here) as entries:
+                if not any(entry.name == part for entry in entries):
+                    return False
+        except (FileNotFoundError, NotADirectoryError):
+            return False
+        here /= part
+    return here.exists()
+
+
 def _absent_module_here(name: str, repo: Path, context: dict) -> bool | None:
     """Whether standard module-file candidates are absent on an owned child search path.
 
@@ -3080,7 +3143,7 @@ def _absent_module_here(name: str, repo: Path, context: dict) -> bool | None:
         candidates = [Path(str(path) + suffix) for path in owned for suffix in importlib.machinery.all_suffixes()]
         candidates += [path / ("__init__" + suffix) for path in owned
                        for suffix in importlib.machinery.all_suffixes()]
-        return bool(candidates) and not any(path.exists() for path in candidates)
+        return bool(candidates) and not any(_exact_path_exists(path, repo) for path in candidates)
     except (OSError, ValueError, ImportError):
         return None
 
@@ -3129,6 +3192,13 @@ def _blame(problem: ElementTree.Element, repo: Path, roots: tuple[Path, ...], *,
                     or path is not None and (type(path) is not str or not Path(path).is_absolute())):
                 facts["reason"] = "check_error"
                 return diagnostic()
+            namespace = captured.get("modules", {}).get(module, {})
+            child = failure.get("from_name")
+            if (namespace and not namespace.get("origin") and namespace.get("paths")
+                    and type(child) is str and re.fullmatch(r"[A-Za-z_]\w*", child)):
+                # The bytecode operand and frozen namespace search paths identify
+                # pkg.mod without interpreting an exception's printed wording.
+                module += "." + child
             if path:
                 blame = "inside" if _file_here(path, repo) else "outside"
             else:
@@ -3242,9 +3312,7 @@ def _counts(report: Path, repo: Path, roots: tuple[Path, ...], *, capture_nonce:
     contexts = {}
     for node, context in imports.items():
         # JUnit mangles a collector's path into its classname/name address, removing the .py suffix.
-        address = node.split("::")
-        address[0] = address[0].replace("/", ".").removesuffix(".py")
-        contexts[(".".join(address[:-1]), address[-1])] = context
+        contexts[_junit_address(node)] = context
         contexts[("", node)] = context
     tests: dict[tuple[str, str], list[ElementTree.Element]] = {}
     for case in root.iter("testcase"):
@@ -3252,6 +3320,7 @@ def _counts(report: Path, repo: Path, roots: tuple[Path, ...], *, capture_nonce:
         tests.setdefault(key, []).extend(case)
     total = dict.fromkeys(("tests", "passed", "failures", "errors", "skipped", "collection", "placed", "outside"), 0)
     unresolved, importing_failure, environment_import, unclassifiable = set(), False, False, False
+    uncaptured = {}
     unclassifiable_root = False
     for key, children in tests.items():
         failures = [child for child in children if child.tag == "failure"]
@@ -3275,11 +3344,15 @@ def _counts(report: Path, repo: Path, roots: tuple[Path, ...], *, capture_nonce:
                 custody_error = custody_error or "no classifiable root failure-point capture"
             unresolved.update(facts.get("unresolved", []))
             environment_import |= facts.get("reason") == "environment"
-            unclassifiable |= facts.get("reason") == "check_error"
+            local_unknown = not context and not custody_error
+            if local_unknown:
+                uncaptured[json.dumps(key)] = "check_error"
+            unclassifiable |= facts.get("reason") == "check_error" and not local_unknown
             # An agreeing complete legacy capture has custody, but no
             # structured exception authority. Another unclassifiable root
             # in the same run must still fail closed.
-            unclassifiable_root |= facts.get("reason") == "check_error" and not facts.get("legacy")
+            unclassifiable_root |= (facts.get("reason") == "check_error"
+                                    and not facts.get("legacy") and not local_unknown)
             if facts.get("legacy"):
                 total["legacy_import_capture"] = True
             blames.add(blame)
@@ -3294,6 +3367,9 @@ def _counts(report: Path, repo: Path, roots: tuple[Path, ...], *, capture_nonce:
         total["import_failure_reason"] = "check_error"
     elif environment_import and not custody_error:
         total["import_failure_reason"] = "environment"
+    if uncaptured and total.get("import_failure_reason") != "check_error":
+        total["import_failure_reason"] = {**uncaptured,
+                                          **({"": "environment"} if environment_import else {})}
     return total
 
 

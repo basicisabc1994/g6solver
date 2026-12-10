@@ -645,8 +645,9 @@ def reading(ran: dict, node: str) -> dict:
              **({"loaded_inside": ran["loaded_inside"]} if ran.get("loaded_inside") else {}),
              **({"python_sources": ran["python_sources"]}
                 if ran.get("unresolved_imports") and ran.get("python_sources") is not None else {})}
-    if ran.get("import_failure_reason") in ("environment", "check_error"):
-        found["reason"] = ran["import_failure_reason"]
+    import_reason = report.import_reason_for(node)
+    if import_reason in ("environment", "check_error"):
+        found["reason"] = import_reason
     elif ran.get("unresolved_imports"):
         found["reason"] = "environment"
 
@@ -849,13 +850,15 @@ def _owned_dependency_change(missing: dict, other: dict) -> dict:
         roots = missing.get("import_path", ["."])
         candidates = {str(PurePosixPath(root) / candidate) for root in roots
                       for candidate in (str(module) + ".py", str(module / "__init__.py"))}
-        if relative not in candidates:
+        identity = os.path.normcase(str(path))
+        if identity not in {os.path.normcase(candidate) for candidate in candidates}:
             return {**missing, "result": "error", "reason": "check_error"}
         # Production search has the parent's exact diff, including rename sources.
         # Standalone report pairs also check their pre-run source inventories.
         changed = missing.get("absent_changed_paths")
         sources = missing.get("python_sources")
-        if changed is not None and relative not in changed or sources is not None and relative in sources:
+        if (changed is not None and identity not in {os.path.normcase(p) for p in changed}
+                or sources is not None and relative in sources):
             return {**missing, "result": "error", "reason": "check_error"}
         owned.append(True)
     if not all(owned):
@@ -883,7 +886,7 @@ def _import_path_delta(change: repo_tests.Change) -> tuple[tuple[str, ...], tupl
         path = repo_tests._disk(change.repo, name)
         if path is None:
             continue
-        if name in base and not path.exists():
+        if name in base and not repo_tests._exact_path_exists(path, change.repo):
             removed.append(name)
         elif name not in base and path.is_file():
             added.append(name)
