@@ -422,11 +422,8 @@ def test_ledger_refusal_survives_cleanup_failure(listed, monkeypatch, caplog):
     assert_cleanup_reported(caplog, original)
 
 
-@pytest.mark.parametrize("abort_type", ABORTS)
-@pytest.mark.parametrize("retry_type", [None, PermissionError, asyncio.CancelledError])
-@pytest.mark.parametrize("primary", ["none", "ledger-broken", "cancelled"])
-def test_unlink_cancellation_and_retry_boundaries_are_reported(listed, monkeypatch, caplog,
-                                                             abort_type, retry_type, primary):
+def _unlink_fault(listed, monkeypatch, abort_type, retry_type, primary, *, third_succeeds=False):
+    """Fail scratch unlink: the first attempt with a stop, later ones with ``retry``; return what happened."""
     from g6.research import component
 
     abort = abort_type("unlink interrupted C:/fu2-private/secret")
@@ -440,7 +437,7 @@ def test_unlink_cancellation_and_retry_boundaries_are_reported(listed, monkeypat
     def removed(path, *args, **kwargs):
         if path.suffix == ".jsonl":
             attempts.append(path)
-            failure = abort if len(attempts) == 1 else retry
+            failure = abort if len(attempts) == 1 else None if third_succeeds and len(attempts) >= 3 else retry
             if failure is not None:
                 failures.append(failure)
                 raise failure
@@ -454,25 +451,88 @@ def test_unlink_cancellation_and_retry_boundaries_are_reported(listed, monkeypat
             raise original
         return reader(text)
 
+    # LEAD NOTE 2026-12-10 (rescomp fu3 ruling 2): a stop always re-raises, over a ledger refusal too; the first stop wins (an earlier cancellation outranks the unlink stop). pytest.raises catches every stop so the session never aborts.
+    expected = original if primary == "cancelled" else abort
     with monkeypatch.context() as fault:
         fault.setattr(Path, "unlink", removed)
         fault.setattr(component, "_validate_echa_records", validate)
-        if primary == "ledger-broken":
-            reply = invoke(ledger_jsonl=example["result"]["ledger_jsonl"])
-            assert reply["warning_card"]["code"] == "G6_E_RESEARCH_LEDGER_BROKEN"
-        else:
-            with pytest.raises(type(original if original is not None else abort)) as caught:
-                invoke(ledger_jsonl=example["result"]["ledger_jsonl"])
-            assert caught.value is (original if original is not None else abort)
-    leftovers = list((listed / "research" / "scratch").glob("*.jsonl"))
-    for path in leftovers:
-        unlink(path)
-    assert len(attempts) == 2
-    assert failures == ([abort, retry] if retry is not None else [abort])
-    assert len(leftovers) == int(retry is not None)
-    assert_cleanup_reported(caplog, abort if original is None or retry is not None else None)
-    if original is not None:
+        with pytest.raises(type(expected)) as caught:
+            invoke(ledger_jsonl=example["result"]["ledger_jsonl"])
+    assert caught.value is expected
+    if original is not None and original is not expected:
+        # The ledger refusal yields to the stop; the stop carries the refusal as a coded cleanup note.
+        assert any(note.startswith(component.CLEANUP_FAILED + ":") and note.endswith(f"({type(original).__name__})")
+                   for note in getattr(expected, "__notes__", []))
+    return abort, retry, original, caught.value, attempts, failures
+
+
+def _scratch_state(listed):
+    from g6.research import component
+
+    scratch = listed / "research" / "scratch"
+    held = [token for token, (path, _, _) in component._PENDING_RESEARCH.items() if path.parent == scratch]
+    return (sorted(scratch.glob("*.jsonl")), sorted((listed / "research" / "pending-cleanup").glob("*.pending")),
+            held)
+
+
+def _assert_kept_for_recovery(listed):
+    """Exhausted retries keep the scratch file and its marker, with the descriptor already closed."""
+    from g6.research import component
+
+    leftovers, markers, held = _scratch_state(listed)
+    assert len(leftovers) == 1 and len(markers) == 1 and held == [markers[0].stem]
+    path, raw, owner = component._PENDING_RESEARCH[markers[0].stem]
+    assert path == leftovers[0]
+    assert not component._close_pending(raw, owner), "only deletion may remain pending, never an open descriptor"
+
+
+@pytest.mark.parametrize("abort_type", ABORTS)
+@pytest.mark.parametrize("retry_type", [None, PermissionError, asyncio.CancelledError])
+@pytest.mark.parametrize("primary", ["none", "ledger-broken", "cancelled"])
+def test_unlink_cancellation_and_retry_boundaries_are_reported(listed, monkeypatch, caplog,
+                                                             abort_type, retry_type, primary):
+    abort, retry, original, raised, attempts, failures = _unlink_fault(listed, monkeypatch, abort_type,
+                                                                       retry_type, primary)
+    # LEAD NOTE 2026-12-10 (rescomp fu3 GREEN): per-step bounded retry; at most 3 attempts, effect completed, first stop re-raised, nothing left.
+    assert len(attempts) <= 3
+    assert failures == ([abort] + [retry] * (len(attempts) - 1) if retry is not None else [abort])
+    assert_cleanup_reported(caplog, raised)
+    if original is raised:
         assert_cleanup_reported(caplog, original)
+    if retry is not None:
+        # LEAD NOTE 2026-12-10 (rescomp fu3 ruling 2): retries exhausted keep the scratch file and its marker; the next research call completes both.
+        _assert_kept_for_recovery(listed)
+        assert invoke("echa_example")["ok"]
+    assert _scratch_state(listed) == ([], [], [])
     warnings = [record for record in caplog.records
                 if getattr(record, "code", None) == "G6_E_RESEARCH_CLEANUP_FAILED"]
     assert len(warnings) >= (2 if retry is not None else 1), "each raised unlink failure must be reported"
+
+
+@pytest.mark.parametrize("abort_type", ABORTS)
+@pytest.mark.parametrize("retry_type", [PermissionError, asyncio.CancelledError])
+def test_exhausted_unlink_retries_are_completed_by_doctor(listed, monkeypatch, caplog, abort_type, retry_type):
+    # LEAD NOTE 2026-12-10 (rescomp fu3 ruling 2): g6 doctor's research cleanup check completes kept scratch and its marker.
+    from g6.cli import doctor
+    from g6.research import component
+
+    _, _, _, raised, _, _ = _unlink_fault(listed, monkeypatch, abort_type, retry_type, "none")
+    assert_cleanup_reported(caplog, raised)
+    _assert_kept_for_recovery(listed)
+    check = doctor._research_cleanup()
+    assert (check.status, check.detail) == ("warn", f"{component.CLEANUP_FAILED}: completed 1 pending research cleanup(s)")
+    assert _scratch_state(listed) == ([], [], [])
+
+
+@pytest.mark.parametrize("abort_type", ABORTS)
+@pytest.mark.parametrize("retry_type", [PermissionError, asyncio.CancelledError])
+@pytest.mark.parametrize("primary", ["none", "ledger-broken", "cancelled"])
+def test_unlink_completed_on_the_last_attempt_leaves_nothing(listed, monkeypatch, caplog,
+                                                             abort_type, retry_type, primary):
+    # LEAD NOTE 2026-12-10 (rescomp fu3 ruling 2): the fake succeeds on attempt 3; nothing left, no marker, first stop re-raised (identity checked in _unlink_fault).
+    abort, retry, original, raised, attempts, failures = _unlink_fault(listed, monkeypatch, abort_type, retry_type,
+                                                                       primary, third_succeeds=True)
+    assert len(attempts) <= 3
+    assert failures == [abort, retry]
+    assert_cleanup_reported(caplog, raised)
+    assert _scratch_state(listed) == ([], [], [])
