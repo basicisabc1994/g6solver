@@ -219,13 +219,13 @@ def test_damaged_startup_serves_complete_refusal(monkeypatch, setup, tmp_path, d
     def transport():
         for operation, args in READ_CASES:
             reply = call(monkeypatch, server, operation, read_args(operation, args, "quarantined-entry"))
-            blocked(reply, operation)
+            blocked(reply, operation, cause="invalid saved library generation" if damage == "bad-generation" else None)
             replies.append(reply)
 
     monkeypatch.setattr(server.mcp, "run", transport)
     server.main()
     assert replies
-    blocked(replies[0], "leaderboard")
+    blocked(replies[0], "leaderboard", cause="invalid saved library generation" if damage == "bad-generation" else None)
     assert path.read_bytes() == damaged
     assert not server._library.entries
 

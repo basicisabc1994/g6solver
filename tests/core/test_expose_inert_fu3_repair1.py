@@ -41,7 +41,8 @@ def test_2_same_generation_corruption_blocks(monkeypatch, setup, tmp_path, opera
     damaged = path.read_bytes()
     args = {} if operation == "leaderboard" else {
         "domain": "toy", "config_json": '{"x":0.3}', "objective": 0.}
-    blocked(call(monkeypatch, server, operation, args), operation)
+    blocked(call(monkeypatch, server, operation, args), operation,
+            cause="Saved library content changed without a new generation")
     assert path.read_bytes() == damaged
     assert server._library.get(original["entry_id"]).notes == original["notes"]
     assert server._library._disk_error
@@ -63,10 +64,12 @@ def test_2_explicit_load_cannot_adopt_same_generation_decode_race(monkeypatch, s
         return result
 
     monkeypatch.setattr(Library, "load", classmethod(replace_after_decode))
-    blocked(call(monkeypatch, server, "load_state", {"path": str(path)}), "load_state")
+    blocked(call(monkeypatch, server, "load_state", {"path": str(path)}), "load_state",
+            cause="Saved library content changed without a new generation")
     assert server._library._disk_error
     damaged = path.read_bytes()
-    blocked(call(monkeypatch, server, "leaderboard", {}), "leaderboard")
+    blocked(call(monkeypatch, server, "leaderboard", {}), "leaderboard",
+            cause="Saved library content changed without a new generation")
     assert path.read_bytes() == damaged
 
 

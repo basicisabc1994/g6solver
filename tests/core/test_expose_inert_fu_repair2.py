@@ -56,18 +56,18 @@ def setup(monkeypatch):
 CORRUPT_CAUSES = ("Saved library content changed without a new generation", "invalid saved library generation")
 
 
-def expected_code(reply):
-    error = str(reply.get("error") or "")
-    if any(cause in error for cause in CORRUPT_CAUSES):
+# LEAD NOTE 2026-12-10 (expose-fu3 r2): the expected code comes from the test's known cause.
+def expected_code(cause=None):
+    if cause in CORRUPT_CAUSES:
         return "G6_E_LIBRARY_CORRUPT"
     return "G6_E_ABSTRACTION_NOT_TIGHTENED"
 
 
-def blocked(reply, operation):
+def blocked(reply, operation, *, cause=None):
     assert isinstance(reply, dict), repr(reply)
     assert reply["completion_state"] == "blocked-escalated", reply
     # LEAD NOTE 2026-12-10 (expose-inert-fu3 GREEN): NOT_TIGHTENED everywhere except the two corrupt causes.
-    assert reply["warning_card"]["code"] == expected_code(reply), reply
+    assert reply["warning_card"]["code"] == expected_code(cause), reply
     assert reply["request_id"] and reply["run_id"]
     assert reply["evidence"]["entry_id"] is None
     assert reply["evidence"]["module_status"] == ""
