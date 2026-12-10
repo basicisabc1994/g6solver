@@ -394,6 +394,13 @@ class Review:
             from importlib import import_module
 
             self.route = import_module("g6.harness.trained_route").taken()
+            if (self.mode_result is None and self.competence is not None and self.competence.status in _STORED
+                    and isinstance(self.route, dict) and self.route.get("router") == "cold_rule"
+                    and self.route.get("reason") in ("unreadable", "deadline")
+                    and self.route.get("mode") in ("fast", "slow")):
+                # An unusable policy applies the cold rule without writing a mode
+                # decision. An unproven acknowledgement (not_recorded) still changes nothing.
+                self.mode = self.route["mode"]
         except Exception:
             pass
         # Exactly one meter, including the fallback. No session-wide meter exists.

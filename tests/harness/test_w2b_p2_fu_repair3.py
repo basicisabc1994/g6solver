@@ -12,8 +12,8 @@ from pathlib import Path
 
 import pytest
 
-from g6.harness import session_frame, trained_route
-from g6.harness.shared_budget import SLOW_REVIEW
+from g6.harness import control, session_frame, trained_route
+from g6.harness.shared_budget import FAST_REVIEW, SLOW_REVIEW
 from g6.harness.workflow import policy, typed_writer
 from tests._review_w2bp2fu2.test_adversarial import disk  # noqa: F401
 from tests._review_w2bp2r4.test_adversarial import rig, route  # noqa: F401
@@ -77,10 +77,63 @@ def test_policy_failure_is_unrecorded_without_state_changes(disk, monkeypatch, d
     # R2-F2's four unrestated nodes freeze these read-failure reason codes.
     assert route(reply) == dict(router="cold_rule", mode="fast", reason=reason)
     scope = disk.host.observations[-1]
-    assert allowance_bytes(scope.budget.ceilings) == allowance_bytes(SLOW_REVIEW)
+    assert allowance_bytes(scope.budget.ceilings) == allowance_bytes(FAST_REVIEW)
     assert scope.mode_result is None and scope.invoked is None
     assert not [e for e in disk.events() if e.event_id not in prior
                 and e.kind in ("signal_calibration", "routing_policy", "mode_selected", "review_invoked")]
+    assert snapshot(disk)[0] == before
+
+
+@pytest.mark.parametrize("door", ["python", "mcp"])
+@pytest.mark.parametrize("fallback,reason", [
+    ("unmounted", None), ("unreadable", "unreadable"), ("oversized", "unreadable"),
+    ("hashing", "unreadable"), ("decode", "unreadable"), ("validation", "invalid"),
+    ("deadline", "deadline"), ("stale", "stale"), ("unadmitted", "not_admitted"),
+    ("unproven_ack", "not_recorded"),
+])
+def test_fallback_reply_and_allowance_agree(disk, monkeypatch, door, fallback, reason):
+    if fallback == "unmounted":
+        monkeypatch.setattr(trained_route, "source", lambda: None)
+    elif fallback in ("unreadable", "oversized", "hashing", "deadline"):
+        fault = "memory" if fallback in ("hashing", "deadline") else fallback
+        inject(disk, monkeypatch, fault, 11. if fallback == "deadline" else 10.5)
+    elif fallback in ("decode", "validation"):
+        disk.host.path.write_bytes(b"{" if fallback == "decode" else b"{}")
+    elif fallback == "stale":
+        disk.host.policy["schema_sha256"] = "9" * 64
+        disk.host.mount()
+    elif fallback == "unadmitted":
+        monkeypatch.setattr(control, "admission", lambda signal: None)
+    else:
+        disk.host.mount("fast")
+        append = typed_writer.append_typed
+
+        def unproven(*args, **kwargs):
+            if args[3] == "mode_selected":
+                return typed_writer.WriteResult("written")
+            return append(*args, **kwargs)
+
+        monkeypatch.setattr(typed_writer, "append_typed", unproven)
+    before, _ = snapshot(disk)
+    prior = {e.event_id for e in disk.events()}
+    reply = disk.invoke(door)
+    scope = disk.host.observations[-1]
+    expected_mode = "slow" if fallback == "unproven_ack" else "fast"
+    applied = FAST_REVIEW if expected_mode == "fast" else SLOW_REVIEW
+    added = [e for e in disk.events() if e.event_id not in prior]
+    if fallback == "unmounted":
+        # The documented unmounted reply omits mode_route; its recorded cold mode
+        # and the scope must still agree with the applied allowance.
+        assert route(reply) is None
+        selected, = [e for e in added if e.kind == "mode_selected"]
+        assert selected.data["router_kind"] == "cold_rule"
+        reported_mode = selected.data["mode"]
+    else:
+        assert route(reply) == dict(router="cold_rule", mode=expected_mode, reason=reason)
+        reported_mode = route(reply)["mode"]
+    assert reported_mode == scope.mode == expected_mode
+    assert allowance_bytes(scope.budget.ceilings) == allowance_bytes(applied)
+    assert not [e for e in added if e.kind == "mode_selected" and e.data["router_kind"] == "trained"]
     assert snapshot(disk)[0] == before
 
 

@@ -270,8 +270,8 @@ def select(boundary, cell, risk, known, *, competence_event):
                 chosen, reason = None, "not_recorded"
     novelty = control_data.novelty(known)
     if digest is None and reason in ("unreadable", "deadline"):
-        # No policy identity was established. Keep the read's stable classification
-        # and cold-rule answer, but acknowledge no mode or change to the allowance.
+        # No policy identity was established. Apply the cold rule without a mode
+        # acknowledgement; the review uses this fallback even without a mode write.
         mode = control_data.cold_mode(risk, novelty, False)[0]
         _set_route(dict(router="cold_rule", mode=mode, reason=reason))
         return mode, None
