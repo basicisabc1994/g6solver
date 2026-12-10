@@ -338,10 +338,17 @@ def _read_reply(name: str, build: Callable[[Library], dict[str, Any]], *,
                 # another process cannot publish between check and decision.
                 # The export receipt must still be current, but only the active
                 # file may refresh or reconcile live evidence, including faults.
-                with view.saved_current(reply_path), view.saved_current(
-                        path if export and os.path.normcase(path) != os.path.normcase(reply_path or "") else None):
-                    if library is _library and library._publication is view._publication:
-                        current = True
+                with view.saved_current(reply_path):
+                    export_path = path if export and os.path.normcase(path) != os.path.normcase(reply_path or "") else None
+                    if (export_path and reply_path
+                            and view._state_key(export_path) in view._entry_aliases(reply_path, export_path)):
+                        # Joined spellings share the sibling lock already held.
+                        # Locking it again through a junction conflicts with our
+                        # own handle on Windows, including on a true first run.
+                        export_path = None
+                    with view.saved_current(export_path):
+                        if library is _library and library._publication is view._publication:
+                            current = True
             except SupersededEvidenceError:
                 pass
             finally:
@@ -552,17 +559,23 @@ def _commit_locked(operation, path, restore, prepare, *, export=False):
             # Build the complete candidate BEFORE the disk CAS. save() only fills
             # its private durable-token dictionary; it never changes the snapshot.
             candidate = staged
+            # Refused doors can observe paths after this candidate was forked
+            # without advancing the revision. Preserve that live evidence under
+            # the library lock, before publishing the candidate.
+            candidate._observed_state_paths = candidate._observed_state_paths | library._observed_state_paths
             write_path = path
             if export and path and authority:
-                try:
-                    aliases_active = os.path.samefile(path, authority)
-                except FileNotFoundError:
-                    aliases_active = False
+                named_key = library._state_key(path)
+                aliases_active = named_key in candidate._entry_aliases(authority, path)
                 if aliases_active:
                     # Named spellings have separate evidence, but an export to
                     # the active file must obey its existing CAS receipt. Never
                     # let a junction spelling bypass a concurrent active write.
-                    candidate._initial_absence(library._state_key(path))
+                    candidate._initial_absence(named_key)
+                    if named_key != library._state_key(authority):
+                        # Hold the requested spelling even on first run, so
+                        # save's locked joins can issue its own entry receipt.
+                        candidate._observed_state_paths = candidate._observed_state_paths | {named_key}
                     write_path = authority
             key = library._state_key(write_path) if write_path else None
             known = library._saved_generations.get(key)
@@ -584,16 +597,13 @@ def _commit_locked(operation, path, restore, prepare, *, export=False):
                         # A save wrapper can interrupt after the real CAS returned.
                         # A losing CAS leaves its token unchanged and publishes nothing.
                         if candidate._saved_generations.get(key) != known:
-                            named_key = library._state_key(path)
-                            if named_key != key:
-                                candidate._saved_generations[named_key] = candidate._saved_generations[key]
-                                candidate._saved_digests[named_key] = candidate._saved_digests[key]
-                                candidate._observed_state_paths = candidate._observed_state_paths | {named_key}
                             staged = candidate
             finally:
                 try:
                     # Disk is the commit point. Finish the swap on ANY exception,
                     # including a fault while selecting the committed candidate.
+                    if staged is candidate:
+                        candidate._observed_state_paths = candidate._observed_state_paths | library._observed_state_paths
                     library._publication = staged._publication
                     if restore is not None and staged is candidate:
                         library.mu, library.kappa = candidate.mu, candidate.kappa
@@ -605,6 +615,7 @@ def _commit_locked(operation, path, restore, prepare, *, export=False):
                     # on a losing CAS (whose token is unchanged).
                     if (path and candidate._saved_generations.get(key) != known
                             and library._publication is not candidate._publication):
+                        candidate._observed_state_paths = candidate._observed_state_paths | library._observed_state_paths
                         library._publication = candidate._publication
         return operation
     except BaseException:

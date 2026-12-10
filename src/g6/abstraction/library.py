@@ -305,23 +305,40 @@ class Library:
             raise SavedLibraryCorruptError(
                 "Saved library content changed without a new generation; restore the current state file.")
 
-    def _refreshed_receipts(self, state: dict[str, Any], path: str) -> tuple[dict[str, int], dict[str, str]]:
-        """Refresh held names of this file without collapsing path evidence.
+    def _entry_aliases(self, path: str, *names: str) -> set[str]:
+        """Select held spellings of one directory entry, without storing the join.
 
-        Missing or retargeted spellings retain their own receipts. Physical
-        identity only selects existing aliases; it never becomes an evidence key.
+        Only parents are followed: atomic replacement targets the final name,
+        so hard links are separate entries, even before their bytes diverge.
+        An inaccessible parent makes that spelling unknown, not an alias.
         """
+        path = self._state_key(path)
+        held = (set(self._saved_generations) | set(self._saved_digests)
+                | self._observed_state_paths | {self._state_key(name) for name in names})
+        aliases = {path}
+        parent, tail = os.path.split(path)
+        try:
+            target = os.stat(parent)
+        except OSError:
+            return aliases
+        for named in held - aliases:
+            folder, final = os.path.split(named)
+            if os.path.normcase(final) != os.path.normcase(tail):
+                continue
+            try:
+                directory = os.stat(folder)
+            except OSError:
+                continue
+            if (directory.st_dev, directory.st_ino) == (target.st_dev, target.st_ino):
+                aliases.add(named)
+        return aliases
+
+    def _refreshed_receipts(self, state: dict[str, Any], path: str) -> tuple[dict[str, int], dict[str, str]]:
+        """Refresh joined spellings, retaining independent and unknown receipts."""
         tokens = dict(self._saved_generations)
         digests = dict(self._saved_digests)
-        held = set(tokens) | set(digests) | self._observed_state_paths | {path}
         digest = self._state_digest(state)
-        for named in held:
-            if named != path:
-                try:
-                    if not os.path.samefile(named, path):
-                        continue
-                except FileNotFoundError:
-                    continue
+        for named in self._entry_aliases(path):
             # An alias must not erase a higher receipt or bless changed bytes
             # at an already confirmed generation.
             self._check_saved_state(state, named)
@@ -681,7 +698,11 @@ class Library:
                 # then supersedes that exact record without importing its data.
                 if not restore and not export and current != self._saved_generations.get(path):
                     raise SupersededEvidenceError("Saved library changed; reload before retrying.")
-                generation = max(current or 0, self._saved_generations.get(path, 0)) + 1
+                # Join while holding the entry's disk lock. A held alias may
+                # have a higher receipt; our next write must exceed all of them.
+                aliases = self._entry_aliases(path)
+                generation = max(current or 0, *(self._saved_generations.get(named, 0)
+                                                for named in aliases)) + 1
                 state = self.to_state(domains)
                 state["generation"] = generation
                 tmp = f"{path}.tmp.{uuid.uuid4().hex}"
@@ -699,16 +720,29 @@ class Library:
                         try:
                             if not os.path.exists(tmp):
                                 if committed:
+                                    # Recompute after replacement: a retargeted
+                                    # junction must not receive this entry's receipt.
+                                    aliases = self._entry_aliases(path)
+                                    for named in aliases:
+                                        self._check_saved_state(state, named)
                                     self._saved_digests[path] = self._state_digest(state)
                                     self._saved_generations[path] = generation
-                                    self._observed_state_paths = self._observed_state_paths | {path}
+                                    for named in aliases - {path}:
+                                        self._saved_digests[named] = self._state_digest(state)
+                                        self._saved_generations[named] = generation
+                                    self._observed_state_paths = self._observed_state_paths | aliases
                         finally:
                             # Receipt faults still escape through save's disk reread.
                             if not os.path.exists(tmp):
                                 if committed:
-                                    self._saved_digests.update({path: self._state_digest(state)})
-                                    self._saved_generations.update({path: generation})
-                                    self._observed_state_paths = self._observed_state_paths | {path}
+                                    # Rejoin even when a finite receipt fault
+                                    # interrupted the first bookkeeping attempt.
+                                    aliases = self._entry_aliases(path)
+                                    for named in aliases:
+                                        self._check_saved_state(state, named)
+                                    self._saved_digests.update(dict.fromkeys(aliases, self._state_digest(state)))
+                                    self._saved_generations.update(dict.fromkeys(aliases, generation))
+                                    self._observed_state_paths = self._observed_state_paths | aliases
                 finally:
                     if os.path.exists(tmp):
                         os.unlink(tmp)
