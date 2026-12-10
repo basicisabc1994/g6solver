@@ -384,26 +384,41 @@ class Review:
         self._depth = 0
         self._lock = threading.Lock()
         self._token = None
+        # Pending route state belongs to this constructor, including stops at
+        # the optional import immediately before taken(). Isolate it before
+        # _control can fail and restore the surrounding context on every exit.
+        route_state = None
         try:
-            mode, self.competence, result = _control(boundary, cell_inputs)
-            if self.competence is not None and self.competence.status in _STORED:
-                self.mode_result = result
-                if result is not None and result.status in _STORED and mode in ("fast", "slow"):
-                    self.mode = mode
-        except Exception:
-            self.mode_result = None
-        #: The route consumer's answer (healthy unmounted feature cells retain None).
-        self.route = None
-        try:
-            from importlib import import_module
+            from g6.harness import trained_route
 
-            self.route = import_module("g6.harness.trained_route").taken()
-            if (self.route is not None and self.route["router"] == "cold_rule"
-                    and self.competence is not None and self.competence.status in _STORED):
-                # Cold routing and permission to link its audit event are separate.
-                self.mode = self.route["mode"]
+            route_state = trained_route._ROUTE
         except Exception:
             pass
+        route_token = route_state.set(None) if route_state is not None else None
+        try:
+            try:
+                mode, self.competence, result = _control(boundary, cell_inputs)
+                if self.competence is not None and self.competence.status in _STORED:
+                    self.mode_result = result
+                    if result is not None and result.status in _STORED and mode in ("fast", "slow"):
+                        self.mode = mode
+            except Exception:
+                self.mode_result = None
+            #: The route consumer's answer (healthy unmounted feature cells retain None).
+            self.route = None
+            try:
+                from importlib import import_module
+
+                self.route = import_module("g6.harness.trained_route").taken()
+                if (self.route is not None and self.route["router"] == "cold_rule"
+                        and self.competence is not None and self.competence.status in _STORED):
+                    # Cold routing and permission to link its audit event are separate.
+                    self.mode = self.route["mode"]
+            except Exception:
+                pass
+        finally:
+            if route_state is not None:
+                route_state.reset(route_token)
         # Exactly one meter, including the fallback. No session-wide meter exists.
         self.budget = SharedBudget(FAST_REVIEW if self.mode == "fast" else SLOW_REVIEW, boundary)
 

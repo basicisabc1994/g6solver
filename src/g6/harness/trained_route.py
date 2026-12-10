@@ -185,13 +185,16 @@ def _identity(result):
 
 
 def _recorded(boundary, result, kind, expected, before):
-    """Read the acknowledged identity, schema and payload from this review's store; never trust status alone."""
+    """Read the acknowledged identity, schema and payload; a second fresh mode decision is ambiguous."""
     if before is None or not _identity(result) or result.event_id in before:
         return None
     try:
         events = [e for e in boundary.record.events(task=boundary.task, run=boundary.run)
                   if e.event_id == result.event_id or (e.data.get("session_id") == boundary.session_id
-                                                      and e.data.get("seq") == result.seq)]
+                                                      and e.data.get("seq") == result.seq) or (
+                      kind == "mode_selected" and e.event_id not in before and e.kind == "mode_selected"
+                      and e.data.get("session_id") == boundary.session_id
+                      and e.data.get("invocation_id") == boundary.invocation_id)]
         if len(events) != 1:
             return None
         event, = events
@@ -239,8 +242,7 @@ def _cold_recorded(boundary, result, expected, before):
             event.data.get("session_id") == boundary.session_id and event.data.get("seq") == result.seq) or (
             event.event_id not in prior and event.kind == "mode_selected"
             and event.data.get("session_id") == boundary.session_id
-            and event.data.get("invocation_id") == boundary.invocation_id
-            and event.data.get("competence_event") == expected["competence_event"])]
+            and event.data.get("invocation_id") == boundary.invocation_id)]
         if len(matches) != 1:
             return None
         event, = matches
