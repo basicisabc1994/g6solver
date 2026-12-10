@@ -1974,9 +1974,10 @@ def advance(repo: str | Path, task: str, base: str, session: str | Path, *, scou
                 return control._recovery_step(session, Step(STOP), definitive=False, unreadable=True)
             if (status in (control.RECOVERY_REFUSED, control.RECOVERY_UNKNOWN)
                     and (code := control._question_recovery_refused(session))):
-                return Step(STOP, ("Question recovery is temporarily unknown; retry Stop."
-                                   if code == control.RECOVERY_UNKNOWN else
-                                   "Archive the session and reconcile question recovery evidence before retrying."), code)
+                return Step(STOP, code=code,
+                            note=("Question recovery is temporarily unknown; retry Stop."
+                                  if code == control.RECOVERY_UNKNOWN else
+                                  "Archive the session and reconcile question recovery evidence before retrying."))
             # W2: the review this step runs reads what the agent said; an admitted ask or defer (none is admitted
             # by default) may continue the stop once.
             with control.stopping(session, said):
