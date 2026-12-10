@@ -15,6 +15,25 @@ from g6.metaharness.api import _envelope
 from tests.core.test_wire_improve_fu_b_repair3 import full_server, isolated  # noqa: F401
 
 
+def test_real_server_installs_output_schema_exactly_once(tmp_path, monkeypatch):
+    from fastmcp import FastMCP
+
+    from g6.mcp.wire import install
+
+    server = full_server(tmp_path, monkeypatch)
+    assert isinstance(server, FastMCP)
+
+    def output_schemas():
+        return [middleware for middleware in server.middleware
+                if type(middleware).__module__ == "g6.mcp.wire"
+                and type(middleware).__name__ == "OutputSchema"]
+
+    installed = output_schemas()
+    assert len(installed) == 1
+    install(server)
+    assert output_schemas() == installed
+
+
 @pytest.mark.parametrize("tool,arguments,module_name,attribute", [
     pytest.param("g6_allowances", {}, "g6.allowance", "report", id="g6_allowances"),
     pytest.param("g6_improve_status", {}, "g6.mcp.improve", "status", id="g6_improve_status"),

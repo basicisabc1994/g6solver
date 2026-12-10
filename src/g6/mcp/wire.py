@@ -6,7 +6,7 @@ from functools import wraps
 
 def _refusal_schema(tool):
     """Keep wrapped ordinary results while admitting the shared refusal envelope."""
-    schema = tool.output_schema
+    schema = getattr(tool, "output_schema", None)
     if schema and schema.get("x-fastmcp-wrap-result"):
         schema = deepcopy(schema)
         code = {"type": "string", "pattern": "^G6_E_"}
@@ -57,7 +57,8 @@ def install(server) -> None:
             return result
 
     # Outside consent, so even a refusal before the producer has its own schema.
-    server.middleware.insert(0, OutputSchema())
+    if hasattr(server, "middleware"):
+        server.middleware.insert(0, OutputSchema())
 
     original = server.tool
 
