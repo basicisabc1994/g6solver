@@ -13,7 +13,7 @@ from pathlib import Path
 import pytest
 
 from g6.harness import control, patch_review, session_frame, trained_route
-from g6.harness.shared_budget import FAST_REVIEW
+from g6.harness.shared_budget import FAST_REVIEW, SLOW_REVIEW
 from g6.harness.workflow import typed_writer
 from g6.mcp import review_reply
 from tests.harness.test_w2b_p2_repair2 import evaluate, mounted  # noqa: F401
@@ -106,6 +106,14 @@ def test_cold_fallback_reply_allowance_and_single_mode_agree(mounted, monkeypatc
     scope, = observed
     selected, = [event for event in mounted.stored if event.kind == "mode_selected"]
     allowance_mode = "fast" if scope.budget.ceilings == FAST_REVIEW else "slow"
+    # LEAD NOTE 2026-12-10 (w2b-p2-fu2 r1 completion): an unreadable event store fails safe: slow, not_recorded, with a warning
+    if fault == "raises":
+        assert route == dict(router="cold_rule", mode="slow", reason="not_recorded")
+        assert route["mode"] == scope.mode == allowance_mode == "slow"
+        assert scope.budget.ceilings == SLOW_REVIEW
+        assert reply.get("warning_card")
+        assert review_reply.compact(reply, "correction-step3", None)["assessment"]["mode_route"] == route
+        return
     assert route["mode"] == scope.mode == allowance_mode == selected.data["mode"] == "fast"
     assert route == dict(router="cold_rule", mode="fast", reason=reason)
     assert selected.data["router_kind"] == "cold_rule" and selected.data["choice_reason"] == "fallback"
