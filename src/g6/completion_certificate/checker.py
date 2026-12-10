@@ -540,6 +540,7 @@ def check_certificate(lean_source: bytes, certificate_json: bytes, *, lean: str 
     try:
         _need(spec is not None, LAYOUT, "the G6 generation spec is required")
         text = _source(lean_source)
+        _need("set_option" not in text, LAYOUT, "set_option in submitted Lean text")
         doc = _load(certificate_json)
         _schema(doc)
         try:

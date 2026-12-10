@@ -208,6 +208,10 @@ The phase 1 inspector enforces two independent, fail-closed boundaries. It
 imports the fixed Prelude alone and compares it with the compiled submitted
 environment. Every added constant must belong to the content-addressed
 `G6Cert.s<digest>` namespace (private names are checked by their Lean user name).
+This includes every generated instance, matcher, equation lemma, auxiliary
+definition and deriving-handler output. The inventory combines the environment
+constant map with imported module constant records and realized-name records;
+it is never inferred from submitted source headers.
 Existing Prelude constants must remain identical. Lean's persistent
 `aliasExtension` entries, including exported names, also participate in name
 collision checks; `Environment.contains` alone is insufficient. Any new alias,
@@ -223,6 +227,16 @@ reads the extensions even with `loadExts := false`; it never runs submitted
 initializers. There is no target-name allow-list. These forbidden entries also
 use `G6_E_CERTIFICATE_LAYOUT`, including on the test-only inspector entry.
 
+Submitted fragments and proof regions cannot contain `set_option`, including
+inside literals. No submitted option can change kernel or elaboration checking.
+Independently of that grammar, the inspector replays added declarations through
+Lean 4.32.0's kernel with fresh options, starting from the fixed Prelude.
+Lean's dependency-ordered `Environment.replay` checks safe declarations and
+inductive/mutual groups through `addDecl`; the inspector also re-adds any unsafe
+or partial definitions omitted by that replay. A missing, changed or failed
+replay refuses with `G6_E_CERTIFICATE_LAYOUT`. This also applies to the test-only
+inspector entry. Importing an `.olean` is not evidence of kernel checking.
+
 Every refusal detail uses the bridge's single `format_detail` function and
 `DETAIL_CAP = 400`: stage first, then the quoted identifier (a bounded prefix
 for a long identifier), then the explanation. Compiler diagnostics select an
@@ -232,7 +246,10 @@ escape sequences are never split. Lean's leading `file:line:column:` position
 field is parsed and removed. Path masking operates on whole tokens: only
 absolute drive-letter paths, UNC paths, POSIX paths beginning with `/` and
 containing at least two segments, and `~` home-relative paths are masked.
-Quoted paths may contain spaces. Ordinary slash words such as `def/theorem`
+Quoted paths may contain spaces. On every diagnostic line, the whole prefix
+before `:line:column:` is the file path, including spaces. The runner quotes
+a missing program setting's entire value, so masking consumes that whole value.
+Ordinary slash words such as `def/theorem`
 and relative tokens such as `a/b` remain intact, as does text after a path.
 The fixed Lean inspector also caps its detail at the source using that same
 bridge-supplied cap. The checker passes inspector details through unchanged.
@@ -255,8 +272,19 @@ an otherwise unknown expected name. Clean compilation errors, missing names,
 malformed replies and resource limits refuse under the existing layout,
 elaboration, output and runner codes.
 
+Before normalization in Clean, the submitted claim dispatcher must have exactly
+the clean dispatcher's type and value. Every referenced constant must exist in
+Clean with the same type and universe parameters. Generated executable
+dependencies, including shared matchers, must also have identical definitions;
+this check follows their type/value dependencies transitively. Structural
+signature axioms abstract submitted world bodies. A constant absent from Clean
+is refused even if reduction would erase its reference.
+
 These boundaries do not change the existing limit on a policy's own
 definitions (the L1 residual), or the phase 1 refusal of a private native helper.
+The test-only native-auxiliary allow-list remains a name-based limit (E3);
+kernel replay does not authenticate a native axiom's origin. Reviewer tests
+and their expected-failure markings are owned by the reviewer.
 
 The minter alone declares `axiom r_<alias> : Receipt .<leaf> (<proposition>)`
 inside the generated namespace. Each fully qualified axiom name has exactly

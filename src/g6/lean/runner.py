@@ -27,6 +27,7 @@ from __future__ import annotations
 from g6.core.guidance_builders import confine_not_started, confine_record, confine_refused
 
 import os
+import json
 import subprocess
 import tempfile
 from pathlib import Path
@@ -55,7 +56,7 @@ def find_lean() -> str:
     if named:
         found = find_program(named) or (named if Path(named).is_file() else None)
         if not found:
-            raise Refusal(LEAN_MISSING, f"a setting named in G6's documentation names {named}, which is not a program "
+            raise Refusal(LEAN_MISSING, f"a setting named in G6's documentation names {json.dumps(named)}, which is not a program "
                                         "here; G6 never installs Lean")
         return found
     found = find_program("lean")

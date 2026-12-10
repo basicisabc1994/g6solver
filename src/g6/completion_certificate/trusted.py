@@ -28,6 +28,15 @@ _OPS = {"→": 1, "->": 1, "∨": 2, "∧": 3, "=": 4, "≤": 4, "<": 4,
 
 
 def _mask_paths(value: str) -> str:
+    # A Lean position field is structural: EVERYTHING before :line:column:
+    # on each physical line belongs to the file name, including spaces.
+    value = re.sub(r"^[^\r\n]+?:[0-9]+:[0-9]+:[ \t]*", "<path>: ", value, flags=re.MULTILINE)
+    # The runner quotes the entire setting as JSON, including embedded escapes.
+    # Its value is private even when it names a relative program rather than
+    # an absolute path. Consume the structural value before generic tokens.
+    value = re.sub(r'''(?<=a setting named in G6's documentation names )"(?:\\.|[^"\\\r\n])*"''',
+                   '"<path>"', value)
+
     def absolute(token: str) -> bool:
         return (PureWindowsPath(token).is_absolute()
                 or (token.startswith("/") and len([p for p in token.split("/") if p]) >= 2)

@@ -55,6 +55,10 @@ def expression(text: str, *, empty: bool = False, literals: bool = False) -> Non
     """Lex a closed term alphabet; exclude every command and metaprogram form."""
     if not isinstance(text, str) or (not text.strip() and not empty):
         _refuse("empty or non-string Lean expression")
+    # The submitted language has no options, even inside an otherwise opaque
+    # literal. No option spelling can select different checking semantics.
+    if "set_option" in text:
+        _refuse("set_option in submitted Lean text")
     if (not literals and '"' in text) or "`" in text:
         _refuse("literal or backquote in Lean text")
     at, stack = 0, []

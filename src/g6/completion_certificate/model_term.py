@@ -42,7 +42,7 @@ def _expression(text: str) -> bool:
 
 def one_model_term(text: str) -> bool:
     """Whether the region is wholly in the closed model-proof grammar."""
-    if any(mark in text for mark in ("--", "/-", "-/", '"', "`", "«", "»", "#")):
+    if any(mark in text for mark in ("set_option", "--", "/-", "-/", '"', "`", "«", "»", "#")):
         return False
     if not text.startswith("by") or text[2:3] not in (" ", "\n"):
         return "\n" not in text.strip() and _expression(text.strip())

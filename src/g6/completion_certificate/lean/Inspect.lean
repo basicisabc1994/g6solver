@@ -61,6 +61,27 @@ def sameConstant (a b : ConstantInfo) : Bool :=
     .opaqueInfo _, .opaqueInfo _ | .quotInfo _, .quotInfo _ => true
   | _, _ => false
 
+-- Include lazily realized names recorded by imported modules, not just the
+-- eagerly materialized constant map. These are Lean environment records.
+def inventory (env : Environment) : MetaM (Std.HashMap Name ConstantInfo) := do
+  let mut result : Std.HashMap Name ConstantInfo := ∅
+  for (n, info) in env.constants.toList do
+    result := result.insert n info
+  for data in env.header.moduleData do
+    for n in data.constNames do
+      let some info := env.find? n (skipRealize := true) | failureAt n "environment missing recorded constant"
+      result := result.insert n info
+    -- extraConstNames also records compiler-only closures, which have no
+    -- kernel ConstantInfo. Include every extra that IS a declaration.
+    for n in data.extraConstNames do
+      if let some info := env.find? n (skipRealize := true) then
+        result := result.insert n info
+    for info in data.constants do
+      let some actual := env.find? info.name (skipRealize := true) |
+        failureAt info.name "environment missing recorded constant"
+      result := result.insert info.name actual
+  return result
+
 def environmentBoundary (base env : Environment) (req : Json) : MetaM Unit := do
   let ns := name (← get (str req "namespace"))
   -- loadExts=false leaves attribute states empty, just like alias state.
@@ -84,11 +105,13 @@ def environmentBoundary (base env : Environment) (req : Json) : MetaM Unit := do
           | .global entry => entry
           | .scoped _ entry => entry
         failureAt entry.fromDeclName "environment added compiler replacement attribute: csimp"
-  for (n, info) in base.constants.toList do
+  let baseline ← inventory base
+  let submitted ← inventory env
+  for (n, info) in baseline.toList do
     let some actual := env.find? n | failureAt n "environment missing prelude constant"
     unless sameConstant info actual do failureAt n "environment changed prelude constant"
-  for (n, _) in env.constants.toList do
-    unless base.contains n do
+  for (n, _) in submitted.toList do
+    unless baseline.contains n do
       let user := (privateToUserName? n).getD n
       unless ns.isPrefixOf user do failureAt n "environment declaration outside private namespace"
       let suffix := user.replacePrefix ns .anonymous |>.toString
@@ -107,6 +130,57 @@ def environmentBoundary (base env : Environment) (req : Json) : MetaM Unit := do
       unless (Parser.parserExtension.ext.getModuleEntries env idx).isEmpty do
         failureAt m "environment added parser declarations"
 
+def kernelReplay (base env : Environment) : MetaM Unit := do
+  let baseline ← inventory base
+  let submitted ← inventory env
+  let added := submitted.filter (fun n _ => !baseline.contains n)
+  -- Lean's replay reconstructs inductive/mutual groups in dependency order and
+  -- calls the kernel's addDecl with fresh options. Imported proofs are data.
+  let replayed ← try Environment.replay added base catch _ => failure "environment kernel replay failed"
+  let mut kernel := replayed.toKernelEnv
+  -- The standard replay deliberately skips unsafe and partial definitions.
+  -- Re-add those too; safe proofs have already been checked WITHOUT them.
+  for (n, info) in added.toList do
+    if (kernel.find? n).isNone then
+      let decl ← match info with
+        | .defnInfo value => do
+          let group ← value.all.mapM fun (member : Name) => do
+            let entry? : Option ConstantInfo := added[member]?
+            let some (.defnInfo entry) := entry? |
+              failureAt member "environment kernel replay missing definition group"
+            return entry
+          pure (Declaration.mutualDefnDecl group)
+        | .opaqueInfo value => pure (Declaration.opaqueDecl value)
+        | _ => failureAt n "environment kernel replay omitted constant"
+      match kernel.addDecl {} decl with
+      | .ok next => kernel := next
+      | .error _ => failureAt n "environment kernel replay failed"
+  for (n, info) in added.toList do
+    let some actual := kernel.find? n | failureAt n "environment kernel replay missing constant"
+    unless sameConstant info actual do failureAt n "environment kernel replay changed constant"
+
+-- Before reducing submitted syntax in Clean, bind every referenced name to
+-- Clean's declaration. Signature axioms intentionally abstract world bodies;
+-- executable generated definitions (including matchers) must be identical.
+partial def cleanReferences (env clean : Environment) (owner : Name) (expr : Expr)
+    (seen : NameSet := {}) : MetaM NameSet := do
+  let mut seen := seen
+  for n in expr.getUsedConstants do
+    unless seen.contains n do
+      seen := seen.insert n
+      let some expected := clean.find? n | failureAt owner "clean referenced constant missing"
+      let some actual := env.find? n | failureAt owner "clean submitted constant missing"
+      unless actual.type == expected.type && actual.levelParams == expected.levelParams do
+        failureAt n "clean referenced constant type mismatch"
+      seen ← cleanReferences env clean owner actual.type seen
+      match expected with
+      | .axiomInfo _ => pure ()
+      | _ =>
+        unless sameConstant actual expected do failureAt n "clean referenced constant mismatch"
+        if let some body := actual.value? (allowOpaque := true) then
+          seen ← cleanReferences env clean owner body seen
+  return seen
+
 def cleanBoundary (_base env : Environment) (req : Json) : MetaM Unit := do
   -- Clean was compiled in its OWN Lean process. It contains only the fixed
   -- Prelude, structural signatures and expected statements, never world bodies.
@@ -117,6 +191,12 @@ def cleanBoundary (_base env : Environment) (req : Json) : MetaM Unit := do
   let some (.defnInfo dispatcher) := env.find? (own "Obl.claim") |
     failureAt (own "Obl.claim") "clean missing submitted claim dispatcher"
   unless dispatcher.levelParams.isEmpty do failureAt (own "Obl.claim") "clean polymorphic claim dispatcher"
+  let some (.defnInfo expectedDispatcher) := clean.find? (own "Obl.claim") |
+    failureAt (own "Obl.claim") "missing clean claim dispatcher"
+  unless dispatcher.type == expectedDispatcher.type && dispatcher.value == expectedDispatcher.value do
+    failureAt (own "Obl.claim") "clean structural dispatcher mismatch"
+  let seen ← cleanReferences env clean (own "Obl.claim") dispatcher.type
+  let _ ← cleanReferences env clean (own "Obl.claim") dispatcher.value seen
   let expected := fun kind i => do
     let n := name s!"G6Expected.{kind}{i}"
     let some info := clean.find? n | failureAt n "missing clean expected type"
@@ -250,6 +330,7 @@ def main (args : List String) : IO UInt32 := do
     let env ← importModules #[{module := `Proof}] {} (loadExts := false)
     let checks : MetaM Unit := do
       environmentBoundary base env req
+      kernelReplay base env
       cleanBoundary base env req
     let (_, _) ← (checks.run' {}).toIO
       {fileName := "<g6-inspector>", fileMap := default} {env := env}
