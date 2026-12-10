@@ -55,9 +55,24 @@ def test_over_cap_wrong_type_reaches_boundary_before_schema_validation(tmp_path,
     assert reply['measured_bytes'] > reply['cap_bytes'] == CAP
 
 
+# LEAD NOTE 2026-12-10 (wire-improve-fu-b fu review 3 F4, ruled a 0.5.0 performance limit): the saved
+# workflow document is decoded twice on propose (declared or missing name) and on inspect with a missing
+# name. Those three parameter sets are strict xfails until the reload is folded; the others stay as written.
+F4_LIMIT = {('metaharness_propose', True), ('metaharness_propose', False), ('metaharness_inspect', False)}
+
+
+@pytest.fixture
+def f4_limit_note(request):
+    params = request.node.callspec.params
+    if (params['tool'], params['exists']) in F4_LIMIT:
+        request.node.add_marker(pytest.mark.xfail(
+            strict=True, raises=AssertionError,
+            reason='0.5.0 known limit: a saved workflow document is decoded twice on these lookup paths'))
+
+
 @pytest.mark.parametrize('tool', ['metaharness_inspect', 'metaharness_confirm', 'metaharness_propose'])
 @pytest.mark.parametrize('exists', [True, False], ids=['declared', 'missing-name'])
-def test_saved_document_decoded_once_on_all_lookup_paths(tmp_path, monkeypatch, tool, exists):
+def test_saved_document_decoded_once_on_all_lookup_paths(tmp_path, monkeypatch, tool, exists, f4_limit_note):
     from g6.metaharness import declarative
     surface = Surface(workflow_root=tmp_path / 'workflows')
     spec = {'name': 'saved', 'task': 'Echo {input}',
