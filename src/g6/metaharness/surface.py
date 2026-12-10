@@ -30,6 +30,7 @@ from g6.metaharness.api import MetaHarness, _blocked as _api_blocked, adapt
 from g6.metaharness.gate import GateDecision
 from g6.metaharness import level2
 from g6.metaharness.propose import RecoveryStrategy, SearchStrategy
+from g6.metaharness.store import RetainedRecordTooLarge
 from g6.metaharness.schema import (
     APPROVAL_REQUIRED, CONSENT_DIALOG_ONLY, PROTECTED, SCHEMA, WORKFLOW_CHANGED, WORKFLOW_INVALID, Workflow,
     DATA_CAP_BYTES, canonical_bytes_size,
@@ -130,9 +131,11 @@ def wire_tool(handler):
     def handler_refusal(exc):
         message = ("the workflow ledger refused the operation; exception detail withheld"
                    if isinstance(exc, LedgerError) else "the workflow handler failed; exception detail withheld")
+        limits = ({"measured_bytes": exc.measured_bytes, "cap_bytes": exc.cap_bytes}
+                  if isinstance(exc, RetainedRecordTooLarge) else {})
         return _blocked(WORKFLOW_INVALID, message,
                         "Inspect the workflow's recorded decisions, consent and versions before retrying; "
-                        "restore valid workflow state.")
+                        "restore valid workflow state.", **limits)
 
     if inspect.iscoroutinefunction(handler):
         @wraps(handler)
@@ -143,7 +146,7 @@ def wire_tool(handler):
             try:
                 result = await handler(*args, **kwargs)
             except Exception as exc:  # BaseException interrupts and cancellation must propagate.
-                return boundary_reply(handler_refusal(exc))
+                result = boundary_reply(handler_refusal(exc))
             refused = wire_boundary(result)
             return boundary_reply(refused) if refused is not None else result
     else:
@@ -155,7 +158,7 @@ def wire_tool(handler):
             try:
                 result = handler(*args, **kwargs)
             except Exception as exc:  # Same envelope rule for synchronous MCP handlers.
-                return boundary_reply(handler_refusal(exc))
+                result = boundary_reply(handler_refusal(exc))
             refused = wire_boundary(result)
             return boundary_reply(refused) if refused is not None else result
     invoke.__signature__ = signature.replace(parameters=[
@@ -371,6 +374,8 @@ class Surface:
                                               theories=entry.get("theories"), **extra)
         except (RecursionError, MemoryError):
             return _blocked(WORKFLOW_INVALID, "workflow data exceeds processing limits; content withheld")
+        except RetainedRecordTooLarge as exc:
+            return _blocked(WORKFLOW_INVALID, str(exc), measured_bytes=exc.measured_bytes, cap_bytes=exc.cap_bytes)
         except (AttributeError, TypeError, ValueError) as exc:
             return _blocked(WORKFLOW_INVALID, f"workflow data could not be adapted: {exc}")
         return self._harnesses[name]

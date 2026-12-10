@@ -30,14 +30,23 @@ APPROVED_KINDS = ("initial", "activate")
 UNAUTHENTICATED = "accepted_by is recorded as given; G6 cannot prove a person gave it"
 
 
+class RetainedRecordTooLarge(LedgerError):
+    """Safe byte counts for a retained record refused before decoding."""
+
+    def __init__(self, measured_bytes: int) -> None:
+        super().__init__("a retained record exceeds the wire byte cap; content withheld")
+        self.measured_bytes = measured_bytes
+        self.cap_bytes = DATA_CAP_BYTES
+
+
 def _check_raw_records(path: Path | None) -> None:
-    """Refuse whole raw rows before retrieval decodes a copy for reconstruction."""
+    """Refuse whole raw rows before opening or reconstructing a retained ledger."""
     if path is None or not path.exists():
         return
     with path.open("rb") as source:
         for raw in source:
             if len(raw) > DATA_CAP_BYTES:
-                raise LedgerError("a retained record exceeds the wire byte cap; content withheld")
+                raise RetainedRecordTooLarge(len(raw))
 
 
 def _versions(seen: Mapping[tuple[str, str], dict]) -> list[dict]:
@@ -107,6 +116,7 @@ def _store_rules(kind: str, ident: str, body: dict, seen: Mapping[tuple[str, str
 class ProfileStore:
     def __init__(self, path: str | Path | None = None, *, expect_head: str | None = None) -> None:
         self._workspace = Path(path).parent if path is not None else None
+        _check_raw_records(Path(path) if path is not None else None)
         try:
             self._chain = ChainLedger(path, expect_head=expect_head, validate=_store_rules)
         except (RecursionError, MemoryError):
@@ -223,6 +233,7 @@ class RunLedger:
 
     def __init__(self, path: str | Path | None = None, *, expect_head: str | None = None) -> None:
         self._workspace = Path(path).parent if path is not None else None
+        _check_raw_records(Path(path) if path is not None else None)
         try:
             self._chain = ChainLedger(path, expect_head=expect_head, validate=self._rules)
         except (RecursionError, MemoryError):

@@ -72,7 +72,9 @@ from g6.metaharness.schema import (
     parse_profile,
     profile_diff,
 )
-from g6.metaharness.store import APPROVED_KINDS, ProfileStore, RunLedger, _resolve
+from g6.metaharness.store import (
+    APPROVED_KINDS, ProfileStore, RunLedger, RetainedRecordTooLarge, _check_raw_records, _resolve,
+)
 
 #: The code that judges a change: pinned at confirmation, compared before every decision (MH-4).
 JUDGING_PATTERNS = ("metaharness/evaluate.py", "metaharness/gate.py", "metaharness/store.py", "metaharness/schema.py",
@@ -217,6 +219,7 @@ class MetaHarness:
         self.store: ProfileStore | None = None
         self.ledger: RunLedger | None = None
         self._online: Strategy | None = None
+        retained_limits = {}
         if not problems:
             workspace.mkdir(parents=True, exist_ok=True)
             try:
@@ -224,6 +227,8 @@ class MetaHarness:
                 self.ledger = RunLedger(workspace / "ledger.jsonl")
             except LedgerError as exc:   # a row breaks the store's rules, as a forged profile row does (I1): nothing runs
                 self.store = self.ledger = None
+                if isinstance(exc, RetainedRecordTooLarge):
+                    retained_limits = {"measured_bytes": exc.measured_bytes, "cap_bytes": exc.cap_bytes}
                 problems.append((WORKFLOW_INVALID, f"the workflow's store or run ledger does not verify ({exc}); "
                                  f"remove its workspace ({workspace}) if you did not make it"))
             else:
@@ -231,7 +236,7 @@ class MetaHarness:
             self._problems = problems
         code, why = problems[0] if problems else ("G6_E_META_READY", "")
         self.envelope = (_blocked(code, "; ".join(p for _, p in problems), "Fix the workflow; then adapt again.",
-                                  problems=[{"code": c, "problem": p} for c, p in problems])
+                                  problems=[{"code": c, "problem": p} for c, p in problems], **retained_limits)
                          if problems else
                          _envelope("qualified-draft", "G6_E_META_READY", "the workflow is valid; a person confirms it next",
                                    next_action="mh.confirm(accepted_by='<your name>')",
@@ -394,8 +399,9 @@ class MetaHarness:
             body = self.ledger.get(row, ident)
             # Include retained metadata that reconstruction deliberately ignores.
             # On-disk raw rows have already passed the pre-reconstruction guard.
-            if canonical_bytes_size(body) > DATA_CAP_BYTES:
-                raise LedgerError("a retained record exceeds the wire byte cap; content withheld")
+            measured = canonical_bytes_size(body)
+            if measured > DATA_CAP_BYTES:
+                raise RetainedRecordTooLarge(measured)
             found = _rebuilt(kind, body)
         except LedgerError:
             raise
@@ -439,6 +445,10 @@ class MetaHarness:
             return False
         from g6.core.ledger import _file_head
 
+        # _file_head decodes the tail too. Check raw rows before either the
+        # head probe or the subsequent reload of an already open handle.
+        for name in ("store.jsonl", "ledger.jsonl"):
+            _check_raw_records(self.workspace / name)
         try:
             return any((_file_head(self.workspace / name) or "") != head for name, head in (
                 ("store.jsonl", self.store.head_hash()), ("ledger.jsonl", self.ledger.head())))

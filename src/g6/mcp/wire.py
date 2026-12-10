@@ -28,9 +28,10 @@ def install(server) -> None:
     """
     if getattr(server, "_g6_wire_tools", False):
         return
-    from g6.metaharness.surface import wire_tool
+    from g6.metaharness.surface import wire_boundary, wire_tool
     from fastmcp.server.middleware import Middleware
-    from g6.mcp.consent_transport import install as install_transport, refusal_content, _request_key
+    from fastmcp.tools.tool import ToolResult
+    from g6.mcp.consent_transport import install as install_transport, refusal_content, _request_key, prepare
 
     class OutputSchema(Middleware):
         async def on_call_tool(self, context, call_next):
@@ -46,6 +47,16 @@ def install(server) -> None:
                 # This is an output contract, never disclosure authority.
                 session._g6_output_schemas[key] = tool.output_schema
             try:
+                # Middleware receives the caller's arguments before FastMCP's
+                # type validation. A handler wrapper cannot guard this boundary.
+                refused = wire_boundary(context.message.arguments or {})
+                if refused is not None:
+                    result = ToolResult(structured_content=refusal_content(refused, tool.output_schema))
+                    if supported:
+                        # This fresh boundary envelope contains only host text,
+                        # minted ids and counts. No producer or input is disclosed.
+                        prepare(session, context.fastmcp_context.request_context.request_id, result, ())
+                    return result
                 result = await call_next(context)
             except BaseException:
                 if supported:
