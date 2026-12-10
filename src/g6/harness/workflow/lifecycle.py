@@ -916,6 +916,8 @@ def _expire_one(project: str, *, now: datetime | None = None) -> dict:
         return bool(entries_at) and _age_days(max(entries_at), moment) > policy.RETENTION_DAYS[kind]
 
     try:
+        # Unreadable lock metadata must stop expiry before any guarded work.
+        _fs_probe.named(record.root / (policy.RECEIPTS + policy.LOCK))
         if _receipt_lock_unopenable(record):
             raise OSError
         with _locked(_receipt_path(record)):
