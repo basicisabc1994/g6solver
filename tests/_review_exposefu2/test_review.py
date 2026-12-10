@@ -104,8 +104,9 @@ def test_disk_successor_between_save_and_live_publication_invalidates_reply(monk
     save = Library.save
     seen = []
 
-    def after_save(library, target, domains):
-        save(library, target, domains)
+    # LEAD NOTE 2026-12-11 (exfu5 doubles): forward save()'s keywords (named_paths=); nothing else changes.
+    def after_save(library, target, domains, **kwargs):
+        save(library, target, domains, **kwargs)
         if not seen:
             seen.append(True)
             other._library, other._domains = Library.load(str(path))

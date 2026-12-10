@@ -41,9 +41,10 @@ def test_disk_successor_after_save_blocks_reply(monkeypatch, setup, tmp_path):
     ready, resume = threading.Event(), threading.Event()
     first = True
 
-    def saved(*args):
+    # LEAD NOTE 2026-12-11 (exfu5 doubles): forward save()'s keywords (named_paths=); nothing else changes.
+    def saved(*args, **kwargs):
         nonlocal first
-        save(*args)
+        save(*args, **kwargs)
         if first:
             first = False
             ready.set()
@@ -103,14 +104,15 @@ lib.save(str(path), domains)
         save = type(server._library).save
         losing = []
 
-        def lose(*args):
+        # LEAD NOTE 2026-12-11 (exfu5 doubles): forward save()'s keywords (named_paths=); nothing else changes.
+        def lose(*args, **kwargs):
             # The tighten candidate's own new entries: the write that must lose.
             known = {e["entry_id"] for e in before["library"]["entries"]}
             losing.extend(e.to_dict() for e in args[0].entries.values() if e.entry_id not in known)
             resume.write_text("go")
             output, _ = process.communicate(timeout=15)
             assert process.returncode == 0, output
-            return save(*args)
+            return save(*args, **kwargs)
 
         monkeypatch.setattr(type(server._library), "save", lose)
         reply = call(monkeypatch, server, "tighten_abstraction", {"entry_id": original["entry_id"]})

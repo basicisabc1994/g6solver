@@ -488,3 +488,19 @@ def test_receipt_write_site_inventory():
                            for previous in statements[:index])
                 pinned += 1
     assert pinned == 2
+
+
+# LEAD NOTE 2026-12-11 (exfu5 doubles): save() called without named_paths behaves exactly as it did
+# before the keyword existed. This node runs unchanged at 3c44af7d, where save() had no named_paths.
+def test_save_without_named_paths_behaves_as_before(tmp_path):
+    from g6.abstraction import Library
+
+    path = str(tmp_path / "state.json")
+    library = Library()
+    for generation in (1, 2):
+        library.save(path, {})
+        expected = {**library.to_state({}), "generation": generation}
+        assert Path(path).read_bytes() == json.dumps(expected).encode("utf-8")
+    reloaded, domains = Library.load(path)
+    assert reloaded.to_state(domains) == library.to_state({})
+    assert library._saved_generations[library._state_key(path)] == 2
