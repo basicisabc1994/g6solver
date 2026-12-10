@@ -7,8 +7,11 @@ from pathlib import Path
 import pytest
 
 from g6.harness import question_transport as qt, session_frame
+from g6.harness import completion_loop as loop, control  # LEAD NOTE (w2b fu4 r1, 2026-12-10): Stop retry legs.
 from g6.harness.workflow.typed_writer import WriteResult
+from tests.harness.test_control_review import TASK  # LEAD NOTE (w2b fu4 r1, 2026-12-10): Stop retry legs.
 from tests.harness.test_stop_ask import Respondent
+from tests.harness.test_stop_ask_fu import pending_stop  # LEAD NOTE (w2b fu4 r1, 2026-12-10): Stop retry legs.
 from tests.harness.test_stop_ask_repair3 import sink  # noqa: F401
 
 H = "a" * 64
@@ -61,11 +64,31 @@ def test_cleanup_fault_is_armed_at_the_right_phase(tmp_path, sink, monkeypatch, 
             with pytest.raises(OSError, match="injected cleanup failure"):
                 send(sink[0], tmp_path)
         else:
-            result = send(sink[0], tmp_path)
-            assert result.status == "cap_refused"
+            # LEAD NOTE (w2b fu4 r1, 2026-12-10): the injected empty-cleanup OSError is retryable uncertainty
+            # (RecoveryUnknown, stable code question_recovery_unknown), no longer a definitive cap_refused.
+            with pytest.raises(qt.RecoveryUnknown, match="^question_recovery_unknown: injected cleanup failure$"):
+                send(sink[0], tmp_path)
     if not armed:
         assert hit == [(False, False)] and not respondent.calls
         assert slot.read_bytes() == OLD
+        # LEAD NOTE (w2b fu4 r1, 2026-12-10): nothing spent by the direct dispatch: no event, no slot.
+        assert not sink[1]
+        # LEAD NOTE (w2b fu4 r1, 2026-12-10): the same fault on a Stop's ask (the real Stop path, its
+        # pending decision stood in) gives the unknown envelope, advances the durable retry count, spends nothing.
+        pending_stop(tmp_path, sink[0], monkeypatch)
+        with monkeypatch.context() as faults:
+            faults.setattr(Path, "unlink", unlink)
+            first = loop.advance(tmp_path, TASK, "HEAD", tmp_path)
+        assert first.action == loop.STOP and first.code == "question_recovery_unknown"
+        assert control._load(tmp_path)["recovery_failures"] == 1
+        assert control._load(tmp_path).get("used", 0) == 0 and loop._load(tmp_path).get("check_repairs", 0) == 0
+        assert not sink[1] and not respondent.calls and slot.read_bytes() == OLD
+        # LEAD NOTE (w2b fu4 r1, 2026-12-10): the NEXT Stop retries; with the fault removed it asks once.
+        second = loop.advance(tmp_path, TASK, "HEAD", tmp_path)
+        assert second.action == loop.CONTINUE and len(respondent.calls) == 1
+        assert control._load(tmp_path).get("recovery_failures", 0) == 0 and control._load(tmp_path)["used"] == 1
+        assert [r.data["action"] for r in sink[1] if r.kind == "control_decision"] == ["ask"]
+        assert qt.used(tmp_path) == 2
     else:
         assert hit == [(True, True)]
         assert [qt.used(tmp_path) for _ in range(3)] == [2, 2, 2]

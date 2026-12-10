@@ -39,12 +39,26 @@ def test_a_decision_left_pending_by_a_failed_step_is_acted_on_by_a_later_step_th
         return loop.Step(loop.STOP, note=loop.ALREADY_ENDED)      # a later step: no review runs
 
     monkeypatch.setattr(loop, "_advance", advance_inner)
-    with pytest.raises(RuntimeError):
-        loop.advance(rig.root, TASK, "HEAD", rig.session, said=OVERCLAIM)
-    assert [e.data["action"] for e in of(events(rig.frame), "control_decision")] == ["defer"]
+    # LEAD NOTE (w2b fu4 r1, 2026-12-10): the never-crash rule supersedes propagation (was pytest.raises).
+    # The failed step returns the refusal envelope with a stable code and spends nothing. Its pending decision
+    # expires exactly as at base (control.stopping's cleanup records the one defer with no continuation);
+    # the envelope itself writes no control_decision and leaves nothing pending.
+    failed = loop.advance(rig.root, TASK, "HEAD", rig.session, said=OVERCLAIM)
+    assert failed.action == loop.STOP and failed.code == "question_recovery_refused"
+    decisions = [(e.data["action"], e.data["extra_continuations"]) for e in of(events(rig.frame), "control_decision")]
+    assert [action for action, _ in decisions] == ["defer"]
+    assert decisions == [("defer", 0)]
+    held = control._load(rig.session)
+    assert held["pending"] is False and held["used"] == 0
+    assert loop._load(rig.session).get("check_repairs", 0) == 0
     with session_frame.use(rig.frame):
         later = loop.advance(rig.root, TASK, "HEAD", rig.session, said="")
     assert later.action == loop.STOP, later.text
+    # LEAD NOTE (w2b fu4 r1, 2026-12-10): the next Stop is not blocked by a leftover pending decision or refusal.
+    assert later.code == ""
+    assert control._load(rig.session)["used"] == 0 and loop._load(rig.session).get("check_repairs", 0) == 0
+    assert [(e.data["action"], e.data["extra_continuations"])
+            for e in of(events(rig.frame), "control_decision")] == decisions
 
 
 def test_with_the_repair_limit_spent_the_recorded_defer_is_never_taken_and_the_next_decision_is_not_cannot_complete(

@@ -102,12 +102,26 @@ def test_transient_recovery_retries_without_spending(tmp_path, attributed_sink, 
             cut.setattr(qt, "_MOUNT_LOCK", Busy())
         first = loop.advance(tmp_path, TASK, "HEAD", tmp_path)
     assert failed
-    assert first.code == UNKNOWN
+    if fault == "primary-write":
+        # LEAD NOTE (w2b fu4 r1, 2026-12-10): with ONE primary fault the working fallback completes this Stop:
+        # no code, exact bytes, one cancellation, and no unknown happened, so the retry count is not advanced.
+        # The row where the fallback ALSO fails (unknown, retry advanced, nothing spent, next Stop recovers) is
+        # tests/harness/test_stop_ask_fu4_repair1c.py::test_failed_primary_and_fallback_use_durable_retry_then_next_stop_recovers.
+        assert first.code == ""
+        assert control._load(tmp_path).get("recovery_failures", 0) == 0
+        assert (tmp_path / qt.SLOTS).read_bytes() == b'{ "used": 1, "extra": [7] }\n'
+        assert not (tmp_path / (qt.SLOTS + ".intent")).exists()
+        assert [r.kind for r in rows].count("question_dispatch_cancelled") == 1
+    else:
+        assert first.code == UNKNOWN
     unspent(tmp_path, rows)
     assert loop.advance(tmp_path, TASK, "HEAD", tmp_path).code == ""
     assert (tmp_path / qt.SLOTS).read_bytes() == b'{ "used": 1, "extra": [7] }\n'
     assert not (tmp_path / (qt.SLOTS + ".intent")).exists()
     assert [r.kind for r in rows].count("question_dispatch_cancelled") == 1
+    if fault == "primary-write":
+        # LEAD NOTE (w2b fu4 r1, 2026-12-10): the later Stop also leaves the retry count unadvanced.
+        assert control._load(tmp_path).get("recovery_failures", 0) == 0
 
 
 def test_retry_bound_and_definitive_refusal(tmp_path, attributed_sink, monkeypatch):

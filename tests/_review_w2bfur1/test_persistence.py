@@ -21,6 +21,10 @@ def stop(tmp_path, monkeypatch):
         session_id = "b" * 64
         task = "c" * 64
         run = "1" * 32
+        # LEAD NOTE (w2b fu4 r1, 2026-12-10): the observer double lacked `record`, so recovery of an
+        # unacknowledged publication raised AttributeError (a test-double gap, not product behaviour). A
+        # minimal real-shaped events store: recovery looks up its preallocated dispatch event by id and kind.
+        record = SimpleNamespace(project="p" * 64, events=lambda task=None: list(rows))
 
         def write(self, kind, data, **kwargs):
             from g6.harness.workflow.record import event_id
@@ -95,13 +99,34 @@ def test_slot_restore_failure_does_not_spend_unsent_slot(stop, monkeypatch):
         return original_event(boundary, kind, data, **kwargs)
 
     def no_restore(path, target):
-        if path == slot.with_name(slot.name + ".restore"):
+        # LEAD NOTE (w2b fu4 r1, 2026-12-10): since fu3 r1 ruling C the `.restore` envelope never replaces the
+        # primary, so the old seam never fired. Retarget it to the primary's fsynced restoration
+        # (question_slots.json.tmp -> question_slots.json), armed only while that temporary holds the prior bytes.
+        if path == slot.with_name(slot.name + ".tmp") and Path(target) == slot and path.read_bytes() == previous:
+            fired.append(path)
             raise OSError(5, "injected restore replacement failure")
         return original_replace(path, target)
 
+    fired = []
     monkeypatch.setattr(session_frame, "write", no_dispatch)
     monkeypatch.setattr(Path, "replace", no_restore)
+    # LEAD NOTE (w2b fu4 r1, 2026-12-10): a transient restoration failure (primary and its fallback) is retryable
+    # uncertainty: STOP/question_recovery_unknown, nothing spent, no decision or send, durable retry count advanced.
+    first = stop.advance()
+    assert first.action == loop.STOP and first.code == "question_recovery_unknown"
+    assert len(fired) == 2
+    held = control._load(stop.folder)
+    assert held["status"] == "question_recovery_unknown" and held["recovery_failures"] == 1
+    assert held.get("used", 0) == 0 and loop._load(stop.folder).get("check_repairs", 0) == 0
+    assert not [r for r in stop.rows if r.kind == "control_decision"] and not stop.respondent.calls
+    envelope = slot.with_name(slot.name + ".restore")
+    assert bytes.fromhex(json.loads(envelope.read_bytes())["payload"]) == previous
+    # LEAD NOTE (w2b fu4 r1, 2026-12-10): the NEXT Stop, with the restoration fault removed (the dispatch append
+    # still fails), retries, restores the exact bytes and then reaches the original outcome below.
+    monkeypatch.setattr(Path, "replace", original_replace)
     step = stop.advance()
+    assert control._load(stop.folder).get("recovery_failures", 0) == 0
+    assert not envelope.exists() and not slot.with_name(slot.name + ".intent").exists()
     assert step.action == loop.CONTINUE
     assert not stop.respondent.calls
     assert [r.data["action"] for r in stop.rows if r.kind == "control_decision"] == ["defer"]

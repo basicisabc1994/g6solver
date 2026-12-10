@@ -88,10 +88,21 @@ def test_control_transient_primary_read_on_ordinary_stop_is_not_refused(tmp_path
     """Contrast: the same transient failure on the PRIMARY does not refuse the Stop at all."""
     boundary, rows = attributed
     healthy(tmp_path, boundary, monkeypatch)
+    before, count = evidence(tmp_path), len(rows)
     lock = Exclusive(tmp_path / qt.SLOTS)
     try:
         first = loop.advance(tmp_path, TASK, "HEAD", tmp_path)
     finally:
         lock.close()
+    # LEAD NOTE (w2b fu4 r1, 2026-12-10): a transient primary read on a Stop is retryable uncertainty: the first
+    # Stop gives question_recovery_unknown, spends nothing, advances the durable retry count and changes no evidence.
+    held = control._load(tmp_path)
+    assert held["status"] == "question_recovery_unknown" and held["recovery_failures"] == 1
+    assert held.get("used", 0) == 0 and loop._load(tmp_path).get("check_repairs", 0) == 0
+    assert evidence(tmp_path) == before and len(rows) == count
     second = loop.advance(tmp_path, TASK, "HEAD", tmp_path)
-    assert (first.code, second.code) == ("", "")
+    # LEAD NOTE (w2b fu4 r1, 2026-12-10): was ("", ""). The NEXT Stop, with the file released, retries and succeeds.
+    assert (first.code, second.code) == ("question_recovery_unknown", "")
+    assert control._load(tmp_path)["recovery_failures"] == 0
+    assert control._load(tmp_path).get("used", 0) == 0 and loop._load(tmp_path).get("check_repairs", 0) == 0
+    assert evidence(tmp_path) == before and len(rows) == count

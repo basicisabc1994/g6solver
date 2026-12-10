@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from g6.harness import completion_loop as loop, question_transport as qt, session_frame
+from g6.harness import control  # LEAD NOTE (w2b fu4 r1, 2026-12-10): reads the durable Stop state.
 from g6.harness.workflow.typed_writer import WriteResult
 from g6.harness.workflow import typed_schema
 from tests.harness.test_control_review import TASK
@@ -79,22 +80,42 @@ def test_repeated_restore_replacement_failure_preserves_exact_pending_ledger(tmp
     fired = []
     monkeypatch.setattr(session_frame, "write", fail_dispatch)
     monkeypatch.setattr(Path, "replace", fail_replace)
-    assert loop.advance(tmp_path, TASK, "HEAD", tmp_path).action == loop.CONTINUE
+    # LEAD NOTE (w2b fu4 r1, 2026-12-10): a transient restoration failure is retryable uncertainty, not a deferral:
+    # STOP with question_recovery_unknown, nothing spent, no control_decision, and the durable retry count advances.
+    first = loop.advance(tmp_path, TASK, "HEAD", tmp_path)
+    assert first.action == loop.STOP and first.code == "question_recovery_unknown"
+    assert control._load(tmp_path)["recovery_failures"] == 1
+    assert control._load(tmp_path)["status"] == "question_recovery_unknown"
+    assert control._load(tmp_path).get("used", 0) == 0 and loop._load(tmp_path).get("check_repairs", 0) == 0
+    assert not [row for row in rows if row.kind == "control_decision"]
     assert not respondent.calls
     # LEAD NOTE 2026-12-09 (w2b fu3 r1, ruling :82/:83): fu3 makes ONE restoration attempt in dispatch; it fails,
     # nothing is sent, the read fails closed while the fault holds, and the NEXT open restores the EXACT prior
     # bytes and consumes the recovery evidence (replaces: primary == previous at once, then used == 1).
-    assert len(fired) == 1
+    # LEAD NOTE (w2b fu4 r1, 2026-12-10): repair 1 completion tries the checked primary bytes once more before
+    # unknown, so the one restoration attempt meets the fault twice (primary, then fallback).
+    # LEAD NOTE (w2b fu4 r1, 2026-12-10, ruling 2): bounded to two attempts, and both are recorded on the primary.
+    assert len(fired) <= 2
+    assert fired == [slot.with_name(slot.name + ".tmp")] * 2
     envelope = slot.with_name(slot.name + ".restore")
     assert bytes.fromhex(json.loads(envelope.read_bytes())["payload"]) == previous
     assert qt.used(tmp_path) == qt.MAX_QUESTIONS
     assert not respondent.calls
     monkeypatch.setattr(Path, "replace", original_replace)
+    # LEAD NOTE (w2b fu4 r1, 2026-12-10): the NEXT Stop is the next open; with the fault removed it retries,
+    # restores the EXACT prior bytes, succeeds (no code), resets the retry count and still spends nothing.
+    monkeypatch.setattr(loop, "_advance", lambda *args: loop.Step(loop.STOP, "report"))
+    second = loop.advance(tmp_path, TASK, "HEAD", tmp_path)
+    assert second.action == loop.STOP and second.code == ""
+    assert control._load(tmp_path)["recovery_failures"] == 0
+    assert control._load(tmp_path).get("used", 0) == 0 and loop._load(tmp_path).get("check_repairs", 0) == 0
+    assert slot.read_bytes() == previous
     assert qt.used(tmp_path) == 1
     assert slot.read_bytes() == previous
     assert not envelope.exists() and not slot.with_name(slot.name + ".intent").exists()
     assert not respondent.calls
-    assert [row.data["action"] for row in rows if row.kind == "control_decision"] == ["defer"]
+    # LEAD NOTE (w2b fu4 r1, 2026-12-10): the unknown Stop wrote no decision (was ["defer"]).
+    assert [row.data["action"] for row in rows if row.kind == "control_decision"] == []
 
 
 def test_failed_fallback_retains_recovery_copy(tmp_path, monkeypatch):

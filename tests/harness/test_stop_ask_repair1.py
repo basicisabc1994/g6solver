@@ -44,13 +44,29 @@ def test_failed_review_decision_expires_before_a_step_without_review(rig, monkey
 
     monkeypatch.setattr(loop, "_advance", advance)
     with session_frame.use(rig.frame):
-        with pytest.raises(RuntimeError, match="after review"):
-            loop.advance(rig.root, TASK, "HEAD", rig.session)
+        # LEAD NOTE (w2b fu4 r1, 2026-12-10): the never-crash rule supersedes propagation (was
+        # pytest.raises(RuntimeError)). The failed step returns the refusal envelope with a stable code and
+        # spends nothing. Its pending decision expires as at base (control.stopping's cleanup records one
+        # decision with no continuation); the envelope itself writes no control_decision.
+        failed = loop.advance(rig.root, TASK, "HEAD", rig.session)
+        assert failed.action == loop.STOP and failed.code == "question_recovery_refused"
+        decisions = [e.data["extra_continuations"] for e in of(events(rig.frame), "control_decision")]
+        assert decisions == [0]
+        cleared = control._load(rig.session)
+        assert cleared["pending"] is False and cleared["used"] == 0
+        assert cleared["decided"]["extra_continuations"] == 0
+        assert loop._load(rig.session).get("check_repairs", 0) == 0
         later = loop.advance(rig.root, TASK, "HEAD", rig.session)
     assert later.action == loop.STOP
+    # LEAD NOTE (w2b fu4 r1, 2026-12-10): the next Stop is not blocked by a leftover pending decision or refusal.
+    assert later.code == ""
+    assert [e.data["extra_continuations"] for e in of(events(rig.frame), "control_decision")] == decisions
     state = control._load(rig.session)
     assert state["review_event"]
-    assert state["status"] == "expired"
+    # LEAD NOTE (w2b fu4 r1, 2026-12-10): was status "expired". The expiry still happens on the failed step (the
+    # one decision above); the envelope then records its refusal over that status, and the later step, finding
+    # nothing pending and no recovery evidence, reconciles it.
+    assert state["pending"] is False and state["status"] == "reconciled"
     assert state["used"] == 0
 
 
