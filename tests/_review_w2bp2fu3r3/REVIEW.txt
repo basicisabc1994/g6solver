@@ -1,0 +1,122 @@
+fu3 review 3 of claude/050-w2b-p2-fu3 at 7ce755dc against fb74f039
+
+1. VERDICT
+Changes requested. Review 2's F1-F3 nodes are closed, and no healthy fast
+review reads void. Two must-close findings remain:
+- N1 is a regression from the F2 fix.
+- N2 means F3 is not complete.
+L3 and L4 are pre-existing limits.
+
+My file is tests/_review_w2bp2fu3r3/test_review3.py, 53 nodes:
+- At 7ce755dc: 15 fail, 38 pass.
+- At fb74f039: 30 fail, 23 pass. The extra failures at base are review 2's
+  F1/F2/F3 shapes, plus the digest pin, which matches only the head.
+
+2. FINDINGS
+N1 [must-close by review 1's F1 precedent; low practical harm; regression]
+Node: test_review3.py::test_direct_constructor_window_includes_decision_during_its_opening_read[trained-python]
+(all 4: trained/cold x python/mcp)
+Failure: test_review3.py:213, "direct Review treated a same-invocation decision
+appended during its own construction as past history". The reply is
+trained/fast and a link is written.
+Cause: session_frame.py:481-487. With no Frame baseline, _opened becomes the
+read made inside __init__. A decision appended during that read is then
+excluded by trained_route.py:211. This reopens fu3 review 1's F1 at the
+exported direct door. The Frame doors are unaffected: the characterization
+node passes at both revisions.
+fb74f039: passes (all 4).
+Two ways out: keep in-window any same-invocation decision that has no later
+event from its own review, or state N1 as the opening analogue of R3.
+
+N2 [must-close, latent; F3 incomplete]
+Node: test_review3.py::test_legacy_list_meter_value_is_never_an_effective_reading[fast-requests]
+(6 nodes: fast requests/max_requests/seconds/max_runs, slow requests/seconds)
+Failure: test_review3.py:335. A legacy copy of a real meter snapshot that the
+store can read, with a list as a counter or ceiling, comes back as effective
+with status None. It counts as fast when its meter key is committed, and as
+slow always.
+Cause: session_frame.py:411-413 checks only that the meter key is hashable;
+:434-440 never checks value types. Repair 3 claimed legacy list rows "give an
+unreadable status ... never count as fast"; this probe shows they do not. A
+future consumer would hit the TypeError instead.
+fb74f039: fails (pre-existing).
+
+L3 [limit, pre-existing]
+Node: test_review3.py::test_truncated_run_chain_reads_unreadable_and_review_is_slow[mcp]
+Failure: :351, route None. With a crash-truncated run chain the reader
+correctly returns ((), UNREADABLE), and the Python door replies
+slow/not_recorded. The MCP door opens no scope, so its reply has no
+mode_route and no warning.
+Cause: session_frame.py:326 reads frame._events() before open_review, and the
+exception path at :336-337 drops the scope.
+fb74f039: fails. No fast allowance results.
+
+L4 [limit, pre-existing]
+Node: test_review3.py::test_self_view_does_not_report_fast_for_a_review_that_ran_slow[late-discard-mcp]
+(4 nodes)
+Failure: :386. The self-view, including its summary line "Mode fast", reports
+fast for a review that ran slow and whose fast meter is void.
+Cause: self_view.py:355-357 takes the latest raw mode_selected. It reports a
+mode, not meters.
+fb74f039: fails.
+
+3. ANSWERS
+(a) Links that point at the review's own mode but carry wrong attribution are
+rejected at both doors and after a restart: another invocation, another
+session, another phase, and a closing-snapshot anchor. The other-invocation and
+other-phase cases fail at fb74f039. Review 2's copied/missing/slow links are
+rejected too. Healthy fast reviews stay effective after restart in every shape
+tested: sequential in one entry, entry-less once and twice, nested in different
+entries, direct sequential, and cold. No false slow. No honest crashed or
+concurrent writer produced a link that commits a meter.
+
+(b) Direct reviews take a durable baseline: review 2's F2 nodes and the
+direct-sequential shape pass. Unreadable history at construction gives
+slow/not_recorded with no link. The Frame baseline is kept, and review 1's
+window probe passes. The baseline is never taken from memory. N1 is the only
+gap.
+
+(c) List values in attribution or reference keys return ((), UNREADABLE) with
+no TypeError. Keys tested: mode invocation/session/phase, snapshot session,
+link mode_event, and review 2's three. A later review at either door keeps the
+same reply keys and route. A truncated chain reads as UNREADABLE. Remaining
+gaps: N2, and L3 for the reply.
+
+(d) The reader is pure (review 2's nodes pass). No production code counts
+review meters except effective_review_meters: control.py:371 reads only the
+review_invoked seq, and self_view reads only session-scope snapshots. Its mode
+report is L4. L1 stays a limit.
+
+(e) The restated want1 row matches the F1 ruling. Two rows of that synthetic
+test are now vacuous: DISCARDED-with-link and other-session. Every synthetic
+link is now void, but review 2's real-record acceptance nodes cover both cases.
+The re-audited __init__ digest equals the source at head. Run with --runxfail,
+all three strict xfails fail at the L1 assertion (fu3r2 test_adversarial.py:198).
+They have no raises= argument, though.
+
+(f) Results at head, one file per process:
+- fu3r2: 29 passed + 3 xfail, and 32 passed.
+- fu3r1: 28, 64.
+- repair3: 26. repair2c: 33. repair2: 28. repair1: 22.
+- fu4: 112. fu3: 142.
+- fu2r3: 42+60. fu2r2: 40+68. fu2r1: 78. fu2: 76.
+- fu1: 39, plus the 2 declared raises-* failures.
+- r4: 32+2 skipped, then 1+29+27. r3: 111+7. r2: 37. r1: 1+26 skipped,
+  and 1 in the second file.
+- Lane fu2_repair3c2/3/3c: 20/34/32. Lane repair1/2/3: 9/16/19.
+No prior node fails only at head.
+Not run: fu2 test_sandbox, r1 test_consumer, the other lane files, and the
+core suite.
+Gaps in repair 3's own tests: no positive control without an entry or on the
+cold path, no probe of the direct opening race (N1), and no probe of legacy
+non-key values (N2).
+
+4. UNREPRODUCED SUSPICIONS
+None. Fully coherent forged links are outside the claim.
+
+5. SANDBOX
+No test was stopped by the sandbox or its timeout.
+
+REPRODUCE
+python tests/_review_w2bp2fu3r3/run_review.py 7ce755dc tests/_review_w2bp2fu3r3/test_review3.py -q --tb=line
+Repeat with fb74f039. For prior folders add --plugin=tests._<folder>.review_fixtures.
