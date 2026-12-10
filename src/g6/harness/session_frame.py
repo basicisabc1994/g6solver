@@ -381,6 +381,7 @@ class Review:
 
     def __init__(self, boundary, trigger, checkpoint_sha256, *, cell_inputs=None,
                  minimum_seconds=0.0, cleanup_confirmed=False):
+        self._owning_invocation = boundary.invocation_id
         # Keep the record's original attribution separate from the identity
         # that distinguishes this review's fresh decisions from another's.
         if boundary.invocation_id is None:
@@ -400,14 +401,20 @@ class Review:
         # Pending route state belongs to this constructor, including stops at
         # the optional import immediately before taken(). Isolate it before
         # _control can fail and restore the surrounding context on every exit.
-        route_state = None
+        route_state = window_state = None
+        self._opened = None
         try:
             from g6.harness import trained_route
 
             route_state = trained_route._ROUTE
+            window_state = trained_route._WINDOW
+            events = trained_route._cold_events(boundary)
+            if events is not None:
+                self._opened = frozenset(event.event_id for event in events)
         except Exception:
             pass
         route_token = route_state.set(None) if route_state is not None else None
+        window_token = window_state.set((boundary, self._opened)) if window_state is not None else None
         try:
             try:
                 mode, self.competence, result = _control(boundary, cell_inputs)
@@ -429,11 +436,50 @@ class Review:
                     self.mode = self.route["mode"]
             except Exception:
                 pass
+            if self._opened is None:
+                self.mode, self.mode_result = "slow", None
+                self.route = dict(router="cold_rule", mode="slow", reason="not_recorded")
         finally:
+            if window_state is not None:
+                window_state.reset(window_token)
             if route_state is not None:
                 route_state.reset(route_token)
-        # Exactly one meter, including the fallback. No session-wide meter exists.
+        # One effective meter. A late ambiguity discards this opening before work begins.
         self.budget = SharedBudget(FAST_REVIEW if self.mode == "fast" else SLOW_REVIEW, boundary)
+
+    def _mode_is_current(self):
+        """The final read closes this review's decision window immediately before its link."""
+        try:
+            from g6.harness import trained_route
+
+            events = trained_route._cold_events(self.boundary)
+            if events is None or self._opened is None:
+                return False
+            matches = [event for event in events if trained_route._fresh_mode(
+                self.boundary, event, self._opened, self.competence.event_id, self.mode_result.event_id)]
+            return len(matches) == 1 and matches[0].event_id == self.mode_result.event_id
+        except Exception:
+            return False
+
+    def _discard_opening(self):
+        """Close the unused meter and label its snapshots using the existing correction format."""
+        self._scope.__exit__(None, None, None)
+        for result in self.budget.writes:
+            if not _observation_allowed():
+                break
+            if result.status not in _STORED:
+                continue
+            try:
+                held = self.boundary.record
+                note = dict(target=result.event_id, note="DISCARDED", by="g6.review")
+                held.annotate(record.Event(
+                    project=held.project, task=self.boundary.task, run=self.boundary.run,
+                    event_id=record.event_id(self.boundary.run, "annotation", digest(note)),
+                    kind="annotation", at=record.now(), provenance="attributed_label",
+                    sources=(record.workflow_source(held.project),), baseline_sha256="",
+                    artifact_sha256=self.checkpoint_sha256, data=note))
+            except Exception:
+                pass  # Optional record failures cannot replace review work or authorize a link.
 
     @contextmanager
     def _readings(self):
@@ -464,10 +510,19 @@ class Review:
                 before = self.budget.writes[0] if self.budget.writes else None
                 if (_observation_allowed() and before and before.status in _STORED and self.mode_result
                         and self.mode_result.status in _STORED):
-                    self.invoked = write(self.boundary, "review_invoked", dict(
-                        checkpoint_sha256=self.checkpoint_sha256, trigger=self.trigger,
-                        budget_event=before.event_id, mode_event=self.mode_result.event_id),
-                        artifact_sha256=self.checkpoint_sha256)
+                    if self._mode_is_current():
+                        self.invoked = write(self.boundary, "review_invoked", dict(
+                            checkpoint_sha256=self.checkpoint_sha256, trigger=self.trigger,
+                            budget_event=before.event_id, mode_event=self.mode_result.event_id),
+                            artifact_sha256=self.checkpoint_sha256)
+                    else:
+                        self.mode, self.mode_result = "slow", None
+                        self.route = dict(router="cold_rule", mode="slow", reason="not_recorded")
+                        self._discard_opening()
+                        self.budget = SharedBudget(SLOW_REVIEW, self.boundary)
+                        self._scope = (self._readings() if readings_only else self.budget.work(
+                            minimum_seconds=self.minimum_seconds, cleanup_confirmed=self.cleanup_confirmed))
+                        self._scope.__enter__()
             except BaseException as exc:
                 try:
                     self._scope.__exit__(type(exc), exc, exc.__traceback__)
@@ -692,10 +747,13 @@ class Frame:
     def open_review(self, trigger, checkpoint_sha256, *, cell_inputs=None,
                     minimum_seconds=0.0, cleanup_confirmed=False) -> Review:
         active = _REVIEW.get()
+        boundary = self.boundary
         if (active is not None and active._depth > 0 and active.boundary.session_id == self.session_id
-                and active.boundary.record.project == self._boundary.record.project):
+                and active.boundary.record.project == boundary.record.project
+                and active.boundary.task == boundary.task and active.boundary.run == boundary.run
+                and active._owning_invocation == boundary.invocation_id):
             return active
-        return Review(self.boundary, trigger, checkpoint_sha256, cell_inputs=cell_inputs,
+        return Review(boundary, trigger, checkpoint_sha256, cell_inputs=cell_inputs,
                       minimum_seconds=minimum_seconds, cleanup_confirmed=cleanup_confirmed)
 
     def bind_state(self, checkpoint_sha256, base_sha256, candidate_sha256, status):

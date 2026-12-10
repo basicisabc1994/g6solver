@@ -40,6 +40,8 @@ _VARIANT_KEYS = frozenset({"variant_sha256", "mode", "eligible", "cost"})
 source = lambda: None   # noqa: E731
 #: The route the review now opening took, until that review takes it (``taken``).
 _ROUTE: ContextVar[dict | None] = ContextVar("g6_trained_route", default=None)
+# The constructor's opening baseline, isolated with its pending route. No record field is added.
+_WINDOW: ContextVar[tuple | None] = ContextVar("g6_review_window", default=None)
 
 
 def _pairs(items):
@@ -196,6 +198,25 @@ def _record_invocation(boundary, data):
     return boundary.invocation_id
 
 
+def _fresh_mode(boundary, event, before, competence_event, acknowledged):
+    """Is this fresh decision attributable to this review, rather than another live review?
+
+    A field-bearing decision belongs to its invocation even with a broken competence
+    link. A legacy decision needs this review's acknowledgement or competence link.
+    Direct select/cold_select callers keep their local freshness window.
+    """
+    window = _WINDOW.get()
+    if window is not None and window[0] is boundary:
+        before = window[1]
+    return (before is not None and event.event_id not in before and event.kind == "mode_selected"
+            and getattr(event, "task", boundary.task) == boundary.task
+            and getattr(event, "run", boundary.run) == boundary.run
+            and event.data.get("session_id") == boundary.session_id
+            and (event.data["invocation_id"] == boundary.invocation_id
+                 if "invocation_id" in event.data else
+                 event.event_id == acknowledged or event.data.get("competence_event") == competence_event))
+
+
 def _recorded(boundary, result, kind, expected, before):
     """Read the acknowledged identity, schema and payload; a second fresh mode decision is ambiguous."""
     if before is None or not _identity(result) or result.event_id in before:
@@ -204,10 +225,8 @@ def _recorded(boundary, result, kind, expected, before):
         events = [e for e in boundary.record.events(task=boundary.task, run=boundary.run)
                   if e.event_id == result.event_id or (e.data.get("session_id") == boundary.session_id
                                                       and e.data.get("seq") == result.seq) or (
-                      kind == "mode_selected" and e.event_id not in before and e.kind == "mode_selected"
-                      and e.task == boundary.task and e.run == boundary.run
-                      and e.data.get("session_id") == boundary.session_id
-                      and e.data.get("invocation_id") == _record_invocation(boundary, e.data))]
+                      kind == "mode_selected" and _fresh_mode(
+                          boundary, e, before, expected.get("competence_event"), result.event_id))]
         if len(events) != 1:
             return None
         event, = events
@@ -253,11 +272,7 @@ def _cold_recorded(boundary, result, expected, before):
             return None
         matches = [event for event in after if event.event_id == result.event_id or (
             event.data.get("session_id") == boundary.session_id and event.data.get("seq") == result.seq) or (
-            event.event_id not in prior and event.kind == "mode_selected"
-            and getattr(event, "task", boundary.task) == boundary.task
-            and getattr(event, "run", boundary.run) == boundary.run
-            and event.data.get("session_id") == boundary.session_id
-            and event.data.get("invocation_id") == _record_invocation(boundary, event.data))]
+            _fresh_mode(boundary, event, prior, expected.get("competence_event"), result.event_id))]
         if len(matches) != 1:
             return None
         event, = matches
