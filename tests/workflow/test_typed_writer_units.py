@@ -71,7 +71,8 @@ def send(record=None, **kwargs):
 def memory_writer(monkeypatch):
     # No filesystem substitute for integration tests: this fixture isolates the writer's decisions and call order.
     events, log, published = [], [], set()
-    state = dict(next_seq=0, closed=False)
+    # LEAD NOTE (fu4 repair 1 completion): a session index always names its current task; the withdrawal reads it.
+    state = dict(next_seq=0, closed=False, current_task=TASK)
     usage = dict(schema="workflow_session_usage_v1", session_id=SESSION, event_count=0, new_bytes=0, runs=[])
     def stored_approvals():
         return {(e.data["session_id"], e.data["seq"]) for e in events if e.kind == "candidate_approval"}

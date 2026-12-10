@@ -395,6 +395,12 @@ def test_preserving_scrub_and_failed_stage_leave_the_existing_part(monkeypatch, 
                         else original_mkdir(p, *a, **kw))
     monkeypatch.setattr(Path, "unlink", lambda p, *a, **kw: files.pop(str(p)) if str(p).startswith("unused")
                         else original_unlink(p, *a, **kw))
+    # LEAD NOTE (fu4 repair 1 completion): the publication's clock is found by listing the session folder.
+    from g6.harness.workflow import session_store
+    original_iterdir = Path.iterdir
+    monkeypatch.setattr(Path, "iterdir", lambda p: [Path(key) for key in sorted(files) if Path(key).parent == p]
+                        if str(p).startswith("unused") else original_iterdir(p))
+    monkeypatch.setattr(session_store, "plain", lambda p: str(p) in files)
     def create(p, *args):
         opened.append(str(p))
         files[str(p)] = b""

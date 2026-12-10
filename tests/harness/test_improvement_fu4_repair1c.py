@@ -129,6 +129,43 @@ def test_ordinary_append_stats_after_reservation_and_never_appends_on_unknown(re
     assert path.stat().st_mtime_ns == 1577836800_000_000_000
 
 
+@pytest.mark.parametrize("form", ["published", "legacy"])
+def test_takes_back_reservation_when_the_stored_index_lacks_current_task(record, monkeypatch, form):
+    """LEAD NOTE (fu4 repair 1 completion): the real-disk form of the units takes-back case. A stored session
+    index without current_task (never set, or a legacy index) is refused by the decoder before any reservation:
+    the published state is unknown (record_unreadable), the legacy index is session_invalid; no reservation, no
+    event, no crash. Base 5045be8b also rejected the same legacy pair (session_invalid, no reservation, no event),
+    so this is not a compatibility change; the units double's takes-back case needs a readable index."""
+    run = started(record)
+    path = ss.session_path(record, SESSION)
+    index = dict(schema=ss.SESSION_SCHEMA, session_id=SESSION, next_seq=0, closed=False)
+    usage = dict(schema=ss.ACCOUNTING_SCHEMA, session_id=SESSION, event_count=0, new_bytes=0, runs=[])
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if form == "published":
+        path.write_text(canonical(dict(schema=ss.STATE_SCHEMA, version=1, index=index, accounting=usage)) + "\n",
+                        encoding="utf-8")
+    else:
+        first, second = ss.legacy_paths(path, SESSION)
+        first.write_text(canonical(index) + "\n", encoding="utf-8")
+        second.write_text(canonical(usage) + "\n", encoding="utf-8")
+    chain = record.run_chain(TASK, run).path
+    real_reserve, events, reserved = tw.reserve_sequence, [], []
+
+    def reserve(*args, **kwargs):
+        seq = real_reserve(*args, **kwargs)
+        reserved.append(seq)
+        chain.unlink()  # the run is removed after the reservation
+        return seq
+
+    monkeypatch.setattr(tw, "reserve_sequence", reserve)
+    monkeypatch.setattr(record, "append", lambda candidate: events.append(candidate) or True)
+    result = tw.append_typed(record, TASK, run, "hook_observed", session_id=SESSION, phase="unknown",
+                             data=dict(event="prompt", input_schema="valid"))
+    assert result.status == "missing" and result.missing == (
+        ("record_unreadable",) if form == "published" else ("session_invalid",)), result
+    assert reserved == [] and events == []
+
+
 def test_new_session_clock_starts_at_creation(record):
     before = datetime.now(UTC).timestamp()
     ss.reserve_sequence(record, SESSION, TASK)
