@@ -78,9 +78,10 @@ def test_damaged_disk_keeps_visible_entries_blocked(monkeypatch, setup, tmp_path
         arguments["entry_id"] = original["entry_id"]
     for _ in range(2):
         reply = call(monkeypatch, server, operation, arguments)
+        # LEAD NOTE 2026-12-10 (expose-fu3 r2c): a missing saved library under a confirmed generation is LIBRARY_CORRUPT with its own text
         blocked(reply, operation, cause="invalid saved library generation" if damage in {
             "generation-negative", "generation-bool", "generation-string", "generation-null", "generation-list"
-        } else None)
+        } else "Saved library missing" if damage == "missing-library" else None)
         assert reply["warning_card"]["message"]
         assert reply.get("new_entry") is None
         assert live.entries and original["entry_id"] in live.entries
