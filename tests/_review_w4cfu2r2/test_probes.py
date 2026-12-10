@@ -146,7 +146,19 @@ def test_settlement_scope_does_not_leak_after_unknown(disk_session, monkeypatch)
     assert not absent.exists()
     assert Chain(absent).entries() == []
     assert ChainLedger(absent).entries() == []
-    assert type(record.run_chain(first.task, first.run)._ledger()[0]) is ChainLedger
+    # Lead note (w4c-fu5, 12-10): restated from a class-identity check to its intent. The next read is an
+    # ordinary read: it runs outside the settling scope and its ledger is not the settlement reader.
+    seen = []
+    probe = _store.plain
+
+    def scoped(path):
+        seen.append(_store._settling.get())
+        return probe(path)
+
+    monkeypatch.setattr(_store, "plain", scoped)
+    ledger = record.run_chain(first.task, first.run)._ledger()[0]
+    assert seen and not any(seen)
+    assert isinstance(ledger, ChainLedger) and not isinstance(ledger, getattr(_store, "_SettlementLedger", ()))
 
 
 # -- (c) one approval per (project, receipt) ---------------------------------------------------------------------------
