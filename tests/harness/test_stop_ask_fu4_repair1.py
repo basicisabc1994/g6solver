@@ -258,13 +258,29 @@ def test_depth_scan_counts_containers_not_escaped_string_content(encoding):
 @pytest.mark.parametrize("where", ["load", "admission", "gate", "ask", "decision", "decision-save"])
 def test_unexpected_stop_exception_is_a_refusal(tmp_path, attributed_sink, monkeypatch, where):
     boundary, rows = attributed_sink
+    step_error = where in ("admission", "ask", "decision", "decision-save")
+    # LEAD NOTE 2026-12-10 (w2b fu4 r3, vacuous rows): the step-error rows mount a transport so the review really
+    # asks (without one control.decide defers and pending_stop's own assert fails inside the step), and each row
+    # checks that its injection was reached. The admission row injects at the intent admission call, inside the step.
+    if step_error:
+        qt.mount(Respondent(qt.Reply("not_stated")))
     pending_stop(tmp_path, boundary, monkeypatch)
+    reached = []
+
     def explode(*args, **kwargs):
+        reached.append(where)
         raise RuntimeError("injected")
     if where == "load":
         monkeypatch.setattr(control, "_load", explode)
     elif where == "admission":
-        monkeypatch.setattr(qt, "owned_by", explode)
+        real_gate = qt.owned_by
+
+        def gate(action, *args):
+            if isinstance(action, tuple) and action[:2] == ("intent", "admit"):
+                explode()
+            return real_gate(action, *args)
+
+        monkeypatch.setattr(qt, "owned_by", gate)
     elif where == "gate":
         control._save(tmp_path, {"used": 0, "status": REFUSED})
         monkeypatch.setattr(control, "_question_recovery_refused", explode)
@@ -275,7 +291,7 @@ def test_unexpected_stop_exception_is_a_refusal(tmp_path, attributed_sink, monke
 
         def save(folder, state):
             if state.get("status") == "consumed":
-                raise RuntimeError("injected")
+                explode()
             return real_save(folder, state)
 
         monkeypatch.setattr(control, "_save", save)
@@ -286,7 +302,7 @@ def test_unexpected_stop_exception_is_a_refusal(tmp_path, attributed_sink, monke
     # ask, decision write, decision save) is an unrelated step error, not a definitive admission refusal: the
     # nonsticky stop_step_error with no refusal status recorded (was question_recovery_refused). Failures before
     # the step (load, gate) keep the refusal envelope.
-    step_error = where in ("admission", "ask", "decision", "decision-save")
+    assert reached, "the injection must be reached"
     assert result.code == ("stop_step_error" if step_error else REFUSED) and result.action == loop.STOP
     if step_error:
         assert control._load(tmp_path).get("status") not in (REFUSED, UNKNOWN)
