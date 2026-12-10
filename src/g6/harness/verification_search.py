@@ -647,13 +647,8 @@ def reading(ran: dict, node: str) -> dict:
                   for field in ("failure_messages", "messages") for text in ran.get(field, {}).values())
     if custody:
         found["reason"] = "check_error"
-    elif ran.get("import_failure_reason") == "environment":
-        found["reason"] = "environment"
-    elif verdict == "collection_error":
-        # Custody/unclassifiable failures are check errors; a named absent import is an environment gap
-        # until comparison with the other tree establishes that it was repository-owned.
-        found["reason"] = ("environment" if (ran.get("unresolved_imports")
-                           or ran.get("missing_modules")) else "check_error")
+    elif ran.get("import_failure_reason") in ("environment", "check_error"):
+        found["reason"] = ran["import_failure_reason"]
     elif ran.get("unresolved_imports"):
         found["reason"] = "environment"
 
@@ -671,7 +666,7 @@ def reading(ran: dict, node: str) -> dict:
 
     if not report.valid:
         return error("the runner report is unknown")
-    if custody:
+    if found.get("reason") == "check_error":
         return error(_failure(ran, node) or "import capture custody unavailable or unclassifiable")
     if verdict == "timed_out":
         return error(f"it did not finish within its time limit ({ran.get('said') or 'timed out'})")

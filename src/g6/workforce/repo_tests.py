@@ -381,7 +381,7 @@ REPORT_FIELDS = {
     "unresolved_imports": ReportField([str], [], "unresolved names in a complete parent-bound import capture",
                                      "no external parent; ownership needs the other tree's loaded inventory"),
     "import_failure_reason": ReportField(str, "", "parent-bound root import disposition",
-                                        "environment until other-tree ownership is established"),
+                                        "environment until other-tree ownership is established; check_error for unnamed roots"),
     "probe_observations": ReportField((list, str, type(None)), None, "G6 probe payload or its read error",
                                       "bounded exact JSON input/output pairs, or an error or no payload",
                                       predicate=_payload_shape),
@@ -3024,37 +3024,53 @@ def _file_here(name: str, repo: Path) -> bool:
 
 
 def _blame(problem: ElementTree.Element, repo: Path, roots: tuple[Path, ...], *, collection: bool,
-           context: dict | None = None) -> str:
+           context: dict | None = None, facts: dict | None = None) -> str:
     """Import ownership from the captured root failure; no wrapper location can supply it.
 
     "unresolved" needs the other tree's loaded inventory to distinguish a deletion from an environment gap.
-    Non-import failures retain their existing file/body rule; unclassifiable imports supply no authority.
+    Non-import failures retain their existing file/body rule. ``facts`` carries the import disposition to
+    the report producer as well: a bound but unnamed import retains its diagnostic file/body verdict,
+    with a check_error reason that supplies no learning authority.
     """
     text = _ANSI.sub("", f"{problem.get('message') or ''}\n{problem.text or ''}")
     raised = _RAISED.findall(text)
     import_failure = any(kind.rpartition(".")[2] in ("ModuleNotFoundError", "ImportError") for kind, _ in raised)
+    facts = facts if facts is not None else {}
+    facts["importing"] = bool(context) or import_failure
     if context or import_failure:
         if not context or context.get("complete") is not True:
             return ""
         failure = context.get("failure", {})
+        if "failure" not in context and len(raised) == 1:
+            # Pre-root-diagnostic captures still bind the complete import context to this launch.
+            # Only a single, named diagnostic is unambiguous; wrappers or absent roots fail closed.
+            kind, message = raised[0]
+            if kind.rpartition(".")[2] in ("ModuleNotFoundError", "ImportError") and _MODULE.search(message):
+                failure = {"kind": kind.rpartition(".")[2], "message": message}
         kind, message = failure.get("kind"), failure.get("message", "")
         if kind not in ("ModuleNotFoundError", "ImportError") or type(message) is not str:
             return ""
         named = _MODULE.search(message)
         module = failure.get("name") or (next((group for group in named.groups() if group), "") if named else "")
         if not re.fullmatch(r"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*", module):
-            return ""
-        origin = _IMPORT_ORIGIN.search(message) if kind == "ImportError" else None
-        path = failure.get("path") or (origin[1] if origin else None)
-        if path:
-            # The exception's resolved origin outranks a repository module with the same name.
-            return "inside" if Path(path).is_absolute() and _file_here(path, repo) else "outside"
-        if _module_here(module, roots, context=context):
-            return "inside"
-        if all(_module_here(".".join(module.split(".")[:end]), roots, context=context)
-               for end in range(1, len(module.split(".")))):
-            return "unresolved"
-        return "outside"
+            facts["reason"] = "check_error"
+        else:
+            origin = _IMPORT_ORIGIN.search(message) if kind == "ImportError" else None
+            path = failure.get("path") or (origin[1] if origin else None)
+            if path:
+                # The exception's resolved origin outranks a repository module with the same name.
+                blame = "inside" if Path(path).is_absolute() and _file_here(path, repo) else "outside"
+            elif _module_here(module, roots, context=context):
+                blame = "inside"
+            elif all(_module_here(".".join(module.split(".")[:end]), roots, context=context)
+                     for end in range(1, len(module.split(".")))):
+                blame = "unresolved"
+                facts["unresolved"] = module
+            else:
+                blame = "outside"
+            if blame in ("outside", "unresolved"):
+                facts["reason"] = "environment"
+            return blame
     if not collection:
         return "inside"
     places = list(_PLACE.finditer(text))
@@ -3140,7 +3156,7 @@ def _counts(report: Path, repo: Path, roots: tuple[Path, ...], *, capture_nonce:
         key = (case.get("classname") or "", case.get("name") or "")
         tests.setdefault(key, []).extend(case)
     total = dict.fromkeys(("tests", "passed", "failures", "errors", "skipped", "collection", "placed", "outside"), 0)
-    unresolved, importing_failure, environment_import = set(), False, False
+    unresolved, importing_failure, environment_import, unclassifiable = set(), False, False, False
     for key, children in tests.items():
         failures = [child for child in children if child.tag == "failure"]
         errors = [child for child in children if child.tag == "error"]
@@ -3155,29 +3171,27 @@ def _counts(report: Path, repo: Path, roots: tuple[Path, ...], *, capture_nonce:
         blames = set()
         for problem in failures + errors:
             context = contexts.get(key, {})
-            diagnostic = _RAISED.findall(_ANSI.sub("", f"{problem.get('message') or ''}\n{problem.text or ''}"))
-            importing = bool(context) or any(kind.rpartition(".")[2] in ("ImportError", "ModuleNotFoundError")
-                                             for kind, _ in diagnostic)
+            facts = {}
+            blame = _blame(problem, repo, roots, collection=collection, context=context, facts=facts)
+            importing = facts["importing"]
             importing_failure |= importing
-            blame = "" if importing and custody_error else _blame(problem, repo, roots,
-                                                                  collection=collection, context=context)
-            if importing and not blame:
+            if importing and not blame and facts.get("reason") != "check_error":
                 custody_error = custody_error or "no classifiable root failure-point capture"
-            if blame == "unresolved":
-                failure = context["failure"]
-                named = _MODULE.search(failure.get("message", ""))
-                name = failure.get("name") or next(group for group in named.groups() if group)
-                unresolved.add(name)
-            environment_import |= importing and blame in ("outside", "unresolved")
+            if facts.get("unresolved"):
+                unresolved.add(facts["unresolved"])
+            environment_import |= facts.get("reason") == "environment"
+            unclassifiable |= facts.get("reason") == "check_error"
             blames.add(blame)
         total["collection"] += collection
         total["placed"] += collection and "" not in blames
         total["outside"] += bool(blames) and blames <= {"outside", "unresolved"} and (collection or "outside" in blames)
-    if custody_error and (total["collection"] or importing_failure):
-        total["import_custody_error"] = custody_error
+    if importing_failure and (custody_error or unclassifiable):
+        total["import_custody_error"] = custody_error or "no classifiable root failure-point capture"
     if unresolved and not custody_error:
         total["unresolved_imports"] = sorted(unresolved)
-    if environment_import and not custody_error:
+    if unclassifiable and not custody_error:
+        total["import_failure_reason"] = "check_error"
+    elif environment_import and not custody_error:
         total["import_failure_reason"] = "environment"
     return total
 
@@ -3230,9 +3244,10 @@ def _judge(exit_code: int | None, counts: dict[str, int] | None, output: str, mo
         return "no_tests_collected"
     if counts is None:
         return CRASHED if killed else "collection_error" if pytest_exit else "inconsistent_report"
-    if counts.get("import_custody_error"):
+    if counts.get("import_custody_error") and counts.get("import_failure_reason") != "check_error":
         # Another owned failure cannot lend authority to an unbound import. Body phases remain diagnostic,
         # rather than claiming a collection-only process disposition that contradicts the phase record.
+        # A bound, unnamed root carries check_error separately; keep its original diagnostic verdict below.
         return "collection_error" if counts.get("collection") else "incomplete"
     bad, outside = counts["failures"] + counts["errors"], counts.get("outside", 0)
     if bad and outside == bad:
