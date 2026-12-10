@@ -193,6 +193,7 @@ def _recorded(boundary, result, kind, expected, before):
                   if e.event_id == result.event_id or (e.data.get("session_id") == boundary.session_id
                                                       and e.data.get("seq") == result.seq) or (
                       kind == "mode_selected" and e.event_id not in before and e.kind == "mode_selected"
+                      and e.task == boundary.task and e.run == boundary.run
                       and e.data.get("session_id") == boundary.session_id
                       and e.data.get("invocation_id") == boundary.invocation_id)]
         if len(events) != 1:
@@ -241,6 +242,8 @@ def _cold_recorded(boundary, result, expected, before):
         matches = [event for event in after if event.event_id == result.event_id or (
             event.data.get("session_id") == boundary.session_id and event.data.get("seq") == result.seq) or (
             event.event_id not in prior and event.kind == "mode_selected"
+            and getattr(event, "task", boundary.task) == boundary.task
+            and getattr(event, "run", boundary.run) == boundary.run
             and event.data.get("session_id") == boundary.session_id
             and event.data.get("invocation_id") == boundary.invocation_id)]
         if len(matches) != 1:

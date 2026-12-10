@@ -374,6 +374,10 @@ class Review:
 
     def __init__(self, boundary, trigger, checkpoint_sha256, *, cell_inputs=None,
                  minimum_seconds=0.0, cleanup_confirmed=False):
+        # Direct review callers need an identity too: None is not a shared
+        # invocation for every review in the session. Preserve entry identities.
+        if boundary.invocation_id is None:
+            boundary = replace(boundary, invocation_id=digest(["g6.session_frame.review.v1", uuid.uuid4().hex]))
         self.boundary = boundary
         self.mode = "slow"
         self.competence = self.mode_result = self.invoked = None
