@@ -52,7 +52,8 @@ def assert_scratch_recorded(home, allocated):
 
 
 # LEAD NOTE 2026-12-10 (rescomp-fu3 r2): retired by the crash-consistency ruling; see outcome node tests/research/test_research_component_fu3_repair2.py::test_finally_deletes_run_once
-@pytest.mark.skip(reason="Retired by the crash-consistency ruling; see .build/report.md")
+# LEAD NOTE 2026-12-10 (rescomp-fu3 mapping): point the existing retirement at the tracked outcome mapping.
+@pytest.mark.skip(reason="Retired by the crash-consistency ruling; see tests/research/RETIRED_fu3_repair2.md")
 @pytest.mark.parametrize("door", ["python", "mcp"])
 def test_ordinary_allocation_control(home, monkeypatch, door):
     from g6.research import component
@@ -75,7 +76,8 @@ def test_ordinary_allocation_control(home, monkeypatch, door):
 
 
 # LEAD NOTE 2026-12-10 (rescomp-fu3 r2): retired by the crash-consistency ruling; see outcome node tests/research/test_research_component_fu3_repair2.py::test_interrupted_run_swept_after_owner_dies
-@pytest.mark.skip(reason="Retired by the crash-consistency ruling; see .build/report.md")
+# LEAD NOTE 2026-12-10 (rescomp-fu3 mapping): point the existing retirement at the tracked outcome mapping.
+@pytest.mark.skip(reason="Retired by the crash-consistency ruling; see tests/research/RETIRED_fu3_repair2.md")
 @pytest.mark.parametrize("door", ["python", "mcp"])
 @pytest.mark.parametrize("abort_type", ABORTS)
 @pytest.mark.parametrize("cleanup_denied", [False, True], ids=["cleanup", "cleanup-denied"])
@@ -180,7 +182,8 @@ def test_stop_on_every_allocation_line(home, monkeypatch, door, abort_type, clea
 
 
 # LEAD NOTE 2026-12-10 (rescomp-fu3 r2): retired by the crash-consistency ruling; see outcome node tests/research/test_research_component_fu3_repair2.py::test_interrupted_run_swept_after_owner_dies
-@pytest.mark.skip(reason="Retired by the crash-consistency ruling; see .build/report.md")
+# LEAD NOTE 2026-12-10 (rescomp-fu3 mapping): point the existing retirement at the tracked outcome mapping.
+@pytest.mark.skip(reason="Retired by the crash-consistency ruling; see tests/research/RETIRED_fu3_repair2.md")
 @pytest.mark.parametrize("door", ["python", "mcp"])
 @pytest.mark.parametrize("abort_type", ABORTS)
 def test_stop_before_cleanup_journals_without_a_second_entry(home, monkeypatch, door, abort_type):
@@ -280,7 +283,8 @@ def test_stop_before_cleanup_journals_without_a_second_entry(home, monkeypatch, 
 
 
 # LEAD NOTE 2026-12-10 (rescomp-fu3 r2): retired by the crash-consistency ruling; see outcome node tests/research/test_research_component_fu3_repair2.py::test_interrupted_run_swept_after_owner_dies
-@pytest.mark.skip(reason="Retired by the crash-consistency ruling; see .build/report.md")
+# LEAD NOTE 2026-12-10 (rescomp-fu3 mapping): point the existing retirement at the tracked outcome mapping.
+@pytest.mark.skip(reason="Retired by the crash-consistency ruling; see tests/research/RETIRED_fu3_repair2.md")
 @pytest.mark.parametrize("door", ["python", "mcp"])
 @pytest.mark.parametrize("abort_type", ABORTS)
 @pytest.mark.parametrize("retry_type", [PermissionError, asyncio.CancelledError])

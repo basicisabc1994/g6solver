@@ -46,7 +46,8 @@ def caught_call(door):
 
 
 # LEAD NOTE 2026-12-10 (rescomp-fu3 r2): retired by the crash-consistency ruling; see outcome node tests/research/test_research_component_fu3_repair2.py::test_interrupted_run_swept_after_owner_dies
-@pytest.mark.skip(reason="Retired by the crash-consistency ruling; see .build/report.md")
+# LEAD NOTE 2026-12-10 (rescomp-fu3 mapping): point the existing retirement at the tracked outcome mapping.
+@pytest.mark.skip(reason="Retired by the crash-consistency ruling; see tests/research/RETIRED_fu3_repair2.md")
 @pytest.mark.parametrize("door", ["python", "mcp"])
 @pytest.mark.parametrize("abort_type", ABORTS)
 @pytest.mark.parametrize("attempt", [1, 2, 3])
@@ -172,7 +173,8 @@ def test_stop_on_each_cleanup_attempt(home, monkeypatch, door, abort_type, attem
 
 
 # LEAD NOTE 2026-12-10 (rescomp-fu3 r2): retired by the crash-consistency ruling; see outcome node tests/research/test_research_component_fu3_repair2.py::test_interrupted_run_swept_after_owner_dies
-@pytest.mark.skip(reason="Retired by the crash-consistency ruling; see .build/report.md")
+# LEAD NOTE 2026-12-10 (rescomp-fu3 mapping): point the existing retirement at the tracked outcome mapping.
+@pytest.mark.skip(reason="Retired by the crash-consistency ruling; see tests/research/RETIRED_fu3_repair2.md")
 @pytest.mark.parametrize("door", ["python", "mcp"])
 @pytest.mark.parametrize("step", ["raw-close", "stream-close"])
 @pytest.mark.parametrize("recovery", ["next-call", "doctor"])

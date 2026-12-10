@@ -99,13 +99,26 @@ def test_one_lookup_and_native_home_inspection(home, monkeypatch, entry, op, par
         watch.setattr(storage, "contained", contain)
         watch.setattr(os, "lstat", inspect)
         reply = invoke(entry, op, params)
-    assert lookups == [True], "a call must use one home lookup, including its sweep"
-    assert inspected == [True], "a call must pass the native home gate once"
-    assert roots == [home] and roots[0] is home, "containment must use the checked home object once"
+    # LEAD NOTE 2026-12-10 (rescomp-fu3 mapping): only ledger calls and doctor look up, inspect and contain a home.
+    if entry != "doctor" and op in {"help", "ops", "echa_example", "unknown"}:
+        assert lookups == []
+        assert inspected == []
+        assert roots == []
+    else:
+        assert lookups == [True], "a call must use one home lookup, including its sweep"
+        assert inspected == [True], "a call must pass the native home gate once"
+        assert roots == [home] and roots[0] is home, "containment must use the checked home object once"
     if entry == "doctor":
         assert reply.status == "ok"
     else:
         assert "warning_card" in reply
+        # LEAD NOTE 2026-12-10 (rescomp-fu3 mapping): retain successful non-ledger answers and typed invalid/unknown refusals.
+        if op in {"help", "ops", "echa_example", "unknown"}:
+            if op == "unknown" or params:
+                assert not reply["ok"]
+                assert reply["warning_card"]["code"] == "G6_E_INPUT_VALIDATION"
+            else:
+                assert reply["ok"]
 
 
 @pytest.mark.parametrize("entry", ENTRIES)

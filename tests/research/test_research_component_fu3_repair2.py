@@ -34,11 +34,12 @@ def home(monkeypatch, tmp_path):
     return result
 
 
-def invoke(door, op="echa_verify_ledger"):
-    if op == "echa_verify_ledger":
+# LEAD NOTE 2026-12-10 (rescomp-fu3 mapping): allow an ill-typed ledger validation sweep without allocating a run.
+def invoke(door, op="echa_verify_ledger", params=None):
+    if params is None and op == "echa_verify_ledger":
         text = invoke(door, "echa_example")["result"]["ledger_jsonl"]
         params = {"ledger_jsonl": text}
-    else:
+    elif params is None:  # LEAD NOTE 2026-12-10 (rescomp-fu3 mapping): preserve explicit validation parameters.
         params = {}
     if door == "mcp":
         from g6.mcp import invoke_reply
@@ -56,6 +57,16 @@ def complete(completer, op="help"):
         reply = invoke(completer, op)
         assert reply["ok"]
         assert reply["result"]["warning_card"]["code"] != "G6_E_RESEARCH_CLEANUP_FAILED"
+
+
+# LEAD NOTE 2026-12-10 (rescomp-fu3 mapping): ledger validation is the cleanup trigger; doctor keeps its existing path.
+def complete_ledger(completer):
+    if completer == "doctor":
+        complete(completer)
+    else:
+        reply = invoke(completer, "echa_verify_ledger", {"ledger_jsonl": []})
+        assert not reply["ok"]
+        assert reply["result"]["warning_card"]["code"] == "G6_E_RESEARCH_INPUT_INVALID"
 
 
 def abandoned(home, name="4242-100-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"):
@@ -89,7 +100,8 @@ def test_interrupted_run_swept_after_owner_dies(home, monkeypatch, completer, do
     # Model the interrupted process exiting. Its fds die with it; the next
     # process can prove the old owner's death without retaining Python objects.
     monkeypatch.setattr(component, "_process_start", lambda pid: None)
-    complete(completer)
+    # LEAD NOTE 2026-12-10 (rescomp-fu3 mapping): sweep through ledger validation without changing ownership outcomes.
+    complete_ledger(completer)
     assert not run.exists()
     assert not list((home / "research" / "scratch").iterdir())
     assert not (home / "research" / "pending-cleanup").exists()
@@ -124,7 +136,8 @@ def test_pid_and_start_time_decide_ownership(home, monkeypatch, completer, ident
         return {"dead": None, "reused": 101, "same": 100}[identity]
 
     monkeypatch.setattr(component, "_process_start", probe)
-    complete(completer)
+    # LEAD NOTE 2026-12-10 (rescomp-fu3 mapping): sweep through ledger validation without changing ownership outcomes.
+    complete_ledger(completer)
     assert run.exists() is (identity in {"same", "unknown"})
 
 
@@ -336,7 +349,8 @@ def test_concurrent_sweep_absence_is_success(home, monkeypatch, completer):
         raise FileNotFoundError("already removed")
 
     monkeypatch.setattr(shutil, "rmtree", other_sweeper_first)
-    complete(completer)
+    # LEAD NOTE 2026-12-10 (rescomp-fu3 mapping): sweep through ledger validation without changing ownership outcomes.
+    complete_ledger(completer)
     assert raced == [True] and not run.exists()
 
 
@@ -556,10 +570,26 @@ def test_reparse_preflight_before_resolution(home, monkeypatch, door):
 @pytest.mark.parametrize("door", DOORS)
 @pytest.mark.parametrize("op", ["help", "ops", "echa_verify_ledger"])
 def test_invalid_input_still_sweeps_dead_owner(home, monkeypatch, door, op):
+    # LEAD NOTE 2026-12-10 (rescomp-fu3 mapping): observe lookup and sweep only for the ledger validation rows.
+    from g6.core import storage
     from g6.research import component
 
     run = abandoned(home)
     monkeypatch.setattr(component, "_process_start", lambda pid: None)
+    # LEAD NOTE 2026-12-10 (rescomp-fu3 mapping): record storage entry while preserving the real sweep.
+    lookups, sweeps = [], []
+    lookup, sweep = storage.g6_home, component._sweep_research_scratch
+
+    def checked_home():
+        lookups.append(True)
+        return lookup()
+
+    def swept(folder):
+        sweeps.append(folder)
+        return sweep(folder)
+
+    monkeypatch.setattr(storage, "g6_home", checked_home)
+    monkeypatch.setattr(component, "_sweep_research_scratch", swept)
     if door == "mcp":
         from g6.mcp import invoke_reply
         reply = invoke_reply("research", op, '{"ledger_jsonl": []}')
@@ -569,7 +599,11 @@ def test_invalid_input_still_sweeps_dead_owner(home, monkeypatch, door, op):
     assert not reply["ok"]
     if op == "echa_verify_ledger":
         assert reply["result"]["warning_card"]["code"] == component.INPUT_INVALID
-    assert not run.exists()
+        # LEAD NOTE 2026-12-10 (rescomp-fu3 mapping): invalid non-ledger calls leave abandoned runs and never enter storage.
+        assert not run.exists()
+    else:
+        assert run.exists()
+        assert lookups == sweeps == []
 
 
 @pytest.mark.parametrize("door", DOORS)

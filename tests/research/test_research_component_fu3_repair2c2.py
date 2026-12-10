@@ -16,8 +16,10 @@ CERTIFICATE = {"artifact_sha": "a" * 64, "mission_sha": "b" * 64, "standard_sha"
 NONLEDGER = [
     ("ops", {}), ("help", {}), ("echa_example", {}),
     ("echa_certificate_view", {"certificate": CERTIFICATE, "artifact_sha256": "a" * 64}),
-    ("mission_validate", {"fixture": "engineering"}),
-    ("mission_replay", {"fixture": "engineering"}),
+    # LEAD NOTE 2026-12-10 (rescomp-fu3 mapping): the coding fixture has the successful mission outcome this row asserts.
+    ("mission_validate", {"fixture": "coding"}),
+    # LEAD NOTE 2026-12-10 (rescomp-fu3 mapping): the coding fixture has the successful mission outcome this row asserts.
+    ("mission_replay", {"fixture": "coding"}),
     ("ahi_validate_locally", {}),
     ("help", {"ledger_jsonl": []}), ("ops", {"ledger_jsonl": []}),
     ("mission_validate", {"fixture": []}),
