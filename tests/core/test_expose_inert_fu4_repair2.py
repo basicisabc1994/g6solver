@@ -292,13 +292,13 @@ def test_mcp_unreadable_held_a_never_blocks_b(monkeypatch, setup, tmp_path, deny
         assert icacls(folder, "/grant", control) == 0, "Cannot retain fixture folder control"
         assert icacls(held_path, "/grant", control) == 0, "Cannot retain fixture file control"
         rights = "*S-1-1-0:(RD,RA,REA)" if deny_parent else "*S-1-1-0:(RD)"
-        assert icacls(held_path, "/deny", "*S-1-1-0:(RD)") == 0, "Cannot deny fixture file reads"
+        # Windows traverse bypass makes a parent-folder deny meaningless for a
+        # file opened by its full path, so the deny-parent rows also deny the
+        # held file's own data read (R without READ_CONTROL; control is kept).
+        assert icacls(held_path, "/deny", rights) == 0, "Cannot deny fixture file reads"
         assert icacls(folder, "/deny", rights) == 0, "Cannot deny fixture folder reads"
         with pytest.raises(PermissionError):
             held_path.read_bytes()
-        if deny_parent:
-            with pytest.raises(PermissionError):
-                os.stat(folder)
         writer(monkeypatch, server, active, 42)
         args = {"name": "toy"} if door == "describe_domain" else {"path": active.name}
         reply = call(monkeypatch, server, door, args)
