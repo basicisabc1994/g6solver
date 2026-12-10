@@ -100,7 +100,10 @@ def test_unreadable_after_iterdir_is_pending_only_for_dead_owner(scratch, monkey
         pytest.skip("real Windows OSError translation is required")
     failure = (OSError(None, "storage unreachable", "run", 53) if observation == "unreachable"
                else PermissionError(errno.EACCES, "run unreadable"))
-    real_iterdir, real_lstat = Path.iterdir, os.lstat
+    # LEAD NOTE 2026-12-10 (rcfu3 fu3 repair 3 correction): the sweep reads the enumerated entry with Path.lstat
+    # (component.py near :520), which on Python 3.12 calls os.stat(follow_symlinks=False), never os.lstat; the fault
+    # is injected on Path.lstat for the scratch entry only, so it reaches production. Every assert is unchanged.
+    real_iterdir, real_lstat = Path.iterdir, Path.lstat
     enumerated = []
 
     def listed(path):
@@ -109,10 +112,10 @@ def test_unreadable_after_iterdir_is_pending_only_for_dead_owner(scratch, monkey
             enumerated.append(True)
         return iter(entries)
 
-    def unreadable(path, *args, **kwargs):
-        if enumerated and Path(path) == scratch:
+    def unreadable(self, *args, **kwargs):
+        if enumerated and self == scratch:
             raise failure
-        return real_lstat(path, *args, **kwargs)
+        return real_lstat(self, *args, **kwargs)
 
     def process_start(pid):
         if owner == "unreadable":
@@ -125,7 +128,7 @@ def test_unreadable_after_iterdir_is_pending_only_for_dead_owner(scratch, monkey
     monkeypatch.setattr(component, "_process_start", process_start)
     with monkeypatch.context() as fault:
         fault.setattr(Path, "iterdir", listed)
-        fault.setattr(os, "lstat", unreadable)
+        fault.setattr(Path, "lstat", unreadable)
         fault.setattr(shutil, "rmtree", forbidden)
         fault.setattr(component.time, "sleep", forbidden)
         assert component._sweep_research_scratch(scratch.parent) == (0, 1 if owner == "dead" else 0)
