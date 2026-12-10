@@ -160,6 +160,11 @@ class Publication:
     _saved_generations: dict[str, int] = field(default_factory=dict)
     _saved_digests: dict[str, str] = field(default_factory=dict)
     _observed_state_paths: set[str] = field(default_factory=set)
+    # Receipt revisions are independent of evaluated evidence revisions: a
+    # refused read must survive publication without invalidating sound work.
+    _evidence_generation: int = 0
+    _receipt_versions: dict[str, int] = field(default_factory=dict)
+    _receipt_entries: dict[str, tuple[int, int] | None] = field(default_factory=dict)
     _loaded_from_disk: bool = False
     domains: dict[str, ConcreteDomain] = field(default_factory=dict)
     _disk_error: str | None = None
@@ -217,6 +222,7 @@ class Library:
             for name in ("entries", "_counter", "_evals_per_domain", "invalid_specs",
                          "loaded_unverified", "_generation", "_structure_generation",
                          "_saved_generations", "_saved_digests", "_observed_state_paths",
+                         "_evidence_generation", "_receipt_versions", "_receipt_entries",
                          "_loaded_from_disk", "domains", "_disk_error"):
                 setattr(staged, name, deepcopy(getattr(self, name)))
             return staged
@@ -272,11 +278,11 @@ class Library:
         Remember even an unreadable record, so deleting it cannot turn a known
         damaged authority into a first run when there is no durable token yet.
         """
+        self._discard_retargeted_receipts(path)
         if os.path.isdir(path):
             raise StatePathDirectoryError("The state path is a directory; choose a state file path.")
         if os.path.exists(path):
-            if path not in self._observed_state_paths:
-                self._observed_state_paths = self._observed_state_paths | {path}
+            self._observe_path(path)
             return False
         if (path in self._saved_generations or path in self._saved_digests
                 or path in self._observed_state_paths):
@@ -285,8 +291,8 @@ class Library:
 
     def _check_saved_state(self, state: dict[str, Any], path: str) -> None:
         """A path's generation identifies exactly one immutable durable record."""
-        if path not in self._observed_state_paths:
-            self._observed_state_paths = self._observed_state_paths | {path}
+        self._discard_retargeted_receipts(path)
+        self._observe_path(path)
         generation = state.get("generation", 0)
         if type(generation) is not int or generation < 0:
             raise SavedLibraryCorruptError("invalid saved library generation")
@@ -305,6 +311,88 @@ class Library:
             raise SavedLibraryCorruptError(
                 "Saved library content changed without a new generation; restore the current state file.")
 
+    @staticmethod
+    def _parent_identity(path: str) -> tuple[int, int] | None:
+        try:
+            parent = os.stat(os.path.dirname(path))
+        except OSError:
+            return None
+        return parent.st_dev, parent.st_ino
+
+    def _entry_relation(self, path: str, other: str) -> bool | None:
+        """Compare entries at use; an uninspectable parent leaves an unknown join."""
+        path, other = self._state_key(path), self._state_key(other)
+        parent, tail = os.path.split(path)
+        folder, final = os.path.split(other)
+        if os.path.normcase(tail) != os.path.normcase(final):
+            return False
+        if parent == folder:
+            return True
+        first, second = self._parent_identity(path), self._parent_identity(other)
+        return None if first is None or second is None else first == second
+
+    def _observe_path(self, path: str) -> None:
+        if path not in self._observed_state_paths:
+            self._publication = replace(
+                self._publication, _observed_state_paths=self._observed_state_paths | {path},
+                _evidence_generation=self._evidence_generation + 1)
+
+    def _advance_receipts(self, paths: set[str]) -> None:
+        """Version one receipt batch and bind its evidence to the inspected parent.
+
+        This is receipt provenance, never a stored join or a file-identity key.
+        The join is recomputed, including after an atomic replacement.
+        """
+        revision = self._evidence_generation + 1
+        entries = dict(self._receipt_entries)
+        for path in paths:
+            current = self._parent_identity(path)
+            # A temporary stat failure cannot erase the receipt's last known
+            # provenance. It also cannot establish a new entry identity.
+            entries[path] = current if current is not None else entries.get(path)
+        self._publication = replace(
+            self._publication, _evidence_generation=revision,
+            _receipt_versions={**self._receipt_versions, **dict.fromkeys(paths, revision)},
+            _receipt_entries=entries)
+
+    def _discard_retargeted_receipts(self, path: str) -> None:
+        retired = set()
+        final = os.path.normcase(os.path.basename(path))
+        for named, original in self._receipt_entries.items():
+            if os.path.normcase(os.path.basename(named)) != final:
+                continue
+            current = self._parent_identity(named)
+            if original is not None and current is not None and current != original:
+                retired.add(named)
+        if retired:
+            revision = self._evidence_generation + 1
+            self._publication = replace(
+                self._publication, _evidence_generation=revision,
+                _receipt_versions={**self._receipt_versions, **dict.fromkeys(retired, revision)},
+                _receipt_entries={k: v for k, v in self._receipt_entries.items() if k not in retired},
+                _saved_generations={k: v for k, v in self._saved_generations.items() if k not in retired},
+                _saved_digests={k: v for k, v in self._saved_digests.items() if k not in retired})
+
+    def _merge_evidence(self, other: Library) -> None:
+        """Union live evidence before a swap, including versioned receipt deletions."""
+        tokens, digests = dict(self._saved_generations), dict(self._saved_digests)
+        versions, entries = dict(self._receipt_versions), dict(self._receipt_entries)
+        for path, revision in other._receipt_versions.items():
+            if revision <= versions.get(path, -1):
+                continue
+            versions[path] = revision
+            for target, source in ((tokens, other._saved_generations), (digests, other._saved_digests),
+                                   (entries, other._receipt_entries)):
+                if path in source:
+                    target[path] = source[path]
+                else:
+                    target.pop(path, None)
+        self._publication = replace(
+            self._publication, _saved_generations=tokens, _saved_digests=digests,
+            _receipt_versions=versions, _receipt_entries=entries,
+            _evidence_generation=max(self._evidence_generation, other._evidence_generation),
+            _observed_state_paths=self._observed_state_paths | other._observed_state_paths)
+
     def _entry_aliases(self, path: str, *names: str) -> set[str]:
         """Select held spellings of one directory entry, without storing the join.
 
@@ -313,8 +401,12 @@ class Library:
         An inaccessible parent makes that spelling unknown, not an alias.
         """
         path = self._state_key(path)
+        self._discard_retargeted_receipts(path)
         held = (set(self._saved_generations) | set(self._saved_digests)
                 | self._observed_state_paths | {self._state_key(name) for name in names})
+        # A retired name remains observed but receives no foreign receipt merely
+        # because its new parent now joins a held target. Explicit use can bind it.
+        held -= set(self._receipt_versions) - set(self._receipt_entries)
         aliases = {path}
         parent, tail = os.path.split(path)
         try:
@@ -335,15 +427,18 @@ class Library:
 
     def _refreshed_receipts(self, state: dict[str, Any], path: str) -> tuple[dict[str, int], dict[str, str]]:
         """Refresh joined spellings, retaining independent and unknown receipts."""
+        aliases = self._entry_aliases(path)
         tokens = dict(self._saved_generations)
         digests = dict(self._saved_digests)
         digest = self._state_digest(state)
-        for named in self._entry_aliases(path):
+        for named in aliases:
             # An alias must not erase a higher receipt or bless changed bytes
             # at an already confirmed generation.
             self._check_saved_state(state, named)
             tokens[named] = state.get("generation", 0)
             digests[named] = digest
+        self._advance_receipts(aliases)
+        self._publication = replace(self._publication, _saved_generations=tokens, _saved_digests=digests)
         return tokens, digests
 
     def refresh_from_disk(self, path: str | None) -> bool:
@@ -372,11 +467,11 @@ class Library:
             return False
         path = self._state_key(path)
         with self._lock:
-            known = self._saved_generations.get(path)
             if self._initial_absence(path):
                 if self._disk_error is not None:
                     self._disk_error = None
                 return False
+            known = self._saved_generations.get(path)
             with open(path, encoding="utf-8") as fh:
                 state = _decode_json(fh.read())
             self._check_saved_state(state, path)
@@ -393,6 +488,9 @@ class Library:
                 restored._publication,
                 _saved_generations=tokens,
                 _saved_digests=digests,
+                _evidence_generation=self._evidence_generation,
+                _receipt_versions=self._receipt_versions,
+                _receipt_entries=self._receipt_entries,
                 _observed_state_paths=self._observed_state_paths | {path},
                 _generation=max(self._generation + 1, restored._saved_generations[path]),
                 _structure_generation=self._structure_generation + 1)
@@ -436,6 +534,9 @@ class Library:
                         self._publication if same else restored._publication,
                         _saved_generations=tokens,
                         _saved_digests=digests,
+                        _evidence_generation=self._evidence_generation,
+                        _receipt_versions=self._receipt_versions,
+                        _receipt_entries=self._receipt_entries,
                         _observed_state_paths=self._observed_state_paths | {path},
                         _generation=self._generation if same else max(self._generation + 1, restored._generation),
                         _structure_generation=(self._structure_generation if same
@@ -669,7 +770,7 @@ class Library:
         }
 
     def save(self, path: str, domains: dict[str, ConcreteDomain], *, restore: bool = False,
-             export: bool = False) -> None:
+             export: bool = False, active_path: str | None = None) -> None:
         """CAS the durable file; an export validates but never adopts its target."""
         try:
             path = self._state_key(path)
@@ -678,6 +779,9 @@ class Library:
             if not restore or os.path.exists(path):
                 self._initial_absence(path)
             with self._lock, _state_lock(path):
+                if export and active_path and self._entry_relation(path, active_path) is not False:
+                    raise SupersededEvidenceError(
+                        "The export target may be the active entry; retry after its folder can be confirmed.")
                 current = None
                 if os.path.exists(path):
                     self._initial_absence(path)
@@ -725,6 +829,7 @@ class Library:
                                     aliases = self._entry_aliases(path)
                                     for named in aliases:
                                         self._check_saved_state(state, named)
+                                    self._advance_receipts(aliases)
                                     self._saved_digests[path] = self._state_digest(state)
                                     self._saved_generations[path] = generation
                                     for named in aliases - {path}:
@@ -740,6 +845,7 @@ class Library:
                                     aliases = self._entry_aliases(path)
                                     for named in aliases:
                                         self._check_saved_state(state, named)
+                                    self._advance_receipts(aliases)
                                     self._saved_digests.update(dict.fromkeys(aliases, self._state_digest(state)))
                                     self._saved_generations.update(dict.fromkeys(aliases, generation))
                                     self._observed_state_paths = self._observed_state_paths | aliases
@@ -824,6 +930,7 @@ class Library:
             raise SavedLibraryCorruptError("invalid saved library generation")
         key = lib._state_key(path)
         lib._observed_state_paths = {key}
+        lib._advance_receipts({key})
         lib._saved_generations[key] = generation
         lib._saved_digests[key] = cls._state_digest(state)
         lib._loaded_from_disk = True

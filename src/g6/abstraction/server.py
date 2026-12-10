@@ -449,9 +449,11 @@ def _commit(operation: _Operation | None = None, *, target: str | None = None,
         finally:
             # A refused candidate's reads still establish evidence about its
             # target, including a record which could not be decoded at all.
-            observed = operation.library._observed_state_paths | operation.staged._observed_state_paths
-            if observed != operation.library._observed_state_paths:
-                operation.library._observed_state_paths = observed
+            with operation.library._lock:
+                # Refused candidates contribute observations, never uncommitted
+                # receipts. Every receipt batch was already versioned at issue.
+                for observed in operation.staged._observed_state_paths:
+                    operation.library._observe_path(observed)
             if authority:
                 # The receipt and the inner recovery are both interruptible.
                 # Before releasing the facade, reread every field from disk,
@@ -478,6 +480,9 @@ def _commit_locked(operation, path, restore, prepare, *, export=False):
         with library._lock:
             if path and os.path.isdir(path):
                 raise StatePathDirectoryError("The state path is a directory; choose a state file path.")
+            if export and path and authority and library._entry_relation(path, authority) is None:
+                raise SupersededEvidenceError(
+                    "The export target may be the active entry; its folder cannot be confirmed.")
             if restore is None and library.refresh_from_disk(authority):
                 raise SupersededEvidenceError("Saved evidence was reloaded before publication; retry the operation.")
             if (library is not _library or operation.generation != library._generation
@@ -502,6 +507,7 @@ def _commit_locked(operation, path, restore, prepare, *, export=False):
                         # The decoded source is already an observed path receipt,
                         # even on a fresh facade. Recovery must not reinterpret
                         # an equal-generation replacement as an unseen import.
+                        library._advance_receipts({source})
                         library._publication = replace(
                             library._publication,
                             _saved_generations={**library._saved_generations,
@@ -513,10 +519,11 @@ def _commit_locked(operation, path, restore, prepare, *, export=False):
                     raise SupersededEvidenceError("Restore source changed after decoding; retry the load.")
                 # A load follows the source's current record under every held
                 # spelling of that file, retaining independent paths' evidence.
+                fresh_legacy = not library._saved_generations and state.get("generation", 0) == 0
                 tokens, digests = library._refreshed_receipts(state, source)
                 restored._saved_generations = tokens
                 restored._saved_digests = digests
-                restored._observed_state_paths = library._observed_state_paths | restored._observed_state_paths
+                restored._merge_evidence(library)
                 operation.staged = restored
                 operation.domains = domains
                 target_key = library._state_key(path) if path else None
@@ -535,6 +542,7 @@ def _commit_locked(operation, path, restore, prepare, *, export=False):
                         if active.to_state(active_domains) == restored.to_state(domains):
                             # An identical-content import performs no disk write.
                             # Bind both paths without manufacturing a generation.
+                            restored._advance_receipts({target_key})
                             restored._saved_generations.update(active._saved_generations)
                             restored._saved_digests.update(active._saved_digests)
                             if (target_key in library._entry_aliases(source)
@@ -552,11 +560,12 @@ def _commit_locked(operation, path, restore, prepare, *, export=False):
                     # Loading the current file (including a fresh legacy import)
                     # is a read, not a rollback or a backup-content restore.
                     restored._generation = max(library._generation + 1, restored._generation)
-                    if not library._saved_generations and state.get("generation", 0) == 0:
+                    if fresh_legacy:
                         restored._generation = 0
                     restored._structure_generation = library._structure_generation + 1
                     library.mu, library.kappa = restored.mu, restored.kappa
                     library.k_permutations = restored.k_permutations
+                    restored._merge_evidence(library)
                     library._publication = restored._publication
                     operation.path = path
                     return operation
@@ -569,10 +578,9 @@ def _commit_locked(operation, path, restore, prepare, *, export=False):
             # Build the complete candidate BEFORE the disk CAS. save() only fills
             # its private durable-token dictionary; it never changes the snapshot.
             candidate = staged
-            # Refused doors can observe paths after this candidate was forked
-            # without advancing the revision. Preserve that live evidence under
-            # the library lock, before publishing the candidate.
-            candidate._observed_state_paths = candidate._observed_state_paths | library._observed_state_paths
+            # Refused doors advance the independent evidence revision. Union
+            # their receipts and observations before any candidate disk CAS.
+            candidate._merge_evidence(library)
             write_path = path
             if export and path and authority:
                 named_key = library._state_key(path)
@@ -585,7 +593,7 @@ def _commit_locked(operation, path, restore, prepare, *, export=False):
                     if named_key != library._state_key(authority):
                         # Hold the requested spelling even on first run, so
                         # save's locked joins can issue its own entry receipt.
-                        candidate._observed_state_paths = candidate._observed_state_paths | {named_key}
+                        candidate._observe_path(named_key)
                     write_path = authority
             key = library._state_key(write_path) if write_path else None
             known = library._saved_generations.get(key)
@@ -596,7 +604,7 @@ def _commit_locked(operation, path, restore, prepare, *, export=False):
                         if restore is not None:
                             candidate.save(path, operation.domains, restore=True)
                         elif export and os.path.normcase(write_path) != os.path.normcase(authority or ""):
-                            candidate.save(path, operation.domains, export=True)
+                            candidate.save(path, operation.domains, export=True, active_path=authority)
                         else:
                             candidate.save(write_path, operation.domains)
                     else:
@@ -613,7 +621,7 @@ def _commit_locked(operation, path, restore, prepare, *, export=False):
                     # Disk is the commit point. Finish the swap on ANY exception,
                     # including a fault while selecting the committed candidate.
                     if staged is candidate:
-                        candidate._observed_state_paths = candidate._observed_state_paths | library._observed_state_paths
+                        candidate._merge_evidence(library)
                     library._publication = staged._publication
                     if restore is not None and staged is candidate:
                         library.mu, library.kappa = candidate.mu, candidate.kappa
@@ -625,7 +633,7 @@ def _commit_locked(operation, path, restore, prepare, *, export=False):
                     # on a losing CAS (whose token is unchanged).
                     if (path and candidate._saved_generations.get(key) != known
                             and library._publication is not candidate._publication):
-                        candidate._observed_state_paths = candidate._observed_state_paths | library._observed_state_paths
+                        candidate._merge_evidence(library)
                         library._publication = candidate._publication
         return operation
     except BaseException:
@@ -1264,6 +1272,10 @@ def save_state(path: str) -> str:
     except FileRefused as exc:
         return _refused(exc, "save_state")
     try:
+        authority = _state_path()
+        if authority and _library._entry_relation(target, authority) is None:
+            raise SupersededEvidenceError(
+                "The export target may be the active entry; its folder cannot be confirmed.")
         operation = _Operation()
         _commit(operation, target=target, export=True)
         return _read_reply("save_state", lambda view: {
