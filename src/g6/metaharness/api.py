@@ -201,6 +201,15 @@ def _write_state(target: Path, data: Any) -> None:
         Path(name).unlink(missing_ok=True)
 
 
+class _UnavailableRunLedger(RunLedger):
+    """An empty, memory-only read view for a harness without a usable ledger."""
+
+    @staticmethod
+    def _rules(kind: str, ident: str, body: dict, seen: Mapping[tuple[str, str], dict]) -> list[str]:
+        # Every RunLedger writer uses this validator; no replacement history can be created.
+        return ["the workflow's run ledger is unavailable; writes are refused"]
+
+
 class MetaHarness:
     def __init__(self, workflow: Workflow, factory: ExecutorFactory | None, workspace: Path, *,
                  theories: TheoryStore | None, clock: Callable[[], float],
@@ -217,7 +226,7 @@ class MetaHarness:
         self._reports: dict[str, EvaluationReport] = {}
         self._decisions: dict[str, GateDecision] = {}
         self.store: ProfileStore | None = None
-        self.ledger: RunLedger | None = None
+        self.ledger: RunLedger = _UnavailableRunLedger()
         self._online: Strategy | None = None
         retained_limits = {}
         if not problems:
@@ -226,7 +235,7 @@ class MetaHarness:
                 self.store = ProfileStore(workspace / "store.jsonl")
                 self.ledger = RunLedger(workspace / "ledger.jsonl")
             except LedgerError as exc:   # a row breaks the store's rules, as a forged profile row does (I1): nothing runs
-                self.store = self.ledger = None
+                self.store = None
                 if isinstance(exc, RetainedRecordTooLarge):
                     retained_limits = {"measured_bytes": exc.measured_bytes, "cap_bytes": exc.cap_bytes}
                 problems.append((WORKFLOW_INVALID, f"the workflow's store or run ledger does not verify ({exc}); "
