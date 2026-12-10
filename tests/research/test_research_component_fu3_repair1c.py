@@ -178,12 +178,14 @@ def test_stop_on_every_allocation_line(home, monkeypatch, door, abort_type, clea
 @pytest.mark.parametrize("door", ["python", "mcp"])
 @pytest.mark.parametrize("abort_type", ABORTS)
 def test_stop_before_cleanup_journals_without_a_second_entry(home, monkeypatch, door, abort_type):
-    """Interrupted cleanup entry must be journalled, without re-entering cleanup."""
+    """Keep the historical node ids while checking the per-step cleanup rule."""
+    # LEAD NOTE 2026-12-10 (rescomp-fu3 step 2): a stop before cleanup still runs each step once, bounded, then re-raises.
     from g6.research import component
 
     text = invoke(door, "echa_example")["result"]["ledger_jsonl"]
-    allocate, unlink = component.tempfile.mkstemp, Path.unlink
-    allocated, entries, removals = [], [], []
+    allocate, fdopen, unlink = component.tempfile.mkstemp, os.fdopen, Path.unlink
+    allocated, entries, removals, streams, closes = [], [], [], [], []
+    owners, states = [], []
     ledger_code = component._ledger_file.__wrapped__.__code__
     abort = abort_type("cleanup entry interrupted")
 
@@ -192,23 +194,53 @@ def test_stop_before_cleanup_journals_without_a_second_entry(home, monkeypatch, 
         allocated.append((fd, Path(name)))
         return fd, name
 
+    class Stream:
+        def __init__(self, raw):
+            self.raw = raw
+
+        def __enter__(self):
+            return self
+
+        def write(self, value):
+            return self.raw.write(value)
+
+        def __exit__(self, *exc):
+            pass  # Let the real owner perform and account for physical close.
+
+        def close(self):
+            closes.append(True)
+            self.raw.close()
+
+    def opened(*args, **kwargs):
+        stream = Stream(fdopen(*args, **kwargs))
+        streams.append(stream)
+        return stream
+
     def trace(frame, event, arg):
         if (event == "call" and frame.f_code.co_name == "cleanup" and frame.f_back is not None
                 and frame.f_back.f_code is ledger_code):
             entries.append(True)
             if len(entries) == 1:
+                state = frame.f_back.f_locals["state"]
+                assert not state.close_attempted and not state.close_completed
+                assert state.delete_attempts == 0 and not state.delete_completed
+                states.append(state)
+                owners.append(frame.f_back.f_locals["owned_stream"])
                 raise abort
         return trace
 
     def removed(path, *args, **kwargs):
         if path.parent == home / "research" / "scratch":
             removals.append(path)
+            if len(removals) < 3:
+                raise PermissionError("transient scratch deletion failure")
         return unlink(path, *args, **kwargs)
 
     previous = sys.gettrace()
     try:
         with monkeypatch.context() as fault:
             fault.setattr(component.tempfile, "mkstemp", allocated_file)
+            fault.setattr(os, "fdopen", opened)
             fault.setattr(Path, "unlink", removed)
             try:
                 sys.settrace(trace)
@@ -216,19 +248,26 @@ def test_stop_before_cleanup_journals_without_a_second_entry(home, monkeypatch, 
                     invoke(door, ledger_jsonl=text)
             finally:
                 sys.settrace(previous)
-        assert caught.value is abort and entries == [True]
-        assert removals == [], "outer boundary re-entered cleanup"
+        # A trace exception disables tracing; entries records the injected stop,
+        # not how often the outer boundary subsequently enters cleanup.
+        assert caught.value is abort and entries == [True], "first stop lost its identity"
+        assert len(allocated) == len(streams) == len(owners) == len(states) == 1
+        assert closes == [True], "cleanup repeated the already completed physical close"
+        assert streams[0].raw.closed and owners[0]._stream._closed
+        assert not owners[0]._lock.locked()
+        assert states[0].close_attempted and states[0].close_completed
+        assert removals == [allocated[0][1]] * 3, "unlink skipped or exceeded its bounded pass"
+        assert states[0].delete_attempts == 3 and states[0].delete_completed
         assert_closed(allocated)
-        assert len(allocated) == 1 and allocated[0][1].exists()
-        assert_scratch_recorded(home, allocated)
-        assert len(list((home / "research" / "pending-cleanup").glob("*.pending"))) == 1
-        assert invoke(door, "echa_example")["ok"]
         assert not allocated[0][1].exists()
+        assert not list((home / "research" / "scratch").glob("*.jsonl"))
         assert not list((home / "research" / "pending-cleanup").glob("*.pending"))
     finally:
         sys.settrace(previous)
+        for stream in streams:
+            stream.raw.close()
         for _, path in allocated:
-            path.unlink(missing_ok=True)
+            unlink(path, missing_ok=True)
         for token, (path, _, _) in list(component._PENDING_RESEARCH.items()):
             if path.parent == home / "research" / "scratch":
                 component._PENDING_RESEARCH.pop(token)
