@@ -12,7 +12,9 @@ from typing import Any, Callable
 
 from g6.completion_certificate import generator
 from g6.completion_certificate.canonical import canonical_json, strict_utf8
+from g6.core.errors import ISOLATION_UNAVAILABLE
 from g6.lean import runner
+from g6.lean.envelope import Refusal
 from g6.lean.lean_output import FILE_NAME, parse_messages
 
 PROGRAM = Path(__file__).parent / "lean" / "Inspect.lean"
@@ -80,6 +82,13 @@ def format_detail(stage: str, identifier: str, message: str) -> str:
     ident = escape(identifier, DETAIL_CAP // 4)
     prefix = f"{escape(stage, DETAIL_CAP // 4)}: `{ident}`: "
     return prefix + escape(message, DETAIL_CAP - len(prefix))
+
+
+def runner_detail(refusal: Refusal) -> str:
+    """Discard isolation prose even for older callers without a structured count."""
+    message = (runner.isolation_reason(getattr(refusal, "isolation_folder_count", None))
+               if refusal.code == ISOLATION_UNAVAILABLE else refusal.reason)
+    return format_detail("runner", "boundary", message)
 
 
 def inspector_detail(detail: str) -> str:

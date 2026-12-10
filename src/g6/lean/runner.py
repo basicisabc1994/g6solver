@@ -24,7 +24,7 @@ a resource bound, not a sandbox: Lean runs as you. That is why the ops that run 
 Python, and over MCP only when the person who runs the server lists them in ``G6_MCP_SENSITIVE`` (owner, 2026-10-20).
 """
 from __future__ import annotations
-from g6.core.guidance_builders import confine_not_started, confine_record, confine_refused
+from g6.core.guidance_builders import confine_not_started, confine_record
 
 import os
 import subprocess
@@ -46,6 +46,31 @@ MAX_OUTPUT_BYTES = 4 * 1024 * 1024
 OUTPUT_CAP_LIMIT = component_process.MAX_MESSAGE_BYTES
 _ENV_KEEP = ("SYSTEMROOT", "WINDIR", "LANG", "LC_ALL", "ELAN_HOME", "ELAN_TOOLCHAIN")
 _TAIL = 8000
+
+
+def isolation_reason(folder_count: int | None) -> str:
+    """Public isolation text from structured data only; never a backend's prose.
+
+    The bound backend exposes requested folders, not the unreadable subset.
+    Say what this count measures rather than infer that subset from its text.
+    """
+    count = (f"{folder_count} read-only folders requested" if type(folder_count) is int and folder_count >= 0
+             else "folder count unavailable")
+    return (f"[{ISOLATION_UNAVAILABLE}] {count}; <path> names withheld. "
+            "Isolation unavailable; Lean was not run. Run g6 doctor to check the isolation backend.")
+
+
+class IsolationRefusal(Refusal):
+    """Keep scalar diagnostic metadata outside the labelled-result keyword fields."""
+
+    def __init__(self, folder_count: int | None) -> None:
+        super().__init__(ISOLATION_UNAVAILABLE, isolation_reason(folder_count))
+        self.isolation_folder_count = folder_count
+
+
+def _isolation_refusal(plan: confine.Plan) -> IsolationRefusal:
+    count = len(set(plan.confinement.read_only)) if plan.confinement is not None else None
+    return IsolationRefusal(count)
 
 
 def find_lean() -> str:
@@ -128,9 +153,8 @@ def run(lean: str, arguments: list[str], *, file_text: str | None, seconds: floa
             reads = confine.program_paths(lean, env.get("ELAN_HOME", ""))
             confined = confine.plan(confine.Confinement(read_write=(tmp,), read_only=reads))
             record["isolation"] = confine_record(confined)
-            said = confine_refused(confined)
-            if said:
-                raise Refusal(ISOLATION_UNAVAILABLE, said)
+            if confined.backend is None and confine.required():
+                raise _isolation_refusal(confined)
         try:
             return _execute(argv, root / "work", env, seconds, cap, memory_mb, record, confined)
         finally:
@@ -154,9 +178,8 @@ def run_certificate(lean: str, certificate: str, request: str) -> tuple[int, str
         env = _environment(root, lean)
         reads = confine.program_paths(lean, env.get("ELAN_HOME", ""))
         plan = confine.plan(confine.Confinement(read_write=(tmp,), read_only=reads))
-        said = confine_refused(plan)
-        if said:
-            raise Refusal(ISOLATION_UNAVAILABLE, said)
+        if plan.backend is None and confine.required():
+            raise _isolation_refusal(plan)
         record: dict[str, Any] = {"isolation": confine_record(plan)}
         def execute(program: str, arguments: list[str], source: str | None) -> tuple[int, str]:
             if source is not None:

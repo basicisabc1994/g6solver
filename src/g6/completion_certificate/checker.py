@@ -580,7 +580,7 @@ def check_certificate(lean_source: bytes, certificate_json: bytes, *, lean: str 
         return result | {"reason_code": exc.code, "detail": trusted.format_detail("checker", "boundary", exc.detail)}
     except Refusal as exc:
         return result | {"reason_code": exc.code or RUN_FAILED,
-                         "detail": trusted.format_detail("runner", "boundary", exc.reason)}
+                         "detail": trusted.runner_detail(exc)}
     return result | {"verdict": "accepted"}
 
 

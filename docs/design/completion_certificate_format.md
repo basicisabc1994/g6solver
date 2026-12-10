@@ -249,6 +249,12 @@ containing at least two segments, and `~` home-relative paths are masked.
 Quoted paths may contain spaces. On every diagnostic line, the whole prefix
 before `:line:column:` is the file path, including spaces. A missing-Lean
 message names `G6_LEAN` and gives the install guidance without echoing its value.
+Isolation refusal text is built from the stable isolation code and a structured
+count of distinct read-only folders requested by the confinement plan. It never
+includes the backend's prose or folder names. The count describes requested
+folders, not the unreadable subset, which the bound backend does not expose.
+The checker also discards isolation prose from refusals lacking that structured
+count and reports that the folder count is unavailable.
 Ordinary slash words such as `def/theorem`
 and relative tokens such as `a/b` remain intact, as does text after a path.
 The fixed Lean inspector also caps its detail at the source using that same
