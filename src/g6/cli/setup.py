@@ -524,10 +524,21 @@ def _statusline_migrate_spelling(target):
 
 STATUSLINE_CHANGED = "G6_E_STATUSLINE_CHANGED"
 STATUSLINE_UNMANAGED = "G6_E_STATUSLINE_UNMANAGED"
+STATUSLINE_IO = "G6_E_STATUSLINE_IO"
+
+
+def _statusline_failure(why):
+    """Never display OS exception text, including errors wrapped by read/lock."""
+    if (isinstance(why, OSError) or isinstance(why.__cause__, OSError)
+            or (isinstance(why, _LeftAlone) and isinstance(why.__context__, OSError))):
+        return (f"{STATUSLINE_IO}: an operating-system operation failed; the status-line state is unknown. "
+                "Check access to the settings directory and inspect the status-line records in "
+                "G6_HOME/setup/statusline by hand before retrying.")
+    return str(why)
 
 
 def _statusline_operator_step(target):
-    return f"Edit statusLine in {target} by hand."
+    return "Edit statusLine in <settings path MASKED> by hand."
 
 
 def _statusline_changed(target):
@@ -737,7 +748,7 @@ def _recover_statusline_locked(target, say):
                                           installed=saved["installed"], installed_digest=_bytes_digest(seen[2]),
                                           before_data=_statusline_encoded(seen[2]), before_digest=_bytes_digest(seen[2]))
                 _statusline_clean(target, entry)
-                say(f"Status line: already removed from {target}; G6 retired its installation records.")
+                say("Status line: already removed from <settings path MASKED>; G6 retired its installation records.")
         else:
             _statusline_check_unmanaged(target)
         return True
@@ -760,7 +771,7 @@ def _recover_statusline_locked(target, say):
         _statusline_finish_migration(target, entry)
     if at_before:
         _statusline_clean(target, entry)
-        say(f"Status line: already removed from {target}; G6 retired its installation records.")
+        say("Status line: already removed from <settings path MASKED>; G6 retired its installation records.")
         return True
     removing = entry.get("operation") in ("remove", "rollback")
     if removing:
@@ -817,12 +828,8 @@ def recover_statusline(say: Say) -> bool:
         with settings_lock(target):
             return _recover_statusline_locked(target, say)
     except (_LeftAlone, OSError, ValueError, TypeError, KeyError) as why:
-        # Identity failure cannot safely compute a backup namespace either.
-        try:
-            backup_note = f" Backup: {_statusline_files(target)[0]}."
-        except (OSError, ValueError):
-            backup_note = ""
-        say(f"Status line: recovery could not finish ({why}); the observer may still be installed.{backup_note}")
+        say(f"Status line: recovery could not finish ({_statusline_failure(why)}); "
+            "the observer may still be installed. Backup: <backup path MASKED>.")
         return False
 
 
@@ -847,7 +854,8 @@ def statusline(args, ask: Ask, say: Say) -> None:
         if (not isinstance(status, dict) or status.get("type") != "command"
                 or not isinstance(status.get("command"), str)):
             if args.statusline:
-                say(f"Status line: {target} has no statusLine command for G6 to wrap, so nothing was installed.")
+                say("Status line: <settings path MASKED> has no statusLine command for G6 to wrap, "
+                    "so nothing was installed.")
             return
         if "g6._allowance.statusline" in status["command"]:
             try:
@@ -856,7 +864,8 @@ def statusline(args, ask: Ask, say: Say) -> None:
                         raise ValueError("a newer installer generation exists; nothing was written")
                     _statusline_receipt(target)
             except (OSError, ValueError, TypeError, KeyError) as why:
-                say(f"Status line: the observer is installed but its removal receipt is unavailable ({why}).")
+                say("Status line: the observer is installed but its removal receipt is unavailable "
+                    f"({_statusline_failure(why)}).")
                 return
             say("Status line: G6's observer is already installed; g6 setup --remove-statusline puts the original back.")
             return
@@ -865,8 +874,11 @@ def statusline(args, ask: Ask, say: Say) -> None:
                 return
             try:
                 reply = ask(STATUSLINE_PROMPT)
-            except (EOFError, OSError):
+            except EOFError:
                 reply = ""
+            except OSError as why:
+                say(f"Status line: nothing was installed ({_statusline_failure(why)}).")
+                return
             if (reply or "").strip().lower() not in ("y", "yes"):
                 return
         allowances = state_path("allowances", "settings.json")
@@ -916,14 +928,17 @@ def statusline(args, ask: Ask, say: Say) -> None:
                     _statusline_step(target, entry, "rollback_settings")
                     _recover_statusline_locked(target, say)
                 except (_LeftAlone, ValueError, OSError, KeyError, TypeError) as rollback_error:
-                    say(f"Status line: installation did not finish ({why}); rollback failed ({rollback_error}). "
-                        f"The observer may still be installed. Backup: {backup}.")
+                    say(f"Status line: installation did not finish ({_statusline_failure(why)}); "
+                        f"rollback failed ({_statusline_failure(rollback_error)}). "
+                        "The status-line state is unknown; the observer may still be installed. "
+                        "Backup: <backup path MASKED>.")
                     return
                 raise
     except (_LeftAlone, ValueError, OSError, KeyError, TypeError) as why:
-        say(f"Status line: nothing was installed ({why}).")
+        say(f"Status line: nothing was installed ({_statusline_failure(why)}).")
         return
-    say(f"Status line: G6's observer now wraps your status line in {target} (profile {profile}). {made['support']} "
+    say(f"Status line: G6's observer now wraps your status line in <settings path MASKED> "
+        f"(profile {profile}). {made['support']} "
         "Restart Claude Code to load it; g6 setup --remove-statusline puts the original back.")
 
 
@@ -969,9 +984,9 @@ def remove_statusline(say: Say) -> int:
                                       installed=saved["installed"], installed_digest=_bytes_digest(seen[2]))
             _recover_statusline_locked(target, say)
     except (_LeftAlone, ValueError, KeyError, OSError, TypeError) as why:
-        say(f"Status line: nothing was changed ({why}).")
+        say(f"Status line: removal did not finish ({_statusline_failure(why)}); the status-line state is unknown.")
         return 2
-    say(f"Status line: the original command is back in {target}. Restart Claude Code to load it.")
+    say("Status line: the original command is back in <settings path MASKED>. Restart Claude Code to load it.")
     return 0
 
 

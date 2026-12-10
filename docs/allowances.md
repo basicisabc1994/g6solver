@@ -112,15 +112,22 @@ value is already restored (including an originally absent key that is still abse
 reports "already removed", and a following `g6 doctor` check is clean.
 
 A changed `statusLine`, or a legacy receipt with only a digest and no installed value, is refused with the stable
-code `G6_E_STATUSLINE_CHANGED`. Setup and doctor both say `Edit statusLine in <settings path> by hand.`, naming
-the actual settings path. Receipts and journal remain available; editing other settings alone does not cause this
+code `G6_E_STATUSLINE_CHANGED`. Setup and doctor both say `Edit statusLine in <settings path MASKED> by hand.`
+Receipts and journal remain available; editing other settings alone does not cause this
 refusal. A receipt's explicit `original: null` records an originally absent key; a missing `original` field is invalid.
 
 Without installation evidence, a live G6 wrapper is an unmanaged G6 status line: setup and doctor report
 `G6_E_STATUSLINE_UNMANAGED` together with `G6_E_STATUSLINE_CHANGED` and the same manual edit step. Doctor warns.
 `G6_E_STATUSLINE_IDENTITY` refuses an unreadable filesystem directory identity or old spelling-keyed evidence
 that cannot safely migrate (including an interrupted old journal or ambiguous receipts). Check access to the
-named settings directory and inspect `G6_HOME/setup/statusline` by hand before retrying. The old evidence is kept.
+settings directory and inspect `G6_HOME/setup/statusline` by hand before retrying. The old evidence is kept.
+
+`G6_E_STATUSLINE_IO` reports an operating-system error during installation, rollback, removal or recovery,
+including evidence writes, staging creation, write/flush/sync, replacement and cleanup. Check access to the settings
+directory and inspect the status-line records in `G6_HOME/setup/statusline` by hand before retrying. Raw OS error
+text is never displayed; settings, directory and backup paths in status-line messages are masked. An unfinished
+removal or failed rollback reports the state as unknown, since an earlier step may already have changed settings
+or evidence. A successfully rolled-back installation says nothing was installed.
 
 An absent Claude settings directory is "not installed", with no identity refusal or directory creation during
 setup, doctor or removal no-ops. A lock helper that needs a directory creates it before querying its identity.

@@ -752,6 +752,9 @@ LAYERS: dict[str, tuple[str, ...]] = {
     "G6_E_STATUSLINE_IDENTITY": ("person", "cli",
         "Check access to the settings directory and inspect the status-line records in "
         "G6_HOME/setup/statusline by hand before retrying."),
+    "G6_E_STATUSLINE_IO": ("person", "cli",
+        "Check access to the settings directory and inspect the status-line records in "
+        "G6_HOME/setup/statusline by hand before retrying."),
     "G6_E_STATUSLINE_UNMANAGED": ("person", "cli",
         "Edit statusLine in the settings path named by the refusal by hand."),
     "G6_E_STDIO_CLOSED": ("none", "mcp", "The client closed G6's protocol pipe: no reply can reach it."),

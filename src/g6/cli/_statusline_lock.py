@@ -56,7 +56,7 @@ def _directory_identity(directory):
 
 
 def identity_operator_step(target):
-    return (f"Check access to {target.parent} and inspect the status-line "
+    return ("Check access to the settings directory <directory path MASKED> and inspect the status-line "
             "records in G6_HOME/setup/statusline by hand before retrying.")
 
 
