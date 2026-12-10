@@ -20,6 +20,7 @@ import os
 import sys
 import threading
 import time
+from contextvars import ContextVar
 from functools import wraps
 from dataclasses import asdict, is_dataclass
 from pathlib import Path
@@ -41,6 +42,10 @@ ENV = "G6_METAHARNESS"
 NOT_CONFIGURED = "G6_E_META_NOT_CONFIGURED"
 #: The run-ledger rows that name the MCP session that proposed a change.
 PROPOSED_BY = "proposed_by"
+
+# Set only by the MCP middleware, before framework validation/default expansion.
+# Direct Python calls still measure their bound arguments in wire_tool.
+_wire_caller: ContextVar[tuple[str, dict] | None] = ContextVar("g6_wire_caller", default=None)
 
 
 def _blocked(code: str, message: str, next_action: str = "", **extra: Any) -> dict[str, Any]:
@@ -126,6 +131,9 @@ def wire_tool(handler):
 
     def inbound(args, kwargs):
         bound = signature.bind(*args, **kwargs)
+        caller = _wire_caller.get()
+        if caller is not None and caller[0] == handler.__name__:
+            return wire_boundary(caller[1])
         return wire_boundary({key: value for key, value in bound.arguments.items() if key != "ctx"})
 
     def handler_refusal(exc):

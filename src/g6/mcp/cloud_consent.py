@@ -22,6 +22,12 @@ from g6.mcp.consent import request_consent
 _PROVIDER = policy.PROVIDER_ID
 _PUBLIC = object()
 _INSIDE: contextvars.ContextVar[bool] = contextvars.ContextVar('g6_tool_body', default=False)
+
+
+class MiddlewareFailure(Exception):
+    """An internal consent failure, distinct from framework argument validation."""
+
+
 #: What to record once this call's reply reaches the client (``g6.mcp.repair.observed``), kept by the call's middleware.
 _DELIVERY: contextvars.ContextVar[list | None] = contextvars.ContextVar('g6_reply_delivery', default=None)
 
@@ -415,6 +421,25 @@ def install(server) -> None:
 
     class ConsentEgress(Middleware):
         async def on_call_tool(self, context, call_next):
+            downstream_failed = False
+
+            async def downstream(context):
+                nonlocal downstream_failed
+                try:
+                    return await call_next(context)
+                except BaseException:
+                    downstream_failed = True
+                    raise
+
+            try:
+                return await self._call_tool(context, downstream)
+            except Exception:
+                if downstream_failed:
+                    raise
+                # Do not retain client details, exception text or attached data.
+                raise MiddlewareFailure("consent middleware failed") from None
+
+        async def _call_tool(self, context, call_next):
             from g6.mcp.consent_transport import call_body, install as install_transport, prepare
             from g6.mcp.repair import Record
             ctx = context.fastmcp_context

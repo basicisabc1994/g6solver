@@ -28,9 +28,12 @@ def install(server) -> None:
     """
     if getattr(server, "_g6_wire_tools", False):
         return
-    from g6.metaharness.surface import wire_boundary, wire_tool
+    from g6.metaharness.surface import _blocked, _wire_caller, wire_boundary, wire_tool
+    from g6.metaharness.schema import WORKFLOW_INVALID
     from fastmcp.server.middleware import Middleware
     from fastmcp.tools.tool import ToolResult
+    from fastmcp.exceptions import ToolError
+    from pydantic import ValidationError
     from g6.mcp.consent_transport import install as install_transport, refusal_content, _request_key, prepare
 
     class OutputSchema(Middleware):
@@ -57,7 +60,28 @@ def install(server) -> None:
                         # minted ids and counts. No producer or input is disclosed.
                         prepare(session, context.fastmcp_context.request_context.request_id, result, ())
                     return result
-                result = await call_next(context)
+                token = _wire_caller.set((context.message.name, deepcopy(context.message.arguments or {})))
+                try:
+                    result = await call_next(context)
+                finally:
+                    _wire_caller.reset(token)
+            except Exception as exc:
+                # Under-cap argument validation remains FastMCP's error. Consent
+                # wraps its own failures, including validation-shaped exceptions,
+                # so none of its internal errors can take this branch.
+                if isinstance(exc, ValidationError) or (
+                        isinstance(exc, ToolError) and isinstance(exc.__cause__, ValidationError)):
+                    if supported:
+                        session._g6_output_schemas.pop(key, None)
+                    raise
+                refused = _blocked(WORKFLOW_INVALID, "the tool middleware failed; exception detail withheld",
+                                   "Retry the request after restoring the client and consent state.")
+                measured = wire_boundary(refused)
+                if measured is not None:
+                    refused = measured
+                result = ToolResult(structured_content=refusal_content(refused, tool.output_schema))
+                if supported:
+                    prepare(session, context.fastmcp_context.request_context.request_id, result, ())
             except BaseException:
                 if supported:
                     session._g6_output_schemas.pop(key, None)
