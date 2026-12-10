@@ -250,21 +250,18 @@ def test_fresh_server_loads_legacy_generation_zero_then_saves_one(monkeypatch, s
 @pytest.mark.parametrize("generation", [1, 2])
 def test_legacy_generation_zero_cannot_replace_higher_live_state(monkeypatch, setup, tmp_path, operation, generation):
     """Treating an absent generation as an unconditional import would permit rollback."""
+    # LEAD NOTE 2026-12-10 (expose fu3 GREEN): reach generation 1/2 through the product (save, then revalidate's autosave) instead of rewriting content at a confirmed generation, which fu3 repair 1 rightly refuses; then write the legacy file.
     server, original, _ = setup
     path = state(monkeypatch, server, tmp_path)
-    legacy_file(path)
-    legacy = path.read_bytes()
-    # Restore the confirmed generation before making a newer durable publication.
-    data = json.loads(legacy)
-    data["generation"] = 1
-    path.write_text(json.dumps(data), encoding="utf-8")
     if generation == 2:
         reply = call(monkeypatch, server, "revalidate", {"entry_id": original["entry_id"], "budget": 20})
         assert reply["new_entry"], reply
+    assert json.loads(path.read_bytes())["generation"] == generation
     live = server._library
     before = deepcopy(live.to_state(server._domains))
     tokens, revision = dict(live._saved_generations), live._generation
-    path.write_bytes(legacy)
+    legacy_file(path)
+    legacy = path.read_bytes()
     args = {"load_state": {"path": str(path)}, "leaderboard": {},
             "tighten_abstraction": {"entry_id": original["entry_id"], "budget": 20}}[operation]
 
