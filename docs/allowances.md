@@ -123,6 +123,9 @@ Without installation evidence, a live G6 wrapper is an unmanaged G6 status line:
 that cannot safely migrate (including an interrupted old journal or ambiguous receipts). Check access to the
 settings directory and inspect `G6_HOME/setup/statusline` by hand before retrying. The old evidence is kept.
 
+`G6_E_STATUSLINE_BUSY` means another operation holds the status-line lock. Wait for it to finish, then retry once.
+Contention leaves settings and installation evidence unchanged; it is never an I/O or unknown-state diagnosis.
+
 `G6_E_STATUSLINE_IO` reports an operating-system error during installation, rollback, removal or recovery,
 including evidence writes, staging creation, write/flush/sync, replacement and cleanup. Check access to the settings
 directory and inspect the status-line records in `G6_HOME/setup/statusline` by hand before retrying. Raw OS error
@@ -132,7 +135,8 @@ directories and backups relative to a named root: `~`, `$CLAUDE_CONFIG_DIR` or `
 without a drive, share or absolute prefix. These names preserve manual recovery guidance without disclosing an
 absolute path containing the person's name.
 
-A refusal before any write says "nothing was changed". Only an OS error, a partial removal or recovery, or a failed
+A refusal before any write says "nothing was changed" and names the cause: settings changed since read,
+statusLine is not managed by G6, or the directory was replaced. Only an OS error, a partial removal or recovery, or a failed
 rollback reports the state as unknown, since an earlier step may already have changed settings or evidence.
 A successfully rolled-back installation says nothing was installed. Identity checks still precede every write.
 
@@ -144,14 +148,24 @@ Foreign identities and concurrently retired foreign evidence are ignored, includ
 Old spelling receipts migrate only when their spelling key and directory match; ambiguous matching evidence refuses.
 Legacy Windows spelling keys use the normalized path even when the receipt stores mixed case. Migration remains
 under the directory identity lock and resumes after interruption while retiring the old receipt, backup and epoch.
-Every write and retirement step rechecks the locked identity immediately before mutation, including journal writes,
+The builder captures directory identity before reading settings and rechecks it under the lock before beginning
+installation. Every write and retirement step rechecks the locked identity immediately before mutation, including journal writes,
 staging writes, flush/sync, final replacement and cleanup. Staging streams have no pending buffer to flush on refusal.
-A replaced or now unknown directory aborts with
+A replaced directory or unreadable directory identity aborts with a specific explanation and
 `G6_E_STATUSLINE_DIRECTORY_CHANGED`, preserving the other directory's journal. Inspect the settings directory and
 `G6_HOME/setup/statusline` by hand before retrying. The documented final compare/replace user-save gap remains.
 Settings and evidence use exact JSON number tokens. Canonical comparison preserves integer/float/boolean distinctions
 without binary float rounding, and untouched numbers retain their original spelling when rewritten. Nonstandard
 NaN and Infinity values refuse with `G6_E_STATUSLINE_CHANGED` when encountered in settings; writers never emit them.
+Numeric normalization accepts exponents with at most six significant decimal digits, after stripping leading zeros.
+Larger exponents refuse arithmetic comparison with `G6_E_STATUSLINE_UNMANAGED`; their values are never computed.
+Identical opaque number tokens still compare equal, including within reordered objects, so an unchanged owned entry
+can always be removed. Unrelated number tokens are preserved without ownership comparison.
+
+All settings staging is under `$G6_HOME/tmp/statusline`, outside the Claude configuration directory. Installation
+and removal each use one atomic replace into settings.json. A G6 home whose temporary directory resolves inside
+the Claude configuration directory refuses staging. If the two directories are on different filesystems and atomic
+replacement is unavailable, the operation refuses with `G6_E_STATUSLINE_IO`; it does not fall back to copying.
 
 The wrapper starts the original command first and hands it the original stdin bytes exactly once. The command keeps
 the caller's own stdout and stderr, so its bytes arrive as it writes them, and its exit code is the wrapper's. Every

@@ -744,6 +744,8 @@ LAYERS: dict[str, tuple[str, ...]] = {
     "G6_E_SENSITIVE_COMPONENT_DENIED": ("person", "_agentic agents core mcp",
         "This op is sensitive. The person decides whether to allow it themselves. Tell the person and stop."),
     "G6_E_SOURCE_INSTRUCTIONS": ("none", "bundles"),
+    "G6_E_STATUSLINE_BUSY": ("retry", "cli",
+        "Wait for the other status-line operation to finish, then retry once."),
     "G6_E_STATUSLINE_CHANGED": ("person", "cli",
         "Edit statusLine in the settings path named by the refusal by hand."),
     "G6_E_STATUSLINE_DIRECTORY_CHANGED": ("person", "cli",

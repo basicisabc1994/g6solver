@@ -2,13 +2,23 @@
 """One process lock per filesystem Claude settings directory, entirely in G6_HOME."""
 from contextlib import contextmanager
 from contextvars import ContextVar
+import errno
 import hashlib
 import os
 
 
 IDENTITY_ERROR = "G6_E_STATUSLINE_IDENTITY"
 DIRECTORY_CHANGED = "G6_E_STATUSLINE_DIRECTORY_CHANGED"
+BUSY = "G6_E_STATUSLINE_BUSY"
 _held_directory = ContextVar("statusline_directory", default=None)
+
+
+class _LockBusy(ValueError):
+    """Contention is retryable, even when the OS reports it as a sharing error."""
+
+    def __init__(self):
+        super().__init__(f"{BUSY}: the status-line installer lock is busy; wait for the other operation "
+                         "to finish, then retry.")
 
 
 def _directory_identity(directory):
@@ -115,19 +125,27 @@ def identity_key(identity):
     return hashlib.sha256(f"directory:{device}:{inode}".encode("ascii")).hexdigest()
 
 
+def directory_replaced(target):
+    return ValueError(f"{DIRECTORY_CHANGED}: the settings directory was replaced; "
+                      f"G6 stopped writing. {identity_operator_step(target)}")
+
+
 def check_directory():
     """Every mutation stays bound to the directory for which the lock was taken."""
     held = _held_directory.get()
     if held is not None:
         target, identity, failed = held
+        if failed:
+            raise failed
         try:
-            same = not failed and directory_identity(target) == identity
+            same = directory_identity(target) == identity
         except ValueError:
-            same = False
+            held[2] = ValueError(f"{DIRECTORY_CHANGED}: the settings directory identity cannot be read; "
+                                 f"G6 stopped writing. {identity_operator_step(target)}")
+            raise held[2] from None
         if not same:
-            held[2] = True
-            raise ValueError(f"{DIRECTORY_CHANGED}: the locked settings directory changed or is now unknown; "
-                             f"G6 stopped writing. {identity_operator_step(target)}")
+            held[2] = directory_replaced(target)
+            raise held[2]
 
 
 def bound_identity(target):
@@ -161,6 +179,11 @@ def settings_lock(target):
         try:
             fd = os.open(path, flags | os.O_TEMPORARY, 0o600)
         except OSError as exc:
+            # CRT os.open may expose a sharing violation as EACCES without a
+            # winerror. An existing exclusive lock name is still contention.
+            if (isinstance(exc, FileExistsError) or getattr(exc, "winerror", None) in (32, 33, 80, 183)
+                    or (exc.errno == errno.EACCES and path.exists())):
+                raise _LockBusy() from None
             raise ValueError("the status-line installer lock is busy or unavailable") from exc
     else:
         import fcntl
@@ -175,6 +198,8 @@ def settings_lock(target):
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError as exc:
             os.close(fd)
+            if exc.errno in (errno.EACCES, errno.EAGAIN):
+                raise _LockBusy() from None
             raise ValueError("another status-line installer owns this settings directory") from exc
     token = _held_directory.set([target, identity, False])
     try:

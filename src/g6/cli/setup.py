@@ -227,12 +227,26 @@ def _statusline_mutate(action, *args, **kwargs):
     return result
 
 
+def _statusline_temp():
+    from g6.core.storage import state_path
+
+    directory = state_path("tmp", "statusline")
+    if directory.resolve().is_relative_to(_claude_settings().parent.resolve()):
+        raise ValueError("G6_E_STATUSLINE_UNMANAGED: G6's temporary directory is inside the Claude settings "
+                         "directory; choose a separate G6_HOME before retrying")
+    return directory
+
+
 def _write_bytes(target, data, *, expected=None, staging=None) -> None:
     import tempfile
 
+    stage_dir = _statusline_temp()
+    if staging is not None and staging.parent != stage_dir:
+        raise ValueError("the status-line staging directory is not G6's temporary directory")
     _statusline_mutate(target.parent.mkdir, parents=True, exist_ok=True)
+    _statusline_mutate(stage_dir.mkdir, parents=True, exist_ok=True)
     if staging is None:
-        fd, name = _statusline_mutate(tempfile.mkstemp, dir=target.parent, prefix=".g6-settings-")
+        fd, name = _statusline_mutate(tempfile.mkstemp, dir=stage_dir, prefix=".g6-settings-")
     else:
         name = staging
         fd = _statusline_mutate(os.open, name,
@@ -253,7 +267,7 @@ def _write_bytes(target, data, *, expected=None, staging=None) -> None:
             current = _read(target)
             if (current is None or _bytes_digest(current[2]) != _bytes_digest(expected[2])
                     or current[:2] != expected[:2] or current[3] != expected[3]):
-                raise ValueError("settings changed before replacement; G6 aborted without overwriting them")
+                raise _statusline_changed(target)
         _statusline_mutate(os.replace, name, target)
     finally:
         if os.path.exists(name):
@@ -268,6 +282,10 @@ class _JsonNumber:
 
     def __str__(self):
         return self.token
+
+
+class _UnmanagedNumber(ValueError):
+    """An exact token can be retained without authorizing unbounded arithmetic."""
 
 
 def _json_loads(data):
@@ -292,6 +310,9 @@ def _json_text(value, *, canonical=False, level=0):
         floating = any(c in value.token for c in ".eE")
         sign = "-" if value.token.startswith("-") else ""
         mantissa, *power = re.split("[eE]", value.token.lstrip("-"))
+        if power and len(power[0].lstrip("+-0")) > 6:
+            raise _UnmanagedNumber("G6_E_STATUSLINE_UNMANAGED: number exponent is not managed by G6; "
+                                   "numeric comparison exceeds the supported bound")
         whole, _, fraction = mantissa.partition(".")
         digits = (whole + fraction).lstrip("0")
         if not digits:
@@ -299,7 +320,10 @@ def _json_text(value, *, canonical=False, level=0):
         if not floating:
             return str(value)
         trimmed = digits.rstrip("0")
-        exponent = int(power[0]) if power else 0
+        exponent = 0
+        if power:
+            exponent = int(("-" if power[0].startswith("-") else "")
+                           + (power[0].lstrip("+-").lstrip("0") or "0"))
         exponent += len(digits) - len(trimmed) - len(fraction)
         return sign + trimmed + ".0e" + str(exponent)
     if isinstance(value, float) and canonical:
@@ -329,8 +353,18 @@ def _canonical_json(value):
 
 
 def _json_same(left, right):
+    # Compare containers by their actual members so key order cannot force an
+    # unchanged opaque number through arithmetic. Types remain significant.
+    if isinstance(left, dict) and isinstance(right, dict):
+        return left.keys() == right.keys() and all(_json_same(left[k], right[k]) for k in left)
+    if isinstance(left, (list, tuple)) and isinstance(right, (list, tuple)):
+        return len(left) == len(right) and all(_json_same(a, b) for a, b in zip(left, right))
+    if isinstance(left, _JsonNumber) and isinstance(right, _JsonNumber) and left.token == right.token:
+        return True
     try:
         return _canonical_json(left) == _canonical_json(right)
+    except _UnmanagedNumber:
+        raise
     except ValueError:
         return False
 
@@ -409,13 +443,13 @@ def _statusline_begin(target, **fields):
 
 
 def _statusline_stage(target, entry):
-    """Only a journal-named direct child can be cleaned up or used for replacement."""
+    """Only a journal-named child of G6's own temp can be used for replacement."""
     import re
 
     name = entry.get("staging")
     if not isinstance(name, str) or not re.fullmatch(r"\.g6-settings-[0-9a-f]{32}", name):
         raise ValueError("the status-line staging name is invalid")
-    return target.parent / name
+    return _statusline_temp() / name
 
 
 def _statusline_data(entry, field):
@@ -552,6 +586,10 @@ STATUSLINE_IO = "G6_E_STATUSLINE_IO"
 
 
 def _statusline_io_error(why):
+    from g6.cli._statusline_lock import _LockBusy
+
+    if isinstance(why, _LockBusy):
+        return False
     return (isinstance(why, OSError) or isinstance(why.__cause__, OSError)
             or (isinstance(why, _LeftAlone) and isinstance(why.__context__, OSError)))
 
@@ -586,7 +624,7 @@ def _statusline_backup_note(target):
 
 
 def _statusline_changed(target):
-    return ValueError(f"{STATUSLINE_CHANGED}: statusLine changed or the installed statusLine is unknown; "
+    return ValueError(f"{STATUSLINE_CHANGED}: settings changed since read or statusLine no longer matches G6's receipt; "
                       f"G6 kept the settings, receipts and journal. {_statusline_operator_step(target)}")
 
 
@@ -596,7 +634,7 @@ def _statusline_check_unmanaged(target):
     status = current.get("statusLine", {}) if isinstance(current, dict) else {}
     if "g6._allowance.statusline" in str(status):
         raise ValueError(f"{STATUSLINE_UNMANAGED}: unmanaged G6 status line; {STATUSLINE_CHANGED}: "
-                         f"the installed statusLine is unknown. {_statusline_operator_step(target)}")
+                         f"the installed statusLine is not managed by G6. {_statusline_operator_step(target)}")
 
 
 def _statusline_config(target, seen):
@@ -887,10 +925,11 @@ def recover_statusline(say: Say) -> bool:
 def statusline(args, ask: Ask, say: Say) -> None:
     """Build outside the lock, then compare the starting generation before any write."""
     from g6._allowance.statusline import preview
-    from g6.cli._statusline_lock import display_path, settings_lock
+    from g6.cli._statusline_lock import directory_identity, directory_replaced, display_path, settings_lock
     from g6.core.storage import state_path
 
     target = _claude_settings()
+    progress = [False]
     if not recover_statusline(say):
         return
     try:
@@ -898,6 +937,7 @@ def statusline(args, ask: Ask, say: Say) -> None:
             if args.statusline:
                 say("Status line: not installed; no statusLine command exists to wrap.")
             return
+        identity = directory_identity(target)
         generation = _statusline_generation(target)
         seen = _read(target)
         config = _json_loads(seen[2].decode("utf-8-sig")) if seen else None
@@ -911,6 +951,8 @@ def statusline(args, ask: Ask, say: Say) -> None:
         if "g6._allowance.statusline" in status["command"]:
             try:
                 with settings_lock(target):
+                    if directory_identity(target) != identity:
+                        raise directory_replaced(target)
                     if generation != _statusline_generation(target):
                         raise ValueError("a newer installer generation exists; nothing was written")
                     _statusline_receipt(target)
@@ -946,11 +988,13 @@ def statusline(args, ask: Ask, say: Say) -> None:
                        invocation_shell=args.statusline_invocation_shell or ("cmd" if windows else "sh"))
         command = _json_loads(made["settings_line"])["statusLine"]["command"]
         changed = {**config, "statusLine": {**status, "command": command}}
-        with settings_lock(target):
+        with _statusline_attempt(progress), settings_lock(target):
+            if directory_identity(target) != identity:
+                raise directory_replaced(target)
             if generation != _statusline_generation(target):
                 raise ValueError("a newer installer generation exists; nothing was written")
             if _read(target) != seen:
-                raise ValueError("settings changed during build; nothing was written")
+                raise _statusline_changed(target)
             backup, _ = _statusline_files(target)
             record, settings = _statusline_record(target)
             entry = _statusline_begin(target, operation="install", state="prepared",
@@ -986,7 +1030,8 @@ def statusline(args, ask: Ask, say: Say) -> None:
                     return
                 raise
     except (_LeftAlone, ValueError, OSError, KeyError, TypeError) as why:
-        say(f"Status line: nothing was installed ({_statusline_failure(why)}).")
+        preserved = "nothing was changed; " if not progress[0] and not _statusline_io_error(why) else ""
+        say(f"Status line: {preserved}nothing was installed ({_statusline_failure(why)}).")
         return
     say(f"Status line: G6's observer now wraps your status line in {display_path(target)} "
         f"(profile {profile}). {made['support']} "
