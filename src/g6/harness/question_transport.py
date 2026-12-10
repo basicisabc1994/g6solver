@@ -181,6 +181,9 @@ def owned_by(artifact, ledger: Path, owner):
     in the primary thereafter. Rollback preserves legacy bytes, including no id.
     """
     ledger = Path(ledger)
+    if artifact == "state_ledger":
+        # Resolve a published state file's mirror key without rereading evidence.
+        return ledger.with_name(ledger.name.removesuffix(".state")).resolve()
     paths = {kind: ledger.with_name(ledger.name + suffix) for kind, suffix in
              (("state", ".state"), ("backup", ".restore"),
               ("marker", ".restore.state"), ("intent", ".intent"))}
@@ -589,7 +592,7 @@ def _atomic_slot_file(path: Path, data: bytes) -> None:
             raise OSError("incomplete question ledger copy")
         temporary.replace(path)
         if path.name.endswith(".state"):
-            ledger = path.with_name(path.name.removesuffix(".state")).resolve()
+            ledger = owned_by("state_ledger", path, None)
             if (live := _LIVE_STATES.get(ledger)) is not None:
                 # The replace published these bytes even if its verification
                 # read is transiently unavailable. Mirror only actual writes.
