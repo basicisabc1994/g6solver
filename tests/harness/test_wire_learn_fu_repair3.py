@@ -212,51 +212,31 @@ def test_filesystem_existing_entry_refuses_and_rolls_back_replay(world, monkeypa
     assert {p.name: p.read_bytes() for p in bench._literal_path(root).iterdir()} == snapshot
 
 
-@pytest.mark.skipif(os.name != "nt", reason="Windows extended absolute path materialization")
-@pytest.mark.parametrize("name", ["aux.py", "pkg/con.py", "nul.txt", "COM\u00b9.py", "LPT0", "tail. "])
-def test_windows_device_stems_are_ordinary_extended_path_files(world, monkeypatch, name):
-    wf, mid, standard = world
-    tree = {"policy.py": fu2.BASE, name: b"X = 1\n"}
-    monkeypatch.setattr(coding, "frozen", lambda *args: {**standard, "permissions": {"files": [name]}})
-    # LEAD NOTE 2026-12-09 (wlearn-fu repair 3 step 3, rule 4a): this machine's filesystem decides at run time. The
-    # name is either grantable and identical through the ordinary path (the branch below the refusal), or refused
-    # before the person is asked (the consent double is never called), with no grant recorded and nothing run.
-    asked = []
-    try:
-        grant = api.allow_execution(wf, "project", lambda lines: asked.append(lines) or "Ada", mission_id=mid,
-                                    files={name: "X = 1\n"})
-    except ValueError as exc:
-        assert str(exc).startswith(CHANGED), exc
-        assert asked == [] and _grants(wf) == []
-        ran = fu2._observe(monkeypatch)
-        result = cl._replay(wf, standard, fu2.r1.PROBE, {name: "X = 1\n"})
-        assert result["executed"] is False and ran == []
-        return
-    assert grant["digest"] == fu2._expected(tree)
-    assert len(asked) == 1
-    real_open = builtins.open
-    writes = []
+# LEAD NOTE 2026-12-10 (wlearn step 5): device stems are refused lexically.
+@pytest.mark.parametrize("name", ["nul.txt", "LPT0", "aux.py", "pkg/con.py", "COM\u00b9.py",
+                                  "nul.txt.", "LPT0 ", "pkg/con.py.", "aux.py "])
+def test_windows_device_stems_refused_before_probe_or_consent(tmp_path, monkeypatch, name):
+    wf = api.bind(db_dir=tmp_path / "workforce")
+    before = _grants(wf)
+    real_open, real_os_open = builtins.open, os.open
 
-    def open_file(path, mode="r", *args, **kwargs):
-        if "x" in mode or "w" in mode:
-            writes.append((os.fspath(path), mode))
-        return real_open(path, mode, *args, **kwargs)
+    def guarded(delegate):
+        def opening(path, *args, **kwargs):
+            if not isinstance(path, int):
+                for part in Path(path).parts:
+                    if part.rstrip(" .").split(".")[0].upper() in {"NUL", "LPT0", "AUX", "CON", "COM\u00b9"}:
+                        pytest.fail("a reserved device path was opened")
+            return delegate(path, *args, **kwargs)
+        return opening
 
-    monkeypatch.setattr(builtins, "open", open_file)
-    seen = []
-
-    def observe(copy, *args, **kwargs):
-        literal = Path("\\\\?\\" + os.fspath(copy))
-        seen.append({p.relative_to(literal).as_posix(): p.read_bytes() for p in literal.rglob("*") if p.is_file()})
-        _assert_identical_through_ordinary_path(copy, tree)  # LEAD NOTE 2026-12-09 (rule 4a)
-        return [True], {"execution_id": "literal-device-stem"}
-
-    monkeypatch.setattr(cl.patch_checks, "_observe", observe)
-    result = cl._replay(wf, standard, fu2.r1.PROBE, {name: "X = 1\n"})
-    assert result["executed"] is True, result
-    assert seen == [tree]
-    assert len(writes) == 2
-    assert all(path.startswith("\\\\?\\") and mode == "xb" for path, mode in writes)
+    monkeypatch.setattr(builtins, "open", guarded(real_open))
+    monkeypatch.setattr(os, "open", guarded(real_os_open))
+    monkeypatch.setattr(bench, "_probe_tree", lambda *args: pytest.fail("a device path reached the probe"))
+    monkeypatch.setattr(cl.patch_checks, "_observe", lambda *args, **kwargs: pytest.fail("a device patch ran"))
+    with pytest.raises(ValueError, match="^" + CHANGED):
+        api.allow_execution(wf, "project", lambda lines: pytest.fail("a device patch reached consent"),
+                            mission_id="absent", files={name: "X = 1\n"})
+    assert _grants(wf) == before
 
 
 def _committed(root, tree):

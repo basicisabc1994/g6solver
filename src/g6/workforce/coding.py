@@ -12,12 +12,14 @@ import difflib
 import fnmatch
 import hashlib
 import json
+import os
 import re
 import shutil
 import tempfile
 import time
 import uuid
 from dataclasses import asdict, replace
+from contextvars import ContextVar
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -241,17 +243,38 @@ def retry_stop(*, attempts: int, limit: int, score: float, failure: bool,
     return ""
 
 
+_SCOPE_SOURCE: ContextVar[tuple | None] = ContextVar("workforce_scope_source", default=None)
+
+
+def _scope_key(standard: dict) -> tuple:
+    return (standard.get("snapshot"), standard.get("baseline_revision"), standard.get("baseline_digest"),
+            tuple(standard.get("permissions", {}).get("files", ())))
+
+
 def frozen(wf, mission_id: str) -> dict:
-    return wf.missions.acceptance(mission_id).metadata.get("coding") or {}
+    standard = wf.missions.acceptance(mission_id).metadata.get("coding") or {}
+    _SCOPE_SOURCE.set(None)
+    if standard.get("snapshot"):
+        try:
+            source = bench._repo(standard["snapshot"], wf.venture_id)
+        except (OSError, ValueError):
+            source = None  # Reading the frozen contract itself does not require a live snapshot.
+        if source is not None:
+            _SCOPE_SOURCE.set((_scope_key(standard), source))
+    return standard
 
 
 def snapshot_problem(standard: dict, venture: str) -> str:
     """Current snapshot bytes must still be the accepted bytes at every execution boundary."""
+    _SCOPE_SOURCE.set(None)
     if not standard:
         return ""
     try:
         snapshot = bench._repo(standard.get("snapshot"), venture)
         if snapshot is not None and bench._digest(snapshot) == standard.get("baseline_digest"):
+            # Runtime producers check snapshot integrity immediately before check_submission. Carry
+            # its location in this context, never in the frozen contract or across concurrent requests.
+            _SCOPE_SOURCE.set((_scope_key(standard), snapshot))
             return ""
     except (OSError, ValueError):
         pass
@@ -736,6 +759,7 @@ def _refuse_links(source: Path) -> None:
     found = _link_in(source)
     if found:
         raise ValueError(LINKED_REFUSAL.format(path=found))
+    bench._refuse_committed_caches(source)
 
 
 def _snapshot(source: Path, target: Path, *, patterns: tuple[str, ...] = _NOT_COPIED,
@@ -762,19 +786,52 @@ def content_digest(source: Path) -> str:
                                   for part in path.relative_to(source).parts for pattern in _NOT_COPIED))
 
 
-def _check_frozen_scope(standard: dict, files, message: str) -> None:
-    """Require exact scope names; alias folding selects a refusal code, never grants permission."""
+def _check_frozen_scope(standard: dict, files, message: str, *, source: Path | None = None) -> None:
+    """Require exact scope names; only the filesystem's file identities select the alias refusal."""
     allowed = set(standard["permissions"]["files"])
     outside = set(files) - allowed
     if not outside:
         return
+    bound = _SCOPE_SOURCE.get()
+    if source is None and standard.get("snapshot") and bound and bound[0] == _scope_key(standard):
+        source = bound[1]
 
-    def alias_key(name):
-        return tuple(part.split(":", 1)[0].rstrip(" .").casefold() for part in name.replace("\\", "/").split("/"))
+    def aliases(root):
+        identities = set()
+        for name in allowed:
+            bench._inside(name)
+            with open(root / name, "rb") as stream:
+                info = os.fstat(stream.fileno())
+                identities.add((info.st_dev, info.st_ino))
+        for name in outside:
+            bench._inside(name)
+            try:
+                with open(root / name, "rb") as stream:
+                    info = os.fstat(stream.fileno())
+            except OSError:
+                continue
+            if (info.st_dev, info.st_ino) in identities:
+                return True
+        return False
 
-    aliases = {alias_key(name) for name in allowed}
-    code = ("G6_E_WORKFORCE_PROBE_CONTENT_CHANGED" if any(alias_key(name) in aliases for name in outside)
-            else "G6_E_INPUT_VALIDATION")
+    try:
+        if source is not None:
+            alias = aliases(source)
+        elif standard.get("snapshot"):
+            alias = False  # A frozen contract without its bound source cannot establish an alias.
+        else:
+            # The producer interface carries scope names, not a repository handle. Ask the local
+            # filesystem in an isolated scope-only namespace; never infer aliases by Unicode folding.
+            # No candidate is created here and neither answer can authorize a patch.
+            with tempfile.TemporaryDirectory(prefix="g6_scope_identity_") as directory:
+                root = Path(directory)
+                for name in allowed:
+                    bench._inside(name)
+                bench._materialize(root, ((name, b"") for name in sorted(allowed)))
+                alias = aliases(root)
+    except (OSError, ValueError):
+        alias = False  # An identity that cannot be established never earns the alias code.
+    code = "G6_E_WORKFORCE_PROBE_CONTENT_CHANGED" if alias else "G6_E_INPUT_VALIDATION"
     raise ValueError(f"{code}: {message}")
 
 
@@ -784,6 +841,8 @@ def execution_terms(wf, repo: str, *, mission_id: str | None = None, files: dict
     would refuse (missing, with a link, uncommitted changes) is refused here too. For an existing mission and explicit
     patch, bind its base HEAD to the exact frozen snapshot plus patch tree, including constructed checks.
     The in-memory ``_tree`` is retained for the recorder's probe; it is never persisted in grant evidence."""
+    # A device spelling must never reach even the frozen-snapshot lookup or the probe.
+    checked = bench._files(files) if files is not None else None
     if mission_id is not None:
         mission = wf.missions.get(mission_id)
         standard = frozen(wf, mission_id)
@@ -793,9 +852,9 @@ def execution_terms(wf, repo: str, *, mission_id: str | None = None, files: dict
         if source is None:
             raise ValueError(REFUSAL)
         _refuse_links(source)
-        checked = bench._files(files, repo=source)
+        checked = bench._files(checked, repo=source)
         _check_frozen_scope(standard, checked,
-                            "The execution grant patch must stay inside the mission's frozen scope.")
+                            "The execution grant patch must stay inside the mission's frozen scope.", source=source)
         captured = bench._replay_tree(source, {})
         if bench._tree_digest(captured.items()) != standard["baseline_digest"]:
             raise ValueError("G6_E_WORKFORCE_PROBE_CONTENT_CHANGED: The frozen snapshot changed; nothing was granted.")
