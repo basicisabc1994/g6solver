@@ -51,7 +51,10 @@ def mounted(monkeypatch, tmp_path):
         bad = typed_schema.validate(kind, data)
         assert not bad, (kind, bad)
         ident = hashlib.sha256(str(len(stored)).encode()).hexdigest()
-        stored.append(SimpleNamespace(kind=kind, data=data, event_id=ident))
+        # LEAD NOTE 2026-12-10 (w2b-p2-fu2, completion ruling 1): a stored stub record carries the task and run it
+        # was written for, so the cold decision is G6's own attributed record and its review_invoked link is still
+        # asserted; the unattributed no-link case is test_w2b_p2_fu2_repair2c.py::test_unattributed_cold_route_has_no_link.
+        stored.append(SimpleNamespace(kind=kind, data=data, event_id=ident, task=task, run=run))
         return typed_writer.WriteResult("written", event_id=ident, seq=len(stored) - 1)
 
     monkeypatch.setattr(typed_writer, "append_typed", append)

@@ -749,6 +749,7 @@
       "if confirmed is not None",
       "if observations",
       "if search",
+      "if assessment.get('mode_route') and getattr(active_review, 'mode_result', None) is None",
       "if library_block"
     ],
     "_reply": [

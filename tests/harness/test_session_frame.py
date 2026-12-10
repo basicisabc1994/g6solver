@@ -66,7 +66,13 @@ def capture(monkeypatch):
         return result
 
     monkeypatch.setattr(sf.typed_writer, "append_typed", append)
-    record = SimpleNamespace(project=J, events=lambda **kw: ())
+    # LEAD NOTE 2026-12-10 (w2b-p2-fu2, completion ruling 1): fu2 repair 2's C2/F1 link a cold decision only to G6's
+    # own read-back record. The stub reader now returns the written events with the boundary's task and run, so
+    # the positive link path stays tested; an unattributed record giving NO link is covered by
+    # tests/harness/test_w2b_p2_fu2_repair2c.py::test_unattributed_cold_route_has_no_link.
+    record = SimpleNamespace(project=J, events=lambda **kw: tuple(SimpleNamespace(
+        event_id=e.result.event_id, kind=e.kind, data=e.data, task=kw.get("task"), run=kw.get("run"))
+        for e in events))
     # R-D13: an explicit empty attachment declaration configures the fixture.
     frame = sf.Frame(EventBoundary(record, H, "c" * 32, J, "repair"), Path.cwd(), H, client="codex", attachments=())
     return frame, events

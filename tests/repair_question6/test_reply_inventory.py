@@ -63,6 +63,9 @@ def test_every_return_path_is_named_and_an_unnamed_branch_fails():
     root = Path(__file__).resolve().parents[2]
     # LEAD NOTE 2026-12-09 (w2b-p2, ruling 4): reply_paths.json names one more branch of review_reply.compact,
     # "if 'mode_route' in assessment" = compact reply with mode_route, only when a policy source is mounted.
+    # LEAD NOTE 2026-12-10 (w2b-p2-fu2, completion ruling 3): reply_paths.json names one more branch of
+    # patch_review._reply, "if assessment.get('mode_route') and getattr(active_review, 'mode_result', None) is None"
+    # = a mode_route reply with no mode result (the route warning when no invocation link was proven).
     inventory = json.loads(Path(__file__).with_name('reply_paths.json').read_text())
     for path, expected in inventory.items():
         only = ({'reviewed', 'bound'} if path.endswith('/behaviour.py') else
