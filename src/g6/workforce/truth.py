@@ -335,6 +335,9 @@ def _test_selection_error(nodeid: str) -> str:
     head, sep, tail = nodeid.partition("::")
     if (re.fullmatch(rf"{component}(?:/{component})*(?:::{name})*", nodeid) is not None
             and not any(part.endswith(".") for part in head.split("/"))):
+        if any(re.fullmatch(r"(?:con|prn|aux|nul|com[1-9]|lpt[1-9])", part.partition(".")[0], re.IGNORECASE)
+               for part in head.split("/")):
+            return prefix + "contain no Windows device-name path components."
         return ""
     # The grammar above remains the authority. Diagnose a rejected spelling
     # without normalizing it or consulting the disk, before any writer/runner.

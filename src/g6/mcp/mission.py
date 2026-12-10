@@ -405,11 +405,8 @@ def submit(mission_id: str, repo: str, *, claim: str = "", timeout_s: int = 300,
             terms = patch["terms"]
             if digest(repo_tests.snapshot(root)) != artifact:
                 raise ValueError(PATCH_CHANGED)
-            if lines:
-                api.allow_execution(wf, patch["repository"], _bound(lines, who),
-                                    reason="allowed in the client's dialog", mission_id=mission_id, files=patch["files"])
-            elif not coding.execution_allowed(wf, terms["repository"], terms["revision"], terms["digest"],
-                                              mission_id=mission_id):
+            if not lines and not coding.execution_allowed(wf, terms["repository"], terms["revision"], terms["digest"],
+                                                          mission_id=mission_id):
                 raise ValueError(LINES_CHANGED)
             if digest(repo_tests.snapshot(root)) != artifact:
                 raise ValueError(PATCH_CHANGED)
@@ -446,6 +443,11 @@ def submit(mission_id: str, repo: str, *, claim: str = "", timeout_s: int = 300,
         outcome = assessment.get("outcome")
         kept = {"outcome": outcome, "artifact_digest": reviewed.get("artifact_digest"), "held": outcome in HELD,
                 "reasons": [r.get("code") for r in assessment.get("reasons") or [] if isinstance(r, dict)]}
+        # Record consent only after freshness and review can no longer refuse it.
+        # Grant and submit the captured files, without reopening the working patch.
+        if patch is not None and lines:
+            api.allow_execution(wf, patch["repository"], _bound(lines, who),
+                                reason="allowed in the client's dialog", mission_id=mission_id, files=patch["files"])
         mission = _guarded(lambda: reply(_reviewed(wf, mission_id, api.submit_patch(wf, mission_id, files, review=kept)),
                                          control_id=mission_id))
         if mission["completion_state"] == "blocked-escalated":

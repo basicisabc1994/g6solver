@@ -1118,7 +1118,9 @@ def shape_problem(value: object, what: str) -> str:
     """Why ``value`` cannot name a path inside a repository, judged without reading the disk ("" when it can): text,
     with no control character anywhere (after ``::`` too), not empty, not shaped like an option, a pytest argument file
     (``@name``) or a git pathspec, not absolute, never above the folder it starts in."""
-    if what in {"test", "collected node"}:
+    # Pytest's collected ids are opaque evidence, not caller selections. Their
+    # parameter text never passes through the caller's closed grammar.
+    if what == "test":
         from g6.workforce.truth import _test_selection_error
 
         if problem := _test_selection_error(value):
