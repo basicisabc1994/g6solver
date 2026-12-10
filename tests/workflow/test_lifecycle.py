@@ -232,6 +232,13 @@ def test_expiry_keeps_session_events_exactly_while_their_run_body_stays(monkeypa
     if blocked == "body":
         assert files[index] == b"index" and files[usage] == b"accounting"
         assert reply["status"] == "nothing"
+        # LEAD NOTE (w4c fu5 ln4): positive proof that the run was listed and its body's removal refused: expiry
+        # names that run file, not the runs folder.
+        assert reply.get("unknown") == 1 and reply.get("warnings") == [{
+            "code": "G6_E_WORKFLOW_RECORD_UNREADABLE",
+            "message": "Part of expiry is unknown; the unreadable part was skipped.",
+            "next_step": "Check access to the workflow record and retry expiry.",
+            "part": {"name": "run file", "root": "workflow record", "path": f"tasks/{TASK}/runs/{body.name}"}}]
     else:
         assert reply["receipt"]["reason"] == "expired" and reply["receipt"]["removed"] == 3
 

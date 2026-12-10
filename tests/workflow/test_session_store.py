@@ -125,7 +125,7 @@ def test_closing_an_index_checks_off_before_creating_a_lock(monkeypatch):
 
 
 @pytest.fixture
-def session_lifetime(monkeypatch):
+def session_lifetime(monkeypatch, tmp_path):
     from g6.harness.workflow import lifecycle as lc
     from tests.workflow.kit import T0
     removed = []
@@ -161,6 +161,10 @@ def session_lifetime(monkeypatch):
         # members answer both.
         def iterdir(self):
             return [path]
+        # LEAD NOTE (w4c fu5 ln4): expiry probes the receipt lock by name with os.lstat (repair 2 correction);
+        # the folder is path-like and names the real folder it stands for.
+        def __fspath__(self):
+            return str(tmp_path)
     record = SimpleNamespace(root=Folder(), tasks=lambda: (TASK,))
     monkeypatch.setattr(lc, "_locked", lambda path: nullcontext())
     monkeypatch.setattr(lc, "_session_times", lambda record: {})
@@ -187,11 +191,16 @@ def test_expiry_does_not_keep_old_index_for_a_newer_task(session_lifetime):
     assert removed  # R-11: current task exists, index itself has expired
 
 
-def test_young_current_task_reservation_keeps_index(session_lifetime):
+def test_young_current_task_reservation_keeps_index(session_lifetime, monkeypatch):
     lc, record, state, removed, t0 = session_lifetime
+    # LEAD NOTE (w4c fu5 ln4): positive proof that the fixture's index was listed and reached its age check.
+    index_file, seen = next(iter(record.root.glob("*.json"))), []
+    real_stat = type(index_file).stat
+    monkeypatch.setattr(type(index_file), "stat", lambda self: seen.append(self.name) or real_stat(self))
     old_event = (t0 - timedelta(days=400)).strftime(lc.TIME_FORMAT)
     lc._expire_sessions(record, t0 + timedelta(days=100), {SESSION: [old_event]}, ({}, t0 + timedelta(seconds=1)))
     assert removed == []  # M36/M37: neither missing guard nor 18-day retention
+    assert seen == [SESSION + ".json"]
 
 
 def test_current_task_does_not_retain_index_at_the_period_boundary(session_lifetime):
@@ -530,15 +539,28 @@ def test_expiry_snapshot_tracks_whole_run_removal(session_lifetime, monkeypatch,
     monkeypatch.setattr(lc, "_prune", lambda *args: None)
     monkeypatch.setattr(lc, "receipts", lambda *args: ())
     monkeypatch.setattr(lc, "_receipt", lambda *args: {})
+    # LEAD NOTE (w4c fu5 ln4): positive proof that the fixture's index was listed and reached its age check, and
+    # that the run was listed and read.
+    index_file, seen = next(iter(record.root.glob("*.json"))), []
+    real_stat = type(index_file).stat
+    monkeypatch.setattr(type(index_file), "stat", lambda self: seen.append(self.name) or real_stat(self))
+    chains, run_chain = [], record.run_chain
+    monkeypatch.setattr(record, "run_chain", lambda *args: chains.append(args) or run_chain(*args))
     lc.expire(PROJECT, now=t0 + timedelta(days=181))
     assert (SESSION + ".json" in removed) is (not retained_run)
     assert ("run-file" in removed) is (not retained_run)
+    assert chains == [(TASK, "b" * 32)] and seen == [SESSION + ".json"]
 
 
-def test_expiry_defers_index_changed_since_snapshot(session_lifetime):
+def test_expiry_defers_index_changed_since_snapshot(session_lifetime, monkeypatch):
     lc, record, state, removed, t0 = session_lifetime
+    # LEAD NOTE (w4c fu5 ln4): positive proof that the fixture's index was listed and reached its age check.
+    index_file, seen = next(iter(record.root.glob("*.json"))), []
+    real_stat = type(index_file).stat
+    monkeypatch.setattr(type(index_file), "stat", lambda self: seen.append(self.name) or real_stat(self))
     lc._expire_sessions(record, t0 + timedelta(days=181), None, ({}, t0))
     assert removed == []
+    assert seen == [SESSION + ".json"]
 
 
 @pytest.mark.parametrize("usage", [None, {}, {"extra": 1}])
@@ -692,8 +714,8 @@ def deletion_disk(monkeypatch):
     monkeypatch.setattr(lc, "write_whole", replace)
     monkeypatch.setattr(lc, "_bound_chains", lambda *args: [])
     monkeypatch.setattr(lc, "_prune", lambda *args: None)
-    # LEAD NOTE (w4c fu5 ln3): expiry now passes warnings= and tasks= to this helper (repair 2).
-    monkeypatch.setattr(lc, "_expire_chain_files", lambda *args, **kwargs: 0)
+    # LEAD NOTE (w4c fu5 ln4): the _expire_chain_files double was dropped: with it removed every node still
+    # passes (the real helper also removes nothing here), so it was inert.
     # _replace is the existing removal-only rewrite primitive, including when collection is off.
     from g6.harness.workflow import _store
     monkeypatch.setattr(_store, "_replace", replace)
@@ -1043,8 +1065,10 @@ def test_busy_receipts_prevents_expiry_reads_and_removals(deletion_disk, monkeyp
     monkeypatch.setattr(d.lc, "_locked", busy)
     # LEAD NOTE (w4c fu5 ln3, rulings rows 5/7): the busy receipt lock makes the whole expiry pass unknown; it is
     # skipped, counted once and warned (repair 2).
+    # LEAD NOTE (w4c fu5 ln4): the warning names its part (repair 2 completion).
     assert d.lc.expire(PROJECT, now=d.now + timedelta(days=400)) == {
-        "status": "nothing", "removed": 0, "unknown": 1, "warnings": [EXPIRY_UNKNOWN]}
+        "status": "nothing", "removed": 0, "unknown": 1, "warnings": [{**EXPIRY_UNKNOWN, "part": {
+            "name": "receipts file", "root": "workflow record", "path": "receipts.jsonl"}}]}
     assert d.files == saved
     assert not any(row[0] == "read" for row in d.log)
 
@@ -1409,7 +1433,9 @@ def test_expiry_initial_file_errors_return_nothing(deletion_disk, monkeypatch, w
     saved = dict(d.files)
     # LEAD NOTE (w4c fu5 ln3, rulings rows 5/7): the unopenable record (or root) is unknown, not absent; it is
     # skipped, counted once and warned (repair 2).
-    assert d.lc.expire(PROJECT) == {"status": "nothing", "removed": 0, "unknown": 1, "warnings": [EXPIRY_UNKNOWN]}
+    # LEAD NOTE (w4c fu5 ln4): the warning names its part (repair 2 completion).
+    assert d.lc.expire(PROJECT) == {"status": "nothing", "removed": 0, "unknown": 1, "warnings": [{
+        **EXPIRY_UNKNOWN, "part": {"name": "record root", "root": "workflow record", "path": "."}}]}
     assert d.files == saved and not d.log
 
 

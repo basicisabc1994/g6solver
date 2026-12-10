@@ -254,6 +254,7 @@ def test_row10_dangling_state_stops_with_unknown_reason(record, monkeypatch):
     confirmation = confirmations_path(workspace)
     confirmation.parent.mkdir(parents=True, exist_ok=True)
     confirmation.write_text(json.dumps({"workflow_digest": "a" * 64}), encoding="utf-8")
+    versions_path(workspace).parent.mkdir(parents=True, exist_ok=True)
     versions_path(workspace).write_text(json.dumps([[0, "a" * 64]]), encoding="utf-8")
     with monkeypatch.context() as patch:
         dangling(patch, improvement._State().path)
@@ -464,3 +465,33 @@ def test_expiry_removal_skip_names_part(record, monkeypatch, kind):
     name = {"run": "run file", "annotations": "annotations file",
             "inspection": "inspection files"}[kind]
     assert_expiry_part(result["warnings"], name, path.relative_to(record.root).as_posix())
+
+
+def test_expiry_skips_receipts_when_a_real_acl_denies_the_lock(record):
+    """LEAD NOTE (w4c fu5 ln4, lead ruling 2026-12-10): the receipt-lock case of test_expiry_skip_names_part under a
+    real deny ACE on the test-owned lock file instead of a patched os.lstat; the ACE is always removed."""
+    if os.name != "nt":
+        pytest.skip("the deny ACE is set with icacls, which needs Windows")
+    import subprocess
+
+    run = started(record)
+    assert hook(record, run).seq == 0
+    lifecycle.export(PROJECT, now=T0)
+    lock = record.root / (policy.RECEIPTS + policy.LOCK)
+    assert lock.is_file()
+
+    def files():
+        return {path.relative_to(record.root).as_posix(): path.read_bytes()
+                for path in record.root.rglob("*") if path.is_file()}
+
+    # Not (R): it also denies READ_CONTROL, and under tmp_path's OWNER RIGHTS folder ACL icacls could not remove it.
+    before, user = files(), os.environ["USERNAME"]
+    try:
+        denied = subprocess.run(["icacls", str(lock), "/deny", f"{user}:(RA,REA,RD)"], capture_output=True, text=True)
+        assert denied.returncode == 0, denied.stdout + denied.stderr
+        result = lifecycle.expire(PROJECT, now=T0 + timedelta(days=400))
+    finally:
+        subprocess.run(["icacls", str(lock), "/remove:d", user], capture_output=True, text=True)
+    assert_expiry_part(result["warnings"], "receipts file", policy.RECEIPTS)
+    assert result["status"] == "nothing" and result["removed"] == 0
+    assert files() == before

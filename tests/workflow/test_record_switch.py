@@ -168,7 +168,7 @@ WRITERS = {
     ("lifecycle", "_delete_one"): "removal",        # the locks that hold a deletion's one scan and its receipt together
     # LEAD NOTE 2026-12-02 (ruling LC2-1): delete also removes the folder under the repository's pre-RV4-2 id
     # (rmtree); it adds no entry.
-    ("lifecycle", "delete"): "removal",
+    ("lifecycle", "_delete"): "removal",
     ("_store", "_replace_bytes"): "primitive",
     ("_store", "_atomic_state_bytes"): "primitive",   # LEAD NOTE (fu4): O_EXCL temp, fsync, one replace of the state
     ("_store", "Chain._ledger"): "read",
