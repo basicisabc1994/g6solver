@@ -155,6 +155,7 @@ class Publication:
     _structure_generation: int = 0
     _saved_generations: dict[str, int] = field(default_factory=dict)
     _saved_digests: dict[str, str] = field(default_factory=dict)
+    _initial_absent_paths: set[str] = field(default_factory=set)
     _loaded_from_disk: bool = False
     domains: dict[str, ConcreteDomain] = field(default_factory=dict)
     _disk_error: str | None = None
@@ -207,7 +208,8 @@ class Library:
             staged = Library(self.mu, self.kappa, self.k_permutations)
             for name in ("entries", "_counter", "_evals_per_domain", "invalid_specs",
                          "loaded_unverified", "_generation", "_structure_generation",
-                         "_saved_generations", "_saved_digests", "_loaded_from_disk", "domains", "_disk_error"):
+                         "_saved_generations", "_saved_digests", "_initial_absent_paths",
+                         "_loaded_from_disk", "domains", "_disk_error"):
                 setattr(staged, name, deepcopy(getattr(self, name)))
             return staged
 
@@ -222,20 +224,45 @@ class Library:
         return hashlib.sha256(json.dumps(state, sort_keys=True, separators=(",", ":"),
                                          allow_nan=False).encode("utf-8")).hexdigest()
 
+    def _has_library_evidence(self) -> bool:
+        return bool(self._generation or self._structure_generation or self.entries or self._counter
+                    or self._evals_per_domain or self.domains or self._saved_generations
+                    or self._saved_digests or self._loaded_from_disk or self._disk_error
+                    or self.invalid_specs or self.loaded_unverified)
+
+    def _initial_absence(self, path: str) -> bool:
+        """Remember a first-run authority until that path gains a durable record.
+
+        An empty export may precede the first autosave. Its receipt does not
+        turn that already observed absence into deletion of an existing file.
+        """
+        if os.path.exists(path):
+            return False
+        if (path in self._saved_generations or path in self._saved_digests
+                or self.entries or self._counter or self._evals_per_domain or self.domains
+                or self.invalid_specs or self.loaded_unverified or self._disk_error is not None):
+            raise SavedLibraryCorruptError("Saved library missing")
+        if path not in self._initial_absent_paths:
+            if self._has_library_evidence():
+                raise SavedLibraryCorruptError("Saved library missing")
+            self._initial_absent_paths = self._initial_absent_paths | {path}
+        return True
+
     def _check_saved_state(self, state: dict[str, Any], path: str) -> None:
         """A path's generation identifies exactly one immutable durable record."""
         generation = state.get("generation", 0)
         if type(generation) is not int or generation < 0:
             raise SavedLibraryCorruptError("invalid saved library generation")
-        # A first load may have established this exact record as an empty
-        # library. Only that unchanged baseline is reusable without content;
-        # losing content after a confirmed save (also on another path) is corrupt.
-        if ("library" not in state and self._saved_generations
-                and self._saved_digests.get(path) != self._state_digest(state)):
+        # A state record is itself evidence that a library existed, even when
+        # this facade has no durable token or in-session write yet.
+        if "library" not in state:
             raise SavedLibraryCorruptError("Saved library missing")
         known = self._saved_generations.get(path)
         if known is not None and generation < known:
-            raise SupersededEvidenceError("Saved library generation went backwards; restore the current state file.")
+            raise SupersededEvidenceError(
+                f"Saved library generation went backwards; the saved/export receipt for {os.path.basename(path)!r} "
+                f"requires generation {known} or newer. Restart the server to retire that in-session receipt "
+                "before intentionally loading an older copy.")
         if (generation == known and path in self._saved_digests
                 and self._state_digest(state) != self._saved_digests[path]):
             raise SavedLibraryCorruptError(
@@ -268,9 +295,7 @@ class Library:
         path = os.path.normcase(os.path.realpath(path))
         with self._lock:
             known = self._saved_generations.get(path)
-            if not os.path.exists(path):
-                if known is not None:
-                    raise ValueError("Saved evidence is missing; restore the state file before retrying.")
+            if self._initial_absence(path):
                 return False
             with open(path, encoding="utf-8") as fh:
                 state = _decode_json(fh.read())
@@ -290,6 +315,7 @@ class Library:
                 restored._publication,
                 _saved_generations=tokens,
                 _saved_digests=digests,
+                _initial_absent_paths=self._initial_absent_paths - {path},
                 _generation=max(self._generation + 1, restored._saved_generations[path]),
                 _structure_generation=self._structure_generation + 1)
             self.mu, self.kappa = restored.mu, restored.kappa
@@ -309,6 +335,8 @@ class Library:
         with self._lock:
             for _ in range(3):
                 try:
+                    if self._initial_absence(path):
+                        break
                     # Keep public load callbacks outside the server's locks,
                     # just as refresh does. Restore this exact atomic-file read.
                     with open(path, encoding="utf-8") as fh:
@@ -329,6 +357,7 @@ class Library:
                         self._publication if same else restored._publication,
                         _saved_generations=tokens,
                         _saved_digests={**self._saved_digests, **restored._saved_digests},
+                        _initial_absent_paths=self._initial_absent_paths - {path},
                         _generation=self._generation if same else max(self._generation + 1, restored._generation),
                         _structure_generation=(self._structure_generation if same
                                                else self._structure_generation + 1))
@@ -605,12 +634,14 @@ class Library:
                                 if committed:
                                     self._saved_digests[path] = self._state_digest(state)
                                     self._saved_generations[path] = generation
+                                    self._initial_absent_paths = self._initial_absent_paths - {path}
                         finally:
                             # Receipt faults still escape through save's disk reread.
                             if not os.path.exists(tmp):
                                 if committed:
                                     self._saved_digests.update({path: self._state_digest(state)})
                                     self._saved_generations.update({path: generation})
+                                    self._initial_absent_paths = self._initial_absent_paths - {path}
                 finally:
                     if os.path.exists(tmp):
                         os.unlink(tmp)
@@ -631,6 +662,8 @@ class Library:
         path = os.path.normcase(os.path.realpath(path))
         with _state_lock(path):
             def check():
+                if self._initial_absence(path):
+                    return
                 with open(path, encoding="utf-8") as fh:
                     state = _decode_json(fh.read())
                 self._check_saved_state(state, path)
@@ -663,9 +696,9 @@ class Library:
         if type(state.get("version")) is not int or state.get("version") != 1:
             raise ValueError(f"unsupported state version "
                              f"{state.get('version')!r}; expected 1")
-        # Decoding has no live receipt: an absent member starts an empty
-        # library. Refresh/restore/save check the live receipts separately.
-        lib_s = state["library"] if "library" in state else cls().to_state({})["library"]
+        if "library" not in state:
+            raise SavedLibraryCorruptError("Saved library missing")
+        lib_s = state["library"]
         if not isinstance(lib_s, dict):
             raise ValueError("invalid saved library fields")
         for name in ("mu", "kappa"):

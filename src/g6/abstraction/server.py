@@ -245,9 +245,12 @@ def _refused(exc: FileRefused, operation: str) -> str:
 def _autoload() -> None:
     """Load the state file at start. A state file outside the declared directory stops the server starting."""
     path = _state_path()
-    if path and os.path.exists(path):
+    if path:
         try:
-            _commit(_Operation(), target=path, restore=Library.load(path))
+            if os.path.exists(path):
+                _commit(_Operation(), target=path, restore=Library.load(path))
+            else:
+                _library.refresh_from_disk(path)
         except SupersededEvidenceError:
             # _Operation already healed the facade. Keep that successor and
             # its loaded/unverified status; startup must still reach transport.
