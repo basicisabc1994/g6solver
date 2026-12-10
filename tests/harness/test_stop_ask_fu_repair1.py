@@ -15,6 +15,8 @@ from g6.harness.workflow import typed_schema
 from tests.harness.test_control_review import TASK
 from tests.harness.test_stop_ask import Respondent
 from tests.harness.test_stop_ask_fu import pending_stop
+from tests.harness.test_stop_ask_fu import question_files  # LEAD NOTE 2026-12-10 (w2b fu4 r3, notes 1-2).
+from tests.harness.test_stop_ask_fu import next_sidecar, slot_state, start_owners, unsent_sidecar  # LEAD NOTE 2026-12-10 (sidecar ruling)
 from tests.harness.test_stop_ask_repair3 import sink  # noqa: F401
 
 
@@ -35,7 +37,16 @@ def test_unrecorded_decision_cancels_dispatch_without_sending(tmp_path, sink, mo
         return original(kind, data, **kwargs)
 
     monkeypatch.setattr(boundary, "write", fail_decision)
-    assert loop.advance(tmp_path, TASK, "HEAD", tmp_path).action == loop.CONTINUE
+    # LEAD NOTE 2026-12-10 (w2b fu4 r3, notes 1-2: a pre-spend failure is unknown, nothing spent): the decision
+    # append itself fails, so no decision is confirmed: STOP/question_recovery_unknown (was CONTINUE), nothing
+    # spent, ledger bytes identical; the durable cancellation assertions below are kept.
+    ledger, repairs = question_files(tmp_path), loop._load(tmp_path).get("check_repairs", 0)
+    owners, before = start_owners(monkeypatch), slot_state(tmp_path)  # LEAD NOTE 2026-12-10 (sidecar ruling)
+    step = loop.advance(tmp_path, TASK, "HEAD", tmp_path)
+    assert step.action == loop.STOP and step.code == control.RECOVERY_UNKNOWN
+    assert control._load(tmp_path).get("used", 0) == 0
+    assert loop._load(tmp_path).get("check_repairs", 0) == repairs
+    assert question_files(tmp_path) == ledger
     assert not respondent.calls
     assert qt.used(tmp_path) == 0
     assert not [row for row in rows if row.kind == "control_decision"]
@@ -49,6 +60,14 @@ def test_unrecorded_decision_cancels_dispatch_without_sending(tmp_path, sink, mo
         cancelled[0].data, w_version=1, session_id="b" * 64, seq=0, phase="repair"))) == []
     assert rows.index(cancelled[0]) > rows.index(sent[0])
     assert not [row for row in rows if row.kind == "question_received"]
+    # LEAD NOTE 2026-12-10 (w2b fu4 r3, notes 1-2): not sticky: the next Stop, fault removed, sends the ask.
+    monkeypatch.setattr(boundary, "write", original)
+    faulted = unsent_sidecar(tmp_path, owners, before)  # LEAD NOTE 2026-12-10 (w2b fu4 r3, sidecar ruling)
+    again = loop.advance(tmp_path, TASK, "HEAD", tmp_path)
+    next_sidecar(tmp_path, owners, faulted)  # LEAD NOTE 2026-12-10 (w2b fu4 r3, sidecar ruling)
+    assert again.action == loop.CONTINUE and again.code not in (control.RECOVERY_UNKNOWN, control.RECOVERY_REFUSED)
+    assert len(respondent.calls) == 1 and qt.used(tmp_path) == 1
+    assert [row.data["action"] for row in rows if row.kind == "control_decision"] == ["ask"]
 
 
 def test_repeated_restore_replacement_failure_preserves_exact_pending_ledger(tmp_path, sink, monkeypatch):

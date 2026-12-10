@@ -10,6 +10,8 @@ from g6.harness.workflow.typed_writer import WriteResult
 from tests.harness.test_control_review import TASK
 from tests.harness.test_stop_ask import Respondent
 from tests.harness.test_stop_ask_fu import pending_stop
+from tests.harness.test_stop_ask_fu import question_files  # LEAD NOTE 2026-12-10 (w2b fu4 r3, notes 1-2).
+from tests.harness.test_stop_ask_fu import next_sidecar, slot_state, start_owners, unsent_sidecar  # LEAD NOTE 2026-12-10 (sidecar ruling)
 from tests.harness.test_stop_ask_repair3 import sink  # noqa: F401
 
 
@@ -38,7 +40,15 @@ def test_failed_ask_cancellation_is_real_earlier_and_unsent(tmp_path, sink, monk
         return original(kind, data, **kwargs)
 
     monkeypatch.setattr(boundary, "write", fail_ask)
-    assert loop.advance(tmp_path, TASK, "HEAD", tmp_path).action == loop.CONTINUE
+    # LEAD NOTE 2026-12-10 (w2b fu4 r3, notes 1-2: a pre-spend failure is unknown, nothing spent): the ask append
+    # fails, so no decision is confirmed: STOP/question_recovery_unknown (was CONTINUE), nothing spent.
+    ledger, repairs = question_files(tmp_path), loop._load(tmp_path).get("check_repairs", 0)
+    owners, before = start_owners(monkeypatch), slot_state(tmp_path)  # LEAD NOTE 2026-12-10 (sidecar ruling)
+    step = loop.advance(tmp_path, TASK, "HEAD", tmp_path)
+    assert step.action == loop.STOP and step.code == control.RECOVERY_UNKNOWN
+    assert control._load(tmp_path).get("used", 0) == 0
+    assert loop._load(tmp_path).get("check_repairs", 0) == repairs and question_files(tmp_path) == ledger
+    assert not [r for r in rows if r.kind == "control_decision"]
     assert not respondent.calls and slot.read_bytes() == previous
     assert "ask" not in [r.data["action"] for r in rows if r.kind == "control_decision"]
     sent = [(i, r) for i, r in enumerate(rows) if r.kind == "question_dispatched"]
@@ -49,6 +59,14 @@ def test_failed_ask_cancellation_is_real_earlier_and_unsent(tmp_path, sink, monk
     assert c.data == {"dispatch_event": s.event_id, "reason": "decision_unrecorded"}
     assert typed_schema.validate(c.kind, dict(c.data, w_version=1, session_id="b" * 64, seq=ci, phase="repair")) == ()
     assert not [r for r in rows if r.kind == "question_received"]
+    # LEAD NOTE 2026-12-10 (w2b fu4 r3, notes 1-2): not sticky: the next Stop, fault removed, sends the ask.
+    monkeypatch.setattr(boundary, "write", original)
+    faulted = unsent_sidecar(tmp_path, owners, before)  # LEAD NOTE 2026-12-10 (w2b fu4 r3, sidecar ruling)
+    again = loop.advance(tmp_path, TASK, "HEAD", tmp_path)
+    next_sidecar(tmp_path, owners, faulted)  # LEAD NOTE 2026-12-10 (w2b fu4 r3, sidecar ruling)
+    assert again.action == loop.CONTINUE and again.code not in (control.RECOVERY_UNKNOWN, control.RECOVERY_REFUSED)
+    assert len(respondent.calls) == 1
+    assert [r.data["action"] for r in rows if r.kind == "control_decision"] == ["ask"]
 
 
 @pytest.mark.parametrize("failure", ["missing", "raise"])
@@ -67,6 +85,28 @@ def test_failed_dispatch_is_defer_without_any_cancellation(tmp_path, sink, monke
         return original(boundary, kind, data, **kwargs)
 
     monkeypatch.setattr(session_frame, "write", fail_dispatch)
+    if failure == "raise":
+        # LEAD NOTE 2026-12-10 (w2b fu4 r3, notes 1-2: a pre-spend failure is unknown, nothing spent): the raised
+        # dispatch append precedes any decision: STOP/question_recovery_unknown (was CONTINUE with a spent defer),
+        # nothing spent, ledger bytes identical, no decision and no cancellation; the next Stop sends the ask.
+        ledger, repairs = question_files(tmp_path), loop._load(tmp_path).get("check_repairs", 0)
+        owners, before = start_owners(monkeypatch), slot_state(tmp_path)  # LEAD NOTE 2026-12-10 (sidecar ruling)
+        step = loop.advance(tmp_path, TASK, "HEAD", tmp_path)
+        assert step.action == loop.STOP and step.code == control.RECOVERY_UNKNOWN
+        assert control._load(tmp_path).get("used", 0) == 0
+        assert loop._load(tmp_path).get("check_repairs", 0) == repairs and question_files(tmp_path) == ledger
+        assert not respondent.calls and qt.used(tmp_path) == 0
+        assert rows == []
+        monkeypatch.setattr(session_frame, "write", original)
+        faulted = unsent_sidecar(tmp_path, owners, before)  # LEAD NOTE 2026-12-10 (w2b fu4 r3, sidecar ruling)
+        again = loop.advance(tmp_path, TASK, "HEAD", tmp_path)
+        next_sidecar(tmp_path, owners, faulted)  # LEAD NOTE 2026-12-10 (w2b fu4 r3, sidecar ruling)
+        assert again.action == loop.CONTINUE and again.code not in (control.RECOVERY_UNKNOWN,
+                                                                     control.RECOVERY_REFUSED)
+        assert len(respondent.calls) == 1
+        assert [r.data["action"] for r in rows if r.kind == "control_decision"] == ["ask"]
+        assert not [r for r in rows if r.kind == "question_dispatch_cancelled"]
+        return
     assert loop.advance(tmp_path, TASK, "HEAD", tmp_path).action == loop.CONTINUE
     assert not respondent.calls and qt.used(tmp_path) == 0
     assert [(r.kind, r.data["action"]) for r in rows] == [("control_decision", "defer")]
@@ -77,6 +117,7 @@ def test_cap_defers_without_spending_or_cancelling(tmp_path, sink, monkeypatch, 
     boundary, rows = sink
     respondent = Respondent(*(qt.Reply("not_stated") for _ in range(4)))
     qt.mount(respondent)
+    owners = start_owners(monkeypatch)  # LEAD NOTE 2026-12-10 (sidecar ruling): the three real sends' owners.
     for _ in range(3):
         assert qt.dispatch(boundary, tmp_path, "q", candidate_event="a" * 64,
                            pre_checkpoint_sha256="b" * 64).status == "sent"
@@ -93,6 +134,33 @@ def test_cap_defers_without_spending_or_cancelling(tmp_path, sink, monkeypatch, 
         return original(boundary, kind, data, **kwargs)
 
     monkeypatch.setattr(session_frame, "write", fail_cap)
+    if failure == "raise":
+        # LEAD NOTE 2026-12-10 (w2b fu4 r3, notes 1-2: a pre-spend failure is unknown, nothing spent): the raised
+        # cap_refused append precedes any decision: STOP/question_recovery_unknown (was CONTINUE with a spent
+        # defer), nothing spent, ledger bytes identical, no decision; the next Stop (fault removed) defers at cap.
+        ledger, repairs = question_files(tmp_path), loop._load(tmp_path).get("check_repairs", 0)
+        earlier = slot_state(tmp_path)  # LEAD NOTE 2026-12-10 (sidecar ruling): the third real send's record.
+        step = loop.advance(tmp_path, TASK, "HEAD", tmp_path)
+        assert step.action == loop.STOP and step.code == control.RECOVERY_UNKNOWN
+        assert control._load(tmp_path).get("used", 0) == 0
+        assert loop._load(tmp_path).get("check_repairs", 0) == repairs and question_files(tmp_path) == ledger
+        assert len(respondent.calls) == 3 and (tmp_path / qt.SLOTS).read_bytes() == previous
+        assert not [r for r in rows if r.kind == "control_decision"]
+        assert not [r for r in rows if r.kind == "question_dispatch_cancelled"]
+        monkeypatch.setattr(session_frame, "write", original)
+        # LEAD NOTE 2026-12-10 (w2b fu4 r3, sidecar ruling): the cap-refused Stop dispatches nothing, so it writes
+        # no start intent and no .state: exactly one .state, still the third real send's (its owner, generation 3,
+        # started: the truth of the earlier sends), unchanged by the faulted Stop and by the deferring next Stop.
+        held = slot_state(tmp_path)
+        assert held == earlier and len(owners) == 3 and held["owner"] == owners[-1], (held, owners)
+        assert held["start_outcome"] == "started" and held["generation"] == 3, held
+        again = loop.advance(tmp_path, TASK, "HEAD", tmp_path)
+        assert slot_state(tmp_path) == earlier and len(owners) == 3  # LEAD NOTE 2026-12-10 (sidecar ruling)
+        assert again.action == loop.CONTINUE and again.code not in (control.RECOVERY_UNKNOWN,
+                                                                     control.RECOVERY_REFUSED)
+        assert len(respondent.calls) == 3 and (tmp_path / qt.SLOTS).read_bytes() == previous
+        assert [r.data["action"] for r in rows if r.kind == "control_decision"] == ["defer"]
+        return
     assert loop.advance(tmp_path, TASK, "HEAD", tmp_path).action == loop.CONTINUE
     assert len(respondent.calls) == 3 and (tmp_path / qt.SLOTS).read_bytes() == previous
     assert [r.data["action"] for r in rows if r.kind == "control_decision"] == ["defer"]

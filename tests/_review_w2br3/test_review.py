@@ -69,13 +69,35 @@ def test_slot_write_failure_does_not_consume_an_unsent_ask(tmp_path, sink, monke
             raise OSError(28, "review fixture: no space left on device")
         return original_write(path, data)
     monkeypatch.setattr(Path, "write_bytes", disk_full)
+    # LEAD NOTE 2026-12-10 (w2b fu4 r3, notes 1-2: a pre-spend failure is unknown, nothing spent): the slot write
+    # fails before any decision is confirmed: STOP/question_recovery_unknown (was CONTINUE with a spent defer),
+    # nothing spent, ledger bytes identical, no control_decision; not sticky (the next Stop sends the ask).
+    from tests.harness.test_stop_ask_fu import question_files
+    from tests.harness.test_stop_ask_fu import next_sidecar, slot_state, start_owners, unsent_sidecar  # (sidecar ruling)
+    ledger, repairs = question_files(tmp_path), loop._load(tmp_path).get("check_repairs", 0)
+    owners, before = start_owners(monkeypatch), slot_state(tmp_path)  # LEAD NOTE 2026-12-10 (sidecar ruling)
     with pending(tmp_path, sink, monkeypatch):
         step = control.stop_or_ask(tmp_path, loop.Step(loop.STOP, "report"))
-    assert step.action == loop.CONTINUE
+    assert step.action == loop.STOP and step.code == control.RECOVERY_UNKNOWN
+    assert control._load(tmp_path).get("used", 0) == 0
+    assert loop._load(tmp_path).get("check_repairs", 0) == repairs and question_files(tmp_path) == ledger
     assert respondent.calls == []
     assert not [r for r in sink[1] if r.kind == "question_dispatched"]
     actions = [r.data["action"] for r in sink[1] if r.kind == "control_decision"]
-    assert actions == ["defer"], f"unsent ask consumed: {actions}; state={control._load(tmp_path)}"
+    assert actions == [], f"unsent ask consumed: {actions}; state={control._load(tmp_path)}"
+    monkeypatch.setattr(Path, "write_bytes", original_write)
+    monkeypatch.setattr(loop, "settle", lambda: None)
+
+    def advance(*args):
+        with pending(tmp_path, sink, monkeypatch):
+            return control.stop_or_ask(tmp_path, loop.Step(loop.STOP, "report"))
+    monkeypatch.setattr(loop, "_advance", advance)
+    faulted = unsent_sidecar(tmp_path, owners, before)  # LEAD NOTE 2026-12-10 (w2b fu4 r3, sidecar ruling)
+    again = loop.advance(tmp_path, TASK, "HEAD", tmp_path)
+    next_sidecar(tmp_path, owners, faulted)  # LEAD NOTE 2026-12-10 (w2b fu4 r3, sidecar ruling)
+    assert again.action == loop.CONTINUE and again.code not in (control.RECOVERY_UNKNOWN, control.RECOVERY_REFUSED)
+    assert len(respondent.calls) == 1
+    assert [r.data["action"] for r in sink[1] if r.kind == "control_decision"] == ["ask"]
 
 
 def test_reply_validation_cannot_hold_stop_lock_past_deadline(tmp_path, sink, monkeypatch):

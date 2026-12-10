@@ -11,6 +11,8 @@ from g6.harness.workflow.typed_writer import WriteResult
 from tests.harness.test_stop_ask import ADMITTED, Respondent
 from tests.harness.test_stop_ask_repair1 import candidate
 from tests.harness.test_control_review import TASK
+from tests.harness.test_stop_ask_fu import question_files  # LEAD NOTE 2026-12-10 (w2b fu4 r3, notes 1-2).
+from tests.harness.test_stop_ask_fu import next_sidecar, slot_state, start_owners, unsent_sidecar  # LEAD NOTE 2026-12-10 (sidecar ruling)
 
 
 @pytest.fixture
@@ -69,8 +71,16 @@ def test_failed_decision_append_leaves_no_sent_event(stop, monkeypatch):
         return original(kind, data, **kwargs)
 
     monkeypatch.setattr(stop.boundary, "write", fail_decision)
+    # LEAD NOTE 2026-12-10 (w2b fu4 r3, notes 1-2: a pre-spend failure is unknown, nothing spent): the decision
+    # append fails, so no decision is confirmed: STOP/question_recovery_unknown (was CONTINUE), nothing spent,
+    # ledger bytes identical, no control_decision; the next Stop (fault removed) sends the ask.
+    ledger, repairs = question_files(stop.folder), loop._load(stop.folder).get("check_repairs", 0)
+    owners, before = start_owners(monkeypatch), slot_state(stop.folder)  # LEAD NOTE 2026-12-10 (sidecar ruling)
     step = stop.advance()
-    assert step.action == loop.CONTINUE
+    assert step.action == loop.STOP and step.code == control.RECOVERY_UNKNOWN
+    assert control._load(stop.folder).get("used", 0) == 0
+    assert loop._load(stop.folder).get("check_repairs", 0) == repairs and question_files(stop.folder) == ledger
+    assert not [r for r in stop.rows if r.kind == "control_decision"]
     assert not stop.respondent.calls
     assert qt.used(stop.folder) == 0
     # LEAD NOTE 2026-12-09 (w2b fu r1, ruling 1): ruling (1) allows a compensating record. No recorded ask, no
@@ -83,6 +93,14 @@ def test_failed_decision_append_leaves_no_sent_event(stop, monkeypatch):
     uncancelled = [d for e, d in sent.items() if e not in {c["dispatch_event"] for c in cancels}]
     assert uncancelled == [], f"durable sent event without a send or recorded ask: {uncancelled}"
     assert not [r for r in stop.rows if r.kind == "question_received"]
+    # LEAD NOTE 2026-12-10 (w2b fu4 r3, notes 1-2): not sticky: the next Stop, fault removed, sends the ask.
+    monkeypatch.setattr(stop.boundary, "write", original)
+    faulted = unsent_sidecar(stop.folder, owners, before)  # LEAD NOTE 2026-12-10 (w2b fu4 r3, sidecar ruling)
+    again = stop.advance()
+    next_sidecar(stop.folder, owners, faulted)  # LEAD NOTE 2026-12-10 (w2b fu4 r3, sidecar ruling)
+    assert again.action == loop.CONTINUE and again.code not in (control.RECOVERY_UNKNOWN, control.RECOVERY_REFUSED)
+    assert len(stop.respondent.calls) == 1
+    assert [r.data["action"] for r in stop.rows if r.kind == "control_decision"] == ["ask"]
 
 
 def test_slot_restore_failure_does_not_spend_unsent_slot(stop, monkeypatch):
@@ -192,6 +210,28 @@ def test_normal_write_failure_restores_ledger(stop, monkeypatch, failure):
 
     monkeypatch.setattr(Path, "write_bytes", write)
     monkeypatch.setattr(session_frame, "write", event)
+    if failure != "dispatch-missing":
+        # LEAD NOTE 2026-12-10 (w2b fu4 r3, notes 1-2: a pre-spend failure is unknown, nothing spent): the partial
+        # slot write / raised dispatch append precedes any decision: STOP/question_recovery_unknown (was CONTINUE
+        # with a spent defer), nothing spent, ledger bytes identical, no decision; the next Stop sends the ask.
+        ledger, repairs = question_files(stop.folder), loop._load(stop.folder).get("check_repairs", 0)
+        owners, before = start_owners(monkeypatch), slot_state(stop.folder)  # LEAD NOTE 2026-12-10 (sidecar ruling)
+        step = stop.advance()
+        assert step.action == loop.STOP and step.code == control.RECOVERY_UNKNOWN
+        assert control._load(stop.folder).get("used", 0) == 0
+        assert loop._load(stop.folder).get("check_repairs", 0) == repairs and question_files(stop.folder) == ledger
+        assert not stop.respondent.calls and slot.read_bytes() == previous
+        assert not [r for r in stop.rows if r.kind == "control_decision"]
+        monkeypatch.setattr(Path, "write_bytes", original_bytes)
+        monkeypatch.setattr(session_frame, "write", original_event)
+        faulted = unsent_sidecar(stop.folder, owners, before)  # LEAD NOTE 2026-12-10 (w2b fu4 r3, sidecar ruling)
+        again = stop.advance()
+        next_sidecar(stop.folder, owners, faulted)  # LEAD NOTE 2026-12-10 (w2b fu4 r3, sidecar ruling)
+        assert again.action == loop.CONTINUE and again.code not in (control.RECOVERY_UNKNOWN,
+                                                                     control.RECOVERY_REFUSED)
+        assert len(stop.respondent.calls) == 1
+        assert [r.data["action"] for r in stop.rows if r.kind == "control_decision"] == ["ask"]
+        return
     assert stop.advance().action == loop.CONTINUE
     assert not stop.respondent.calls
     assert slot.read_bytes() == previous

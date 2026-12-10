@@ -28,6 +28,86 @@ def transport_cleanup():
     qt.mount(None)
 
 
+def question_files(folder):
+    """LEAD NOTE 2026-12-10 (w2b fu4 r3, notes 1-2: a pre-spend failure is unknown, nothing spent): the exact
+    bytes of the question ledger (primary) and stored answers. Owned recovery sidecars are excluded: a faulted
+    Stop may retain one as the next Stop's redo record."""
+    folder = Path(folder)
+    return {p.relative_to(folder).as_posix(): p.read_bytes() for p in folder.rglob("*")
+            if p.is_file() and p.relative_to(folder).parts[0] in (qt.SLOTS, qt.ANSWERS)}
+
+
+def sidecars(folder):
+    """LEAD NOTE 2026-12-10 (w2b fu4 r3, notes 1-2, sidecar ruling): every question_slots.json.* sidecar."""
+    return {p.name: p.read_bytes() for p in Path(folder).iterdir() if p.name.startswith(qt.SLOTS + ".")}
+
+
+def start_owners(monkeypatch):
+    """LEAD NOTE 2026-12-10 (w2b fu4 r3, sidecar ruling): the owner of every start intent written from now on, in
+    order. A Stop's dispatch writes its .state under its intent's owner, so this names the Stop that wrote it."""
+    seen, original = [], qt._write_start
+
+    def spy(path, intent, step):
+        if intent["owner"] not in seen:
+            seen.append(dict(intent["owner"]))
+        return original(path, intent, step)
+
+    monkeypatch.setattr(qt, "_write_start", spy)
+    return seen
+
+
+def slot_state(folder):
+    """LEAD NOTE 2026-12-10 (w2b fu4 r3, sidecar ruling): question_slots.json.state is the PERSISTENT recovery
+    record (the next send rewrites it). Never more than one sidecar, and that one is the .state; well-formed:
+    the keys question_transport writes for a settled start, an owner, this ledger's identity, no write in
+    progress, and restore fields that name the primary as it is now. None when there is no sidecar."""
+    import hashlib
+    import json
+    import os
+
+    found = sidecars(folder)
+    assert set(found) <= {qt.SLOTS + ".state"}, sorted(found)
+    if not found:
+        return None
+    record = json.loads(found[qt.SLOTS + ".state"])
+    assert set(record) == {"generation", "mid_write", "owner", "ledger_id", "start_outcome", "restore_sha256",
+                           "absent"}, record
+    assert qt._owner(record["owner"]) and record["mid_write"] is False, record
+    assert type(record["generation"]) is int and record["generation"] >= 1, record
+    ledger = Path(folder) / qt.SLOTS
+    assert record["ledger_id"]["path_sha256"] == hashlib.sha256(
+        os.path.normcase(os.path.abspath(ledger)).encode("utf-8")).hexdigest(), record
+    return record
+
+
+def unsent_sidecar(folder, owners, before):
+    """LEAD NOTE 2026-12-10 (w2b fu4 r3, sidecar ruling): after a faulted, unsent Stop exactly one sidecar, the
+    .state; owned by that Stop (its start intent's owner, not the earlier owner ``before``), one generation on,
+    and recording the truth: nothing was sent (cancelled), the primary it restored is the primary now."""
+    import hashlib
+
+    record = slot_state(folder)
+    assert record is not None and owners and record["owner"] == owners[-1], (record, owners)
+    assert before is None or record["owner"] != before["owner"], (record, before)
+    assert record["generation"] == (before["generation"] if before else 0) + 1, (record, before)
+    assert record["start_outcome"] == "cancelled", record
+    ledger = Path(folder) / qt.SLOTS
+    assert record["absent"] is (not ledger.exists()), record
+    assert record["restore_sha256"] == hashlib.sha256(ledger.read_bytes() if ledger.exists() else b"").hexdigest()
+    return record
+
+
+def next_sidecar(folder, owners, faulted):
+    """LEAD NOTE 2026-12-10 (w2b fu4 r3, sidecar ruling): after the next successful Stop exactly one sidecar, the
+    .state, rewritten by that Stop's send: its own owner and the truth (started), so it no longer carries the
+    faulted Stop's owner or outcome."""
+    record = slot_state(folder)
+    assert record is not None and record["owner"] == owners[-1], (record, owners)
+    assert record["owner"] != faulted["owner"] and record["start_outcome"] == "started", (record, faulted)
+    assert record["generation"] == faulted["generation"] + 1, (record, faulted)
+    return record
+
+
 def pending_stop(folder, boundary, monkeypatch, *, withdraw_at=None, links=True):
     """Keep the real advance/session lock; stand in only for the review's pending decision."""
     chosen = candidate()
@@ -195,6 +275,33 @@ def test_d_failed_dispatch_writes_defer_and_preserve_slots(tmp_path, sink, monke
 
     monkeypatch.setattr(Path, "write_bytes", disk_full)
     monkeypatch.setattr(session_frame, "write", event_write)
+    if failure != "dispatch-missing":
+        # LEAD NOTE 2026-12-10 (w2b fu4 r3, notes 1-2: a pre-spend failure is unknown, nothing spent): the slot
+        # write / raised dispatch append fails before any decision is confirmed, so this Stop is
+        # STOP/question_recovery_unknown (was CONTINUE with a spent defer): nothing spent, the question ledger
+        # byte-identical, no control_decision, and not sticky (the next Stop, fault removed, sends the ask).
+        ledger, repairs = question_files(tmp_path), loop._load(tmp_path).get("check_repairs", 0)
+        owners, before = start_owners(monkeypatch), slot_state(tmp_path)  # LEAD NOTE 2026-12-10 (sidecar ruling)
+        step = loop.advance(tmp_path, TASK, "HEAD", tmp_path)
+        assert step.action == loop.STOP and step.code == control.RECOVERY_UNKNOWN
+        assert control._load(tmp_path).get("used", 0) == 0
+        assert loop._load(tmp_path).get("check_repairs", 0) == repairs
+        assert question_files(tmp_path) == ledger
+        faulted = unsent_sidecar(tmp_path, owners, before)  # LEAD NOTE 2026-12-10 (w2b fu4 r3, sidecar ruling)
+        assert not [r for r in sink[1] if r.kind == "control_decision"]
+        assert not respondent.calls
+        assert not [r for r in sink[1] if r.kind == "question_dispatched"]
+        assert qt.used(tmp_path) == prior_used
+        assert ((tmp_path / qt.SLOTS).read_bytes() if (tmp_path / qt.SLOTS).exists() else None) == previous
+        monkeypatch.setattr(Path, "write_bytes", original_write)
+        monkeypatch.setattr(session_frame, "write", original_event)
+        again = loop.advance(tmp_path, TASK, "HEAD", tmp_path)
+        next_sidecar(tmp_path, owners, faulted)  # LEAD NOTE 2026-12-10 (w2b fu4 r3, sidecar ruling)
+        assert again.action == loop.CONTINUE and again.code not in (control.RECOVERY_UNKNOWN,
+                                                                     control.RECOVERY_REFUSED)
+        assert len(respondent.calls) == 1 and qt.used(tmp_path) == prior_used + 1
+        assert [r.data["action"] for r in sink[1] if r.kind == "control_decision"] == ["ask"]
+        return
     step = loop.advance(tmp_path, TASK, "HEAD", tmp_path)
     assert step.action == loop.CONTINUE
     assert not respondent.calls
