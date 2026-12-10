@@ -330,7 +330,9 @@ def test_baseline_alias_refuses_capture_grant_and_close_without_reading(world, m
         row = cl.at_close(wf, mid)
         [finding] = row["review"]["probes"]
         assert finding["status"] == cl.NOT_RUN, finding
-        assert finding["reason"].startswith(fu2.fu1.DENIED), finding  # LEAD NOTE 2026-12-09 (rule 2): no grant
+        # LEAD NOTE 2026-12-10 (wlearn fu2 repair 2 correction: content check first): the alias is refused on its
+        # content before any grant is consulted, so the close reports CONTENT_CHANGED (was DENIED under 12-09 rule 2).
+        assert finding["reason"].startswith(CHANGED), finding
         assert alias_reads == [], "ordinary alias content was captured before refusal"
         assert writes == [] and seen == [], "refused baseline reached materialization or execution"
         assert list(wf.missions.scope.evidence(wf.venture_id, kind=coding.EXECUTION_ALLOWED)) == before
