@@ -85,12 +85,13 @@ def test_crash_during_legacy_migration_does_not_leave_live_global_receipt(monkey
     # any migration starts: the injected migration crash is never reached and nothing changes. Was: the
     # crash fires mid-migration, then removal succeeds and restores the original.
     installed, receipt = target.read_bytes(), legacy.read_bytes()
-    step = f'Edit statusLine in {target} by hand.'
+    # LEAD NOTE 2026-12-10 (wimp-fu A, ruled (A)/(B) text): a pre-write refusal says "nothing was changed" and names the operator path relative to $CLAUDE_CONFIG_DIR, never absolute.
+    step = 'Edit statusLine in $CLAUDE_CONFIG_DIR/settings.json by hand.'
     with monkeypatch.context() as patch:
         patch.setattr(setup.os, 'replace', crash)
         said = install()
     assert hit == [], 'migration started from unknown legacy evidence'
-    assert any('G6_E_STATUSLINE_CHANGED' in line and step in line for line in said), said
+    assert any('G6_E_STATUSLINE_CHANGED' in line and 'nothing was changed' in line and step in line for line in said), said
     assert not record.exists()
     refused = []
     assert setup.remove_statusline(refused.append) == 2, refused

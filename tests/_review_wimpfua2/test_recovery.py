@@ -96,7 +96,9 @@ def test_spelling_migration_real_crash(monkeypatch, cut, edge, edit, recovery):
     assert target.read_bytes() == before, 'recovery must not replay stale settings'
     if edit == 'status':
         assert 'G6_E_STATUSLINE_CHANGED' in diagnostic
-        assert f'Edit statusLine in {target} by hand.' in diagnostic
+        # LEAD NOTE 2026-12-10 (wimp-fu A, ruled (A)/(B) text): a pre-write refusal says "nothing was changed" and names the operator path relative to $CLAUDE_CONFIG_DIR, never absolute.
+        assert 'nothing was changed' in diagnostic
+        assert 'Edit statusLine in $CLAUDE_CONFIG_DIR/settings.json by hand.' in diagnostic
     else:
         assert not any(p.exists() for p in (old, old.with_suffix('.backup.json'), old.with_suffix('.generation')))
         assert setup.remove_statusline(said.append) == 0, said

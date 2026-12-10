@@ -96,8 +96,9 @@ def test_pre_repair_global_receipt_remains_removable(tmp_path):
     said = []
     code = setup.remove_statusline(said.append)
     assert code == 2, said
-    assert any('G6_E_STATUSLINE_CHANGED' in line and f'Edit statusLine in {target} by hand.' in line
-               for line in said), said
+    # LEAD NOTE 2026-12-10 (wimp-fu A, ruled (A)/(B) text): a pre-write refusal says "nothing was changed" and names the operator path relative to $CLAUDE_CONFIG_DIR, never absolute.
+    assert any('G6_E_STATUSLINE_CHANGED' in line and 'nothing was changed' in line
+               and 'Edit statusLine in $CLAUDE_CONFIG_DIR/settings.json by hand.' in line for line in said), said
     assert target.read_bytes() == installed
     assert legacy.read_bytes() == receipt
 
