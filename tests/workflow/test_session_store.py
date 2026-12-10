@@ -160,8 +160,15 @@ def session_lifetime(monkeypatch):
     monkeypatch.setattr(ss, "load_accounting", lambda *args, **kwargs: {**accounting(), "runs": []})
     monkeypatch.setattr(lc, "receipts", lambda *args: ())
     monkeypatch.setattr(lc, "plain", lambda path: False)  # this fixture supplies no temporary accounting body
-    real_exists = lc.os.path.lexists
-    monkeypatch.setattr(lc.os.path, "lexists", lambda path: True if isinstance(path, Name) else real_exists(path))
+    # LEAD NOTE (w4c fu5, 2026-12-10): presence is now an lstat probe through g6.core.fs_probe (bound by value in
+    # session_store as named_exists), and the folder check is fs_probe.is_dir; the same synthetic presence moves
+    # to those seams (SL). Outcome assertions unchanged.
+    from g6.core import fs_probe
+    real_exists, real_is_dir = fs_probe.exists, fs_probe.is_dir
+    monkeypatch.setattr(fs_probe, "exists", lambda path: True if isinstance(path, Name) else real_exists(path))
+    monkeypatch.setattr(ss, "named_exists", lambda path: True if isinstance(path, Name) else real_exists(path))
+    monkeypatch.setattr(fs_probe, "is_dir", lambda path, **kw: True if isinstance(path, Folder)
+                        else real_is_dir(path, **kw))
     monkeypatch.setattr(lc, "_remove", lambda paths: removed.extend(paths) or len(paths))
     monkeypatch.setattr(lc, "_change_session_files", lambda paths, replacements=None:
                         lc._remove(paths) if replacements is None else 0)
@@ -210,7 +217,8 @@ def test_orphan_accounting_expires_if_crash_preceded_first_index(session_lifetim
     orphan = SimpleNamespace(name=SESSION + ".usage.json", stat=lambda: SimpleNamespace(st_mtime=t0.timestamp()),
                              with_name=index.with_name)
     monkeypatch.setattr(record.root, "glob", lambda pattern: [orphan])
-    monkeypatch.setattr(lc.os.path, "lexists", lambda path: getattr(path, "name", path) == SESSION + ".usage.json")
+    # LEAD NOTE (w4c fu5, 2026-12-10): the same name predicate moves to the fs_probe presence seam (S1).
+    monkeypatch.setattr(lc._fs_probe, "exists", lambda path: getattr(path, "name", path) == SESSION + ".usage.json")
     monkeypatch.setattr(ss, "load_accounting", lambda *args, **kwargs: {"runs": [[TASK, 1]]})
     lc._expire_sessions(record, t0 + timedelta(days=181), None, (lc._session_times(record), t0 + timedelta(seconds=1)))
     assert SESSION + ".usage.json" in removed
@@ -653,9 +661,13 @@ def deletion_disk(monkeypatch):
     def replace(path, text):
         log.append(("replace", str(path), tuple(locks)))
         files[str(path)] = text.encode()
-    real_exists = lc.os.path.lexists
-    monkeypatch.setattr(lc.os.path, "lexists", lambda path: (str(path) in files or path.is_dir()) if isinstance(path, File)
-                        else real_exists(path))
+    # LEAD NOTE (w4c fu5, 2026-12-10): presence and type are now lstat probes through g6.core.fs_probe.named,
+    # which every fs_probe.exists/is_dir/is_file consumer reaches (including _store and session_store's
+    # named_exists). The same presence model moves there: a File's lstat when injected, else None (DD).
+    from g6.core import fs_probe
+    real_named = fs_probe.named
+    monkeypatch.setattr(fs_probe, "named", lambda path: (path.lstat() if str(path) in files or path.is_dir() else None)
+                        if isinstance(path, File) else real_named(path))
     monkeypatch.setattr(lc, "ProjectRecord", lambda project: record)
     monkeypatch.setattr(lc, "_locked", lock)
     monkeypatch.setattr(lc, "plain", lambda path: str(path) in files)
@@ -1146,7 +1158,9 @@ def test_scrub_and_restore_preserve_session_clock(deletion_disk, monkeypatch):
             restored.append((str(path), (mtime, mtime)))
         replace(path, text)
     monkeypatch.setattr(_store, "_replace", write)
-    monkeypatch.setattr(d.lc.os, "utime", lambda path, *, ns: restored.append((str(path), ns)))
+    # LEAD NOTE (w4c fu5, 2026-12-10): lifecycle no longer imports os; patch the same os module directly.
+    import os
+    monkeypatch.setattr(os, "utime", lambda path, *, ns: restored.append((str(path), ns)))
     d.files[str(d.usage)] = json.dumps({**accounting(), "runs": [[TASK, 1], [OTHER_TASK, 2]]}).encode()
     assert d.lc.delete(PROJECT, scope="task", ident=TASK, by="P")["status"] == "deleted"
     assert set(changed) <= {p for p, _ in restored}
@@ -1235,7 +1249,9 @@ def test_lifecycle_lock_ranks_and_receipt_ownership(deletion_disk, monkeypatch, 
 def test_failed_pair_removal_restores_its_clock(deletion_disk, monkeypatch):
     d = deletion_disk
     times = []
-    monkeypatch.setattr(d.lc.os, "utime", lambda path, *, ns: times.append((str(path), ns[1])))
+    # LEAD NOTE (w4c fu5, 2026-12-10): lifecycle no longer imports os; patch the same os module directly.
+    import os
+    monkeypatch.setattr(os, "utime", lambda path, *, ns: times.append((str(path), ns[1])))
     # LEAD NOTE (fu4 R3, never restore): the session is one <session>.state.json; its refused removal leaves it
     # byte-identical (same digest), with no publish (no replace) and no receipt or ledger entry for it.
     import hashlib
@@ -2018,10 +2034,12 @@ def test_rl_c_reparse_directory_is_unlinked_without_listing(deletion_disk):
         def rmdir(self):
             self.removed = True
     link = Link()
-    real = d.lc.os.path.lexists
+    # LEAD NOTE (w4c fu5, 2026-12-10): presence of this Link moves to the fs_probe seam (S3); Link.lstat stays
+    # the reparse/type decision.
+    real = d.lc._fs_probe.exists
     # lstat is the decision; a Windows directory reparse point is removed with rmdir, never recursed.
     with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(d.lc.os.path, "lexists", lambda path: True if path is link else real(path))
+        patch.setattr(d.lc._fs_probe, "exists", lambda path: True if path is link else real(path))
         assert d.lc._remove([link]) == 1
     assert link.removed
 
