@@ -357,7 +357,8 @@ def _test_selection_error(nodeid: str) -> str:
         return prefix + "contain no whitespace."
     if not nodeid.isascii():
         return prefix + "use only ASCII characters (no Unicode dashes)."
-    if ":" in head or any(":" in part for part in tail.split("::")):
+    # A stream type's "::" is not a pytest node separator.
+    if ":" in head or "::$" in nodeid or any(":" in part for part in tail.split("::")):
         return prefix + "contain no stream or single-colon spelling."
     if re.fullmatch(rf"{component}(?:/{component})*", head) is None:
         return prefix + ("use nonempty path components starting with a letter, digit or '_', followed only "
