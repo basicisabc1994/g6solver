@@ -361,10 +361,11 @@ class ProjectRecord:
             paths = _directory_entries(folder)
         found = []
         for path in sorted(paths):
-            if path.name.endswith(policy.SIDECARS):
+            normal = os.path.normcase(path.name)
+            if normal.endswith(policy.SIDECARS):
                 continue
-            name = path.name.removesuffix(policy.RUN_SUFFIX)
-            if not path.name.endswith(policy.RUN_SUFFIX) or not _HEX32.match(name) or not plain(path):
+            name = path.name[:-len(policy.RUN_SUFFIX)]
+            if not normal.endswith(policy.RUN_SUFFIX) or not _HEX32.match(name) or not plain(path):
                 raise RecordUnreadable("a run's place holds something that is not a run's file")
             found.append(name)
         return found

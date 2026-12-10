@@ -86,7 +86,8 @@ def _discard_legacy(path: Path, session: str, *, strict: bool = False) -> int:
     return removed
 
 
-def _read_state(path: Path, session: str) -> dict | None:
+def _read_state(path: Path, session: str, *, preserve_io_errors: bool = False) -> dict | None:
+    """Deletion must distinguish an intact file held open elsewhere from decoded damage."""
     if not plain(path):
         return None
     try:
@@ -100,7 +101,11 @@ def _read_state(path: Path, session: str) -> dict | None:
         _check_session(document["index"], session)
         _check_accounting(document["accounting"], session)
         return document
-    except (OSError, ValueError, TypeError, KeyError, UnicodeError, RecursionError, MemoryError):
+    except OSError:
+        if preserve_io_errors:
+            raise
+        raise RecordUnreadable("the session state cannot be read") from None
+    except (ValueError, TypeError, KeyError, UnicodeError, RecursionError, MemoryError):
         raise RecordUnreadable("the session state cannot be read") from None
 
 
