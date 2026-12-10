@@ -1,6 +1,23 @@
 # SPDX-License-Identifier: Apache-2.0
 """Apply the wire guard to every registration without changing published tools."""
+from copy import deepcopy
 from functools import wraps
+
+
+def _refusal_schema(tool):
+    """Keep wrapped ordinary results while admitting the shared refusal envelope."""
+    schema = tool.output_schema
+    if schema and schema.get("x-fastmcp-wrap-result"):
+        schema = deepcopy(schema)
+        code = {"type": "string", "pattern": "^G6_E_"}
+        refusal = {"type": "object", "properties": {
+            "completion_state": {"const": "blocked-escalated"}, "code": code},
+            "required": ["completion_state"]}
+        schema["properties"]["result"] = {"anyOf": [schema["properties"]["result"], refusal]}
+        # An explicit property also admits the code if additional keys are forbidden.
+        schema["properties"]["code"] = code
+        tool.output_schema = schema
+    return tool
 
 
 def install(server) -> None:
@@ -12,15 +29,44 @@ def install(server) -> None:
     if getattr(server, "_g6_wire_tools", False):
         return
     from g6.metaharness.surface import wire_tool
+    from fastmcp.server.middleware import Middleware
+    from g6.mcp.consent_transport import install as install_transport, refusal_content, _request_key
+
+    class OutputSchema(Middleware):
+        async def on_call_tool(self, context, call_next):
+            try:
+                session = context.fastmcp_context.session
+            except (AttributeError, RuntimeError):
+                session = None
+            supported = install_transport(session) if session is not None else False
+            key = _request_key(context.fastmcp_context.request_context.request_id) if supported else None
+            tool = await server.get_tool(context.message.name)
+            if supported:
+                # Request/session scoped, including concurrent calls and stream clones.
+                # This is an output contract, never disclosure authority.
+                session._g6_output_schemas[key] = tool.output_schema
+            try:
+                result = await call_next(context)
+            except BaseException:
+                if supported:
+                    session._g6_output_schemas.pop(key, None)
+                raise
+            if not supported:
+                # Consent's fail-closed fallback has no installed response handoff.
+                result.structured_content = refusal_content(result.structured_content, tool.output_schema)
+            return result
+
+    # Outside consent, so even a refusal before the producer has its own schema.
+    server.middleware.insert(0, OutputSchema())
 
     original = server.tool
 
     @wraps(original)
     def tool(*args, **kwargs):
         if args and callable(args[0]):
-            return original(wire_tool(args[0]), *args[1:], **kwargs)
+            return _refusal_schema(original(wire_tool(args[0]), *args[1:], **kwargs))
         decorator = original(*args, **kwargs)
-        return lambda handler: decorator(wire_tool(handler))
+        return lambda handler: _refusal_schema(decorator(wire_tool(handler)))
 
     server.tool = tool
     server._g6_wire_tools = True

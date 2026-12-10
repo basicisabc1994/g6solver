@@ -131,3 +131,85 @@ def test_g6_help_ordinary_reply_keeps_help_text(tmp_path, monkeypatch):
     assert len(result.content) == 1
     assert result.content[0].text == expected
     assert result.structured_content == {"result": expected}
+
+
+def pytest_generate_tests(metafunc):
+    if "registered_tool" not in metafunc.fixturenames:
+        return
+    from pathlib import Path
+
+    # Derive parameters from the real registry, including future registrations.
+    # Building a server does not execute its producers or read workflow state.
+    with pytest.MonkeyPatch.context() as patch:
+        server = full_server(Path(".build/schema-inventory"), patch)
+        names = sorted(asyncio.run(server.get_tools()))
+    assert names
+    metafunc.parametrize("registered_tool", names)
+
+
+@pytest.mark.parametrize("reply_kind,expected_code", [
+    ("deep-output", "G6_E_META_WORKFLOW_INVALID"),
+    ("consent-withheld", "G6_E_CLOUD_CONSENT_REQUIRED"),
+    ("door-refusal", "G6_E_INPUT_VALIDATION"),
+])
+def test_every_registered_tool_refusal_matches_schema_without_grant(
+        tmp_path, monkeypatch, registered_tool, reply_kind, expected_code):
+    from g6.core import cloud_consent as policy
+    from g6.core.guidance_builders import blocked_reply
+    from g6.mcp.cloud_consent import _source_function
+    from g6.mcp.consent_controls import public_instructions
+    from g6.metaharness.surface import wire_tool
+
+    server = full_server(tmp_path, monkeypatch)
+    nested = "withheld-producer-leaf"
+    for _ in range(160):
+        nested = [nested]
+
+    def argument(spec):
+        if "default" in spec:
+            return spec["default"]
+        if "enum" in spec:
+            return spec["enum"][0]
+        if "anyOf" in spec:
+            return argument(next(item for item in spec["anyOf"] if item.get("type") != "null"))
+        return {"string": "fixture", "integer": 0, "number": 0.0,
+                "boolean": False, "array": [], "object": {}}.get(spec.get("type"))
+
+    async def call():
+        async with Client(server, client_info=Implementation(name="codex", version="repair3c-step4")) as client:
+            published = {tool.name: tool for tool in await client.list_tools()}
+            listed = published[registered_tool]
+            tool = await server.get_tool(registered_tool)
+
+            @wraps(tool.fn)
+            def producer(*args, **kwargs):
+                if reply_kind == "deep-output":
+                    return _envelope("qualified-draft", "G6_E_META_INSPECT", "fixture", nested=nested)
+                if reply_kind == "door-refusal":
+                    return public_instructions(blocked_reply("[G6_E_INPUT_VALIDATION] Fixture refusal."))
+                return policy.bind_output(_envelope(
+                    "qualified-draft", "G6_E_META_INSPECT", "withheld-producer-leaf"), (policy.UNKNOWN,))
+
+            producer.__signature__ = inspect.signature(tool.fn)
+            producer._g6_wire_boundary = False
+            tool.fn = _source_function(wire_tool(producer))
+            schema = listed.inputSchema
+            arguments = {key: argument(schema["properties"][key]) for key in schema.get("required", [])}
+            # The real client's output validation must run; no sharing grant is requested.
+            result = await client.call_tool(registered_tool, arguments, raise_on_error=False)
+            assert not result.is_error, result.content
+            structured = result.structured_content
+            assert structured["code"] == expected_code
+            if listed.outputSchema.get("x-fastmcp-wrap-result"):
+                reply = structured["result"]
+                assert reply["code"] == structured["code"]
+            else:
+                reply = structured
+            assert check_envelope(reply) == []
+            assert {"completion_state", "warning_card", "evidence", "request_id", "run_id"} <= reply.keys()
+            assert reply["completion_state"] == "blocked-escalated"
+            assert reply["code"] == expected_code
+            assert "nested" not in reply
+            assert "withheld-producer-leaf" not in str(structured)
+
+    asyncio.run(call())
