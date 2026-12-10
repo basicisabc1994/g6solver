@@ -349,12 +349,6 @@ def _replay(wf, standard: Mapping[str, Any], probe: Mapping[str, Any], files: Ma
     out = {"executed": False, "value": None, "execution_id": "", "reason": ""}
     mission_id = standard.get("mission_id")
     not_allowed = MISSION_NOT_ALLOWED.format(mission_id=mission_id) if mission_id is not None else NOT_ALLOWED
-    # A grant may cover the submitted patch without covering the frozen baseline. This preflight only avoids
-    # reading a snapshot when no grant exists for this repository; the captured bytes are checked below.
-    if not any(e["detail"].get("repository") == standard["repository"]
-               and e["detail"].get("mission_id") in (None, mission_id)
-               for e in wf.missions.scope.evidence(wf.venture_id, kind=coding.EXECUTION_ALLOWED, limit=100_000)):
-        return {**out, "reason": not_allowed}
     try:
         source = bench._repo(standard["snapshot"], wf.venture_id)
     except ValueError as exc:
@@ -365,6 +359,11 @@ def _replay(wf, standard: Mapping[str, Any], probe: Mapping[str, Any], files: Ma
     # neither a changed source nor a changed symlink target can be reopened between permission and execution.
     try:
         captured = bench._replay_tree(source, files)
+        # The capture rejects lexical aliases; the frozen scope also checks filesystem
+        # identities, so a case alias is a content refusal before any grant lookup.
+        if "permissions" in standard:
+            coding._check_frozen_scope(
+                standard, files, "The execution grant patch must stay inside the mission's frozen scope.", source=source)
         content = bench._tree_digest(captured.items())
     except OSError:
         return {**out, "reason": MOVED}
