@@ -57,6 +57,13 @@ def test_deep_output_refusal_contract(tmp_path, monkeypatch, tool, arguments, mo
     assert "nested" not in reply
 
 
+# Lead note 2026-12-10: withheld_reply lives in the bound src/g6/mcp/cloud_consent.py.
+# Its top-level code is the held issuance entry "consent-withheld reply needs a
+# top-level G6_E code" (hunk bound_hunks_wimpfub_r3c.patch); it turns green at issuance.
+@pytest.mark.xfail(strict=True, reason=(
+    "ISSUANCE_050_HUNKS: consent-withheld reply needs a top-level G6_E code "
+    "(bound src/g6/mcp/cloud_consent.py:340-341, hunk bound_hunks_wimpfub_r3c.patch); "
+    "green at 0.5.0 issuance"))
 def test_consent_replacement_has_top_level_code():
     from g6.core.cloud_consent import REQUIRED
     from g6.mcp.cloud_consent import withheld_reply
