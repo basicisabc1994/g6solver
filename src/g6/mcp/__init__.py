@@ -292,17 +292,17 @@ def build_server(surface: Any = None) -> Any:
 
         return report(useful_parallel_work=useful_parallel_work)
 
-    from g6.mcp.catalogue import host_facts, shown_components, unloadable, unshipped_reply
+    from g6.mcp.catalogue import catalogue_reply, host_facts, shown_components, unloadable, unshipped_reply
 
     @server.tool()
-    def g6_components() -> list[str]:
+    def g6_components() -> list[str] | dict:
         """Every installed G6 component (an installed extension only once the person shares component_catalogue)."""
-        return shown_components()
+        return catalogue_reply(shown_components())
 
     @server.tool()
-    def g6_find(query: str, limit: int = 5) -> list[dict]:
+    def g6_find(query: str, limit: int = 5) -> list[dict] | dict:
         """Rank components for a task description; empty list means nothing matched."""
-        return discovery.find(query, limit, names=shown_components())
+        return catalogue_reply(discovery.find(query, limit, names=shown_components()))
 
     registered: dict[str, Any] = {}      # this server's tools as registered, filled once the last one is
 

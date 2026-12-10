@@ -182,6 +182,33 @@ def shown_components() -> list[str]:
     return shown
 
 
+def catalogue_reply(value: list) -> list | dict:
+    """Keep built-in results and explain an unshared extension catalogue over MCP.
+
+    Extension text is never read to decide whether it would rank. If candidates
+    were omitted, disclose only the public sharing step and the built-in results.
+    Outside MCP the catalogue's ordinary list is unchanged.
+    """
+    capture = policy.current_capture()
+    if capture is None or _granted(EXTENSION_SOURCE, capture) \
+            or not any(extension(name) for name in registry.get_registry().names()):
+        return value
+    from g6.mcp.cloud_consent import withheld_reply
+    from g6.mcp.consent_controls import public_instructions
+
+    # A grant may have changed since shown_components ran. Only shipped results
+    # may enter this public envelope, even if the earlier list held extensions.
+    builtins = []
+    for item in value:
+        name = item if isinstance(item, str) else item.get('component', '') if isinstance(item, dict) else ''
+        if built_in(name):
+            builtins.append(item)
+    source = policy.Source.text(EXTENSION_SOURCE, 'extension-catalogue', '')
+    reply = withheld_reply(metadata={'empty_result': builtins}, provider=_provider(capture),
+                           sources=(source,), session=capture.client[1] if capture.client else None)
+    return public_instructions(reply)
+
+
 def main(argv: list[str] | None = None) -> int:
     args = sys.argv[1:] if argv is None else argv
     text = dumps(build())
@@ -198,7 +225,7 @@ def main(argv: list[str] | None = None) -> int:
 
 
 __all__ = ["CATALOGUE_FIELDS", "EXTENSION_SOURCE", "HOST_FACTS_LEFT_OUT", "HOST_SOURCE", "HOST_VALUE", "NEED_FIELDS",
-           "PATH", "UNSHIPPED", "build", "built_in", "carry", "dumps", "extension", "host_facts", "shipped",
+           "PATH", "UNSHIPPED", "build", "built_in", "carry", "catalogue_reply", "dumps", "extension", "host_facts", "shipped",
            "shown_components", "unloadable", "unshipped_reply"]
 
 if __name__ == "__main__":

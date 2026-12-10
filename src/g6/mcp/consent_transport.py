@@ -333,6 +333,22 @@ def prepare(session, request_id, result, sources, supplied=(), job=None, *, meta
     if key is None:
         return
     body = call_body(result) if body is None else body
+    # FastMCP wraps union/list contracts even when the frozen return is a dict.
+    # Consent's snapshot matcher predates that wrapper. Recover its receipt only
+    # when the exact content and unwrapped structure match the frozen return;
+    # the ticket still binds the complete, actually rendered body below.
+    capture = policy.current_capture()
+    schema = getattr(session, '_g6_output_schemas', {}).get(key)
+    structured = body.get('structuredContent')
+    if schema and schema.get('x-fastmcp-wrap-result') and isinstance(structured, dict) \
+            and set(structured) == {'result'} and isinstance(structured['result'], dict) \
+            and capture is not None and capture.client == (provider(session), session):
+        from g6.mcp.cloud_consent import _matches_return
+        unwrapped = {**body, 'structuredContent': structured['result']}
+        if _matches_return(capture.returned, result, unwrapped):
+            returned = capture.returned
+            sources = () if returned[3] else returned[2] if returned[2] is not None else (policy.UNKNOWN,)
+            metadata = returned[4]
     # Refusal controls and retained-job metadata must not retain live aliases.
     try:
         controls = _decode_json(json.dumps({'job': job, 'metadata': metadata}))

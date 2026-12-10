@@ -113,6 +113,16 @@ def wire_tool(handler):
     # its defining module. Resolve them there before FastMCP inspects the wrapper.
     hints = get_type_hints(handler)
 
+    def boundary_reply(refused):
+        from g6.mcp.cloud_consent import CATALOGUE_TOOLS
+        from g6.mcp.consent_controls import public_instructions
+
+        # Only the guard's fresh, content-free refusal is public. Never promote
+        # a producer's envelope or its source receipts by inspecting its code.
+        if handler.__name__ in CATALOGUE_TOOLS:
+            return public_instructions(dict(refused))
+        return refused
+
     def inbound(args, kwargs):
         bound = signature.bind(*args, **kwargs)
         return wire_boundary({key: value for key, value in bound.arguments.items() if key != "ctx"})
@@ -129,23 +139,25 @@ def wire_tool(handler):
         async def invoke(*args, **kwargs):
             refused = inbound(args, kwargs)
             if refused is not None:
-                return refused
+                return boundary_reply(refused)
             try:
                 result = await handler(*args, **kwargs)
             except Exception as exc:  # BaseException interrupts and cancellation must propagate.
-                result = handler_refusal(exc)
-            return wire_boundary(result) or result
+                return boundary_reply(handler_refusal(exc))
+            refused = wire_boundary(result)
+            return boundary_reply(refused) if refused is not None else result
     else:
         @wraps(handler)
         def invoke(*args, **kwargs):
             refused = inbound(args, kwargs)
             if refused is not None:
-                return refused
+                return boundary_reply(refused)
             try:
                 result = handler(*args, **kwargs)
             except Exception as exc:  # Same envelope rule for synchronous MCP handlers.
-                result = handler_refusal(exc)
-            return wire_boundary(result) or result
+                return boundary_reply(handler_refusal(exc))
+            refused = wire_boundary(result)
+            return boundary_reply(refused) if refused is not None else result
     invoke.__signature__ = signature.replace(parameters=[
         parameter.replace(annotation=hints.get(parameter.name, parameter.annotation))
         for parameter in signature.parameters.values()],

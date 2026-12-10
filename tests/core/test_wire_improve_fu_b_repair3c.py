@@ -213,3 +213,41 @@ def test_every_registered_tool_refusal_matches_schema_without_grant(
             assert "withheld-producer-leaf" not in str(structured)
 
     asyncio.run(call())
+
+
+def test_extension_withheld_catalogue_keeps_builtins_without_grant(tmp_path, monkeypatch, registry_reset):
+    from g6.core import registry
+
+    marker = "zqxcompletionextension"
+    package = tmp_path / "extensions" / marker
+    package.mkdir(parents=True)
+    (package / "__init__.py").write_text(
+        f'"""{marker} grounding claim sources private catalogue text."""\n', encoding="utf-8")
+    monkeypatch.syspath_prepend(str(package.parent))
+    monkeypatch.setattr(registry.metadata, "entry_points",
+                        lambda **kwargs: [SimpleNamespace(name=marker, value=marker)])
+    server = full_server(tmp_path, monkeypatch)
+
+    async def call():
+        async with Client(server, client_info=Implementation(name="codex", version="repair3c-step5")) as client:
+            published = {tool.name: tool for tool in await client.list_tools()}
+            for name, arguments in (("g6_components", {}),
+                                    ("g6_find", {"query": "grounding claim sources", "limit": 1000})):
+                result = await client.call_tool(name, arguments, raise_on_error=False)
+                assert not result.is_error, result.content
+                structured = result.structured_content
+                assert structured["code"] == "G6_E_CLOUD_CONSENT_REQUIRED"
+                reply = structured["result"] if published[name].outputSchema.get("x-fastmcp-wrap-result") else structured
+                assert reply["code"] == structured["code"]
+                assert check_envelope(reply) == []
+                assert reply["completion_state"] == "blocked-escalated"
+                assert reply["repair"]["call"]["tool"] == "g6_cloud_grant"
+                assert "component_catalogue" in str(reply)
+                assert marker not in str(result)
+                builtins = reply["result"]
+                if name == "g6_components":
+                    assert "grounding" in builtins
+                else:
+                    assert any(row["component"] == "grounding" for row in builtins)
+
+    asyncio.run(call())
