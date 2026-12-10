@@ -261,6 +261,8 @@ def build_server(surface: Any = None) -> Any:
     server = FastMCP("g6", instructions=TEXT)     # when to call G6, before any skill is read
     from g6.mcp.cloud_consent import install, public_tool, register
     install(server)
+    from g6.mcp.wire import install as install_wire_tools
+    install_wire_tools(server)
     register(server, Context)
     from g6.mcp import knowledge
     knowledge.register(server, Context)   # the Context Engine: the person's own folders, searched locally
@@ -360,6 +362,8 @@ def _metaharness_tools(server: Any, surface: Any, context_type: Any) -> None:
     from g6.mcp.consent_controls import public_instructions
     from g6.metaharness.surface import Surface, wire_tool
 
+    from g6.mcp.wire import install as install_wire_tools
+    install_wire_tools(server)
     mh = surface or Surface()
     from g6.metaharness.jobs import Jobs
     jobs = Jobs()

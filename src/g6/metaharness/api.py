@@ -67,6 +67,8 @@ from g6.metaharness.schema import (
     Profile,
     Proposal,
     Workflow,
+    DATA_CAP_BYTES,
+    canonical_bytes_size,
     parse_profile,
     profile_diff,
 )
@@ -378,6 +380,10 @@ class MetaHarness:
         in this workspace, rebuilt and checked against its digest. A rebuilt proposal is validated as a new one is; a
         rebuilt decision must match the report and proposal it names and be what the gate decides on them now (review
         B2-I1). ``(None, why)`` when there is none, or it does not check out."""
+        if self.ledger is not None:
+            # Before even retrieving a decoded copy or consulting the cache,
+            # measure the raw complete retained rows, including ignored metadata.
+            self.ledger.check_raw_records()
         held = {"proposal": self._proposals, "report": self._reports, "decision": self._decisions}[kind]
         if ident in held:
             return held[ident], ""
@@ -385,7 +391,14 @@ class MetaHarness:
         if self.ledger is None or not self.ledger.has(row, ident):
             return None, f"no {kind} with the digest {ident!r} is recorded in this workspace"
         try:
-            found = _rebuilt(kind, self.ledger.get(row, ident))
+            body = self.ledger.get(row, ident)
+            # Include retained metadata that reconstruction deliberately ignores.
+            # On-disk raw rows have already passed the pre-reconstruction guard.
+            if canonical_bytes_size(body) > DATA_CAP_BYTES:
+                raise LedgerError("a retained record exceeds the wire byte cap; content withheld")
+            found = _rebuilt(kind, body)
+        except LedgerError:
+            raise
         except (KeyError, TypeError, ValueError, RecursionError, MemoryError) as exc:
             if isinstance(exc, (RecursionError, MemoryError)):
                 exc = ValueError("a JSON record exceeds decoder limits")

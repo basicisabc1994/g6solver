@@ -106,7 +106,7 @@ def create(payload: dict, root: Path) -> dict:
 
 
 def discover(root: Path) -> dict:
-    from g6.metaharness.surface import WireRefused, wire_boundary
+    from g6.metaharness.surface import WireRefused, raw_wire_boundary, wire_boundary
 
     found = {}
     if not root.is_dir():
@@ -115,7 +115,11 @@ def discover(root: Path) -> dict:
         if not file.resolve().is_relative_to(root.resolve()):
             continue
         try:
-            payload = _decode_json(file.read_text(encoding="utf-8"))
+            raw = file.read_bytes()
+            refused = raw_wire_boundary(raw)
+            if refused is not None:
+                raise WireRefused(refused)
+            payload = _decode_json(raw.decode("utf-8"))
             refused = wire_boundary(payload)
             if refused is not None:
                 raise WireRefused(refused)

@@ -23,7 +23,7 @@ import time
 from functools import wraps
 from dataclasses import asdict, is_dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, get_type_hints
 
 from g6.core.ledger import LedgerError
 from g6.metaharness.api import MetaHarness, _blocked, adapt
@@ -49,9 +49,35 @@ def wire_boundary(value: Any) -> dict[str, Any] | None:
     This function is also used before validating discovered workflow data.
     """
     try:
+        # Check depth before canonical JSON or the MCP serializer can recurse.
+        # Keep the byte measure canonical; this walk only limits traversal.
+        pending = [(value, 0)]
+        nodes = 0
+        while pending:
+            item, depth = pending.pop()
+            nodes += 1
+            if depth > 64 or nodes > 100_000:
+                raise ValueError("wire depth or item limit")
+            if isinstance(item, dict):
+                if nodes + len(pending) + 2 * len(item) > 100_000:
+                    raise ValueError("wire item limit")
+                pending.extend((child, depth + 1) for pair in item.items() for child in pair)
+            elif isinstance(item, (list, tuple)):
+                if nodes + len(pending) + len(item) > 100_000:
+                    raise ValueError("wire item limit")
+                pending.extend((child, depth + 1) for child in item)
         measured = canonical_bytes_size(value)
     except (TypeError, ValueError, OverflowError, RecursionError, MemoryError):
         return _blocked(WORKFLOW_INVALID, "wire data is not bounded JSON; content withheld")
+    if measured > DATA_CAP_BYTES:
+        return _blocked(WORKFLOW_INVALID, f"wire data: {measured} bytes exceeds cap {DATA_CAP_BYTES}",
+                        measured_bytes=measured, cap_bytes=DATA_CAP_BYTES)
+    return None
+
+
+def raw_wire_boundary(value: bytes) -> dict[str, Any] | None:
+    """Measure retained UTF-8 bytes before decoding, including whitespace."""
+    measured = len(value)
     if measured > DATA_CAP_BYTES:
         return _blocked(WORKFLOW_INVALID, f"wire data: {measured} bytes exceeds cap {DATA_CAP_BYTES}",
                         measured_bytes=measured, cap_bytes=DATA_CAP_BYTES)
@@ -72,7 +98,12 @@ def wire_tool(handler):
     Context is host-injected, not an MCP argument. Preserve the handler's signature
     and async nature for MCP's schema and Context injection.
     """
+    if getattr(handler, "_g6_wire_boundary", False):
+        return handler
     signature = inspect.signature(handler)
+    # Wrappers live in this module, while a tool's annotation names belong to
+    # its defining module. Resolve them there before FastMCP inspects the wrapper.
+    hints = get_type_hints(handler)
 
     def inbound(args, kwargs):
         bound = signature.bind(*args, **kwargs)
@@ -107,6 +138,12 @@ def wire_tool(handler):
             except Exception as exc:  # Same envelope rule for synchronous MCP handlers.
                 result = handler_refusal(exc)
             return wire_boundary(result) or result
+    invoke.__signature__ = signature.replace(parameters=[
+        parameter.replace(annotation=hints.get(parameter.name, parameter.annotation))
+        for parameter in signature.parameters.values()],
+        return_annotation=hints.get("return", signature.return_annotation))
+    invoke.__annotations__ = hints
+    invoke._g6_wire_boundary = True
     return invoke
 
 
@@ -172,7 +209,14 @@ def _surface_operation(method):
                     return as_json(mh.envelope), "", {}
                 return as_json(mh.envelope)
             with mh._operation():
-                return method(self, workflow, *args, **kwargs)
+                # The method's lookup shares this operation's validated handle.
+                # Saved workflow bytes are decoded once, under the same lock.
+                previous = self._operation_harness
+                self._operation_harness = (workflow, mh)
+                try:
+                    return method(self, workflow, *args, **kwargs)
+                finally:
+                    self._operation_harness = previous
         except WorkspaceRefused:
             return refused()
         finally:
@@ -232,6 +276,7 @@ class Surface:
         self._config = workflows
         self._surface_lock = threading.RLock()
         self._harnesses: dict[str, MetaHarness] = {}
+        self._operation_harness: tuple[str, MetaHarness] | None = None
         self.workflow_root = Path(workflow_root) if workflow_root is not None else Path.cwd() / ".g6" / "workflows"
 
     def _load(self) -> dict[str, dict[str, Any]] | None:
@@ -252,10 +297,18 @@ class Surface:
         if self._config is not None and (not isinstance(self._config, dict) or callable(self._config)
                                         or not all(isinstance(key, str) for key in self._config)):
             raise TypeError("WORKFLOWS must be a mapping of names to workflow entries")
-        return {**discover(g6_home() / "workflows"), **discover(self.workflow_root), **(self._config or {})} or None
+        discovered = {}
+        # The explicit root may be the host's own workflow directory. Visit
+        # each physical root once so one saved record is never decoded twice.
+        roots = dict.fromkeys(root.resolve() for root in (g6_home() / "workflows", self.workflow_root))
+        for root in roots:
+            discovered.update(discover(root))
+        return {**discovered, **(self._config or {})} or None
 
     @_lookup_serialized
     def harness(self, name: str) -> MetaHarness | dict[str, Any]:
+        if self._operation_harness is not None and self._operation_harness[0] == name:
+            return self._operation_harness[1]
         try:
             config = self._load()
         except WireRefused as exc:

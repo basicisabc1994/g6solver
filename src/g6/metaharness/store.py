@@ -23,11 +23,21 @@ from g6.core.principals import same_principal
 
 from g6.core.adaptation_gate import is_automated
 from g6.core.ledger import LedgerError, ChainLedger
-from g6.metaharness.schema import Profile
+from g6.metaharness.schema import DATA_CAP_BYTES, Profile
 
 VERSION_KINDS = ("initial", "activate", "rollback", "demote")
 APPROVED_KINDS = ("initial", "activate")
 UNAUTHENTICATED = "accepted_by is recorded as given; G6 cannot prove a person gave it"
+
+
+def _check_raw_records(path: Path | None) -> None:
+    """Refuse whole raw rows before retrieval decodes a copy for reconstruction."""
+    if path is None or not path.exists():
+        return
+    with path.open("rb") as source:
+        for raw in source:
+            if len(raw) > DATA_CAP_BYTES:
+                raise LedgerError("a retained record exceeds the wire byte cap; content withheld")
 
 
 def _versions(seen: Mapping[tuple[str, str], dict]) -> list[dict]:
@@ -283,6 +293,10 @@ class RunLedger:
         except KeyError:
             return False
         return True
+
+    def check_raw_records(self) -> None:
+        """Measure complete backing records before retrieval for reconstruction."""
+        _check_raw_records(self._chain.path)
 
     def get(self, kind: str, ident: str) -> dict:
         """One row's body (``KeyError`` when there is none)."""
