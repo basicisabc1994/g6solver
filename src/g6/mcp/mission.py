@@ -443,16 +443,28 @@ def submit(mission_id: str, repo: str, *, claim: str = "", timeout_s: int = 300,
         outcome = assessment.get("outcome")
         kept = {"outcome": outcome, "artifact_digest": reviewed.get("artifact_digest"), "held": outcome in HELD,
                 "reasons": [r.get("code") for r in assessment.get("reasons") or [] if isinstance(r, dict)]}
-        # Record consent only after freshness and review can no longer refuse it.
-        # Grant and submit the captured files, without reopening the working patch.
+        # Record consent only after review. Recheck freshness inside the approver,
+        # after allow_execution has prepared its terms but before it records a grant.
+        # Grant and submit the captured files; never rebuild the payload from disk.
         if patch is not None and lines:
-            api.allow_execution(wf, patch["repository"], _bound(lines, who),
+            def approve_patch(current_lines: list[str]) -> str | None:
+                if digest(repo_tests.snapshot(root)) != artifact:
+                    raise ValueError(PATCH_CHANGED)
+                return _bound(lines, who)(current_lines)
+
+            api.allow_execution(wf, patch["repository"], approve_patch,
                                 reason="allowed in the client's dialog", mission_id=mission_id, files=patch["files"])
         mission = _guarded(lambda: reply(_reviewed(wf, mission_id, api.submit_patch(wf, mission_id, files, review=kept)),
                                          control_id=mission_id))
         if mission["completion_state"] == "blocked-escalated":
             reviewed = {**reviewed, "ok": False, "completion_state": "blocked-escalated",
                         "reliability_label": "blocked-escalated"}
+        if patch is not None:
+            note = "Results describe the granted captured patch."
+            if digest(repo_tests.snapshot(root)) != artifact:
+                note += " The captured patch differs from the live tree."
+            # finish retains the mission reply in both compact and full output.
+            mission = {**mission, "captured_patch": {"digest": terms["digest"], "note": note}}
         return {**reviewed, "mission": mission}
 
     return _guarded(work)
