@@ -9,8 +9,6 @@ Every call returns the library envelope (``completion_state``, ``warning_card``,
 """
 from __future__ import annotations
 
-from g6.core import fs_probe as _fs_probe
-
 from g6.core.decoder_limits import json_value as _decode_json
 
 import json
@@ -830,7 +828,7 @@ class MetaHarness:
             inside = self.workspace.resolve().is_relative_to(home.resolve())
         except OSError:
             inside = False
-        if not (inside and _fs_probe.is_dir(home)):
+        if not (inside and home.is_dir()):
             return ""
         from g6.core.snapshots import snapshot
 

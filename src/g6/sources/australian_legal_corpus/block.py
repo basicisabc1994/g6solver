@@ -10,8 +10,6 @@ snapshot, collected on its date, never current law and never legal advice.
 """
 from __future__ import annotations
 
-from g6.core import fs_probe as _fs_probe
-
 import errno
 import shutil
 import sqlite3
@@ -157,7 +155,7 @@ class AustralianLegalCorpusInput(BaseModel):
 def _free(path: Path) -> int:
     """Free bytes on the disk that holds ``path`` (its nearest folder that exists)."""
     here = path
-    while not _fs_probe.exists(here) and here.parent != here:
+    while not here.exists() and here.parent != here:
         here = here.parent
     return shutil.disk_usage(here).free
 
@@ -569,15 +567,15 @@ class AustralianLegalCorpusBlock(AIBlock[AustralianLegalCorpusInput, dict, dict]
         manifest = store.read_manifest(folder)
         index = store.Index(folder)
         targets = [p for p in (index.path, *(index.path.with_name(index.path.name + s)
-                                              for s in ("-wal", "-shm", "-journal"))) if _fs_probe.exists(p)]
+                                              for s in ("-wal", "-shm", "-journal"))) if p.exists()]
         kept = []
         if d.what == "all":
             own = folder / pin.filename
             registered = manifest is not None and manifest["how"] == "registered"
-            if _fs_probe.exists(own) and not (registered and Path(manifest["path"]) == own):
+            if own.exists() and not (registered and Path(manifest["path"]) == own):
                 targets.append(own)
-            targets += sorted(folder.glob(f".{pin.filename}.*.part")) if _fs_probe.exists(folder) else []
-            if _fs_probe.exists(folder / store.MANIFEST):
+            targets += sorted(folder.glob(f".{pin.filename}.*.part")) if folder.exists() else []
+            if (folder / store.MANIFEST).exists():
                 targets.append(folder / store.MANIFEST)
             if registered:
                 kept.append(manifest["path"])
@@ -589,7 +587,7 @@ class AustralianLegalCorpusBlock(AIBlock[AustralianLegalCorpusInput, dict, dict]
                                                                                 "would_delete": listed}])
         gone = index.remove()
         for p in targets:
-            if str(p) not in gone and _fs_probe.exists(p):
+            if str(p) not in gone and p.exists():
                 p.unlink()
                 gone.append(str(p))
         return self._answer("remove", REMOVED, f"Deleted {len(gone)} file(s)"

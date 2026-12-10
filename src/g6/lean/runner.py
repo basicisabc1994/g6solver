@@ -24,8 +24,6 @@ a resource bound, not a sandbox: Lean runs as you. That is why the ops that run 
 Python, and over MCP only when the person who runs the server lists them in ``G6_MCP_SENSITIVE`` (owner, 2026-10-20).
 """
 from __future__ import annotations
-
-from g6.core import fs_probe as _fs_probe
 from g6.core.guidance_builders import confine_not_started, confine_record, confine_refused
 
 import os
@@ -55,7 +53,7 @@ def find_lean() -> str:
     refusal is the agent's to read, so it does not name the setting (the person's install steps, ``INSTALL_LEAN``, do)."""
     named = os.environ.get(LEAN_ENV, "").strip()
     if named:
-        found = find_program(named) or (named if _fs_probe.is_file(Path(named)) else None)
+        found = find_program(named) or (named if Path(named).is_file() else None)
         if not found:
             raise Refusal(LEAN_MISSING, f"a setting named in G6's documentation names {named}, which is not a program "
                                         "here; G6 never installs Lean")
@@ -70,7 +68,7 @@ def find_lean() -> str:
 def _environment(root: Path, lean: str) -> dict[str, str]:
     env = {k: os.environ[k] for k in _ENV_KEEP if k in os.environ}
     elan = Path(lean).resolve().parent.parent
-    if "ELAN_HOME" not in env and Path(lean).resolve().parent.name == "bin" and _fs_probe.is_dir(elan / "toolchains"):
+    if "ELAN_HOME" not in env and Path(lean).resolve().parent.name == "bin" and (elan / "toolchains").is_dir():
         env["ELAN_HOME"] = str(elan)
     return env | {"TEMP": str(root / "tmp"), "TMP": str(root / "tmp"), "TMPDIR": str(root / "tmp"),
                   "HOME": str(root / "home")}

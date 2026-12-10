@@ -31,8 +31,6 @@ Without ``before`` nothing here is bound to the artefact (``bound`` false) and t
 """
 from __future__ import annotations
 
-from g6.core import fs_probe as _fs_probe
-
 import hashlib
 import shlex
 from collections.abc import Mapping, Sequence
@@ -127,7 +125,7 @@ def run(root: Path, change: repo_tests.Change, standard: ExpectationStandard, *,
         from g6.harness import executable_scenario, behaviour_runner
         from g6.core.storage import state_path
 
-        if held_scenario and _fs_probe.exists(state_path("scenarios", one.question_sha256 + ".json")):
+        if held_scenario and state_path("scenarios", one.question_sha256 + ".json").exists():
             try:
                 scenario = executable_scenario.load(Question.from_record(one._question))
                 if scenario.sha256 != held_scenario:

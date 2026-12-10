@@ -12,8 +12,6 @@ the operators declared, not against the world they describe.
 """
 from __future__ import annotations
 
-from g6.core import fs_probe as _fs_probe
-
 from g6.core.decoder_limits import json_value as _decode_json
 
 import hashlib
@@ -197,7 +195,7 @@ def _plain(ops: list[OperatorSpec]) -> list[dict[str, Any]]:
 
 def _load_set(name: str) -> list[OperatorSpec]:
     path = _set_path(name)
-    if not _fs_probe.is_file(path):
+    if not path.is_file():
         raise _Refusal(NO_SET, f"no operator set named {name!r} is kept")
     try:
         data = _decode_json(path.read_text(encoding="utf-8"))
@@ -230,7 +228,7 @@ def keep_operators(d: CogArchGpsInput) -> dict[str, Any]:
         return _refuse("keep_operators", INPUT, "give the operators to keep", d)
     ops = _plain(d.operators)
     digest, path = _digest(ops), _set_path(d.name)
-    if _fs_probe.is_file(path):
+    if path.is_file():
         try:
             same = _decode_json(path.read_text(encoding="utf-8")).get("sha256") == digest
         except (OSError, ValueError, AttributeError, RecursionError, MemoryError):

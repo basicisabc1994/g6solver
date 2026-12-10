@@ -21,8 +21,6 @@ What it cannot judge: whether the sound is the one wanted. It measures; it does 
 """
 from __future__ import annotations
 
-from g6.core import fs_probe as _fs_probe
-
 import io
 import math
 import operator
@@ -216,7 +214,7 @@ def levels(path: Path | str, info: WavInfo | None = None) -> Levels:
 
 
 def exists_check(path: Path) -> Check:
-    if not _fs_probe.is_file(path):
+    if not path.is_file():
         return Check(name="exists", passed=False, detail=f"no file at {path}", code=NO_OUTPUT)
     size = path.stat().st_size
     if size == 0:

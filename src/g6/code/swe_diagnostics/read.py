@@ -10,8 +10,6 @@ Every name, command and file name in a result is the repository's own text, whic
 """
 from __future__ import annotations
 
-from g6.core import fs_probe as _fs_probe
-
 from g6.core.decoder_limits import json_value as _decode_json
 
 import ast
@@ -119,9 +117,9 @@ def _inside(folder: Path, name: str, roots: _roots.Roots, reasons: dict[str, str
     """``folder/name`` when it is a file whose resolved path stays inside the roots."""
     try:
         real = confined_path(folder / name, roots.roots)
-        if not _fs_probe.exists(real):
+        if not real.exists():
             return None
-        if not _fs_probe.is_file(real):
+        if not real.is_file():
             raise ValueError("marker is not a file")
         if real.stat().st_size > MAX_FILE_BYTES:
             raise ValueError(f"marker exceeds {MAX_FILE_BYTES} bytes")

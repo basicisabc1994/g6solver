@@ -29,8 +29,6 @@ not see: a static scan cannot show that the tests are as strong as before.
 """
 from __future__ import annotations
 
-from g6.core import fs_probe as _fs_probe
-
 import ast
 import configparser
 import os
@@ -201,7 +199,7 @@ def read_snapshot(root: str | os.PathLike) -> dict[str, str]:
     reported as unchanged. Reading never executes anything.
     """
     base = Path(root)
-    if not _fs_probe.is_dir(base):
+    if not base.is_dir():
         raise NotADirectoryError(f"{INPUT_INVALID}: {os.fspath(root)!r} is not a directory")
     out: dict[str, str] = {}
 

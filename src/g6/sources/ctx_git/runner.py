@@ -25,8 +25,6 @@ keeps its intent alone, so nothing it changed counts as made through ctx_git.
 """
 from __future__ import annotations
 
-from g6.core import fs_probe as _fs_probe
-
 from g6.core.decoder_limits import json_value as _decode_json
 
 import json
@@ -306,7 +304,7 @@ def records(repo: Path) -> list[dict[str, Any]]:
     """Every call the audit log holds for ``repo``, oldest first, each call's intent and outcome joined into one entry
     (a line that does not parse is skipped)."""
     path = audit_path()
-    if not _fs_probe.is_file(path):
+    if not path.is_file():
         return []
     out: list[dict[str, Any]] = []
     calls: dict[str, dict[str, Any]] = {}

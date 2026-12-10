@@ -17,8 +17,6 @@ which the tests send through ``g6_invoke``.
 """
 from __future__ import annotations
 
-from g6.core import fs_probe as _fs_probe
-
 from g6.core.decoder_limits import json_value as _decode_json
 
 import importlib.util
@@ -62,7 +60,7 @@ def skill_dir(component: str) -> Path | None:
     ``KeyError`` for an unknown component."""
     root = _package_dir(get_registry().refs[component].module.split(":", 1)[0])
     found = root / "skill" if root else None
-    return found if found is not None and _fs_probe.is_file(found / "SKILL.md") else None
+    return found if found is not None and (found / "SKILL.md").is_file() else None
 
 
 def skill_text(component: str) -> str | None:
@@ -96,7 +94,7 @@ def vendor_dir() -> Path:
 def vendor_sources() -> dict[str, Path]:
     """Each bundled source's folder, holding its skills, licence and provenance."""
     return {d.name: d for d in sorted((_skills_root() / "vendor").iterdir())
-            if _fs_probe.is_dir(d) and d.name != "__pycache__"}
+            if d.is_dir() and d.name != "__pycache__"}
 
 
 def vendored(source: str | None = None) -> dict[str, Path]:
@@ -109,7 +107,7 @@ def vendored(source: str | None = None) -> dict[str, Path]:
     found: dict[str, Path] = {}
     for root in roots:
         for directory in sorted(root.iterdir()):
-            if _fs_probe.is_file(directory / "SKILL.md"):
+            if (directory / "SKILL.md").is_file():
                 try:
                     unique_destinations([*found, directory.name])
                 except ValueError as exc:

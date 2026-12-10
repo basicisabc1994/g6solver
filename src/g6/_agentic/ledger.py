@@ -12,8 +12,6 @@ and then nothing is written. :func:`entry` keeps that much of an override's reco
 next; it never counts as evidence that a change works (design 10.10)."""
 from __future__ import annotations
 
-from g6.core import fs_probe as _fs_probe
-
 import re
 import threading
 import uuid
@@ -163,7 +161,7 @@ def _readable(target: Path) -> None:
     nested at most ``decode.MAX_DEPTH`` deep) before ``ChainLedger`` reads it, so its decoder never meets a line it
     cannot decode without failing (a line nested too deep raises ``RecursionError`` there); ``ValueError`` otherwise.
     The file is the user's: any program of theirs can write it."""
-    if not _fs_probe.exists(target):
+    if not target.exists():
         return
     text = target.read_bytes().decode("utf-8")      # not UTF-8: UnicodeDecodeError, a ValueError
     for number, line in enumerate(text.split("\n"), 1):   # as ChainLedger splits it

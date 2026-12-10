@@ -13,8 +13,6 @@ This assumes a trusted client and host. Python callers and a same-user shell are
 """
 from __future__ import annotations
 
-from g6.core import fs_probe as _fs_probe
-
 import json
 import importlib.util
 import os
@@ -134,7 +132,7 @@ class Surface:
     def _load(self) -> dict[str, dict[str, Any]] | None:
         if self._config is None:
             path = os.environ.get(ENV, "")
-            if path and _fs_probe.is_file(Path(path)):
+            if path and Path(path).is_file():
                 spec = importlib.util.spec_from_file_location("g6_metaharness_workflows", path)
                 module = importlib.util.module_from_spec(spec)
                 sys.modules[spec.name] = module

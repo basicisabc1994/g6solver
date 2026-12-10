@@ -14,8 +14,6 @@ container of a later phase.
 """
 from __future__ import annotations
 
-from g6.core import fs_probe as _fs_probe
-
 import json
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -103,7 +101,7 @@ def run_one_cycle(
         except (RecursionError, MemoryError):
             raise json.JSONDecodeError("a JSON record exceeds decoder limits", "", 0) from None
     path = Path(workspace)
-    if not path.is_absolute() or not _fs_probe.is_dir(path) or not _fs_probe.exists(path / ".git"):
+    if not path.is_absolute() or not path.is_dir() or not (path / ".git").exists():
         try:
             return CycleReport("blocked-escalated", ticket.id, plan.provider, "invalid_disposable_workspace",
                                0, None, None, (), "provide a separately versioned disposable checkout", book.ledger.head(),

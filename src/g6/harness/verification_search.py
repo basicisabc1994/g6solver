@@ -98,8 +98,6 @@ no outcome.
 """
 from __future__ import annotations
 
-from g6.core import fs_probe as _fs_probe
-
 from g6.core.decoder_limits import json_value as _decode_json
 
 import hashlib
@@ -400,9 +398,9 @@ def placements(root: Path, checks: list[ProposedCheck]) -> dict[str, str]:
             path, rel = root.joinpath(*parts[:end]), "/".join(parts[:end])
             if repo_tests._linked(path):
                 raise ValueError(f"{one.id}: {rel} is a link in the repository; G6 places a check in real folders only")
-            if end == len(parts) - 1 and _fs_probe.exists(path):
+            if end == len(parts) - 1 and path.exists():
                 raise ValueError(f"{one.id}: the folder G6 would place it in, {rel}, already exists in the repository")
-            if _fs_probe.exists(path) and not _fs_probe.is_dir(path):
+            if path.exists() and not path.is_dir():
                 raise ValueError(f"{one.id}: {rel} is a file in the repository, not a folder")
         try:
             repo_tests.inside(root, placed, "proposed check")
@@ -490,7 +488,7 @@ def _copy_manifest(change: repo_tests.Change, *, deadline: float,
         # the one disk rule, as the copy reads the tree (``repository_copy``): a name the system reads as another
         # file's has no path, so the copy holds no file under it and none is recorded under it here
         path = repo_tests._disk(root, rel)
-        if path is None or not _fs_probe.is_file(path):
+        if path is None or not path.is_file():
             continue
         if not repo_tests._within(top, path.resolve()):
             raise repo_tests.RepoRefused("G6_E_INPUT_VALIDATION", repo_tests.SAID["outside"].format(

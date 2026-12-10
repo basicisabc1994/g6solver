@@ -8,8 +8,6 @@ there is no field through which a proposal could express a change to what judges
 """
 from __future__ import annotations
 
-from g6.core import fs_probe as _fs_probe
-
 import hashlib
 import inspect
 import json
@@ -334,7 +332,7 @@ class Workflow:
             import g6
 
             root = Path(self.code_root).resolve()
-            if not _fs_probe.is_file(root / "main.py"):
+            if not (root / "main.py").is_file():
                 found.append((WORKFLOW_INVALID, "code_root needs a main.py with solve(task) -> str"))
             if root.is_relative_to(Path(g6.__file__).resolve().parent):
                 found.append((PROTECTED, "code_root is inside G6's own installed source: never changed in an install"))
@@ -405,7 +403,7 @@ def _code_digest(root: Any) -> str | None:
     if root is None:
         return None
     base = Path(root)
-    return digest({p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in sorted(base.iterdir()) if _fs_probe.is_file(p)})
+    return digest({p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in sorted(base.iterdir()) if p.is_file()})
 
 
 class Budgets(BaseModel):

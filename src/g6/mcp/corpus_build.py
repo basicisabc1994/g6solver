@@ -34,8 +34,6 @@ Apart from those runs, ``help`` and ``ops`` are each block's own description of 
 """
 from __future__ import annotations
 
-from g6.core import fs_probe as _fs_probe
-
 import ast
 import contextlib
 import json
@@ -718,7 +716,7 @@ def main(argv: list[str] | None = None) -> int:
         PATH.write_text(text, encoding="utf-8", newline="\n")
         return 0
     if argv == ["--check"]:
-        current = PATH.read_text(encoding="utf-8") if _fs_probe.exists(PATH) else ""
+        current = PATH.read_text(encoding="utf-8") if PATH.exists() else ""
         if current != text:
             print("corpus.json is stale: run python -P -m g6.mcp.corpus_build --write", file=sys.stderr)
             return 1

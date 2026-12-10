@@ -23,8 +23,6 @@ rows that show it, and which the mission's standard left out, with why. It too a
 """
 from __future__ import annotations
 
-from g6.core import fs_probe as _fs_probe
-
 from g6.core.decoder_limits import json_value as _decode_json
 
 import functools
@@ -679,12 +677,12 @@ def _commit(start: Path) -> str:
     for folder in (start, *start.parents):
         marker = folder / ".git"
         try:
-            if _fs_probe.is_file(marker):
+            if marker.is_file():
                 text = marker.read_text(encoding="utf-8").strip()
                 if not text.startswith("gitdir:"):
                     return ""
                 gitdir = (folder / text.removeprefix("gitdir:").strip()).resolve()
-            elif _fs_probe.is_dir(marker):
+            elif marker.is_dir():
                 gitdir = marker
             else:
                 continue
@@ -693,7 +691,7 @@ def _commit(start: Path) -> str:
                 return head if _SHA.match(head) else ""
             ref = head.removeprefix("ref:").strip()
             common = gitdir
-            if _fs_probe.is_file(gitdir / "commondir"):
+            if (gitdir / "commondir").is_file():
                 common = (gitdir / (gitdir / "commondir").read_text(encoding="utf-8").strip()).resolve()
             return _resolve(ref, dict.fromkeys((gitdir, common)))
         except OSError:
@@ -705,11 +703,11 @@ def _resolve(ref: str, bases) -> str:
     """A ref's commit, loose or packed, in the first of ``bases`` that holds it."""
     for base in bases:
         loose = base / ref
-        if _fs_probe.is_file(loose):
+        if loose.is_file():
             sha = loose.read_text(encoding="utf-8").strip()
             return sha if _SHA.match(sha) else ""
         packed = base / "packed-refs"
-        if _fs_probe.is_file(packed):
+        if packed.is_file():
             for line in packed.read_text(encoding="utf-8").splitlines():
                 sha, _, name = line.partition(" ")
                 if name.strip() == ref and _SHA.match(sha):

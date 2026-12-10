@@ -17,8 +17,6 @@ repeats what either file holds. No argument confirms a deletion or carries a cor
 """
 from __future__ import annotations
 
-from g6.core import fs_probe as _fs_probe
-
 import json
 import time
 from contextlib import contextmanager
@@ -380,7 +378,7 @@ def _project(repo: str) -> str | None:
     if not isinstance(repo, str) or _elsewhere(repo):
         return None
     try:
-        return project_id(repo) if isinstance(repo, str) and Path(repo).is_absolute() and _fs_probe.is_dir(Path(repo)) else None
+        return project_id(repo) if isinstance(repo, str) and Path(repo).is_absolute() and Path(repo).is_dir() else None
     except (ValueError, OSError):
         return None
 
@@ -415,16 +413,16 @@ def _self_changes(repo) -> list[str]:
 
     root, lineage, source, stats = Path(repo), None, "", {}
     try:
-        if _fs_probe.is_file(root / SETTINGS_FILE) and _fs_probe.is_file(root / CYCLE_LOG):
+        if (root / SETTINGS_FILE).is_file() and (root / CYCLE_LOG).is_file():
             path = root / shadow.ADOPTIONS
-            before = path.read_bytes() if _fs_probe.is_file(path) else b""
+            before = path.read_bytes() if path.is_file() else b""
             lineage = shadow.lineage(root)
-            after = path.read_bytes() if _fs_probe.is_file(path) else b""
+            after = path.read_bytes() if path.is_file() else b""
             if before != after:
                 lineage = {"current": None}
             source = shadow.ADOPTIONS + ":" + sha256(after)
         log = state_path(*LOG)
-        if _fs_probe.is_file(log):
+        if log.is_file():
             before = log.read_bytes()
             stats = repair_stats(log)
             if before != log.read_bytes():

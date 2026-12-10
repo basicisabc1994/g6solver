@@ -7,8 +7,6 @@ sim_users/ground_truth pattern); a missing or failing test is False, never an ex
 a broken seed cannot stop a round silently. Extraction is code: a claim's phrases, or an
 assertive shape with no binding (certified, approved, used by N, N%)."""
 from __future__ import annotations
-
-from g6.core import fs_probe as _fs_probe
 from g6.core.guidance_builders import confine_not_started, confine_record, confine_refused
 
 from g6.core.decoder_limits import json_value as _decode_json
@@ -163,25 +161,12 @@ _NETWORK_GUARD = (
 #: appends a positive control, a check that always fails, after every test of the run: a run whose record does not show
 #: the control failed (pytest was made to pass what fails) proves nothing. Only the control failing leaves the exit
 #: code at 0. The record is still written by the test process: code aimed at this recorder itself is not excluded.
-_SOURCE_PROBE = '''import errno as _g6_errno, os as _g6_os, stat as _g6_stat
-def _g6_source_dir(path):
-    try:
-        info = _g6_os.lstat(path)
-    except OSError as error:
-        if error.errno in (_g6_errno.ENOENT, _g6_errno.ENOTDIR):
-            return False
-        raise
-    if (_g6_stat.S_ISLNK(info.st_mode)
-            or getattr(info, "st_file_attributes", 0) & _g6_stat.FILE_ATTRIBUTE_REPARSE_POINT):
-        info = _g6_os.stat(path)
-    return _g6_stat.S_ISDIR(info.st_mode)
-'''
-_ISOLATED_BOOT = confine.CHILD_PRELUDE + _SOURCE_PROBE + '''import json, os, sys, pytest
+_ISOLATED_BOOT = confine.CHILD_PRELUDE + '''import json, os, sys, pytest
 sys.stderr.write("''' + STARTED + r'''\n")
 sys.stderr.flush()
 ''' + _NETWORK_GUARD + r'''root, result = sys.argv[1], sys.argv[2]
 src = os.path.join(root, "src")
-if _g6_source_dir(src):
+if os.path.isdir(src):
     at = next((i for i, p in enumerate(sys.path) if "site-packages" in p or "dist-packages" in p), len(sys.path))
     sys.path.insert(at, src)
 sys.path.insert(0, root)
@@ -249,13 +234,13 @@ sys.exit(code)
 #: and a plugin that records pytest's own outcome for each test, so a class-based test, a parametrized one, a skip, an
 #: expected failure, an unexpected pass and a set-up error are each named as pytest names them. A fixture is not a test
 #: and never appears. The result file is written after the run, outside the repository.
-_SUITE_BOOT = confine.CHILD_PRELUDE + _SOURCE_PROBE + '''import json, os, sys, pytest
+_SUITE_BOOT = confine.CHILD_PRELUDE + '''import json, os, sys, pytest
 sys.stderr.write("''' + STARTED + r'''\n")
 sys.stderr.flush()
 sys.dont_write_bytecode = True  # -I ignores PYTHONDONTWRITEBYTECODE, and pytest caches rewritten tests as bytecode
 ''' + _NETWORK_GUARD + r'''root, result = sys.argv[1], sys.argv[2]
 src = os.path.join(root, "src")
-if _g6_source_dir(src):
+if os.path.isdir(src):
     at = next((i for i, p in enumerate(sys.path) if "site-packages" in p or "dist-packages" in p), len(sys.path))
     sys.path.insert(at, src)
 sys.path.insert(0, root)
@@ -356,7 +341,7 @@ def run_isolated(nodeid: str, repo: Path, timeout: float | None = None) -> bool:
     # as the operating system names it, so --rootdir and --confcutdir name the folder the child starts in (macOS reaches
     # every temp folder through a link, /var to /private/var)
     repo = Path(repo).resolve()
-    if "::" not in nodeid or not _fs_probe.exists(repo / nodeid.split("::")[0]):
+    if "::" not in nodeid or not (repo / nodeid.split("::")[0]).exists():
         return False
     limit = TIMEOUT_S if timeout is None else timeout
     env = {k: os.environ[k] for k in _ISOLATED_KEEP if k in os.environ}
@@ -429,7 +414,7 @@ def run_suite(repo: Path, timeout: float | None = None) -> dict:
     found = {"ran": False, "started": False, "why": "", "outcomes": {}, "collect_errors": [], "collect_skipped": [],
              "seconds": 0.0}
     repo = Path(repo).resolve()   # as run_isolated names it
-    if not _fs_probe.is_dir(Path(repo) / SUITE_DIR):
+    if not (Path(repo) / SUITE_DIR).is_dir():
         found["why"] = f"the repository has no {SUITE_DIR}/ directory"
         return found
     limit = SUITE_TIMEOUT_S if timeout is None else timeout

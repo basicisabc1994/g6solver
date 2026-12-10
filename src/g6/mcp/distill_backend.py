@@ -6,8 +6,6 @@ requests cannot supply those capabilities, independence or admission receipts.
 """
 from __future__ import annotations
 
-from g6.core import fs_probe as _fs_probe
-
 from dataclasses import asdict
 import json
 from pathlib import Path
@@ -128,7 +126,7 @@ class Service:
         self.config = config if config is not None else Path(__file__).parents[1] / 'self_training/autonomy.json'
         for folder, runner in self.runners.items():
             original = runner.stop
-            runner.stop = lambda prior=original, key=folder: prior() or _fs_probe.exists(self._stop_path(key))
+            runner.stop = lambda prior=original, key=folder: prior() or self._stop_path(key).exists()
 
     def _local_snapshot(self, now):
         from g6.core import stop
@@ -415,7 +413,7 @@ class Service:
         if self.jobs is None:
             return refused('G6_E_JOB_HOST_REQUIRED', 'Host job store required; no work started.')
         runner = self._runner(folder)
-        if _fs_probe.exists(self._stop_path(folder)):
+        if self._stop_path(folder).exists():
             return refused('G6_E_RESEARCH_STOPPED', 'Owner stop is set; only the owner clears it.')
         return self.jobs.start(lambda: asdict(runner.tick(now=self.now())))
 
@@ -436,7 +434,7 @@ class Service:
         runner = self._runner(folder)
         level = authority(runner.config if runner is not None else self.config).level
         return {'authority': level, 'host_configured': runner is not None,
-                'status': 'stopped' if runner is not None and (_fs_probe.exists(self._stop_path(folder)) or runner.stopped())
+                'status': 'stopped' if runner is not None and (self._stop_path(folder).exists() or runner.stopped())
                           else 'off' if level == 'off' else 'ready' if runner is not None else 'host_required'}
 
     def research_digest(self, folder=''):

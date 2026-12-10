@@ -26,8 +26,6 @@ the Claude Code and Codex engineers come with the mission over MCP (P3).
 """
 from __future__ import annotations
 
-from g6.core import fs_probe as _fs_probe
-
 import ast
 import dataclasses
 import hashlib
@@ -238,7 +236,7 @@ class RepoTestsRunner:
             if not _relative(key) or not key.endswith(".py"):
                 raise ValueError("source map paths must be relative Python files")
             path = root / key
-            if path.is_symlink() or not _fs_probe.is_file(path) or not path.resolve().is_relative_to(root):
+            if path.is_symlink() or not path.is_file() or not path.resolve().is_relative_to(root):
                 raise ValueError("source map path missing or symlinked")
             if path.read_text(encoding="utf-8") != value:
                 raise ValueError("working tree differs from the pinned source map")
@@ -249,7 +247,7 @@ class RepoTestsRunner:
         result = {}
         for test in self.mission.tests:
             p = (self.repo / test.split("::", 1)[0])
-            if p.is_symlink() or not _fs_probe.is_file(p) or not p.resolve().is_relative_to(self.repo):
+            if p.is_symlink() or not p.is_file() or not p.resolve().is_relative_to(self.repo):
                 raise ValueError("test path must be a normal checked-in file")
             result[str(p.relative_to(self.repo))] = hashlib.sha256(p.read_bytes()).hexdigest()
         return digest({"tests": self.mission.tests, "files": result})

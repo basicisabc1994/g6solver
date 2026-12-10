@@ -7,8 +7,6 @@ measurement (audit 008, ST-010). The caller invokes the component itself and pas
 """
 from __future__ import annotations
 
-from g6.core import fs_probe as _fs_probe
-
 from g6.self_training._decoder_limits import json_value as _decode_json
 
 import time
@@ -153,7 +151,7 @@ class RubricRegistry:
         """Register every rubric in the directory's ``*.json`` files (an object or a list of them); returns how many.
         A file that does not parse is skipped and named in :attr:`load_errors`."""
         directory = Path(rubric_dir)
-        if not _fs_probe.is_dir(directory):
+        if not directory.is_dir():
             return 0
         count = 0
         for path in sorted(directory.glob("*.json")):

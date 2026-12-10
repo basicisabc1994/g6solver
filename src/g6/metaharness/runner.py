@@ -46,8 +46,6 @@ established.
 """
 from __future__ import annotations
 
-from g6.core import fs_probe as _fs_probe
-
 from g6.core.decoder_limits import json_value as _decode_json
 
 import argparse
@@ -177,7 +175,7 @@ def _domain_file(path: Any, pinned: str | None = None) -> dict[str, Any]:
     """What a domain file declares. With ``pinned`` its bytes are read once, checked, and run as they were read, so
     nothing can swap them between the check and the run. ``None`` is a person enrolling it: what they accept is what it
     is now. The pin holds this file, not what it imports."""
-    if not path or not _fs_probe.is_file(Path(str(path))):
+    if not path or not Path(str(path)).is_file():
         raise ValueError(f"{SETTINGS_FILE} needs domain_file: the Python file that defines LOOP, not {path!r}")
     source = Path(str(path)).read_bytes()
     if pinned is not None and hashlib.sha256(source).hexdigest() != pinned:
@@ -556,7 +554,7 @@ def run(root: Path, *, now: Callable[[], datetime] = _machine_now, sleep: Callab
     one writes neither: a lock that cannot be taken for any other reason, and anything after it is held, the loop's opening
     included, is this runner's own ending."""
     now = utc_clock(now)                    # every instant the runner records is UTC, where its clock is taken in
-    if not _fs_probe.is_dir(root):                   # no folder: nothing to note and no page or heartbeat to write in it
+    if not root.is_dir():                   # no folder: nothing to note and no page or heartbeat to write in it
         return _ending(root, NOT_A_FOLDER, f"{root} is not a folder", now(), lock=NOT_HELD)
     reading = admission(root, stop_in_force(root))  # the preflight decides as every admission does, before anything else
     taken = False
@@ -671,7 +669,7 @@ def person_terms(act_name: str, root: Path, *, generation: int | None = None) ->
     before it runs or records anything (``act``), so a change in between runs and records nothing."""
     settings = read_settings(root)
     path = root / CYCLE_LOG
-    log = CycleLog(path) if _fs_probe.is_file(path) else None
+    log = CycleLog(path) if path.is_file() else None
     enrolled = log.enrolled() if log is not None else None
     domain_file = settings.get("domain_file")
     bound: dict[str, Any] = {"Folder": str(root), "Python file": str(domain_file), FILE_SHA: file_digest(domain_file),
@@ -734,7 +732,7 @@ def on_record(request: Mapping[str, Any]) -> dict[str, bool]:
         raise ValueError("the request names no person's act on a folder")
     root, who = Path(str(folder)).resolve(), utf8_text(str(request.get("who", ""))).strip()
     path = root / CYCLE_LOG
-    log = CycleLog(path) if _fs_probe.is_file(path) else None
+    log = CycleLog(path) if path.is_file() else None
     if name == "enrol":
         row = log.record("enrolled", str(request.get("record_id", ""))) if log is not None else None
         return {"the enrolment": row is not None}

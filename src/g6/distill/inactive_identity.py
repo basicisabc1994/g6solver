@@ -6,8 +6,6 @@ supplies its ordinary executor for comparisons; this module grants no exemption.
 """
 from __future__ import annotations
 
-from g6.core import fs_probe as _fs_probe
-
 from g6.core.decoder_limits import json_value as _decode_json
 
 import ast
@@ -76,7 +74,7 @@ def _recorded_case(ident):
         raise ValueError('invalid recorded case reference')
     custody = state_path('distill', 'held_out')
     archived = custody / 'regression_cases' / f'{ident}.json'
-    path = archived if _fs_probe.exists(archived) else custody / 'cases' / f'{ident}.json'
+    path = archived if archived.exists() else custody / 'cases' / f'{ident}.json'
     # Same custody limits as the evaluator reader, with no import of its code.
     for part in (path, *path.parents):
         if part.is_symlink() or part.is_junction():

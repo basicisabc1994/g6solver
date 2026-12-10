@@ -5,8 +5,6 @@ Pure counting and report reads only; no git, model or tool calls.
 """
 from __future__ import annotations
 
-from g6.core import fs_probe as _fs_probe
-
 import random
 import re
 from collections import Counter, defaultdict
@@ -70,7 +68,7 @@ def findings(roots: Iterable[Path]) -> tuple[list[dict[str, Any]], list[dict[str
     for root in roots:
         for folder in sorted(root.glob("review-*")):
             report = folder / ".review" / "report.md"
-            if not _fs_probe.is_file(report):
+            if not report.is_file():
                 continue
             branch, number, mark = loop_of(folder.name)
             text = report.read_text("utf-8", "replace")

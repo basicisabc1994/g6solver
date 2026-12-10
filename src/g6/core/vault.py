@@ -20,8 +20,6 @@ to hide a later change.
 """
 from __future__ import annotations
 
-from g6.core import fs_probe as _fs_probe
-
 import hashlib
 import os
 from collections.abc import Mapping, Sequence
@@ -94,7 +92,7 @@ class Vault:
     def seal(cls, roots: Sequence[str | Path], *, ledger: Any, vault_id: str = "vault") -> Vault:
         paths = [Path(r) for r in roots]
         for path in paths:
-            if not _fs_probe.exists(path):
+            if not path.exists():
                 raise ValueError(f"cannot seal {path.name!r}: it does not exist")
         manifest = _manifest(paths)
         identities = {i for _index, p, _name in _files(paths) if (i := _identity(p)) is not None}

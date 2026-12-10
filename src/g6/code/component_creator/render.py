@@ -19,8 +19,6 @@
 """
 from __future__ import annotations
 
-from g6.core import fs_probe as _fs_probe
-
 import hashlib
 import json
 from pathlib import Path
@@ -224,7 +222,7 @@ def write(dest: Path, files: dict[str, str]) -> list[dict[str, object]]:
         target = (dest / rel).resolve()
         if dest not in target.parents:
             raise ValueError(f"{rel} is not inside {dest}")
-        if _fs_probe.exists(target):
+        if target.exists():
             raise FileExistsError(f"{target} exists; nothing is overwritten")
         data = text.encode("utf-8")
         _roots._prepare_write_parent(target.parent, dest, parents)

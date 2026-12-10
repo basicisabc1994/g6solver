@@ -7,8 +7,6 @@ behaviour belongs to completion_hook and completion_loop, shared with Claude.
 """
 from __future__ import annotations
 
-from g6.core import fs_probe as _fs_probe
-
 import json
 import os
 import shlex
@@ -118,7 +116,7 @@ def handle(name: str, event: object) -> dict:
         session = shared.folder(normalized["session_id"])
         try:
             report = shared.current(normalized["session_id"], shared._task(session)) / "report.md"
-            exists = _fs_probe.is_file(report)
+            exists = report.is_file()
         except (OSError, ValueError):
             exists = False
         if exists:

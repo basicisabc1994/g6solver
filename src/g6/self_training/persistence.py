@@ -19,8 +19,6 @@ A ``scorecard.json`` that cannot be read raises rather than starting empty, sinc
 """
 from __future__ import annotations
 
-from g6.core import fs_probe as _fs_probe
-
 from g6.self_training._decoder_limits import json_value as _decode_json
 
 import json
@@ -95,7 +93,7 @@ class ScorecardStore:
         self._audit_log = self._dir / self.AUDIT_LOG
         self._scorecard_path = self._dir / self.SCORECARD
         self._scores: dict[str, MaturityScore] = {}
-        if _fs_probe.exists(self._scorecard_path):
+        if self._scorecard_path.exists():
             try:
                 data = _decode_json(self._scorecard_path.read_text(encoding="utf-8"))
                 self._scores = {name: MaturityScore.model_validate(s) for name, s in data.get("scores", {}).items()}
@@ -188,7 +186,7 @@ class ScorecardStore:
     def audit_history(self, component: str | None = None) -> list[dict[str, Any]]:
         """The logged audits, oldest first, optionally for one component. Lines that do not parse are skipped; a line
         past the decoder's limits raises :class:`UndecodableRecord`, since it may be the latest audit."""
-        if not _fs_probe.exists(self._audit_log):
+        if not self._audit_log.exists():
             return []
         found = []
         for line in self._audit_log.read_text(encoding="utf-8").splitlines():
@@ -205,7 +203,7 @@ class ScorecardStore:
     def _logged(self) -> list[dict[str, Any] | None]:
         """Every audit line in order: its entry, or ``None`` for a line G6 cannot read (malformed, past the decoder's
         limits, or not in the shape promotion reads, ``AUDIT_SHAPE``), whose component is not known."""
-        if not _fs_probe.exists(self._audit_log):
+        if not self._audit_log.exists():
             return []
         out: list[dict[str, Any] | None] = []
         for line in self._audit_log.read_text(encoding="utf-8").splitlines():

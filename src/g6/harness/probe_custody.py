@@ -7,8 +7,6 @@ Limit: a review whose reservation was interrupted between the index's two writes
 """
 from __future__ import annotations
 
-from g6.core import fs_probe as _fs_probe
-
 import os
 import re
 from collections.abc import Callable, Mapping
@@ -77,7 +75,7 @@ def _session_folder(folder) -> Path:
 
 def _checked(root: Path, path: Path) -> Path:
     checked = contained(root, path, refuse_links=True)
-    if _fs_probe.exists(checked):
+    if checked.exists():
         plain_file(checked)
     return checked
 
@@ -154,7 +152,7 @@ def _index(path: Path, review: str) -> dict:
         value = json_value(_read_bytes(path))
     except FileNotFoundError:
         # A stale receipt or interrupted publication is not an empty review.
-        if _fs_probe.exists(path.with_suffix(".sha256")):
+        if path.with_suffix(".sha256").exists():
             raise ValueError("incomplete index") from None
         return dict(version=1, review_sha256=review, sources=[], output_bytes=0, manifest_bytes=0)
     if (type(value) is not dict or set(value) != {"version", "review_sha256", "sources", "output_bytes", "manifest_bytes"}

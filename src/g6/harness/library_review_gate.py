@@ -6,8 +6,6 @@ Only current in-scope entries run. A historical ID cannot revive old authority.
 """
 from __future__ import annotations
 
-from g6.core import fs_probe as _fs_probe
-
 from types import SimpleNamespace
 import threading
 import time
@@ -61,7 +59,7 @@ def record_fire(found: dict, before: dict, after: dict, snapshot) -> None:
             lock = path.with_suffix(".lock")
             # The sentinel is also undone if the process dies before its finally.
             # An existing sentinel remains a refusal and is never taken over.
-            if not _fs_probe.exists(lock):
+            if not lock.exists():
                 retain_before_write(lock, after=None)
             try:
                 stream = lock.open("x", encoding="utf-8", newline="\n")

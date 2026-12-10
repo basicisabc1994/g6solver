@@ -27,8 +27,6 @@ runs as you. That is also why the ops that run it are sensitive: callable from P
 person who runs the server lists them in ``G6_MCP_SENSITIVE`` (owner, 2026-10-20).
 """
 from __future__ import annotations
-
-from g6.core import fs_probe as _fs_probe
 from g6.core.guidance_builders import confine_not_started, confine_record, confine_refused
 
 import os
@@ -70,7 +68,7 @@ def find_swipl() -> str:
     as ``g6.lean.runner.find_lean``'s does not."""
     named = os.environ.get(SWIPL_ENV, "").strip()
     if named:
-        found = find_program(named) or (named if _fs_probe.is_file(Path(named)) else None)
+        found = find_program(named) or (named if Path(named).is_file() else None)
         if not found:
             raise Refusal(SWIPL_MISSING, f"a setting named in G6's documentation names {named}, which is not a program "
                                          "here; G6 never installs SWI-Prolog")

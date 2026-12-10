@@ -25,8 +25,6 @@ What none of it can judge: whether the file sounds or looks as wanted. It measur
 """
 from __future__ import annotations
 
-from g6.core import fs_probe as _fs_probe
-
 from g6.core.decoder_limits import json_value as _decode_json
 
 import tempfile
@@ -157,7 +155,7 @@ def _sound(ffmpeg: str, path: Path, duration: float | None, seconds: float) -> t
         ran = _programs.run(ffmpeg, ["-nostdin", "-hide_banner", "-v", "error", "-n", *CONFINE, "-i", path.name,
                                      "-map", "0:a:0", *(["-ac", "1", "-ar", "16000"] if long else []),
                                      "-c:a", "pcm_s16le", str(wav)], seconds=seconds, cwd=path.parent, name="ffmpeg")
-        if ran.code != 0 or not _fs_probe.is_file(wav):
+        if ran.code != 0 or not wav.is_file():
             return Check(name="not_silent", passed=False, code=UNDECODABLE,
                          detail=f"its sound could not be decoded: {ran.text(300) or f'exit {ran.code}'}"[:500]), {}
         try:

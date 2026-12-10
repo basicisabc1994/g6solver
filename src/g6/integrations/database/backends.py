@@ -22,8 +22,6 @@ drivers only when made, so without the ``db`` extra they refuse with ``G6_E_DB_N
 """
 from __future__ import annotations
 
-from g6.core import fs_probe as _fs_probe
-
 import sqlite3
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
@@ -157,10 +155,10 @@ class SQLiteBackend:
 
     def _ensure(self) -> None:
         """Make the database file if it is not there yet (its folder too, under the G6 home only)."""
-        if self.path is None or _fs_probe.exists(self.path):
+        if self.path is None or self.path.exists():
             return
         parent = self.path.parent
-        if not _fs_probe.exists(parent):
+        if not parent.exists():
             home = g6_home().resolve()
             if home != parent.resolve() and home not in parent.resolve().parents:
                 raise BackendError(CONNECT_FAILED, f"the folder for the {self.connection} database file does not "

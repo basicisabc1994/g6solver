@@ -43,8 +43,6 @@ a stop or status never imports the tick, so neither can fail for the reasons a t
 """
 from __future__ import annotations
 
-from g6.core import fs_probe as _fs_probe
-
 from g6.core.decoder_limits import json_value as _decode_json
 
 import json
@@ -196,7 +194,7 @@ def _root(folder: str, *, stop_request: bool = False) -> Path:
 def _is_a_loop(root: Path, *, raise_errors: bool = False) -> bool:
     """Its settings, its records or a runner's lock: a runner must stay within reach with the first two gone."""
     try:
-        return _fs_probe.is_file(root / SETTINGS_FILE) or _fs_probe.is_file(root / CYCLE_LOG) or _fs_probe.is_dir(root / RUNNER_LOCK)
+        return (root / SETTINGS_FILE).is_file() or (root / CYCLE_LOG).is_file() or (root / RUNNER_LOCK).is_dir()
     except (OSError, ValueError):
         if raise_errors:
             raise
@@ -216,7 +214,7 @@ def _not_a_loop(root: Path) -> dict:
 
 def _log(root: Path) -> CycleLog | None:
     """The folder's records, or ``None`` before any: a ``CycleLog`` makes its folder, so it is opened only when there."""
-    return CycleLog(root / CYCLE_LOG) if _fs_probe.is_file(root / CYCLE_LOG) else None
+    return CycleLog(root / CYCLE_LOG) if (root / CYCLE_LOG).is_file() else None
 
 
 def _stands_alone(entry: str, windows: bool = os.name == "nt") -> bool:
@@ -238,7 +236,7 @@ def _pinned_python(settings: dict[str, Any]) -> str:
     if "python" not in settings:
         return ""
     python = settings["python"]
-    if not isinstance(python, str) or not _stands_alone(python) or not _fs_probe.is_file(Path(python)):
+    if not isinstance(python, str) or not _stands_alone(python) or not Path(python).is_file():
         raise ValueError(f"{SETTINGS_FILE}: python must be the full path of an interpreter, not {python!r}")
     return python
 
@@ -252,7 +250,7 @@ def _settings(root: Path) -> dict[str, Any] | None:
     with no settings file, which is no loop's folder. Settings that cannot be read or used, however that fails, the file's
     own check included, raise ``_BadSettings``, which the one handler of the dialog and the start refuses (``_failed``)."""
     try:
-        if not _fs_probe.is_file(root / SETTINGS_FILE):
+        if not (root / SETTINGS_FILE).is_file():
             return None
         settings = read_settings(root)
         windows_from(settings)
@@ -479,7 +477,7 @@ def _environment_path(value: str, *, must_exist: bool = True) -> str | None:
         return None
     try:
         path = Path(value).resolve()
-        return str(path) if not must_exist or _fs_probe.is_dir(path) else None
+        return str(path) if not must_exist or path.is_dir() else None
     except (OSError, ValueError):
         return None
 
@@ -732,14 +730,14 @@ def _cannot_act(act_name: str, root: Path, generation: int | None) -> dict | Non
     from g6.metaharness.runner import held
     from g6.metaharness.shadow import NOT_DEMOTABLE, lineage, restores
 
-    if not _fs_probe.is_file(root / SETTINGS_FILE):
+    if not (root / SETTINGS_FILE).is_file():
         return _not_a_loop(root)
     try:
         settings = read_settings(root)
         windows_from(settings)
         _pinned_python(settings)
         path = settings.get("domain_file")
-        if not path or not _fs_probe.is_file(Path(str(path))):
+        if not path or not Path(str(path)).is_file():
             raise ValueError(f"{SETTINGS_FILE} needs domain_file: the Python file that defines LOOP, not {path!r}")
     except ValueError as exc:
         return _blocked(BAD_SETTINGS, f"{exc}"[:400], f"Fix {SETTINGS_FILE} in {root}; nothing was asked or recorded.")
@@ -1244,7 +1242,7 @@ def status(folder: str) -> dict:
         named = [c for c in cycles if c.get("constraint")]
         page = digest.latest(root)
         text = digest.read(page) if page else None
-        if page is not None and text == digest.cloud.WITHHELD and not _fs_probe.is_file(page):
+        if page is not None and text == digest.cloud.WITHHELD and not page.is_file():
             raise OSError(f"the latest page {page.name} is not a file")   # said as records status cannot read
         return _envelope("qualified-draft", STATUS, f"a runner is {'alive' if running else 'not alive'} on {root}",
                          running=running, folder=str(root), last_heartbeat=beat or None,

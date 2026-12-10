@@ -14,8 +14,6 @@
 """
 from __future__ import annotations
 
-from g6.core import fs_probe as _fs_probe
-
 from g6.core.decoder_limits import json_value as _decode_json
 
 import contextlib
@@ -70,7 +68,7 @@ def bookkeeping_path(folder: Path, *parts: str, create: bool = False) -> Path:
         if create:
             path.mkdir(parents=True, exist_ok=True)
             path = contained(folder.parent, path, refuse_links=True)
-        if _fs_probe.exists(path) and _fs_probe.is_file(path):
+        if os.path.lexists(path) and path.is_file():
             plain_file(path)
         return path
     except PathRefused as exc:
@@ -226,7 +224,7 @@ class Coordination:
     def _read_record(self, path: Path, rel: str | None = None) -> dict[str, Any] | None:
         """Absent records are absent; malformed records block indefinitely until repaired by a person."""
         try:
-            if not _fs_probe.exists(path):
+            if not os.path.lexists(path):
                 return None
             plain_file(path)
             found = _decode_json(path.read_text(encoding="utf-8"))
@@ -316,7 +314,7 @@ class Coordination:
     def locks(self) -> list[dict[str, Any]]:
         """Every lock on file, live or expired, as a reply shows it."""
         folder = bookkeeping_path(self.folder, "locks")
-        if not _fs_probe.is_dir(folder):
+        if not folder.is_dir():
             return []
         found = []
         for path in sorted(folder.glob("*.json")):
@@ -342,7 +340,7 @@ class Coordination:
     def entries(self) -> tuple[list[dict[str, Any]], int]:
         """Every entry of the log in order, and how many lines could not be read (counted, never skipped silently)."""
         path = bookkeeping_path(self.folder, LOG)
-        if not _fs_probe.is_file(path):
+        if not path.is_file():
             return [], 0
         found, unreadable = [], 0
         for line in path.read_text(encoding="utf-8", errors="replace").split("\n"):

@@ -26,8 +26,6 @@ password in the address, and the host must resolve to public addresses only); ``
 """
 from __future__ import annotations
 
-from g6.core import fs_probe as _fs_probe
-
 from g6.core.decoder_limits import json_value as _decode_json
 
 import os
@@ -155,7 +153,7 @@ def load(environ: Mapping[str, str] | None = None) -> GitConfig:
         return parse(raw, CONFIG_ENV)
     try:
         file = state_path(*CONFIG_FILE)
-        if _fs_probe.exists(file):
+        if file.exists():
             plain_file(file)
             with file.open("rb") as handle:
                 data = handle.read(CONFIG_MAX_BYTES + 1)
@@ -458,9 +456,9 @@ def destination(raw: str, config: GitConfig) -> Path:
         raise GitRefused(OUTSIDE_ROOT, 'destination_outside')
     if real in config.roots:
         raise GitRefused(PATH_INVALID, 'config_destination_2')
-    if _fs_probe.exists(real) and (not _fs_probe.is_dir(real) or any(real.iterdir())):
+    if real.exists() and (not real.is_dir() or any(real.iterdir())):
         raise GitRefused(PATH_INVALID, 'destination_occupied')
-    if not _fs_probe.is_dir(real.parent):
+    if not real.parent.is_dir():
         raise GitRefused(PATH_INVALID, 'destination_parent')
     return real
 

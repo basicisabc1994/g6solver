@@ -26,8 +26,6 @@ refused while any path is locked.
 """
 from __future__ import annotations
 
-from g6.core import fs_probe as _fs_probe
-
 import hashlib
 import json
 import os
@@ -240,7 +238,7 @@ class Workspace:
 
     def is_workspace(self) -> bool:
         """Whether G6 made this folder a workspace (its marker is there)."""
-        return _fs_probe.is_file(bookkeeping_path(self.bookkeeping, MARKER))
+        return bookkeeping_path(self.bookkeeping, MARKER).is_file()
 
     # --- paths --------------------------------------------------------------------------------------------------------
 
@@ -277,7 +275,7 @@ class Workspace:
         try:
             found = plain_file(real)
         except PathRefused as exc:
-            code = NOT_FOUND if not _fs_probe.exists(real) else NOT_A_FILE
+            code = NOT_FOUND if not os.path.lexists(real) else NOT_A_FILE
             raise WorkspaceRefused(code, f"{rel}: {exc.reason}") from None
         if found.st_size > max_bytes:
             raise WorkspaceRefused(RESOURCE_LIMIT, f"{rel} is {found.st_size} bytes, over the {max_bytes} read here")
@@ -293,7 +291,7 @@ class Workspace:
         G6's bookkeeping is left out, and no link is followed."""
         files: list[tuple[str, Path, os.stat_result]] = []
         skipped: list[dict[str, str]] = []
-        stack = [self.root] if _fs_probe.is_dir(self.root) else []
+        stack = [self.root] if self.root.is_dir() else []
         while stack:
             folder = stack.pop()
             try:
@@ -329,19 +327,19 @@ class Workspace:
 
     def backups(self) -> list[dict[str, Any]]:
         folder = bookkeeping_path(self.bookkeeping, BACKUPS)
-        if not _fs_probe.is_dir(folder):
+        if not folder.is_dir():
             return []
         return [{"backup": entry.name, "bytes": entry.stat(follow_symlinks=False).st_size}
                 for entry in sorted(os.scandir(folder), key=lambda e: e.name)
-                if entry.name.endswith(".tar.gz") and _fs_probe.is_file(entry, follow_symlinks=False)]
+                if entry.name.endswith(".tar.gz") and entry.is_file(follow_symlinks=False)]
 
     def status(self) -> dict[str, Any]:
         """What is there: whether the folder exists and G6 made it a workspace, its files and bytes, whether it holds a
         ``.git`` folder (looked at, never asked), and its backups."""
         found, skipped = self._entries()
-        return {"exists": _fs_probe.is_dir(self.root), "workspace": self.is_workspace(), "files": len(found),
+        return {"exists": self.root.is_dir(), "workspace": self.is_workspace(), "files": len(found),
                 "bytes": sum(st.st_size for _, _, st in found), "skipped": len(skipped),
-                "git": _fs_probe.exists(self.root / ".git"), "backups": self.backups(),
+                "git": os.path.lexists(self.root / ".git"), "backups": self.backups(),
                 "locks": self.coordination.live_locks()}
 
     # --- writing ------------------------------------------------------------------------------------------------------
@@ -374,7 +372,7 @@ class Workspace:
         """Make the folder a workspace: the folder, G6's bookkeeping folder and the marker saying G6 made it."""
         folder = bookkeeping_path(self.root / BOOKKEEPING, create=True)
         marker = bookkeeping_path(folder, MARKER)
-        if not _fs_probe.exists(marker):
+        if not marker.exists():
             marker.write_text(json.dumps({"made_by": "g6.workspace", "created_at": _now()}) + "\n", encoding="utf-8")
 
     def _total(self) -> int:
@@ -503,7 +501,7 @@ class Workspace:
     def backup(self, *, dry_run: bool = True) -> dict[str, Any]:
         """A gzip tar archive of the workspace's plain files in its backups folder (links are skipped and named): a dry
         run unless ``dry_run`` is false. Says the archive's name, its members, its size and its SHA-256."""
-        if not _fs_probe.is_dir(self.root):
+        if not self.root.is_dir():
             raise WorkspaceRefused(NOT_FOUND, f"there is no workspace folder at {self.label}")
         found, skipped = self._entries()
         out: dict[str, Any] = {"backup": "", "members": len(found), "bytes": sum(st.st_size for _, _, st in found),
@@ -540,7 +538,7 @@ class Workspace:
             contained(self.root, path, refuse_links=True)
             plain_file(path)
         except PathRefused as exc:
-            code = NOT_FOUND if not _fs_probe.exists(path) else NOT_A_FILE
+            code = NOT_FOUND if not os.path.lexists(path) else NOT_A_FILE
             raise WorkspaceRefused(code, f"backup {name}: {exc.reason}") from None
         if path.stat().st_size > self.max_bytes:
             raise WorkspaceRefused(RESOURCE_LIMIT, f"backup {name} is larger than the workspace may hold")
@@ -578,7 +576,7 @@ class Workspace:
         """Put a backup's files back in place of the workspace's: a dry run unless ``dry_run`` is false. Only a backup
         kept in the workspace's backups folder is taken; every member is checked with the ``data`` filter before
         anything changes; what is replaced is backed up first (``previous_backup``), so a restore can be undone."""
-        if not _fs_probe.is_dir(self.root):
+        if not self.root.is_dir():
             raise WorkspaceRefused(NOT_FOUND, f"there is no workspace folder at {self.label}")
         if not self.is_workspace():
             raise WorkspaceRefused(NOT_A_WORKSPACE, f"{self.label} is not a folder G6 made a workspace")
@@ -613,7 +611,7 @@ class Workspace:
             for entry in list(os.scandir(staging)):
                 _replace(Path(entry.path), self.root / entry.name)
         finally:
-            if _fs_probe.exists(staging):
+            if staging.exists():
                 _remove(staging)
         out["restored"] = True
         return out
@@ -621,7 +619,7 @@ class Workspace:
     def cleanup(self, *, dry_run: bool = True) -> dict[str, Any]:
         """Remove the workspace folder, its backups with it: a dry run unless ``dry_run`` is false. Only a folder G6
         made a workspace is removed; a link in it is removed itself, never followed."""
-        if not _fs_probe.exists(self.root):
+        if not self.root.exists():
             raise WorkspaceRefused(NOT_FOUND, f"there is no workspace folder at {self.label}")
         if not self.is_workspace():
             raise WorkspaceRefused(NOT_A_WORKSPACE, f"{self.label} is not a folder G6 made a workspace, so it is not "

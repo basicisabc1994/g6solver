@@ -14,8 +14,6 @@ ever ``verified``, and nothing G6 writes runs code.
 """
 from __future__ import annotations
 
-from g6.core import fs_probe as _fs_probe
-
 import hashlib
 import json
 import re
@@ -178,7 +176,7 @@ def _scene(d: ChartInput, records: list[dict], numeric_x: bool) -> draw.Scene:
 def _page(path: Path, d: ChartInput) -> tuple[Inspection, str]:
     """The HTML page's own checks, and the SVG it holds."""
     inspector = "g6.media page inspector (html.parser, xml.etree)"
-    text = path.read_text(encoding="utf-8", errors="replace") if _fs_probe.is_file(path) else ""
+    text = path.read_text(encoding="utf-8", errors="replace") if path.is_file() else ""
     if not text:
         return Inspection(inspector=inspector, kind="page", checks=(
             Check(name="exists", passed=False, code=NO_OUTPUT, detail="no page was written"),)), ""

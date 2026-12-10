@@ -11,8 +11,6 @@ The default location is ``$G6_HOME/workforce/venture.db`` (``g6.core.storage``).
 """
 from __future__ import annotations
 
-from g6.core import fs_probe as _fs_probe
-
 from g6.core.decoder_limits import json_value as _decode_json
 
 import json
@@ -103,7 +101,7 @@ class VentureStore:
         """An existing store opened for a reader that must not write (E2E Build 7 review I1): the same connection,
         ``query_only`` set as soon as it opens (before any read), and no schema statement, so any write raises."""
         path = Path(db_path)
-        if not _fs_probe.is_file(path):
+        if not path.is_file():
             raise FileNotFoundError(f"no venture db at {path}")
         found = cls.__new__(cls)
         found._conn = open_db(path.resolve(), check_same_thread=False)

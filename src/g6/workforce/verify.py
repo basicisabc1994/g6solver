@@ -21,8 +21,6 @@ A verdict names its failure KIND with the codes the failure taxonomy (S5) uses.
 """
 from __future__ import annotations
 
-from g6.core import fs_probe as _fs_probe
-
 from g6.core.decoder_limits import json_value as _decode_json
 
 import ast
@@ -74,7 +72,7 @@ def changed_files(workdir: Path) -> list[str]:
     def _every_py() -> list[str]:
         return sorted(p.relative_to(workdir).as_posix() for p in Path(workdir).rglob("*.py")
                       if "__pycache__" not in p.parts)
-    if not _fs_probe.exists(Path(workdir) / ".git"):
+    if not (Path(workdir) / ".git").exists():
         return _every_py()
     try:
         return sorted(set(_git("diff", "--name-only", "--no-ext-diff", "--no-textconv", "HEAD")
@@ -88,7 +86,7 @@ def head_snapshot(workdir: Path) -> Path | None:
     working copy is judged against (test integrity, protected paths). None for a workdir that is
     not a git repository (a seed copy in a round uses the seed itself)."""
     workdir = Path(workdir)
-    if not _fs_probe.exists(workdir / ".git"):
+    if not (workdir / ".git").exists():
         return None
     out = Path(tempfile.mkdtemp(prefix="venture-head-"))
     tar = out / "head.tar"
@@ -188,7 +186,7 @@ def test_selection(workdir: Path, changed: list[str], candidates: list[str] | No
             continue   # changed names remain dependency targets, but only candidates may be read
         path = candidate_paths[rel] if candidate_paths is not None else Path(workdir) / rel
         try:
-            if not _fs_probe.is_file(path) or not path.resolve().is_relative_to(top):
+            if not path.is_file() or not path.resolve().is_relative_to(top):
                 continue
             if path.stat().st_size > 1_000_000:
                 unread[rel] = "exceeds 1000000 bytes; not read"
@@ -367,7 +365,7 @@ def test_integrity(original: Path, workdir: Path) -> Verdict:
     covered = set(before) | set(after)
     for name in _PYTEST_CONFIG:
         a, b = original / name, workdir / name
-        if _fs_probe.exists(b) and (not _fs_probe.exists(a) or a.read_bytes() != b.read_bytes()):
+        if b.exists() and (not a.exists() or a.read_bytes() != b.read_bytes()):
             findings.append(f"{name}: pytest config added or changed")
             covered.add(name)
     findings += _config_findings(original, workdir, covered)
@@ -382,7 +380,7 @@ def _config_findings(original: Path, workdir: Path, covered: set[str]) -> list[s
     they were, and so is anything under ``out/`` (``_tests_in``'s rule). A missing directory holds nothing to compare,
     as ``_tests_in`` reads nothing there; a tree that cannot be read is a finding: an unread test is never reported as
     unchanged."""
-    if not (_fs_probe.is_dir(original) and _fs_probe.is_dir(workdir)):
+    if not (original.is_dir() and workdir.is_dir()):
         return []
     try:
         reasons = detect_test_weakening(original, workdir).reasons
@@ -445,7 +443,7 @@ def scope_check(original: Path, workdir: Path, protected: tuple[str, ...]) -> Ve
     edited = []
     for rel in protected:
         a, b = Path(original) / rel, Path(workdir) / rel
-        if _fs_probe.exists(a) != _fs_probe.exists(b) or (_fs_probe.exists(a) and a.read_bytes() != b.read_bytes()):
+        if a.exists() != b.exists() or (a.exists() and a.read_bytes() != b.read_bytes()):
             edited.append(rel)
     return Verdict(not edited, "VERIFY_SCOPE", f"protected file edited: {edited}" if edited else "", {"edited": edited})
 
@@ -503,7 +501,7 @@ def _inside(workdir: Path, rel: str) -> Path | None:
         path = (workdir / rel).resolve()
     except (OSError, ValueError):
         return None
-    if not path.is_relative_to(workdir.resolve()) or not _fs_probe.is_file(path):
+    if not path.is_relative_to(workdir.resolve()) or not path.is_file():
         return None
     return path
 
@@ -552,7 +550,7 @@ def cites_exist(workdir: Path, data: dict, run_set: list[str]) -> Verdict:
 # --- the result contract -----------------------------------------------------------
 
 def result_schema(path: Path) -> Verdict:
-    if not _fs_probe.exists(path):
+    if not path.exists():
         return Verdict(False, "VERIFY_SCHEMA", f"{path.name} was not written")
     try:
         data = _decode_json(path.read_text(encoding="utf-8"))

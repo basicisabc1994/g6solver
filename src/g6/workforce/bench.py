@@ -54,8 +54,6 @@ a copy).
 The answer is an envelope the single reader judges: a refusal is ``ok: false`` with the reason.
 """
 from __future__ import annotations
-
-from g6.core import fs_probe as _fs_probe
 from g6.core.guidance_builders import confine_summary
 
 import hashlib
@@ -435,7 +433,7 @@ def _repo(name: Any, venture: str | None) -> Path | None:
     repos = (_BOUND_ROOTS.get(venture) or workspace_root()) / REPOS / venture
     repos = repos.resolve()
     repo = (repos / name).resolve()
-    if repo.parent != repos or not _fs_probe.is_dir(repo):
+    if repo.parent != repos or not repo.is_dir():
         raise ValueError(f"no repository {name!r} under the workspace's {REPOS}/")
     return repo
 
@@ -445,7 +443,7 @@ def _digest(repo: Path | None) -> str:
     if repo is None:
         return ""
     digest = hashlib.sha256()
-    for path in sorted(p for p in repo.rglob("*") if _fs_probe.is_file(p) and not _IGNORED_PART.intersection(p.parts)):
+    for path in sorted(p for p in repo.rglob("*") if p.is_file() and not _IGNORED_PART.intersection(p.parts)):
         digest.update(path.relative_to(repo).as_posix().encode("utf-8") + b"\0" + path.read_bytes() + b"\0")
     return digest.hexdigest()
 
@@ -456,7 +454,7 @@ def _tests_altered(source: Path | None, copy: Path) -> str:
         return ""
     for path in source.rglob("*"):
         relative = path.relative_to(source).as_posix()
-        if (_fs_probe.is_file(path) and _TEST_FILE.search(relative) and not _IGNORED_PART.intersection(path.parts)
+        if (path.is_file() and _TEST_FILE.search(relative) and not _IGNORED_PART.intersection(path.parts)
                 and not _through_link(source, path) and (copy / relative).read_bytes() != path.read_bytes()):
             return relative
     return ""
@@ -471,7 +469,7 @@ def _through_link(root: Path, path: Path) -> bool:
 def _test_snapshot(repo: Path) -> dict[str, str]:
     """Freeze scratch test paths/bytes before execution, including additions and deletions."""
     return {p.relative_to(repo).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()
-            for p in repo.rglob("*") if _fs_probe.is_file(p) and not _IGNORED_PART.intersection(p.parts)
+            for p in repo.rglob("*") if p.is_file() and not _IGNORED_PART.intersection(p.parts)
             and _TEST_FILE.search(p.relative_to(repo).as_posix())}
 
 
@@ -482,7 +480,7 @@ def _test_files(source: Path | None, copy: Path) -> int:
     so it reports none."""
     if source is None:
         return 0
-    return sum(1 for path in copy.rglob("*") if _fs_probe.is_file(path) and not _IGNORED_PART.intersection(path.parts)
+    return sum(1 for path in copy.rglob("*") if path.is_file() and not _IGNORED_PART.intersection(path.parts)
                and _TEST_FILE.search(path.relative_to(copy).as_posix()))
 
 

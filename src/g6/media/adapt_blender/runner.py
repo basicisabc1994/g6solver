@@ -19,8 +19,6 @@ asked (:func:`commit`), so a refused op leaves the session as it was.
 """
 from __future__ import annotations
 
-from g6.core import fs_probe as _fs_probe
-
 from g6.core.decoder_limits import json_value as _decode_json
 
 import json
@@ -64,7 +62,7 @@ def session_file(session: str) -> Path:
 
 def need(session: str) -> Path:
     folder = session_dir(session)
-    if not _fs_probe.is_dir(folder):
+    if not folder.is_dir():
         raise MediaError(INPUT_INVALID, f"no session {session}: open one with session_new")
     return folder
 
@@ -77,7 +75,7 @@ def new_session() -> str:
 
 def delete_session(session: str) -> bool:
     folder = session_dir(session)
-    if not _fs_probe.is_dir(folder):
+    if not folder.is_dir():
         return False
     shutil.rmtree(folder)
     return True
@@ -86,7 +84,7 @@ def delete_session(session: str) -> bool:
 def commit(session: str) -> None:
     """The scene Blender saved for this op becomes the session's scene."""
     nxt = session_dir(session) / "scene.next.blend"
-    if _fs_probe.is_file(nxt):
+    if nxt.is_file():
         os.replace(nxt, session_file(session))
 
 
@@ -112,7 +110,7 @@ def run(op: str, params: dict[str, Any], *, session: str | None, save: bool, out
             (user / sub).mkdir(parents=True)
         blend = session_file(session) if session else None
         job = {"op": op, "params": params,
-               "blend": str(blend) if blend is not None and _fs_probe.is_file(blend) else None,
+               "blend": str(blend) if blend is not None and blend.is_file() else None,
                "save": str(session_dir(session) / "scene.next.blend") if save and session else None,
                "out": str(call / f"out{out_suffix}") if out_suffix else None,
                "result": str(call / "result.json")}
@@ -128,7 +126,7 @@ def run(op: str, params: dict[str, Any], *, session: str | None, save: bool, out
                   "seconds": ran.seconds, "argv": ["blender", *args[:-3], "inside_blender.txt", "--", "job.json"]}
         result_file = call / "result.json"
         try:
-            result = _decode_json(result_file.read_text(encoding="utf-8")) if _fs_probe.is_file(result_file) else None
+            result = _decode_json(result_file.read_text(encoding="utf-8")) if result_file.is_file() else None
         except (RecursionError, MemoryError):
             raise json.JSONDecodeError("a JSON record exceeds decoder limits", "", 0) from None
         if ran.code != 0 or not isinstance(result, dict) or not result.get("ok"):
@@ -138,7 +136,7 @@ def run(op: str, params: dict[str, Any], *, session: str | None, save: bool, out
         data = None
         if out_suffix:
             made = call / f"out{out_suffix}"
-            if not _fs_probe.is_file(made):
+            if not made.is_file():
                 raise MediaError(NO_OUTPUT, f"Blender finished {op} and wrote no file")
             data = made.read_bytes()
     return result, data, record

@@ -18,7 +18,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from pathlib import Path
 
-from g6.core.ledger import ChainLedger, LedgerError
+from g6.core.ledger import ChainLedger as _CoreLedger, LedgerError
 from g6.core.fs_probe import exists as named_exists
 from g6.core.storage import PathRefused, plain_file
 from g6.harness.workflow import policy
@@ -80,21 +80,26 @@ class _CheckedLedgerPath(type(Path())):
 
 
 class _RequiredLedgerPath(_CheckedLedgerPath):
-    """A positively observed settlement path: a failed stat must never mean absence."""
+    """A positively observed path: a failed stat must never mean absence."""
 
     def exists(self) -> bool:
         self.stat()
         return True
 
 
-class _ProbedLedger(ChainLedger):
+class ChainLedger(_CoreLedger):
     """Keep the core loader, but propagate failed name probes throughout its read.
 
     The property adapts the path after the core constructor normalizes it with Path().
     Its later stat and read still propagate disappearance, closing the check/read race.
+    All workflow loads use this constructor; requiring a name changes metadata checks,
+    not the number of ledger reads or the constructor seam used to observe them.
     """
 
-    _path_type = _CheckedLedgerPath
+    def __init__(self, path: str | Path | None = None, *, expect_head: str | None = None,
+                 validate: Callable | None = None, required: bool = False) -> None:
+        self._path_type = _RequiredLedgerPath if required else _CheckedLedgerPath
+        super().__init__(path, expect_head=expect_head, validate=validate)
 
     @property
     def _path(self) -> Path | None:
@@ -103,12 +108,6 @@ class _ProbedLedger(ChainLedger):
     @_path.setter
     def _path(self, path: Path | None) -> None:
         self._required_path = self._path_type(path) if path is not None else None
-
-
-class _SettlementLedger(_ProbedLedger):
-    """A positively observed chain cannot disappear or become unreadable during its load."""
-
-    _path_type = _RequiredLedgerPath
 
 
 def plain(path: Path) -> bool:
@@ -289,7 +288,7 @@ class Chain:
         if self.keeps_head and kept and present:
             try:
                 if plain(part):
-                    staged = _SettlementLedger(part, validate=self._validate)
+                    staged = ChainLedger(part, validate=self._validate, required=True)
                     if staged.head() == kept:
                         return staged, False
             except (RecordUnreadable, LedgerError, OSError, UnicodeError, RecursionError, MemoryError):
@@ -297,8 +296,7 @@ class Chain:
         try:
             # A positively observed path must also fail closed inside the core loader's
             # existence check. Its Path.exists() would otherwise swallow a later EACCES.
-            ledger_type = _SettlementLedger if present or _settling.get() else _ProbedLedger
-            ledger = ledger_type(self.path, validate=self._validate)
+            ledger = ChainLedger(self.path, validate=self._validate, required=present or _settling.get())
         except (LedgerError, OSError, UnicodeError, RecursionError, MemoryError) as exc:
             if isinstance(exc, (RecursionError, MemoryError)):
                 exc = ValueError("a JSON record exceeds decoder limits")
@@ -373,7 +371,7 @@ class Chain:
                 if named_exists(part):
                     part.unlink()
                 if staying:
-                    fresh = _ProbedLedger(part)          # the entries passed the store's own rules when written
+                    fresh = ChainLedger(part)          # the entries passed the store's own rules when written
                     for entry in staying:
                         fresh.append(entry["kind"], entry["id"], entry["body"])
                     if self.keeps_head:

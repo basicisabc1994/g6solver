@@ -17,8 +17,6 @@ Limit: a recovery refusal whose message already contains `Journal:` (a POSIX pat
 """
 from __future__ import annotations
 
-from g6.core import fs_probe as _fs_probe
-
 import errno
 import hashlib
 import json
@@ -101,19 +99,19 @@ def _plain(path: Path) -> bool:
 
 def _plain_from(anchor: Path, path: Path) -> bool:
     """Check only the named anchor and the entries below it, without reading its parents."""
-    if _fs_probe.exists(anchor) and not _plain(anchor):
+    if os.path.lexists(anchor) and not _plain(anchor):
         return False
     current = anchor
     for part in path.relative_to(anchor).parts:
         current = current / part
-        if _fs_probe.exists(current) and not _plain(current):
+        if os.path.lexists(current) and not _plain(current):
             return False
     return True
 
 
 def source_files(source: Path) -> dict[str, Path]:
     """Read regular source files without following links or junctions; omit bytecode caches."""
-    if not _plain_from(source, source) or not _fs_probe.is_dir(source):
+    if not _plain_from(source, source) or not source.is_dir():
         raise OSError("G6_SKILL_SOURCE_INVALID: source must be a plain directory")
     found = {}
 
@@ -121,7 +119,7 @@ def source_files(source: Path) -> dict[str, Path]:
         for path in sorted(folder.iterdir()):
             if not _plain(path):
                 raise OSError("G6_SKILL_SOURCE_INVALID: linked source item")
-            if _fs_probe.is_dir(path):
+            if path.is_dir():
                 if path.name != "__pycache__":
                     visit(path)
             elif stat.S_ISREG(path.stat().st_mode):
@@ -138,7 +136,7 @@ def with_records(files: dict[str, Path], source: Path) -> dict[str, Path]:
     payload = dict(files)
     for name in RECORDS:
         record = source / name
-        if not _plain_from(source, record) or not _fs_probe.is_file(record) or not record.stat().st_size:
+        if not _plain_from(source, record) or not record.is_file() or not record.stat().st_size:
             raise FileNotFoundError(f"{MISSING}: {source.name}/{name}")
         if name in payload and payload[name].read_bytes() != record.read_bytes():
             raise FileNotFoundError(f"G6_SKILL_SOURCE_RECORD_CONFLICT: {source.name}/{name}")
@@ -157,7 +155,7 @@ def _tree(folder: Path, *, provenance: bool = True) -> dict[str, str | None]:
             relative = path.relative_to(folder).as_posix()
             if relative == MARKER and not provenance:
                 continue
-            if _fs_probe.is_dir(path):
+            if path.is_dir():
                 found[relative] = None
                 visit(path)
             elif stat.S_ISREG(path.stat().st_mode):
@@ -176,7 +174,7 @@ def _receipt(folder: Path) -> bytes:
 
 def _matches(folder: Path, record: dict | None) -> bool:
     try:
-        return (record is not None and _plain_from(folder, folder) and _fs_probe.is_dir(folder)
+        return (record is not None and _plain_from(folder, folder) and folder.is_dir()
                 and _tree(folder) == record["tree"])
     except (OSError, ValueError):
         return False
@@ -190,7 +188,7 @@ def _load(path: Path) -> dict | None:
     if not plain:
         raise OSError(f"{RECOVERY}: linked state file {path}")
     try:
-        if not _fs_probe.is_file(path):
+        if not path.is_file():
             return None
         value = _decode_json(path.read_bytes())
         return value if isinstance(value, dict) else None
@@ -261,7 +259,7 @@ def _before(target: Path, state: Path, destination: str, skill_id: str) -> dict 
     if record is not None:
         return record
     try:
-        if not _plain_from(target, target) or not _fs_probe.is_dir(target):
+        if not _plain_from(target, target) or not target.is_dir():
             return None
         tree = _tree(target)
         if tree_digest(tree) in release_trees().get(skill_id, set()):
@@ -309,7 +307,7 @@ def _remove_tree(path: Path) -> None:
     """Remove one inventory-checked leaf; never recurse through an unchecked tree."""
     if not _plain_from(path, path):
         raise OSError(f"{RECOVERY}: linked garbage entry")
-    if _fs_probe.is_dir(path):
+    if path.is_dir():
         path.rmdir()
     else:
         path.unlink()
@@ -336,12 +334,12 @@ def _staging_inventory(staging: Path, journal: dict) -> dict:
     intent = journal.get("intent")
     if intent:
         path = staging / intent["name"]
-        if _fs_probe.exists(path):
+        if os.path.lexists(path):
             if not _plain_from(staging, path):
                 raise OSError(f"{RECOVERY}: linked staged entry")
             data = intent["data"]
             if data is None:
-                if not _fs_probe.is_dir(path):
+                if not path.is_dir():
                     raise OSError(f"{RECOVERY}: changed staged directory")
                 expected[intent["name"]] = None
             else:
@@ -351,10 +349,10 @@ def _staging_inventory(staging: Path, journal: dict) -> dict:
                 expected[intent["name"]] = hashlib.sha256(actual).hexdigest()
     if journal.get("staged") or "work" not in journal:
         expected = {}
-        if _fs_probe.exists(staging / "new"):
+        if os.path.lexists(staging / "new"):
             expected["new"] = None
             expected.update({f"new/{name}": digest for name, digest in journal["after"]["tree"].items()})
-    if _fs_probe.exists(staging / "old"):
+    if os.path.lexists(staging / "old"):
         before = journal.get("before")
         if before is None:
             raise OSError(f"{RECOVERY}: unrecorded earlier tree")
@@ -376,11 +374,11 @@ def _cleanup(staging: Path, pending: Path, journal: dict) -> list[str]:
                 expected = _staging_inventory(staging, journal)
             except OSError as exc:
                 raise OSError(f"{RECOVERY}: cannot check staged inventory: {exc}") from exc
-        if not _fs_probe.exists(staging) and refused is not None:
+        if not os.path.lexists(staging) and refused is not None:
             expected = {}
-        if not _fs_probe.exists(staging) and expected:
+        if not os.path.lexists(staging) and expected:
             raise OSError(f"{RECOVERY}: recorded staging tree is missing")
-        while _fs_probe.exists(staging):
+        while os.path.lexists(staging):
             if not _plain_from(staging, staging):
                 raise OSError(f"{RECOVERY}: linked staging folder")
             try:
@@ -430,7 +428,7 @@ def _cleanup(staging: Path, pending: Path, journal: dict) -> list[str]:
 
 
 def _recover(target: Path, pending: Path, state: Path, destination: str, skill_id: str) -> list[str]:
-    if not _fs_probe.exists(pending):
+    if not os.path.lexists(pending):
         return []
     journal = _load(pending)
     if journal is None:
@@ -461,8 +459,8 @@ def _recover(target: Path, pending: Path, state: Path, destination: str, skill_i
         # directory to its original name. This record authorizes only that
         # return, never deletion or later replacement of the personal tree.
         if _matches(backup, personal_return):
-            if _fs_probe.exists(target):
-                if not _matches(target, after) or _fs_probe.exists(incoming):
+            if os.path.lexists(target):
+                if not _matches(target, after) or os.path.lexists(incoming):
                     raise OSError(f"{RECOVERY}: personal return destination changed")
                 os.replace(target, incoming)
             if not _matches(backup, personal_return):
@@ -470,13 +468,13 @@ def _recover(target: Path, pending: Path, state: Path, destination: str, skill_i
             backup.rename(target)
             _sync_dir(target.parent)
             _sync_dir(staging)
-        if not _matches(target, personal_return) or _fs_probe.exists(backup):
+        if not _matches(target, personal_return) or os.path.lexists(backup):
             raise OSError(f"{RECOVERY}: personal return inventory changed")
         journal["phase"] = "rolled_back"
         _save(pending, journal)
         _save(state, before)
         return _cleanup(staging, pending, journal)
-    if _fs_probe.exists(target) and not (_matches(target, after) or _matches(target, before)):
+    if os.path.lexists(target) and not (_matches(target, after) or _matches(target, before)):
         # Keep a live edit at its destination. Only the separately inventoried
         # G6 staging entries may be cleaned; changed backup/staging still refuse.
         journal["phase"] = "published" if phase == "published" else "rolled_back"
@@ -490,11 +488,11 @@ def _recover(target: Path, pending: Path, state: Path, destination: str, skill_i
             _save(state, selected)
         return _cleanup(staging, pending, journal)
     if phase == "prepared":
-        if _fs_probe.exists(backup) and not _matches(backup, before):
+        if os.path.lexists(backup) and not _matches(backup, before):
             raise OSError(f"{RECOVERY}: retained changed earlier tree at {backup}")
-        if _fs_probe.exists(backup):
-            if _fs_probe.exists(target):
-                if not _matches(target, after) or _fs_probe.exists(incoming):
+        if os.path.lexists(backup):
+            if os.path.lexists(target):
+                if not _matches(target, after) or os.path.lexists(incoming):
                     raise OSError(f"{RECOVERY}: destination changed; retained both trees")
                 target.rename(incoming)
             if not _matches(backup, before):
@@ -546,7 +544,7 @@ def recover_installs(target: Path, *, children: bool = False) -> list[str]:
     if not _plain_from(root, root):
         raise OSError(f"{RECOVERY}: the state folder {root} is a link; "
                       "G6 keeps its install records only in a real folder")
-    if not _fs_probe.exists(root):
+    if not root.exists():
         return []
     scope = os.path.normcase(str(target.absolute().resolve()))
     notices = []
@@ -565,7 +563,7 @@ def recover_installs(target: Path, *, children: bool = False) -> list[str]:
                 journal = _load(pending)
             except OSError as exc:
                 raise _journal_refusal("linked transaction journal", pending) from exc
-            if journal is None and not _fs_probe.exists(pending):
+            if journal is None and not os.path.lexists(pending):
                 continue
             after = journal.get("after") if journal else None
             if (not isinstance(after, dict) or not isinstance(after.get("destination"), str)
@@ -612,7 +610,7 @@ def install_files(files: dict[str, Path], target: Path, *, skill_id: str | None 
     key = hashlib.sha256(destination.encode("utf-8")).hexdigest()
     identity = hashlib.sha256((destination + "\0" + skill_id).encode("utf-8")).hexdigest()
     state, pending = root / f"{identity}.json", root / f"{key}.pending"
-    if (_fs_probe.exists(target) and not _fs_probe.exists(pending)
+    if (os.path.lexists(target) and not os.path.lexists(pending)
             and not _matches(target, _before(target, state, destination, skill_id))):
         return KEPT
     _validate_names(files)
@@ -620,10 +618,10 @@ def install_files(files: dict[str, Path], target: Path, *, skill_id: str | None 
     with _lock(root / f"{key}.lock"):
         notices.extend(_recover_named(target, pending, state, destination, skill_id))
         before = _before(target, state, destination, skill_id)
-        present = _fs_probe.exists(target)
+        present = os.path.lexists(target)
         if not _plain_from(target, target) or (present and not _matches(target, before)):
             return KEPT
-        if _fs_probe.exists(pending):
+        if pending.exists():
             # A retained cleanup journal must not be overwritten by another install.
             return ": ".join([NOT_INSTALLED, *notices])
         reply = _install(files, target, state, pending, before, destination, skill_id, present)
@@ -661,7 +659,7 @@ def _install(files, target, state, pending, before, canonical_destination, skill
                 if folder != PurePosixPath(".") and folder.as_posix() not in journal["work"]:
                     _stage_entry(staging, pending, journal, folder.as_posix(), None)
             _stage_entry(staging, pending, journal, f"new/{name}", data)
-        for folder in sorted((p for p in incoming.rglob("*") if _fs_probe.is_dir(p)), reverse=True):
+        for folder in sorted((p for p in incoming.rglob("*") if p.is_dir()), reverse=True):
             _sync_dir(folder)
         _sync_dir(incoming)
         _sync_dir(staging)
@@ -676,7 +674,7 @@ def _install(files, target, state, pending, before, canonical_destination, skill
                 return KEPT
             target.rename(backup)
             incoming.rename(target)
-        elif not _plain_from(target, target) or _fs_probe.exists(target):
+        elif not _plain_from(target, target) or os.path.lexists(target):
             _recover_named(target, pending, state, canonical_destination, skill_id)
             return KEPT
         else:

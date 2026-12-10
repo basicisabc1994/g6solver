@@ -6,8 +6,6 @@ No task/tool data supplies attachments. This module installs no monitor or learn
 """
 from __future__ import annotations
 
-from g6.core import fs_probe as _fs_probe
-
 import hashlib
 import os
 import stat
@@ -63,7 +61,7 @@ def resolve_destination(root: Path, raw: str | Path) -> Destination:
         # pathlib/Windows can preserve a requested spelling rather than the directory's actual spelling.
         current = base
         for part in Path(relative).parts:
-            if _fs_probe.exists(current):
+            if current.exists():
                 with os.scandir(current) as children:
                     names = [e.name for e in children]
                 aliases = [name for name in names if name.casefold() == part.casefold()]
@@ -77,7 +75,7 @@ def resolve_destination(root: Path, raw: str | Path) -> Destination:
                     if part not in names:
                         raise ValueError("existing name is not listed in this spelling")
             current = current / part
-        if _fs_probe.exists(path) and not _fs_probe.is_dir(path):
+        if path.exists() and not path.is_dir():
             plain_file(path)
         return Destination(base, relative, "plain")
     except (OSError, ValueError, TypeError):
@@ -278,7 +276,7 @@ def compose_protected_set(root: Path, *, attachments: tuple[str | Path, ...] = (
                 unsafe.append(digest(str(attachment)))
             else:
                 trusted.append(destination.relative)
-                if not _fs_probe.exists(base / destination.relative):
+                if not (base / destination.relative).exists():
                     status = "incomplete"
         # The existing loader discovers imports from source and reads certificates. Guard its
         # entire discovery volume before calling it; it must not follow an indirect .py/certificate.
@@ -458,7 +456,7 @@ def scan_manifest(inventory: ProtectedInventory) -> ProtectedManifest:
                     raise PathRefused("protected member has a refused name or more than one name")
                 entries.append(_entry(inventory.root, relative, scan, checked=True))
         required = set(_bound_paths(inventory.root, policy))
-        required.update(p for p in inventory.attachments if not _fs_probe.is_dir(inventory.root / p))
+        required.update(p for p in inventory.attachments if not (inventory.root / p).is_dir())
         if not required <= {entry.path for entry in entries}:
             status = "partial"
         scan.check()
@@ -516,7 +514,7 @@ def rescan(inventory: ProtectedInventory, *, attachments: tuple[str | Path, ...]
         except PathRefused:
             return Rescan("recompose", None, "unsafe")
         if (set(found) != set(inventory.paths)
-                or any(name not in found and not _fs_probe.is_dir(root / name) for name in inventory.attachments)):
+                or any(name not in found and not (root / name).is_dir() for name in inventory.attachments)):
             return Rescan("recompose", None, "set")
         entries = tuple(sorted((_entry(root, name, scan, checked=True) for name in found),
                                key=lambda entry: entry.path))

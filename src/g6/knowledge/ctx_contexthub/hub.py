@@ -27,8 +27,6 @@ unchecked); it is never written into a document. All of it is untrusted text: th
 """
 from __future__ import annotations
 
-from g6.core import fs_probe as _fs_probe
-
 from g6.core.decoder_limits import json_value as _decode_json
 
 import json
@@ -178,7 +176,7 @@ def locate(registry: str) -> tuple[str, Reader]:
         raise HubError(HUB_INPUT, f"{parts.scheme}: is not a registry location: give an http or https address, or a "
                                   "folder")
     folder = Path(registry)
-    if not _fs_probe.is_dir(folder):
+    if not folder.is_dir():
         raise HubError(NO_REGISTRY, f"{registry} is neither an http or https address nor a folder on this machine")
     return str(folder.resolve()), read_folder(folder)
 
@@ -315,7 +313,7 @@ def _write(path: Path, value: Any) -> None:
 def load(name: str) -> dict[str, Any]:
     """The kept registry ``name``; :class:`HubError` when it was never synced or cannot be read."""
     path = _kept_path(name)
-    if not _fs_probe.is_file(path):
+    if not path.is_file():
         raise HubError(NOT_SYNCED, f"no registry named {name!r} is kept: sync it first (a sensitive op)")
     try:
         kept = _decode_json(path.read_text(encoding="utf-8"))
@@ -465,7 +463,7 @@ def search(name: str, query: str, *, tags: Sequence[str] = (), language: str = "
 
 def notes_for(name: str, entry: str) -> list[dict[str, Any]]:
     path = _kept_path(name, ".notes")
-    if not _fs_probe.is_file(path):
+    if not path.is_file():
         return []
     try:
         found = _decode_json(path.read_text(encoding="utf-8"))
@@ -512,7 +510,7 @@ def add_note(name: str, entry: str, text: str) -> dict[str, Any]:
         raise HubError(HUB_INPUT, f"a note is 1 to {MAX_NOTE} characters")
     path = _kept_path(name, ".notes")
     try:
-        notes = _decode_json(path.read_text(encoding="utf-8")) if _fs_probe.is_file(path) else []
+        notes = _decode_json(path.read_text(encoding="utf-8")) if path.is_file() else []
     except (RecursionError, MemoryError):
         raise json.JSONDecodeError("a JSON record exceeds decoder limits", "", 0) from None
     if sum(1 for n in notes if n.get("entry") == entry) >= MAX_NOTES:
@@ -527,7 +525,7 @@ def registries() -> list[dict[str, Any]]:
     """Each kept registry: where it came from, when it was read, how many entries and documents, how many stale."""
     folder = state_path("knowledge", "registries")
     out = []
-    for path in sorted(folder.glob("*.json")) if _fs_probe.is_dir(folder) else []:
+    for path in sorted(folder.glob("*.json")) if folder.is_dir() else []:
         if path.name.endswith(".notes.json") or not NAME.fullmatch(path.stem):
             continue
         try:

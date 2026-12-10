@@ -35,8 +35,6 @@ TLC runs in ``-tool`` mode and its output is read by :mod:`g6.model_checking.tlc
 as TLC's own verdict, ``qualified-draft`` at best; a violation is ``blocked-escalated`` with TLC's trace.
 """
 from __future__ import annotations
-
-from g6.core import fs_probe as _fs_probe
 from g6.core.guidance_builders import confine_not_started, confine_record, confine_refused
 
 import hashlib
@@ -191,7 +189,7 @@ def _jar() -> tuple[Path, str]:
     if not named:
         raise Refusal(JAR_MISSING, f"{JAR_ENV} is not set, so there is no tla2tools.jar to run; G6 never downloads it")
     jar = Path(named)
-    if not _fs_probe.is_file(jar):
+    if not jar.is_file():
         raise Refusal(JAR_MISSING, f"{JAR_ENV} names {named}, which is not a file; G6 never downloads it")
     if jar.stat().st_size > MAX_JAR_BYTES:
         raise Refusal(JAR_MISSING, f"{named} is larger than {MAX_JAR_BYTES // (1024 * 1024)} MiB, so it is not a "
@@ -206,7 +204,7 @@ def _jar() -> tuple[Path, str]:
 def _java() -> str:
     named = os.environ.get(JAVA_ENV, "").strip()
     if named:
-        found = find_program(named) or (named if _fs_probe.is_file(Path(named)) else None)
+        found = find_program(named) or (named if Path(named).is_file() else None)
         if not found:
             raise Refusal(JAVA_MISSING, f"{JAVA_ENV} names {named}, which is not a program here")
         return found

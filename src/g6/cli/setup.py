@@ -11,8 +11,6 @@ sensitive operations and the agents to register G6 with.
 """
 from __future__ import annotations
 
-from g6.core import fs_probe as _fs_probe
-
 import argparse
 import os
 import sys
@@ -173,7 +171,7 @@ def configure_model(provider: str) -> None:
     if target.is_symlink():
         raise ValueError("refusing a symlinked settings file")
     target.parent.mkdir(parents=True, exist_ok=True)
-    previous = target.read_text(encoding="utf-8") if _fs_probe.exists(target) else ""
+    previous = target.read_text(encoding="utf-8") if target.exists() else ""
     lines = [line for line in previous.splitlines() if not re.match(r"\s*(?:export\s+)?G6_LLM_PROVIDER\s*=", line)]
     content = "\n".join([*lines, f"G6_LLM_PROVIDER={provider}", ""])
     fd, name = tempfile.mkstemp(dir=target.parent, prefix=".g6-settings-")

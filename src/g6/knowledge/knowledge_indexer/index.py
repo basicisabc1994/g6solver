@@ -29,8 +29,6 @@ source and the offsets, not the words; re-checking the passage against its sourc
 """
 from __future__ import annotations
 
-from g6.core import fs_probe as _fs_probe
-
 from g6.core.decoder_limits import json_value as _decode_json
 
 import re
@@ -185,7 +183,7 @@ class SqliteIndex(Retrieves):
     def add(self, passages: Sequence[Passage]) -> Added:
         """Add the passages it does not hold yet, within the budget; see the module docstring."""
         unique = list({p.id: p for p in reversed(passages)}.values())[::-1]  # the first of each id, in order
-        existed = _fs_probe.exists(self.path)
+        existed = self.path.exists()
         before = self.on_disk()
         held: set[str] = set()
         kept: int | None = None
@@ -245,7 +243,7 @@ class SqliteIndex(Retrieves):
                 raise IndexRefused(FAILED, f"the index at {self.path} could not be written: {exc}") from None
         finally:
             conn.close()
-            if not existed and _fs_probe.exists(self.path) and not self._holds_anything():
+            if not existed and self.path.exists() and not self._holds_anything():
                 self.path.unlink(missing_ok=True)  # a first write that was refused leaves no file behind
         after = self.on_disk()
         return Added(added=len(new), known=len(unique) - len(new),
@@ -292,7 +290,7 @@ class SqliteIndex(Retrieves):
         why = fts5_ready()
         if why:
             return Searched(**said, outcome="unavailable", reason=why)
-        if not _fs_probe.exists(self.path):
+        if not self.path.exists():
             return Searched(**said, outcome="empty", searched=0, reason=f"nothing is indexed under {self.name!r}")
         try:
             conn = self._connect()
@@ -338,7 +336,7 @@ class SqliteIndex(Retrieves):
     def remove(self, ids: Sequence[str]) -> Removed:
         """Take the passages ``ids`` out of the index; the ones it did not hold are listed as missing."""
         wanted = list(dict.fromkeys(ids))
-        if not wanted or not _fs_probe.exists(self.path):
+        if not wanted or not self.path.exists():
             return Removed(missing=wanted)
         conn = self._connect()
         try:
@@ -367,7 +365,7 @@ class SqliteIndex(Retrieves):
         """Where the index is, what it holds, its size on disk and the budget it keeps (before its first write, the
         budget a first write would keep)."""
         out: dict[str, Any] = {"backend": self.backend, "index": self.name, "path": str(self.path),
-                               "exists": _fs_probe.exists(self.path), "passages": 0, "sources": 0, "bytes": self.on_disk(),
+                               "exists": self.path.exists(), "passages": 0, "sources": 0, "bytes": self.on_disk(),
                                "max_bytes": self.max_bytes or DEFAULT_MAX_BYTES,
                                "budget": "not kept yet: the first write keeps it", "score_scale": SCALE,
                                "fts5": fts5_ready() or "ready"}

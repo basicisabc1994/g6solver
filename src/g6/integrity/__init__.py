@@ -21,8 +21,6 @@ copy in some workspace.
 """
 from __future__ import annotations
 
-from g6.core import fs_probe as _fs_probe
-
 import fnmatch
 import hashlib
 import os
@@ -111,7 +109,7 @@ def write_manifest(manifest: Mapping[str, str], path: str | os.PathLike[str]) ->
 def read_manifest(path: str | os.PathLike[str]) -> dict[str, str]:
     """The manifest at ``path``; an absent file is an empty manifest (``verify_tree`` reports it as absent)."""
     target = Path(path)
-    if not _fs_probe.is_file(target):
+    if not target.is_file():
         return {}
     out = {}
     for line in target.read_text(encoding="utf-8").splitlines():

@@ -17,8 +17,6 @@ Hardened from the archive's ``harness_bundle.py`` and the import op of ``learnin
 """
 from __future__ import annotations
 
-from g6.core import fs_probe as _fs_probe
-
 from g6.core.decoder_limits import json_value as _decode_json
 
 import hashlib
@@ -140,9 +138,9 @@ def import_bundle(path: str | os.PathLike[str], *, forbidden_terms: Iterable[str
     def refused(code: str, reason: str) -> CandidateBundle:
         return CandidateBundle(code=code, reason=reason, path=str(bp))
 
-    if not _fs_probe.is_dir(bp):
+    if not bp.is_dir():
         return refused("G6_E_LEARNING_BUNDLE_NOT_FOUND", f"no bundle directory at {bp}")
-    if not _fs_probe.is_file(bp / "manifest.json"):  # audit 006, LL-011: the archive imported a bundle with no manifest
+    if not (bp / "manifest.json").is_file():  # audit 006, LL-011: the archive imported a bundle with no manifest
         return refused("G6_E_LEARNING_BUNDLE_NO_MANIFEST", "the bundle has no manifest.json")
     try:
         manifest = _load(bp / "manifest.json", dict)

@@ -21,8 +21,6 @@ wakes the mission.
 """
 from __future__ import annotations
 
-from g6.core import fs_probe as _fs_probe
-
 import hashlib
 import uuid
 from collections.abc import Callable
@@ -118,7 +116,7 @@ class Wakes:
         """The awaited file when it is in the inbox as a regular file (a folder or a link is not a drop)."""
         found = self.path(mission, name)
         try:
-            if found is None or found.is_symlink() or not _fs_probe.is_file(found):
+            if found is None or found.is_symlink() or not found.is_file():
                 return None
         except OSError:
             return None

@@ -2,8 +2,6 @@
 """Reference checks only when a host supplies scope; this module never executes a command."""
 from __future__ import annotations
 
-from g6.core import fs_probe as _fs_probe
-
 import ntpath
 import re
 import shlex
@@ -201,10 +199,10 @@ def check_references(evidence, *, repo_root: str | None, paths) -> tuple[list[st
             if repo_root is not None:
                 target = (root / rel).resolve() if root is not None else None
                 valid = bool(target is not None and target.is_relative_to(root)
-                             and (_fs_probe.is_file(target) or (item.kind == "test" and _fs_probe.is_dir(target))))
+                             and (target.is_file() or (item.kind == "test" and target.is_dir())))
                 if valid and allowed is not None:
                     inside = target.relative_to(root).as_posix()
-                    valid = inside in allowed or (_fs_probe.is_dir(target) and any(
+                    valid = inside in allowed or (target.is_dir() and any(
                         path.startswith(inside.rstrip("/") + "/") for path in allowed))
             else:
                 valid = (not ntpath.isabs(rel) and ".." not in rel.split("/") and rel in allowed)

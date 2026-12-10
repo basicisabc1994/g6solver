@@ -43,8 +43,6 @@ running as that user that rewrites the store and its head together (or removes b
 """
 from __future__ import annotations
 
-from g6.core import fs_probe as _fs_probe
-
 import os
 import re
 import stat
@@ -344,7 +342,7 @@ class TaskQuestions:
 
     def exists(self) -> bool:
         """Whether anything is in the store's place or its head's: a store G6 opens (and refuses if it is not one)."""
-        return _fs_probe.exists(self.path) or _fs_probe.exists(self.head)
+        return os.path.lexists(self.path) or os.path.lexists(self.head)
 
     def _validate(self, kind: str, ident: str, body: dict, seen) -> list[str]:
         return _rules(kind, ident, body, seen, self.identity)
@@ -358,7 +356,7 @@ class TaskQuestions:
 
     def _kept(self) -> str | None:
         """The head G6 kept after its last write: None when there is none; ``StoreUnreadable`` for anything else."""
-        if not _fs_probe.exists(self.head):
+        if not os.path.lexists(self.head):
             return None
         try:
             if not self._regular(self.head):
@@ -383,7 +381,7 @@ class TaskQuestions:
         """The store's chain, checked against the head G6 kept (the module's docstring); ``StoreUnreadable`` when it
         does not check out."""
         kept = self._kept()
-        if _fs_probe.exists(self.path) and not self._regular(self.path):
+        if os.path.lexists(self.path) and not self._regular(self.path):
             raise StoreUnreadable(self.path, "the store's place holds something that is not a file")
         try:
             ledger = ChainLedger(self.path, validate=self._validate)

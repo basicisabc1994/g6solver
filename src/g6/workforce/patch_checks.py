@@ -4,8 +4,6 @@
 """Bounded differential evidence, executed by the bench; no census authority is inherited."""
 from __future__ import annotations
 
-from g6.core import fs_probe as _fs_probe
-
 from g6.core.decoder_limits import json_value as _decode_json
 
 import ast
@@ -214,7 +212,7 @@ def _observe(repo, module, function, inputs, scratch, timeout: float | None = No
                # #171, review M-6: whether the runner started (no start mark and no exit code: it never did)
                "started": bool(truth.LAST_RUN.get("started", truth.LAST_RUN.get("rc") is not None)),
                "seconds": time.perf_counter() - started, "inputs": inputs, "cost": None}
-    if not ran or not _fs_probe.is_file(output):
+    if not ran or not output.is_file():
         return None, receipt
     try:
         values = _decode_json(output.read_text(encoding="utf-8"))
