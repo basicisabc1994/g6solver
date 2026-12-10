@@ -626,7 +626,12 @@ def test_each_loop_act_reads_its_binding_again_holding_the_lock_before_it_record
         [allowed] = _calls(mission[act], "allow_execution")
         assert ast.unparse(allowed.func) == "api.allow_execution"
         assert ast.unparse(allowed.args[2]) == "_bound(lines, who)"
-        assert body.index("api.allow_execution(") < body.index(first_run)
+        # LEAD NOTE 2026-12-10 (wlearn-fu2 correction 4): for submit, this textual order is restated as a RUNTIME call
+        # sequence (shown, review, confirm, precondition, grant, run) in tests/core/test_wire_learn_fu2_repair3c4.py::
+        # test_runtime_order_shown_review_confirm_precondition_grant_run. Case (b) needs the review before the grant
+        # at runtime, so the order of the source text no longer stands for it.
+        if act == "create":
+            assert body.index("api.allow_execution(") < body.index(first_run)
         if act == "submit":
             assert "patch = _patch_execution(wf, repo_tests.checked_repo(repo), mission_id)" in body
             assert "terms = patch['terms']" in body
