@@ -2354,13 +2354,13 @@ class _Counted:
                 self.import_failures[id(error)] = (error, context, len(self.import_failures))
         return self.trace_imports
     def pytest_exception_interact(self, node, call, report):
-        pending = [getattr(getattr(call, "excinfo", None), "value", None)]
+        pending = [(getattr(getattr(call, "excinfo", None), "value", None), True)]
         seen, captures, missing = set(), [], False
         while pending:
-            error = pending.pop()
-            if error is None or id(error) in seen:
+            error, check_os = pending.pop()
+            if error is None or (id(error), check_os) in seen:
                 continue
-            seen.add(id(error))
+            seen.add((id(error), check_os))
             if isinstance(error, ImportError):
                 captured = self.import_failures.get(id(error))
                 if captured is None or captured[0] is not error:
@@ -2369,9 +2369,12 @@ class _Counted:
                     captures.append(captured)
             if isinstance(error, ModuleNotFoundError) and type(error.name) is str:
                 self.missing_modules.add(error.name)
-            if isinstance(error, OSError):
+            if check_os and isinstance(error, OSError):
                 self.os_errors.add(report.nodeid)
-            pending.extend((error.__cause__, error.__context__))
+            pending.extend((parent, check_os) for parent in (error.__cause__, error.__context__))
+            if isinstance(error, BaseExceptionGroup):
+                # Expand import evidence only; keep the existing OS-error cause/context rule.
+                pending.extend((member, False) for member in error.exceptions)
         if captures or missing:
             # A wrapper's traceback reflects later unwinding. Keep the first failure, and require
             # evidence for every ImportError in the chain, including a suppressed context.
@@ -2379,16 +2382,28 @@ class _Counted:
                 "paths": [], "modules": {}}
             context["complete"] = not missing and all(item[1].get("complete") is True for item in captures)
             # The root of the actual exception chain decides ownership, never the wrapper's printed location.
-            root, chain = getattr(getattr(call, "excinfo", None), "value", None), set()
-            while root is not None and id(root) not in chain:
+            pending = [getattr(getattr(call, "excinfo", None), "value", None)]
+            chain, roots = set(), []
+            while pending:
+                root = pending.pop()
+                if root is None or id(root) in chain:
+                    continue
                 chain.add(id(root))
                 parent = root.__cause__ if root.__cause__ is not None else root.__context__
-                if parent is None:
-                    break
-                root = parent
-            captured = self.import_failures.get(id(root))
-            context["failure"] = (dict(captured[1]["failure"]) if captured is not None
-                                  and captured[0] is root and parent is None else {})
+                if parent is not None:
+                    pending.append(parent)
+                elif isinstance(root, BaseExceptionGroup):
+                    pending.extend(root.exceptions)
+                elif isinstance(root, ImportError):
+                    captured = self.import_failures.get(id(root))
+                    if captured is not None and captured[0] is root:
+                        roots.append(captured)
+            # Non-import group members cannot lend ownership to an import root. Multiple import
+            # roots need separate ownership evidence; do not choose one arbitrarily.
+            if len(roots) == 1:
+                context.update(roots[0][1])
+                context["complete"] = not missing and all(item[1].get("complete") is True for item in captures)
+            context["failure"] = dict(roots[0][1]["failure"]) if len(roots) == 1 else {}
             previous = self.import_context.get(report.nodeid)
             if previous is None or not context["complete"]:
                 self.import_context[report.nodeid] = context
@@ -2453,6 +2468,7 @@ class _Counted:
         status = getattr(session, "exitstatus", None)
         # A failed collection prevented discovery; pytest's _notfound for a descendant selector says nothing
         # about whether that test exists. Keep genuine missing selections, including in other files.
+        # This is report bookkeeping for every collection class, not an import-ownership decision (_blame).
         broken_collections = set(self.messages) - set(self.test_outcomes)
         self.not_found_ids = {node for node in self.not_found_ids
                               if not any(node == parent or node.startswith(parent + "::")
