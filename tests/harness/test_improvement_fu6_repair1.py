@@ -157,3 +157,29 @@ def test_2c_mixed_run_suffix_is_read_and_expired_without_admitting_other_suffix(
     decoy.write_bytes(b"not a run")
     with pytest.raises(RecordUnreadable):
         record.events()
+
+
+def test_expiry_entry_points_leave_not_plain_receipts_quiet_when_nothing_is_due(context, tmp_path):
+    from datetime import UTC, datetime
+
+    from g6.mcp import workflow
+
+    _, record = context
+    moment = datetime.now(UTC)
+    days = (moment - T0).total_seconds() / 86400
+    run = started(record, days=days)
+    retained = started(record, origin="retained", days=days)
+    assert lifecycle.delete(record.project, scope="run", ident=run, by="Ada", now=moment)["status"] == "deleted"
+    path = record.root / policy.RECEIPTS
+    before = path.read_bytes()
+    retained_path = record.run_chain(TASK, retained).path
+    retained_before = retained_path.read_bytes()
+    backup = tmp_path / "receipts-second-name.jsonl"
+    os.link(path, backup)
+    try:
+        assert workflow._expiry(record.project) == {"status": "nothing", "removed": 0}
+        assert lifecycle.expire(record.project, now=moment) == {"status": "nothing", "removed": 0}
+        assert path.read_bytes() == backup.read_bytes() == before
+        assert retained_path.read_bytes() == retained_before
+    finally:
+        backup.unlink()

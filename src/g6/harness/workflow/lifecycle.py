@@ -994,6 +994,10 @@ def _expire_one(project: str, *, now: datetime | None = None) -> dict:
                 kept = [row for row in rows if _age_days(row["at"], moment) <= policy.RETENTION_DAYS["receipts"]]
                 if dropped or len(kept) != len(rows):
                     _write_receipts(record, kept)
+            except _RemovalFailed:
+                # A refused receipt read needs no warning until expiry has work to receipt.
+                if removed:
+                    _expiry_warning(warnings, "receipts file", policy.RECEIPTS)
             except Exception:
                 _expiry_warning(warnings, "receipts file", policy.RECEIPTS)
             if removed:
