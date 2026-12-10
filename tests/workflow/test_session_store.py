@@ -1159,7 +1159,10 @@ def test_first_withdrawal_removes_files_absent_before_reservation(deletion_disk,
     monkeypatch.setattr(tw, "reserve_sequence", reserve)
     monkeypatch.setattr(d.record, "run_chain", lambda task, run: SimpleNamespace(exists=lambda:
                         str(d.root / "tasks" / task / "runs" / (run + ".jsonl")) in d.files))
-    own = event(d.run, "hook_observed", data=sample("hook_observed"))
+    # LEAD NOTE (fu4 R2): input only. _append now reserves at the event's own seq when it is above the persisted
+    # next_seq (minimum=). The sample's seq 1 was always ignored before; seq 0 (the session's next position, as
+    # append_typed supplies it) gives the same reservation at 0, the same withdrawal and the same files.
+    own = event(d.run, "hook_observed", data={**sample("hook_observed"), "seq": 0})
     with pytest.raises(tw.EventRefused):
         tw._append(d.record, own, {**accounting(), "event_count": 0}, [])
     assert str(d.index.with_name(SESSION + policy.SESSION_STATE)) not in d.files
@@ -1211,12 +1214,21 @@ def test_failed_pair_removal_restores_its_clock(deletion_disk, monkeypatch):
     d = deletion_disk
     times = []
     monkeypatch.setattr(d.lc.os, "utime", lambda path, *, ns: times.append((str(path), ns[1])))
-    d.denied.add(str(d.usage))
+    # LEAD NOTE (fu4 R3, never restore): the session is one <session>.state.json; its refused removal leaves it
+    # byte-identical (same digest), with no publish (no replace) and no receipt or ledger entry for it.
+    import hashlib
+    state = d.index.with_name(SESSION + policy.SESSION_STATE)
+    d.files[str(state)] = json.dumps(dict(schema=ss.STATE_SCHEMA, version=1, index=json.loads(d.files.pop(str(d.index))),
+                                          accounting=json.loads(d.files.pop(str(d.usage))))).encode()
+    d.denied.add(str(state))
     before = dict(d.files)
+    digest = hashlib.sha256(d.files[str(state)]).hexdigest()
     with pytest.raises(OSError):
-        d.lc._change_session_files([d.index, d.usage])
+        d.lc._change_session_files([state])
     assert d.files == before
-    assert (str(d.index), int(d.now.timestamp()) * 1_000_000_000) in times
+    assert hashlib.sha256(d.files[str(state)]).hexdigest() == digest
+    assert not any(row[0] == "replace" for row in d.log)
+    assert times == []  # nothing was rewritten or put back, so its clock is untouched
 
 
 @pytest.mark.parametrize("damage", ["index_folder", "lock_folder"])
@@ -1473,19 +1485,36 @@ def test_empty_chain_head_failure_counts_its_removed_body(deletion_disk, monkeyp
 def test_partial_deletion_can_finish_with_one_truthful_receipt(deletion_disk, scope, failed):
     # D-1: zeroing partial progress, deleting usage separately, or refusing session-only targets fails this.
     d = deletion_disk
-    d.denied.add(str(getattr(d, failed)))
+    if failed == "usage":
+        # LEAD NOTE (fu4 R3, never restore): the session is one <session>.state.json; its refused removal leaves it
+        # byte-identical (same digest), with no publish (no replace) and no receipt or ledger entry for it.
+        import hashlib
+        state = d.index.with_name(SESSION + policy.SESSION_STATE)
+        d.files[str(state)] = json.dumps(dict(schema=ss.STATE_SCHEMA, version=1, index=json.loads(d.files.pop(str(d.index))),
+                                              accounting=json.loads(d.files.pop(str(d.usage))))).encode()
+        d.denied.add(str(state))
+        digest = hashlib.sha256(d.files[str(state)]).hexdigest()
+    else:
+        d.denied.add(str(getattr(d, failed)))
     ident = TASK if scope == "task" else d.run
     first = d.lc.delete(PROJECT, scope=scope, ident=ident, by="person", now=d.now)
     assert first["status"] == "incomplete" and first["removed"] == 1, (first, d.log)
     assert str(d.run_file) not in d.files
-    assert str(d.index) in d.files and str(d.usage) in d.files
+    if failed == "usage":
+        assert hashlib.sha256(d.files[str(state)]).hexdigest() == digest
+        assert not any(row[0] == "replace" and row[1] == str(state) for row in d.log)  # the receipt is written
+    else:
+        assert str(d.index) in d.files and str(d.usage) in d.files
     assert len(d.lc.receipts(PROJECT)) == 1
     d.denied.clear()
     second = d.lc.delete(PROJECT, scope=scope, ident=ident, by="person", now=d.now)
-    assert second["status"] == "deleted" and second["removed"] == 2
+    # The single state is one file where the legacy pair was two: one removal, and the receipt counts two, not three.
+    assert second["status"] == "deleted" and second["removed"] == (1 if failed == "usage" else 2)
     assert str(d.index) not in d.files and str(d.usage) not in d.files
+    if failed == "usage":
+        assert str(state) not in d.files
     receipt, = d.lc.receipts(PROJECT)
-    assert receipt["removed"] == 3
+    assert receipt["removed"] == (2 if failed == "usage" else 3)
 
 
 @pytest.mark.parametrize("scope", ["task", "run"])
@@ -2083,7 +2112,10 @@ def test_rl_h_withdrawal_removes_new_reservation_and_preserves_prior_positions(d
             d.files.pop(str(d.other_file), None)
         return seq
     monkeypatch.setattr(tw, "reserve_sequence", reserve)
-    own = event(d.run, "hook_observed", data=sample("hook_observed"))
+    # LEAD NOTE (fu4 R2): input only. _append now reserves at the event's own seq when it is above the persisted
+    # next_seq (minimum=). The sample's seq 1 was always ignored before; seq 0 (the session's next position, as
+    # append_typed supplies it) gives the same reservation at 0, the same withdrawal and the same files.
+    own = event(d.run, "hook_observed", data={**sample("hook_observed"), **({} if previous else {"seq": 0})})
     usage = {**accounting(), "runs": [[TASK, int(d.run, 16)]], "event_count": 7 if previous else 0}
     with d.lc._locked(d.index.with_name(SESSION + "writer")), pytest.raises(
             tw.EventRefused, match="the run is no longer held"):
