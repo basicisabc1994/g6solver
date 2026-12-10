@@ -107,7 +107,10 @@ def unlink(path, *args, **kwargs):
     die(selected, 'after')
     return result
 def opened(path, flags, *args, **kwargs):
-    selected = cut == 'staging' and Path(path).parent == target.parent and Path(path).name.startswith('.g6-settings-')
+    # LEAD NOTE 2026-12-10 (wimp A fu2 repair 1 stages outside Claude config): the staging cut fires on
+    # G6_HOME/tmp/statusline/.g6-settings-*.
+    staged = Path(os.environ['G6_HOME']) / 'tmp' / 'statusline'
+    selected = cut == 'staging' and Path(path).parent == staged and Path(path).name.startswith('.g6-settings-')
     die(selected, 'before')
     result = ordinary_open(path, flags, *args, **kwargs)
     die(selected, 'after')
@@ -247,7 +250,10 @@ def test_refused_cli_removal_preserves_crash_staging_and_receipts():
                            env={**os.environ, "G6_TEST_CUT": "settings:before:install"},
                            capture_output=True, text=True, timeout=40)
     assert child.returncode == 77, child.stdout + child.stderr
-    assert list(target.parent.glob(".g6-settings-*")), "the real crash must leave staging for this check"
+    # LEAD NOTE 2026-12-10 (wimp A fu2 repair 1 stages outside Claude config): crash staging now lives in
+    # G6_HOME/tmp/statusline/.g6-settings-*.
+    staged = Path(os.environ["G6_HOME"]) / "tmp" / "statusline"
+    assert list(staged.glob(".g6-settings-*")), "the real crash must leave staging for this check"
     target.write_bytes(json.dumps({**original, "statusLine": {"type": "command", "command": "echo user after crash"}}).encode())
     config_before = {p.name: p.read_bytes() for p in target.parent.iterdir()}
     home_before = state_bytes()

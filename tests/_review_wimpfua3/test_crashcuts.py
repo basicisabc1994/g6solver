@@ -58,17 +58,6 @@ CUTS += [('recover', cut) for cut in ('migrate_receipt', 'generation', 'record',
          'unlink-source', 'unlink-old-backup', 'installed')]
 
 
-STAGING = 'tmp/statusline/.g6-settings-'
-
-
-def durable_evidence(root):
-    # Lead note (fu2 review 1 ruling): G6's own leftover staging files,
-    # G6_HOME/tmp/statusline/.g6-settings-*, are not ownership evidence and are
-    # left out. Every other file under G6_HOME stays asserted unchanged.
-    return {name: data for name, data in tree(root).items()
-            if not (name.startswith(STAGING) and '/' not in name[len(STAGING):])}
-
-
 @pytest.mark.parametrize('operation,cut', CUTS)
 @pytest.mark.parametrize('edge', ['before', 'after'])
 @pytest.mark.parametrize('edit', ['none', 'other', 'status'])
@@ -96,7 +85,7 @@ def test_crash_commit_preserves_intervening_save(monkeypatch, operation, cut, ed
         current['statusLine'] = {'type': 'command', 'command': 'echo saved after crash'}
     target.write_bytes(json.dumps(current).encode())
     saved = target.read_bytes()
-    evidence = durable_evidence(Path(os.environ['G6_HOME']))
+    evidence = tree(Path(os.environ['G6_HOME']))
     messages = []
     if recovery == 'doctor':
         check = health()
@@ -116,7 +105,7 @@ def test_crash_commit_preserves_intervening_save(monkeypatch, operation, cut, ed
         # no ownership evidence and correctly treats a user command as unowned.
         assert ('G6_E_STATUSLINE_CHANGED' in diagnostic) == bool(has_evidence), diagnostic
         assert ok == (not has_evidence)
-        assert durable_evidence(Path(os.environ['G6_HOME'])) == evidence, 'refusal changed durable evidence'
+        assert tree(Path(os.environ['G6_HOME'])) == evidence, 'refusal changed durable evidence'
     else:
         assert ok, diagnostic
         assert setup.remove_statusline(messages.append) == 0, messages
