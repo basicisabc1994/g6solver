@@ -130,6 +130,11 @@ def directory_replaced(target):
                       f"G6 stopped writing. {identity_operator_step(target)}")
 
 
+def directory_unreadable(target):
+    return ValueError(f"{DIRECTORY_CHANGED}: the settings directory identity cannot be read; "
+                      f"G6 stopped writing. {identity_operator_step(target)}")
+
+
 def check_directory():
     """Every mutation stays bound to the directory for which the lock was taken."""
     held = _held_directory.get()
@@ -140,8 +145,7 @@ def check_directory():
         try:
             same = directory_identity(target) == identity
         except ValueError:
-            held[2] = ValueError(f"{DIRECTORY_CHANGED}: the settings directory identity cannot be read; "
-                                 f"G6 stopped writing. {identity_operator_step(target)}")
+            held[2] = directory_unreadable(target)
             raise held[2] from None
         if not same:
             held[2] = directory_replaced(target)
@@ -162,13 +166,21 @@ def directory_key(target):
 
 
 @contextmanager
-def settings_lock(target):
+def settings_lock(target, *, expected_identity=None):
     from g6.core.storage import state_path
 
     # Creation is inside the lock helper, before taking the identity. Read-only
     # setup/doctor/remove no-ops never enter here for an absent directory.
-    target.parent.mkdir(parents=True, exist_ok=True)
-    identity = directory_identity(target)
+    if expected_identity is None:
+        target.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        identity = directory_identity(target)
+    except ValueError:
+        if expected_identity is not None:
+            raise directory_unreadable(target) from None
+        raise
+    if expected_identity is not None and identity != expected_identity:
+        raise directory_replaced(target)
     key = identity_key(identity)
     path = state_path("setup", "statusline", key + ".lock")
     path.parent.mkdir(parents=True, exist_ok=True)

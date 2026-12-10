@@ -587,19 +587,27 @@ STATUSLINE_IO = "G6_E_STATUSLINE_IO"
 
 def _statusline_io_error(why):
     from g6.cli._statusline_lock import _LockBusy
+    from g6.core.storage import PathRefused
 
     if isinstance(why, _LockBusy):
         return False
     return (isinstance(why, OSError) or isinstance(why.__cause__, OSError)
+            # Storage suppresses raw OS diagnostics, but retains their context.
+            or (isinstance(why, PathRefused) and isinstance(why.__context__, OSError))
             or (isinstance(why, _LeftAlone) and isinstance(why.__context__, OSError)))
 
 
 def _statusline_failure(why):
     """Never display OS exception text, including errors wrapped by read/lock."""
+    from g6.core.storage import PathRefused
+
     if _statusline_io_error(why):
         return (f"{STATUSLINE_IO}: an operating-system operation failed; the status-line state is unknown. "
                 "Check access to the settings directory and inspect the status-line records in "
                 "G6_HOME/setup/statusline by hand before retrying.")
+    if isinstance(why, PathRefused):
+        return (f"{STATUSLINE_UNMANAGED}: G6 cannot safely use its status-line state path. "
+                "Check the paths under G6_HOME/setup/statusline and G6_HOME/tmp/statusline by hand before retrying.")
     return str(why)
 
 
@@ -650,9 +658,13 @@ def _statusline_config(target, seen):
 def _statusline_matches(target, saved):
     seen = _read(target)
     current = _statusline_config(target, seen)
-    if (not isinstance(saved.get("installed"), dict)
-            or not (_json_same(current.get("statusLine"), saved["installed"])
-                    or _statusline_at_original(current, saved["original"]))):
+    try:
+        matches = (isinstance(saved.get("installed"), dict)
+                   and (_json_same(current.get("statusLine"), saved["installed"])
+                        or _statusline_at_original(current, saved["original"])))
+    except _UnmanagedNumber as why:
+        raise ValueError(f"{_statusline_changed(target)} {why}") from None
+    if not matches:
         raise _statusline_changed(target)
     return seen
 
@@ -751,8 +763,92 @@ def _statusline_clean(target, entry):
                 _statusline_unlink(legacy)
     _statusline_step(target, entry, "remove_backup")
     _statusline_unlink(backup)
+    if entry.get("operation") == "rollback" and "rollback_files" in entry:
+        # Keep the rollback intent until *all* prior bytes are back. Repeating
+        # restoration after a crash is safe, including a prior generation.
+        _statusline_restore_files(target, entry)
     _statusline_step(target, entry, "remove_journal")
     _statusline_unlink(journal)
+
+
+def _statusline_rollback_paths(target):
+    from g6.core.storage import state_path
+
+    record, _ = _statusline_record(target)
+    backup, _ = _statusline_files(target)
+    return {"allowances": state_path("allowances", "settings.json"), "record": record,
+            "backup": backup, "generation": record.with_suffix(".generation")}
+
+
+def _statusline_prior_bytes(path):
+    try:
+        return path.read_bytes()
+    except FileNotFoundError:
+        return None
+
+
+def _statusline_rollback_state(target, entry):
+    """Validate every journal-carried snapshot before recovery mutates anything."""
+    paths = _statusline_rollback_paths(target)
+    prior = entry["rollback_files"]
+    if not isinstance(prior, dict) or prior.keys() != paths.keys():
+        raise ValueError("the status-line rollback snapshots are invalid")
+    snapshots = []
+    for name, path in paths.items():
+        value = prior[name]
+        if value is not None and not isinstance(value, str):
+            raise ValueError("the status-line rollback snapshot is invalid")
+        snapshots.append((path, None if value is None else _statusline_data(prior, name)))
+    after = _statusline_data(entry, "allowances_after")
+    return snapshots, after
+
+
+def _statusline_restore_files(target, entry):
+    snapshots, after = _statusline_rollback_state(target, entry)
+    for index, (path, prior) in enumerate(snapshots):
+        current = _statusline_prior_bytes(path)
+        if current == prior:
+            continue
+        # Allowance settings are shared with other directory identities. Never
+        # undo another writer's intervening save while rolling this one back.
+        if index == 0 and current != after:
+            raise ValueError(f"{STATUSLINE_CHANGED}: allowance settings changed during rollback; "
+                             "inspect $G6_HOME/allowances/settings.json by hand before retrying.")
+        if prior is None:
+            _statusline_unlink(path)
+        else:
+            _write_bytes(path, prior)
+
+
+def _statusline_rollback_note(target, entry):
+    """Name remaining files without exposing raw paths or OS error text."""
+    from g6.cli._statusline_lock import display_path
+    from g6.core.storage import g6_home
+
+    try:
+        snapshots, _ = _statusline_rollback_state(target, entry)
+        remaining = []
+        for path, prior in snapshots:
+            named = g6_home() / ("allowances/settings.json" if path.name == "settings.json"
+                                 else "setup/statusline/" + path.name)
+            try:
+                changed = _statusline_prior_bytes(path) != prior
+            except (OSError, ValueError):
+                remaining.append(display_path(named, state=True) + " (unreadable)")
+            else:
+                if changed:
+                    remaining.append(display_path(named, state=True))
+        _, journal = _statusline_files(target)
+        if journal.exists():
+            remaining.append(display_path(g6_home() / "setup/statusline" / journal.name, state=True))
+        if _statusline_prior_bytes(target) != _statusline_before(target, entry):
+            remaining.append(display_path(target))
+        if entry.get("staging") and _statusline_stage(target, entry).exists():
+            remaining.append(display_path(g6_home() / "tmp/statusline" / entry["staging"], state=True))
+        return " Files still differing from the prior state: " + (", ".join(remaining) or "none") + "."
+    except (OSError, ValueError, KeyError, TypeError):
+        return (" Remaining files could not be inspected; check the settings file, "
+                "$G6_HOME/allowances/settings.json and $G6_HOME/setup/statusline by hand.")
 
 
 def _statusline_before(target, entry):
@@ -774,6 +870,8 @@ def _statusline_transaction(target, entry):
     if (not isinstance(entry, dict) or not isinstance(entry.get("settings"), str)
             or not _statusline_belongs(target, entry, _statusline_files(target)[1]) or entry.get("state") not in states):
         raise ValueError("the status-line journal is invalid")
+    if "rollback_files" in entry:
+        _statusline_rollback_state(target, entry)
     entry["settings"] = settings
     entry["identity"] = list(bound_identity(target))
     if isinstance(entry.get("receipt"), dict):
@@ -793,8 +891,11 @@ def _statusline_transaction(target, entry):
             installed = saved.get("installed")
         except FileNotFoundError:
             pass
-    at_installed = isinstance(installed, dict) and _json_same(current.get("statusLine"), installed)
-    at_before = _statusline_at_original(current, before.get("statusLine"))
+    try:
+        at_installed = isinstance(installed, dict) and _json_same(current.get("statusLine"), installed)
+        at_before = _statusline_at_original(current, before.get("statusLine"))
+    except _UnmanagedNumber as why:
+        raise ValueError(f"{_statusline_changed(target)} {why}") from None
     retiring = entry["state"] in ("remove_receipt", "remove_backup", "remove_journal")
     before_allowed = (retiring or entry.get("operation") in ("remove", "rollback")
                       or entry["state"] in ("prepared", "allowances", "stage", "ready")
@@ -857,18 +958,18 @@ def _recover_statusline_locked(target, say):
     removing = entry.get("operation") in ("remove", "rollback")
     if removing:
         if not at_before:
+            # Finish all ownership checks and serialization before retiring any
+            # crash staging. Unowned numbers are exact tokens, never arithmetic.
+            seen, current, before, _, at_before = _statusline_transaction(target, entry)
+            restored = _statusline_restore(current, before.get("statusLine"))
+            data = _statusline_before(target, entry)
+            if _json_bytes(restored) != _json_bytes(before):
+                data = _json_bytes(restored)
             state = "rollback_settings" if entry["operation"] == "rollback" else "remove_settings"
             _statusline_step(target, entry, state)
             stage = _statusline_stage(target, entry)
             _statusline_unlink(stage)
-            # Merge the current non-owned keys immediately before replacement.
-            # _write_bytes retains F1's final identity/byte/mode comparison.
-            seen, current, before, _, at_before = _statusline_transaction(target, entry)
             if not at_before:
-                restored = _statusline_restore(current, before.get("statusLine"))
-                data = _statusline_before(target, entry)
-                if not _json_same(restored, before):
-                    data = _json_bytes(restored)
                 _write_bytes(target, data, expected=seen, staging=stage)
         _statusline_clean(target, entry)
         return True
@@ -972,7 +1073,8 @@ def statusline(args, ask: Ask, say: Say) -> None:
             if (reply or "").strip().lower() not in ("y", "yes"):
                 return
         allowances = state_path("allowances", "settings.json")
-        known = _json_loads(allowances.read_bytes()) if allowances.exists() else {}
+        allowance_before = _statusline_prior_bytes(allowances)
+        known = _json_loads(allowance_before) if allowance_before is not None else {}
         if not isinstance(known, dict) or not isinstance(known.get("profiles", {}), dict):
             raise ValueError("its allowance settings are not a JSON object")
         profile = known.get("profiles", {}).get("claude") or "claude"
@@ -985,7 +1087,7 @@ def statusline(args, ask: Ask, say: Say) -> None:
                        invocation_shell=args.statusline_invocation_shell or ("cmd" if windows else "sh"))
         command = _json_loads(made["settings_line"])["statusLine"]["command"]
         changed = {**config, "statusLine": {**status, "command": command}}
-        with _statusline_attempt(progress), settings_lock(target):
+        with _statusline_attempt(progress), settings_lock(target, expected_identity=identity):
             if directory_identity(target) != identity:
                 raise directory_replaced(target)
             if generation != _statusline_generation(target):
@@ -994,14 +1096,22 @@ def statusline(args, ask: Ask, say: Say) -> None:
                 raise _statusline_changed(target)
             backup, _ = _statusline_files(target)
             record, settings = _statusline_record(target)
+            rollback_files = {name: None if (data := _statusline_prior_bytes(path)) is None
+                              else _statusline_encoded(data)
+                              for name, path in _statusline_rollback_paths(target).items()}
+            if _statusline_prior_bytes(allowances) != allowance_before:
+                raise ValueError(f"{STATUSLINE_CHANGED}: allowance settings changed during the build; retry setup.")
+            allowance_value = {**known, "profiles": {**known.get("profiles", {}), "claude": profile}}
+            allowance_after = _json_bytes(allowance_value)
             entry = _statusline_begin(target, operation="install", state="prepared",
                                       before_digest=_bytes_digest(seen[2]), before_data=_statusline_encoded(seen[2]),
+                                      rollback_files=rollback_files, allowances_after=_statusline_encoded(allowance_after),
                                       installed_digest=_bytes_digest(_json_bytes(changed)), installed=changed["statusLine"])
             try:
                 _write_bytes(backup, seen[2])
                 _statusline_step(target, entry, "allowances")
                 if known.get("profiles", {}).get("claude") != profile:
-                    _write_json(allowances, {**known, "profiles": {**known.get("profiles", {}), "claude": profile}})
+                    _write_json(allowances, allowance_value)
                 stage = _statusline_stage(target, entry)
                 _statusline_step(target, entry, "stage")
                 # The ready intent precedes both staging creation and replacement.
@@ -1023,7 +1133,7 @@ def statusline(args, ask: Ask, say: Say) -> None:
                     say(f"Status line: installation did not finish ({_statusline_failure(why)}); "
                         f"rollback failed ({_statusline_failure(rollback_error)}). "
                         "The status-line state is unknown; the observer may still be installed. "
-                        + _statusline_backup_note(target).lstrip())
+                        + _statusline_backup_note(target).lstrip() + _statusline_rollback_note(target, entry))
                     return
                 raise
     except (_LeftAlone, ValueError, OSError, KeyError, TypeError) as why:
