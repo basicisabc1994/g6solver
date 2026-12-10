@@ -554,8 +554,9 @@ class Library:
             },
         }
 
-    def save(self, path: str, domains: dict[str, ConcreteDomain], *, restore: bool = False) -> None:
-        """CAS the durable file; every fault reconciles from disk before escape."""
+    def save(self, path: str, domains: dict[str, ConcreteDomain], *, restore: bool = False,
+             export: bool = False) -> None:
+        """CAS the durable file; an export validates but never adopts its target."""
         try:
             path = os.path.normcase(os.path.realpath(path))
             with self._lock, _state_lock(path):
@@ -574,7 +575,9 @@ class Library:
                         if not restore:
                             raise
                         current = None
-                if not restore and current != self._saved_generations.get(path):
+                # An export reads and validates the target under its CAS lock,
+                # then supersedes that exact record without importing its data.
+                if not restore and not export and current != self._saved_generations.get(path):
                     raise SupersededEvidenceError("Saved library changed; reload before retrying.")
                 generation = max(current or 0, self._saved_generations.get(path, 0)) + 1
                 state = self.to_state(domains)
@@ -606,10 +609,11 @@ class Library:
                     if os.path.exists(tmp):
                         os.unlink(tmp)
         except BaseException:
-            try:
-                self.reconcile_from_disk(path)
-            finally:
-                self.reconcile_from_disk(path)
+            if not export:
+                try:
+                    self.reconcile_from_disk(path)
+                finally:
+                    self.reconcile_from_disk(path)
             raise
 
     @contextmanager

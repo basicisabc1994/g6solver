@@ -291,7 +291,7 @@ def _read_library() -> tuple[Library, Library]:
 
 def _read_reply(name: str, build: Callable[[Library], dict[str, Any]], *,
                 snapshot: tuple[Library, Library] | None = None,
-                rebuild: bool = True, path: str | None = None) -> str:
+                rebuild: bool = True, path: str | None = None, export: bool = False) -> str:
     """Build on one snapshot; retry once, then explicitly withdraw stale evidence."""
     library, view = snapshot if snapshot is not None else _read_library()
     for attempt in range(2):
@@ -324,14 +324,17 @@ def _read_reply(name: str, build: Callable[[Library], dict[str, Any]], *,
 
         result = _guarded_reply(name, guarded_build)
         with _commit_lock:
-            reply_path = path if path is not None else _state_path()
+            reply_path = _state_path() if export else (path if path is not None else _state_path())
             library.refresh_from_disk(reply_path)
             current = False
             try:
                 # Re-read the captured generation AFTER building/serializing.
                 # Hold the durable lock through the final return decision so
                 # another process cannot publish between check and decision.
-                with view.saved_current(reply_path):
+                # The export receipt must still be current, but only the active
+                # file may refresh or reconcile live evidence, including faults.
+                with view.saved_current(reply_path), view.saved_current(
+                        path if export and os.path.normcase(path) != os.path.normcase(reply_path or "") else None):
                     if library is _library and library._publication is view._publication:
                         current = True
             except SupersededEvidenceError:
@@ -413,7 +416,7 @@ class _Operation:
 
 def _commit(operation: _Operation | None = None, *, target: str | None = None,
             restore: tuple[Library, dict[str, ConcreteDomain]] | None = None,
-            prepare: Callable[[_Operation], None] | None = None) -> _Operation:
+            prepare: Callable[[_Operation], None] | None = None, export: bool = False) -> _Operation:
     """The sole server publication point, after all preparation/evaluation.
 
     Validate the read revision, domain identities and evaluated trace before
@@ -421,23 +424,24 @@ def _commit(operation: _Operation | None = None, *, target: str | None = None,
     so a stale independent server cannot publish even locally on a failed save.
     """
     path = target if target is not None else _state_path()
+    authority = _state_path() if export else path
     with _commit_lock:
         # Short writers (trace append and explicit autosave) take their snapshot
         # here so evaluation cannot interleave between their read and CAS.
         if operation is None:
             operation = _Operation()
         try:
-            _commit_locked(operation, path, restore, prepare)
+            _commit_locked(operation, path, restore, prepare, export=export)
         finally:
-            if path:
+            if authority:
                 # The receipt and the inner recovery are both interruptible.
                 # Before releasing the facade, reread every field from disk,
                 # even if an inner recovery swallowed its own finite fault.
                 # An identical durable publication retains identity and trust.
                 try:
-                    operation.library.reconcile_from_disk(path)
+                    operation.library.reconcile_from_disk(authority)
                 finally:
-                    operation.library.reconcile_from_disk(path)
+                    operation.library.reconcile_from_disk(authority)
     if target is None and restore is None:
         token = _autosave_committed.set(True)
         try:
@@ -447,12 +451,13 @@ def _commit(operation: _Operation | None = None, *, target: str | None = None,
     return operation
 
 
-def _commit_locked(operation, path, restore, prepare):
+def _commit_locked(operation, path, restore, prepare, *, export=False):
     """Commit with the server lock held; notify only after releasing both locks."""
     library = operation.library
+    authority = _state_path() if export else path
     try:
         with library._lock:
-            if restore is None and library.refresh_from_disk(path):
+            if restore is None and library.refresh_from_disk(authority):
                 raise SupersededEvidenceError("Saved evidence was reloaded before publication; retry the operation.")
             if (library is not _library or operation.generation != library._generation
                     or operation.structure_generation != library._structure_generation
@@ -537,6 +542,8 @@ def _commit_locked(operation, path, restore, prepare):
                     if path:
                         if restore is not None:
                             candidate.save(path, operation.domains, restore=True)
+                        elif export and os.path.normcase(path) != os.path.normcase(authority or ""):
+                            candidate.save(path, operation.domains, export=True)
                         else:
                             candidate.save(path, operation.domains)
                     else:
@@ -568,11 +575,11 @@ def _commit_locked(operation, path, restore, prepare):
     except BaseException:
         # The swap's finally can itself fail, including a second finite fault.
         # Never infer publication from a receipt: reread the durable authority.
-        if path:
+        if authority:
             try:
-                library.reconcile_from_disk(path)
+                library.reconcile_from_disk(authority)
             finally:
-                library.reconcile_from_disk(path)
+                library.reconcile_from_disk(authority)
         raise
 
 
@@ -1189,7 +1196,7 @@ def diagnose() -> str:
 
 @_tool()
 def save_state(path: str) -> str:
-    """Persist the library and all domains to a JSON state file inside
+    """Export the current library and all domains at a new target generation inside
     ABSTRACTION_MCP_DIR. Refused unless the person who runs the server
     allows it (abstraction or abstraction.save_state in G6_MCP_SENSITIVE)."""
     try:
@@ -1198,10 +1205,10 @@ def save_state(path: str) -> str:
         return _refused(exc, "save_state")
     try:
         operation = _Operation()
-        _commit(operation, target=target)
+        _commit(operation, target=target, export=True)
         return _read_reply("save_state", lambda view: {
             "saved": path, "n_entries": len(view.entries), "n_domains": len(view.domains)},
-            snapshot=(operation.library, operation.staged.snapshot()), rebuild=False, path=target)
+            snapshot=(operation.library, operation.staged.snapshot()), rebuild=False, path=target, export=True)
     except SupersededEvidenceError as exc:
         return _failure_reply("save_state", exc)
     except Exception as exc:
