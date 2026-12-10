@@ -117,17 +117,18 @@ def test_changed_tree_refuses_then_needs_new_grant(project, monkeypatch, stage):
     real_allow = api.allow_execution
     real_review = mission.review_reply.review
 
-    def edit_after_grant(*args, **kwargs):
-        got = real_allow(*args, **kwargs)
+    # Lead note: [grant] is case (a), an edit BEFORE the grant is recorded (before
+    # allow_execution returns). An edit after the grant is case (b), below.
+    def edit_before_grant(*args, **kwargs):
         (rig.repo / "calc.py").write_bytes(changed)
-        return got
+        return real_allow(*args, **kwargs)
 
     def edit_after_review(*args, **kwargs):
         got = real_review(*args, **kwargs)
         (rig.repo / "calc.py").write_bytes(changed)
         return got
 
-    monkeypatch.setattr(api, "allow_execution", edit_after_grant if stage == "grant" else real_allow)
+    monkeypatch.setattr(api, "allow_execution", edit_before_grant if stage == "grant" else real_allow)
     monkeypatch.setattr(mission.review_reply, "review", edit_after_review if stage == "review" else real_review)
     got = _submit(core, rig, mid)
     assert got["completion_state"] == "blocked-escalated"
@@ -143,6 +144,35 @@ def test_changed_tree_refuses_then_needs_new_grant(project, monkeypatch, stage):
     granted = {g["detail"]["digest"] for g in _grants(rig.wf)
                if f"Mission: {mid}." in "\n".join(g["detail"]["lines"])}
     assert bench._tree_digest(bench._replay_tree(snapshot, rig.submitted[0]).items()) in granted
+
+
+def test_edit_after_grant_submits_captured_patch_with_disclosure(project, monkeypatch):
+    # Lead note, case (b): an edit AFTER the grant may end qualified-draft only because
+    # the grant covers the captured patch. The reply names the captured patch digest,
+    # says it differs from the live tree, and never presents the result as the live tree's.
+    core, rig, mid, _ = project
+    changed = b"def double(x):\n    return 2 * x\n"
+    real_allow = api.allow_execution
+
+    def edit_after_grant(*args, **kwargs):
+        got = real_allow(*args, **kwargs)
+        (rig.repo / "calc.py").write_bytes(changed)
+        return got
+
+    monkeypatch.setattr(api, "allow_execution", edit_after_grant)
+    got = _submit(core, rig, mid)
+    assert got["completion_state"] == "qualified-draft"
+    assert rig.submitted == [{"calc.py": core.FIXED}]
+    granted = [g["detail"]["digest"] for g in _grants(rig.wf)
+               if f"Mission: {mid}." in "\n".join(g["detail"]["lines"])]
+    assert len(granted) == 1
+    snapshot = bench._repo(coding.frozen(rig.wf, mid)["snapshot"], rig.wf.venture_id)
+    assert bench._tree_digest(bench._replay_tree(snapshot, rig.submitted[0]).items()) == granted[0]
+    live = bench._tree_digest(bench._replay_tree(snapshot, {"calc.py": changed.decode()}).items())
+    text = str(got)
+    assert granted[0] in text
+    assert "differs from the live tree" in text
+    assert live not in text
 
 
 def test_submission_uses_captured_files_without_reopening_patch(project, monkeypatch):
