@@ -221,7 +221,7 @@ def test_wrapped_os_error_keeps_a_code_and_masks_paths(monkeypatch, operation, e
         monkeypatch.setattr(Path, "read_bytes", read)
     elif edge == "lock":
         @contextmanager
-        def lock(path):
+        def lock(path, *, expected_identity=None):
             try:
                 raise os_error()
             except OSError as exc:
