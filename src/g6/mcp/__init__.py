@@ -271,8 +271,10 @@ def build_server(surface: Any = None) -> Any:
 
     @server.tool()
     @public_tool
-    def g6_help() -> str:
+    def g6_help() -> str | dict:
         """How to use G6 from an agent. Call this first."""
+        # The wire guard can return a refusal envelope before MCP serialization.
+        # Admit that reply alongside the ordinary, unchanged help text.
         from g6.mcp.workflow import HELP as workflow_help
         return discovery.HELP + " " + workflow_help
 

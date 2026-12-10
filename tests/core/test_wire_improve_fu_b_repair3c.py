@@ -2,6 +2,8 @@
 """Completion contract through the registered handlers and consent transport."""
 import asyncio
 import importlib
+import inspect
+from functools import wraps
 from types import SimpleNamespace
 
 import pytest
@@ -63,3 +65,57 @@ def test_consent_replacement_has_top_level_code():
     assert check_envelope(reply) == []
     assert {"completion_state", "warning_card", "evidence", "request_id", "run_id"} <= reply.keys()
     assert reply["code"] == REQUIRED
+
+
+def test_g6_help_deep_output_refusal_is_normal_envelope(tmp_path, monkeypatch):
+    from g6.mcp.cloud_consent import _source_function
+    from g6.metaharness.surface import wire_tool
+
+    server = full_server(tmp_path, monkeypatch)
+    nested = "withheld-help-leaf"
+    for _ in range(160):
+        nested = [nested]
+
+    async def call():
+        async with Client(server, client_info=Implementation(name="codex", version="repair3c")) as client:
+            tool = await server.get_tool("g6_help")
+
+            @wraps(tool.fn)
+            def producer(*args, **kwargs):
+                return _envelope("qualified-draft", "G6_E_META_INSPECT", "fixture", nested=nested)
+
+            # Retain the real registration's output schema and public marker.
+            producer.__signature__ = inspect.signature(tool.fn)
+            producer._g6_wire_boundary = False
+            tool.fn = _source_function(wire_tool(producer))
+            result = await client.call_tool("g6_help", {}, raise_on_error=False)
+        assert not result.is_error, result.content
+        return result.data if isinstance(result.data, dict) else result.structured_content
+
+    reply = asyncio.run(call())
+    if "completion_state" not in reply and isinstance(reply.get("result"), dict):
+        reply = reply["result"]
+    assert check_envelope(reply) == []
+    assert {"completion_state", "warning_card", "evidence", "request_id", "run_id"} <= reply.keys()
+    assert reply["code"] == "G6_E_META_WORKFLOW_INVALID"
+    assert reply["completion_state"] == "blocked-escalated"
+    assert reply["request_id"] and reply["run_id"]
+    assert "nested" not in reply
+
+
+def test_g6_help_ordinary_reply_keeps_help_text(tmp_path, monkeypatch):
+    from g6.core import discovery
+    from g6.mcp.workflow import HELP as workflow_help
+
+    server = full_server(tmp_path, monkeypatch)
+
+    async def call():
+        async with Client(server, client_info=Implementation(name="codex", version="repair3c")) as client:
+            return await client.call_tool("g6_help", {}, raise_on_error=False)
+
+    result = asyncio.run(call())
+    assert not result.is_error, result.content
+    expected = discovery.HELP + " " + workflow_help
+    assert len(result.content) == 1
+    assert result.content[0].text == expected
+    assert result.structured_content == {"result": expected}
