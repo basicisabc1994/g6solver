@@ -177,7 +177,6 @@ def test_5a_T13_pending_survives_T6_until_expiry(tmp_path, attributed_sink, monk
     unspent(tmp_path, attributed_sink[1])
 
 
-@pytest.mark.xfail(strict=True, reason="PROPOSED LIMIT R2-5b (pre-existing): no completed-answer generation fence")
 def test_5b_older_answer_cannot_return_after_newer_checkpoint(tmp_path, attributed_sink):
     boundary, rows = attributed_sink
     qt.mount(Respondent(qt.Reply("answered", b"first"), qt.Reply("answered", b"second")))

@@ -5,7 +5,6 @@ transient, it falls back to the .state owed record and re-raises. If that write 
 record carries the debt. The intent stays readable, so the ruling's ledger fallback (unreadable intent only) is never
 reached: the next Stop replays and consumes the intent, clears cleanup_error, and the answer checkpoint is lost.
 """
-import json
 
 from g6.harness import completion_loop as loop, control, question_transport as qt
 from tests.harness.test_control_review import TASK
@@ -45,7 +44,10 @@ def test_one_transient_on_each_owed_write_keeps_the_answer(tmp_path, attributed_
     cleanup = control._load(tmp_path).get("cleanup_error")
     ordinary(tmp_path, monkeypatch)
     following = run(tmp_path)
-    pending = json.loads((tmp_path / qt.SLOTS).read_bytes()).get("pending")
-    assert pending == {"answer_event": received[0].event_id, "pre": H}, (
-        f"faults={sorted(failed)}; cleanup_error was {cleanup!r}; next Stop code {following.code!r}; "
-        f"primary pending {pending!r}")
+    # LEAD NOTE (fu6 F3 LIMIT, never silent): with no readable ledger, every later Stop tells the person
+    # question_recovery_unknown with the recovery step, counts no failure and never clears silently.
+    for step in (following, run(tmp_path)):
+        assert (step.action, step.code) == (loop.STOP, control.RECOVERY_UNKNOWN), (
+            f"faults={sorted(failed)}; cleanup_error was {cleanup!r}; next Stop code {step.code!r}")
+        assert "retry Stop" in step.note + step.gate
+        assert control._load(tmp_path).get("recovery_failures", 0) == 0

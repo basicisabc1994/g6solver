@@ -110,8 +110,10 @@ def test_unreadable_intent_uses_recorded_reply_fallback(tmp_path, real_sink, mon
         cut.setattr(qt, "_evidence_bytes", unread)
         unknown(run(tmp_path))
     assert faults
-    state = json.loads((tmp_path / (qt.SLOTS + ".state")).read_bytes())
-    assert state.get("owed_answer", {}).get("answer_event") == received.event_id
+    # LEAD NOTE (fu6 one carrier): an unreadable intent writes nothing; the intent keeps the debt.
+    assert not json.loads((tmp_path / (qt.SLOTS + ".state")).read_bytes()).get("owed_answer")
+    intent = json.loads((tmp_path / (qt.SLOTS + ".intent")).read_bytes())
+    assert intent["owed_answer"]["answer_event"] == received.event_id
     assert control._load(tmp_path).get("recovery_failures", 0) == 0
     assert run(tmp_path).code == ""
     assert json.loads((tmp_path / qt.SLOTS).read_bytes())["pending"] == {"answer_event": received.event_id, "pre": H}
