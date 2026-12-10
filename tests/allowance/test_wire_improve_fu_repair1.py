@@ -260,7 +260,8 @@ REFUSED = "G6_E_STATUSLINE_CHANGED"
 
 
 def operator_step(target):
-    return f"Edit statusLine in {target} by hand."
+    # LEAD NOTE 2026-12-10 (wimp fu r3 step 4): the operator step names the file relative to its root, never an absolute path
+    return "Edit statusLine in $CLAUDE_CONFIG_DIR/settings.json by hand."
 
 
 def receipt_with_original(target, original, original_present, receipt):

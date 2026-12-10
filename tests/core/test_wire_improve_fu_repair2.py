@@ -157,7 +157,8 @@ def test_doctor_and_removal_share_unmanaged_diagnosis():
     assert check.status == "warn"
     for code in ("G6_E_STATUSLINE_UNMANAGED", "G6_E_STATUSLINE_CHANGED"):
         assert code in check.detail and code in " ".join(said)
-    assert check.fix == f"Edit statusLine in {target} by hand."
+    # LEAD NOTE 2026-12-10 (wimp fu r3 step 4): the operator step names the file relative to its root, never an absolute path
+    assert check.fix == "Edit statusLine in $CLAUDE_CONFIG_DIR/settings.json by hand."
     assert target.read_bytes() == before
 
 

@@ -245,7 +245,8 @@ def test_failed_rollback_reports_installed_wrapper_and_backup(monkeypatch):
     assert "nothing was installed" not in said
     assert "rollback failed" in said.lower()
     backup = record.with_suffix(".backup.json")
-    assert str(backup) in said
+    # LEAD NOTE 2026-12-10 (wimp fu r3 step 4): the operator step names the file relative to its root, never an absolute path
+    assert f"$G6_HOME/setup/statusline/{backup.name}" in said
     assert read(backup) == original
     install()
     assert setup.remove_statusline(lambda _: None) == 0
@@ -270,7 +271,8 @@ def test_legacy_global_receipt_can_be_removed(monkeypatch, retry):
         install()
     said = []
     assert setup.remove_statusline(said.append) == 2, said
-    assert any("G6_E_STATUSLINE_CHANGED" in line and f"Edit statusLine in {target} by hand." in line
+    # LEAD NOTE 2026-12-10 (wimp fu r3 step 4): the operator step names the file relative to its root, never an absolute path
+    assert any("G6_E_STATUSLINE_CHANGED" in line and "Edit statusLine in $CLAUDE_CONFIG_DIR/settings.json by hand." in line
                for line in said), said
     assert target.read_bytes() == installed
     assert legacy.read_bytes() == receipt

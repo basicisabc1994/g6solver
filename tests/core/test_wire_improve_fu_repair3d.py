@@ -18,7 +18,8 @@ OPERATOR_STEP = ("Check access to the settings directory and inspect the status-
                  "G6_HOME/setup/statusline by hand before retrying.")
 # Synthetic examples only; none is opened or created.
 PATH_TEXT = r"Q:\synthetic\settings.json \\fixture-server\share\settings.json /fixture/settings.json ~/fixture/settings.json"
-ABSOLUTE_PATH = re.compile(r"[A-Za-z]:[\\/]|\\\\[^\\\s]+[\\/]|(?<![\w/])/(?!/)|~[\\/]")
+# LEAD NOTE 2026-12-10 (wimp fu r3 step 4): the operator step names the file relative to its root, never an absolute path
+ABSOLUTE_PATH = re.compile(r"[A-Za-z]:[\\/]|\\\\[^\\\s]+[\\/]|(?<![\w/~])/(?!/)")
 
 
 @pytest.fixture(autouse=True)
@@ -280,7 +281,8 @@ def test_masked_success_and_changed_messages_preserve_the_owned_entry():
     messages = []
     assert setup.remove_statusline(messages.append) == 2
     assert "G6_E_STATUSLINE_CHANGED" in " ".join(messages)
-    assert "Edit statusLine in <settings path MASKED> by hand." in " ".join(messages)
+    # LEAD NOTE 2026-12-10 (wimp fu r3 step 4): the operator step names the file relative to its root, never an absolute path
+    assert "Edit statusLine in $CLAUDE_CONFIG_DIR/settings.json by hand." in " ".join(messages)
     assert_no_paths(messages)
     assert target.read_bytes() == edited
     target.write_bytes(installed)
