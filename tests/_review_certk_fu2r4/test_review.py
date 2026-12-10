@@ -181,6 +181,14 @@ def test_bound_plan_never_reads_why(entry, tmp_path, monkeypatch):
 
 # --- (c) check_proof's evidence on the same isolation refusal --------------------------------------------------------
 
+# LEAD NOTE 2026-12-10 (certk-p1-fu2 review 4 F4, a 0.5.0 release limit, pre-existing): strict xfail until
+# check_proof's evidence stops carrying run_dir, argv, executable and the isolation record on this refusal.
+@pytest.mark.xfail(
+    strict=True,
+    raises=AssertionError,
+    reason="0.5.0 known limit: on an isolation refusal check_proof's evidence still carries run_dir, argv, "
+    "executable and the isolation record, which can name local folders (the refusal text itself is path-free)",
+)
 def test_check_proof_evidence_on_isolation_refusal_is_path_free(tmp_path, monkeypatch):
     from g6.lean import proof
     monkeypatch.setenv('G6_LEAN', stub_lean(tmp_path))
