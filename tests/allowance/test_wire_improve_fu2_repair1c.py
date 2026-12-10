@@ -82,8 +82,26 @@ def crash_staging(operation):
     return target, original, home
 
 
+# LEAD NOTE 2026-12-10 (wimp A fu2 repair 1, correction 2): the [False-install] and
+# [False-remove] cases are RETIRED. They asserted that plain doctor never writes after a
+# crash. The lead corrected its ruling from the code: plain doctor runs G6's own locked
+# status-line recovery and may write when that recovery SUCCEEDS; any refusing recovery
+# or command changes nothing. Outcome mapping (retired case -> node now carrying it):
+#
+# | retired case                 | outcome it protected               | carried by                                                       |
+# |------------------------------|------------------------------------|------------------------------------------------------------------|
+# | [False-install]              | doctor after a crash changes no    | test_wire_improve_fu2_repair1c2.py::                             |
+# | [False-remove]               | byte it does not own               | test_doctor_completes_crash_and_only_retires_own_transaction[*]  |
+# |                              |                                    | (only the interrupted transaction is retired; settings and every |
+# |                              |                                    | unrelated G6_HOME byte stay)                                     |
+# | (kept) [True-install|remove] | a REFUSING doctor deletes nothing, | this node, plus test_refusing_command_preserves_every_byte_      |
+# |                              | crash staging included             | after_crash[*-doctor] in test_wire_improve_fu2_repair1c2.py      |
+#
+# Revert proof (ops outside, real revisions): at 1595fcdb (doctor read-only) the two
+# carrying [install|remove] nodes fail (2 failed, 10 passed); at f5df40b7 (a refusal
+# deleted crash staging) the kept [True-*] cases fail.
 @pytest.mark.parametrize("operation", ["install", "remove"])
-@pytest.mark.parametrize("edited", [False, True])
+@pytest.mark.parametrize("edited", [True])
 def test_doctor_after_crash_preserves_every_home_byte(operation, edited):
     target, _, home = crash_staging(operation)
     if edited:
