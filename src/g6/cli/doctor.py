@@ -352,10 +352,13 @@ def _research_cleanup() -> Check:
         detail = _outbound_text(f"{_STORAGE_PREFIX}{refused}")
         return Check("research cleanup", "fail", f"{INPUT_INVALID}: {detail}",
                      "Choose an available local state home and retry g6 doctor.")
-    completed, failed = _sweep_research_scratch(folder)
-    if failed:
-        return Check("research cleanup", "fail", f"{CLEANUP_FAILED}: abandoned research scratch could not be swept",
-                     "Retry g6 doctor after the storage fault is resolved; live and unknown owners are left alone.")
+    completed, pending = _sweep_research_scratch(folder)
+    if pending:
+        return Check("research cleanup", "warn",
+                     f"{CLEANUP_FAILED}: abandoned research scratch cleanup pending; "
+                     f"{completed} swept, {pending} unresolved",
+                     "Retry g6 doctor after pending deletion or the storage fault resolves; "
+                     "live and unknown owners are left alone.")
     return Check("research cleanup", "warn" if completed else "ok",
                  f"swept {completed} abandoned research scratch run(s)" if completed else
                  "no abandoned research scratch; live and unknown owners are left alone")

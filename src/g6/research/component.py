@@ -21,11 +21,13 @@ No op reaches the network, calls a model or runs a program. Ledger text is check
 a scratch file under ``G6_HOME``. Cleanup preserves an active exception and reports secondary failures with a
 path-free note and warning; without an active exception, failed cleanup is a storage refusal. Each scratch run
 has a directory owned by its PID and process start time. Ledger calls and doctor sweep only provably dead owners.
+Unresolved dead-run removal is pending; doctor warns without claiming the scratch is clean.
 LIMIT: an interrupted run may leave its scratch until the next ledger call or doctor sweeps it. A live owner is
 never touched or waited for; unknown ownership is left alone. No op reads a path the caller names.
 """
 from __future__ import annotations
 
+import errno
 import json
 import logging
 import os
@@ -33,6 +35,7 @@ import re
 import stat
 import shutil
 import sys
+import time
 import uuid
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import ExitStack, contextmanager
@@ -409,9 +412,7 @@ def _first_cleanup_failure(original: BaseException | None, failure: BaseExceptio
     if original is None or original is failure:
         return failure
     if isinstance(original, Exception) and not isinstance(failure, Exception):
-        _note_cleanup(failure, original)
         return failure
-    _note_cleanup(original, failure)
     return original
 
 
@@ -459,20 +460,45 @@ def _process_start(pid: int) -> int | None:
 _RUN_OWNER = re.compile(r"([1-9][0-9]{0,9})-([1-9][0-9]{0,19})-[0-9a-f]{32}")
 
 
+def _removed_by_peer(run: Path, deadline: float) -> bool:
+    """Only explicit absence is success; unreadable/delete-pending is unknown.
+
+    Recheck at most eleven times, sharing one second of retry waiting across
+    the entire sweep. Never retry deletion or wait on an owner's liveness.
+    """
+    for attempt in range(11):
+        try:
+            os.lstat(run)
+        except OSError as failure:
+            if failure.errno in (errno.ENOENT, errno.ENOTDIR):
+                return True
+        except Exception:
+            pass  # Any other observation is unknown, never evidence of absence.
+        remaining = deadline - time.monotonic()
+        if attempt == 10 or remaining <= 0:
+            break
+        time.sleep(min(0.1, remaining))
+    return False
+
+
 def _sweep_research_scratch(folder: Path) -> tuple[int, int]:
     """Remove only plain run directories whose PID/start owner is provably dead.
 
-    Return (removed, failed). Unknown/malformed/live owners are left alone and
+    Return (removed, pending). Unknown/malformed/live owners are left alone and
     never block a call. Concurrent sweepers need no lock: absence is success.
+    A failed removal is rechecked with lstat; only ENOENT/ENOTDIR establishes
+    absence. Still-present or unreadable runs are pending, never known clean.
+    All failed removals share a one-second retry deadline and bounded attempts.
     The caller supplies its gated home's resolved scratch folder. The sweep
     never looks up, gates or resolves home again.
     No journal, retained object, or reusable numeric fd participates in recovery.
     """
-    removed = failed = 0
+    removed = pending = 0
+    deadline = None
     try:
         runs = list(folder.iterdir())
     except FileNotFoundError:
-        return removed, failed
+        return removed, pending
     except Exception:
         return removed, 1
     for run in runs:
@@ -498,11 +524,12 @@ def _sweep_research_scratch(folder: Path) -> tuple[int, int]:
         try:
             shutil.rmtree(run)
             removed += 1
-        except FileNotFoundError:
-            pass  # Another sweeper finished this run first.
         except Exception:
-            failed += 1
-    return removed, failed
+            if deadline is None:
+                deadline = time.monotonic() + 1.0
+            if not _removed_by_peer(run, deadline):
+                pending += 1
+    return removed, pending
 
 
 @contextmanager
@@ -543,28 +570,31 @@ def _ledger_file(text: str) -> Iterator[Path]:
         # No retry or entry-recovery machinery. Each operation is attempted
         # once; rank every observed failure before deciding what escapes.
         body_failed = original is not None
-        cleanup_failed = False
+        cleanup_failures: list[BaseException] = []
         try:
             if stream is not None:
                 try:
                     stream.close()
                 except BaseException as failure:
-                    cleanup_failed = True
+                    cleanup_failures.append(failure)
                     original = _first_cleanup_failure(original, failure)
         finally:
             if run is not None:
                 try:
                     shutil.rmtree(run)
                 except BaseException as failure:
-                    cleanup_failed = True
+                    cleanup_failures.append(failure)
                     original = _first_cleanup_failure(original, failure)
-        if cleanup_failed and original is not None:
-            # A lone cleanup failure also receives the stable diagnostic.
-            _note_cleanup(original, original)
+        if cleanup_failures and original is not None:
             if not body_failed and isinstance(original, OSError):
                 reported = PathRefused("the file system refused a scratch operation")
-                _note_cleanup(reported, original)
+                for failure in cleanup_failures:
+                    _note_cleanup(reported, failure)
                 raise reported from None
+            # Rank first, then record each actual cleanup failure exactly once
+            # on the exception that escapes, including a cleanup stop.
+            for failure in cleanup_failures:
+                _note_cleanup(original, failure)
         if original is not None:
             raise original
 
