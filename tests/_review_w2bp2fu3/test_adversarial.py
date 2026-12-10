@@ -134,8 +134,9 @@ def test_every_unusable_policy_fallback_is_fast(disk, monkeypatch, door, cell_ki
     scope = disk.host.observations[-1]
     selected, = [e for e in disk.events() if e.kind == 'mode_selected']
     observed = (route(reply)['mode'], scope.mode, selected.data['mode'])
-    assert observed == ('fast', 'fast', 'fast'), f'{cell_kind}/{fault}: reply, allowance, event={observed}; choice_reason={selected.data["choice_reason"]}'
-    assert scope.budget.ceilings == FAST_REVIEW
+    # LEAD NOTE 2026-12-10 (w2b-p2-fu step 4): an unusable policy falls back to exactly the cold rule (FAST for ordinary cells, SLOW for high-risk or novel).
+    assert observed == ('slow', 'slow', 'slow'), f'{cell_kind}/{fault}: reply, allowance, event={observed}; choice_reason={selected.data["choice_reason"]}'
+    assert scope.budget.ceilings == SLOW_REVIEW
 
 
 @pytest.mark.parametrize('door', ['python', 'mcp'])
