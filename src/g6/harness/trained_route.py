@@ -11,7 +11,7 @@ cell (eligibility, no greater false decline and no lower catch rate, was fixed w
 take fast, then the lower variant digest. Nothing is fitted or learned here, and no model is called. The mode only
 picks the review's existing fast or slow allowance: no check is waived and no cap is raised. Every other case keeps the
 cold rule, and the reply's ``mode_route`` says which route ran and why. ``G6_LEARNED_ROUTER=off`` reads nothing.
-The calibration, policy and mode acknowledgements must name schema-valid records read back from this review;
+The calibration, policy and trained mode acknowledgements must name schema-valid records read back from this review;
 status alone never establishes that a policy was recorded. A finite read timeout is ``deadline`` at every stage.
 """
 from __future__ import annotations
@@ -207,6 +207,45 @@ def _recorded(boundary, result, kind, expected, before):
         return None
 
 
+def _cold_events(boundary):
+    """Read the cold audit sink; a failing record reader never falls through to a second reader."""
+    try:
+        missing = object()
+        reader = getattr(boundary.record, "events", missing)
+        if reader is not missing:
+            return tuple(reader(task=boundary.task, run=boundary.run))
+        from g6.harness import session_frame
+
+        frame = session_frame.current()
+        if frame is not None and frame.session_id == boundary.session_id:
+            return tuple(frame._events())
+    except Exception:  # noqa: BLE001 - unreadable before or after the write keeps the slow allowance
+        pass
+    return None
+
+
+def _cold_recorded(boundary, result, expected, before):
+    """Cold routing needs audit agreement, without the trained prerequisite/attribution proof."""
+    if before is None or not _identity(result):
+        return False
+    try:
+        if result.event_id in {event.event_id for event in before}:
+            return False
+        after = _cold_events(boundary)
+        if after is None:
+            return False
+        matches = [event for event in after if event.event_id == result.event_id or (
+            event.data.get("session_id") == boundary.session_id and event.data.get("seq") == result.seq)]
+        if len(matches) != 1:
+            return False
+        event, = matches
+        return (event.event_id == result.event_id and event.kind == "mode_selected"
+                and event.data.get("session_id") == boundary.session_id and event.data.get("seq") == result.seq
+                and all(event.data.get(key) == value for key, value in expected.items()))
+    except Exception:  # noqa: BLE001 - an unusable audit event cannot change an allowance
+        return False
+
+
 def _judge(boundary, policy: dict, digest: str, cell, known) -> tuple[dict | None, str]:
     """The admission first (recorded before the decision that depends on it), then currency, then the cell."""
     from g6.harness import control
@@ -282,14 +321,14 @@ def select(boundary, cell, risk, known, *, competence_event):
             return chosen["mode"], result
         _set_route(dict(router="cold_rule", mode="slow", reason="not_recorded"))
         return "slow", None
-    before = _record_ids(boundary)
+    before = _cold_events(boundary)
     result = control_data.write_mode(boundary, risk, known, False, competence_event=competence_event)
     mode, choice_reason = control_data.cold_mode(risk, novelty, False)
     data = dict(mode=mode, router_kind="cold_rule", risk=risk, novelty=novelty,
                 competence_event=competence_event, choice_reason=choice_reason)
-    # Every mode needs this review's new matching record, including cold decisions.
-    # Without a readable before snapshot and read-back, the acknowledgement is unproven.
-    stored = _recorded(boundary, result, "mode_selected", data, before) is not None
+    # Prerequisite proof governs trained claims only. The cold rule uses its own
+    # readable audit sink, rejecting fabricated/reused ids and any reader failure.
+    stored = _cold_recorded(boundary, result, data, before)
     _set_route(dict(router="cold_rule", mode=mode if stored else "slow", reason=reason if stored else "not_recorded"))
     return (mode, result) if stored else ("slow", None)
 
