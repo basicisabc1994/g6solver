@@ -381,38 +381,68 @@ class Entry:
 def effective_review_meters(held, task, run):
     """Return (effective review snapshots, read status), without writes or cached state.
 
-    A fast meter is presumed discarded until an invocation in the same session
-    links one of its snapshots. Labels alone can never establish a fast meter.
+    A fast meter is presumed discarded until its own invocation links its
+    original fast decision and a snapshot. Labels alone never establish it.
     Every consumer interpreting review meters must use this reader; raw event
     listings remain audit history. Unreadable chains establish no effective meter.
     """
     try:
         events = tuple(held.events(task=task, run=run))
         labels = tuple(held.annotations(task))
+        events = tuple(event for event in events if event.task == task and event.run == run)
+        by_id = {event.event_id: event for event in events}
+        snapshots = {event.event_id: event for event in events
+                     if event.kind == "budget_snapshot" and event.data.get("scope") == "review"}
+        discarded = {event.data.get("target") for event in labels
+                     if event.task == task and event.kind == "annotation"
+                     and event.data.get("note") == "DISCARDED"}
+        latest_modes, original_modes, meter_keys = {}, {}, {}
+        for event in events:
+            if event.kind != "mode_selected" and event.event_id not in snapshots:
+                continue
+            attribution = tuple(event.data.get(key) for key in ("session_id", "phase", "invocation_id"))
+            if event.kind == "mode_selected":
+                latest_modes[attribution] = event
+            else:
+                # One entry may contain sequential reviews: invocation equality
+                # alone cannot make an earlier review's decision this one's.
+                original_modes[event.event_id] = latest_modes.get(attribution)
+                meter_keys[event.event_id] = (event.data.get("session_id"), event.data.get("meter_id"))
+                # Legacy rows may hold lists. Validate even unlinked/slow keys
+                # inside this fail-closed block, before returning any readings.
+                hash(meter_keys[event.event_id])
+        committed = set()
+        for event in events:
+            if event.kind != "review_invoked":
+                continue
+            anchor = snapshots.get(event.data.get("budget_event"))
+            mode = by_id.get(event.data.get("mode_event"))
+            if (anchor is None or anchor.event_id in discarded or mode is None
+                    or mode.kind != "mode_selected" or mode.data.get("mode") != "fast"
+                    or original_modes[anchor.event_id] is not mode
+                    or not typed_schema.accepts("H", event.data.get("invocation_id"))
+                    or not typed_schema.accepts("H", event.data.get("session_id"))
+                    or any(anchor.data.get(key) != event.data.get(key)
+                           or mode.data.get(key) != event.data.get(key)
+                           for key in ("session_id", "phase", "invocation_id"))):
+                continue
+            # Both references must precede the original commit, in write order.
+            positions = [row.data.get("seq") for row in (mode, anchor, event)]
+            if (all(type(position) is int for position in positions)
+                    and positions[0] < positions[1] < positions[2]):
+                committed.add(meter_keys[anchor.event_id])
+        effective = []
+        for event in snapshots.values():
+            data = event.data
+            slow = (data.get("max_seconds"), data.get("max_requests"), data.get("max_runs")) == (
+                SLOW_REVIEW.seconds, SLOW_REVIEW.requests, SLOW_REVIEW.runs)
+            if event.event_id not in discarded and (slow or meter_keys[event.event_id] in committed):
+                effective.append(event)
+        return tuple(effective), None
     except Exception:
+        # Storage-readable legacy rows can still have unusable semantic keys.
+        # Ordinary interpretation failures prove no meter; host stops escape.
         return (), "G6_E_WORKFLOW_RECORD_UNREADABLE"
-    snapshots = {event.event_id: event for event in events
-                 if event.task == task and event.run == run and event.kind == "budget_snapshot"
-                 and event.data.get("scope") == "review"}
-    discarded = {event.data.get("target") for event in labels
-                 if event.task == task and event.kind == "annotation" and event.data.get("note") == "DISCARDED"}
-    committed = set()
-    for event in events:
-        if event.task != task or event.run != run or event.kind != "review_invoked":
-            continue
-        anchor = snapshots.get(event.data.get("budget_event"))
-        if (anchor is not None and anchor.event_id not in discarded
-                and anchor.data.get("session_id") is not None
-                and anchor.data.get("session_id") == event.data.get("session_id")):
-            committed.add((anchor.data.get("session_id"), anchor.data.get("meter_id")))
-    effective = []
-    for event in snapshots.values():
-        data = event.data
-        slow = (data.get("max_seconds"), data.get("max_requests"), data.get("max_runs")) == (
-            SLOW_REVIEW.seconds, SLOW_REVIEW.requests, SLOW_REVIEW.runs)
-        if event.event_id not in discarded and (slow or (data.get("session_id"), data.get("meter_id")) in committed):
-            effective.append(event)
-    return tuple(effective), None
 
 
 class Review:
@@ -450,11 +480,11 @@ class Review:
             window_state = trained_route._WINDOW
             events = trained_route._cold_events(boundary)
             if events is not None:
-                # Only a snapshot taken before construction proves past history.
-                # This read validates availability; events arriving during it
-                # must remain inside the window. Direct constructors without a
-                # preconstruction snapshot conservatively exclude no events.
-                self._opened = frozenset() if _opened is _NO_OPENING_BASELINE else _opened
+                # Frame callers already captured history before construction;
+                # retain that window so this read cannot hide a new decision.
+                # Direct callers take the same durable baseline themselves.
+                self._opened = (frozenset(event.event_id for event in events)
+                                if _opened is _NO_OPENING_BASELINE else _opened)
         except Exception:
             pass
         route_token = route_state.set(None) if route_state is not None else None
