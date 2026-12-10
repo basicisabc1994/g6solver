@@ -147,6 +147,8 @@ rules. The first successful write publishes the single state file, then removes 
 state file is always authoritative, including when legacy removal was interrupted; a valid open retries that
 cleanup. Readers never combine representations or fall back from a damaged state file. Damage is unknown for
 that session alone, with `G6_E_WORKFLOW_RECORD_UNREADABLE` (`missing` / `record_unreadable` for typed writes).
+An existing session keeps its original expiry-sweep file timestamp unchanged through migration, scrub, rewrite,
+withdrawal and publication; only a brand-new session starts a clock.
 Task/run deletion, expiry and project deletion remove the state file and any legacy peers. Whole-session removal
 deletes obsolete legacy peers before the state file, so a blocked peer cannot expose an older pair after partial
 deletion. Removal never restores deleted bytes. No leftover temp or obsolete journal can rewind a session or undo partial deletion. An approval

@@ -10,7 +10,7 @@ from pathlib import Path
 from g6.core.ledger import canonical
 from g6.core.decoder_limits import json_value
 from g6.harness.workflow import policy
-from g6.harness.workflow._store import RecordUnreadable, _replace, admit, plain
+from g6.harness.workflow._store import RecordUnreadable, _replace, _rewrite_mtime, admit, plain
 from g6.harness.workflow._session_locks import held, session_gate
 from g6.harness.workflow.record import ProjectRecord
 from g6.harness.workflow.typed_schema import MAX_U, accepts
@@ -48,6 +48,23 @@ def session_path(record: ProjectRecord, session_id: str) -> Path:
 
 def legacy_paths(path: Path, session: str) -> tuple[Path, Path]:
     return path.with_name(session + policy.SESSION_SUFFIX), path.with_name(session + policy.SESSION_ACCOUNTING)
+
+
+def session_mtime(path: Path) -> int | None:
+    """Under the gate, retain the sweep's representative clock: state, legacy index, then usage."""
+    try:
+        names = {entry.name for entry in path.parent.iterdir()}
+    except FileNotFoundError:
+        return None
+    except OSError:
+        raise RecordUnreadable("the session clock cannot be read") from None
+    session = path.name.removesuffix(policy.SESSION_STATE)
+    for candidate in (path, *legacy_paths(path, session)):
+        if candidate.name in names:
+            if not plain(candidate):
+                raise RecordUnreadable("the session clock can no longer be read")
+            return candidate.stat().st_mtime_ns
+    return None
 
 
 def _discard_legacy(path: Path, session: str, *, strict: bool = False) -> int:
@@ -123,7 +140,11 @@ def write_state(path: Path, index: dict, accounting: dict, *, admitted: bool = F
     _check_session(index, index["session_id"])
     _check_accounting(accounting, index["session_id"])
     document = dict(schema=STATE_SCHEMA, version=1, index=index, accounting=accounting)
-    _replace(path, canonical(document) + "\n")
+    token = _rewrite_mtime.set(session_mtime(path))
+    try:
+        _replace(path, canonical(document) + "\n")
+    finally:
+        _rewrite_mtime.reset(token)
     _discard_legacy(path, index["session_id"])
 
 

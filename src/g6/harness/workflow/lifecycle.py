@@ -404,14 +404,14 @@ def _change_session_files(paths: list[Path], replacements: list[tuple[Path, str]
                           *, preserve_time: bool = True) -> int:
     """Removal never restores bytes. Each retained session is scrubbed with one atomic publication."""
     from g6.harness.workflow._store import _replace, _rewrite_mtime
-    from g6.harness.workflow.session_store import _discard_legacy
+    from g6.harness.workflow.session_store import _discard_legacy, session_mtime
 
     if replacements is None:
         return _remove(paths)
     removed = 0
     try:
         for path, text in replacements:
-            mtime = path.stat().st_mtime_ns if preserve_time and plain(path) else None
+            mtime = session_mtime(path) if preserve_time else None
             token = _rewrite_mtime.set(mtime)
             try:
                 _replace(path, text)

@@ -8,8 +8,10 @@ retry lookup, accounting, reservation and append. The separate sequence lock is 
 from __future__ import annotations
 
 import dataclasses
+import errno
 import json
 import os
+import stat
 import uuid
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -153,8 +155,9 @@ def _append(record: ProjectRecord, event: Event, usage: dict, entries: list[dict
     else:
         options = {"minimum": event.data["seq"]} if event.data["seq"] > previous_state["next_seq"] else {}
         seq = reserve_sequence(record, event.data["session_id"], event.task, accounting=updated, **options)
-        if not record.run_chain(event.task, event.run).exists():
-            _withdraw_reservation(record, event, previous_state, previous_usage, existed=existed)
+        if _ordinary_stat(record.run_chain(event.task, event.run).path) is None:
+            if not _withdraw_reservation(record, event, previous_state, previous_usage, existed=existed):
+                raise RecordUnreadable("the event already holds its reservation")
             raise EventRefused("the run is no longer held")
         event = dataclasses.replace(event, data={**event.data, "seq": seq})
         if not record.append(event):
@@ -182,22 +185,47 @@ def _require_approval_absent(record: ProjectRecord, event: Event) -> None:
         _settling.reset(token)
 
 
+def _ordinary_stat(path):
+    """Only ENOENT/ENOTDIR prove absence; Path.exists() can hide other stat errors."""
+    try:
+        return os.stat(path)
+    except OSError as failure:
+        if failure.errno in (errno.ENOENT, errno.ENOTDIR):
+            return None
+        raise RecordUnreadable("the reserved run cannot be stated") from None
+
+
 def _withdraw_reservation(record: ProjectRecord, event: Event, state: dict, usage: dict, *,
-                          existed: bool = True) -> None:
-    """A non-approval reservation whose run disappeared; never recover deleted data from a journal."""
+                          existed: bool = True) -> bool:
+    """Under the writer gate, withdraw only on proven absence; unknown reads retain every position."""
     from g6.harness.workflow.lifecycle import _remove
 
+    chain = record.run_chain(event.task, event.run)
+    if _ordinary_stat(chain.path) is not None:
+        # Positive stat must remain a required read: disappearance during open is unknown, not an empty chain.
+        token = _settling.set(True)
+        seen_token = _settlement_seen.set({chain.path})
+        try:
+            with chain.open(write=False) as opened:
+                if any(entry["id"] == event.event_id for entry in opened.entries()):
+                    return False
+        finally:
+            _settlement_seen.reset(seen_token)
+            _settling.reset(token)
     session = event.data["session_id"]
     index = session_path(record, session)
-    runs = [pair for pair in usage["runs"] if record.run_chain(pair[0], f"{pair[1]:032x}").exists()]
+    runs = [pair for pair in usage["runs"]
+            if _ordinary_stat(record.run_chain(pair[0], f"{pair[1]:032x}").path) is not None]
+    task_info = _ordinary_stat(record.root / "tasks" / state["current_task"]) if not runs else None
     with _locked(index), held(index):
-        if not existed or not runs and not (record.root / "tasks" / state["current_task"]).is_dir():
+        if not existed or not runs and (task_info is None or not stat.S_ISDIR(task_info.st_mode)):
             _remove([index, index.with_name(index.name + policy.PART)])
-            return
+            return True
         tasks = sorted({pair[0] for pair in runs})
         current = state["current_task"]
         write_state(index, {**state, "current_task": current if not tasks or current in tasks else tasks[0]},
                     {**usage, "runs": runs})
+    return True
 
 
 def _limit(record: ProjectRecord, event: Event, events: list[Event], size: int, category: str,

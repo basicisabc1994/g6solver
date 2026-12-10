@@ -26,9 +26,9 @@ from g6.workforce.receipt_store import _locked
 CODE = "G6_E_WORKFLOW_RECORD_UNREADABLE"
 OFF_CODE = "G6_E_WORKFLOW_RECORD_OFF"
 _HEX64 = re.compile(r"[0-9a-f]{64}\Z")
-# A removal-only caller can preserve a session clock without changing the two-argument rewrite hook.
+# Preserve the expiry clock through a session publication without changing the two-argument rewrite hook.
 _rewrite_mtime: ContextVar[int | None] = ContextVar("workflow_rewrite_mtime", default=None)
-# Only the pending-approval evidence scan needs positive proof of absence.
+# Settlement and positively observed withdrawal chains must never turn a failed read into empty history.
 _settling: ContextVar[bool] = ContextVar("workflow_pending_settlement", default=False)
 # Positive observations belong to this scan only; a later missing name is a concurrent change.
 _settlement_seen: ContextVar[set[Path] | None] = ContextVar("workflow_settlement_seen", default=None)
