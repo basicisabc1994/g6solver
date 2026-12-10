@@ -272,7 +272,10 @@ def test_entry_appearing_after_the_probe_rolls_back_the_replay(tmp_path, monkeyp
     standard = {"repository": "racy", "snapshot": "racy", "baseline_revision": grant["revision"],
                 "baseline_digest": grant["digest"]}
     real_open, real_io_open = builtins.open, io.open
-    injected, scratches, cleanup_trees = [], [], []
+    injected, scratches, cleanup_trees, raced = [], [], [], []
+
+    def _key(path):
+        return os.path.normcase(os.fspath(bench._literal_path(Path(path))))
 
     def opening(delegate):
         def open_file(path, mode="r", *args, **kwargs):
@@ -281,6 +284,8 @@ def test_entry_appearing_after_the_probe_rolls_back_the_replay(tmp_path, monkeyp
                 assert (Path(where).parent / "a" / "first.py").is_file(), "the earlier entry must exist first"
                 os.mkdir(where)  # the conflicting entry appears after the probe, before this create
                 injected.append(Path(where).name)
+                # LEAD NOTE 2026-12-10 (wire-learn-fu GREEN): the race scratch is the one whose repo holds the injected entry.
+                raced.extend(s for s in scratches if _key(Path(where).parent) == _key(s / "repo"))
             return delegate(path, mode, *args, **kwargs)
         return open_file
 
@@ -291,7 +296,7 @@ def test_entry_appearing_after_the_probe_rolls_back_the_replay(tmp_path, monkeyp
 
         def __exit__(self, *args):
             repo = bench._literal_path(Path(self.name) / "repo")
-            cleanup_trees.append(sorted(p.relative_to(repo).as_posix() for p in repo.rglob("*")))
+            cleanup_trees.append((Path(self.name), sorted(p.relative_to(repo).as_posix() for p in repo.rglob("*"))))
             return super().__exit__(*args)
 
     monkeypatch.setattr(cl.tempfile, "TemporaryDirectory", InspectCleanup)
@@ -302,6 +307,10 @@ def test_entry_appearing_after_the_probe_rolls_back_the_replay(tmp_path, monkeyp
     assert injected == ["policy.py"], "the race was not reached"
     assert result["executed"] is False and result["reason"].startswith(CHANGED), result
     assert seen == []
-    assert cleanup_trees == [["policy.py"]], "G6's created entries were not rolled back before scratch cleanup"
+    # LEAD NOTE 2026-12-10 (wire-learn-fu GREEN): step 5 adds a scratch; only the race scratch holds the injected entry.
+    assert len(raced) == 1, "the race scratch was not identified by its injected entry"
+    assert [tree for scratch, tree in cleanup_trees if scratch == raced[0]] == [["policy.py"]], \
+        "G6's created entries were not rolled back before scratch cleanup"
+    assert all(tree == [] for scratch, tree in cleanup_trees if scratch != raced[0]), "another scratch was not empty"
     assert scratches and not any(bench._literal_path(s).exists() for s in scratches), "scratch was left behind"
     assert _grants(wf) == granted

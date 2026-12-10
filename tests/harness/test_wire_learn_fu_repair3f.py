@@ -17,16 +17,20 @@ from . import test_wire_learn_fu_repair2 as fu2
 world = fu2.world
 CHANGED = "G6_E_WORKFORCE_PROBE_CONTENT_CHANGED"
 PROBE_PREFIX = "g6_execution_probe_"
+DEVICE_TREES = [{name: "VALUE = 1\n"} for name in (
+    "CON", "prn.py", "Aux.txt", "NUL", "COM1.py", "com9", "LPT1", "lpt9.txt", "dir/con.py",
+    "COM\u00c2\u00b9.py", "lpt\u00c2\u00b2.txt", "COM\u00c2\u00b3", "com0.py", "LPT0")]
+BACKSLASH_TREE = {"extra/helper.py": "one", "extra\\helper.py": "two"}
 BAD_TREES = [
-    *[{name: "VALUE = 1\n"} for name in (
-        "CON", "prn.py", "Aux.txt", "NUL", "COM1.py", "com9", "LPT1", "lpt9.txt", "dir/con.py",
-        "COM\u00c2\u00b9.py", "lpt\u00c2\u00b2.txt", "COM\u00c2\u00b3", "com0.py", "LPT0")],
+    *DEVICE_TREES,
     {"extra.py": "one", "EXTRA.py": "two"},
     {"extra/a.py": "one", "EXTRA/b.py": "two"},
     {"extra": "file", "EXTRA/helper.py": "child"},
-    {"extra/helper.py": "one", "extra\\helper.py": "two"},
+    BACKSLASH_TREE,
     {"file:stream": "stream"},
 ]
+# LEAD NOTE 2026-12-10 (wire-learn-fu GREEN): step 5 refuses a reserved device stem or Windows spelling lexically, before any probe scratch.
+LEXICAL_TREES = [*DEVICE_TREES, BACKSLASH_TREE]
 
 
 def _evidence(wf):
@@ -72,7 +76,10 @@ def test_impossible_patch_refused_before_person(world, monkeypatch, files):
                             mission_id=mid, files=files)
     assert _evidence(wf) == before and seen == []
     assert all(not path.exists() for path in made), "a probe directory or file survived refusal"
-    if "file:stream" not in files:
+    if files in LEXICAL_TREES:
+        # LEAD NOTE 2026-12-10 (wire-learn-fu GREEN): a device stem or Windows spelling is refused before the probe.
+        assert made == [], "a lexically impossible tree reached the probe scratch"
+    elif "file:stream" not in files:
         assert made, "the full change was never tested in a scratch directory"
 
 
@@ -242,7 +249,8 @@ def test_record_route_itself_probes_captured_terms(world, monkeypatch, valid):
         with pytest.raises(ValueError, match=CHANGED):
             record()
         assert _evidence(wf) == []
-    assert made and all(not path.exists() for path in made) and seen == []
+    # LEAD NOTE 2026-12-10 (wire-learn-fu GREEN): the stream spelling is refused lexically, before any probe scratch.
+    assert (made if valid else made == []) and all(not path.exists() for path in made) and seen == []
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows aux baseline capture")
