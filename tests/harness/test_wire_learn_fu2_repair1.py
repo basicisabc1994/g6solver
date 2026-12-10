@@ -250,7 +250,10 @@ def test_explicit_mission_api_grant_keeps_old_frozen_baseline(tmp_path, monkeypa
     assert grant["revision"] == standard["baseline_revision"]
     assert grant["revision"] != repo_tests._git(rig.repo, "rev-parse", "HEAD").decode().strip()
     assert len(asked) == 1 and any(f"Mission: {mid}." in line for line in asked[0])
-    assert coding.execution_allowed(rig.wf, grant["repository"], grant["revision"], grant["digest"])
+    # LEAD NOTE 2026-12-10 (wlearn-fu2 repair 2, FU2R1-2): pass mission_id; another mission is refused.
+    assert coding.execution_allowed(rig.wf, grant["repository"], grant["revision"], grant["digest"], mission_id=mid)
+    assert not coding.execution_allowed(rig.wf, grant["repository"], grant["revision"], grant["digest"],
+                                        mission_id=mid + "-other")
 
 
 @pytest.fixture
@@ -287,7 +290,8 @@ def test_nodes_refused_before_write_or_runner(project, monkeypatch, op, node):
 
 @pytest.mark.parametrize("op", ["run_tests", "run_tests_in_place"])
 def test_ordinary_parametrized_node_reaches_runner(project, monkeypatch, op):
-    node = NODE + "[literal*?]"
+    # LEAD NOTE 2026-12-10 (wlearn-fu2 repair 2, FU2R1-1): the positive control uses [literal-1].
+    node = NODE + "[literal-1]"
 
     class Reached(Exception):
         pass
@@ -305,6 +309,23 @@ def test_ordinary_parametrized_node_reaches_runner(project, monkeypatch, op):
     monkeypatch.setattr(repo_tests, "run", in_place)
     with pytest.raises(Reached):
         _door(op, [node])
+
+
+# LEAD NOTE 2026-12-10 (wlearn-fu2 repair 2, FU2R1-1): a glob parameter is refused before a runner.
+@pytest.mark.parametrize("op", ["run_tests", "run_tests_in_place"])
+def test_glob_parametrized_node_refused_before_runner(project, monkeypatch, op):
+    def never(*args, **kwargs):
+        pytest.fail("a glob parameter node reached a write or runner")
+
+    monkeypatch.setattr(bench.confine, "run_folder", never)
+    monkeypatch.setattr(bench.shutil, "copytree", never)
+    monkeypatch.setattr(bench, "_write", never)
+    monkeypatch.setattr(truth, "run_isolated", never)
+    monkeypatch.setattr(repo_tests, "run", never)
+    params = {"files": {"policy.py": "VALUE = 2\n"}} if op == "run_tests" else {}
+    reply = _door(op, [NODE + "[literal*?]"], **params)
+    assert reply["ok"] is False and reply["error"].startswith(INPUT + ":"), reply
+    assert (project / "policy.py").read_bytes() == b"VALUE = 1\n"
 
 
 def _confined_plan():

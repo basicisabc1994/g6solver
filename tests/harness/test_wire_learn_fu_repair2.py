@@ -8,10 +8,13 @@ import asyncio
 import hashlib
 import importlib.util
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
+from g6.harness import patch_review
 from g6.workforce import api, bench, coding, coding_learning as cl
+from g6.workforce.runtime import Runtime
 
 from . import test_wire_learn_fu_repair1 as fu1
 
@@ -31,21 +34,51 @@ def _mcp_helpers():
     return module
 
 
-async def _submit_grant(core, client, mission_id, repo):
-    """Drive consent through submit, then expose status for these grant-only scenarios.
+def _awaiting_patch(monkeypatch, wf, mission_id):
+    """A confirmed mission at its patch step, for the positive-grant setups.
 
-    Their missions have not advanced to a patch step. Submit records consent and
-    retains that existing refusal; status supplies the old grant route's envelope.
-    A refused grant is returned unchanged, so all refusal assertions still apply.
+    As the MCP mission rig's waiting_for_a_patch, only the step (until the mission
+    is cancelled), the reproduction, the review and the mission's patch intake are
+    stood in for; status stays real.
     """
+    # LEAD NOTE 2026-12-10 (wlearn-fu2 repair 2, FU2R1-4): a positive grant needs a confirmed mission at its patch step.
+    assert not wf.runtime.confirmation_pending(mission_id)
+    real_awaiting = Runtime.awaiting
+
+    def awaiting(runtime, mid):
+        if mid == mission_id and wf.missions.get(mid)["status"] != "cancelled":
+            return [SimpleNamespace(key="patch")]
+        return real_awaiting(runtime, mid)
+
+    monkeypatch.setattr(Runtime, "awaiting", awaiting)
+    monkeypatch.setattr(coding, "_reproduction", lambda wf, mid: {"tests": {}})
+    monkeypatch.setattr(patch_review, "review_patch", lambda repo, **kwargs: {
+        "ok": True, "assessment": {"outcome": patch_review.SUPPORTED, "report": "# the report", "reasons": [],
+                                   "next_actions": [], "unknowns": []},
+        "merge": {"status": "requires_separate_approval"}, "completion_state": "qualified-draft",
+        "reliability_label": "qualified-draft", "warning_card": {"code": patch_review.CODE, "message": "m"},
+        "evidence": [], "request_id": "r", "run_id": "u", "artifact_digest": "d"})
+    monkeypatch.setattr(api, "submit_patch", lambda wf, mid, files, *, review=None: {
+        "mission_id": mid, "status": "active", "completion_state": "", "awaiting_chat": [], "awaiting_human": []})
+
+
+async def _submit_grant(core, client, mission_id, repo):
+    """Drive consent through submit.
+
+    A recorded grant belongs to a successful submission: its nested mission
+    envelope is returned. A refused submission records no grant and is returned
+    unchanged, so all refusal assertions still apply.
+    """
+    # LEAD NOTE 2026-12-10 (wlearn-fu2 repair 2, FU2R1-4): no grant on a refused call.
+    # A grant comes with the successful submission's mission envelope.
     wf = api.bind()
     before = list(wf.missions.scope.evidence(wf.venture_id, kind=coding.EXECUTION_ALLOWED))
     found = await core.finished(client, core.data(await client.call_tool("g6_mission_submit", {
         "mission_id": mission_id, "repo": str(repo)})))
     after = list(wf.missions.scope.evidence(wf.venture_id, kind=coding.EXECUTION_ALLOWED))
     if len(after) > len(before):
-        assert found.get("completion_state") == "blocked-escalated", found
-        return core.data(await client.call_tool("g6_mission_status", {"mission_id": mission_id}))
+        assert found.get("ok") is True and found["mission"]["mission_id"] == mission_id, found
+        return found["mission"]
     return found
 
 
@@ -106,7 +139,8 @@ def test_product_grants_the_frozen_tree_with_patch_and_constructed_check(world, 
     assert got["revision"] == standard["baseline_revision"]
     assert got["digest"] == _expected({"policy.py": PATCH, "test_generated.py": generated})
     seen = _observe(monkeypatch)
-    assert cl._replay(wf, standard, r1.PROBE, {"policy.py": PATCH.decode()})["executed"] is True
+    # LEAD NOTE 2026-12-10 (wlearn-fu2 repair 2, FU2R1-2): the patch grant replays with mission_id.
+    assert cl._replay(wf, {**standard, "mission_id": mid}, r1.PROBE, {"policy.py": PATCH.decode()})["executed"] is True
     assert seen == [{"policy.py": PATCH, "test_generated.py": generated}]
 
 
@@ -216,6 +250,8 @@ def test_mcp_create_clarify_grant_and_learned_probe_on_patch_at_close(tmp_path, 
             "execution_id": "labelled-variant"}, policy=policy)
         cl.approve(probes, decision, lambda lines: "Ada")
     asyncio.run(call("g6_mission_confirm", mission_id=mid))
+    # LEAD NOTE 2026-12-10 (wlearn-fu2 repair 2, FU2R1-4): confirmed, at its patch step.
+    _awaiting_patch(monkeypatch, wf, mid)
     (rig.repo / "calc.py").write_bytes(core.FIXED.encode())
     rig.asked.clear()
     async def grant():
@@ -230,7 +266,11 @@ def test_mcp_create_clarify_grant_and_learned_probe_on_patch_at_close(tmp_path, 
     tree["calc.py"] = core.FIXED.encode()
     assert standard["baseline_revision"] in question
     assert _expected(tree) in question
-    assert coding.execution_allowed(wf, standard["repository"], standard["baseline_revision"], _expected(tree))
+    # LEAD NOTE 2026-12-10 (wlearn-fu2 repair 2, FU2R1-2): pass mission_id; another mission is refused.
+    assert coding.execution_allowed(wf, standard["repository"], standard["baseline_revision"], _expected(tree),
+                                    mission_id=mid)
+    assert not coding.execution_allowed(wf, standard["repository"], standard["baseline_revision"], _expected(tree),
+                                        mission_id=mid + "-other")
     seen = _observe(monkeypatch)
     # The close has a real frozen contract and an actual patch artifact lookup;
     # only the execution adapter and the ledger producer are synthetic here.
@@ -292,15 +332,17 @@ def test_mcp_patch_grant_cannot_escape_its_displayed_terms(tmp_path, monkeypatch
         rig.create()
         (rig.repo / "calc.py").write_bytes(core.FIXED.encode())
         rig.asked.clear()
-        # Naming the original mission now resolves the old ambiguity. The first
-        # submit grants that mission; retry asks nothing and keeps the existing
-        # unconfirmed-mission refusal, without recording another grant.
-        named = submit()
-        assert named["mission_id"] == mid and len(rig.asked) == 1
-        assert f"Mission: {mid}." in rig.asked[0]
+        # LEAD NOTE 2026-12-10 (wlearn-fu2 repair 2, FU2R1-4): an unconfirmed mission records no grant.
+        # Both accepted submits are refused: blocked-escalated, no submitted patch, no grant. Each retry has its own
+        # dialog, because a refusal records no grant.
         before = list(wf.missions.scope.evidence(wf.venture_id, kind=coding.EXECUTION_ALLOWED))
-        rig.asked.clear()
-        got = submit()
-        assert got["completion_state"] == "blocked-escalated" and rig.asked == []
+        monkeypatch.setattr(api, "submit_patch", lambda *args, **kwargs: pytest.fail("a refused submit sent a patch"))
+        for _ in range(2):
+            rig.asked.clear()
+            got = submit()
+            assert got["completion_state"] == "blocked-escalated", got
+            assert "mission" not in got, got
+            assert len(rig.asked) == 1 and f"Mission: {mid}." in rig.asked[0]
+            assert list(wf.missions.scope.evidence(wf.venture_id, kind=coding.EXECUTION_ALLOWED)) == before
     assert list(wf.missions.scope.evidence(wf.venture_id, kind=coding.EXECUTION_ALLOWED)) == before
     assert wf.missions.get(mid)["status"] == "awaiting_plan"

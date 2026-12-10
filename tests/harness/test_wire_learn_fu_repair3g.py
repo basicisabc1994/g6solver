@@ -16,7 +16,7 @@ from pathlib import Path
 
 import pytest
 
-from g6.workforce import api, bench, coding, objective, truth
+from g6.workforce import api, bench, coding, objective, service, truth
 
 from . import test_wire_learn_fu_repair2 as fu2
 
@@ -180,8 +180,19 @@ def mcp_world(tmp_path, monkeypatch, declared_mcp_grants):
     return core, root, wf, mid, standard
 
 
-def test_real_mcp_in_scope_grant_asks_and_records_exactly_once(mcp_world):
+def test_real_mcp_in_scope_grant_asks_and_records_exactly_once(mcp_world, monkeypatch):
     core, root, wf, mid, standard = mcp_world
+    # LEAD NOTE 2026-12-10 (wlearn-fu2 repair 2, FU2R1-4): confirmed through the MCP door, then at its patch step.
+    # What a confirmation starts runs tests, so here it only reads the status.
+    monkeypatch.setattr(coding, "advance", lambda wf, mid: service.status(wf, mid))
+
+    async def confirm():
+        async with core.Client(core.build_server(), elicitation_handler=core.named) as client:
+            return await core.finished(client, core.data(await client.call_tool("g6_mission_confirm",
+                                                                                {"mission_id": mid})))
+
+    assert asyncio.run(confirm())["ok"] is True
+    fu2._awaiting_patch(monkeypatch, wf, mid)
     before, asked = _evidence(wf), []
 
     async def approve(message, response_type, params, context):

@@ -23,6 +23,7 @@ CHANGED = "G6_E_WORKFORCE_PROBE_CONTENT_CHANGED:"
 def test_clean_tree_still_replays_through_existing_mcp_door(tmp_path, monkeypatch):
     # Reuse the complete create -> clarify -> submit consent -> patch -> close -> MCP status
     # scenario. Its execution adapter reads ordinary paths and evaluates the patched function.
+    # LEAD NOTE 2026-12-10 (wlearn-fu2 repair 2, FU2R1-4): via the restated MCP door scenario.
     fu3.test_existing_mcp_grant_door_replays_the_change_at_close(tmp_path, monkeypatch, committed=False)
 
 
@@ -219,6 +220,8 @@ def test_existing_mcp_door_close_uses_exact_approved_bytes(tmp_path, monkeypatch
             "execution_id": "labelled-variant"}, policy=policy)
         cl.approve(probes, decision, lambda lines: "Ada")
     asyncio.run(call("g6_mission_confirm", mission_id=mid))
+    # LEAD NOTE 2026-12-10 (wlearn-fu2 repair 2, FU2R1-4): confirmed, at its patch step.
+    fu2._awaiting_patch(monkeypatch, wf, mid)
     (rig.repo / "calc.py").write_bytes(core.FIXED.encode())
     if committed:
         core._commit(rig.repo, {})

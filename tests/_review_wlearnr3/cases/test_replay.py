@@ -62,7 +62,9 @@ def test_close_uses_approved_patch_digest_without_rewriting_frozen_baseline(worl
     assert patch_digest != standard["baseline_digest"]
     for allowed, files in ((standard["baseline_digest"], {}), (patch_digest, {"policy.py": patch_text})):
         assert grant_through_door(wf, mid, standard, files)["digest"] == allowed
-        assert coding.execution_allowed(wf, standard["repository"], standard["baseline_revision"], allowed)
+        # LEAD NOTE 2026-12-10 (wlearn-fu2 repair 2, FU2R1-2): the patch row passes mission_id.
+        assert coding.execution_allowed(wf, standard["repository"], standard["baseline_revision"], allowed,
+                                        **({"mission_id": mid} if files else {}))
     calls = []
     @contextmanager
     def scratch(**kwargs):

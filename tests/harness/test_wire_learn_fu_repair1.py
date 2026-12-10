@@ -105,7 +105,9 @@ def test_replay_checks_captured_bytes_against_the_grant(world, monkeypatch, gran
     grants = r1._evidence(wf)
     snapshot = {p.relative_to(root).as_posix(): p.read_bytes() for p in root.rglob("*") if p.is_file()}
     scratch = set(Path(cl.tempfile.gettempdir()).iterdir())
-    result = cl._replay(wf, standard, r1.PROBE, {} if grant == "baseline" else {"policy.py": data.decode()})
+    # LEAD NOTE 2026-12-10 (wlearn-fu2 repair 2, FU2R1-2): the unchanged patch grant replays with mission_id.
+    replayed = {**standard, "mission_id": mid} if grant == "patch_only" and not drift else standard
+    result = cl._replay(wf, replayed, r1.PROBE, {} if grant == "baseline" else {"policy.py": data.decode()})
     if drift:
         assert result["executed"] is False
         # LEAD NOTE 2026-12-09 (wlearn-fu repair 3 step 3, captured drift): with the real baseline grant, drift after

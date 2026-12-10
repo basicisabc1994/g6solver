@@ -76,7 +76,8 @@ def test_person_allowed_change_is_replayed_at_close(wf, monkeypatch):
     replay of the change should then run. A one-file tree keeps sort order out of this test."""
     source, revision = h.repository(wf, "project", {"policy.py": h.BASE})
     h.allow(wf, "project")
-    standard = h.standard_for(wf, h.frozen_copy(wf, source), revision)
+    # LEAD NOTE 2026-12-10 (wlearn-fu2 repair 2, FU2R1-2): the mission permits policy.py, so it can grant its patch.
+    standard = {**h.standard_for(wf, h.frozen_copy(wf, source), revision), "permissions": {"files": ["policy.py"]}}
     mid = h.closed_mission(wf, standard)
     assert cl._allowed(wf, standard)
     # The door refuses the change while it is uncommitted ...
@@ -87,6 +88,15 @@ def test_person_allowed_change_is_replayed_at_close(wf, monkeypatch):
     h.git(source, "commit", "-qam", "the change")
     allowed = h.allow(wf, "project")
     assert allowed["digest"] == coding.content_digest(source)
+    # LEAD NOTE 2026-12-10 (wlearn-fu2 repair 2, FU2R1-2): no grant for this mission's patch is not a content change.
+    unauthorized = cl._replay(wf, {**standard, "mission_id": mid}, h.PROBE, {"policy.py": h.PATCH.decode()})
+    assert unauthorized["executed"] is False, unauthorized
+    assert not unauthorized["reason"].startswith("G6_E_WORKFORCE_PROBE_CONTENT_CHANGED"), unauthorized
+    assert "mission" in unauthorized["reason"].lower(), unauthorized
+    # LEAD NOTE 2026-12-10 (wlearn-fu2 repair 2, FU2R1-2): a mission patch grant is the replay authority.
+    # It replaces the repo-level grant of the committed tree; the product door records it.
+    granted = h.grant_through_door(wf, mid, standard, {"policy.py": h.PATCH.decode()})
+    assert granted["digest"] == h.tree_digest({"policy.py": h.PATCH})
     h.activate_probe(wf)
     h.patch_lookup(monkeypatch, wf, {"policy.py": h.PATCH.decode()})
     seen = h.executing(monkeypatch)

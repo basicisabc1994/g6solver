@@ -44,6 +44,13 @@ def test_patch_spelling_refused_before_any_write_or_runner(project, monkeypatch,
     assert (project / "policy.py").read_text(encoding="utf-8") == "VALUE = 1\n"
 
 
+ALIAS_NODES = ("tests\\test_policy.py::test_accepts", "tests/test_policy.py.::test_accepts",
+               "tests/test_policy.py ::test_accepts")
+
+
+# LEAD NOTE 2026-12-10 (wlearn-fu2 repair 2, FU2R1-1): alias rows expect G6_E_INPUT_VALIDATION.
+# The ALIAS_NODES rows keep their old code only so their node ids stay stable; the test expects
+# G6_E_INPUT_VALIDATION with an error text that names the alias rule.
 @pytest.mark.parametrize(("node", "code"), [
     ("..\\outside\\test_out.py::test_out", OUTSIDE), ("C:/outside/test_out.py::test_out", OUTSIDE),
     ("tests\\test_policy.py::test_accepts", CHANGED), ("tests/test_policy.py.::test_accepts", CHANGED),
@@ -53,8 +60,13 @@ def test_node_spelling_refused_before_any_write_or_runner(project, monkeypatch, 
     monkeypatch.setattr(bench.shutil, "copytree", lambda *a, **kw: pytest.fail("node gate started copying"))
     monkeypatch.setattr(bench, "_write", lambda *a: pytest.fail("node gate reached a copy write"))
     monkeypatch.setattr(bench.truth, "run_isolated", lambda *a: pytest.fail("node gate started a runner"))
+    if node in ALIAS_NODES:
+        # LEAD NOTE 2026-12-10 (wlearn-fu2 repair 2, FU2R1-1): alias spellings are input errors.
+        code = OUTSIDE
     reply = _door(tests=[node], files={"policy.py": "VALUE = 2\n"})
     assert reply["ok"] is False and reply["error"].startswith(code + ":"), reply
+    if node in ALIAS_NODES:
+        assert "alias" in reply["error"].lower(), reply
 
 
 def _refusal(scope, name):

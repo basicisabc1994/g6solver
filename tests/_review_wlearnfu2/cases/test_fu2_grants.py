@@ -55,7 +55,8 @@ def test_crlf_and_bom_bytes_are_granted_and_run_exactly(tmp_path, monkeypatch):
     granted = {"policy.py": text.encode("utf-8"), "notes.txt": b"a\r\nb\r\n"}
     assert got["digest"] == h.tree_digest(granted)
     seen = h.executing(monkeypatch)
-    result = cl._replay(wf, standard, PROBE, {"policy.py": text})
+    # LEAD NOTE 2026-12-10 (wlearn-fu2 repair 2, FU2R1-2): the patch grant replays with mission_id.
+    result = cl._replay(wf, {**standard, "mission_id": mid}, PROBE, {"policy.py": text})
     assert result["executed"] is True and result["value"] is False
     assert seen == [granted]
 

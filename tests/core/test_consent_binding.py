@@ -635,7 +635,8 @@ def test_each_loop_act_reads_its_binding_again_holding_the_lock_before_it_record
             passed = {kw.arg: ast.unparse(kw.value) for kw in allowed.keywords}
             assert passed["mission_id"] == "mission_id" and passed["files"] == "patch['files']"
             # A grant found before the dialog must still cover the freshly read terms when no dialog was needed.
-            assert "elif not coding.execution_allowed(wf, terms['repository'], terms['revision'], terms['digest']):" in body
+            # LEAD NOTE 2026-12-10 (wlearn-fu2 repair 2, FU2R1-2): the recheck passes mission_id.
+            assert "elif not coding.execution_allowed(wf, terms['repository'], terms['revision'], terms['digest'], mission_id=mission_id):" in body
             assert body.index("raise ValueError(LINES_CHANGED)") < body.index(first_run)
     # The workforce API recomputes the terms, compares them through the bound approver, then records them.
     # As in the inventory, these mission checks make no claim about the workforce lock.

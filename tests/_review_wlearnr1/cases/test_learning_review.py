@@ -166,7 +166,9 @@ def test_replay_requires_the_exact_content_a_person_allowed(world, monkeypatch, 
         monkeypatch.setattr(cl.tempfile, "TemporaryDirectory", directory)
     # The copy is real; only executing its code is stood in for.
     try:
-        result = cl._replay(wf, standard, PROBE, files)
+        # LEAD NOTE 2026-12-10 (wlearn-fu2 repair 2, FU2R1-2): the matching patch grant replays with mission_id.
+        replayed = {**standard, "mission_id": mid} if grant == "matching_digest" else standard
+        result = cl._replay(wf, replayed, PROBE, files)
     except PermissionError as exc:
         if scratch == "native" and getattr(exc, "winerror", None) == 5:
             pytest.skip("sandbox stopped native replay scratch: " + str(exc))

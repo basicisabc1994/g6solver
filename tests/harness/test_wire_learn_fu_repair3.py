@@ -63,6 +63,8 @@ def test_existing_mcp_grant_door_replays_the_change_at_close(tmp_path, monkeypat
             "execution_id": "labelled-variant"}, policy=policy)
         cl.approve(probes, decision, lambda lines: "Ada")
     asyncio.run(call("g6_mission_confirm", mission_id=mid))
+    # LEAD NOTE 2026-12-10 (wlearn-fu2 repair 2, FU2R1-4): confirmed, at its patch step.
+    fu2._awaiting_patch(monkeypatch, wf, mid)
     (rig.repo / "calc.py").write_bytes(core.FIXED.encode())
     if committed:
         core._commit(rig.repo, {})
