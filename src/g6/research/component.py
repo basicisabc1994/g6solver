@@ -313,8 +313,8 @@ def _scratch_io() -> Iterator[None]:
         raise PathRefused("the file system refused a scratch operation") from None
 
 
-def _scratch_folder(*, probe: bool = False) -> Path | None:
-    """Guard home resolution once for every ledger-consuming research operation."""
+def _scratch_folder() -> Path:
+    """Resolve and gate one home's scratch folder for the whole call."""
     from g6.core.storage import contained, g6_home
 
     def local_spelling(text: str) -> str:
@@ -367,27 +367,20 @@ def _scratch_folder(*, probe: bool = False) -> Path | None:
         raw_home = os.environ.get("G6_HOME", "")
         if raw_home:
             local_spelling(raw_home)
-        home = (Path(raw_home) if raw_home else Path.home() / ".g6") if probe else g6_home()
+        home = g6_home()
         # Check the one returned object too, including the default home, before
         # contained or any native filesystem operation sees it.
         text = local_spelling(str(home))
         if str(home) != text:
             home = Path(text)
-        local_links(text)
-        if probe:
-            # Discover existing scratch without allocating state or resolving a
-            # second home. Preflight reparses before inspecting the directory.
-            candidate = home / "research" / "scratch"
-            local_links(str(candidate))
-            try:
-                os.lstat(candidate)
-            except FileNotFoundError:
-                return None
+        # One walk covers home and the scratch ancestry before containment can
+        # follow a reparse. Sweep and allocation reuse the resolved folder.
+        local_links(str(home / "research" / "scratch"))
     except PathRefused:
         raise
     except Exception:
         raise PathRefused("home unavailable: the default home could not be determined") from None
-    # Use the very object checked above. state_path() would resolve home again.
+    # Use the very object checked above. state_path() would look up home again.
     return contained(home, "research/scratch")
 
 
@@ -464,19 +457,20 @@ def _process_start(pid: int) -> int | None:
 _RUN_OWNER = re.compile(r"([1-9][0-9]{0,9})-([1-9][0-9]{0,19})-[0-9a-f]{32}")
 
 
-def _sweep_research_scratch() -> tuple[int, int]:
+def _sweep_research_scratch(folder: Path) -> tuple[int, int]:
     """Remove only plain run directories whose PID/start owner is provably dead.
 
     Return (removed, failed). Unknown/malformed/live owners are left alone and
     never block a call. Concurrent sweepers need no lock: absence is success.
+    The caller supplies its gated home's resolved scratch folder. The sweep
+    never looks up, gates or resolves home again.
     No journal, retained object, or reusable numeric fd participates in recovery.
     """
     removed = failed = 0
     try:
-        folder = _scratch_folder(probe=True)
-        if folder is None:
-            return removed, failed
         runs = list(folder.iterdir())
+    except FileNotFoundError:
+        return removed, failed
     except Exception:
         return removed, 1
     for run in runs:
@@ -510,7 +504,7 @@ def _sweep_research_scratch() -> tuple[int, int]:
 
 
 @contextmanager
-def _ledger_file(text: str) -> Iterator[Path]:
+def _ledger_file(text: str, folder: Path | None = None) -> Iterator[Path]:
     """One run directory, one stream close and one best-effort directory deletion.
 
     A stop can interrupt any instruction. Any remaining scratch is discoverable
@@ -523,7 +517,7 @@ def _ledger_file(text: str) -> Iterator[Path]:
     stream = None
     original: BaseException | None = None
     try:
-        folder = _scratch_folder()
+        folder = _scratch_folder() if folder is None else folder
         with _scratch_io():
             start = _process_start(os.getpid())
             if start is None or start <= 0:
@@ -595,10 +589,10 @@ def _echa_open(d: ResearchInput, path: Path) -> Any:
         raise _Refused(LEDGER_BROKEN, f"the ledger does not open: {exc}", problems=[str(exc)]) from None
 
 
-def _echa_verify(d: ResearchInput) -> dict[str, Any]:
+def _echa_verify(d: ResearchInput, *, folder: Path | None = None) -> dict[str, Any]:
     from g6.research.echa import Ledger
 
-    with _ledger_file(d.ledger_jsonl) as path:
+    with _ledger_file(d.ledger_jsonl, folder) as path:
         _validate_echa_records(d.ledger_jsonl)
         with _scratch_io():
             problems = list(Ledger.audit(path, expect_head=d.expect_head))
@@ -609,10 +603,10 @@ def _echa_verify(d: ResearchInput) -> dict[str, Any]:
     return _answer("echa_verify_ledger", d, problems=[], head=head, anchored=d.expect_head is not None)
 
 
-def _echa_claims(d: ResearchInput) -> dict[str, Any]:
+def _echa_claims(d: ResearchInput, *, folder: Path | None = None) -> dict[str, Any]:
     from g6.research.echa import evaluate_claim
 
-    with _ledger_file(d.ledger_jsonl) as path:
+    with _ledger_file(d.ledger_jsonl, folder) as path:
         _validate_echa_records(d.ledger_jsonl)
         ledger = _echa_open(d, path)
         ids = d.claim_ids or [e["id"] for e in ledger.entries() if e["kind"] == "claim"]
@@ -623,7 +617,7 @@ def _echa_claims(d: ResearchInput) -> dict[str, Any]:
     return _answer("echa_evaluate_claims", d, claims=said, head=ledger.head())
 
 
-def _echa_view(d: ResearchInput) -> dict[str, Any]:
+def _echa_view(d: ResearchInput, *, folder: Path | None = None) -> dict[str, Any]:
     from g6.core.ledger import ChainLedger, LedgerError
     from g6.research.echa import certificate_view
 
@@ -638,7 +632,7 @@ def _echa_view(d: ResearchInput) -> dict[str, Any]:
 
     if not d.ledger_jsonl:
         return _answer("echa_certificate_view", d, view=view(None), ledger_given=False)
-    with _ledger_file(d.ledger_jsonl) as path:
+    with _ledger_file(d.ledger_jsonl, folder) as path:
         try:
             with _scratch_io():
                 ledger = ChainLedger(path, expect_head=d.expect_head)
@@ -755,7 +749,7 @@ def _ahi_validate(d: ResearchInput) -> dict[str, Any]:
                    note="local validation only; promotion stays behind g6.core.adaptation_gate")
 
 
-_RUN: dict[str, Callable[[ResearchInput], dict[str, Any]]] = {
+_RUN: dict[str, Callable[..., dict[str, Any]]] = {
     "echa_example": _echa_example,
     "echa_verify_ledger": _echa_verify,
     "echa_evaluate_claims": _echa_claims,
@@ -803,18 +797,27 @@ class ResearchBlock(AIBlock[ResearchInput, dict, dict]):
             except ValidationError:
                 # These calls can end at the door's typed-validation refusal
                 # without reaching infer. They still offer the entry sweep.
-                _sweep_research_scratch()
+                try:
+                    _sweep_research_scratch(_scratch_folder())
+                except PathRefused:
+                    pass  # Keep the door's typed-validation refusal; sweep nothing.
             return None
         try:
             ResearchInput.model_validate(raw, strict=True)
         except ValidationError as exc:
-            _sweep_research_scratch()
+            storage_refusal = None
+            try:
+                _sweep_research_scratch(_scratch_folder())
+            except PathRefused as refused:
+                storage_refusal = f"{_STORAGE_PREFIX}{refused}"
             errors = exc.errors(include_input=False, include_context=False, include_url=False)
             if any(error["type"] in ("extra_forbidden", "string_unicode") for error in errors):
                 return None
             ids = {name: raw[name] for name in ("request_id", "run_id")
                    if isinstance(raw.get(name), str) and len(raw[name]) <= 100}
             data = ResearchInput(op=op, **ids)
+            if storage_refusal is not None:
+                return Result.ok(_answer(op, data, code=INPUT_INVALID, reason=storage_refusal))
             first = errors[0]
             field = ".".join(str(part) for part in first["loc"])
             return Result.ok(_answer(op, data, code=INPUT_INVALID, reason=f"{field}: {first['msg']}"))
@@ -825,12 +828,15 @@ class ResearchBlock(AIBlock[ResearchInput, dict, dict]):
             try:
                 # Every call, including help and ops, offers dead-owner
                 # cleanup. Live or unknown owners never delay dispatch.
-                _sweep_research_scratch()
+                folder = _scratch_folder()
+                _sweep_research_scratch(folder)
                 if data.op == "ops":
                     return Result.ok(_answer("ops", data, ops=list(_OPS), sensitive=[]))
                 if data.op == "help":
                     return Result.ok(_answer("help", data, help=[*_OPS.values(), _HOW]))
                 _validate_params(data)
+                if data.op in {"echa_verify_ledger", "echa_evaluate_claims", "echa_certificate_view"}:
+                    return Result.ok(_RUN[data.op](data, folder=folder))
                 return Result.ok(_RUN[data.op](data))
             except _Refused as refused:
                 return Result.ok(_answer(data.op, data, code=refused.code, reason=refused.reason,
