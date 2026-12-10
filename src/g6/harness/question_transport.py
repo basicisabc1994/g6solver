@@ -92,6 +92,10 @@ class RecoveryAttemptFailed(RecoveryUnknown):
     """A locked cleanup attempt failed; its caller decides the retry region."""
 
 
+class OwedWriteFailed(RecoveryUnknown):
+    """Write-ahead debt is retained; copying it is an uncounted transient (Q4)."""
+
+
 class EvidenceCap(RecoveryRefused):
     """Evidence exceeds a pre-decode resource bound."""
 
@@ -187,17 +191,39 @@ def owned_by(artifact, ledger: Path, owner):
     paths = {kind: ledger.with_name(ledger.name + suffix) for kind, suffix in
              (("state", ".state"), ("backup", ".restore"),
               ("marker", ".restore.state"), ("intent", ".intent"))}
+    if isinstance(artifact, tuple) and artifact[:2] == ("intent", "owe"):
+        # The admitted live intent is the write-ahead carrier. Do not read .state
+        # here: that read is allowed to fail after the receipt (F1).
+        intent, owed = artifact[2]
+        try:
+            current = _decode_evidence(_evidence_bytes(paths["intent"]))
+        except FileNotFoundError:
+            return  # A later dispatch already consumed this start; use its live .state.
+        except (ValueError, UnicodeError) as exc:
+            raise RecoveryRefused(_RECOVERY_REFUSED) from exc
+        if current != intent:
+            # Overlapping replies retain the existing newer-reservation merge
+            # protocol. Never replace a newer start with the delayed one's intent.
+            owned_by("inventory", ledger, None)
+            return
+        if (current.get("step") != "started" or current.get("owner") != owner or not _valid_owed(owed)
+                or owed["owner"] != owner or owed["ordinal"] != current["reservation"]["used"]):
+            raise RecoveryRefused(_RECOVERY_REFUSED)
+        _atomic_slot_file(paths["intent"], json.dumps(dict(current, owed_answer=owed)).encode("utf-8"))
+        return
     if artifact == "owed_answer" or (isinstance(artifact, tuple) and artifact[:2] == ("state", "owe")):
         # A reply's redo record must precede the fallible primary read. These
         # state-only operations still live inside the single recovery I/O gate.
         try:
             live = _LIVE_STATES.get(ledger.resolve())
+            # A mirror survives read transients, never deletion of its authority.
+            paths["state"].stat()
             state = (dict(live["state"]) if artifact != "owed_answer" and live and live["state"] is not None
                      else _decode_evidence(_evidence_bytes(paths["state"])))
         except FileNotFoundError:
             if artifact == "owed_answer":
                 return False
-            raise
+            raise RecoveryUnknown(_RECOVERY_UNKNOWN) from None
         except (ValueError, UnicodeError) as exc:
             raise RecoveryRefused(_RECOVERY_REFUSED) from exc
         if not isinstance(state, dict):
@@ -205,7 +231,12 @@ def owned_by(artifact, ledger: Path, owner):
         if artifact == "owed_answer":
             return "owed_answer" in state
         intent, owed = artifact[2]
-        if (state.get("ledger_id") != intent["ledger_id"]
+        identity = state.get("ledger_id")
+        if (not _valid_owed(owed) or owed["owner"] != intent["owner"]
+                or not isinstance(identity, dict) or set(identity) != {"path_sha256", "record_id"}
+                or identity["path_sha256"] != hashlib.sha256(
+                    os.path.normcase(os.path.abspath(ledger)).encode("utf-8")).hexdigest()
+                or not _hex(identity["record_id"]) or identity != intent["ledger_id"]
                 or not _owner(state.get("owner")) or type(state.get("generation")) is not int
                 or state["generation"] < intent["generation"]):
             raise RecoveryRefused(_RECOVERY_REFUSED)
@@ -223,6 +254,12 @@ def owned_by(artifact, ledger: Path, owner):
                 raise RecoveryRefused(_RECOVERY_REFUSED)
         except FileNotFoundError:
             records[kind] = None
+        except RecoveryUnknown:
+            if kind == "intent":
+                # Only unreadable intent I/O permits the ledger fallback. It
+                # saves debt, grants no admission and leaves this read unknown.
+                _fallback_owed_answer(ledger, records.get("state"))
+            raise
         except (ValueError, UnicodeError) as exc:
             raise RecoveryRefused(_RECOVERY_REFUSED) from exc
 
@@ -262,6 +299,8 @@ def owned_by(artifact, ledger: Path, owner):
 
     state = records["state"]
     if state is None:
+        if records["intent"] is not None and records["intent"].get("step") == "started":
+            raise RecoveryUnknown(_RECOVERY_UNKNOWN)
         # After the documented operator step, the unchanged primary retains the
         # generation fence even though all recovery sidecars have been removed.
         state = dict(generation=value.get("generation", 0), mid_write=False)
@@ -274,11 +313,7 @@ def owned_by(artifact, ledger: Path, owner):
         raise RecoveryRefused(_RECOVERY_REFUSED)
     if "owed_answer" in state:
         owed = state["owed_answer"]
-        if ("owner" not in state or not isinstance(owed, dict)
-                or set(owed) != {"answer_event", "pre", "ordinal", "owner"}
-                or not _hex(owed["answer_event"]) or not _hex(owed["pre"])
-                or type(owed["ordinal"]) is not int or not 1 <= owed["ordinal"] <= MAX_QUESTIONS
-                or not _owner(owed["owner"])):
+        if "owner" not in state or not _valid_owed(owed):
             raise RecoveryRefused(_RECOVERY_REFUSED)
     # Older internal writers may publish a record without its id during the
     # guarded write. _finish_slots installs the id before declaring it complete.
@@ -315,7 +350,7 @@ def owned_by(artifact, ledger: Path, owner):
                           "reservation": dict, "backup": str, "generation": int, "absent": bool,
                           "restore_sha256": str, "boundary": dict, "channel": str, "reason": str,
                           "published": bool, "dispatch_event": str, "step": str}
-        if (set(intent) != intent_keys
+        if (set(intent) - {"owed_answer"} != intent_keys
                 or any(type(intent.get(key)) is not kind for key, kind in required_types.items())
                 or intent["version"] != 1
                 or intent.get("ledger") != os.path.normcase(os.path.abspath(ledger))
@@ -342,6 +377,11 @@ def owned_by(artifact, ledger: Path, owner):
                 or (intent["prior_owner"] is not None and not _owner(intent["prior_owner"]))
                 or intent.get("step") not in ("intent", "reserved", "publishing", "published", "starting",
                                               "restored", "cancelled", "started")):
+            raise RecoveryRefused(_RECOVERY_REFUSED)
+        if "owed_answer" in intent and (
+                intent["step"] != "started" or not _valid_owed(intent["owed_answer"])
+                or intent["owed_answer"]["owner"] != intent["owner"]
+                or intent["owed_answer"]["ordinal"] != intent["reservation"]["used"]):
             raise RecoveryRefused(_RECOVERY_REFUSED)
         if state.get("owner") == intent["owner"]:
             if (state["generation"] != intent["generation"]
@@ -548,7 +588,7 @@ def _open_slots(folder: Path, *, stop: bool = False) -> dict:
         return {"used": 0}
     except (RecoveryRefused, ValueError):
         return {"used": MAX_QUESTIONS}      # a ledger that cannot be read gives no further slot
-    except RecoveryAttemptFailed:
+    except (RecoveryAttemptFailed, OwedWriteFailed):
         raise
     except OSError as exc:
         raise RecoveryUnknown(f"{_RECOVERY_UNKNOWN}: {exc}") from exc
@@ -577,6 +617,51 @@ def _id(result) -> str:
 
 def _hex(value: str) -> bool:
     return isinstance(value, str) and len(value) == 64 and all(c in "0123456789abcdef" for c in value)
+
+
+def _valid_owed(owed) -> bool:
+    return (isinstance(owed, dict) and set(owed) == {"answer_event", "pre", "ordinal", "owner"}
+            and _hex(owed["answer_event"]) and _hex(owed["pre"])
+            and type(owed["ordinal"]) is int and 1 <= owed["ordinal"] <= MAX_QUESTIONS
+            and _owner(owed["owner"]))
+
+
+def _fallback_owed_answer(path: Path, state) -> None:
+    """Preserve a recorded receipt only when the intent cannot be read.
+
+    The owner preallocates the dispatch id. Match that exact dispatch and receipt
+    in the attributed ledger; never guess from the latest answer. Uncertainty
+    leaves all evidence in place and the original intent read still fails.
+    """
+    from g6.harness import session_frame
+    from g6.harness.workflow.typed_writer import event_id
+
+    if (not isinstance(state, dict) or state.get("start_outcome") != "started"
+            or not _owner(state.get("owner")) or state.get("owed_answer")):
+        return
+    boundary = _START_BOUNDARIES.get(path)
+    if boundary is None:
+        frame = session_frame.current()
+        boundary = frame.boundary if frame is not None else None
+    if boundary is None or not getattr(boundary, "run", ""):
+        return
+    try:
+        sent = event_id(boundary.run, "question_dispatched", state["owner"]["request_id"])
+        rows = list(boundary.record.events(task=boundary.task))
+        dispatches = [e for e in rows if e.kind == "question_dispatched" and e.event_id == sent
+                      and e.data.get("status") == "sent" and e.data.get("channel") == "scripted"]
+        replies = [e for e in rows if e.kind == "question_received" and e.data.get("dispatch_event") == sent
+                   and e.data.get("result") == "answered" and _hex(e.data.get("answer_sha256"))]
+        if len(dispatches) != 1 or len(replies) != 1:
+            return
+        data = dispatches[0].data
+        owed = dict(answer_event=replies[0].event_id, pre=data.get("pre_checkpoint_sha256"),
+                    ordinal=data.get("ordinal"), owner=state["owner"])
+        if _valid_owed(owed):
+            with recovery_lock():
+                owned_by(("state", "owe", (state, owed)), path, state["owner"])
+    except (OSError, ValueError, AttributeError, KeyError):
+        return  # A fallback cannot replace the original retryable read failure.
 
 
 def _atomic_slot_file(path: Path, data: bytes) -> None:
@@ -694,6 +779,8 @@ def _recover_start(path: Path) -> str | None:
         return _recover_start_owned(path)
     except RecoveryRefused:
         return _RECOVERY_REFUSED
+    except OwedWriteFailed:
+        raise
     except OSError as exc:
         raise RecoveryUnknown(f"{_RECOVERY_UNKNOWN}: {exc}") from exc
 
@@ -709,6 +796,16 @@ def _recover_start_owned(path: Path) -> str | None:
     if intent is None:
         _START_BOUNDARIES.pop(path, None)
         return
+    if intent.get("owed_answer"):
+        # Never consume write-ahead evidence before the only durable redo record
+        # has been published. A failed copy is Q4, outside the T9 retry bound.
+        try:
+            if _slot_state(path).get("owed_answer") != intent["owed_answer"]:
+                owned_by(("state", "owe", (intent, intent["owed_answer"])), path, intent["owner"])
+        except RecoveryRefused:
+            raise
+        except OSError as exc:
+            raise OwedWriteFailed(_RECOVERY_UNKNOWN) from exc
     if intent["step"] not in ("started", "cancelled"):
         if intent["step"] != "restored":
             _restore_start(path, intent)
@@ -1166,6 +1263,15 @@ def _dispatch(boundary, folder, question: str, *, candidate_event: str, pre_chec
         with _MOUNT_LOCK:
             if received and answer_sha256:
                 owed = dict(answer_event=received, pre=pre_checkpoint_sha256, ordinal=ordinal, owner=intent["owner"])
+                try:
+                    owned_by(("intent", "owe", (intent, owed)), slot_path, intent["owner"])
+                except RecoveryRefused:
+                    raise
+                except OSError:
+                    # If the write-ahead carrier itself has one transient, the
+                    # live receipt can still make the original durable redo.
+                    owned_by(("state", "owe", (intent, owed)), slot_path, intent["owner"])
+                    raise
                 owned_by(("state", "owe", (intent, owed)), slot_path, intent["owner"])
                 merge_owed_answer(folder)
             elif _recover_start(slot_path) == _RECOVERY_REFUSED:

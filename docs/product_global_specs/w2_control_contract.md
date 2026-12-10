@@ -362,10 +362,16 @@ the `cap_refused` audit. BaseException retains its propagation and commit-bounda
 
 The worker records `question_received` before terminal cleanup, then durably records `owed_answer` in the existing
 single owned `question_slots.json.state` recovery record before reading the primary to merge the checkpoint.
+Its retained start intent carries the answer payload before that owed-record write. Replay consumes the intent
+only after the owed record is durable; a transient copy failure retains the intent and is uncounted (Q4).
+A missing live `.state` is unknown and is never recreated from the in-memory mirror. An unreadable intent may
+fall back to its exact dispatched/received ledger events to preserve debt, without authorizing cleanup or spend.
 There is no new sidecar. `merge_owed_answer` retries idempotently, restoring a newer failed reservation first,
 preserving a newer pending answer, and removing the owed field only after successful publication. Recovery rewrites
 carry the field forward. Every path clearing `cleanup_error` first merges the owed answer, before the next review's
 checkpoint read or decision staging. Staging carries `cleanup_error` forward rather than dropping it.
+A refused gate attempts to repay an owed answer while retaining refusal and spend. Before removing recovery
+sidecars, the operator must preserve every owed answer by merging it into the primary or keeping its debt record.
 
 A gate preserves the exact review `text` and `note`, including ALREADY_ENDED, ALREADY_READ and NOTHING_CHANGED.
 `Step.gate` carries its separate explanation; the hook appends it after the report. MCP exposes the additive

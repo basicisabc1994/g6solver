@@ -968,8 +968,6 @@ def _question_recovery_check(session: Path) -> str:
             except OSError:
                 recovering = True
                 raise
-            if state.get("status") == RECOVERY_REFUSED and held["present"]:
-                return _transition(StopState.REFUSED, "evidence_present").code
             if held["primary_error"]:
                 raise OSError("unreadable question primary")
             # T6/T17: repay the checkpoint before any clearing or review read.
@@ -978,11 +976,18 @@ def _question_recovery_check(session: Path) -> str:
                 question_transport.merge_owed_answer(session)
                 held = question_transport.owned_by("inventory", path, None)
                 recovering = False
+            if state.get("status") == RECOVERY_REFUSED and held["present"]:
+                # Repay debt before an operator can remove reconciled sidecars.
+                # Refusal and its consumed decision remain sticky (F2).
+                return _transition(StopState.REFUSED, "evidence_present").code
             if held["intent"] is not None or held["marker"] is not None or held["state"]["mid_write"]:
                 recovering = True
                 question_transport._open_slots(session, stop=True)
                 if question_transport._blocked_recovery(path):
                     raise question_transport.RecoveryUnknown(RECOVERY_UNKNOWN)
+                # Start replay can have copied a write-ahead answer into .state.
+                # Merge before clearing cleanup_error or reading the checkpoint.
+                question_transport.merge_owed_answer(session)
                 recovering = False
         if (state.get("status") in (RECOVERY_REFUSED, RECOVERY_UNKNOWN)
                 or state.get("recovery_failures") or state.get("cleanup_error")):
@@ -998,7 +1003,8 @@ def _question_recovery_check(session: Path) -> str:
                 raise OSError("Stop recovery state was not stored")
         return ""
     except Exception as exc:  # noqa: BLE001 - the shared table owns every failure class
-        return _recovery_code(session, exc, owned=recovering)
+        return _recovery_code(session, exc, owned=recovering and not isinstance(
+            exc, question_transport.OwedWriteFailed))
 
 
 def gate(session: Path) -> str:
