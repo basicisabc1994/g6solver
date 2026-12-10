@@ -84,6 +84,10 @@ class RecoveryUnknown(OSError):
     """A retryable failure; no new dispatch or Stop allowance is authorized."""
 
 
+class RecoveryAttemptFailed(RecoveryUnknown):
+    """A locked cleanup attempt failed before a new reservation; count its retry."""
+
+
 class EvidenceCap(RecoveryRefused):
     """Evidence exceeds a pre-decode resource bound."""
 
@@ -176,6 +180,32 @@ def owned_by(artifact, ledger: Path, owner):
     paths = {kind: ledger.with_name(ledger.name + suffix) for kind, suffix in
              (("state", ".state"), ("backup", ".restore"),
               ("marker", ".restore.state"), ("intent", ".intent"))}
+    if artifact == "owed_answer" or (isinstance(artifact, tuple) and artifact[:2] == ("state", "owe")):
+        # A reply's redo record must precede the fallible primary read. These
+        # state-only operations still live inside the single recovery I/O gate.
+        try:
+            state = _decode_evidence(_evidence_bytes(paths["state"]))
+        except FileNotFoundError:
+            if artifact == "owed_answer":
+                return False
+            raise
+        except (ValueError, UnicodeError) as exc:
+            raise RecoveryRefused(_RECOVERY_REFUSED) from exc
+        if not isinstance(state, dict):
+            raise RecoveryRefused(_RECOVERY_REFUSED)
+        if artifact == "owed_answer":
+            return "owed_answer" in state
+        intent, owed = artifact[2]
+        if (state.get("ledger_id") != intent["ledger_id"]
+                or not _owner(state.get("owner")) or type(state.get("generation")) is not int
+                or state["generation"] < intent["generation"]):
+            raise RecoveryRefused(_RECOVERY_REFUSED)
+        existing = state.get("owed_answer")
+        if existing and existing["ordinal"] > owed["ordinal"]:
+            return  # A delayed older reply cannot displace a newer owed checkpoint.
+        state["owed_answer"] = owed
+        _atomic_slot_file(paths["state"], json.dumps(state).encode("utf-8"))
+        return
     records = {}
     for kind, path in paths.items():
         try:
@@ -498,12 +528,19 @@ def _open_slots(folder: Path, *, stop: bool = False) -> dict:
                     # backup-before-marker-removal cuts. All were admitted together.
                     _discard_slots_backup(path)
             else:
-                _discard_slots_backup(path)  # Preserve the historical empty-cleanup boundary.
+                try:
+                    _discard_slots_backup(path)  # Preserve the historical empty-cleanup boundary.
+                except RecoveryRefused:
+                    raise
+                except OSError as exc:
+                    raise RecoveryAttemptFailed(f"{_RECOVERY_UNKNOWN}: {exc}") from exc
             return _read_slots_or_cap(path, transient=stop)
     except FileNotFoundError:
         return {"used": 0}
     except (RecoveryRefused, ValueError):
         return {"used": MAX_QUESTIONS}      # a ledger that cannot be read gives no further slot
+    except RecoveryAttemptFailed:
+        raise
     except OSError as exc:
         raise RecoveryUnknown(f"{_RECOVERY_UNKNOWN}: {exc}") from exc
 
@@ -824,34 +861,9 @@ def _restore_slots(path: Path, previous: bytes | None) -> None:
 
 def has_owed_answer(folder: Path) -> bool:
     """A cheap trigger only; the merge admits the whole evidence set before use."""
-    try:
-        state = _decode_evidence(_evidence_bytes(Path(folder) / (SLOTS + ".state")))
-    except FileNotFoundError:
+    if not (Path(folder) / (SLOTS + ".state")).exists():
         return False
-    except (ValueError, UnicodeError) as exc:
-        raise RecoveryRefused(_RECOVERY_REFUSED) from exc
-    if not isinstance(state, dict):
-        raise RecoveryRefused(_RECOVERY_REFUSED)
-    return "owed_answer" in state
-
-
-def _remember_owed_answer(path: Path, intent: dict, received: str, pre: str, ordinal: int) -> None:
-    """Write the reply's redo field before any fallible primary read or cleanup.
-
-    The mount lock serializes this patch with reservations. Read just the existing
-    recovery record here: inventory reads the primary and may be the failing step.
-    """
-    target = path.with_name(path.name + ".state")
-    state = _decode_evidence(_evidence_bytes(target))
-    if (not isinstance(state, dict) or state.get("ledger_id") != intent["ledger_id"]
-            or not _owner(state.get("owner")) or type(state.get("generation")) is not int
-            or state["generation"] < intent["generation"]):
-        raise RecoveryRefused(_RECOVERY_REFUSED)
-    existing = state.get("owed_answer")
-    if existing and existing["ordinal"] > ordinal:
-        return  # A delayed older reply cannot displace a newer owed checkpoint.
-    state["owed_answer"] = dict(answer_event=received, pre=pre, ordinal=ordinal, owner=intent["owner"])
-    _atomic_slot_file(target, json.dumps(state).encode("utf-8"))
+    return owned_by("owed_answer", Path(folder) / SLOTS, None)
 
 
 def merge_owed_answer(folder: Path) -> None:
@@ -899,7 +911,7 @@ def merge_owed_answer(folder: Path) -> None:
         if state.get("owed_answer") == owed:
             state.pop("owed_answer")
             # This is a patch of the existing record, never a second sidecar.
-            _atomic_slot_file(path.with_name(path.name + ".state"), json.dumps(state).encode("utf-8"))
+            owned_by(("state", "write", state), path, state.get("owner"))
 
 
 def _plain_reply(found) -> Reply:
@@ -1128,7 +1140,8 @@ def _dispatch(boundary, folder, question: str, *, candidate_event: str, pre_chec
         # recorded its reply, and must merge into the newest admitted primary.
         with _MOUNT_LOCK:
             if received and answer_sha256:
-                _remember_owed_answer(slot_path, intent, received, pre_checkpoint_sha256, ordinal)
+                owed = dict(answer_event=received, pre=pre_checkpoint_sha256, ordinal=ordinal, owner=intent["owner"])
+                owned_by(("state", "owe", (intent, owed)), slot_path, intent["owner"])
                 merge_owed_answer(folder)
             elif _recover_start(slot_path) == _RECOVERY_REFUSED:
                 raise RecoveryRefused(_RECOVERY_REFUSED)

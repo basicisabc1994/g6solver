@@ -85,7 +85,14 @@ from g6.harness import verification_search as vs
 from g6.harness.patch_review import _loaded_elsewhere, review_patch
 from g6.workforce import repo_tests
 from g6.workspace._coordination import Coordination
-from g6.workspace._envelope import WorkspaceRefused
+from g6.workspace._envelope import WorkspaceRefused as _WorkspaceRefused
+
+
+class WorkspaceRefused(_WorkspaceRefused):
+    """Loop callers may supply a reason alone; native workspace refusals also pass through."""
+
+    def __init__(self, code: str, reason: str | None = None, **details):
+        super().__init__(code, code if reason is None else reason, **details)
 
 HARNESS = Path(__file__).with_name("data") / "completion_harness.json"
 #: The parts of the loop harness training can add to: never the sets, the scoring, the reply forms or the stop rule.
@@ -1751,7 +1758,7 @@ def _write_row(session: Path, state: dict) -> None:
         del state["row_due"]
         state.pop("row", None)
         state_path(*OWING, session.name).unlink(missing_ok=True)
-    except (OSError, ValueError, WorkspaceRefused) as exc:
+    except (OSError, ValueError, _WorkspaceRefused) as exc:
         state["row"] = f"{type(exc).__name__}: {exc}"[:300]
 
 
@@ -1918,12 +1925,19 @@ def prepare(repo: str | Path, task: str, base: str, session: str | Path, *, scou
             _SOURCE_STATE.reset(token)
 
 
+@contextmanager
 def _held(session: Path) -> Any:
     """One step of a session at a time. The lock is the operating system's, so it dies with its process, and a hook that is
     killed leaves no session stuck. A call that cannot take it at once is refused (``WorkspaceRefused``): it does not wait
     its turn, as the step it found has not reached the agent yet, and a tree the agent never had the chance to touch would
     read as a finding it rejected."""
-    return Coordination(session / ".step").mutex(wait=0)
+    from g6.harness import control
+
+    if control._HELD.get() == Path(session):
+        yield  # A Python Stop observer can already hold this thread's session lock.
+        return
+    with Coordination(session / ".step").mutex(wait=0), control.held(session):
+        yield
 
 
 def settle() -> None:
@@ -1942,7 +1956,7 @@ def settle() -> None:
                     continue
                 _write_row(run, state)
                 _save(run, state)
-        except (WorkspaceRefused, OSError, ValueError):
+        except (_WorkspaceRefused, OSError, ValueError):
             continue
         if "row_due" in state:
             return
@@ -1976,12 +1990,12 @@ def advance(repo: str | Path, task: str, base: str, session: str | Path, *, scou
             with control.stopping(session, said):
                 try:
                     step = _advance(repo, task, base, session, scout, critic, said, answered, agent)
-                except WorkspaceRefused:
+                except _WorkspaceRefused:
                     raise
                 except Exception as exc:  # noqa: BLE001 - review errors use the same Stop classification
                     return control._recovery_step(session, Step(STOP), exc, review=True)
                 return control.stop_or_ask(session, step)
-    except WorkspaceRefused:
+    except _WorkspaceRefused:
         return Step(WAIT, ALREADY_RUNNING, control._transition(control.StopState.CLEAR, "workspace_busy").code)
     except Exception as exc:  # noqa: BLE001 - no unexpected failure may escape a Stop hook
         code = control._stop_error(exc, unlocked=True)

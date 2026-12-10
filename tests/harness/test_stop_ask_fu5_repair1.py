@@ -193,6 +193,28 @@ def test_T9_only_owned_recovery_faults_exhaust(tmp_path, attributed_sink, monkey
     unspent(tmp_path, rows)
 
 
+def test_T9_inventory_admission_failure_exhausts_without_spending(tmp_path, attributed_sink, monkeypatch):
+    """A locked inventory that never admits evidence must end with a refusal."""
+    ordinary(tmp_path, monkeypatch)
+    real = qt.owned_by
+
+    def unread(action, *args):
+        if action == "inventory":
+            raise OSError("inventory unavailable")
+        return real(action, *args)
+
+    with monkeypatch.context() as cut:
+        cut.setattr(qt, "owned_by", unread)
+        codes = [run(tmp_path).code for _ in range(4)]
+    assert codes == [control.RECOVERY_UNKNOWN, control.RECOVERY_UNKNOWN,
+                     control.RECOVERY_REFUSED, control.RECOVERY_REFUSED]
+    assert control._load(tmp_path)["recovery_failures"] == 3
+    assert not any(p.name.startswith(qt.SLOTS) for p in tmp_path.iterdir())
+    unspent(tmp_path, attributed_sink[1])
+    assert_step(run(tmp_path), report="report")
+    assert control._load(tmp_path)["recovery_failures"] == 0
+
+
 def test_T10_review_exception_is_ephemeral(tmp_path, attributed_sink, monkeypatch):
     ordinary(tmp_path, monkeypatch)
 

@@ -91,6 +91,9 @@ def _store(session, payload, *, name=STATE) -> bool:
 
         _atomic_slot_file(session / name, payload)
         return True
+    if name == STATE:
+        payload = dict(payload)
+        payload.setdefault("recovery_failures", 0)
     return _save(session, payload, **({"_name": name} if name != STATE else {}))
 #: Python-only seams. ``admission(signal)``: the host's loaded ``signal_admission.Admission`` for a class, or None.
 #: Nothing shipped supplies one, so nothing is admitted. ``base_runner``: the one confined base run of a diagnosis.
@@ -585,7 +588,8 @@ class Transition:
 
 _ALL = frozenset(StopState)
 _RETRYABLE = _ALL - {StopState.REFUSED, StopState.CORRUPT}
-# The approved table. Dynamic targets (prior, recovered, gate, MAX) are resolved
+# The approved table, with the lead's bounded-admission correction to T9.
+# Dynamic targets (prior, recovered, gate, MAX) are resolved
 # using persisted state and owned evidence at the named transition's site.
 TRANSITIONS = {
     "T1": Transition(_ALL, "unlocked_error", "prior", "stop_step_error"),
@@ -829,7 +833,7 @@ def _finish_decision(session: Path, state: dict, boundary, status: str, *, conti
 
 
 def _recovery_failure(session: Path, *, error, owned=False) -> str:
-    """Record T7/T8/T9; only a fault inside admitted owned recovery counts."""
+    """Record T7/T8/T9; locked admission and recovery attempts have a bound."""
     try:
         state = _load(session)
     except Exception as exc:  # noqa: BLE001 - never replace unread or unrelated state with defaults
@@ -856,11 +860,10 @@ def _recovery_failure(session: Path, *, error, owned=False) -> str:
         # T17 cannot revoke a committed decision, even when its cleanup fails.
         state["cleanup_error"] = code
     else:
-        state["status"] = code
+        state["status"] = RECOVERY_REFUSED if code == RECOVERY_REFUSED else RECOVERY_UNKNOWN
         if code == RECOVERY_REFUSED:
             state.update(pending=False, decision_event="")
-    if row.failure_delta:
-        state["recovery_failures"] = failures
+    state["recovery_failures"] = failures
     if not _store(session, state):
         return _stop_error(OSError("Stop retry state was not stored"))
     return code
@@ -868,6 +871,8 @@ def _recovery_failure(session: Path, *, error, owned=False) -> str:
 
 def _recovery_code(session: Path, error, *, review=False, owned=False) -> str:
     """Apply the table, persisting only recovery I/O and definitive evidence."""
+    from g6.harness.question_transport import RecoveryAttemptFailed
+
     stop = _STOP.get()
     if not review and stop is not None and stop[0] == Path(session):
         stop[2]["stop_error"] = True  # Do not expire/publish a failed step's pending decision.
@@ -875,7 +880,7 @@ def _recovery_code(session: Path, error, *, review=False, owned=False) -> str:
     if isinstance(error, StopStateUnreadable):
         return _unreadable_stop_state(Path(session))
     if code in (RECOVERY_UNKNOWN, RECOVERY_REFUSED):
-        return _recovery_failure(Path(session), error=error, owned=owned)
+        return _recovery_failure(Path(session), error=error, owned=owned or isinstance(error, RecoveryAttemptFailed))
     return code
 
 
@@ -951,7 +956,11 @@ def _question_recovery_check(session: Path) -> str:
             _transition(StopState.CLEANUP_OWED, "cleanup_retry")
         path = session / question_transport.SLOTS
         with question_transport.recovery_lock():
+            # T9 includes an inventory attempt that fails before it can admit
+            # evidence. Busy locks and a returned primary_error stay at T8.
+            recovering = True
             held = question_transport.owned_by("inventory", path, None)
+            recovering = False
             if state.get("status") == RECOVERY_REFUSED and held["present"]:
                 return _transition(StopState.REFUSED, "evidence_present").code
             if held["primary_error"]:
@@ -960,8 +969,8 @@ def _question_recovery_check(session: Path) -> str:
             if held["state"].get("owed_answer"):
                 recovering = True
                 question_transport.merge_owed_answer(session)
-                recovering = False
                 held = question_transport.owned_by("inventory", path, None)
+                recovering = False
             if held["intent"] is not None or held["marker"] is not None or held["state"]["mid_write"]:
                 recovering = True
                 question_transport._open_slots(session, stop=True)
@@ -970,10 +979,11 @@ def _question_recovery_check(session: Path) -> str:
                 recovering = False
         if (state.get("status") in (RECOVERY_REFUSED, RECOVERY_UNKNOWN)
                 or state.get("recovery_failures") or state.get("cleanup_error")):
-            row = (_transition(StopState.REFUSED, "operator_reconciled")
-                   if state.get("status") == RECOVERY_REFUSED else
-                   _transition(StopState.CLEANUP_OWED if state.get("cleanup_error") else StopState.UNKNOWN, "recovered"))
-            state.update(status=row.write, pending=False, recovery_failures=0)
+            if state.get("status") == RECOVERY_REFUSED:
+                _transition(StopState.REFUSED, "operator_reconciled")
+            else:
+                _transition(StopState.CLEANUP_OWED if state.get("cleanup_error") else StopState.UNKNOWN, "recovered")
+            state.update(status="reconciled", pending=False, recovery_failures=0)
             state.pop("cleanup_error", None)
             if not _store(session, state):
                 raise OSError("Stop recovery state was not stored")

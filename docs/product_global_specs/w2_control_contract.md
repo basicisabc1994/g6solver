@@ -336,10 +336,22 @@ including exact-byte rollback, and requires the session lock; an unlocked call r
 Before that lock, an exception writes nothing, returns the nonsticky `stop_step_error` with a retry note,
 and the next Stop retries; workspace contention returns WAIT. The state read belongs to the locked gate.
 
-Transient recovery I/O or a busy recovery lock returns `question_recovery_unknown`. Only faults while replaying
-admitted open owned recovery evidence increment `recovery_failures`, with a limit of three. Busy locks, unread
-primaries and pre-commit I/O do not increment it. Only definitive admission/schema refusal, definitively corrupt
-Stop state or exhaustion of those owned retries returns sticky `question_recovery_refused` with the operator step.
+Transient recovery I/O or a busy recovery lock returns `question_recovery_unknown`. T9 counts locked gate inventory
+attempts that fail before admitting evidence, failures replaying admitted open owned evidence, and failures of
+the locked empty cleanup before a new reservation. The third counted failure returns `question_recovery_refused`;
+while that fault persists every later Stop also refuses. Busy locks, a returned unread primary and pre-commit
+reservation/decision I/O do not increment the count. Every written Stop record retains `recovery_failures` (zero
+when none). Only definitive admission/schema refusal, definitively corrupt Stop state or exhaustion of these
+bounded retries returns sticky `question_recovery_refused` with the operator step.
+
+| Transition | Fault site | Recovery failure count |
+|---|---|---|
+| T1/T2 | Before the session lock / workspace contention | No write |
+| T3 | Unread Stop state | Separate capped read-retry record; original bytes unchanged |
+| T8 | Busy recovery lock, returned primary_error, other transient outside an attempted recovery | Unchanged |
+| T9 | Locked gate inventory admission, owned evidence replay, or empty cleanup before reservation | Increment once per failed Stop, refuse at three |
+| T15 | Unconfirmed reservation/decision and its rollback | Unchanged; definitive RecoveryRefused still refuses |
+
 The unchanged primary retains its generation. A continuation requires a stored decision receipt and native ledger
 readback; a missing receipt restores the staged counters and returns unknown with no spend. Every bookkeeping
 exception after commitment preserves CONTINUE and retries only cleanup. Unrelated review errors return the
