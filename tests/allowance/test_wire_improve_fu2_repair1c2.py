@@ -32,6 +32,9 @@ def isolated(tmp_path, monkeypatch, isolated_claude_config_dir, isolated_codex_h
     monkeypatch.setattr(doctor, "_confined_git", lambda: None)
 
 
+# LEAD NOTE 2026-12-11 (wimpfu2 outcome map): the home as it was just before the real crash.
+_PRE_CRASH = {}
+
 CHILD = r'''
 import os
 from pathlib import Path
@@ -75,6 +78,7 @@ def crash_staging(operation):
     if operation == "remove":
         result, output = command("setup", "--statusline")
         assert result == 0 and "now wraps" in output
+    _PRE_CRASH["home"] = tree(home)
     child = subprocess.run([sys.executable, "-X", "utf8", "-c", CHILD],
                            env={**os.environ, "CRASH_OPERATION": "--remove-statusline" if operation == "remove"
                                 else "--statusline"}, capture_output=True, text=True, timeout=40)
@@ -101,7 +105,13 @@ def test_doctor_completes_crash_and_only_retires_own_transaction(operation):
     assert check["status"] == "ok", check
     assert not journal.exists(), "successful doctor recovery must retire the interrupted transaction"
     assert not record.exists() and not backup.exists() and not staging.exists()
-    assert tree(home) == {name: data for name, data in before_home.items() if name not in retired}
+    # LEAD NOTE 2026-12-11 (wimpfu2 outcome map): a dead install whose settings were never replaced
+    # ends, after any recovery, at the byte-exact pre-install home (never a mix that keeps its
+    # allowance or generation writes). Only this end-state check is restated; every other assert stays.
+    if operation == "install":
+        assert tree(home) == _PRE_CRASH["home"], "doctor recovery after a dead install must restore the pre-install home"
+    else:
+        assert tree(home) == {name: data for name, data in before_home.items() if name not in retired}
     assert tree(target.parent) == {**before_config, "settings.json": restored}
     if operation == "install":
         assert tree(target.parent) == before_config

@@ -32,6 +32,9 @@ def isolated(tmp_path, monkeypatch, isolated_claude_config_dir, isolated_codex_h
     monkeypatch.setattr(doctor, "_confined_git", lambda: None)
 
 
+# LEAD NOTE 2026-12-11 (wimpfu2 outcome map): the home as it was just before the real crash.
+_PRE_CRASH = {}
+
 CHILD = r'''
 import os
 from pathlib import Path
@@ -73,6 +76,7 @@ def crash_staging(operation):
     if operation == "remove":
         result, output = command("setup", "--statusline")
         assert result == 0 and "now wraps" in output
+    _PRE_CRASH["home"] = tree(home)
     child = subprocess.run([sys.executable, "-X", "utf8", "-c", CHILD],
                            env={**os.environ, "CRASH_OPERATION": "--remove-statusline" if operation == "remove"
                                 else "--statusline"}, capture_output=True, text=True, timeout=40)
@@ -148,9 +152,80 @@ def test_success_after_crash_only_retires_own_transaction(operation, action):
         assert setup.recover_statusline(messages.append), messages
     else:
         assert setup.remove_statusline(messages.append) == 0, messages
-    assert tree(home) == {name: data for name, data in before.items() if name not in retired}
+    # LEAD NOTE 2026-12-11 (wimpfu2 outcome map): a dead install whose settings were never replaced
+    # ends, after any recovery, at the byte-exact pre-install home (never a mix that keeps its
+    # allowance or generation writes). Only this end-state check is restated; every other assert stays.
+    if operation == "install":
+        assert tree(home) == _PRE_CRASH["home"], "recovery after a dead install must restore the pre-install home"
+    else:
+        assert tree(home) == {name: data for name, data in before.items() if name not in retired}
     assert json.loads(target.read_bytes()) == json.loads(original)
     assert list(tree(target.parent)) == ["settings.json"]
     if operation == "install":
         assert target.read_bytes() == original
     assert not list((home / "tmp" / "statusline").glob(".g6-settings-*"))
+
+
+# LEAD NOTE 2026-12-11 (wimpfu2 outcome map): the roll-forward branch. When a dead install had already
+# replaced settings.json, recovery completes it: one whole, consistent installed state, never a mix.
+CHILD_AFTER_SETTINGS = r'''
+import os
+from pathlib import Path
+from g6 import cli
+from g6.cli import setup
+setup.STEPS = ()
+target = setup._claude_settings()
+replace = os.replace
+def crash(source, destination):
+    result = replace(source, destination)
+    if Path(destination) == target:
+        os._exit(77)
+    return result
+os.replace = crash
+cli.main(['setup', '--statusline'])
+'''
+
+
+@pytest.mark.parametrize("action", ["recover", "doctor"])
+def test_crash_after_settings_replace_rolls_forward_to_a_complete_install(action):
+    target = setup._claude_settings()
+    original = b'{"statusLine":{"type":"command","command":"echo original"},"theme":"dark"}'
+    target.write_bytes(original)
+    home = Path(os.environ["G6_HOME"])
+    (home / "keep.bin").write_bytes(b"unrelated state\x00\xff")
+    child = subprocess.run([sys.executable, "-X", "utf8", "-c", CHILD_AFTER_SETTINGS],
+                           env=dict(os.environ), capture_output=True, text=True, timeout=40)
+    assert child.returncode == 77, child.stdout + child.stderr
+    installed = target.read_bytes()
+    assert json.loads(installed)["statusLine"] != json.loads(original)["statusLine"], "settings were replaced"
+    record, _ = setup._statusline_record(target)
+    _, journal = setup._statusline_files(target)
+    assert journal.exists(), "real process death must leave the install journal"
+    if action == "recover":
+        messages = []
+        assert setup.recover_statusline(messages.append), messages
+    else:
+        _, output = command("doctor", "--json")
+        check = next(check for check in json.loads(output)["checks"] if check["name"] == "status line")
+        assert check["status"] == "ok", check
+    # One whole completed install, the same as an uninterrupted one: the installed settings stay, the
+    # receipt records them, the install's allowance and generation writes are kept, no staging remains.
+    assert target.read_bytes() == installed
+    assert record.exists()
+    assert json.loads(record.read_bytes())["installed"] == json.loads(installed)["statusLine"]
+    assert (home / "allowances" / "settings.json").is_file()
+    assert record.with_suffix(".generation").is_file()
+    assert (home / "keep.bin").read_bytes() == b"unrelated state\x00\xff"
+    assert not list((home / "tmp" / "statusline").glob(".g6-settings-*"))
+    state = json.loads(journal.read_bytes())["state"] if journal.exists() else None
+    rolled = tree(home)
+    result, output = command("setup", "--statusline")
+    assert result == 0 and "already installed" in output, output
+    assert tree(home) == rolled and target.read_bytes() == installed, "a completed install stays as it is"
+    assert setup.remove_statusline([].append) == 0
+    assert json.loads(target.read_bytes()) == json.loads(original)
+    result, output = command("setup", "--statusline")
+    assert result == 0 and "now wraps" in output, output
+    assert set(tree(home)) == set(rolled), "the completed install has exactly an uninterrupted install's files"
+    assert (json.loads(journal.read_bytes())["state"] if journal.exists() else None) == state
+    assert json.loads(target.read_bytes()) == json.loads(installed)
