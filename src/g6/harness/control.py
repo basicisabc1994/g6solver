@@ -22,6 +22,7 @@ import ast
 import hashlib
 import json
 import os
+import sys
 import time
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -39,6 +40,7 @@ MAX_CLAIMS = 12
 MAX_HYPOTHESES = 3
 DISCRIMINATOR_S = 30
 STATE = "control.json"
+READ_RETRY = STATE + ".read-retry"
 MAX_RECOVERY_FAILURES = 3
 RECOVERY_REFUSED = "question_recovery_refused"
 RECOVERY_UNKNOWN = "question_recovery_unknown"
@@ -290,11 +292,13 @@ def stopping(session, said: str):
     """A Stop step: its session folder and the agent's closing words, for the review this step runs."""
     owner = {}
     token = _STOP.set((Path(session), said if isinstance(said, str) else "", owner))
+    completed = False
     try:
         yield
+        completed = True
     finally:
         try:
-            state = _load(Path(session))
+            state = _load(Path(session)) if completed else {}
             if state.get("pending") is True and state.get("review_event") == owner.get("review_event"):
                 _finish_decision(Path(session), state, owner.get("boundary"), "expired")
         except Exception:  # noqa: BLE001 - an observer never replaces the step's exception
@@ -511,29 +515,64 @@ def _fingerprints(frame, assessment: dict, receipts: list[str], confidence_event
 
 # --- stop or ask ------------------------------------------------------------------------------------------------------
 
+class StopStateUnreadable(OSError):
+    """The spent counters could not be read; never replace them with defaults."""
+
+
 def _load(session: Path) -> dict:
+    from g6.harness.question_transport import EvidenceCap, _decode_evidence, _evidence_bytes
+
     try:
         (Path(session) / (STATE + ".pending.tmp")).unlink(missing_ok=True)
     except OSError:
         pass  # Cleanup must never hide the durable state or reset its spent count.
     try:
-        from g6.core.decoder_limits import json_value
-
         # A process may have died before publishing its temporary file. It is
         # never authority and cannot replace the last complete Stop state.
-        held = json_value((Path(session) / STATE).read_bytes())
-        if not isinstance(held, dict):
+        held = _decode_evidence(_evidence_bytes(Path(session) / STATE))
+        if (not isinstance(held, dict)
+                or ("used" in held and (type(held["used"]) is not int or held["used"] < 0))
+                or ("pending" in held and type(held["pending"]) is not bool)
+                or ("status" in held and not isinstance(held["status"], str))):
             raise ValueError("invalid Stop state")
+        try:
+            (Path(session) / READ_RETRY).unlink(missing_ok=True)
+        except OSError:
+            pass
         return held
     except FileNotFoundError:
         return {}
-    except (ValueError, RecursionError, MemoryError):
+    except (ValueError, RecursionError, MemoryError, EvidenceCap):
         return dict(used=control_data.MAX_EXTRA_CONTINUATIONS, pending=False,
-                    status=RECOVERY_REFUSED, recovery_failures=MAX_RECOVERY_FAILURES)
+                    status=RECOVERY_REFUSED, recovery_failures=MAX_RECOVERY_FAILURES, corrupt=True)
+    except OSError as exc:
+        raise StopStateUnreadable(RECOVERY_UNKNOWN) from exc
 
 
-def _save(session: Path, state: dict) -> bool:
-    temporary = Path(session) / (STATE + ".pending.tmp")
+def _unreadable_stop_state(session: Path) -> str:
+    """Bound retry accounting separately; unread counters never authorize a write.
+
+    Exhaustion cannot establish corruption. Continue withholding authorization
+    until a later Stop can read the original state, preserving every spent slot.
+    """
+    from g6.harness.question_transport import _decode_evidence, _evidence_bytes
+
+    try:
+        try:
+            held = _decode_evidence(_evidence_bytes(session / READ_RETRY))
+            failures = held.get("recovery_failures", MAX_RECOVERY_FAILURES)
+            if type(failures) is not int or failures < 0:
+                failures = MAX_RECOVERY_FAILURES
+        except FileNotFoundError:
+            failures = 0
+        _save(session, {"recovery_failures": min(failures + 1, MAX_RECOVERY_FAILURES)}, _name=READ_RETRY)
+    except Exception:  # noqa: BLE001 - diagnostics cannot authorize overwriting unread counters
+        pass
+    return RECOVERY_UNKNOWN
+
+
+def _save(session: Path, state: dict, *, _name=STATE) -> bool:
+    temporary = Path(session) / (_name + ".pending.tmp")
     try:
         Path(session).mkdir(parents=True, exist_ok=True, mode=0o700)
         data = json.dumps(state, sort_keys=True).encode("utf-8")
@@ -542,7 +581,7 @@ def _save(session: Path, state: dict) -> bool:
                 raise OSError("short Stop state write")
             stream.flush()
             os.fsync(stream.fileno())
-        os.replace(temporary, Path(session) / STATE)
+        os.replace(temporary, Path(session) / _name)
         try:
             fd = os.open(Path(session), os.O_RDONLY)
             try:
@@ -584,18 +623,37 @@ def _finish_decision(session: Path, state: dict, boundary, status: str, *, conti
     if not _save(session, state):
         from g6.harness.question_transport import RecoveryUnknown
         raise RecoveryUnknown(RECOVERY_UNKNOWN)
-    event = _id(control_data.write_decision(boundary, decided, **links, **options)) if boundary else None
-    state["decision_event"] = event or ""
+    event = None
     try:
-        _save(session, state)
-    except Exception:  # noqa: BLE001 - only the acknowledgement changed; spent state is already durable
-        pass
+        event = _id(control_data.write_decision(boundary, decided, **links, **options)) if boundary else None
+    finally:
+        if not event and boundary is not None and occurrence_id is not None:
+            # A stop signal may arrive after ledger publication but before the
+            # writer returns its receipt. Look up this exact preallocated event,
+            # so finally-cleanup never rolls back a decision already published.
+            try:
+                from g6.harness.workflow.record import event_id
+                expected = event_id(boundary.run, "control_decision", occurrence_id)
+                event = next((row.event_id for row in boundary.record.events(task=boundary.task)
+                              if row.kind == "control_decision" and row.event_id == expected), None)
+            except Exception:  # noqa: BLE001 - an unavailable receipt cannot establish publication
+                pass
+        state["decision_event"] = event or ""
+        try:
+            _save(session, state)
+        except Exception:  # noqa: BLE001 - only the acknowledgement changed; spent state is already durable
+            pass
     return event or ""
 
 
 def _recovery_failure(session: Path, *, definitive: bool) -> str:
     """Persist a refusal or the bounded retry count without spending an allowance."""
-    state = _load(session)
+    try:
+        state = _load(session)
+    except StopStateUnreadable:
+        return _unreadable_stop_state(session)
+    if state.get("corrupt") is True:
+        return RECOVERY_REFUSED
     failures = state.get("recovery_failures", 0)
     if type(failures) is not int or failures < 0:
         definitive = True
@@ -611,10 +669,13 @@ def _recovery_failure(session: Path, *, definitive: bool) -> str:
     return code
 
 
-def _recovery_step(session: Path, step, *, definitive=True):
+def _recovery_step(session: Path, step, *, definitive=True, unreadable=False):
     """Last-resort Stop envelope, including failures in the refusal gate itself."""
     try:
-        code = _recovery_failure(Path(session), definitive=definitive)
+        code = (_unreadable_stop_state(Path(session)) if unreadable
+                else _recovery_failure(Path(session), definitive=definitive))
+    except OSError:
+        code = RECOVERY_UNKNOWN
     except Exception:  # noqa: BLE001 - even unreadable Stop state must not escape the hook
         code = RECOVERY_REFUSED
     from g6.harness.completion_loop import STOP
@@ -627,6 +688,8 @@ def _recovery_step(session: Path, step, *, definitive=True):
 def _question_recovery_refused(session: Path) -> str:
     try:
         return _question_recovery_check(session)
+    except StopStateUnreadable:
+        return _unreadable_stop_state(Path(session))
     except Exception:  # noqa: BLE001 - a failure to persist refusal is still a refusal
         return RECOVERY_REFUSED
 
@@ -642,6 +705,8 @@ def _question_recovery_check(session: Path) -> str:
     try:
         session = Path(session)
         state = _load(session)
+        if state.get("corrupt") is True:
+            return RECOVERY_REFUSED
         path = session / question_transport.SLOTS
         with question_transport.recovery_lock():
             held = question_transport.owned_by("inventory", path, None)
@@ -658,6 +723,8 @@ def _question_recovery_check(session: Path) -> str:
             if not _save(session, state):
                 raise OSError("Stop recovery state was not stored")
         return ""
+    except StopStateUnreadable:
+        return _unreadable_stop_state(session)
     except (question_transport.RecoveryRefused, ValueError):
         return _recovery_failure(session, definitive=True)
     except OSError:
@@ -702,8 +769,14 @@ def stop_or_ask(session, step):
         def finish(sendable, *, occurrence_id=None):
             # Recovery refusal never reaches this continuation callback.
             held = loop._load(Path(session))
-            prior_loop = dict(held)
             prior_state = dict(state, decided=dict(state.get("decided") or {}))
+            previous = {}
+            for name in ("state.json.new", "state.sha256.new", "state.json", "state.sha256", STATE):
+                try:
+                    previous[name] = (Path(session) / name).read_bytes()
+                except FileNotFoundError:
+                    previous[name] = None
+            completed = False
             try:
                 held["check_repairs"] = held.get("check_repairs", 0) + 1
                 for key in ("done", "reviewed", "started"):
@@ -712,31 +785,42 @@ def stop_or_ask(session, step):
                 state["used"] += 1
                 if state["action"] == "ask" and not sendable:
                     state["action"] = state["decided"]["action"] = "defer"
-                return _finish_decision(Path(session), state, owner.get("boundary"), "consumed", continued=True,
-                                        occurrence_id=occurrence_id)
-            except Exception:
-                # A decision that could not be published grants no allowance.
-                # Keep the prior counters even if persisting the refusal fails.
-                state.clear()
-                state.update(prior_state)
-                try:
-                    _save(Path(session), state)
-                finally:
-                    loop._save(Path(session), prior_loop)
-                raise
+                event = _finish_decision(Path(session), state, owner.get("boundary"), "consumed", continued=True,
+                                         occurrence_id=occurrence_id)
+                completed = True
+                return event
+            finally:
+                # Stop signals propagate after cleanup. Once the decision was
+                # published, its spend stands even if acknowledgement failed.
+                if not completed and not state.get("decision_event"):
+                    interrupted = sys.exception()
+                    state.clear()
+                    state.update(prior_state)
+                    try:
+                        for name, data in previous.items():
+                            path = Path(session) / name
+                            if data is None:
+                                path.unlink(missing_ok=True)
+                            elif not path.exists() or path.read_bytes() != data:
+                                question_transport._atomic_slot_file(path, data)
+                    except Exception:
+                        if interrupted is None or isinstance(interrupted, Exception):
+                            raise
 
         if state["action"] == "ask":
             try:
                 result = _ask(Path(session), state, owner, before_dispatch=finish)
-                if result is not None and result.result in (RECOVERY_REFUSED, RECOVERY_UNKNOWN):
+                if (state.get("pending") is True and result is not None
+                        and result.result in (RECOVERY_REFUSED, RECOVERY_UNKNOWN)):
                     return _recovery_step(Path(session), step, definitive=result.result == RECOVERY_REFUSED)
             except question_transport.RecoveryUnknown:
-                return _recovery_step(Path(session), step, definitive=False)
+                if state.get("pending") is True:
+                    return _recovery_step(Path(session), step, definitive=False)
             except OSError:
                 # A failed new publication whose owned rollback completed may
                 # still defer as before. Read/recovery uncertainty is returned
                 # by dispatch with its explicit code and never reaches here.
-                if code := _question_recovery_refused(Path(session)):
+                if state.get("pending") is True and (code := _question_recovery_refused(Path(session))):
                     return replace(step, code=code)
             except Exception:  # noqa: BLE001 - an unexpected ask cannot authorize a deferral
                 return _recovery_step(Path(session), step)
@@ -746,6 +830,8 @@ def stop_or_ask(session, step):
             finish(False)  # no selected question, frame or checkpoint reached dispatch: only a deferral
         needed = state.get("needed") if state.get("needed") in control_data.NEEDED else "unknown"
         return loop.Step(loop.CONTINUE, CONTINUE_TEXT.format(needed=needed.replace("_", " ")))
+    except StopStateUnreadable:
+        return _recovery_step(Path(session), step, definitive=False, unreadable=True)
     except OSError:
         return _recovery_step(Path(session), step, definitive=False)
     except Exception:  # noqa: BLE001 - the Stop hook must never raise or authorize an uncertain continuation

@@ -19,6 +19,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import sys
 import threading
 import time
 import uuid
@@ -924,6 +925,7 @@ def _dispatch(boundary, folder, question: str, *, candidate_event: str, pre_chec
         owned_by(("intent", "admit", intent), slot_path, intent["owner"])
         folder.mkdir(parents=True, exist_ok=True, mode=0o700)
         _START_BOUNDARIES[slot_path] = boundary
+        callback_finished = False
         try:
             _write_start(slot_path, intent, "intent")
             _prepare_slots(slot_path, previous)
@@ -937,8 +939,10 @@ def _dispatch(boundary, folder, question: str, *, candidate_event: str, pre_chec
                 return Dispatch("unavailable", slots["used"])
             intent.update(dispatch_event=_id(sent), published=True)
             _write_start(slot_path, intent, "published")
-            if _before_dispatch is not None and not _before_dispatch(True):
-                return Dispatch("unavailable", slots["used"])
+            if _before_dispatch is not None:
+                if not _before_dispatch(True):
+                    return Dispatch("unavailable", slots["used"])
+                callback_finished = True
             intent["reason"] = "worker_not_started"
             _write_start(slot_path, intent, "starting")
             _finish_slots(slot_path, retain_backup=True)
@@ -960,8 +964,27 @@ def _dispatch(boundary, folder, question: str, *, candidate_event: str, pre_chec
             _recover_start(slot_path)
         finally:
             if not accepted:
+                interrupted = sys.exception()
                 try:
-                    _recover_start(slot_path)
+                    try:
+                        _recover_start(slot_path)
+                    except RecoveryRefused:
+                        raise
+                    except OSError:
+                        # Cancellation/sidecar bookkeeping may remain pending,
+                        # but restore the admitted primary before returning the
+                        # callback's already spent continuation. Retain the
+                        # intent so the next Stop only replays bookkeeping.
+                        if callback_finished:
+                            try:
+                                _restore_start(slot_path, intent)
+                            except OSError:
+                                pass  # Keep the owned envelope for the next Stop.
+                        raise
+                except Exception:
+                    # An Exception during cleanup cannot replace a stop signal.
+                    if interrupted is None or isinstance(interrupted, Exception):
+                        raise
                 finally:
                     start_confirmed.set()
     if transport is not None:
