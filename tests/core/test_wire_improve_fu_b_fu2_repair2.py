@@ -16,7 +16,7 @@ CAP = 1_048_576
 
 
 @pytest.fixture(autouse=True)
-def isolated(tmp_path, monkeypatch):
+def isolated(tmp_path, monkeypatch, declared_mcp_grants):
     for name, folder in (("G6_HOME", "state"), ("CLAUDE_CONFIG_DIR", "claude"), ("CODEX_HOME", "codex")):
         monkeypatch.setenv(name, str(tmp_path / folder))
     monkeypatch.setenv("G6_DISABLE_LLM", "1")
