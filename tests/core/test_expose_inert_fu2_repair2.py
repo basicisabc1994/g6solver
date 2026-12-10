@@ -60,7 +60,7 @@ def test_post_cas_fault_keeps_disk_and_live_equal(monkeypatch, setup, tmp_path, 
     code, source = {
         "durable-token-check": (Library.save.__code__, "if not os.path.exists(tmp):"),
         "durable-token": (Library.save.__code__, "self._saved_generations[path] = generation"),
-        "durable-token-repeat": (Library.save.__code__, "self._saved_generations.update({path: generation})"),
+        "durable-token-repeat": (Library.save.__code__, "self._saved_generations.update(dict.fromkeys(aliases, generation))"),
         "save-cleanup": (Library.save.__code__, "if os.path.exists(tmp):"),
         "candidate-selection": (server._commit_locked.__code__, "if candidate._saved_generations.get(key) != known:"),
         "candidate-assignment": (server._commit_locked.__code__, "staged = candidate"),
