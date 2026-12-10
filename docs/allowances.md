@@ -128,7 +128,11 @@ Receipts and journals record device/inode (Windows volume/file index), using the
 Their identity follows a renamed directory and never grants ownership to a replacement at its former path.
 Foreign identities and concurrently retired foreign evidence are ignored, including during legacy migration.
 Old spelling receipts migrate only when their spelling key and directory match; ambiguous matching evidence refuses.
-Every write and retirement step rechecks the locked identity. A replaced or now unknown directory aborts with
+Legacy Windows spelling keys use the normalized path even when the receipt stores mixed case. Migration remains
+under the directory identity lock and resumes after interruption while retiring the old receipt, backup and epoch.
+Every write and retirement step rechecks the locked identity immediately before mutation, including journal writes,
+staging writes, flush/sync, final replacement and cleanup. Staging streams have no pending buffer to flush on refusal.
+A replaced or now unknown directory aborts with
 `G6_E_STATUSLINE_DIRECTORY_CHANGED`, preserving the other directory's journal. Inspect the settings directory and
 `G6_HOME/setup/statusline` by hand before retrying. The documented final compare/replace user-save gap remains.
 Settings and evidence use exact JSON number tokens. Canonical comparison preserves integer/float/boolean distinctions

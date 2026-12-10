@@ -199,36 +199,45 @@ def _bytes_digest(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def _write_bytes(target, data, *, expected=None, staging=None) -> None:
-    import tempfile
+def _statusline_mutate(action, *args, **kwargs):
+    """Check after preparation, immediately before each filesystem mutation."""
     from g6.cli._statusline_lock import check_directory
 
     check_directory()
-    target.parent.mkdir(parents=True, exist_ok=True)
-    check_directory()
+    return action(*args, **kwargs)
+
+
+def _write_bytes(target, data, *, expected=None, staging=None) -> None:
+    import tempfile
+
+    _statusline_mutate(target.parent.mkdir, parents=True, exist_ok=True)
     if staging is None:
-        fd, name = tempfile.mkstemp(dir=target.parent, prefix=".g6-settings-")
+        fd, name = _statusline_mutate(tempfile.mkstemp, dir=target.parent, prefix=".g6-settings-")
     else:
         name = staging
-        fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0),
-                     expected[3] if expected else 0o600)
+        fd = _statusline_mutate(os.open, name,
+                               os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0),
+                               expected[3] if expected else 0o600)
     try:
-        with os.fdopen(fd, "wb") as stream:
-            check_directory()
-            stream.write(data)
-            stream.flush()
-            os.fsync(stream.fileno())
+        # No buffered data may be flushed by close after an identity refusal.
+        with os.fdopen(fd, "wb", buffering=0) as stream:
+            pending = memoryview(data)
+            while pending:
+                written = _statusline_mutate(stream.write, pending)
+                if not written:
+                    raise OSError("the status-line write made no progress")
+                pending = pending[written:]
+            _statusline_mutate(stream.flush)
+            _statusline_mutate(os.fsync, stream.fileno())
         if expected is not None:
             current = _read(target)
             if (current is None or _bytes_digest(current[2]) != _bytes_digest(expected[2])
                     or current[:2] != expected[:2] or current[3] != expected[3]):
                 raise ValueError("settings changed before replacement; G6 aborted without overwriting them")
-        check_directory()
-        os.replace(name, target)
+        _statusline_mutate(os.replace, name, target)
     finally:
         if os.path.exists(name):
-            check_directory()
-            os.unlink(name)
+            _statusline_mutate(os.unlink, name)
 
 
 class _JsonNumber:
@@ -331,10 +340,7 @@ def _statusline_files(target):
 
 
 def _statusline_unlink(path):
-    from g6.cli._statusline_lock import check_directory
-
-    check_directory()
-    path.unlink(missing_ok=True)
+    _statusline_mutate(path.unlink, missing_ok=True)
 
 
 def _statusline_journal(target):
@@ -485,7 +491,8 @@ def _statusline_old_record(target):
                 raise identity_refusal(target)
             continue
         if "identity" not in value:
-            spelling_key = hashlib.sha256(value["settings"].encode()).hexdigest()
+            # Legacy filenames normalized case even when receipts retained it.
+            spelling_key = hashlib.sha256(os.path.normcase(value["settings"]).encode()).hexdigest()
             if path.name not in (spelling_key + ".json", spelling_key + ".journal.json"):
                 continue
         if _statusline_belongs(target, value):
