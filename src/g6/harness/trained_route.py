@@ -19,11 +19,11 @@ from __future__ import annotations
 import math
 import time
 from contextvars import ContextVar
+from importlib import import_module
 from pathlib import Path
 
 from g6.core.cloud_consent import sha256
 from g6.core.decoder_limits import json_value
-from g6.harness import control_data
 from g6.harness.workflow.typed_schema import accepts, validate
 
 LEARNED_ROUTER = "G6_LEARNED_ROUTER"
@@ -225,40 +225,46 @@ def _cold_events(boundary):
 
 
 def _cold_recorded(boundary, result, expected, before):
-    """Exactly one fresh decision for this review, with its own attribution and audit agreement."""
+    """One fresh cold decision with audit agreement; attribution is checked separately for its link."""
     if before is None or not _identity(result):
-        return False
+        return None
     try:
         prior = {event.event_id for event in before}
         if result.event_id in prior:
-            return False
+            return None
         after = _cold_events(boundary)
         if after is None:
-            return False
+            return None
         matches = [event for event in after if event.event_id == result.event_id or (
             event.data.get("session_id") == boundary.session_id and event.data.get("seq") == result.seq) or (
             event.event_id not in prior and event.kind == "mode_selected"
-            and event.task == boundary.task and event.run == boundary.run
             and event.data.get("session_id") == boundary.session_id
             and event.data.get("invocation_id") == boundary.invocation_id
             and event.data.get("competence_event") == expected["competence_event"])]
         if len(matches) != 1:
-            return False
+            return None
         event, = matches
-        return (event.event_id == result.event_id and event.kind == "mode_selected"
-                and event.task == boundary.task and event.run == boundary.run
-                and event.data.get("invocation_id") == boundary.invocation_id
-                and event.data.get("phase") == boundary.phase
+        # Missing attribution cannot establish a link. Explicit contradictions
+        # remain unknown, as do conflicting decisions or unreadable stores.
+        attribution = ((getattr(event, "task", boundary.task), boundary.task),
+                       (getattr(event, "run", boundary.run), boundary.run),
+                       (event.data.get("invocation_id", boundary.invocation_id), boundary.invocation_id),
+                       (event.data.get("phase", boundary.phase), boundary.phase))
+        if (event.event_id == result.event_id and event.kind == "mode_selected"
+                and all(actual == wanted for actual, wanted in attribution)
                 and event.data.get("session_id") == boundary.session_id and event.data.get("seq") == result.seq
-                and all(event.data.get(key) == value for key, value in expected.items()))
+                and all(event.data.get(key) == value for key, value in expected.items())):
+            return event
     except Exception:  # noqa: BLE001 - an unusable audit event cannot change an allowance
-        return False
+        pass
+    return None
 
 
 def _judge(boundary, policy: dict, digest: str, cell, known) -> tuple[dict | None, str]:
     """The admission first (recorded before the decision that depends on it), then currency, then the cell."""
     from g6.harness import control
 
+    control_data = import_module("g6.harness.control_data")
     family = _family(boundary)
     before = _record_ids(boundary)
     admitted, result = control._admission_record(boundary, "mode_policy", digest, family)
@@ -301,6 +307,7 @@ def select(boundary, cell, risk, known, *, competence_event):
         return None
     from g6.harness.precoding import switched_off
 
+    control_data = import_module("g6.harness.control_data")
     chosen, reason, digest = None, "off", None
     if not switched_off(LEARNED_ROUTER):
         digest, policy, reason = read(path)
@@ -333,20 +340,34 @@ def select(boundary, cell, risk, known, *, competence_event):
     return cold_select(boundary, risk, known, competence_event=competence_event, reason=reason)
 
 
-def cold_select(boundary, risk, known, *, competence_event, reason):
+def cold_select(boundary, risk, known, *, competence_event, reason, unavailable=False):
     """Write one cold decision; an ambiguous, unproven or unreadable record is never linked."""
+    control_data = import_module("g6.harness.control_data")
     before = _cold_events(boundary)
-    result = control_data.write_mode(boundary, risk, known, False, competence_event=competence_event)
+    result = (None if unavailable else
+              control_data.write_mode(boundary, risk, known, False, competence_event=competence_event))
     novelty = control_data.novelty(known)
     mode, choice_reason = control_data.cold_mode(risk, novelty, False)
+    if unavailable:
+        choice_reason = "fallback"
     data = dict(mode=mode, router_kind="cold_rule", risk=risk, novelty=novelty,
                 competence_event=competence_event, choice_reason=choice_reason)
-    # Trained prerequisite proof is separate from the cold decision's own
-    # freshness, uniqueness, attribution and readable audit agreement.
+    if unavailable:
+        try:
+            result = boundary.write("mode_selected", data)
+        except Exception:  # noqa: BLE001 - a failed observation authorizes no link
+            result = None
     stored = _cold_recorded(boundary, result, data, before)
-    if reason is not None or not stored:
-        _set_route(dict(router="cold_rule", mode=mode if stored else "slow", reason=reason if stored else "not_recorded"))
-    return (mode, result) if stored else ("slow", None)
+    attributed = (stored is not None and getattr(stored, "task", None) == boundary.task
+                  and getattr(stored, "run", None) == boundary.run
+                  and stored.data.get("invocation_id") == boundary.invocation_id
+                  and stored.data.get("phase") == boundary.phase)
+    if stored is None:
+        mode = "slow"
+    if reason is not None or not attributed:
+        _set_route(dict(router="cold_rule", mode=mode,
+                        reason=reason if stored is not None and reason is not None else "not_recorded"))
+    return mode, result if attributed else None
 
 
 def taken() -> dict | None:

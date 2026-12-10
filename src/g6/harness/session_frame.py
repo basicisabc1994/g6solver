@@ -89,7 +89,7 @@ def _control(boundary, cell_inputs):
         # Missing features do not authorize a trained claim or bypass the cold
         # audit gate. Only this call's fresh, attributed decision can be linked.
         mode, result = import_module("g6.harness.trained_route").cold_select(
-            boundary, "unknown", None, competence_event=assessed.event_id, reason="invalid")
+            boundary, "unknown", None, competence_event=assessed.event_id, reason="invalid", unavailable=True)
         return mode, assessed, result
     risk = cell_inputs["risk"]
     cell = control_data.feature_cell(cell_inputs["language"], cell_inputs["ast_kind"],
@@ -398,6 +398,10 @@ class Review:
             from importlib import import_module
 
             self.route = import_module("g6.harness.trained_route").taken()
+            if (self.route is not None and self.route["router"] == "cold_rule"
+                    and self.competence is not None and self.competence.status in _STORED):
+                # Cold routing and permission to link its audit event are separate.
+                self.mode = self.route["mode"]
         except Exception:
             pass
         # Exactly one meter, including the fallback. No session-wide meter exists.
