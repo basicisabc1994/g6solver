@@ -26,7 +26,7 @@ from pathlib import Path
 from typing import Any, get_type_hints
 
 from g6.core.ledger import LedgerError
-from g6.metaharness.api import MetaHarness, _blocked, adapt
+from g6.metaharness.api import MetaHarness, _blocked as _api_blocked, adapt
 from g6.metaharness.gate import GateDecision
 from g6.metaharness import level2
 from g6.metaharness.propose import RecoveryStrategy, SearchStrategy
@@ -40,6 +40,14 @@ ENV = "G6_METAHARNESS"
 NOT_CONFIGURED = "G6_E_META_NOT_CONFIGURED"
 #: The run-ledger rows that name the MCP session that proposed a change.
 PROPOSED_BY = "proposed_by"
+
+
+def _blocked(code: str, message: str, next_action: str = "", **extra: Any) -> dict[str, Any]:
+    # Only this host factory supplies the code and ids preserved if consent
+    # withholds the reply. Never derive controls from arbitrary handler data.
+    from g6.mcp.consent_controls import refused_send
+
+    return refused_send(_api_blocked(code, message, next_action, **extra), code=code)
 
 
 def wire_boundary(value: Any) -> dict[str, Any] | None:
