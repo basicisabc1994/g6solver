@@ -378,6 +378,43 @@ class Entry:
     finish: WriteResult | None = None
 
 
+def effective_review_meters(held, task, run):
+    """Return (effective review snapshots, read status), without writes or cached state.
+
+    A fast meter is presumed discarded until an invocation in the same session
+    links one of its snapshots. Labels alone can never establish a fast meter.
+    Every consumer interpreting review meters must use this reader; raw event
+    listings remain audit history. Unreadable chains establish no effective meter.
+    """
+    try:
+        events = tuple(held.events(task=task, run=run))
+        labels = tuple(held.annotations(task))
+    except Exception:
+        return (), "G6_E_WORKFLOW_RECORD_UNREADABLE"
+    snapshots = {event.event_id: event for event in events
+                 if event.task == task and event.run == run and event.kind == "budget_snapshot"
+                 and event.data.get("scope") == "review"}
+    discarded = {event.data.get("target") for event in labels
+                 if event.task == task and event.kind == "annotation" and event.data.get("note") == "DISCARDED"}
+    committed = set()
+    for event in events:
+        if event.task != task or event.run != run or event.kind != "review_invoked":
+            continue
+        anchor = snapshots.get(event.data.get("budget_event"))
+        if (anchor is not None and anchor.event_id not in discarded
+                and anchor.data.get("session_id") is not None
+                and anchor.data.get("session_id") == event.data.get("session_id")):
+            committed.add((anchor.data.get("session_id"), anchor.data.get("meter_id")))
+    effective = []
+    for event in snapshots.values():
+        data = event.data
+        slow = (data.get("max_seconds"), data.get("max_requests"), data.get("max_runs")) == (
+            SLOW_REVIEW.seconds, SLOW_REVIEW.requests, SLOW_REVIEW.runs)
+        if event.event_id not in discarded and (slow or (data.get("session_id"), data.get("meter_id")) in committed):
+            effective.append(event)
+    return tuple(effective), None
+
+
 class Review:
     """One review meter; product callers open readings without enforcing guards."""
 
@@ -451,8 +488,33 @@ class Review:
                 window_state.reset(window_token)
             if route_state is not None:
                 route_state.reset(route_token)
+        # Prove labels writable before any fast snapshot exists. A missing link
+        # still makes that meter void to every later effective_review_meters read.
+        if self.mode == "fast" and _observation_allowed() and hasattr(boundary.record, "annotate"):
+            if not self._annotate_meter(self.competence.event_id, "PROVISIONAL"):
+                self.mode, self.mode_result = "slow", None
+                self.route = dict(router="cold_rule", mode="slow", reason="not_recorded")
+                self._annotation_failed("fast review could not be marked PROVISIONAL")
         # One effective meter. A late ambiguity discards this opening before work begins.
         self.budget = SharedBudget(FAST_REVIEW if self.mode == "fast" else SLOW_REVIEW, boundary)
+
+    def _annotate_meter(self, target, label):
+        """Both labels share the existing attributed annotation shape; stops escape."""
+        try:
+            held = self.boundary.record
+            note = dict(target=target, note=label, by="g6.review")
+            return held.annotate(record.Event(
+                project=held.project, task=self.boundary.task, run=self.boundary.run,
+                event_id=record.event_id(self.boundary.run, "annotation", digest(note)),
+                kind="annotation", at=record.now(), provenance="attributed_label",
+                sources=(record.workflow_source(held.project),), baseline_sha256="",
+                artifact_sha256=self.checkpoint_sha256, data=note)) is True
+        except Exception:
+            return False
+
+    def _annotation_failed(self, detail):
+        self.record_error = "G6_E_WORKFLOW_RECORD_UNREADABLE"
+        warnings.warn("G6_E_WORKFLOW_RECORD_UNREADABLE: " + detail, RuntimeWarning, stacklevel=2)
 
     def _mode_is_current(self):
         """The final read closes this review's decision window immediately before its link."""
@@ -478,24 +540,10 @@ class Review:
                 break
             if result.status not in _STORED:
                 continue
-            try:
-                held = self.boundary.record
-                note = dict(target=result.event_id, note="DISCARDED", by="g6.review")
-                annotated = held.annotate(record.Event(
-                    project=held.project, task=self.boundary.task, run=self.boundary.run,
-                    event_id=record.event_id(self.boundary.run, "annotation", digest(note)),
-                    kind="annotation", at=record.now(), provenance="attributed_label",
-                    sources=(record.workflow_source(held.project),), baseline_sha256="",
-                    artifact_sha256=self.checkpoint_sha256, data=note))
-                if annotated is not True:
-                    recorded = False
-            except Exception:
+            if not self._annotate_meter(result.event_id, "DISCARDED"):
                 recorded = False
         if not recorded:
-            self.record_error = "G6_E_WORKFLOW_RECORD_UNREADABLE"
-            warnings.warn(
-                "G6_E_WORKFLOW_RECORD_UNREADABLE: unused review meter could not be marked DISCARDED",
-                RuntimeWarning, stacklevel=2)
+            self._annotation_failed("unused review meter could not be marked DISCARDED")
         return recorded
 
     @contextmanager
