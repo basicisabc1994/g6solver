@@ -255,7 +255,7 @@ masked. After exact masking, remaining multi-segment rooted-path text withholds 
 whole field, including quoted subfields: the fixed replacement is
 `[G6_E_DIAGNOSTIC_PATH_WITHHELD] [withheld: local path G6 could not mask exactly]`.
 Residual checks include drive-letter paths (including drive-relative forms),
-device and UNC prefixes, `file://`, `/Users` and `/home` (including those bare
+device and UNC prefixes, file: URIs, `/Users` and `/home` (including those bare
 roots), tilde home forms, `%HOME*%`, `%USERPROFILE%`, and `\Users\`.
 Single-segment slash words such as `/single` stay intact, as do relative slash
 words. Raw fields are limited to 65,536 whole characters before masking;

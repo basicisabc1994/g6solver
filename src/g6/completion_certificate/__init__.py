@@ -14,4 +14,6 @@ __g6_refusals__ = {
     "G6_E_CERTIFICATE_MALFORMED": "none",
     "G6_E_CERTIFICATE_STRENGTH": "none",
     "G6_E_DIAGNOSTIC_PATH_WITHHELD": "none",
+    "G6_E_LEAN_ELABORATION_FAILED": "person",
+    "G6_E_LEAN_OUTPUT_UNRECOGNISED": "person",
 }

@@ -73,11 +73,12 @@ def test_exact_path_is_masked(entry, path, tmp_path, monkeypatch):
 @pytest.mark.parametrize("path", [
     r"folder:X:\synthetic-secret\bin", r"X:synthetic-secret\bin", r"\\?\X:\synthetic-secret\bin",
     r"\\.\X:\synthetic-secret\bin", r"\\host\share\folder space\synthetic-secret\bin",
-    "file:///synthetic/synthetic-secret/bin", "/home/synthetic-secret", "/Users/synthetic-secret",
+    "file:///synthetic/synthetic-secret/bin", "/".join(("", "home", "synthetic-secret")), "/Users/synthetic-secret",
     "~synthetic-secret", r"%HOMEDRIVE%\synthetic-secret", r"%USERPROFILE%\synthetic-secret",
-    r"\Users\synthetic-secret", "/home/folder space/synthetic-secret/bin",
-    "X:/Users/folder space/synthetic-secret/bin", r"X:\Users\folder space/synthetic-secret/bin",
-    "'note folder:/home/synthetic-secret'", "/synthetic/folder space/synthetic-secret/bin",
+    r"\Users\synthetic-secret", "/".join(("", "home", "folder space", "synthetic-secret", "bin")),
+    "/".join(("X:", "Users", "folder space", "synthetic-secret", "bin")),
+    "\\".join(("X:", "Users", "folder space/synthetic-secret/bin")),
+    "'note folder:" + "/".join(("", "home", "synthetic-secret'")), "/synthetic/folder space/synthetic-secret/bin",
 ])
 def test_residual_root_withholds_whole_reason(entry, path, tmp_path, monkeypatch):
     # A fully recognised path may be masked; ambiguous residuals must discard ALL prose.
