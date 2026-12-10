@@ -56,6 +56,8 @@ def storage_refusal(reply):
     assert "fu2r1-private" not in json.dumps(reply)
 
 
+# LEAD NOTE 2026-12-10 (rescomp-fu3 mapping): retired (a): marker/retry completion replaced by dead-owner crash recovery.
+@pytest.mark.skip(reason="Retired by the crash-consistency ruling; see tests/research/RETIRED_fu3_repair2.md")
 @pytest.mark.parametrize("door", ["python", "mcp"])
 @pytest.mark.parametrize("abort_type", ABORTS)
 def test_cancel_inside_owner_before_underlying_exit(listed, monkeypatch, door, abort_type):
@@ -142,26 +144,29 @@ def test_cancel_inside_owner_before_underlying_exit(listed, monkeypatch, door, a
 @pytest.mark.parametrize("door", ["python", "mcp"])
 def test_handled_caller_exception_does_not_hide_unlink_failure(listed, monkeypatch, caplog, door):
     """A successful call from an except suite has no research exception to preserve."""
-    real_unlink = Path.unlink
+    # LEAD NOTE 2026-12-10 (rescomp-fu3 mapping): restated: deny the per-run directory deletion, not a flat-file unlink.
+    from g6.research import component
+    real_rmtree = component.shutil.rmtree
     example = invoke(door, "echa_example", {})["result"]["ledger_jsonl"]
     attempts = []
 
+    # LEAD NOTE 2026-12-10 (rescomp-fu3 mapping): the run directory (PID-start-token name) is the scratch now.
     def denied(path, *args, **kwargs):
-        if path.suffix == ".jsonl":
+        if component._RUN_OWNER.fullmatch(Path(path).name):
             attempts.append(path)
             raise PermissionError("cleanup failed C:/fu2r1-private/secret")
-        return real_unlink(path, *args, **kwargs)
+        return real_rmtree(path, *args, **kwargs)
 
     unrelated = RuntimeError("caller handled this before invoking research")
     with monkeypatch.context() as fault:
-        fault.setattr(Path, "unlink", denied)
+        fault.setattr(component.shutil, "rmtree", denied)  # LEAD NOTE 2026-12-10 (rescomp-fu3 mapping): new seam.
         try:
             raise unrelated
         except RuntimeError:
             reply = invoke(door, params={"ledger_jsonl": example})
     leftovers = list(listed.rglob("*.jsonl"))
     for path in leftovers:
-        real_unlink(path)
+        real_rmtree(path.parent)  # LEAD NOTE 2026-12-10 (rescomp-fu3 mapping): remove the kept run directory.
     assert attempts and leftovers, "cleanup fault was not reached"
     assert not reply["ok"], f"unlink failure suppressed by unrelated caller exception: {reply}"
     storage_refusal(reply)
@@ -171,7 +176,7 @@ def test_handled_caller_exception_does_not_hide_unlink_failure(listed, monkeypat
 @pytest.mark.parametrize("door", ["python", "mcp"])
 def test_normal_close_failure_is_coded(listed, monkeypatch, caplog, door):
     from g6.research import component
-    real_fdopen = os.fdopen
+    real_open = open  # LEAD NOTE 2026-12-10 (rescomp-fu3 mapping): the stream comes from open(), not os.fdopen.
     exits = []
 
     class Stream:
@@ -184,12 +189,22 @@ def test_normal_close_failure_is_coded(listed, monkeypatch, caplog, door):
         def write(self, value):
             return self.stream.write(value)
 
+        # LEAD NOTE 2026-12-10 (rescomp-fu3 mapping): the run's one stream close replaces the fdopen __exit__.
+        def flush(self):
+            return self.stream.flush()
+
+        def close(self):
+            exits.append(())
+            self.stream.close()
+            raise OSError("flush/close failed C:/fu2r1-private/secret")
+
         def __exit__(self, *exc):
             exits.append(exc)
             self.stream.__exit__(*exc)
             raise OSError("flush/close failed C:/fu2r1-private/secret")
 
-    monkeypatch.setattr(component.os, "fdopen", lambda *a, **k: Stream(real_fdopen(*a, **k)))
+    # LEAD NOTE 2026-12-10 (rescomp-fu3 mapping): inject at the component's stream open instead of os.fdopen.
+    monkeypatch.setattr(component, "open", lambda *a, **k: Stream(real_open(*a, **k)), raising=False)
     reply = invoke(door)
     storage_refusal(reply)
     assert len(exits) == 1
@@ -200,23 +215,24 @@ def test_normal_close_failure_is_coded(listed, monkeypatch, caplog, door):
 @pytest.mark.parametrize("door", ["python", "mcp"])
 def test_cleanup_warning_reaches_reply_beside_original_code(listed, monkeypatch, caplog, door):
     from g6.research import component
-    real_unlink = Path.unlink
+    real_rmtree = component.shutil.rmtree  # LEAD NOTE 2026-12-10 (rescomp-fu3 mapping): run-directory deletion seam.
     original = component._Refused(component.LEDGER_BROKEN, "original broken ledger")
 
     def reader(text):
         raise original
 
+    # LEAD NOTE 2026-12-10 (rescomp-fu3 mapping): deny the per-run directory deletion, not a flat-file unlink.
     def denied(path, *args, **kwargs):
-        if path.suffix == ".jsonl":
+        if component._RUN_OWNER.fullmatch(Path(path).name):
             raise PermissionError("cleanup failed C:/fu2r1-private/secret")
-        return real_unlink(path, *args, **kwargs)
+        return real_rmtree(path, *args, **kwargs)
 
     with monkeypatch.context() as fault:
         fault.setattr(component, "_validate_echa_records", reader)
-        fault.setattr(Path, "unlink", denied)
+        fault.setattr(component.shutil, "rmtree", denied)  # LEAD NOTE 2026-12-10 (rescomp-fu3 mapping): new seam.
         reply = invoke(door)
     for path in listed.rglob("*.jsonl"):
-        real_unlink(path)
+        real_rmtree(path.parent)  # LEAD NOTE 2026-12-10 (rescomp-fu3 mapping): remove the kept run directory.
     assert reply["warning_card"]["code"] == component.LEDGER_BROKEN
     assert "fu2r1-private" not in json.dumps(reply) + caplog.text
     assert any(getattr(record, "code", None) == CLEANUP for record in caplog.records), "missing log diagnostic"
@@ -275,6 +291,8 @@ def test_cleanup_code_inventory():
     assert refusals.read_package(Path(component.__file__).with_name("__init__.py"))[CLEANUP] == "person"
 
 
+# LEAD NOTE 2026-12-10 (rescomp-fu3 mapping): retired (a): marker/retry completion replaced by dead-owner crash recovery.
+@pytest.mark.skip(reason="Retired by the crash-consistency ruling; see tests/research/RETIRED_fu3_repair2.md")
 @pytest.mark.parametrize("door", ["python", "mcp"])
 @pytest.mark.parametrize("abort_type", ABORTS)
 def test_cancel_entering_cleanup_still_removes_scratch(listed, monkeypatch, door, abort_type):
@@ -355,15 +373,16 @@ def test_note_allocation_fault_does_not_replace_original(listed, monkeypatch, do
     original = original_type("original research error")
     diagnostic = MemoryError("diagnostic allocation failed")
     called, observed = [], []
-    real_unlink = Path.unlink
+    real_rmtree = component.shutil.rmtree  # LEAD NOTE 2026-12-10 (rescomp-fu3 mapping): run-directory deletion seam.
 
     def reader(text):
         raise original
 
+    # LEAD NOTE 2026-12-10 (rescomp-fu3 mapping): deny the per-run directory deletion, not a flat-file unlink.
     def denied(path, *args, **kwargs):
-        if path.suffix == ".jsonl":
+        if component._RUN_OWNER.fullmatch(Path(path).name):
             raise PermissionError("unlink failed C:/fu2r1-private/secret")
-        return real_unlink(path, *args, **kwargs)
+        return real_rmtree(path, *args, **kwargs)
 
     def note_failed(note):
         called.append(note)
@@ -383,13 +402,13 @@ def test_note_allocation_fault_does_not_replace_original(listed, monkeypatch, do
     with monkeypatch.context() as fault:
         fault.setattr(component, "_validate_echa_records", reader)
         fault.setitem(component._RUN, "echa_verify_ledger", observe)
-        fault.setattr(Path, "unlink", denied)
+        fault.setattr(component.shutil, "rmtree", denied)  # LEAD NOTE 2026-12-10 (rescomp-fu3 mapping): new seam.
         try:
             reply = invoke(door)
         except BaseException as exc:
             escaped = exc
     for path in listed.rglob("*.jsonl"):
-        real_unlink(path)
+        real_rmtree(path.parent)  # LEAD NOTE 2026-12-10 (rescomp-fu3 mapping): remove the kept run directory.
     assert called, "note fault was not reached on this revision"
     assert observed == [original], f"diagnostic fault replaced original before the door: {[type(e).__name__ for e in observed]}"
     if door == "mcp" and original_type is RuntimeError:
@@ -429,15 +448,17 @@ def test_local_home_spellings_stay_local(listed, monkeypatch, door, op, spelling
         raw = "\\\\?\\" + raw
     monkeypatch.setenv("G6_HOME", raw)
     allocations = []
-    real_mkstemp = component.tempfile.mkstemp
+    real_mkdir = Path.mkdir  # LEAD NOTE 2026-12-10 (rescomp-fu3 mapping): per-run directory allocation seam.
 
-    def allocate(*args, **kwargs):
-        location = Path(kwargs["dir"]).resolve()
-        assert location.is_relative_to(listed), location
-        allocations.append(location)
-        return real_mkstemp(*args, **kwargs)
+    # LEAD NOTE 2026-12-10 (rescomp-fu3 mapping): observe the per-run directory allocation instead of mkstemp.
+    def allocate(path, *args, **kwargs):
+        if component._RUN_OWNER.fullmatch(path.name):
+            location = Path(path.parent).resolve()
+            assert location.is_relative_to(listed), location
+            allocations.append(location)
+        return real_mkdir(path, *args, **kwargs)
 
-    monkeypatch.setattr(component.tempfile, "mkstemp", allocate)
+    monkeypatch.setattr(Path, "mkdir", allocate)  # LEAD NOTE 2026-12-10 (rescomp-fu3 mapping): new seam.
     reply = invoke(door, op)
     if spelling in ("dot", "space"):
         # LEAD NOTE 2026-12-09 (rescomp-fu2 repair 2, F7 dot/space): restated from "one allocation,

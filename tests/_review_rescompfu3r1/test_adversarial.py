@@ -85,6 +85,8 @@ def traced(trace, action):
 
 
 # (c) Ruling 4: the descriptor is guarded from os.open, not from the assignment of mkstemp's result.
+# LEAD NOTE 2026-12-10 (rescomp-fu3 mapping): retired (a): marker/retry completion replaced by dead-owner crash recovery.
+@pytest.mark.skip(reason="Retired by the crash-consistency ruling; see tests/research/RETIRED_fu3_repair2.md")
 @pytest.mark.parametrize("door", ["python", "mcp"])
 @pytest.mark.parametrize("abort_type", ABORTS)
 @pytest.mark.parametrize("boundary", ["inner-after-open", "mkstemp-return"])
@@ -138,6 +140,8 @@ def test_stop_after_os_open_leaks_no_descriptor_or_unmarked_scratch(listed, monk
 
 
 # (b) Ruling 3: an empty marker never lingers, and the next call or doctor completes cleanup.
+# LEAD NOTE 2026-12-10 (rescomp-fu3 mapping): retired (b): live/unknown/malformed owners are left alone and never block research.
+@pytest.mark.skip(reason="Retired by the crash-consistency ruling; see tests/research/RETIRED_fu3_repair2.md")
 @pytest.mark.parametrize("completer", ["python", "mcp", "doctor"])
 @pytest.mark.parametrize("origin", ["empty-file", "writer-interrupted"])
 def test_empty_marker_never_lingers_or_blocks_research(listed, monkeypatch, completer, origin):
@@ -192,6 +196,8 @@ def test_empty_marker_never_lingers_or_blocks_research(listed, monkeypatch, comp
 
 
 # (c) Descriptor reuse after close: fdopen's own error path closes the fd; the number is reused.
+# LEAD NOTE 2026-12-10 (rescomp-fu3 mapping): retired as moot: per-run dir plus process exit; never close by number.
+@pytest.mark.skip(reason="Retired by the crash-consistency ruling; see tests/research/RETIRED_fu3_repair2.md")
 @pytest.mark.parametrize("door", ["python", "mcp"])
 @pytest.mark.parametrize("abort_type", [*ABORTS, OSError])
 def test_reused_descriptor_number_is_never_closed(listed, monkeypatch, tmp_path, door, abort_type):
@@ -234,6 +240,8 @@ def test_reused_descriptor_number_is_never_closed(listed, monkeypatch, tmp_path,
 
 
 # (d)/(a) The stream-close step is bounded to three physical attempts per call.
+# LEAD NOTE 2026-12-10 (rescomp-fu3 mapping): retired (a): marker/retry completion replaced by dead-owner crash recovery.
+@pytest.mark.skip(reason="Retired by the crash-consistency ruling; see tests/research/RETIRED_fu3_repair2.md")
 @pytest.mark.parametrize("door", ["python", "mcp"])
 @pytest.mark.parametrize("abort_type", ABORTS)
 def test_stop_between_close_attempts_keeps_three_attempt_bound(listed, monkeypatch, door, abort_type):
@@ -287,6 +295,8 @@ def test_stop_between_close_attempts_keeps_three_attempt_bound(listed, monkeypat
 
 
 # (a)/(b) A stop at the marker step's entry: the scratch that remains must still be recorded durably.
+# LEAD NOTE 2026-12-10 (rescomp-fu3 mapping): retired (a): marker/retry completion replaced by dead-owner crash recovery.
+@pytest.mark.skip(reason="Retired by the crash-consistency ruling; see tests/research/RETIRED_fu3_repair2.md")
 @pytest.mark.parametrize("door", ["python", "mcp"])
 @pytest.mark.parametrize("abort_type", ABORTS)
 @pytest.mark.parametrize("primary", ["none", "write-stop"])
@@ -363,6 +373,8 @@ def test_stop_at_marker_step_entry_leaves_no_unrecorded_scratch(listed, monkeypa
 
 
 # Availability: another live G6 process's pending marker must not disable research here.
+# LEAD NOTE 2026-12-10 (rescomp-fu3 mapping): retired (b): live/unknown/malformed owners are left alone and never block research.
+@pytest.mark.skip(reason="Retired by the crash-consistency ruling; see tests/research/RETIRED_fu3_repair2.md")
 @pytest.mark.parametrize("door", ["python", "mcp"])
 @pytest.mark.parametrize("op", ["help", "echa_verify_ledger"])
 def test_foreign_live_owner_marker_does_not_disable_research(listed, door, op):
@@ -383,6 +395,8 @@ def test_foreign_live_owner_marker_does_not_disable_research(listed, door, op):
 
 
 # (b) Two processes completing the same marker: the loser must not report a failure.
+# LEAD NOTE 2026-12-10 (rescomp-fu3 mapping): retired (a): marker/retry completion replaced by dead-owner crash recovery.
+@pytest.mark.skip(reason="Retired by the crash-consistency ruling; see tests/research/RETIRED_fu3_repair2.md")
 @pytest.mark.parametrize("door", ["python", "mcp"])
 def test_marker_completed_concurrently_is_not_a_failure(listed, monkeypatch, door):
     from g6.core import storage

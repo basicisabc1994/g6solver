@@ -44,6 +44,8 @@ def invoke(door, op="echa_verify_ledger", params=None):
     return g6.invoke("research", op, params)
 
 
+# LEAD NOTE 2026-12-10 (rescomp-fu3 mapping): retired as moot: per-run dir plus process exit; never close by number.
+@pytest.mark.skip(reason="Retired by the crash-consistency ruling; see tests/research/RETIRED_fu3_repair2.md")
 @pytest.mark.parametrize("door", ["python", "mcp"])
 @pytest.mark.parametrize("abort_type", ABORTS)
 def test_raw_close_interrupted_before_release_is_retried(listed, monkeypatch, caplog, door, abort_type):

@@ -101,6 +101,8 @@ def test_home_fault_cannot_break_research_storage_refusal(listed, monkeypatch, d
     assert scratch.read_text(encoding="utf-8") == "occupied"
 
 
+# LEAD NOTE 2026-12-10 (rescomp-fu3 mapping): retired (a): marker/retry completion replaced by dead-owner crash recovery.
+@pytest.mark.skip(reason="Retired by the crash-consistency ruling; see tests/research/RETIRED_fu3_repair2.md")
 @pytest.mark.parametrize("door", ["python", "mcp"])
 @pytest.mark.parametrize("abort_type", [KeyboardInterrupt, SystemExit, GeneratorExit])
 def test_cancel_after_stream_close_runs_exit_once(listed, monkeypatch, door, abort_type):
@@ -270,12 +272,13 @@ def test_home_guard_checks_the_home_storage_actually_uses(listed, monkeypatch, d
         pytest.skip("base has no separate home-validation lookup; this inter-lookup boundary is new")
     lookups = []
     allocations = []
-    real_mkstemp = component.tempfile.mkstemp
+    real_mkdir = Path.mkdir  # LEAD NOTE 2026-12-10 (rescomp-fu3 mapping): per-run directory allocation seam.
 
-    def allocate(*args, **kwargs):
-        fd, name = real_mkstemp(*args, **kwargs)
-        allocations.append(Path(name))
-        return fd, name
+    # LEAD NOTE 2026-12-10 (rescomp-fu3 mapping): observe the per-run directory allocation instead of mkstemp.
+    def allocate(path, *args, **kwargs):
+        if component._RUN_OWNER.fullmatch(path.name):
+            allocations.append(Path(path))
+        return real_mkdir(path, *args, **kwargs)
 
     def changing_home():
         lookups.append(second)
@@ -291,7 +294,7 @@ def test_home_guard_checks_the_home_storage_actually_uses(listed, monkeypatch, d
     monkeypatch.setattr(llm, "provider_from_env", lambda: llm.NoModel())
     monkeypatch.delenv("G6_HOME")
     monkeypatch.setattr(storage, "g6_home", changing_home)
-    monkeypatch.setattr(component.tempfile, "mkstemp", allocate)
+    monkeypatch.setattr(Path, "mkdir", allocate)  # LEAD NOTE 2026-12-10 (rescomp-fu3 mapping): new seam.
     reply = invoke(door, "echa_verify_ledger", {"ledger_jsonl": "bad"})
     # LEAD NOTE 2026-12-09 (research-comp-fu repair 3, ruling 2): storage uses the one home object it checked, so there is
     # exactly one lookup and any allocation is only under that checked root (no second reading exists to refuse).

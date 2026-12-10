@@ -205,36 +205,45 @@ def test_scratch_oserror_is_labelled_storage_refusal(listed, monkeypatch, door, 
     scratch = Path(os.environ["G6_HOME"]) / "research" / "scratch"
     def denied(*args, **kwargs):
         raise PermissionError(errno.EACCES, "review injected filesystem denial", str(scratch))
+    # LEAD NOTE 2026-12-10 (rescomp-fu3 mapping): stage ids kept; each fault moves to the per-run directory seam:
+    # mkstemp -> run directory mkdir, fdopen -> stream open, write -> stream write, read -> ledger read inside the
+    # run directory, unlink -> run directory deletion (shutil.rmtree).
     if stage == "mkstemp":
-        monkeypatch.setattr(component.tempfile, "mkstemp", denied)
+        real_mkdir = Path.mkdir
+        def no_run(path, *args, **kwargs):
+            if component._RUN_OWNER.fullmatch(path.name):
+                return denied()
+            return real_mkdir(path, *args, **kwargs)
+        monkeypatch.setattr(Path, "mkdir", no_run)
     elif stage == "fdopen":
-        def no_stream(fd, *args, **kwargs):
-            os.close(fd)
-            return denied()
-        monkeypatch.setattr(component.os, "fdopen", no_stream)
+        monkeypatch.setattr(component, "open", denied, raising=False)
     elif stage == "write":
-        real = component.os.fdopen
+        real = open
         class Unwritable:
-            def __init__(self, fd, *args, **kwargs):
-                self.stream = real(fd, *args, **kwargs)
+            def __init__(self, *args, **kwargs):
+                self.stream = real(*args, **kwargs)
             def __enter__(self):
                 self.stream.__enter__()
                 return self
             def write(self, value):
                 denied()
+            def flush(self):
+                return self.stream.flush()
+            def close(self):
+                return self.stream.close()
             def __exit__(self, *args):
                 return self.stream.__exit__(*args)
-        monkeypatch.setattr(component.os, "fdopen", Unwritable)
+        monkeypatch.setattr(component, "open", Unwritable, raising=False)
     elif stage == "read":
         real_read = Path.read_bytes
         def unreadable(path):
-            return denied() if path.parent == scratch else real_read(path)
+            return denied() if path.parent.parent == scratch else real_read(path)
         monkeypatch.setattr(Path, "read_bytes", unreadable)
     else:
-        real_unlink = Path.unlink
+        real_rmtree = component.shutil.rmtree
         def undeletable(path, *args, **kwargs):
-            return denied() if path.parent == scratch else real_unlink(path, *args, **kwargs)
-        monkeypatch.setattr(Path, "unlink", undeletable)
+            return denied() if Path(path).parent == scratch else real_rmtree(path, *args, **kwargs)
+        monkeypatch.setattr(component.shutil, "rmtree", undeletable)
     # Fault injection is confined to one real OS boundary; dispatch is untouched.
     reply = invoke(door, "echa_verify_ledger", {"ledger_jsonl": text})
     refusal(reply, "echa_verify_ledger", "G6_E_RESEARCH_INPUT_INVALID")

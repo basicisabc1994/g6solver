@@ -96,6 +96,8 @@ def test_benign_nonpath_content_is_retained(listed, door, text):
     assert reply["result"]["view"]["unresolved"][0][1] == text
 
 
+# LEAD NOTE 2026-12-10 (rescomp-fu3 mapping): retired (a): marker/retry completion replaced by dead-owner crash recovery.
+@pytest.mark.skip(reason="Retired by the crash-consistency ruling; see tests/research/RETIRED_fu3_repair2.md")
 @pytest.mark.parametrize("door", ["python", "mcp"])
 @pytest.mark.parametrize("abort_type", [KeyboardInterrupt, SystemExit, GeneratorExit])
 @pytest.mark.parametrize("boundary", ["scratch-exit", "path-construction", "fdopen", "post-fdopen", "write", "reader"])
@@ -306,6 +308,8 @@ def test_deep_success_value_keeps_door_depth_bound(listed, door, depth):
                              "state": reply["completion_state"], "recursion_limit": sys.getrecursionlimit()})
 
 
+# LEAD NOTE 2026-12-10 (rescomp-fu3 mapping): retired as moot: per-run dir plus process exit; never close by number.
+@pytest.mark.skip(reason="Retired by the crash-consistency ruling; see tests/research/RETIRED_fu3_repair2.md")
 @pytest.mark.parametrize("door", ["python", "mcp"])
 def test_post_fdopen_abort_cannot_close_reused_descriptor(listed, monkeypatch, door):
     from g6.research import component

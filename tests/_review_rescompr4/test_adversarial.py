@@ -174,6 +174,8 @@ class ReviewAbort(BaseException):
     """Exercise the KeyboardInterrupt cleanup path without interrupting pytest itself."""
 
 
+# LEAD NOTE 2026-12-10 (rescomp-fu3 mapping): retired (a): OwnedStream lock/exit state removed; the run finalizer closes and deletes once.
+@pytest.mark.skip(reason="Retired by the crash-consistency ruling; see tests/research/RETIRED_fu3_repair2.md")
 @pytest.mark.parametrize("door", ["python", "mcp"])
 @pytest.mark.parametrize("stage", ["enter", "close", "write-abort", "write-cleanup", "close-cleanup"])
 def test_stream_lifecycle(listed, monkeypatch, door, stage):
@@ -235,6 +237,8 @@ def test_stream_lifecycle(listed, monkeypatch, door, stage):
             unlink(path)
 
 
+# LEAD NOTE 2026-12-10 (rescomp-fu3 mapping): retired as moot: per-run dir plus process exit; never close by number.
+@pytest.mark.skip(reason="Retired by the crash-consistency ruling; see tests/research/RETIRED_fu3_repair2.md")
 @pytest.mark.parametrize("door", ["python", "mcp"])
 def test_fdopen_abort_closes_untransferred_descriptor(listed, monkeypatch, door):
     from g6.research import component
@@ -306,7 +310,8 @@ def test_reader_file_operations_are_storage_refusals(listed, monkeypatch, door, 
             return self.stream.__exit__(*args)
 
     def opened(path, *args, **kwargs):
-        if path.parent == scratch:
+        # LEAD NOTE 2026-12-10 (rescomp-fu3 mapping): the ledger now sits inside its per-run directory under scratch.
+        if path.parent.parent == scratch:
             if stage == "open":
                 raise PermissionError("open denied C:/rescompr4-private/input")
             return Unreadable(real_open(path, *args, **kwargs))
@@ -317,7 +322,7 @@ def test_reader_file_operations_are_storage_refusals(listed, monkeypatch, door, 
     storage_refusal(reply, op)
     private(reply)
     assert all(stream.closed for stream in handles)
-    assert not list(scratch.glob("*.jsonl"))
+    assert not list(scratch.glob("*/*.jsonl"))  # LEAD NOTE 2026-12-10 (rescomp-fu3 mapping): look in run dirs.
 
 
 @pytest.mark.parametrize("door", ["python", "mcp"])
@@ -339,14 +344,16 @@ def test_masker_expected_failure_has_safe_fallback(listed, monkeypatch, door, er
 def test_cleanup_refusal_supersedes_real_ledger_refusal(listed, monkeypatch, caplog, door):
     text = "not JSON"
     scratch = listed / "research" / "scratch"
-    real_unlink = Path.unlink
+    from g6.research import component  # LEAD NOTE 2026-12-10 (rescomp-fu3 mapping): run-directory deletion seam.
+    real_rmtree = component.shutil.rmtree
+    # LEAD NOTE 2026-12-10 (rescomp-fu3 mapping): deny the per-run directory deletion, not a flat-file unlink.
     def denied(path, *args, **kwargs):
-        if path.parent == scratch:
+        if Path(path).parent == scratch:
             raise PermissionError("cleanup refused C:/rescompr4-private/input")
-        return real_unlink(path, *args, **kwargs)
+        return real_rmtree(path, *args, **kwargs)
     try:
         with monkeypatch.context() as fault:
-            fault.setattr(Path, "unlink", denied)
+            fault.setattr(component.shutil, "rmtree", denied)  # LEAD NOTE 2026-12-10 (rescomp-fu3 mapping): new seam.
             reply = invoke(door, "echa_verify_ledger", {"ledger_jsonl": text})
         # LEAD NOTE 2026-12-09 (rescomp-fu2 repair 1, item 2): the original exception now propagates and cleanup
         # failure is secondary. The reply keeps the ORIGINAL G6_E_RESEARCH_LEDGER_BROKEN (was: the cleanup storage
@@ -360,10 +367,10 @@ def test_cleanup_refusal_supersedes_real_ledger_refusal(listed, monkeypatch, cap
         assert all(record.code != "G6_E_RESEARCH_INPUT_INVALID" for record in cleanup), cleanup
         private({"warnings": [record.getMessage() for record in cleanup]})
         private(reply)
-        assert len(list(scratch.glob("*.jsonl"))) == 1
+        assert len(list(scratch.glob("*/*.jsonl"))) == 1  # LEAD NOTE 2026-12-10 (rescomp-fu3 mapping): in run dirs.
     finally:
-        for path in scratch.glob("*.jsonl"):
-            real_unlink(path)
+        for path in scratch.glob("*/*.jsonl"):
+            real_rmtree(path.parent)  # LEAD NOTE 2026-12-10 (rescomp-fu3 mapping): remove the kept run directory.
 
 
 @pytest.mark.parametrize("door", ["python", "mcp"])

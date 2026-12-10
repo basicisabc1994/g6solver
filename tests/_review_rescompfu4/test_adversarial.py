@@ -91,9 +91,14 @@ def test_nonlocal_home_refused_before_native_resolution(listed, monkeypatch, doo
             raise OSError("review stopped native network/device resolution")
         return real_resolve(path, *args, **kwargs)
 
-    def allocate(*args, **kwargs):
-        allocations.append(kwargs)
-        raise AssertionError("unsafe home reached scratch allocation")
+    real_mkdir = Path.mkdir  # LEAD NOTE 2026-12-10 (rescomp-fu3 mapping): per-run directory allocation seam.
+
+    # LEAD NOTE 2026-12-10 (rescomp-fu3 mapping): the allocation sentinel sits on the per-run directory, not mkstemp.
+    def allocate(path, *args, **kwargs):
+        if component._RUN_OWNER.fullmatch(path.name):
+            allocations.append(str(path))
+            raise AssertionError("unsafe home reached scratch allocation")
+        return real_mkdir(path, *args, **kwargs)
 
     monkeypatch.setattr(llm, "provider_from_env", lambda: llm.NoModel())
     if source == "environment":
@@ -102,7 +107,7 @@ def test_nonlocal_home_refused_before_native_resolution(listed, monkeypatch, doo
         monkeypatch.delenv("G6_HOME")
         monkeypatch.setattr(Path, "home", classmethod(lambda cls: Path(raw_home)))
     monkeypatch.setattr(Path, "resolve", resolve)
-    monkeypatch.setattr(component.tempfile, "mkstemp", allocate)
+    monkeypatch.setattr(Path, "mkdir", allocate)  # LEAD NOTE 2026-12-10 (rescomp-fu3 mapping): new seam.
     reply = invoke(door, op, PARAMS)
     storage_refusal(reply)
     assert not allocations
@@ -126,7 +131,8 @@ def test_local_extended_home_is_accepted(listed, monkeypatch, door, op, source):
     local = listed if source == "environment" else listed / ".g6"
     assert Path(raw_home).is_absolute()
     resolves, allocations = [], []
-    real_resolve, real_mkstemp = Path.resolve, component.tempfile.mkstemp
+    # LEAD NOTE 2026-12-10 (rescomp-fu3 mapping): per-run directory allocation seam replaces mkstemp.
+    real_resolve, real_mkdir = Path.resolve, Path.mkdir
 
     def resolve(path, *args, **kwargs):
         if str(path).startswith(("\\\\", "//")):
@@ -134,9 +140,11 @@ def test_local_extended_home_is_accepted(listed, monkeypatch, door, op, source):
             raise OSError("review stopped native network/device resolution")
         return real_resolve(path, *args, **kwargs)
 
-    def allocate(*args, **kwargs):
-        allocations.append(Path(kwargs["dir"]))
-        return real_mkstemp(*args, **kwargs)
+    # LEAD NOTE 2026-12-10 (rescomp-fu3 mapping): record the folder a run directory is allocated in, as mkstemp's dir.
+    def allocate(path, *args, **kwargs):
+        if component._RUN_OWNER.fullmatch(path.name):
+            allocations.append(Path(path.parent))
+        return real_mkdir(path, *args, **kwargs)
 
     monkeypatch.setattr(llm, "provider_from_env", lambda: llm.NoModel())
     if source == "environment":
@@ -145,7 +153,7 @@ def test_local_extended_home_is_accepted(listed, monkeypatch, door, op, source):
         monkeypatch.delenv("G6_HOME")
         monkeypatch.setattr(Path, "home", classmethod(lambda cls: Path(raw_home)))
     monkeypatch.setattr(Path, "resolve", resolve)
-    monkeypatch.setattr(component.tempfile, "mkstemp", allocate)
+    monkeypatch.setattr(Path, "mkdir", allocate)  # LEAD NOTE 2026-12-10 (rescomp-fu3 mapping): new seam.
     reply = invoke(door, op, PARAMS)
     assert not resolves, f"extended home passed to native resolver: {resolves!r}"
     assert allocations == [local / "research" / "scratch"], allocations
@@ -240,6 +248,8 @@ def test_actual_contained_resolution_faults_have_stable_code(listed, monkeypatch
 ABORTS = [KeyboardInterrupt, SystemExit, GeneratorExit, asyncio.CancelledError]
 
 
+# LEAD NOTE 2026-12-10 (rescomp-fu3 mapping): retired (a): marker/retry completion replaced by dead-owner crash recovery.
+@pytest.mark.skip(reason="Retired by the crash-consistency ruling; see tests/research/RETIRED_fu3_repair2.md")
 @pytest.mark.parametrize("door", ["python", "mcp"])
 @pytest.mark.parametrize("boundary", ["fdopen", "enter", "write", "reader", "unlink"])
 @pytest.mark.parametrize("abort_type", ABORTS)

@@ -56,6 +56,8 @@ def storage_refused(reply):
     assert "fu2r2-private" not in json.dumps(reply)
 
 
+# LEAD NOTE 2026-12-10 (rescomp-fu3 mapping): retired (a): marker/retry completion replaced by dead-owner crash recovery.
+@pytest.mark.skip(reason="Retired by the crash-consistency ruling; see tests/research/RETIRED_fu3_repair2.md")
 @pytest.mark.parametrize("door", ["python", "mcp"])
 @pytest.mark.parametrize("abort_type", ABORTS)
 def test_cancel_inside_underlying_exit_before_close(listed, monkeypatch, caplog, door, abort_type):
@@ -113,6 +115,8 @@ def test_cancel_inside_underlying_exit_before_close(listed, monkeypatch, caplog,
     assert "fu2r2-private" not in caplog.text
 
 
+# LEAD NOTE 2026-12-10 (rescomp-fu3 mapping): retired (a): marker/retry completion replaced by dead-owner crash recovery.
+@pytest.mark.skip(reason="Retired by the crash-consistency ruling; see tests/research/RETIRED_fu3_repair2.md")
 @pytest.mark.parametrize("door", ["python", "mcp"])
 @pytest.mark.parametrize("abort_type", ABORTS)
 def test_second_cancel_before_cleanup_close_still_closes(listed, monkeypatch, caplog, door, abort_type):
@@ -294,6 +298,8 @@ def test_local_home_reparse_to_unc_checked_before_resolve(listed, monkeypatch, d
     assert not calls, f"home resolver reached before network-link preflight: resolves={calls!r}, inspected={inspected!r}"
 
 
+# LEAD NOTE 2026-12-10 (rescomp-fu3 mapping): retired as moot: per-run dir plus process exit; never close by number.
+@pytest.mark.skip(reason="Retired by the crash-consistency ruling; see tests/research/RETIRED_fu3_repair2.md")
 @pytest.mark.parametrize("door", ["python", "mcp"])
 def test_raw_descriptor_close_failure_is_reported(listed, monkeypatch, caplog, door):
     """fdopen failed without taking ownership; a subsequent raw close reports a failure."""
@@ -488,18 +494,20 @@ def test_original_warning_fields_preserved_with_cleanup_extension(listed, monkey
     example = invoke(door, "echa_example", {})["result"]["ledger_jsonl"]
     params = {**PARAMS, "ledger_jsonl": example}
     before = invoke(door, "echa_certificate_view", params)
-    unlink = Path.unlink
+    from g6.research import component  # LEAD NOTE 2026-12-10 (rescomp-fu3 mapping): run-directory deletion seam.
+    rmtree = component.shutil.rmtree
 
+    # LEAD NOTE 2026-12-10 (rescomp-fu3 mapping): deny the per-run directory deletion, not a flat-file unlink.
     def denied(path, *args, **kwargs):
-        if path.suffix == ".jsonl":
+        if component._RUN_OWNER.fullmatch(Path(path).name):
             raise PermissionError("unlink failed C:/fu2r2-private/scratch")
-        return unlink(path, *args, **kwargs)
+        return rmtree(path, *args, **kwargs)
 
     with monkeypatch.context() as fault:
-        fault.setattr(Path, "unlink", denied)
+        fault.setattr(component.shutil, "rmtree", denied)  # LEAD NOTE 2026-12-10 (rescomp-fu3 mapping): new seam.
         after = invoke(door, "echa_certificate_view", params)
     for path in listed.rglob("*.jsonl"):
-        unlink(path)
+        rmtree(path.parent)  # LEAD NOTE 2026-12-10 (rescomp-fu3 mapping): remove the kept run directory.
     for original, reply in ((before, after), (before["result"], after["result"])):
         for key, value in original["warning_card"].items():
             assert reply["warning_card"][key] == value, (key, original, reply)

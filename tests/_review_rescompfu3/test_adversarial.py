@@ -62,6 +62,8 @@ def storage_refusal(reply):
 ABORTS = [KeyboardInterrupt, SystemExit, GeneratorExit, asyncio.CancelledError]
 
 
+# LEAD NOTE 2026-12-10 (rescomp-fu3 mapping): retired (a): marker/retry completion replaced by dead-owner crash recovery.
+@pytest.mark.skip(reason="Retired by the crash-consistency ruling; see tests/research/RETIRED_fu3_repair2.md")
 @pytest.mark.parametrize("door", ["python", "mcp"])
 @pytest.mark.parametrize("abort_type", ABORTS)
 @pytest.mark.parametrize("boundary", ["before-exit", "after-exit"])
@@ -310,7 +312,8 @@ def test_all_ledger_ops_use_one_checked_home(listed, monkeypatch, door, op):
     from g6.core import llm, storage
     from g6.research import component
     reads, roots, allocations = [], [], []
-    real_contained, real_mkstemp = storage.contained, component.tempfile.mkstemp
+    # LEAD NOTE 2026-12-10 (rescomp-fu3 mapping): per-run directory allocation seam replaces mkstemp.
+    real_contained, real_mkdir = storage.contained, Path.mkdir
 
     def home():
         reads.append(True)
@@ -320,14 +323,16 @@ def test_all_ledger_ops_use_one_checked_home(listed, monkeypatch, door, op):
         roots.append(root)
         return real_contained(root, *args, **kwargs)
 
-    def allocate(*args, **kwargs):
-        allocations.append(Path(kwargs["dir"]))
-        return real_mkstemp(*args, **kwargs)
+    # LEAD NOTE 2026-12-10 (rescomp-fu3 mapping): record the folder a run directory is allocated in, as mkstemp's dir.
+    def allocate(path, *args, **kwargs):
+        if component._RUN_OWNER.fullmatch(path.name):
+            allocations.append(Path(path.parent))
+        return real_mkdir(path, *args, **kwargs)
 
     monkeypatch.setattr(llm, "provider_from_env", lambda: llm.NoModel())
     monkeypatch.setattr(storage, "g6_home", home)
     monkeypatch.setattr(storage, "contained", contained)
-    monkeypatch.setattr(component.tempfile, "mkstemp", allocate)
+    monkeypatch.setattr(Path, "mkdir", allocate)  # LEAD NOTE 2026-12-10 (rescomp-fu3 mapping): new seam.
     reply = invoke(door, op, {"ledger_jsonl": '{"kind":"probe","body":{}}\n',
                               "certificate": {}, "artifact_sha256": "a" * 64})
     assert reads == [True], f"home lookup count={len(reads)}"
@@ -377,6 +382,8 @@ def test_contained_resolution_fault_is_stable_refusal(listed, monkeypatch, door,
     storage_refusal(reply)
 
 
+# LEAD NOTE 2026-12-10 (rescomp-fu3 mapping): retired (a): marker/retry completion replaced by dead-owner crash recovery.
+@pytest.mark.skip(reason="Retired by the crash-consistency ruling; see tests/research/RETIRED_fu3_repair2.md")
 @pytest.mark.parametrize("door", ["python", "mcp"])
 @pytest.mark.parametrize("abort_type", ABORTS)
 @pytest.mark.parametrize("boundary", ["enter", "write", "exit"])
