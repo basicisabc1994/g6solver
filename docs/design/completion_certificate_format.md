@@ -252,7 +252,7 @@ message names `G6_LEAN` and gives the install guidance without echoing its value
 Isolation refusal text is built from the stable isolation code, a structured
 count of distinct read-only folders requested by the confinement plan, and its
 separately supplied `non_path_reason` when present. That reason is preserved
-without path masking; the public detail remains escaped and capped at 400
+only after it is masked and escaped; the public detail stays capped at 400
 characters. Neither consumer extracts a reason from `Plan.why`. Until the bound
 producer supplies that field, the refusal says "the isolation backend is
 unavailable; run `g6 doctor` to see why". Both branches state that Lean was not

@@ -51,9 +51,26 @@ def _mask_paths(value: str) -> str:
             return quoted + "<path>" + quoted if quoted else "<path>"
         return quoted + _mask_paths(content) + quoted if quoted else token
 
-    # Quotes delimit one token (which can contain spaces); punctuation and
-    # whitespace delimit unquoted tokens. Slashes never create a token boundary.
-    return re.sub(r'''([`"'])([^\r\n]*?)\1|[^\s`"'()\[\]{},;=<>]+''', mask, value)
+    # Quotes delimit one token. A Windows path's internal backslash-separated
+    # folders can contain spaces even when the backend did not quote the path.
+    # Keep following prose outside the final (whitespace-delimited) component.
+    return re.sub(r'''([`"'])([^\r\n]*?)\1|'''
+                  r'''[A-Za-z]:\\(?:[^\\\r\n`"'()\[\]{},;=<>]*\\)*[^\s\\`"'()\[\]{},;=<>]*|'''
+                  r'''[^\s`"'()\[\]{},;=<>]+''', mask, value)
+
+
+def _escape_detail(value: str, budget: int, *, mask_paths: bool = True) -> str:
+    """Mask before escaping, and never truncate within an escaped character."""
+    if mask_paths:
+        value = _mask_paths(value)
+    units, size = [], 0
+    for char in value:
+        unit = json.dumps(char, ensure_ascii=True)[1:-1]
+        if size + len(unit) > budget:
+            break
+        units.append(unit)
+        size += len(unit)
+    return "".join(units)
 
 
 def format_detail(stage: str, identifier: str, message: str, *, mask_paths: bool = True) -> str:
@@ -63,16 +80,7 @@ def format_detail(stage: str, identifier: str, message: str, *, mask_paths: bool
     The cap applies to the escaped *whole* string, not the raw compiler output.
     """
     def escape(value: str, budget: int) -> str:
-        if mask_paths:
-            value = _mask_paths(value)
-        units, size = [], 0
-        for char in value:
-            unit = json.dumps(char, ensure_ascii=True)[1:-1]
-            if size + len(unit) > budget:
-                break
-            units.append(unit)
-            size += len(unit)
-        return "".join(units)
+        return _escape_detail(value, budget, mask_paths=mask_paths)
 
     # Lean's text diagnostics start with file:line:column:. Remove that field
     # by its message structure, even when the file is a relative name.
@@ -90,9 +98,10 @@ def runner_detail(refusal: Refusal) -> str:
     if refusal.code == ISOLATION_UNAVAILABLE:
         message = runner.isolation_reason(getattr(refusal, "isolation_folder_count", None),
                                           getattr(refusal, "non_path_reason", None))
-        # Already separated by the producer: escape and cap without interpreting
-        # the public backend reason as compiler prose or a file position.
-        return format_detail("runner", "boundary", message, mask_paths=False)
+        # The runner has already escaped each character without splitting units.
+        # Decode once before adding context, so the final pass escapes only once.
+        message = json.loads('"' + message + '"')
+        return format_detail("runner", "boundary", message, mask_paths=True)
     return format_detail("runner", "boundary", refusal.reason)
 
 

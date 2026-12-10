@@ -54,12 +54,15 @@ def isolation_reason(folder_count: int | None, non_path_reason: str | None = Non
     The bound backend exposes requested folders, not the unreadable subset.
     Say what this count measures rather than infer that subset from its text.
     """
+    from g6.completion_certificate.trusted import DETAIL_CAP, _escape_detail
+
     count = (f"{folder_count} read-only folders requested" if type(folder_count) is int and folder_count >= 0
              else "folder count unavailable")
     reason = (non_path_reason if isinstance(non_path_reason, str) and non_path_reason
               else "the isolation backend is unavailable; run `g6 doctor` to see why")
-    return (f"[{ISOLATION_UNAVAILABLE}] {count}; <path> names withheld. "
-            f"Lean was not run. {reason}")[:400]
+    prefix = f"[{ISOLATION_UNAVAILABLE}] {count}; <path> names withheld. Lean was not run. "
+    # Mask the reason on its own: a file position must not consume our prefix.
+    return prefix + _escape_detail(reason, DETAIL_CAP - len(prefix), mask_paths=True)
 
 
 class IsolationRefusal(Refusal):
@@ -73,7 +76,11 @@ class IsolationRefusal(Refusal):
 
 def _isolation_refusal(plan: confine.Plan) -> IsolationRefusal:
     count = len(set(plan.confinement.read_only)) if plan.confinement is not None else None
-    return IsolationRefusal(count, getattr(plan, "non_path_reason", None))
+    try:
+        reason = getattr(plan, "non_path_reason", None)
+    except BaseException:  # Any failure of this optional diagnostic means absent.
+        reason = None
+    return IsolationRefusal(count, reason)
 
 
 def find_lean() -> str:
