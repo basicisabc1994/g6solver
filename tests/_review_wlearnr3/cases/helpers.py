@@ -86,9 +86,9 @@ def grant_through_door(wf, mid, standard, files=None):
 
 def active_for(wf, standard):
     """r1._active, approving the probe for this frozen mission's task key (rule 1)."""
-    with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(r1, "KEY", {k: standard["task_signature"][k] for k in r1.KEY})
-        r1._active(wf)
+    # LEAD NOTE 2026-12-10 (wlearn fu review 3): r1._active's key default was bound at definition, so patching r1.KEY
+    # never reached it; pass the real freeze's key explicitly.
+    r1._active(wf, key={k: standard["task_signature"][k] for k in r1.KEY})
 
 
 def invoke(repo, source, **more):

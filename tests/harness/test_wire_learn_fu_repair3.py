@@ -2,6 +2,7 @@
 """Repair 3: exact granted bytes, filesystem alias decisions, and the existing MCP door."""
 import asyncio
 import builtins
+from contextlib import contextmanager
 import io
 import os
 from pathlib import Path
@@ -9,7 +10,7 @@ from pathlib import Path
 import pytest
 
 from g6.learning import PromotionPolicy
-from g6.workforce import api, bench, coding, coding_learning as cl
+from g6.workforce import api, bench, coding, coding_learning as cl, objective, truth
 
 from . import test_wire_learn_fu_repair2 as fu2
 
@@ -123,16 +124,67 @@ def test_posix_device_stem_repository_starts_normally(tmp_path, monkeypatch, nam
     assert made["status"] == "awaiting_plan", made
 
 
+# LEAD NOTE 2026-12-10 (wlearn fu review 3): the real freeze for a scope the lane's r1._frozen cannot name: ``tree``
+# committed, allowed at HEAD through the door, frozen by api.create_coding_mission with ``module``. Only truth.run_suite
+# and objective.preflight are stood in (their one countable node names ``module``), only during the freeze, and
+# asserted inactive afterwards; no coding.frozen stand-in. None when this filesystem does not resolve ``module``.
+@contextmanager
+def _freeze_suite_stood_in(node):
+    live = [True]
+
+    def run_suite(*args, **kwargs):
+        assert live[0], "the freeze's run_suite stand-in was called after the freeze"
+        return {"ran": True, "started": True, "why": "", "collect_errors": [], "collect_skipped": [], "seconds": 0.0,
+                "outcomes": {node: "passed"}}
+
+    def preflight(*args, **kwargs):
+        assert live[0], "the freeze's preflight stand-in was called after the freeze"
+        return {}
+
+    try:
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(truth, "run_suite", run_suite)
+            patch.setattr(objective, "preflight", preflight)
+            yield run_suite, preflight
+    finally:
+        live[0] = False
+
+
+def _frozen_named(wf, tree, module, repo="project"):
+    root = api.repository_dir(wf) / repo
+    _committed(root, tree)
+    if not (root / module).is_file():  # the filesystem, not the test, decides whether ``module`` names a file here
+        return None
+    api.allow_execution(wf, repo, lambda lines: "Ada", reason="review fixture")
+    real = (truth.run_suite, objective.preflight, coding.frozen)
+    with _freeze_suite_stood_in(f"{module}::TestStoodIn::test_accepts") as stand_ins:
+        mid = api.create_coding_mission(wf, "preserve accepts", repo, module=module,
+                                        function="accepts")["mission_id"]
+    assert (truth.run_suite, objective.preflight, coding.frozen) == real, "a freeze stand-in outlived the freeze"
+    for stood_in in stand_ins:
+        with pytest.raises(AssertionError, match="called after the freeze"):
+            stood_in()
+    wf.missions.cancel(mid, reason="review fixture closes without executing code", actor="code")
+    return mid, coding.frozen(wf, mid)
+
+
 @pytest.mark.parametrize("baseline,alias", [("POLICY.py", "policy.py"), ("policymodule.py", "policy~1.py")],
                          ids=["case", "short_name"])
 def test_filesystem_existing_entry_refuses_and_rolls_back_replay(world, monkeypatch, baseline, alias):
     """Simulate a filesystem alias at create, not a guessed string equivalence."""
-    wf, mid, standard = world
+    wf, _, _ = world
+    # LEAD NOTE 2026-12-10 (wlearn fu review 3): a REAL frozen mission over {baseline} whose permissions name the alias
+    # (the freeze reads the module through the alias); no coding.frozen stand-in. Its HEAD grant exists, so "no grant"
+    # below means none added by the refused call.
+    made = _frozen_named(wf, {baseline: fu2.BASE}, alias)
+    if made is None:
+        pytest.skip(f"this filesystem does not resolve {alias!r} to {baseline!r}, so no real freeze can name it")
+    mid, standard = made
+    assert standard["permissions"]["files"] == [alias]
+    assert standard["baseline_digest"] == fu2._expected({baseline: fu2.BASE})
     root = bench._repo(standard["snapshot"], wf.venture_id)
-    (root / "policy.py").rename(root / baseline)
-    standard = {**standard, "baseline_digest": fu2._expected({baseline: fu2.BASE}),
-                "permissions": {"files": [alias]}}
-    monkeypatch.setattr(coding, "frozen", lambda *args: standard)
+    before = _grants(wf)
+    # LEAD NOTE 2026-12-10 (wlearn fu review 3): the cross-machine case: the filesystem answer is simulated on purpose.
     # LEAD NOTE 2026-12-09 (wlearn-fu repair 3 step 3, rule 4b): the full-tree probe now meets the alias before the
     # question, so the grant is refused before consent with nothing written: no grant, no scratch entry left, the
     # snapshot unchanged and nothing run. The simulated alias is installed first so every platform's probe meets it;
@@ -155,7 +207,7 @@ def test_filesystem_existing_entry_refuses_and_rolls_back_replay(world, monkeypa
     with pytest.raises(ValueError, match="^" + CHANGED):
         api.allow_execution(wf, "project", lambda lines: pytest.fail("an alias tree reached the person"),
                             mission_id=mid, files={alias: fu2.PATCH.decode()})
-    assert _grants(wf) == [] and seen == []
+    assert _grants(wf) == before and seen == []  # LEAD NOTE 2026-12-10 (wlearn fu review 3): none added
     assert set(Path(cl.tempfile.gettempdir()).iterdir()) == scratch, "the refused probe left scratch entries"
     assert {p.name: p.read_bytes() for p in bench._literal_path(root).iterdir()} == snapshot
 
