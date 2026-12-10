@@ -688,7 +688,13 @@ def read_report(raw: object) -> RunReport:
     stopped_collecting = (value.get("collection_stopped") is True
                           and not any("setup" in record for record in phases.values())
                           and set(phases) | omitted <= collected)
-    consistent = ((collected == set(phases) | omitted or stopped_collecting) and not (set(phases) & omitted)
+    # Released progress can list collected tests before any phase starts. Only
+    # the explicit incomplete diagnostic may retain these unstarted identities;
+    # its verdict withholds every body result, including after wire projection.
+    unstarted_progress = (value.get("verdict") == "incomplete" and not phases
+                          and omitted <= collected)
+    consistent = ((collected == set(phases) | omitted or stopped_collecting or unstarted_progress)
+                  and not (set(phases) & omitted)
                   and not (set(listings["not_found_ids"]) & collected)
                   and not (failed & setup) and failed | setup == phase_failures
                   and all(phases[node].get("setup") == "failed" for node in setup if node in phases)
@@ -2444,6 +2450,7 @@ class _Counted:
             self.test_outcomes[report.nodeid] = {"collection": "skipped"}
         elif report.failed:
             self.messages[report.nodeid] = str(report.longrepr)[-2000:]
+        self.write()
     def pytest_runtest_logreport(self, report):
         context = getattr(report, "context", None)
         subtest = (type(report).__name__ == "SubtestReport" or
@@ -3470,10 +3477,11 @@ def _progress(counts: dict[str, int], counted: Path) -> dict:
         # do not manufacture an import disposition from absent capture artifacts.
         counts.pop("import_custody_error", None)
         counts.pop("import_failure_reason", None)
-    if counts.pop("legacy_import_capture", False):
-        # The legacy tally's diagnostic placement must not become repository
-        # authority when an older adapter omits the structured check_error field.
-        counts["placed"] = 0
+    # An agreeing legacy envelope keeps its failed collection diagnostic. Two
+    # such retained runs may be stale even through older projections. The full
+    # report still carries check_error, and collection alone is never owned
+    # defect evidence (verification_search.evidence_class).
+    counts.pop("legacy_import_capture", None)
     # Progress has no process verdict yet. An incomplete diagnostic reads its
     # dispositions without pretending the process has already failed.
     report = read_report({**raw, "verdict": "incomplete", "said": "", "output": ""} if type(raw) is dict else raw)

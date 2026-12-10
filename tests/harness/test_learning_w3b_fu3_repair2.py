@@ -181,3 +181,64 @@ def test_parent_custody_reason_survives_legacy_projection(tmp_path, mode):
         found = vs.reading(projected, "test_added.py")
         assert "custody" in found["detail"] and "dependency.optional" in found["detail"], found
         assert vs.classify("preserve", found, found)["result"] == vs.CHECK_ERROR
+
+
+@pytest.mark.parametrize("sources", [[], ["dependency/optional.py"]], ids=["absent", "present"])
+@pytest.mark.parametrize("unresolved", [[], ["dependency.optional"]], ids=["unnamed", "named"])
+def test_python_sources_alone_never_owns_a_failure(sources, unresolved):
+    # Treating inventory membership (or absence) as owned import evidence would
+    # turn this diagnostic into a counterexample without an owned counterpart load.
+    raw = rt._not_run_report("")
+    raw.update(verdict="collection_error", test_outcomes={}, collected_ids=[],
+               failure_messages={"test_added.py": "ModuleNotFoundError: dependency.optional"},
+               python_sources=sources, unresolved_imports=unresolved,
+               loaded_complete=True, loaded_outside={})
+    assert rt.read_report(raw).valid, raw
+    base = {"result": "passed", "verdict": "passed", "detail": "one test passed"}
+    for projected in (raw, patch_review._confined(raw)):
+        found = vs.reading(projected, "test_added.py")
+        compared = vs._owned_dependency_change(found, base)
+        assert not compared.get("repository_dependency_change"), compared
+        assert vs.evidence_class(compared) == vs.CHECK_ERROR
+        assert not vs._repository_noncollection(compared)
+        assert vs.classify("preserve", found, base)["result"] == vs.CHECK_ERROR
+
+
+def test_incomplete_progress_keeps_identity_without_body_authority():
+    raw = {"verdict": "incomplete", "said": "", "output": "", "rootdir": "",
+           "test_outcomes": {}, "collected_ids": ["test_api.py::test_call"],
+           "failed_ids": [], "setup_errors": {}, "omitted_ids": [],
+           "collected": 1, "deselected": 0, "started": 0, "finished": 0}
+    for projected in (raw, patch_review._confined(raw)):
+        report = rt.read_report(projected)
+        assert report.valid, projected
+        assert report.selected("test_api.py::test_call")
+        assert report.body_result("test_api.py::test_call") == "unknown"
+        assert vs.evidence_class(vs.reading(projected, "test_api.py::test_call")) == vs.CHECK_ERROR
+    # The same missing phases cannot authorize a completed pass or a failure.
+    for verdict in ("passed", "failed"):
+        assert not rt.read_report({**raw, "verdict": verdict}).valid
+
+
+def test_owned_collection_retirement_requires_structured_root(tmp_path):
+    # The accepted stale/untouched replacements preserve an older outcome.
+    # This companion also detects rollback of the fu3 structured capture hunk.
+    from tests.harness.test_learning_w3b_fu2_repair3 import _launch
+
+    tree = tmp_path / "tree"
+    tree.mkdir()
+    (tree / "helpers.py").write_text("VALUE = 1\n", encoding="utf-8")
+    (tree / "test_added.py").write_text(
+        "from helpers import missing\n\ndef test_added():\n    pass\n", encoding="utf-8")
+    found, _, raw = _launch(tree, tmp_path / "run")
+    envelope = json.loads((tmp_path / "run/junit.xml.imports.json").read_text(encoding="utf-8"))
+    context = envelope["contexts"]["test_added.py"]
+    assert context["raised_kind"] == "ImportError", context
+    [root] = context["failures"]
+    assert root["complete"] is True
+    assert root["failure"]["name"] == "helpers"
+    assert "message" not in root["failure"]
+    assert rt.read_report(raw).valid, raw
+    assert found["result"] == "failed" and found["collection"], found
+    assert vs._repository_noncollection(found)
+    assert vs.evidence_class(found) == vs.CHECK_ERROR
