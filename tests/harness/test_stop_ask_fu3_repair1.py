@@ -356,15 +356,31 @@ def test_every_owned_durable_write_cut_recovers(tmp_path, monkeypatch, protocol,
             else:
                 observation.setattr(threading.Thread, "start", starting)
             if protocol == "rollback":
-                write = Path.write_bytes
+                # LEAD NOTE 2026-12-11 (w2b fu6, :385 note): the primary's forward publication is interrupted
+                # once, at whichever boundary the source really uses. A plain Path.write_bytes(slot) is torn;
+                # qt._atomic_slot_file(slot) publishes and then raises, as its post-replace check can. The
+                # rollback restore that follows is never faulted, so :385 needs the byte-exact restore.
+                write, atomic = Path.write_bytes, qt._atomic_slot_file
+                interrupted = False
 
                 def partial(path, data):
-                    if path == slot:
+                    nonlocal interrupted
+                    if path == slot and not interrupted:
+                        interrupted = True
                         write(path, b'{"used":')
                         raise OSError("primary interrupted")
                     return write(path, data)
 
+                def published(path, data):
+                    nonlocal interrupted
+                    if Path(path) != slot or interrupted:
+                        return atomic(path, data)
+                    interrupted = True
+                    atomic(path, data)
+                    raise OSError("primary publication interrupted after replace")
+
                 observation.setattr(Path, "write_bytes", partial)
+                observation.setattr(qt, "_atomic_slot_file", published)
             try:
                 if protocol in ("start", "confirmed"):
                     send(boundary, folder)
