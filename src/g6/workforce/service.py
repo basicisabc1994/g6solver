@@ -13,6 +13,8 @@ command line (``decide.py``, V4c): nothing here decides one.
 """
 from __future__ import annotations
 
+from g6.core import fs_probe as _fs_probe
+
 import os
 from collections.abc import Callable
 from dataclasses import asdict, dataclass
@@ -145,7 +147,7 @@ def bind(env: dict | None = None, *, registry: Any = None, invoke: Any = None,
     owner = str(env.get(ENV_OWNER) or "").strip() or LOCAL_OWNER
     if not venture:
         raise WorkforceUnbound(f"the workforce needs {ENV_VENTURE}")
-    if not (Path(db_dir) / "venture.db").exists():
+    if not _fs_probe.exists(Path(db_dir) / "venture.db"):
         raise WorkforceUnbound(f"no venture db in {db_dir}")
     vstore = VentureStore(Path(db_dir) / "venture.db")
     scope = vstore.for_owner(owner)

@@ -22,6 +22,8 @@ G6 refuses a probe that spells a pytest plugin declaration or hook. The check is
 """
 from __future__ import annotations
 
+from g6.core import fs_probe as _fs_probe
+
 import ast
 import copy
 import hashlib
@@ -389,7 +391,7 @@ class CompletionSession:
             if size > MAX_SOURCE_BYTES:
                 raise _RoundRefused("probe exceeds source byte limit")
             # Never overwrite a previous scratch probe; repository-file checks remain in _admit.
-            if path.exists():
+            if _fs_probe.exists(path):
                 raise _RoundRefused("existing probe file cannot be edited")
             records.append({key: value for key, value in record.items() if key != "source"})
             files.append((path, source))
@@ -471,9 +473,9 @@ def _inventory(root: Path, deadline: float) -> dict[str, str]:
             if path.is_symlink() or getattr(info, "st_file_attributes", 0) & 0x400:
                 raise ValueError("links and reparse points are forbidden in investigator workspace")
             rel = path.relative_to(root).as_posix()
-            if path.is_dir():
+            if _fs_probe.is_dir(path):
                 found[rel + "/"] = "directory"
-            elif path.is_file():
+            elif _fs_probe.is_file(path):
                 first = PurePosixPath(rel).parts[0]
                 group = first if first in ("base", "patch") else "session"
                 counts[group][0] += 1
@@ -1251,7 +1253,7 @@ def _admit(workspace, before, after, report, number, seen_ids, seen_paths, roots
             refuse("only new probe test files may be added; existing file or outside path changed", {"path": rel})
         return [], True
     manifest = workspace / "probes.json"
-    if not manifest.is_file():
+    if not _fs_probe.is_file(manifest):
         if any(not rel.endswith("/") for rel in additions):
             refuse("new files without probes.json")
         return [], False
@@ -1282,11 +1284,11 @@ def _admit(workspace, before, after, report, number, seen_ids, seen_paths, roots
             if probe.path.casefold() in seen_paths or paths.count(probe.path.casefold()) > 1:
                 refuse("existing probe path cannot be edited or reused", one)
                 continue
-            if any((workspace / side / probe.path).exists() for side in ("base", "patch")):
+            if any(_fs_probe.exists(workspace / side / probe.path) for side in ("base", "patch")):
                 refuse("probe would edit an existing repository file", one)
                 continue
             path = workspace / probe.path
-            if not path.resolve().is_relative_to((workspace / "tests").resolve()) or not path.is_file():
+            if not path.resolve().is_relative_to((workspace / "tests").resolve()) or not _fs_probe.is_file(path):
                 refuse("probe file is missing or outside the scratch tests folder", one)
                 continue
             if path.stat().st_size > MAX_SOURCE_BYTES:

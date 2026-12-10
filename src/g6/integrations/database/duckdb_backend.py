@@ -10,6 +10,8 @@ of a type the op runs (``SELECT`` for reads; ``INSERT``, ``UPDATE``, ``DELETE``,
 """
 from __future__ import annotations
 
+from g6.core import fs_probe as _fs_probe
+
 import os
 import threading
 from collections.abc import Callable, Iterator, Sequence
@@ -67,8 +69,8 @@ class DuckDBBackend:
             if self.path is None:
                 con = duckdb.connect(":memory:", config=settings)
             else:
-                if not self.path.exists():
-                    if not self.path.parent.exists():
+                if not _fs_probe.exists(self.path):
+                    if not _fs_probe.exists(self.path.parent):
                         raise BackendError(CONNECT_FAILED, f"the folder for the {self.connection} database file "
                                                            "does not exist")
                     duckdb.connect(str(self.path), config=settings).close()

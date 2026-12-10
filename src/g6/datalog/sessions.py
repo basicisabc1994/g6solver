@@ -2,6 +2,8 @@
 """Optional session persistence; all reasoning still uses the existing checked ops."""
 from __future__ import annotations
 
+from g6.core import fs_probe as _fs_probe
+
 import sqlite3
 from contextlib import closing
 from typing import Any
@@ -49,7 +51,7 @@ def session_op(op: str, session: str, *, program: str = "", facts=None, goal: st
             conn.execute("CREATE TABLE IF NOT EXISTS sessions (session TEXT PRIMARY KEY, document TEXT NOT NULL)")
             conn.execute("BEGIN IMMEDIATE")
             saved = _load(conn, session)
-        elif path.exists():
+        elif _fs_probe.exists(path):
             with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as reader:
                 saved = _load(reader, session)
         else:

@@ -7,6 +7,8 @@ utility for the caller; the runner never subsamples an arm (audit 006, LL-004).
 """
 from __future__ import annotations
 
+from g6.core import fs_probe as _fs_probe
+
 from g6.core.decoder_limits import json_value as _decode_json
 
 import json
@@ -29,7 +31,7 @@ class DatasetBuilder:
     def from_jsonl(path: str | os.PathLike[str], name: str | None = None) -> Dataset:
         """One task per non-blank line. Each needs task text and an expected answer or a rubric."""
         p = Path(path)
-        if not p.is_file():
+        if not _fs_probe.is_file(p):
             raise FileNotFoundError(f"G6_E_LEARNING_DATASET_NOT_FOUND: {p}")
         instances: list[TaskInstance] = []
         for line_num, line in enumerate(p.read_text(encoding="utf-8").splitlines(), 1):

@@ -34,6 +34,8 @@ import path, so the project's own packages never replace G6's)
 """
 from __future__ import annotations
 
+from g6.core import fs_probe as _fs_probe
+
 from g6.core.decoder_limits import json_value as _decode_json
 
 import inspect
@@ -152,7 +154,7 @@ def _autoload() -> None:
     """Load the state file at start. A state file outside the declared directory stops the server starting."""
     global _library, _domains
     path = _state_path()
-    if path and os.path.exists(path):
+    if path and _fs_probe.exists(path):
         _library, _domains = Library.load(path)
 
 

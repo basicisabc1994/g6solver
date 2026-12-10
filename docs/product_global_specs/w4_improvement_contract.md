@@ -164,6 +164,12 @@ supplies no evidence. An unreadable hint or failed hint-directory listing is unk
 position, appends nothing and publishes no state. Only lstat ENOENT/ENOTDIR proves a hint name or directory absent;
 links and non-regular names are unknown. Identical hint bytes require no replacement. A refused hint write before
 the ledger append withdraws only its own ordinary reservation from current state, leaving no sequence gap.
+The same absence rule applies to hinted chains, session state and task/run inventories: only explicit lstat
+ENOENT/ENOTDIR establishes absence. Access and sharing errors are unknown, never empty history or missing state.
+A typed writer encountering them returns `missing` / `record_unreadable` before taking a position, appending or
+publishing; after readability returns, checked ledger events still establish the next position. Optional removal
+of obsolete legacy peers cannot replace or invalidate the already readable published state; strict deletion
+cleanup remains unfinished when a peer cannot be stated or removed.
 An approval
 may reach the ledger before state publication; a later typed writer advances from checked approval events in
 its held run set, never from recovery files. A reader blocking publication on Windows leaves the old state whole

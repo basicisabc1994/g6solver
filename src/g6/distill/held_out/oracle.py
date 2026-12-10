@@ -7,6 +7,8 @@ An oracle result is evidence about this sample, not proof of test adequacy.
 """
 from __future__ import annotations
 
+from g6.core import fs_probe as _fs_probe
+
 import os
 import sys
 import time
@@ -89,7 +91,7 @@ observations are exclusions. No operator identity is consulted for the label.
     case = CaseRecord.model_validate(case.model_dump(mode="json"))
     policy = OraclePolicy.model_validate((policy or OraclePolicy()).model_dump(mode="json"))
     workspace = Path(workspace)
-    if not workspace.is_dir():
+    if not _fs_probe.is_dir(workspace):
         raise ValueError("an existing evaluator workspace is required")
     deadline = time.monotonic() + policy.wall_s
     before, after, witnesses = set(), set(), set()

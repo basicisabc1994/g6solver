@@ -11,6 +11,8 @@ rollback neither deletes nor restores it, and a snapshot that holds one is refus
 """
 from __future__ import annotations
 
+from g6.core import fs_probe as _fs_probe
+
 import re
 import shutil
 import sqlite3
@@ -42,7 +44,7 @@ def _files(home: Path) -> list[Path]:
     out = []
     for p in sorted(home.rglob("*")):
         rel = p.relative_to(home).as_posix()
-        if not p.is_file() or rel.split("/", 1)[0] in _NOT_STATE or p.name.endswith(_SIDE_FILES):
+        if not _fs_probe.is_file(p) or rel.split("/", 1)[0] in _NOT_STATE or p.name.endswith(_SIDE_FILES):
             continue
         out.append(p)
     return out
@@ -77,13 +79,13 @@ def _write(home: Path, target: Path, *, include_secrets: bool) -> int:
 
 def snapshot(label: str = "") -> Snapshot:
     home = g6_home()
-    if not home.is_dir():
+    if not _fs_probe.is_dir(home):
         raise FileNotFoundError(f"no state to snapshot: {home} does not exist")
     folder = home / SNAPSHOT_DIR
     folder.mkdir(parents=True, exist_ok=True)
     stem = time.strftime("%Y%m%dT%H%M%S") + (f"-{_LABEL.sub('_', label)[:40]}" if label else "")
     target, n = folder / f"{stem}.zip", 1
-    while target.exists():
+    while _fs_probe.exists(target):
         target, n = folder / f"{stem}-{n}.zip", n + 1
     files = _write(home, target, include_secrets=True)
     return Snapshot(target.stem, target, target.stat().st_size, files)
@@ -91,7 +93,7 @@ def snapshot(label: str = "") -> Snapshot:
 
 def list_snapshots() -> list[Snapshot]:
     folder = g6_home() / SNAPSHOT_DIR
-    if not folder.is_dir():
+    if not _fs_probe.is_dir(folder):
         return []
     out = []
     for p in sorted(folder.glob("*.zip")):
@@ -125,7 +127,7 @@ def rollback(name: str) -> tuple[Snapshot, Snapshot]:
         for child in home.iterdir():
             if child.name in _NOT_STATE:
                 continue
-            shutil.rmtree(child) if child.is_dir() else child.unlink()
+            shutil.rmtree(child) if _fs_probe.is_dir(child) else child.unlink()
         for info in members:
             zf.extract(info, home)
     return restored, safety
@@ -134,9 +136,9 @@ def rollback(name: str) -> tuple[Snapshot, Snapshot]:
 def export(target: str | Path) -> Path:
     """Write the current state to ``target`` (a new .zip), without stored API keys."""
     home, target = g6_home(), Path(target)
-    if target.exists():
+    if _fs_probe.exists(target):
         raise FileExistsError(f"{target} already exists")
-    if not home.is_dir():
+    if not _fs_probe.is_dir(home):
         raise FileNotFoundError(f"no state to export: {home} does not exist")
     if home.resolve() in target.resolve().parents:
         raise ValueError("export outside the state folder (use 'g6 state snapshot' for a local copy)")

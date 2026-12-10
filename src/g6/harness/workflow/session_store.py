@@ -4,11 +4,11 @@ from __future__ import annotations
 
 from contextlib import nullcontext
 from contextvars import ContextVar
-import os
 from pathlib import Path
 
 from g6.core.ledger import canonical
 from g6.core.decoder_limits import json_value
+from g6.core.fs_probe import exists as named_exists
 from g6.harness.workflow import policy
 from g6.harness.workflow._store import RecordUnreadable, _replace, _rewrite_mtime, admit, plain
 from g6.harness.workflow._session_locks import held, session_gate
@@ -72,7 +72,7 @@ def _discard_legacy(path: Path, session: str, *, strict: bool = False) -> int:
     removed = 0
     for legacy in legacy_paths(path, session):
         try:
-            if os.path.lexists(legacy):
+            if named_exists(legacy):
                 legacy.unlink()
                 removed += 1
         except FileNotFoundError:
@@ -106,11 +106,11 @@ def _read_state(path: Path, session: str) -> dict | None:
 
 def _published(path: Path, session: str, *, cleanup: bool = True) -> dict | None:
     document = _read_state(path, session)
-    if document is not None and cleanup and _cleanup_legacy.get() and any(
-            os.path.lexists(p) for p in legacy_paths(path, session)):
+    if document is not None and cleanup and _cleanup_legacy.get():
         try:
-            with session_gate(path, session=session, locker=_locked):
-                _discard_legacy(path, session)
+            if any(named_exists(p) for p in legacy_paths(path, session)):
+                with session_gate(path, session=session, locker=_locked):
+                    _discard_legacy(path, session)
         except OSError:
             pass
     return document

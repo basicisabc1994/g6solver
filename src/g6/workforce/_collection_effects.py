@@ -6,6 +6,8 @@ Nothing here imports, evaluates or calls repository objects.
 """
 from __future__ import annotations
 
+from g6.core import fs_probe as _fs_probe
+
 import ast
 import fnmatch
 import sys
@@ -2487,7 +2489,7 @@ class CollectionEffects:
         root = Path(sysconfig.get_path("stdlib"))
         path = root.joinpath(*module.split("."))
         try:
-            package = path.is_dir()
+            package = _fs_probe.is_dir(path)
             path = path / "__init__.py" if package else path.with_suffix(".py")
             # Resolving installed paths cannot grant a repository path authority.
             if not path.resolve().is_relative_to(root.resolve()):

@@ -14,6 +14,8 @@ strength or confidence. Worth comes only from the paired evaluator's receipts.
 """
 from __future__ import annotations
 
+from g6.core import fs_probe as _fs_probe
+
 from g6.core.decoder_limits import json_value as _decode_json
 
 import hashlib
@@ -186,7 +188,7 @@ class StrategyStore:
 
     def digests(self) -> tuple[str, ...]:
         """Every digest a file is kept under, sorted. Nothing is hashed here; ``resolve`` checks a file's bytes."""
-        if not self.root.is_dir():
+        if not _fs_probe.is_dir(self.root):
             return ()
         return tuple(sorted(path.stem for path in self.root.glob("*.json") if _HEX.match(path.stem)))
 

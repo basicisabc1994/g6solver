@@ -26,6 +26,8 @@ What none of them can judge: whether the file shows what the caller wanted. They
 """
 from __future__ import annotations
 
+from g6.core import fs_probe as _fs_probe
+
 import math
 import re
 import xml.etree.ElementTree as ET
@@ -77,7 +79,7 @@ def pillow() -> Any:
 
 
 def _exists(path: Path) -> Check:
-    if not path.is_file():
+    if not _fs_probe.is_file(path):
         return Check(name="exists", passed=False, detail=f"no file at {path}", code=NO_OUTPUT)
     size = path.stat().st_size
     if size == 0:

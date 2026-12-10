@@ -55,6 +55,8 @@ cut off at its own reservation is blocked and on the record, and in no streak: t
 """
 from __future__ import annotations
 
+from g6.core import fs_probe as _fs_probe
+
 from g6.core.decoder_limits import json_value as _decode_json
 
 import contextlib
@@ -890,7 +892,7 @@ def _stop_held(root: Path) -> str:
     start ever took the lock has none to ask for, absent by the reading's own rule (``_absent``), so nothing is written
     there; nor is anything made in a folder that is gone, which the reading itself refuses."""
     try:
-        if not root.is_dir() or _absent(root / STOP_LOCK / "mutex", root):
+        if not _fs_probe.is_dir(root) or _absent(root / STOP_LOCK / "mutex", root):
             return ""
         with stop_lock(root, wait=ADMISSION_WAIT):
             return ""
@@ -1182,7 +1184,7 @@ def _ask_to_stop(root: str | Path, reason: str = "", *, record_id: str | None, m
     with contextlib.ExitStack() as held:
         locked = False
         try:
-            if root.is_dir():       # a folder that is not there is not made for a lock: the stop is refused below
+            if _fs_probe.is_dir(root):       # a folder that is not there is not made for a lock: the stop is refused below
                 held.enter_context(stop_lock(root, wait=STOP_WAIT))
                 locked = True
         except BaseException as exc:  # a stop never fails for a lock, whatever keeps it from it
@@ -1193,7 +1195,7 @@ def _ask_to_stop(root: str | Path, reason: str = "", *, record_id: str | None, m
         if errors:
             if not locked:                          # it could not be had before: once more, now that nothing stands
                 try:
-                    if root.is_dir():
+                    if _fs_probe.is_dir(root):
                         held.enter_context(stop_lock(root, wait=0))
                 except BaseException:  # noqa: BLE001 - another holds it, or it cannot be had: the request still denies here
                     pass

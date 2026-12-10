@@ -9,6 +9,8 @@ identity and hash chains do not protect against arbitrary same-user shell access
 """
 from __future__ import annotations
 
+from g6.core import fs_probe as _fs_probe
+
 import ast
 import hashlib
 import math
@@ -856,7 +858,7 @@ def _save_report(data, *, snapshot, provisional=False):
             require_current(snapshot)
             if provisional:
                 data = data | {'authority': 'A0', 'publication': 'provisional'}
-            created = not state_path('distill', 'acceptance_gate_reports', f'{digest(data)}.json').exists()
+            created = not _fs_probe.exists(state_path('distill', 'acceptance_gate_reports', f'{digest(data)}.json'))
             ident = _write_report(data)
     except PartialAuthorityWrite as error:
         if error.publication_committed and ident and created:
@@ -873,7 +875,7 @@ def _write_report(data):
     path = state_path("distill", "acceptance_gate_reports", f"{ident}.json")
     path.parent.mkdir(parents=True, exist_ok=True)
     text = canonical(data) + "\n"
-    if path.exists():
+    if _fs_probe.exists(path):
         if path.read_text(encoding="utf-8") != text:
             raise ValueError("acceptance report changed")
     else:
@@ -919,7 +921,7 @@ def _persist(candidate, answer, evidence, own, frozen, data, library, *, snapsho
         path = state_path("distill", "held_out", "regression_cases", f"{case.case_id}.json")
         path.parent.mkdir(parents=True, exist_ok=True)
         text = canonical(case.model_dump(mode="json")) + "\n"
-        if path.exists():
+        if _fs_probe.exists(path):
             if _plain(path, state_path("distill", "held_out")).read_text(encoding="utf-8") != text:
                 raise ValueError("archived regression object changed")
         else:
@@ -1089,7 +1091,7 @@ def _recorded_case(ident):
 
     custody = state_path('distill', 'held_out')
     archived = custody / 'regression_cases' / f'{ident}.json'
-    path = archived if archived.exists() else custody / 'cases' / f'{ident}.json'
+    path = archived if _fs_probe.exists(archived) else custody / 'cases' / f'{ident}.json'
     case = CaseRecord.model_validate(strict_json(_plain(path, custody).read_bytes()))
     if case.case_id != ident:
         raise ValueError('recorded case digest changed')
@@ -1361,7 +1363,7 @@ def _field(candidate_id):
     No caller can pass counters or a purported precision interval to promotion.
     """
     path = state_path("distill", "held_out", "field", f"{candidate_id}.jsonl")
-    if not path.exists():
+    if not _fs_probe.exists(path):
         return 0, 0, 0
     root = state_path("distill", "held_out")
     _plain(path, root)
@@ -1430,7 +1432,7 @@ def _health_bar(candidate, costs, conditions):
 
 def _health(candidate):
     path = state_path("distill", "held_out", "health", f"{candidate.candidate_id}.jsonl")
-    if not path.exists():
+    if not _fs_probe.exists(path):
         return None
     _plain(path, state_path("distill", "held_out"))
     now, costs, conditions, seen = datetime.now(timezone.utc), [], [], set()

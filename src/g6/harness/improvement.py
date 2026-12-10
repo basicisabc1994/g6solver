@@ -14,6 +14,8 @@ Contract and stated limits: docs/product_global_specs/w4_improvement_contract.md
 """
 from __future__ import annotations
 
+from g6.core import fs_probe as _fs_probe
+
 import os
 import time
 from collections.abc import Callable, Mapping, Sequence
@@ -110,22 +112,22 @@ class _State:
         self.head = self.path.with_suffix(".head")
 
     def rows(self) -> list[dict]:
-        if not self.path.exists() and not self.head.exists():
+        if not _fs_probe.exists(self.path) and not _fs_probe.exists(self.head):
             return []
         with self.writing() as ledger:
             return _bodies(ledger.entries())
 
     def _ledger(self) -> ChainLedger:
-        if self.head.exists():
+        if _fs_probe.exists(self.head):
             plain_file(self.head)
             expected = self.head.read_text(encoding="ascii")
             if not accepts("H", expected):
                 raise LedgerCorrupt("improvement checkpoint is malformed")
-        elif self.path.exists():
+        elif _fs_probe.exists(self.path):
             raise LedgerCorrupt("improvement checkpoint is missing")
         else:
             expected = ""
-        if self.path.exists():
+        if _fs_probe.exists(self.path):
             plain_file(self.path)
         return _StateLedger(self.path, expect_head=expected)
 
@@ -242,7 +244,7 @@ def _workspace() -> Path:
 
 def _enrolment() -> dict | None:
     workspace = _workspace()
-    if not (workspace / "store.jsonl").is_file():
+    if not _fs_probe.is_file(workspace / "store.jsonl"):
         return None
     from g6.core.decoder_limits import json_value
     from g6.metaharness.api import confirmations_path, versions_path

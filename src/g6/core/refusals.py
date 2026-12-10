@@ -29,6 +29,8 @@ repair block read only the corpus and this module.
 """
 from __future__ import annotations
 
+from g6.core import fs_probe as _fs_probe
+
 import ast
 from dataclasses import dataclass
 from pathlib import Path
@@ -144,7 +146,7 @@ def _package_paths() -> dict[str, Path]:
     for name, ref in get_registry().refs.items():
         parts = ref.module.split(":", 1)[0].split(".")
         path = root.joinpath(*parts[1:], "__init__.py")
-        if ref.source == "builtin" and parts[0] == "g6" and path.is_file():
+        if ref.source == "builtin" and parts[0] == "g6" and _fs_probe.is_file(path):
             out[name] = path
     return out
 

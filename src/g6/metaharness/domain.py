@@ -29,6 +29,8 @@ states that limit.
 """
 from __future__ import annotations
 
+from g6.core import fs_probe as _fs_probe
+
 import dataclasses
 import hashlib
 import inspect
@@ -426,7 +428,7 @@ def judge_source(verdict: Callable[..., Any]) -> Path | None:
         found = inspect.getsourcefile(inspect.unwrap(verdict))
     except TypeError:
         return None
-    return Path(found) if found and Path(found).is_file() else None
+    return Path(found) if found and _fs_probe.is_file(Path(found)) else None
 
 
 def _judge_problems(judge: Judge | None, cases: Sequence[SuiteCase]) -> list[str]:

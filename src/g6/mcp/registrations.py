@@ -16,6 +16,8 @@ and the texts an agent is shown are read from the built servers (``shown``).
 """
 from __future__ import annotations
 
+from g6.core import fs_probe as _fs_probe
+
 import ast
 import enum
 import importlib
@@ -489,7 +491,7 @@ def guidance(repo: Path | None = None) -> dict[str, str]:
              for path in found}
     repo = package.parent.parent if repo is None else repo
     plugins = repo / "plugins"
-    if plugins.is_dir():
+    if _fs_probe.is_dir(plugins):
         for path in sorted({*plugins.glob("**/skills/**/*.md"), *plugins.rglob("AGENTS.md")}):
             texts["repo:" + path.relative_to(repo).as_posix()] = path.read_text(encoding="utf-8")
     texts["help:g6_help"] = discovery.HELP

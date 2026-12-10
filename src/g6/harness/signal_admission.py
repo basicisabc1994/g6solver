@@ -7,6 +7,8 @@ Unwired in 0.4.0: no frozen Expected configuration exists; inventing one would m
 """
 from __future__ import annotations
 
+from g6.core import fs_probe as _fs_probe
+
 import math
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -143,7 +145,7 @@ def load(path, *, expected: Expected | None = None) -> Admission:
         target = Path(path).absolute()
         # Reject network/device names and linked ancestors before any existence probe or open.
         target = contained(Path(target.anchor), target, refuse_links=True)
-        if not target.exists():
+        if not _fs_probe.exists(target):
             return replace(result, reason="missing")
         plain_file(target)
         with target.open("rb") as stream:

@@ -14,6 +14,8 @@ folder is in a repository under the permitted roots. When git cannot answer, ``i
 """
 from __future__ import annotations
 
+from g6.core import fs_probe as _fs_probe
+
 import fnmatch
 import hashlib
 import os
@@ -154,7 +156,7 @@ def tracked(binding: Binding, root: Path) -> tuple[frozenset[str] | None, str]:
     """The files under ``root`` that git tracks or would track (not ignored), as paths relative to ``root``; or
     ``None`` and why git did not answer. Only a repository whose top folder is inside a permitted root is asked."""
     top = next((folder for folder in (root, *root.parents)
-                if any(folder == r or r in folder.parents for r in binding.roots) and (folder / ".git").exists()),
+                if any(folder == r or r in folder.parents for r in binding.roots) and _fs_probe.exists(folder / ".git")),
                None)
     if top is None:
         return None, "the folder is in no git repository under the permitted roots"
@@ -196,7 +198,7 @@ def walk(binding: Binding, root: Path, *, max_files: int = MAX_FILES,
     for part in real.relative_to(above).parts:   # the folder itself and every folder between it and the root
         if folder_rule(part):
             raise ScopeDenied(NOT_INDEXABLE)
-    if not real.is_dir():
+    if not _fs_probe.is_dir(real):
         raise ScopeDenied(NOT_INDEXABLE)
     listed, note = tracked(binding, real)
     files: list[FileEntry] = []

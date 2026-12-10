@@ -27,6 +27,8 @@ when that list is empty.
 """
 from __future__ import annotations
 
+from g6.core import fs_probe as _fs_probe
+
 from g6.core.decoder_limits import json_value as _decode_json
 
 import json
@@ -211,7 +213,7 @@ def _listings_of(project: str, root: str) -> list[Path]:
     """Every preview listing that names this project and this folder."""
     folder = state_path("knowledge", "previews")
     found = []
-    for path in sorted(folder.glob("*.md")) if folder.is_dir() else []:
+    for path in sorted(folder.glob("*.md")) if _fs_probe.is_dir(folder) else []:
         try:
             head = path.read_text(encoding="utf-8", errors="replace").split("\n")[:6]   # a folder name may hold a line separator
         except OSError:
@@ -260,7 +262,7 @@ def _carry(store: ProjectStore, previous: Any, staged: int, index: Any) -> list[
     if previous is None:
         return members
     before = store.index_path("sqlite", previous.number)
-    if before.exists():
+    if _fs_probe.exists(before):
         shutil.copyfile(before, store.index_path("sqlite", staged))
     kept = {r.id for r in store.registrations() if is_kept(r)}
     denied = _still_changed(store, previous.number)
@@ -284,7 +286,7 @@ def _publish_staged(store: ProjectStore, staged: int, members: Sequence[Member],
     store.record(staged, members)
     checkpoint("commit:recorded")
     written = len({pid for m in members for pid in m.passage_ids})
-    held = index.status()["passages"] if store.index_path("sqlite", staged).exists() else 0
+    held = index.status()["passages"] if _fs_probe.exists(store.index_path("sqlite", staged)) else 0
     return store.publish(staged, {"sqlite": {"written": written, "read_back": held}}, after=after)
 
 
@@ -292,7 +294,7 @@ def _purge(path: Path) -> None:
     """Rewrite an index file so that no freed page or full-text segment still holds a removed passage's bytes."""
     import sqlite3
 
-    if not path.exists():
+    if not _fs_probe.exists(path):
         return
     conn = sqlite3.connect(path, isolation_level=None)
     try:
@@ -677,7 +679,7 @@ def pack(acc: Access, pack_id: str, *, clock: Clock = _utc) -> tuple[dict[str, A
     check. A subagent's context is built from this call, never from the file."""
     store = ProjectStore(acc.binding)
     path = store.folder / "packs" / f"{pack_id}.json"
-    if not isinstance(pack_id, str) or not pack_id.startswith("pack-") or not pack_id[5:].isalnum() or not path.is_file():
+    if not isinstance(pack_id, str) or not pack_id.startswith("pack-") or not pack_id[5:].isalnum() or not _fs_probe.is_file(path):
         raise Refused(PACK_UNKNOWN, "no such saved context in this project")
     try:
         saved = _decode_json(path.read_text(encoding="utf-8"))

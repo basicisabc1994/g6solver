@@ -12,10 +12,11 @@ repeated in a message, a result or an exception.
 """
 from __future__ import annotations
 
+from g6.core import fs_probe as _fs_probe
+
 from g6.core.decoder_limits import json_value as _decode_json
 
 import json
-import os
 import re
 import shutil
 import stat
@@ -152,7 +153,7 @@ def _remove(paths) -> int:
     removed = 0
     try:
         for path in paths:
-            if not os.path.lexists(path):
+            if not _fs_probe.exists(path):
                 continue
             counted = not path.name.endswith(policy.SIDECARS)
             info = path.lstat()
@@ -231,7 +232,7 @@ def _drop_export(record: ProjectRecord, now: datetime | None = None, *, written_
         except (OSError, ValueError, KeyError, TypeError, RecursionError, MemoryError):
             pass
     _remove([p.with_name(p.name + policy.PART) for p in (path, readable)])
-    if not os.path.lexists(path):
+    if not _fs_probe.exists(path):
         return _remove([readable])
     if now is not None and not _through_link(path, record.root):
         try:
@@ -288,7 +289,7 @@ def _strip(scope: str, ident: str, chains: list[tuple[str, Chain]]) -> tuple[int
     for name, chain in chains:
         try:
             gone = chain.keep(_unbound(scope, ident))
-            if os.path.lexists(chain.path):
+            if _fs_probe.exists(chain.path):
                 entries += gone
             else:
                 files += bool(gone)  # A whole file counts once; only entries removed from a kept file count.
@@ -372,7 +373,7 @@ def _session_times(record: ProjectRecord) -> dict[str, list[str]]:
 def _session_paths(record: ProjectRecord) -> list[tuple[str, Path]]:
     """One representative: published state, legacy index, usage, then an unpublished temp."""
     folder = record.root / policy.SESSIONS
-    if _through_link(folder, record.root) or not folder.is_dir():
+    if _through_link(folder, record.root) or not _fs_probe.is_dir(folder):
         return []
     found = {}
     paths = [*folder.glob("*" + policy.SESSION_SUFFIX),
@@ -528,13 +529,13 @@ def _delete_sessions(record: ProjectRecord, scope: str, ident: str) -> int:
                 with _locked(gate), held(gate), _locked(index), held(index):
                     acquired = True
                     if scope == "project":
-                        if any(os.path.lexists(p) for p in paths):
+                        if any(_fs_probe.exists(p) for p in paths):
                             affected = named = True
                             removed += _remove(paths)
                         continue
                     # Recheck after scope removal too: damage between the preflight and this gate
                     # must leave an unfinished receipt, never a false successful deletion.
-                    if path == index or os.path.lexists(index):
+                    if path == index or _fs_probe.exists(index):
                         from g6.harness.workflow.session_store import _read_state
 
                         named = True
@@ -683,7 +684,7 @@ def delete(project: str, *, scope: str, ident: str = "", by: str, now: datetime 
     try:
         for one in reversed(cleanup_ids(project)):
             root = ProjectRecord(one).root
-            if one != project and not root.exists():
+            if one != project and not _fs_probe.exists(root):
                 continue
             one_ident = one if scope == 'project' and ident in ('', project) else ident
             result = (_delete_locked(_locked_record, scope=scope, ident=one_ident, moment=_now(now))
@@ -720,7 +721,7 @@ def _delete_one(project: str, *, scope: str, ident: str = "", by: str, now: date
               or scope == "run" and isinstance(ident, str) and _HEX32.fullmatch(ident)):
         return refused("a deletion names a run, a task of this project, or the project")
     record, moment = ProjectRecord(project), _now(now)
-    if not record.root.is_dir() and scope != "project":
+    if not _fs_probe.is_dir(record.root) and scope != "project":
         return refused("no such " + scope + " in this project's record")
     try:
         if _receipt_lock_unopenable(record):
@@ -753,16 +754,16 @@ def _delete_locked(record: ProjectRecord, *, scope: str, ident: str, moment: dat
         # Admission and every step, including failure accounting, share this single hold.
         if scope == "project":
             targets = [p for p in record.root.iterdir() if p.name not in (policy.RECEIPTS, policy.SESSIONS)
-                       and not (p.is_file() and p.name.endswith(policy.LOCK))]
+                       and not (_fs_probe.is_file(p) and p.name.endswith(policy.LOCK))]
             chains = []
         elif scope == "task":
             targets = [record.root / "tasks" / ident] if not _through_link(
-                record.root / "tasks", record.root) and os.path.lexists(record.root / "tasks" / ident) else []
+                record.root / "tasks", record.root) and _fs_probe.exists(record.root / "tasks" / ident) else []
             chains = _bound_chains(record, scope, targets)
         else:
             tasks = [t for t in _safe_tasks(record) if not _through_link(
                 record.root / "tasks" / t / "runs", record.root)
-                and os.path.lexists(record.run_chain(t, ident).path)]
+                and _fs_probe.exists(record.run_chain(t, ident).path)]
             targets = [path for task in tasks for path in _run_files(record, task, ident)]
             chains = _bound_chains(record, scope, targets)
         line_only = False
@@ -843,7 +844,7 @@ def _expire_one(project: str, *, now: datetime | None = None) -> dict:
     removed = 0
     try:
         record, moment = ProjectRecord(project), _now(now)
-        if not record.root.is_dir():
+        if not _fs_probe.is_dir(record.root):
             return {"status": "nothing", "removed": 0}
     except OSError:
         return {"status": "nothing", "removed": 0}
@@ -876,7 +877,7 @@ def _expire_one(project: str, *, now: datetime | None = None) -> dict:
                 folder = record.root / "tasks" / task
                 try:
                     runs = sorted((folder / "runs").glob("*" + policy.RUN_SUFFIX)) if not _through_link(
-                        folder / "runs", record.root) and (folder / "runs").is_dir() else ()
+                        folder / "runs", record.root) and _fs_probe.is_dir(folder / "runs") else ()
                 except OSError:
                     runs = ()
                 for run_file in runs:
@@ -889,7 +890,7 @@ def _expire_one(project: str, *, now: datetime | None = None) -> dict:
                                 paths = _run_files(record, task, run)
                                 attempt(_remove, [p for p in paths if p.name != chain.path.name + policy.LOCK])
                                 # A sidecar failure must not keep references to a run whose body is gone.
-                                if not os.path.lexists(paths[0]):
+                                if not _fs_probe.exists(paths[0]):
                                     for event in events:
                                         session = _typed_session(event)
                                         if session in retained and event.at in retained[session]:
@@ -940,7 +941,7 @@ def _expire_chain_files(record: ProjectRecord, name: str, kind: str, moment: dat
     period. Their entries carry ``at`` in the body."""
     removed = 0
     for path in [record.root / name, *(record.root / "tasks" / task / name for task in _safe_tasks(record))]:
-        if not os.path.lexists(path):
+        if not _fs_probe.exists(path):
             continue
         chain = Chain(path, head=True)
         try:
@@ -1159,8 +1160,8 @@ def apply_corrections(project: str, *, now: datetime | None = None) -> dict:
             if not cleanup_problems:
                 cleanup_problems.append("The old inspection files could not be removed now; "
                                         "expiry or the next export will remove them.")
-    if not os.path.lexists(path):
-        if record.root.is_dir():
+    if not _fs_probe.exists(path):
+        if _fs_probe.is_dir(record.root):
             with _locked(_receipt_path(record)) if receipt_lock else nullcontext():
                 drop_old_export(moment)
         return {"status": "absent", "applied": 0, "already": 0, "problems": cleanup_problems}

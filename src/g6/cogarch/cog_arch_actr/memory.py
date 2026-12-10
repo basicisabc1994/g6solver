@@ -14,6 +14,8 @@ or it is stopped and says why.
 """
 from __future__ import annotations
 
+from g6.core import fs_probe as _fs_probe
+
 from g6.core.decoder_limits import json_value as _decode_json
 
 import random
@@ -106,7 +108,7 @@ class Memory:
         self.path = (root or state_path("cogarch", "cog_arch_actr")) / f"{name}.json"
 
     def load(self) -> State:
-        if not self.path.is_file():
+        if not _fs_probe.is_file(self.path):
             return State()
         try:
             return State.model_validate(_decode_json(self.path.read_text(encoding="utf-8")))

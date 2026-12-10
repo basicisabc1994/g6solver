@@ -33,6 +33,8 @@ them, nor a connection's path, URL or host.
 """
 from __future__ import annotations
 
+from g6.core import fs_probe as _fs_probe
+
 from g6.core.decoder_limits import json_value as _decode_json
 
 import json
@@ -187,7 +189,7 @@ def load(environ: Mapping[str, str] | None = None) -> Connections:
     if raw:
         return parse(raw, CONFIG_ENV)
     file = state_path(*CONFIG_FILE)
-    if file.is_file():
+    if _fs_probe.is_file(file):
         return parse(file.read_text(encoding="utf-8"), "the connections file under the G6 home")
     return scratch()
 

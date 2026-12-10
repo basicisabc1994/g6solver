@@ -11,6 +11,8 @@ a random policy on the same seeds. The three built-in toy worlds have no outward
 """
 from __future__ import annotations
 
+from g6.core import fs_probe as _fs_probe
+
 from g6.core.decoder_limits import json_value as _decode_json
 
 import json
@@ -137,7 +139,7 @@ def _path(name: str):
 
 def _load(name: str) -> ag.Agent:
     path = _path(name)
-    if not path.is_file():
+    if not _fs_probe.is_file(path):
         raise _Refusal(NO_AGENT, f"no agent named {name!r} is kept")
     try:
         return ag.Agent.from_dict(_decode_json(path.read_text(encoding="utf-8")))
@@ -166,7 +168,7 @@ def _depth_warning(depth: int, cycle_bits: int) -> str:
 
 def create(d: CogArchAixiInput) -> dict[str, Any]:
     path = _path(d.agent)
-    if path.is_file():
+    if _fs_probe.is_file(path):
         return _refuse("create", EXISTS, f"an agent named {d.agent!r} is kept already", d)
     spec = ag.Spec(d.num_actions, d.observation_bits, d.reward_bits, d.reward_min)
     agent = ag.Agent.new(spec, depth=d.depth, seed=d.seed, horizon=d.horizon, playouts=d.playouts,

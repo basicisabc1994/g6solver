@@ -21,6 +21,8 @@ platforms and inside which envelope, waits for the spike; until then no generati
 """
 from __future__ import annotations
 
+from g6.core import fs_probe as _fs_probe
+
 from g6.core.decoder_limits import json_value as _decode_json
 
 import json
@@ -89,7 +91,7 @@ class PersistentColbertIndex(Retrieves):
         self.encoded = 0   # passages this object encoded: a restart that re-encodes nothing leaves it at 0
 
     def _connect(self, *, create: bool) -> sqlite3.Connection | None:
-        if not create and not self.path.exists():
+        if not create and not _fs_probe.exists(self.path):
             return None
         self.path.parent.mkdir(parents=True, exist_ok=True)
         conn = sqlite3.connect(self.path, timeout=30.0, isolation_level=None)
@@ -233,7 +235,7 @@ class PersistentColbertIndex(Retrieves):
                         evidence={"rung": "colbert", "candidates": len(rows)})
 
     def status(self) -> dict[str, Any]:
-        out = {"backend": self.backend, "path": str(self.path), "exists": self.path.exists(), "passages": 0,
+        out = {"backend": self.backend, "path": str(self.path), "exists": _fs_probe.exists(self.path), "passages": 0,
                "pin": self.pin.digest, "max_ram_bytes": self.max_ram_bytes, "ready": self._unready() or "ready"}
         conn = self._connect(create=False)
         if conn is not None:

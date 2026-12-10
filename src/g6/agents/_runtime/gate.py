@@ -30,6 +30,8 @@ approval, a reviewer, a risk level) is read by any step, and nothing here calls 
 """
 from __future__ import annotations
 
+from g6.core import fs_probe as _fs_probe
+
 import math
 from collections.abc import Callable
 from dataclasses import replace
@@ -71,7 +73,7 @@ _LOCAL_TYPES = frozenset({"read_file", "write_file", "delete_file", "run_code"})
 def _version_control(workspace: Path | None) -> Path | None:
     """The workspace's version control (the ``.git`` that ``model.versioned`` finds), or ``None``."""
     places = (workspace, *workspace.parents) if workspace is not None else ()
-    return next(((place / ".git").resolve() for place in places if (place / ".git").exists()), None)
+    return next(((place / ".git").resolve() for place in places if _fs_probe.exists(place / ".git")), None)
 
 
 def _stopped(stop: Callable[[], str | None]) -> str | None:

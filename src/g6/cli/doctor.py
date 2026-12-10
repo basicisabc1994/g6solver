@@ -15,6 +15,8 @@ traceback names is imported.
 """
 from __future__ import annotations
 
+from g6.core import fs_probe as _fs_probe
+
 import ast
 import builtins
 import functools
@@ -66,11 +68,11 @@ def _home() -> Check:
     from g6.core.storage import g6_home
 
     home = g6_home()
-    if home.is_dir():
+    if _fs_probe.is_dir(home):
         if os.access(home, os.W_OK):
             return Check("state folder", "ok", f"{home} (writable)")
         return Check("state folder", "fail", f"{home} is not writable", "Fix the folder's permissions or set G6_HOME.")
-    parent = next((p for p in home.parents if p.exists()), None)
+    parent = next((p for p in home.parents if _fs_probe.exists(p)), None)
     if parent is not None and os.access(parent, os.W_OK):
         return Check("state folder", "warn", f"{home} does not exist yet", "Run: g6 init")
     return Check("state folder", "fail", f"{home} cannot be created", "Set G6_HOME to a folder you can write to.")
@@ -192,7 +194,7 @@ def _repository_here() -> str | None:
     here = Path.cwd()
     if _elsewhere(str(here)):
         return None
-    return next((str(folder) for folder in (here, *here.parents) if (folder / ".git").exists()), None)
+    return next((str(folder) for folder in (here, *here.parents) if _fs_probe.exists(folder / ".git")), None)
 
 
 def _isolation() -> Check:
@@ -308,7 +310,7 @@ def _codex_hook() -> Check:
     level = "ok"
     for record in (lambda: _receipt(target), lambda: state_path("setup", "codex.json")):
         try:
-            if record().exists():
+            if _fs_probe.exists(record()):
                 level = "warn"
         except (ValueError, OSError):
             pass
@@ -393,7 +395,7 @@ def _g6_path(path: str) -> str:
     inner = text[at + 4:] if at >= 0 else ""
     parts = inner.split("/")
     plain = bool(inner) and ":" not in inner and all(p and p not in (".", "..") for p in parts)
-    return f"g6/{inner}" if plain and (root.joinpath(*parts)).is_file() else ""
+    return f"g6/{inner}" if plain and _fs_probe.is_file(root.joinpath(*parts)) else ""
 
 
 @functools.lru_cache(maxsize=64)
@@ -418,7 +420,7 @@ def _g6_class(name: str) -> bool:
     root, module = Path(__file__).resolve().parents[1], parts[1:-1]
     for path in ((root.joinpath(*module[:-1], f"{module[-1]}.py") if module else None),
                  root.joinpath(*module, "__init__.py")):
-        if path is not None and path.is_file():
+        if path is not None and _fs_probe.is_file(path):
             try:
                 tree = ast.parse(path.read_text(encoding="utf-8"))
             except (OSError, SyntaxError, ValueError):

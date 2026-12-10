@@ -7,6 +7,8 @@ Hook task identity is the prompt with surrounding whitespace trimmed, shared by 
 """
 from __future__ import annotations
 
+from g6.core import fs_probe as _fs_probe
+
 import json
 from dataclasses import asdict
 from pathlib import Path
@@ -41,7 +43,7 @@ def save(root: Path, task: str, contract: IntentContract) -> None:
 
 def load(root: Path, task: str, *, provider: str = "", disclosures: list[dict] | None = None) -> ProposalIntent | None:
     path = _path(root, task)
-    if not path.exists():
+    if not _fs_probe.exists(path):
         return None
     try:
         with _locked(path):

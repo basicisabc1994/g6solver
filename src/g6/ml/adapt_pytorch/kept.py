@@ -11,6 +11,8 @@ full store refuses another (:func:`room`), and :func:`forget` removes one by its
 """
 from __future__ import annotations
 
+from g6.core import fs_probe as _fs_probe
+
 from g6.core.decoder_limits import json_value as _decode_json
 
 import datetime as _dt
@@ -63,7 +65,7 @@ def _files(model_id: str) -> tuple[Path, Path]:
                                      "lists them); a path or a file is never opened")
     folder = _folder()
     meta_path, weights_path = folder / f"{model_id}.json", folder / f"{model_id}.pt"
-    if not meta_path.is_file() or not weights_path.is_file():
+    if not _fs_probe.is_file(meta_path) or not _fs_probe.is_file(weights_path):
         raise MLError(INPUT_INVALID, f"no kept model {model_id} (op models lists them; at most {MAX_KEPT} are kept)")
     return meta_path, weights_path
 
@@ -73,7 +75,7 @@ def forget(model_id: str) -> dict[str, Any]:
     paths = _files(model_id)
     for path in paths:
         path.unlink()
-    return {"model_id": model_id, "deleted": [p.name for p in paths], "gone": not any(p.exists() for p in paths),
+    return {"model_id": model_id, "deleted": [p.name for p in paths], "gone": not any(_fs_probe.exists(p) for p in paths),
             "remaining": len(listed())}
 
 
@@ -95,7 +97,7 @@ def load(model_id: str) -> tuple[bytes, dict[str, Any]]:
 def listed() -> list[dict[str, Any]]:
     """Every kept model's record, newest first, without its encoding."""
     folder = _folder()
-    if not folder.is_dir():
+    if not _fs_probe.is_dir(folder):
         return []
     out = []
     for path in folder.glob("*.json"):

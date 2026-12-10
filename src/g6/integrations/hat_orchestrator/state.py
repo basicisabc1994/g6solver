@@ -2,6 +2,8 @@
 """Bounded typed state with atomic replacement and a fail-closed cross-process writer lock."""
 from __future__ import annotations
 
+from g6.core import fs_probe as _fs_probe
+
 from g6.core.decoder_limits import json_value as _decode_json
 
 import json
@@ -74,7 +76,7 @@ class Store:
 
     def read(self) -> Snapshot:
         path = self.path
-        if not path.exists():
+        if not _fs_probe.exists(path):
             return Snapshot()
         with path.open("rb") as stream:
             content = stream.read(self.max_bytes + 1)
@@ -97,7 +99,7 @@ class Store:
         path, kept = self.path, self.backup_path
         kept.parent.mkdir(parents=True, exist_ok=True)
         content = Snapshot().model_dump_json().encode("utf-8")
-        if path.exists():
+        if _fs_probe.exists(path):
             with path.open("rb") as stream:
                 content = stream.read(self.max_bytes + 1)
             if len(content) > self.max_bytes:
@@ -115,7 +117,7 @@ class Store:
 
     def policy(self) -> Policy:
         path = state_path("hat_orchestrator", "operator-roster.json")
-        if not path.exists():
+        if not _fs_probe.exists(path):
             raise Refusal("G6_E_HAT_ROSTER_MISSING", "No operator roster is configured.")
         with path.open("rb") as stream:
             content = stream.read(65_537)

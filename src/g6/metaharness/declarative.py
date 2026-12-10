@@ -4,6 +4,8 @@
 The host and its filesystem permissions remain trusted. A same-user shell with unrestricted
 access can read this data; hiding it from such a shell requires a separate host boundary.
 """
+
+from g6.core import fs_probe as _fs_probe
 from g6.core.decoder_limits import json_value as _decode_json
 
 from dataclasses import dataclass
@@ -93,7 +95,7 @@ def entry(spec: WorkflowInput, folder: Path) -> dict:
 def create(payload: dict, root: Path) -> dict:
     spec = WorkflowInput.model_validate(payload)
     folder = root.resolve() / spec.name
-    if folder.exists() or folder.is_symlink():
+    if _fs_probe.exists(folder) or folder.is_symlink():
         raise ValueError("workflow already exists; create a new name rather than replace its evaluator")
     # The data schema is validated before writing; execution still requires confirmation.
     folder.mkdir(parents=True, exist_ok=False)
@@ -107,7 +109,7 @@ def create(payload: dict, root: Path) -> dict:
 
 def discover(root: Path) -> dict:
     found = {}
-    if not root.is_dir():
+    if not _fs_probe.is_dir(root):
         return found
     for file in sorted(root.glob("*/workflow.json")):
         if not file.resolve().is_relative_to(root.resolve()):

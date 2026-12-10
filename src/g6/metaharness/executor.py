@@ -11,6 +11,8 @@ start at once.
 """
 from __future__ import annotations
 
+from g6.core import fs_probe as _fs_probe
+
 from g6.core.decoder_limits import json_value as _decode_json
 
 import time
@@ -162,7 +164,7 @@ def code_factory(workflow: Workflow, artifacts: Any, *, timeout_s: float = 30.0,
 
     def factory(ctx: ProfileContext) -> Callable[[Any], str]:
         def execute(contract: Any) -> str:
-            files = {p.name: p.read_text(encoding="utf-8") for p in root.iterdir() if p.is_file() and p.suffix == ".py"}
+            files = {p.name: p.read_text(encoding="utf-8") for p in root.iterdir() if _fs_probe.is_file(p) and p.suffix == ".py"}
             files.update({name: artifacts.blob(sha) for name, sha in ctx.profile.code.items()})
             files["_g6_task.txt"] = contract.task
             ran = run_script(CODE_RUNNER, files, timeout_s=timeout_s, mem_mb=mem_mb)

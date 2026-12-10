@@ -15,6 +15,8 @@ joins with :func:`register`.
 """
 from __future__ import annotations
 
+from g6.core import fs_probe as _fs_probe
+
 from g6.core.decoder_limits import json_value as _decode_json
 
 import json
@@ -71,7 +73,7 @@ class Espeak:
             ran = _programs.run(found.where, args, seconds=d.timeout, stdin=text.encode("utf-8"), name="espeak-ng")
             if ran.code != 0:
                 raise MediaError(BACKEND_FAILED, f"eSpeak NG failed (exit {ran.code}): {ran.text(300)}")
-            if not out.is_file():
+            if not _fs_probe.is_file(out):
                 raise MediaError(NO_OUTPUT, "eSpeak NG exited 0 and wrote no file")
             data = out.read_bytes()
         return data, {"engine": self.name, "program": found.version, "voice": voice or "en", "wpm": d.wpm,

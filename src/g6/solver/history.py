@@ -2,6 +2,8 @@
 """Opt-in histories of checks actually observed by solve; never caller quality scores."""
 from __future__ import annotations
 
+from g6.core import fs_probe as _fs_probe
+
 import hashlib
 import math
 import sqlite3
@@ -113,7 +115,7 @@ class SolverHistory:
                 raise ValueError("window is 1..10000 recent runs")
             path = state_path("solver", "history.db")
             rows = []
-            if path.exists():
+            if _fs_probe.exists(path):
                 with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as conn:
                     rows = conn.execute("SELECT outcome, observed_by FROM checked_history WHERE series=? ORDER BY id DESC LIMIT ?",
                                         (series, 2 * window)).fetchall()

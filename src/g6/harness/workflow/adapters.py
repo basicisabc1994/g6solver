@@ -15,6 +15,8 @@ kept only when the run began and ended in that process; otherwise it is absent, 
 """
 from __future__ import annotations
 
+from g6.core import fs_probe as _fs_probe
+
 import os
 import re
 import time
@@ -272,7 +274,7 @@ def observe_step(repo: str | os.PathLike, task: str, session: Path, step: Any, *
 def _report_ref(session: Path) -> tuple[Ref, ...]:
     try:
         report = Path(session) / "report.md"
-        return (Ref("report", Path(session).name, sha256(report.read_bytes())),) if report.is_file() else ()
+        return (Ref("report", Path(session).name, sha256(report.read_bytes())),) if _fs_probe.is_file(report) else ()
     except OSError:
         return ()
 

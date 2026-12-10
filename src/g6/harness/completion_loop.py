@@ -50,6 +50,8 @@ code as it was. L9's runner waits for the agent inside the loop, and a hook cann
 """
 from __future__ import annotations
 
+from g6.core import fs_probe as _fs_probe
+
 from g6.core.decoder_limits import json_value as _decode_json
 
 import bisect
@@ -510,7 +512,7 @@ def _checks(where: Path, root: Path, only: str = "") -> tuple[list[vs.ProposedCh
     """The test files in ``where`` (``only`` that one, if named) a proposed check may be, their places in a copy, and why each
     other file is refused."""
     checks, refused = [], []
-    for path in sorted(item for item in where.iterdir() if item.is_file() and only in ("", item.name)) if where.is_dir() else ():
+    for path in sorted(item for item in where.iterdir() if _fs_probe.is_file(item) and only in ("", item.name)) if _fs_probe.is_dir(where) else ():
         source = path.read_text(encoding="utf-8", errors="replace")
         try:
             if proposer._PLUGIN.search(source):
@@ -618,7 +620,7 @@ def _gate(tree: Path, got: ProbeRun) -> list[str]:
 
     crashed = sum(v == "error" or (v == "failed" and not re.match(r"assert|AssertionError|Failed", got.texts.get(k, "")))
                   for k, v in got.results.items())
-    return scout_gate(tree.read_text(encoding="utf-8", errors="replace") if tree.is_file() else "",
+    return scout_gate(tree.read_text(encoding="utf-8", errors="replace") if _fs_probe.is_file(tree) else "",
                       exit_code=2 if got.exit is None else got.exit, collected=len(cases("test_cross")), broken=crashed,
                       randoms=sum(v in ("passed", "failed") for v in cases("test_random")),
                       executed=sum(v in ("passed", "failed") for v in cases("test_cross")))
@@ -1157,7 +1159,7 @@ def review_round(change: repo_tests.Change, task: str, critic: LLMCaller, shippe
         else:
             owner.pop("unrun", None)
 
-    for name in [critic_file(i) for i in range(1, n + 1) if (where / critic_file(i)).is_file()]:
+    for name in [critic_file(i) for i in range(1, n + 1) if _fs_probe.is_file(where / critic_file(i))]:
         run(name)
     if said.get("unrun") and said["verdict"] == "defect" and not failing:
         told, claimed = said.pop("unrun"), said["rule"]
@@ -1170,7 +1172,7 @@ def review_round(change: repo_tests.Change, task: str, critic: LLMCaller, shippe
         said.update(retry, told=told, claimed=claimed)
         if notices:
             said.update(timeout_not_enforced=notices, timeout_notice_attempts=attributed)
-        if (where / mine).is_file():
+        if _fs_probe.is_file(where / mine):
             run(mine)
     # A round the critic could not answer ends as the consent refusal the guard told of during it (the latch), never by
     # reading its error text, which is the provider's words (wire-typed-fu-4, e74d2b9d).
@@ -1252,7 +1254,7 @@ class Step:
 
 def _load(session: Path) -> dict:
     path = session / "state.json"
-    if not path.is_file():
+    if not _fs_probe.is_file(path):
         return {}
     try:
         expected = (session / 'state.sha256').read_text(encoding='ascii')
@@ -1270,7 +1272,7 @@ def _load(session: Path) -> dict:
 def read_report(session: Path, state: dict) -> str:
     """Read a completed report only against the digest in its checked state."""
     path = session / 'report.md'
-    if not path.is_file() and not state.get('done'):
+    if not _fs_probe.is_file(path) and not state.get('done'):
         return ''
     try:
         return cloud.read_retained(path, state.get('report_sha256')).decode('utf-8')
@@ -1728,7 +1730,7 @@ def _write_row(session: Path, state: dict) -> None:
         path = state_path(*FAILURES)
         path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         with Coordination(path.with_name(".failures")).mutex():
-            log = path.read_text(encoding="utf-8", errors="replace") if path.is_file() else ""
+            log = path.read_text(encoding="utf-8", errors="replace") if _fs_probe.is_file(path) else ""
             lines = [line for line in log.split("\n") if line]
             others = [line for line in lines if not _row_of(line, session)]
             if len(others) == len(lines):
@@ -1870,7 +1872,7 @@ def _told(state: dict, shipped: Harness) -> str:
     shutil.copytree(one["where"], visible, dirs_exist_ok=True)
     parts = [located(shipped.fixer, visible), *(f"{path.name}:\n{path.read_text(encoding='utf-8', errors='replace')}"
                                                 for path in [visible / "tree.json", *sorted((visible / "probes").glob("*.py"))]
-                                                if path.is_file())]
+                                                if _fs_probe.is_file(path))]
     return "\n\n".join(parts)[:MAX_CONTEXT_CHARS]
 
 
@@ -1925,7 +1927,7 @@ def settle() -> None:
     passed over, as that step has its row in hand, and so is one that cannot be read, which holds up no other. A row the log
     keeps out stays owed and ends the round: the rest would only wait for the same lock in turn."""
     owing = state_path(*OWING)
-    for mark in sorted(owing.iterdir()) if owing.is_dir() else ():
+    for mark in sorted(owing.iterdir()) if _fs_probe.is_dir(owing) else ():
         run = owing.parent / mark.name
         try:
             with _held(run):

@@ -14,6 +14,8 @@ one document back, bounded.
 """
 from __future__ import annotations
 
+from g6.core import fs_probe as _fs_probe
+
 from g6.core.decoder_limits import json_value as _decode_json
 
 import contextlib
@@ -74,7 +76,7 @@ def sha256_of(path: Path, chunk: int = 1024 * 1024) -> str:
 def check_file(path: Path, pin: Pin) -> bool:
     """Whether ``path`` is a regular file of exactly the pinned size and SHA-256 (the size is checked first)."""
     try:
-        if not path.is_file() or path.stat().st_size != pin.size:
+        if not _fs_probe.is_file(path) or path.stat().st_size != pin.size:
             return False
         return sha256_of(path) == pin.sha256
     except OSError:
@@ -212,7 +214,7 @@ class Index:
         self.folder, self.path = folder, folder / INDEX
 
     def exists(self) -> bool:
-        return self.path.is_file()
+        return _fs_probe.is_file(self.path)
 
     def _open(self) -> sqlite3.Connection:
         conn = open_db(self.path)

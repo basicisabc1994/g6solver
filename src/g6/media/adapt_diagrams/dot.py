@@ -29,6 +29,8 @@ before the file is written; nothing else dot wrote is changed.
 """
 from __future__ import annotations
 
+from g6.core import fs_probe as _fs_probe
+
 import os
 import re
 import tempfile
@@ -282,7 +284,7 @@ def run_dot(source: str, formats: tuple[str, ...], *, seconds: float = DEFAULT_S
                     if said.strip():
                         run.warnings.append(_tail(said))
                     made = root / f"diagram.{fmt}"
-                    if not made.is_file() or made.stat().st_size == 0:
+                    if not _fs_probe.is_file(made) or made.stat().st_size == 0:
                         raise MediaError(NO_OUTPUT, f"dot exited 0 but wrote no {fmt} file")
                     if made.stat().st_size > MAX_OUTPUT_BYTES:
                         raise MediaError(BACKEND_FAILED, f"dot wrote more than {MAX_OUTPUT_BYTES} bytes of {fmt}")

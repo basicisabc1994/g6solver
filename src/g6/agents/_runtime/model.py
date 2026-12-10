@@ -14,6 +14,8 @@ can return ``verified``, and what the agent says about its own work ("done", "te
 """
 from __future__ import annotations
 
+from g6.core import fs_probe as _fs_probe
+
 import os
 import re
 from collections.abc import Mapping
@@ -166,7 +168,7 @@ def workspace_problem(permissions: Permissions, *, environ: Mapping[str, str] | 
         resolved = path.resolve(strict=True)
     except (OSError, RuntimeError, ValueError):
         return f"the workspace {raw!r} does not exist"
-    if not resolved.is_dir():
+    if not _fs_probe.is_dir(resolved):
         return f"the workspace {raw!r} is not a folder"
     if resolved.parent == resolved:
         return f"the workspace {raw!r} is a whole drive"
@@ -195,7 +197,7 @@ def model_named(llm: object) -> str:
 def versioned(folder: Path) -> bool:
     """Whether ``folder`` is under version control: a ``.git`` (a folder, or the file a git worktree has) in it or in a
     folder above it. A command-line agent's write run needs it, so the person can see and undo what the agent changed."""
-    return any((place / ".git").exists() for place in (folder, *folder.parents))
+    return any(_fs_probe.exists(place / ".git") for place in (folder, *folder.parents))
 
 
 def resolve_in(workspace: Path, raw: str) -> Path:

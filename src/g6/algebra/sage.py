@@ -29,6 +29,8 @@ when the person running the server lists them in ``G6_MCP_SENSITIVE``.
 """
 from __future__ import annotations
 
+from g6.core import fs_probe as _fs_probe
+
 import os
 import re
 import secrets
@@ -66,7 +68,7 @@ def find_sage() -> str:
     """The ``sage`` program: ``G6_SAGE`` when it is set, else ``sage`` on PATH. Refused when there is none."""
     named = os.environ.get(SAGE_ENV, "").strip()
     if named:
-        found = find_program(named) or (named if Path(named).is_file() else None)
+        found = find_program(named) or (named if _fs_probe.is_file(Path(named)) else None)
         if not found:
             raise Refusal(SAGE_MISSING, f"{SAGE_ENV} names {named}, which is not a program here; G6 never installs "
                                         "SageMath")

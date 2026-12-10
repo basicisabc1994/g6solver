@@ -23,6 +23,8 @@ row its membership does not list, whatever an interrupted earlier step left behi
 """
 from __future__ import annotations
 
+from g6.core import fs_probe as _fs_probe
+
 from g6.core.decoder_limits import json_value as _decode_json
 
 import heapq
@@ -73,7 +75,7 @@ class ScopedLexical(SqliteIndex):
         self.excluded = frozenset(excluded)   # the addresses of files observed changed: denied, so never a hit
 
     def held_ids(self) -> set[str]:
-        if not self.path.exists():
+        if not _fs_probe.exists(self.path):
             return set()
         conn = self._connect()
         try:
@@ -101,7 +103,7 @@ class ScopedLexical(SqliteIndex):
         why = fts5_ready()
         if why:
             return Searched(**said, outcome="unavailable", reason=why)
-        if not self.path.exists():
+        if not _fs_probe.exists(self.path):
             return Searched(**said, outcome="empty", searched=0, reason="nothing is indexed")
         try:
             conn = self._connect()

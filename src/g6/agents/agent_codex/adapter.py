@@ -37,6 +37,8 @@ against a real Codex, so it is not passed.
 """
 from __future__ import annotations
 
+from g6.core import fs_probe as _fs_probe
+
 from g6.core.llm import model_calls_disabled
 
 import re
@@ -190,7 +192,7 @@ class CodexRuntime:
                 raise AgentRefusal(refusal.code, refusal.reason + (_HALF_CHANGED if writes and started else ""),
                                    detail={**detail, **refusal.detail, "ended_early": started},
                                    backend_failure=refusal.backend_failure) from None
-            message = last.read_text(encoding="utf-8", errors="replace").strip() if last.is_file() else ""
+            message = last.read_text(encoding="utf-8", errors="replace").strip() if _fs_probe.is_file(last) else ""
         detail |= {"argv": list(done.argv), "exit_code": done.exit_code, "env_names": list(done.env_names),
                    "elapsed_s": done.elapsed_s, "cleanup_confirmed": done.cleanup_confirmed,
                    "output_bytes": done.output_bytes, "output_tail": done.output_tail[-_TAIL:]}

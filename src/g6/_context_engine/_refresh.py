@@ -16,6 +16,8 @@ preview. A refresh that fails reports the content as unavailable and serves no c
 """
 from __future__ import annotations
 
+from g6.core import fs_probe as _fs_probe
+
 import shutil
 from pathlib import Path
 from typing import Any, Literal
@@ -55,7 +57,7 @@ def commit_of(binding, root: Path) -> str:
     """The commit the folder is at, when it is in a git repository under the permitted roots and its files there
     are exactly that commit's (nothing modified, nothing untracked); ``""`` otherwise."""
     top = next((f for f in (root, *root.parents)
-                if any(f == r or r in f.parents for r in binding.roots) and (f / ".git").exists()), None)
+                if any(f == r or r in f.parents for r in binding.roots) and _fs_probe.exists(f / ".git")), None)
     if top is None:
         return ""
     try:
@@ -182,7 +184,7 @@ def _stage_and_publish(store: ProjectStore, staged: Any, previous: int, members:
                        retained: list[tuple[str, str]]) -> int:
     path = store.index_path("sqlite", staged.number)
     before = store.index_path("sqlite", previous)
-    if before.exists():
+    if _fs_probe.exists(before):
         shutil.copyfile(before, path)
     index = engine._lexical(store, staged.number)
     active = {r.id for r in store.registrations() if is_kept(r)}
@@ -253,7 +255,7 @@ def _stage_and_publish(store: ProjectStore, staged: Any, previous: int, members:
         index.remove(extra)
     store.record(staged.number, everything)
     written = len({pid for m in everything for pid in m.passage_ids})
-    held = index.status()["passages"] if path.exists() else 0
+    held = index.status()["passages"] if _fs_probe.exists(path) else 0
     store.receipts_to(staged.number, "read_back" if held == written else "failed")
     engine.checkpoint("refresh:read_back")
     return store.publish(staged.number, {"sqlite": {"written": written, "read_back": held}}, after=previous).number

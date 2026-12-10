@@ -3,6 +3,8 @@
 ``doctor``, ``skills``."""
 from __future__ import annotations
 
+from g6.core import fs_probe as _fs_probe
+
 from g6.core.decoder_limits import json_value as _decode_json
 
 import argparse
@@ -58,7 +60,7 @@ def _state(args: argparse.Namespace) -> int:
 def _superpowers_plugin(home: Path) -> bool:
     """Whether Claude Code already has the superpowers plugin, so its skills need no second copy."""
     plugins = home / ".claude" / "plugins"
-    if any(p.is_dir() for p in plugins.glob("cache/*/superpowers")):
+    if any(_fs_probe.is_dir(p) for p in plugins.glob("cache/*/superpowers")):
         return True
     try:
         return "superpowers@" in (plugins / "installed_plugins.json").read_text(encoding="utf-8")

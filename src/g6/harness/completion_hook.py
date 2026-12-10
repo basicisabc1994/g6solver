@@ -32,6 +32,8 @@ session reads.
 """
 from __future__ import annotations
 
+from g6.core import fs_probe as _fs_probe
+
 from g6.core.decoder_limits import json_value as _decode_json
 
 import hashlib
@@ -355,7 +357,7 @@ def on_prompt(event: dict, *, client: str = "claude") -> dict:
     task, known = str(event.get("prompt") or "").strip(), session / "task.json"
     asked = None
     try:
-        if known.exists():
+        if _fs_probe.exists(known):
             if not task:
                 asked = _task(session)
         else:
@@ -374,7 +376,7 @@ def on_prompt(event: dict, *, client: str = "claude") -> dict:
 def _prompt_dispatch(event, session, task, known, observed, entry, *, client):
     armed = False
     with _one_prompt(session):
-        existing = known.exists()
+        existing = _fs_probe.exists(known)
         asked = _task(session) if existing else None
         # Read dispatch state first; a separate, optional observer reread cannot consume it.
         frame = entry.enter_context(_hook_entry(event, None if existing else observed, "prompt", client=client))
@@ -382,7 +384,7 @@ def _prompt_dispatch(event, session, task, known, observed, entry, *, client):
             from g6.harness import completion_loop as loop
             run = current(event["session_id"], asked)
             state = loop._load(run)
-            idle = "started" not in state and (run / TURN_ENDED).exists() and _moved(event, asked)
+            idle = "started" not in state and _fs_probe.exists(run / TURN_ENDED) and _moved(event, asked)
             if state.get("done") or idle:
                 armed = _again(event, asked, state, task)
             elif "started" not in state:
@@ -426,7 +428,7 @@ def on_stop(event: dict, *, client: str = "claude", provider: str = "anthropic:c
 
 def _on_stop(event: dict, *, provider: str, client: str = "claude") -> dict:
     session = folder(event["session_id"])
-    if not (session / "task.json").is_file() and _record(session, event["cwd"], _prompts(event.get("transcript_path"))) is None:
+    if not _fs_probe.is_file(session / "task.json") and _record(session, event["cwd"], _prompts(event.get("transcript_path"))) is None:
         return {"systemMessage": NO_REPOSITORY}
     asked = _task(session)
     run = current(event["session_id"], asked)
@@ -478,7 +480,7 @@ def _stop_bound(event: dict, asked: dict, run: Path, *, provider: str) -> dict:
 
     with adapters.hook_observation(), client_scope(provider, asked["repo"], asked["task"], _said(event)):
         step = loop.advance(asked["repo"], asked["task"], asked["base"], run, said=_said(event), agent=_model(event))
-        notice = consent_notice() if step.action == loop.STOP and (run / "state.json").is_file() else ""
+        notice = consent_notice() if step.action == loop.STOP and _fs_probe.is_file(run / "state.json") else ""
         # A turn where no loop ran keeps its one line; only news that review is now off (a "no", a suspension, an
         # override) is still told there. The standing invitation belongs with a review's report.
         if step.note in (loop.NOTHING_CHANGED, loop.ALREADY_READ, loop.ALREADY_ENDED) and not notice.startswith(

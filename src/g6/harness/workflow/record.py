@@ -286,6 +286,23 @@ class Event:
             raise EventRefused("an entry that does not read as an event") from exc
 
 
+def _directory_entries(folder: Path) -> tuple[Path, ...]:
+    """An unreadable inventory is unknown; only explicit name absence is empty."""
+    try:
+        info = os.lstat(folder)
+    except OSError as failure:
+        if failure.errno in (errno.ENOENT, errno.ENOTDIR):
+            return ()
+        raise RecordUnreadable("a record directory cannot be stated") from None
+    if (not stat.S_ISDIR(info.st_mode)
+            or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+        raise RecordUnreadable("a record directory is not a directory")
+    try:
+        return tuple(folder.iterdir())
+    except OSError:
+        raise RecordUnreadable("a record directory cannot be read") from None
+
+
 class ProjectRecord:
     """One project's record (the module's docstring). Reading creates nothing on disk."""
 
@@ -336,14 +353,12 @@ class ProjectRecord:
 
     def tasks(self) -> tuple[str, ...]:
         folder = self.root / "tasks"
-        return tuple(sorted(p.name for p in folder.iterdir() if _HEX64.match(p.name))) if folder.is_dir() else ()
+        return tuple(sorted(p.name for p in _directory_entries(folder) if _HEX64.match(p.name)))
 
     def _run_ids(self, task: str, *, paths: tuple[Path, ...] | None = None) -> list[str]:
         folder = self._task_dir(task) / "runs"
         if paths is None:
-            if not folder.is_dir():
-                return []
-            paths = tuple(folder.iterdir())
+            paths = _directory_entries(folder)
         found = []
         for path in sorted(paths):
             if path.name.endswith(policy.SIDECARS):

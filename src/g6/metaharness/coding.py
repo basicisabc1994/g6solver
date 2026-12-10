@@ -18,6 +18,8 @@ The agent's own tests and claims never decide a case. The tests are not an opera
 """
 from __future__ import annotations
 
+from g6.core import fs_probe as _fs_probe
+
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
@@ -32,7 +34,7 @@ def _workdir(out: str) -> Path | None:
     if not text or "\n" in text or "\x00" in text:
         return None
     path = Path(text)
-    return path if path.is_dir() else None
+    return path if _fs_probe.is_dir(path) else None
 
 
 WORKDIR = Check("the agent returned the path of its working copy", lambda out: _workdir(out) is not None,

@@ -7,6 +7,8 @@ All writers order by the time input was observed, rather than worker completion.
 """
 from __future__ import annotations
 
+from g6.core import fs_probe as _fs_probe
+
 from g6._decoder_limits import json_value as _decode_json
 
 import hashlib
@@ -243,7 +245,7 @@ class Store:
                 return
             path = self.capture_path(profile)
             path.parent.mkdir(parents=True, exist_ok=True)
-            if path.exists():
+            if _fs_probe.exists(path):
                 try:
                     saved = datetime.fromisoformat(_decode_json(path.read_text(encoding="utf-8"))["read_at"])
                 except (RecursionError, MemoryError):

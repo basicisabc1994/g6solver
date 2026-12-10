@@ -18,6 +18,8 @@ is said, never silent. The same rule as ``g6.sources.ctx_git``'s roots: a link o
 """
 from __future__ import annotations
 
+from g6.core import fs_probe as _fs_probe
+
 from g6.core.decoder_limits import json_value as _decode_json
 
 import os
@@ -209,7 +211,7 @@ def load(environ: Mapping[str, str] | None = None) -> Roots:
     try:
         file = state_path(*CONFIG_FILE)
         text = None
-        if file.exists():
+        if _fs_probe.exists(file):
             plain_file(file)
             with file.open("rb") as handle:
                 data = handle.read(CONFIG_MAX_BYTES + 1)
@@ -324,11 +326,11 @@ def existing(raw: str, roots: Roots, *, what: str = "path", kind: str = "any") -
         raise CodeRefused(OUTSIDE_ROOT, f"{what} {name} is not at or under a declared root (a link "
                                         f"out of one counts as outside): {how_to_declare()}")
     try:
-        if kind == "file" and not real.is_file():
+        if kind == "file" and not _fs_probe.is_file(real):
             raise CodeRefused(PATH_INVALID, f"{what} is not a file: {name}")
-        if kind == "folder" and not real.is_dir():
+        if kind == "folder" and not _fs_probe.is_dir(real):
             raise CodeRefused(PATH_INVALID, f"{what} is not a folder: {name}")
-        if kind == "any" and not real.exists():
+        if kind == "any" and not _fs_probe.exists(real):
             raise CodeRefused(PATH_INVALID, f"nothing exists at {what}: {name}")
     except (OSError, ValueError):
         raise CodeRefused(PATH_INVALID, f"{name}: the file or folder could not be checked") from None
@@ -352,9 +354,9 @@ def destination(raw: str, roots: Roots, *, what: str = "dest") -> Path:
         raise CodeRefused(OUTSIDE_ROOT, f"{what} {name} is not inside a declared root: "
                                         f"{how_to_declare()}")
     try:
-        if real.exists() and (not real.is_dir() or any(real.iterdir())):
+        if _fs_probe.exists(real) and (not _fs_probe.is_dir(real) or any(real.iterdir())):
             raise CodeRefused(PATH_INVALID, f"{name} already exists and is not an empty folder; nothing is overwritten")
-        if not real.parent.is_dir():
+        if not _fs_probe.is_dir(real.parent):
             raise CodeRefused(PATH_INVALID, f"the parent folder of {name} does not exist")
     except (OSError, ValueError):
         raise CodeRefused(PATH_INVALID, f"{name}: the destination folder could not be checked") from None
@@ -476,10 +478,10 @@ def _files(folder: Path, skip_dirs: frozenset[str], found: Walk, max_entries: in
                 found.skipped_links += 1
                 continue
             try:
-                if entry.is_dir():
+                if _fs_probe.is_dir(entry):
                     if entry.name not in skip_dirs:
                         dirs.append(entry)
-                elif entry.is_file():
+                elif _fs_probe.is_file(entry):
                     yield entry
             except OSError:
                 found.skipped_unreadable += 1

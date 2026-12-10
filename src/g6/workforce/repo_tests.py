@@ -64,6 +64,8 @@ shares its process with pytest and its report. Shares the process control (``g6.
 invoked here.
 """
 from __future__ import annotations
+
+from g6.core import fs_probe as _fs_probe
 from g6.core.guidance_builders import confine_not_started, confine_record, confine_refusal, confine_refused, confine_summary
 
 from g6.core.decoder_limits import decode, json_value as _decode_json
@@ -994,7 +996,7 @@ def _tracked_new(repo: Path, commit: str, spec: list[str] | tuple[str, ...] = ()
     present = set()
     for rel in staged - base:       # looked for where git looks (``_on_disk``); one G6 cannot look for so is kept, to refuse
         on_disk, exact = _on_disk(rel)
-        if rel and (not exact or os.path.lexists(repo / on_disk)):
+        if rel and (not exact or _fs_probe.exists(repo / on_disk)):
             present.add(rel)
     return present
 
@@ -1015,7 +1017,7 @@ def _gitlinks(repo: Path, index: bytes | None = None) -> tuple[str, ...]:
     folders = _git(repo, "rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir").decode(
         "utf-8", "surrogateescape").splitlines()
     modules = any(_holds_anything(Path(folder) / "modules") for folder in folders if folder)
-    set_up = [record for record, rel in paths.items() if modules or os.path.lexists(repo / _on_disk(rel)[0] / ".git")]
+    set_up = [record for record, rel in paths.items() if modules or _fs_probe.exists(repo / _on_disk(rel)[0] / ".git")]
     if set_up:
         try:
             git_env.refuse_gitlinks(b"\0".join(set_up))
@@ -1027,7 +1029,7 @@ def _gitlinks(repo: Path, index: bytes | None = None) -> tuple[str, ...]:
 def _holds_anything(folder: Path) -> bool:
     """Whether ``folder`` has an entry; one that cannot be read may (True)."""
     try:
-        return folder.is_dir() and any(folder.iterdir())
+        return _fs_probe.is_dir(folder) and any(folder.iterdir())
     except OSError:
         return True
 
@@ -1133,7 +1135,7 @@ def checked_repo(path: str | Path) -> Path:
     given = Path(str(path))
     if not given.is_absolute():
         raise RepoRefused("G6_E_INPUT_VALIDATION", SAID["not_absolute"])
-    if not given.is_dir():
+    if not _fs_probe.is_dir(given):
         raise RepoRefused("G6_E_GIT_REPO_INVALID", SAID["not_a_folder"])
     repo = given.resolve()
     if why := _elsewhere(str(repo)):
@@ -1216,7 +1218,7 @@ def python_files(repo: Path, ids: Iterable[str] = ()) -> tuple[str, ...]:
     ids = list(ids)
     folder = repo
     if ids:
-        dirs = [path if path.is_dir() else path.parent for path in (repo / node.partition("::")[0] for node in ids)]
+        dirs = [path if _fs_probe.is_dir(path) else path.parent for path in (repo / node.partition("::")[0] for node in ids)]
         folder = Path(os.path.commonpath([str(path) for path in dirs]))
     while True:
         found = _config_file(folder)
@@ -1313,10 +1315,10 @@ def change(repo: Path, base: str = "HEAD", paths: tuple[str, ...] = (), *,
     outside = tuple(rel for rel in files if links_outside(repo, rel))
     disk = {rel: _disk(repo, rel) for rel in files}    # each read where git looks (``_on_disk``), or never
     after = {rel: reader(disk[rel]) for rel in tests   # a caller's own ``read_file`` judges a link itself
-             if (read_file is not None or rel not in outside) and disk[rel] is not None and disk[rel].is_file()}
+             if (read_file is not None or rel not in outside) and disk[rel] is not None and _fs_probe.is_file(disk[rel])}
     sources = tuple(rel for rel in files if rel.endswith(".py") and not is_test_file(rel)
                     and PurePosixPath(rel).name != "conftest.py" and rel not in outside and disk[rel] is not None
-                    and disk[rel].is_file())
+                    and _fs_probe.is_file(disk[rel]))
     runner = tuple(rel for rel in files if PurePosixPath(rel).name.lower() in RUNNER_FILES or rel.endswith(".pth"))
     gone, new = [rel for rel in before if rel not in after], [rel for rel in after if rel not in before]
     moved = _moves(repo, commit, gone, new, before, after) if gone and new else {}
@@ -1359,13 +1361,13 @@ def _held(repo: Path, commit: str, spec: list[str], gitlinks: set[str]) -> tuple
               if (tag[:1].islower() or tag[:1] == "S") and rel not in gitlinks]
     if not marked:
         return set(), ()
-    unseen = tuple(sorted(rel for rel in marked if not os.path.lexists(repo / _on_disk(rel)[0])))
+    unseen = tuple(sorted(rel for rel in marked if not _fs_probe.exists(repo / _on_disk(rel)[0])))
     present = [rel for rel in marked if rel not in unseen]
     then = texts_at(repo, commit, present, limit=None)
     changed = set()
     for rel in present:   # a link is changed, and never read (review M1); one G6 cannot open by its name is changed
         path = _disk(repo, rel)
-        if (then.get(rel) is None or path is None or links_outside(repo, rel) or _linked(path) or not path.is_file()
+        if (then.get(rel) is None or path is None or links_outside(repo, rel) or _linked(path) or not _fs_probe.is_file(path)
                 or _text(path.read_bytes()) != then[rel]):
             changed.add(rel)
     return changed, unseen
@@ -1408,7 +1410,7 @@ def related_texts(change: Change, related: Iterable[str] | None = None) -> tuple
     before = _texts_listed(change.repo, change.base_commit, related)
     disk = {rel: _disk(change.repo, rel) for rel in related}   # each read where git looks (``_on_disk``), or never
     after = {rel: disk[rel].read_text(encoding="utf-8", errors="replace") for rel in related
-             if rel not in change.outside_links and disk[rel] is not None and disk[rel].is_file()}
+             if rel not in change.outside_links and disk[rel] is not None and _fs_probe.is_file(disk[rel])}
     gone, new = [rel for rel in before if rel not in after], [rel for rel in after if rel not in before]
     moved = _moves(change.repo, change.base_commit, gone, new, before, after) if gone and new else {}
     return {moved.get(rel, rel): text for rel, text in before.items()}, after
@@ -1472,7 +1474,7 @@ def derive_tests(change: Change, limit: int = MAX_DERIVED, *,
             continue
         try:
             path = _disk(change.repo, rel)
-            if path is not None and path.is_file() and not links_outside(change.repo, rel):
+            if path is not None and _fs_probe.is_file(path) and not links_outside(change.repo, rel):
                 safe[rel] = path
         except OSError as exc:
             not_read[rel] = f"could not read ({type(exc).__name__})"
@@ -1841,7 +1843,7 @@ def _where(fd: int) -> Path:
         if not 0 < size < 32768:
             raise OSError("the system could not say where an open file is")
         return Path(buffer.value)
-    if os.path.isdir("/proc/self/fd"):
+    if _fs_probe.is_dir("/proc/self/fd"):
         return Path(os.readlink(f"/proc/self/fd/{fd}"))
     import fcntl
 
@@ -2114,8 +2116,8 @@ def diff_read(change: Change) -> DiffRead:
             if named is None:
                 return FileRead(rel, None, added=added, unread=True, modes=modes), None, False
             return FileRead(rel, _decoded(named), added=added, modes=modes), named, True
-        if not exact or not path.is_file():      # the name whole, so the line the identity holds for it names it whole
-            why = CANNOT_OPEN if not exact else NOT_A_FILE if os.path.lexists(path) else NOT_THERE
+        if not exact or not _fs_probe.is_file(path):      # the name whole, so the line the identity holds for it names it whole
+            why = CANNOT_OPEN if not exact else NOT_A_FILE if _fs_probe.exists(path) else NOT_THERE
             return FileRead(rel, None, added=added, modes=modes, refusal=RepoRefused(
                 "G6_E_GIT_COMMAND_FAILED", f"{shown_name(rel)} {why}")), None, False
         try:
@@ -2513,12 +2515,12 @@ def _digest(path: Path) -> str:
     no file, reads "unreadable" before and after alike, so a change to it is not seen."""
     try:
         component_process.checkpoint()
-        if path.is_dir():
-            if not (path / ".git").exists():  # never ask git from a plain folder: it would answer for the parent
+        if _fs_probe.is_dir(path):
+            if not _fs_probe.exists(path / ".git"):  # never ask git from a plain folder: it would answer for the parent
                 return ""
             return hashlib.sha256(json.dumps(sorted(snapshot(path, ()).items())).encode("utf-8")).hexdigest()
-        if not path.is_file():      # a thing that is there and is no file (a pipe) is not read, and never reads as nothing
-            return "unreadable" if os.path.lexists(path) else ""
+        if not _fs_probe.is_file(path):      # a thing that is there and is no file (a pipe) is not read, and never reads as nothing
+            return "unreadable" if _fs_probe.exists(path) else ""
         digest = hashlib.sha256()
         with open(path, "rb") as handle:
             for block in iter(lambda: handle.read(1 << 20), b""):
@@ -2611,7 +2613,7 @@ def _submodule(repo: Path, rel: str, budget: dict) -> str:
             here = repo.joinpath(*parts[:end])
             if _linked(here):
                 return hashlib.sha256(json.dumps(["link", "/".join(named[:end]), os.readlink(here)]).encode()).hexdigest()
-        if not top.is_dir():
+        if not _fs_probe.is_dir(top):
             return _digest(top)
         for folder, dirs, files in os.walk(top, onerror=failed):
             here = Path(folder)
@@ -2704,7 +2706,7 @@ def _chosen_python() -> str:
         return ""
     path = Path(value)
     problem = ("is not a full path" if _control(value) or not path.is_absolute() else
-               "names no file" if not path.is_file() else
+               "names no file" if not _fs_probe.is_file(path) else
                "names a file this user cannot run" if not os.access(path, os.X_OK) else
                "names a file that is not named as a Python (python, python3, python3.11, ...)"
                if not _PYTHON_NAME.fullmatch(path.name) else "")
@@ -2771,7 +2773,7 @@ def _environment_of(python: str) -> tuple[str, ...]:
     running G6, whose ``python`` links to that same file, for G6's own interpreter and leaves its folder out."""
     folder = Path(python).parent   # never resolved: an environment's python is a link to its base interpreter
     for cfg in (folder / "pyvenv.cfg", folder.parent / "pyvenv.cfg"):
-        if cfg.is_file():
+        if _fs_probe.is_file(cfg):
             return (os.path.realpath(cfg.parent),)
     return ()
 
@@ -2789,7 +2791,7 @@ def interpreter(repo: Path) -> str:
         return _opened(repo, chosen, f"the Python {REPO_PYTHON} names", own=(str(named), *_environment_of(chosen)))
     for folder in (".venv", "venv"):
         for exe in (repo / folder / "Scripts" / "python.exe", repo / folder / "bin" / "python"):
-            if exe.is_file():
+            if _fs_probe.is_file(exe):
                 return _opened(repo, str(exe), f"the repository's own {folder}")
     if getattr(sys, "frozen", False) or not sys.executable:
         return "python"
@@ -2871,8 +2873,8 @@ def _module_here(name: str, roots: tuple[Path, ...]) -> bool:
     top = name.partition(".")[0]
     for root in roots:
         folder = root / top
-        if (root / f"{top}.py").is_file() or (folder / "__init__.py").is_file() or (
-                folder.is_dir() and any(folder.glob("*.py"))):
+        if _fs_probe.is_file(root / f"{top}.py") or _fs_probe.is_file(folder / "__init__.py") or (
+                _fs_probe.is_dir(folder) and any(folder.glob("*.py"))):
             return True
     return False
 
@@ -3062,7 +3064,7 @@ def _config_file(folder: Path) -> Path | None:
     for name, section in _PYTEST_CONFIG:
         path = folder / name
         try:
-            if path.is_file() and (not section or re.search(section, path.read_text(encoding="utf-8", errors="replace"),
+            if _fs_probe.is_file(path) and (not section or re.search(section, path.read_text(encoding="utf-8", errors="replace"),
                                                             re.MULTILINE)):
                 return path
         except OSError:
@@ -3080,7 +3082,7 @@ def _config_args(repo: Path, ids: list[str], own: Path) -> list[str]:
     When a folder from there up to the repository's top has one, that is the repository's own and pytest finds it
     first (nothing is added: the run reads what the repository's own pytest reads). When none has, pytest would read
     a parent folder's: the run names the repository as pytest's root and conftest limit, with an empty config."""
-    dirs = [path if path.is_dir() else path.parent for path in (repo / test.partition("::")[0] for test in ids)]
+    dirs = [path if _fs_probe.is_dir(path) else path.parent for path in (repo / test.partition("::")[0] for test in ids)]
     folder = Path(os.path.commonpath([str(path) for path in dirs]))
     while True:
         if _configures_pytest(folder):
@@ -3464,7 +3466,7 @@ def _collection_evidence(repo: Path, *, roots=(), selections=()):
             config = _config_file(directory)
             if config is not None and not _collection_config_passive(config):
                 return sources, False
-            if os.path.lexists(directory / "conftest.py"):
+            if _fs_probe.exists(directory / "conftest.py"):
                 files.add((directory / "conftest.py").relative_to(repo).as_posix())
         if len(files) > change_map.MAX_FILES:
             return sources, False
@@ -3473,7 +3475,7 @@ def _collection_evidence(repo: Path, *, roots=(), selections=()):
         for file in sorted(files):
             component_process.checkpoint()
             path = repo / _test_id(repo, file, "collection source")
-            if _linked(path) or not path.is_file() or path.stat().st_size > change_map.MAX_FILE_BYTES:
+            if _linked(path) or not _fs_probe.is_file(path) or path.stat().st_size > change_map.MAX_FILE_BYTES:
                 return sources, False
             data = path.read_bytes()
             total += len(data)
@@ -3538,7 +3540,7 @@ def _compile_collection_sources(repo, sources, runtime, python=None):
     runtime = runtime if isinstance(runtime, dict) else {}
     executable = python or runtime.get("python") or interpreter(repo)
     if (not isinstance(executable, str) or not Path(executable).is_absolute() or
-            not _PYTHON_NAME.fullmatch(Path(executable).name) or not Path(executable).is_file()):
+            not _PYTHON_NAME.fullmatch(Path(executable).name) or not _fs_probe.is_file(Path(executable))):
         raise ValueError("repository compiler interpreter unavailable")
     if not python and _within(repo.resolve(), Path(executable).resolve()):
         # A report cannot choose a repository executable. Only the ordinary
@@ -3718,12 +3720,12 @@ def _run(repo: Path, tests: list[str], *, roots: tuple[str, ...], timeout_s: int
     if not tests:
         raise RepoRefused("G6_E_INPUT_VALIDATION", SAID["no_tests"])
     ids = [_test_id(repo, test) for test in tests]
-    missing = [test for test, one in zip(tests, ids) if not (repo / one.partition("::")[0]).exists()]
+    missing = [test for test, one in zip(tests, ids) if not _fs_probe.exists(repo / one.partition("::")[0])]
     if missing:
         raise RepoRefused("G6_E_INPUT_VALIDATION", SAID["missing"].format(value=shown(missing[0])))
     # the import roots first, then the top and src: a package in a root wins over one of the same name at the top
     entries = [*(str(repo / inside(repo, root, "import root")) for root in roots), str(repo),
-               *([str(repo / "src")] if (repo / "src").is_dir() else [])]
+               *([str(repo / "src")] if _fs_probe.is_dir(repo / "src") else [])]
     bound = max(1, min(int(timeout_s), MAX_TIMEOUT_S))
     python = python or interpreter(repo)
     # a second line after _repo_env's check: no name G6 sets itself, or that could change the runner, is ever taken
@@ -3746,7 +3748,7 @@ def _run(repo: Path, tests: list[str], *, roots: tuple[str, ...], timeout_s: int
         relative = node.partition('::')[0]
         path = _disk(repo, relative)
         if (path is not None and not path.is_symlink() and path.resolve().is_relative_to(repo.resolve())
-                and path.is_file()):
+                and _fs_probe.is_file(path)):
             check_digests[relative] = hashlib.sha256(path.read_bytes()).hexdigest()
     command = f"pytest {len(ids)} test id(s) in place"
     isolation = confine_summary([])
@@ -3968,7 +3970,7 @@ def _unscanned(repo: Path, rel: str) -> bool:
     name git listed is looked for where git looks (``_on_disk``)."""
     parts, disk = PurePosixPath(rel).parts, PurePosixPath(_in(rel)).parts
     return any(part in _UNSCANNED for part in parts) or any(
-        (repo.joinpath(*disk[:end]) / "pyvenv.cfg").is_file() for end in range(1, len(disk) + 1))
+        _fs_probe.is_file(repo.joinpath(*disk[:end]) / "pyvenv.cfg") for end in range(1, len(disk) + 1))
 
 
 def _linked(path: Path) -> bool:
@@ -4037,14 +4039,14 @@ def loadable_changes(change: Change, roots: tuple[str, ...] = ()) -> dict[str, s
     import_roots = (*roots, ".", "src", *sorted(basedirs))
     held: dict[str, set[str]] = {}
     for rel in base:   # the base commit's modules the patch kept (one it deleted or moved can no longer be shadowed)
-        if rel.endswith(".py") and os.path.lexists(change.repo / _on_disk(rel)[0]):
+        if rel.endswith(".py") and _fs_probe.exists(change.repo / _on_disk(rel)[0]):
             for name in _import_names(rel, import_roots):
                 held.setdefault(name, set()).add(rel)
     found: dict[str, str] = {}
     for rel in change.files:     # each looked at where git looks (``_on_disk``), and read only where G6 can open it
         path, full, readable = PurePosixPath(rel), change.repo / _on_disk(rel)[0], _disk(change.repo, rel)
         name = path.name.lower()
-        if not os.path.lexists(full):
+        if not _fs_probe.exists(full):
             continue   # deleted
         inside = next((index for index, part in enumerate(path.parts[:-1]) if part.endswith(_METADATA)), None)
         if inside is not None:
@@ -4125,7 +4127,7 @@ def ignored_inputs(repo: Path, *, timeout_s: float = GIT_TIMEOUT_S) -> Ignored:
         if _linked(looked(rel)):
             loadable.append(rel)
         elif rel.endswith(_METADATA):
-            if (looked(rel) / "entry_points.txt").is_file():
+            if _fs_probe.is_file(looked(rel) / "entry_points.txt"):
                 judge(GitName(rel.raw + b"/entry_points.txt") if isinstance(rel, GitName) else f"{rel}/entry_points.txt")
         else:
             return True
@@ -4149,7 +4151,7 @@ def ignored_inputs(repo: Path, *, timeout_s: float = GIT_TIMEOUT_S) -> Ignored:
         for top, dirs, files in os.walk(looked(rel)):   # never through a link: os.walk does not follow one
             here = Path(top).relative_to(repo).as_posix()
             dirs[:] = sorted(name for name in dirs if name not in _UNSCANNED
-                             and not (Path(top) / name / "pyvenv.cfg").is_file() and folder(f"{here}/{name}"))
+                             and not _fs_probe.is_file(Path(top) / name / "pyvenv.cfg") and folder(f"{here}/{name}"))
             for name in sorted(files):
                 seen += 1
                 if seen > IGNORED_SCAN_LIMIT:
@@ -4286,7 +4288,7 @@ def _copy_links(copy: Path, links: dict[str, tuple[str, bool]], left: dict[str, 
         if _WINDOWS:   # CI run 40780356106: a Windows link resolves no forward slash, and a folder's link is its own
             made = text.replace("/", "\\")
             resolved = _resolve_inside(copy, rel, texts)
-            folder = folder or (resolved is not None and _joined(copy, resolved).is_dir())
+            folder = folder or (resolved is not None and _fs_probe.is_dir(_joined(copy, resolved)))
         try:
             os.symlink(made, copy / _in(rel), target_is_directory=folder)
         except OSError as exc:
@@ -4307,16 +4309,16 @@ def _copy_links(copy: Path, links: dict[str, tuple[str, bool]], left: dict[str, 
             left[rel] = LINK_OUTSIDE
         elif tuple(resolved) == PurePosixPath(rel).parts[:len(resolved)]:
             left[rel] = LINK_LOOP
-        elif source.is_file() and not _linked(source):
+        elif _fs_probe.is_file(source) and not _linked(source):
             put(source, copy / _in(rel))
             materialised[rel] = "/".join(resolved)
-        elif source.is_dir() and not _linked(source):
+        elif _fs_probe.is_dir(source) and not _linked(source):
             (copy / _in(rel)).mkdir(parents=True, exist_ok=True)
             for folder, dirs, files in os.walk(source):
                 here = Path(folder)
                 dirs[:] = sorted(name for name in dirs if not _linked(here / name))
                 for name in sorted(files):
-                    if not _linked(here / name) and (here / name).is_file():
+                    if not _linked(here / name) and _fs_probe.is_file(here / name):
                         put(here / name, copy / _in(rel) / here.relative_to(source) / name)
             materialised[rel] = "/".join(resolved)
         else:
@@ -4427,7 +4429,7 @@ def _generated_files(repo: Path, base: str | None = None,
                 rel = match.group(1).removeprefix("./")
                 if not _absolute(rel) and ".." not in PurePosixPath(rel).parts and not shape_problem(rel, "path"):
                     named.add(rel)
-        if not any((repo / rel).is_file() and not _linked(repo / rel) for rel in named):
+        if not any(_fs_probe.is_file(repo / rel) and not _linked(repo / rel) for rel in named):
             return {}, {}
         scan = ignored_inputs(repo, timeout_s=timeout())
     except RepoRefused:
@@ -4462,9 +4464,9 @@ def outside_temp(repo: Path, preferred: Path | None = None) -> Path:
     repo = repo.resolve()
     candidates = [preferred, tempfile.tempdir, *(os.environ.get(key) for key in ("TMPDIR", "TEMP", "TMP"))]
     roots = [Path(os.fsdecode(candidate)).resolve() for candidate in candidates if candidate]
-    root = next((root for root in roots if root.is_dir()), repo.parent)
+    root = next((root for root in roots if _fs_probe.is_dir(root)), repo.parent)
     if root.is_relative_to(repo):
-        root = next((root for root in [repo.parent, *roots] if not root.is_relative_to(repo) and root.is_dir()), None)
+        root = next((root for root in [repo.parent, *roots] if not root.is_relative_to(repo) and _fs_probe.is_dir(root)), None)
     if root is None:
         raise CopyNotRun(COPY_NO_OUTSIDE)
     return root
@@ -4561,7 +4563,7 @@ def repository_copy(repo: Path, *, deadline: float, before: dict[str, str] | Non
             if any(skipped) or rel in gitlinks:   # a submodule folder is copied below
                 continue
             source = source_of(rel)
-            if rel not in before and (source is None or not source.is_file()):
+            if rel not in before and (source is None or not _fs_probe.is_file(source)):
                 continue
             put(source, copy / _in(rel), before[rel].encode("utf-8") if rel in before else generated.get(rel))
         for rel in gitlinks:
@@ -4570,7 +4572,7 @@ def repository_copy(repo: Path, *, deadline: float, before: dict[str, str] | Non
                 left[rel] = LINK_FOLDER
                 continue
             if any(part in _copy_ignored(str(repo.joinpath(*parts[:index])), [part])
-                   for index, part in enumerate(parts)) or not (repo / _in(rel)).is_dir():
+                   for index, part in enumerate(parts)) or not _fs_probe.is_dir(repo / _in(rel)):
                 continue
             for folder, dirs, files in os.walk(repo / _in(rel), onerror=failed):
                 here = Path(folder)
@@ -4581,7 +4583,7 @@ def repository_copy(repo: Path, *, deadline: float, before: dict[str, str] | Non
                         links[f"{at}/{name}"] = _link_of(here / name)
                 dirs[:] = sorted(name for name in dirs if name not in skipped_here)
                 for name in sorted(files):
-                    if name not in skipped_here and (here / name).is_file():
+                    if name not in skipped_here and _fs_probe.is_file(here / name):
                         put(here / name, copy / at / name)
         materialised = _copy_links(copy, links, left, put)
         if report is not None:
@@ -4619,7 +4621,7 @@ def _copy_snapshot(repo: Path, *, deadline: float | None = None) -> dict[str, st
             if _linked(Path(folder) / name):
                 _copy_caps(len(found) + 1, size, deadline)
                 found[(Path(folder) / name).relative_to(repo).as_posix()] = "link:" + os.readlink(Path(folder) / name)
-            elif not (Path(folder) / name).is_dir():
+            elif not _fs_probe.is_dir(Path(folder) / name):
                 rel = (Path(folder) / name).relative_to(repo)
                 kind = 'cache' if in_cache(rel) else 'excluded'
                 raise CopyNotRun(f"G6_E_EXECUTION_ARTIFACT_UNAVAILABLE: an {kind} input is present in the copy: "
@@ -4682,7 +4684,7 @@ def _base_revision(change: Change, copy: Path, deadline: float, keep: frozenset[
             target = _disk(copy, rel) if isinstance(rel, GitName) else copy / inside(copy, rel, "file")
             if target is None or not _within(root, target.resolve()):   # inside the copy, by the one containment rule
                 raise CopyNotRun(OLD_BASELINE_NOT_RUN)
-            current = target.read_bytes() if target.is_file() else None
+            current = target.read_bytes() if _fs_probe.is_file(target) else None
             count += 1
             size += len(current) if current is not None else 0
             _copy_caps(count, size, deadline)
@@ -4707,7 +4709,7 @@ def _base_revision(change: Change, copy: Path, deadline: float, keep: frozenset[
                             timeout_s=min(GIT_TIMEOUT_S, _copy_remaining(deadline)))
                 target.parent.mkdir(parents=True, exist_ok=True)
                 target.write_bytes(data)
-            elif target.is_file():
+            elif _fs_probe.is_file(target):
                 target.unlink()
         yield
 

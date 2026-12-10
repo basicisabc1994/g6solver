@@ -21,6 +21,8 @@ may be used now, and why each other one may not.
 """
 from __future__ import annotations
 
+from g6.core import fs_probe as _fs_probe
+
 from g6.core.decoder_limits import json_value as _decode_json
 
 import json
@@ -220,7 +222,7 @@ class ProjectStore:
 
     @contextmanager
     def _reading(self) -> Iterator[sqlite3.Connection | None]:
-        if not self.path.exists():
+        if not _fs_probe.exists(self.path):
             yield None
             return
         conn = self._connect()
@@ -598,7 +600,7 @@ class ProjectStore:
         folder = self.folder / "retained"
         folder.mkdir(parents=True, exist_ok=True)
         path = folder / digest
-        if not path.exists():
+        if not _fs_probe.exists(path):
             path.write_bytes(data)
         with self._writing() as conn:
             conn.execute("INSERT OR IGNORE INTO retained VALUES (?, ?)", (digest, registration_id))
@@ -839,7 +841,7 @@ class ProjectStore:
             # every holder is looked in, not only the recorded ones: a saved context whose record was never written,
             # or was written for another of its sources, still holds this source's text
             folder = self.folder / "packs"
-            for path in sorted(folder.glob("*.json")) if folder.is_dir() else []:
+            for path in sorted(folder.glob("*.json")) if _fs_probe.is_dir(folder) else []:
                 try:
                     holds = any(item.get("source") == registration_id
                                 for item in _decode_json(path.read_text(encoding="utf-8")).get("items", []))

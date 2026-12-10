@@ -7,6 +7,8 @@ unreadable chain admits nothing. Retention is evidence reuse, never strategy ado
 """
 from __future__ import annotations
 
+from g6.core import fs_probe as _fs_probe
+
 import ast
 import hashlib
 import os
@@ -237,7 +239,7 @@ class History:
 
     def learned(self, activities=(), *, cut: int = 0) -> dict:
         retained = [a for a in activities if a.get('origin') == 'retained']
-        missing = sum(any(not (self.root / rel).is_file() for rel in row.get('modules', []))
+        missing = sum(any(not _fs_probe.is_file(self.root / rel) for rel in row.get('modules', []))
                       for row in self.retained) if self.root is not None else 0
         return {'retained_checks': len(self.retained),
                 'stale_checks': max(missing, sum(a.get('result') == 'stale' for a in retained)),
@@ -347,7 +349,7 @@ NOTICE = ('G6 keeps its own check results for this repository locally, including
 
 def fingerprint(repository: str) -> str:
     path = store_path(repository)
-    return hashlib.sha256(path.read_bytes()).hexdigest() if path.exists() else ''
+    return hashlib.sha256(path.read_bytes()).hexdigest() if _fs_probe.exists(path) else ''
 
 
 def take_notice(root: Path) -> str:
@@ -362,7 +364,7 @@ def take_notice(root: Path) -> str:
         if learning_reason():
             return ''
         marker = path.with_suffix('.notice')
-        if not path.is_file() or not path.stat().st_size or marker.exists():
+        if not _fs_probe.is_file(path) or not path.stat().st_size or _fs_probe.exists(marker):
             return ''
         marker.write_text('local learning disclosed\n', encoding='utf-8')
     return NOTICE
@@ -489,7 +491,7 @@ def check_sources(root: Path, nodes) -> dict[str, str]:
         relative = node.partition('::')[0]
         path = repo_tests._disk(root, relative)
         if (path is None or path.is_symlink() or not path.resolve().is_relative_to(root.resolve())
-                or not path.is_file()):
+                or not _fs_probe.is_file(path)):
             continue
         if path.stat().st_size > 64 * 1024:
             found[node] = ''   # retain its node and receipt-owned byte digest without raising the replay bound
@@ -545,7 +547,7 @@ def retained_checks(change, requirement: str):
         activity = {'activity': 'retained check', 'check': ident, 'requirement': requirement,
                     'origin': 'retained', 'intent': 'preserve', 'provenance': 'proposed', 'model_calls': 0,
                     'seconds': 0.0, 'finding': row['finding']}
-        missing = [rel for rel in row.get('modules', []) if not (change.repo / rel).is_file()]
+        missing = [rel for rel in row.get('modules', []) if not _fs_probe.is_file(change.repo / rel)]
         if missing:
             skipped.append({**activity, 'result': 'stale', 'reason': 'exercised file gone: ' +
                             ', '.join(repo_tests.shown_name(rel) for rel in missing)})

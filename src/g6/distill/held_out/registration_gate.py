@@ -2,6 +2,8 @@
 """Exclusive, digest-pinned registrations. No proposals or corpus loaders here."""
 from __future__ import annotations
 
+from g6.core import fs_probe as _fs_probe
+
 from g6.core.decoder_limits import json_value as _decode_json
 
 import hashlib
@@ -102,7 +104,7 @@ The expected digest must be kept independently by the acceptance/study gate.
 An editable digest adjacent to a file is not a trust root.
 """
     path = Path(path)
-    if path.exists():
+    if _fs_probe.exists(path):
         raise FileExistsError("a frozen registration cannot be replaced")
     if path.is_symlink() or path.is_junction():
         raise ValueError("linked registration refused")

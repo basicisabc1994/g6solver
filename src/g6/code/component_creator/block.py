@@ -11,6 +11,8 @@ clean static check is a starting point, never a component that is done.
 """
 from __future__ import annotations
 
+from g6.core import fs_probe as _fs_probe
+
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
@@ -114,7 +116,7 @@ def _modules(d: ComponentCreatorInput, roots: _roots.Roots) -> tuple[dict[str, s
     found = _roots.existing(d.path, roots)
     if d.module and not _dotted(d.module):
         raise CodeRefused(INPUT, "module is the import name, a dotted Python name such as mylib.users")
-    if found.is_file():
+    if _fs_probe.is_file(found):
         if found.suffix != ".py" or found.stat().st_size > MAX_MODULE_BYTES:
             raise CodeRefused(SOURCE_INVALID, f"{found.name} is not a Python file of at most {MAX_MODULE_BYTES} bytes")
         module = d.module or found.stem

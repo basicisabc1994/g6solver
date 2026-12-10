@@ -13,6 +13,8 @@ runs a base model with an adapter in this process, for a ``Model(adapter_loader=
 """
 from __future__ import annotations
 
+from g6.core import fs_probe as _fs_probe
+
 from g6.core.decoder_limits import json_value as _decode_json
 
 import importlib.util
@@ -47,7 +49,7 @@ class LoraSpec:
 
     def problems(self) -> list[str]:
         found = []
-        if not Path(self.base_model).is_dir():
+        if not _fs_probe.is_dir(Path(self.base_model)):
             found.append("base_model must be a local folder (the trainer never downloads a model)")
         if not (1 <= self.rank <= 256 and self.alpha > 0 and 0 <= self.dropout < 1 and 1 <= self.steps <= 100_000
                 and 0 < self.learning_rate < 1 and 8 <= self.max_length <= 8192):

@@ -27,6 +27,8 @@ and the image backends registered by name.
 """
 from __future__ import annotations
 
+from g6.core import fs_probe as _fs_probe
+
 import ast
 import hashlib
 import importlib
@@ -370,9 +372,9 @@ def write_media(path: Path, data: bytes, *, overwrite: bool = False) -> str:
     file of that name is never replaced without ``overwrite``: :class:`MediaError` (``G6_E_MEDIA_EXISTS``)."""
     if path.parent != media_root():
         raise MediaError(BAD_NAME, f"{path} is not inside the media folder")
-    existed = path.exists()
+    existed = _fs_probe.exists(path)
     if existed:
-        if path.is_file() and sha256_file(path) == hashlib.sha256(data).hexdigest():
+        if _fs_probe.is_file(path) and sha256_file(path) == hashlib.sha256(data).hexdigest():
             return "unchanged"
         if not overwrite:
             raise MediaError(EXISTS, f"a different file is already named {path.name!r} in the media folder")
@@ -397,8 +399,8 @@ def stage_media(path: Path, data: bytes, *, overwrite: bool = False) -> tuple[Pa
     if path.parent != media_root():
         raise MediaError(BAD_NAME, f"{path} is not inside the media folder")
     said = "written"
-    if path.exists():
-        if path.is_file() and sha256_file(path) == hashlib.sha256(data).hexdigest():
+    if _fs_probe.exists(path):
+        if _fs_probe.is_file(path) and sha256_file(path) == hashlib.sha256(data).hexdigest():
             said = "unchanged"
         elif not overwrite:
             raise MediaError(EXISTS, f"a different file is already named {path.name!r} in the media folder")
@@ -429,9 +431,9 @@ def place(temp: Path, path: Path, *, overwrite: bool = False) -> str:
     (``G6_E_MEDIA_EXISTS``) raised."""
     if path.parent != media_root() or temp.parent != media_root():
         raise MediaError(BAD_NAME, f"{path} is not inside the media folder")
-    existed = path.exists()
+    existed = _fs_probe.exists(path)
     if existed:
-        if path.is_file() and sha256_file(path) == sha256_file(temp):
+        if _fs_probe.is_file(path) and sha256_file(path) == sha256_file(temp):
             temp.unlink(missing_ok=True)
             return "unchanged"
         if not overwrite:
@@ -444,7 +446,7 @@ def place(temp: Path, path: Path, *, overwrite: bool = False) -> str:
 def discard(path: Path) -> bool:
     """Remove a file G6 wrote that failed inspection, so it is never mistaken for a result; whether it was removed."""
     try:
-        if path.parent == media_root() and path.is_file():
+        if path.parent == media_root() and _fs_probe.is_file(path):
             path.unlink()
             return True
     except OSError:

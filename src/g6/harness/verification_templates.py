@@ -60,6 +60,8 @@ verification search's executor exactly as a proposed check does.
 """
 from __future__ import annotations
 
+from g6.core import fs_probe as _fs_probe
+
 import ast
 import builtins
 import collections
@@ -576,7 +578,7 @@ class Tree:
                 parts = path.relative_to(self.root).parts
                 if any(repo_tests._linked(self.root.joinpath(*parts[:end])) for end in range(1, len(parts) + 1)):
                     raise ValueError(f"{shown(rel)} is a link")
-                if not path.is_file() or path.stat().st_size > MAX_MODULE_BYTES:
+                if not _fs_probe.is_file(path) or path.stat().st_size > MAX_MODULE_BYTES:
                     raise ValueError(f"{shown(rel)} is not a file of at most {MAX_MODULE_BYTES} bytes")
                 text = path.read_text(encoding="utf-8", errors="replace")
             else:

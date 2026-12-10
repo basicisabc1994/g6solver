@@ -15,6 +15,8 @@ wait, for the person's answer.
 """
 from __future__ import annotations
 
+from g6.core import fs_probe as _fs_probe
+
 from g6.core.decoder_limits import json_value as _decode_json
 
 import json
@@ -44,7 +46,7 @@ def _asked(repo: str, task: str, base: str, session: Path) -> dict:
     from g6.core import cloud_consent as cloud
 
     root, known = repo_tests.checked_repo(repo), session / "task.json"
-    if known.is_file():
+    if _fs_probe.is_file(known):
         try:
             expected = (session / 'task.sha256').read_text(encoding='ascii')
             asked = _decode_json(cloud.read_retained(known, expected))

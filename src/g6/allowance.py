@@ -9,6 +9,8 @@ weekly meter and its accounting contract are deliberately unchanged.
 """
 from __future__ import annotations
 
+from g6.core import fs_probe as _fs_probe
+
 from g6._decoder_limits import json_value as _decode_json
 
 import math
@@ -166,7 +168,7 @@ def report(*, now: datetime | None = None, refresh: bool = True,
     try:
         cache = store.Store(root)  # capture generations before reading any settings
         path = root / "settings.json"
-        if path.exists():
+        if _fs_probe.exists(path):
             with path.open("rb") as stream:
                 raw = stream.read(65537)
             if len(raw) > 65536:

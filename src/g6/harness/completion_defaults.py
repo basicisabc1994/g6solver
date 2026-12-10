@@ -2,6 +2,8 @@
 """Default Stop review policy, additive to the certificate-bound sharing rules."""
 from __future__ import annotations
 
+from g6.core import fs_probe as _fs_probe
+
 import json
 import re
 from contextlib import contextmanager
@@ -254,7 +256,7 @@ def prompt_notice(session: Path, repo: str, task: str, client: str) -> str:
         if (keys.get("G6_HINTS") or "").strip().lower() == "off" or not _enabled():
             return ""
         marker = session / ".review_consent_hint"
-        if marker.exists():
+        if _fs_probe.exists(marker):
             return ""
         provider = {"claude": "anthropic:claude_code", "codex": "openai:codex"}.get(client, "cloud:unknown")
         with client_scope(provider, repo, task):

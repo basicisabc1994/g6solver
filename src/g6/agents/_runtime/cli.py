@@ -13,6 +13,8 @@ setting of G6's is passed. The program still acts with your rights: this bounds 
 """
 from __future__ import annotations
 
+from g6.core import fs_probe as _fs_probe
+
 import os
 import re
 import subprocess
@@ -91,7 +93,7 @@ class CliAgentRunner:
         env = self.program.env
         named = os.environ.get(env, "").strip() if env else ""
         if named:
-            where = outside.find_program(named) or (named if Path(named).is_file() else None)
+            where = outside.find_program(named) or (named if _fs_probe.is_file(Path(named)) else None)
             if not where:
                 raise self._missing(f"{env} names {named}, which is not a program here")
             return where

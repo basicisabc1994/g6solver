@@ -47,6 +47,8 @@ old one no longer count.
 """
 from __future__ import annotations
 
+from g6.core import fs_probe as _fs_probe
+
 import hashlib
 import json
 import os
@@ -108,7 +110,7 @@ def receipt_id(body: dict) -> str:
 
 def _mkdir_guarded(path: Path, guard: Callable[[], object], mode: int = 0o777) -> None:
     missing, directory = [], path
-    while not directory.is_dir():
+    while not _fs_probe.is_dir(directory):
         missing.append(directory)
         if directory.parent == directory:
             break
@@ -196,7 +198,7 @@ def check(receipt: str, *, artifact_digest: str, _observations: bool = False) ->
     missing store or an edited body included. Reads only: never raises, never writes."""
     try:
         path = store_path()
-        if not (isinstance(receipt, str) and receipt and path.is_file()):
+        if not (isinstance(receipt, str) and receipt and _fs_probe.is_file(path)):
             return UNKNOWN, None
         ledger = ChainLedger(path)   # opening the ledger checks its whole chain
     except Exception:  # a store that cannot be read vouches for nothing

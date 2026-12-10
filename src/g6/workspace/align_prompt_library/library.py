@@ -19,6 +19,8 @@ lock, beside the ledger file.
 """
 from __future__ import annotations
 
+from g6.core import fs_probe as _fs_probe
+
 import hashlib
 import json
 import re
@@ -243,7 +245,7 @@ class Library:
         returns it, or a finished reply when nothing is to be added) and append it."""
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with Coordination(self.path.parent).mutex():
-            if self.path.exists() and self.path.stat().st_size > MAX_LIBRARY_BYTES:
+            if _fs_probe.exists(self.path) and self.path.stat().st_size > MAX_LIBRARY_BYTES:
                 raise E.WorkspaceRefused(RESOURCE_LIMIT, f"the library file is over {MAX_LIBRARY_BYTES} bytes; "
                                                          "nothing more is stored")
             ledger = self._open()

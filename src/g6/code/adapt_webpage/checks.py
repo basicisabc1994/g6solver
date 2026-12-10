@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 """Fixed check scripts; all run through the family's sandbox archive transport."""
+
 import inspect
 import json
 import pathlib
@@ -136,6 +137,7 @@ def contrast_script(pairs, evidence):
 
 def render_script(root, evidence, breakpoints):
     from dataclasses import replace
+    from g6.core import fs_probe as _fs_probe
     from g6.core.outside import OUTSIDE_PROGRAM_MISSING, OutsideProgram, require
     from urllib.parse import unquote, urlsplit
     import mimetypes
@@ -160,7 +162,7 @@ def render_script(root, evidence, breakpoints):
             def route_local(route):
                 url = urlsplit(route.request.url)
                 path = (root / unquote(url.path.lstrip("/"))).resolve()
-                if url.hostname != "g6.invalid" or not path.is_relative_to(root) or not path.is_file():
+                if url.hostname != "g6.invalid" or not path.is_relative_to(root) or not _fs_probe.is_file(path):
                     route.abort()
                     return
                 route.fulfill(body=path.read_bytes(), content_type=mimetypes.guess_type(path.name)[0] or "text/plain")

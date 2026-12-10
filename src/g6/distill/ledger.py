@@ -7,6 +7,8 @@ authenticate an actor who can replace an entire history and its external anchors
 """
 from __future__ import annotations
 
+from g6.core import fs_probe as _fs_probe
+
 from g6.core.decoder_limits import json_value as _decode_json
 
 from contextlib import contextmanager
@@ -101,7 +103,7 @@ def durable_state(paths):
         states.append('library unreadable/authority unknown')
     for path in paths:
         try:
-            if not path.exists():
+            if not _fs_probe.exists(path):
                 state = 'absent'
             elif path.parent.name == 'acceptance_gate_reports':
                 state = 'report/' + _decode_json(path.read_text(encoding='utf-8')).get('authority', 'no authority')
@@ -295,7 +297,7 @@ def retain_before_write(path, *, recover=None, after=_UNPLANNED):
     before = getattr(_FAILURE_LOCAL, 'before', None)
     if before is not None:
         if path not in before:
-            before[path] = path.read_bytes() if path.exists() else None
+            before[path] = path.read_bytes() if _fs_probe.exists(path) else None
         if after is not _UNPLANNED:
             _FAILURE_LOCAL.after[path] = after
         _save_intent()
@@ -310,7 +312,7 @@ def append_retained(chain, kind, ident, body, *, recover=None):
                  'body_sha256': digest(body), 'prev': chain.head()}
         entry['entry_sha256'] = digest({key: entry[key] for key in
                                        ('seq', 'kind', 'id', 'body_sha256', 'prev')})
-        before = chain.path.read_bytes() if chain.path.exists() else b''
+        before = chain.path.read_bytes() if _fs_probe.exists(chain.path) else b''
         after = before + (json.dumps(entry, sort_keys=True, ensure_ascii=False, allow_nan=False) + '\n').encode('utf-8')
         retain_before_write(chain.path, recover=recover, after=after)
     return chain.append(kind, ident, body)
@@ -328,7 +330,7 @@ def _restore(path, content):
         try:
             _save_intent()
         except OSError:
-            if (path.read_bytes() if path.exists() else None) == content:
+            if (path.read_bytes() if _fs_probe.exists(path) else None) == content:
                 return
             raise
     if content is None:
@@ -365,7 +367,7 @@ def defer_reservation_close(reservation, body):
         path = state_path('distill', 'reservation_closures', reservation + '.json')
         path.parent.mkdir(parents=True, exist_ok=True)
         content = (canonical({'body': body, 'sha256': digest(body)}) + '\n').encode('utf-8')
-        if path.exists():
+        if _fs_probe.exists(path):
             if path.read_bytes() != content:
                 raise ValueError('deferred reservation close differs')
             return path
@@ -383,7 +385,7 @@ def defer_reservation_close(reservation, body):
 def _recover_reservation_closes():
     """Append queued refusals under the recovered intent's normal transaction."""
     folder = state_path('distill', 'reservation_closures')
-    if not folder.exists():
+    if not _fs_probe.exists(folder):
         return []
     completed = []
     try:
@@ -424,7 +426,7 @@ def _authority_transaction(path):
         if _FAILURE_LOCAL.before:
             # All planned records must be on disk before the commit mark.
             for target, content in _FAILURE_LOCAL.after.items():
-                if (target.read_bytes() if target.exists() else None) != content:
+                if (target.read_bytes() if _fs_probe.exists(target) else None) != content:
                     raise OSError('publication differs from its intent')
                 _sync_parent(target)
             committing = True
@@ -492,7 +494,7 @@ def failure_writer(*, reading=False, finish_committed=None):
             # cannot publish an intent until it exits; our own intent must stay.
             yield True
             return
-        if reading and not path.parent.exists():
+        if reading and not _fs_probe.exists(path.parent):
             yield False
             return
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -741,7 +743,7 @@ class RecordStore:
         obj = self._object(ident)
         obj.parent.mkdir(parents=True, exist_ok=True)
         text = canonical(body) + "\n"
-        if obj.exists():
+        if _fs_probe.exists(obj):
             if obj.read_text(encoding="utf-8") != text:
                 raise LedgerCorrupt("existing content-addressed object was edited")
         else:

@@ -3,6 +3,8 @@
 
 """Compile a bounded Python repository objective into the existing workforce."""
 from __future__ import annotations
+
+from g6.core import fs_probe as _fs_probe
 from g6.core.semantic import scoped
 
 from g6.core.decoder_limits import json_value as _decode_json
@@ -313,7 +315,7 @@ def _defined(source, qualified):
     for split in range(len(parts) - 1, 0, -1):
         for module in _modules(parts[:split]):
             path = source / module
-            if not path.is_file() or bench._TEST_FILE.search(module):
+            if not _fs_probe.is_file(path) or bench._TEST_FILE.search(module):
                 continue
             body = ast.parse(path.read_text(encoding="utf-8"))
             for part in parts[split:]:
@@ -589,7 +591,7 @@ def _ask_replay(wf, *, source, baseline, question, objective, repository, declar
     if (repo_tests._git(source, "status", "--porcelain")
             or repo_tests._git(source, "rev-parse", "HEAD").decode().strip() != baseline
             or any(p.read_bytes() != (source / p.relative_to(snapshot)).read_bytes()
-                   for p in snapshot.rglob("*") if p.is_file())):
+                   for p in snapshot.rglob("*") if _fs_probe.is_file(p))):
         raise ValueError(REFUSAL)
     request = {"version": 1, "repository": repository, "snapshot": snapshot.name,
                "baseline_revision": baseline, "baseline_digest": bench._digest(snapshot),
@@ -726,7 +728,7 @@ def _link_in(root: Path) -> str:
         for path in sorted(folders.pop().iterdir()):
             if bench._linked(path):
                 return path.relative_to(root).as_posix()
-            if path.is_dir():
+            if _fs_probe.is_dir(path):
                 folders.append(path)
     return ""
 
@@ -755,7 +757,7 @@ def content_digest(source: Path) -> str:
     digest = hashlib.sha256()
     for path in sorted(source.rglob("*")):
         relative = path.relative_to(source)
-        if path.is_file() and not any(fnmatch.fnmatch(part, pattern) for part in relative.parts for pattern in _NOT_COPIED):
+        if _fs_probe.is_file(path) and not any(fnmatch.fnmatch(part, pattern) for part in relative.parts for pattern in _NOT_COPIED):
             digest.update(relative.as_posix().encode("utf-8") + b"\0" + path.read_bytes() + b"\0")
     return digest.hexdigest()
 
@@ -954,7 +956,7 @@ def _freeze(wf, *, source, tests, baseline, intake, objective, repository, decla
         # The owner's repository and original fixed checks remain untouched.
         for check in construction["checks"]:
             path = source / check["nodeid"].split("::")[0]
-            if path.exists():
+            if _fs_probe.exists(path):
                 raise ValueError(REFUSAL)
             path.parent.mkdir(exist_ok=True)
             path.write_bytes(check["source"].encode("utf-8"))
@@ -1384,7 +1386,7 @@ def focused(missions, ledger, mission_id: str, unit: str, artifact_id: str, *, s
     rejected = ledger.artifact(mission_id, artifact_id)
     diff = []
     for path, text in sorted(rejected["content"]["files"].items()):
-        base = (snapshot / path).read_text(encoding="utf-8") if (snapshot / path).is_file() else ""
+        base = (snapshot / path).read_text(encoding="utf-8") if _fs_probe.is_file(snapshot / path) else ""
         lines = [line for line in difflib.unified_diff(base.splitlines(), text.splitlines(), lineterm="", n=0)
                  if line[:1] in "+-" and not line.startswith(("+++", "---"))]
         diff.append({"path": path, "added": sum(line.startswith("+") for line in lines),

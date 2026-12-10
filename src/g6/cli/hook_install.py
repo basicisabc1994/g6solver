@@ -15,6 +15,8 @@ Limit: after a stop before the write, the ruled {what} text says the file was ch
 """
 from __future__ import annotations
 
+from g6.core import fs_probe as _fs_probe
+
 import base64
 import hashlib
 import json
@@ -289,7 +291,7 @@ def offer(target: Path, config: dict, ask, say, *, code: str, trust: str, remove
         seen = _checked(target)
         data = seen[2] if seen else None
         receipt = _receipt(target)
-        has_receipt = receipt.exists()
+        has_receipt = _fs_probe.exists(receipt)
         receipt_status = _receipt_version(receipt) if has_receipt else None
         record, held, matches = {}, None, False
         if has_receipt:

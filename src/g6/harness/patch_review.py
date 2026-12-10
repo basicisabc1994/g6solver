@@ -173,6 +173,8 @@ caller assertions; their lexical support is reported and decides nothing.
 """
 from __future__ import annotations
 
+from g6.core import fs_probe as _fs_probe
+
 import configparser
 import hashlib
 import io
@@ -488,7 +490,7 @@ def _import_roots(root: Path, values) -> tuple[str, ...]:
     for value in values:
         rel = repo_tests.inside(root, value, "import root").rstrip("/")
         parts = PurePosixPath(rel).parts
-        if ("::" in value or not parts or not (root / rel).is_dir()
+        if ("::" in value or not parts or not _fs_probe.is_dir(root / rel)
                 or any(repo_tests._linked(root.joinpath(*parts[:end])) for end in range(1, len(parts) + 1))):
             raise _Refused("G6_E_INPUT_VALIDATION", f"import root {value!r} must name a folder inside the repository, "
                                                     "with no link on the way")
@@ -552,7 +554,7 @@ def _runner_changes(change: repo_tests.Change) -> list[str]:
 
         try:
             before = repo_tests.read_at(change.repo, change.base_commit, rel)
-            now = path.read_text(encoding="utf-8", errors="replace") if path.is_file() else None
+            now = path.read_text(encoding="utf-8", errors="replace") if _fs_probe.is_file(path) else None
             old, new = settings(before), settings(now)
         except ValueError as exc:
             found.append(f"{shown(rel)}: could not be read ({exc}), so its {PYTEST_SECTIONS[name]} settings may have "
@@ -1235,7 +1237,7 @@ def _change_neighbourhood(change, stated_checks, proposed_checks, roots, *, dead
                 path = repo_tests._disk(change.repo, rel)
                 if path is None or rel in change.outside_links or repo_tests._linked(path):
                     raise ValueError("source path is unavailable or linked")
-                if path.is_file():
+                if _fs_probe.is_file(path):
                     raw = _change_map_text(change.repo, path, change_map.MAX_FILE_BYTES)
                     if raw is None:
                         raise ValueError("not a regular file inside the repository")
@@ -1249,7 +1251,7 @@ def _change_neighbourhood(change, stated_checks, proposed_checks, roots, *, dead
                         unavailable.add(rel)
                         continue
                     patch[rel] = text
-                elif path.exists():
+                elif _fs_probe.exists(path):
                     raise ValueError("not a regular source file")
                 entry = entries.get(rel)
                 if entry and entry[0] in ("100644", "100755") and entry[1] == "blob":
@@ -1447,7 +1449,7 @@ def _assess(root, change, stated, ids, stated_ids, norm, before, artifact, task,
     check_sha = _check_shas(Path(root), stated_ids)
     scanned = _test_diff(repo_tests.diff_text(change), related)   # what the coding gate scans, of this tree too
     # Tier 1: the stated checks and the extra tests, in one confined run.
-    present = [i for i in ids if (root / i.partition("::")[0]).exists()]
+    present = [i for i in ids if _fs_probe.exists(root / i.partition("::")[0])]
     verdicts = {i: {"verdict": "missing", "detail": "no such file on the patched tree"} for i in ids
                 if i not in present}
     first: dict = {}
@@ -2030,7 +2032,7 @@ def _check_shas(root: Path, checks: Sequence[str]) -> dict[str, str]:
     for check in checks:
         path = root / check.partition("::")[0]
         try:
-            if (check in found or path.is_symlink() or not path.is_file()
+            if (check in found or path.is_symlink() or not _fs_probe.is_file(path)
                     or not path.resolve().is_relative_to(top)):
                 continue
             found[check] = id_of(check, hashlib.sha256(path.read_bytes()).hexdigest(), digest=True)

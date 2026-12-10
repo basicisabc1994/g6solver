@@ -8,6 +8,8 @@ is the digest of its files' manifest (``g6.integrity``).
 """
 from __future__ import annotations
 
+from g6.core import fs_probe as _fs_probe
+
 from g6.core.decoder_limits import json_value as _decode_json
 
 import hashlib
@@ -32,14 +34,14 @@ class ArtifactStore:
         data = content.encode("utf-8")
         sha = hashlib.sha256(data).hexdigest()
         path = self.root / "blobs" / sha
-        if not path.exists():
+        if not _fs_probe.exists(path):
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(data)
         return sha
 
     def blob(self, sha: str) -> str:
         path = self.root / "blobs" / sha
-        if not path.is_file():
+        if not _fs_probe.is_file(path):
             raise ArtifactError(f"no code blob {sha[:12]}")
         data = path.read_bytes()
         if hashlib.sha256(data).hexdigest() != sha:
@@ -50,7 +52,7 @@ class ArtifactStore:
     def put_distillate(self, source: str, report: dict[str, Any]) -> str:
         sha = hashlib.sha256(source.encode("utf-8")).hexdigest()
         folder = self.root / "distillates" / sha
-        if not folder.exists():
+        if not _fs_probe.exists(folder):
             folder.mkdir(parents=True)
             (folder / "solve.py").write_text(source, encoding="utf-8")
             (folder / "admission.json").write_text(json.dumps(report, sort_keys=True, default=str), encoding="utf-8")
@@ -58,7 +60,7 @@ class ArtifactStore:
 
     def distillate(self, sha: str) -> str:
         path = self.root / "distillates" / sha / "solve.py"
-        if not path.is_file() or not (path.parent / "admission.json").is_file():
+        if not _fs_probe.is_file(path) or not _fs_probe.is_file(path.parent / "admission.json"):
             raise ArtifactError(f"no admitted distillate {sha[:12]}")
         source = path.read_text(encoding="utf-8")
         if hashlib.sha256(source.encode("utf-8")).hexdigest() != sha:
@@ -76,12 +78,12 @@ class ArtifactStore:
         manifest = build_manifest(folder, patterns=("**/*",))
         sha = manifest_sha256(manifest)
         target = self.root / "adapters" / sha
-        if not target.exists():
+        if not _fs_probe.exists(target):
             shutil.copytree(folder, target)
         return sha
 
     def adapter_dir(self, sha: str) -> Path:
         folder = self.root / "adapters" / sha
-        if not folder.is_dir() or manifest_sha256(build_manifest(folder, patterns=("**/*",))) != sha:
+        if not _fs_probe.is_dir(folder) or manifest_sha256(build_manifest(folder, patterns=("**/*",))) != sha:
             raise ArtifactError(f"no adapter {sha[:12]}, or its files changed")
         return folder

@@ -25,6 +25,8 @@ cached is not ready, and says how to get them. The model is then loaded from the
 """
 from __future__ import annotations
 
+from g6.core import fs_probe as _fs_probe
+
 import functools
 import importlib.util
 import math
@@ -92,22 +94,22 @@ def cached(weights: Weights, cache: Path | None = None) -> tuple[Path | None, st
     get = (f"G6 never downloads model weights: get {weights.repo} yourself ({weights.size}; {weights.licence}) with "
            f"{weights.how()}")
     repo = root / ("models--" + weights.repo.replace("/", "--"))
-    if not repo.is_dir():
+    if not _fs_probe.is_dir(repo):
         return None, f"{weights.repo} is not in your Hugging Face cache ({root}). {get}"
     if any((repo / "blobs").glob("*.incomplete")):
         return None, f"a download of {weights.repo} in {repo} did not finish. {get}"
     snapshots = repo / "snapshots"
     order: list[Path] = []
     ref = repo / "refs" / "main"
-    if ref.is_file():
+    if _fs_probe.is_file(ref):
         revision = ref.read_text(encoding="utf-8", errors="replace").strip()
         if _REVISION.fullmatch(revision) and revision not in (".", ".."):
             order.append(snapshots / revision)
-    order += sorted(p for p in (snapshots.iterdir() if snapshots.is_dir() else ()) if p.is_dir() and p not in order)
+    order += sorted(p for p in (snapshots.iterdir() if _fs_probe.is_dir(snapshots) else ()) if _fs_probe.is_dir(p) and p not in order)
     for snapshot in order:
-        if not snapshot.is_dir():
+        if not _fs_probe.is_dir(snapshot):
             continue
-        files = [f for f in snapshot.rglob("*") if f.is_file()]
+        files = [f for f in snapshot.rglob("*") if _fs_probe.is_file(f)]
         safe = [f for f in files if f.suffix == ".safetensors"]
         pickled = [f for f in files if f.suffix in PICKLED]
         if not any(f.stat().st_size >= weights.min_bytes for f in safe):
