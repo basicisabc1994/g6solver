@@ -1,9 +1,9 @@
 # SPDX-License-Identifier: Apache-2.0
-"""``g6 doctor``: a read-only check of this installation. It writes nothing and calls no network.
+"""``g6 doctor``: check this installation and finish pending research cleanup; call no network.
 
 Each check is ``ok``, ``warn`` (works, with a limitation) or ``fail`` (something the user must fix),
-with a plain-language fix. Importing components is the only code it runs, but for one test run on Linux: the
-isolation check starts bubblewrap's test run, in temporary folders it removes, as every first confined run does.
+with a plain-language fix. Checks import components and replay only pending research cleanup. On Linux the isolation
+check also starts bubblewrap's test run, in temporary folders it removes, as every first confined run does.
 
 ``g6 doctor --report <traceback file>`` (merged from the archive's diagnostic collector) builds one local error report
 from a saved Python traceback: the exception's name, each frame's file, line and function, and this installation's
@@ -339,6 +339,20 @@ def _patch_review(setting: str | None = None) -> Check:
                  "to decline its default allowance.")
 
 
+def _research_cleanup() -> Check:
+    """Complete only research's pending resource journal, with path-free diagnostics."""
+    from g6.research.component import CLEANUP_FAILED, _recover_pending_research
+
+    try:
+        completed = _recover_pending_research()
+    except Exception:
+        return Check("research cleanup", "fail", f"{CLEANUP_FAILED}: research cleanup remains pending",
+                     "Retry g6 doctor after the owning process finishes or the storage fault is resolved.")
+    return Check("research cleanup", "warn" if completed else "ok",
+                 f"{CLEANUP_FAILED}: completed {completed} pending research cleanup(s)" if completed else
+                 "no pending research cleanup")
+
+
 def run_checks(env: dict[str, str] | None = None) -> list[Check]:
     """Every check; ``env`` replaces the environment for the settings (keys are read only from the key file)."""
     from g6.core import keys
@@ -346,7 +360,8 @@ def run_checks(env: dict[str, str] | None = None) -> list[Check]:
     filed = keys.read()
     settings = {**filed, **(os.environ if env is None else env)}
     git = _confined_git()
-    return [_python(), _package(), _home(), _sqlite(), *_extras(), _keys(), _model(settings, filed), _isolation(),
+    return [_python(), _package(), _home(), _research_cleanup(), _sqlite(), *_extras(), _keys(),
+            _model(settings, filed), _isolation(),
             *([git] if git else []), *_components(), _names(), _codex_hook(),
             _patch_review((os.environ if env is None else env).get("G6_MCP_SENSITIVE", ""))]
 
