@@ -305,7 +305,11 @@ def select(boundary, cell, risk, known, *, competence_event):
     mode, choice_reason = control_data.cold_mode(risk, novelty, False)
     data = dict(mode=mode, router_kind="cold_rule", risk=risk, novelty=novelty,
                 competence_event=competence_event, choice_reason=choice_reason)
-    stored = _recorded(boundary, result, "mode_selected", data, before) is not None
+    # A cold decision needs no trained prerequisite proof. If the record cannot
+    # be read, retain the writer's identified acknowledgement of the cold mode;
+    # a readable store must still back it, and an identity-free ack proves nothing.
+    stored = (_identity(result) if before is None else
+              _recorded(boundary, result, "mode_selected", data, before) is not None)
     _set_route(dict(router="cold_rule", mode=mode if stored else "slow", reason=reason if stored else "not_recorded"))
     return (mode, result) if stored else ("slow", None)
 
