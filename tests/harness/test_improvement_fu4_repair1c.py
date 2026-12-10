@@ -103,7 +103,7 @@ def test_existing_publications_preserve_expiry_clock(record, monkeypatch, legacy
 def test_ordinary_append_stats_after_reservation_and_never_appends_on_unknown(record, monkeypatch, error):
     path, run, _, _ = seed(record, False, 1577836800_000_000_000)
     chain_path = record.run_chain(TASK, run).path
-    real_reserve, real_stat = tw.reserve_sequence, os.stat
+    real_reserve, real_stat, real_lstat = tw.reserve_sequence, os.stat, os.lstat
     stats, appends = [], []
 
     def status(candidate, *args, **kwargs):
@@ -113,9 +113,16 @@ def test_ordinary_append_stats_after_reservation_and_never_appends_on_unknown(re
             raise OSError(error, "injected post-reservation run stat")
         return real_stat(candidate, *args, **kwargs)
 
+    # LEAD NOTE 2026-12-10 (w4c fu4 r2, ruling A): the seam models os.lstat as it models os.stat.
+    def lstatus(candidate, *args, **kwargs):
+        if Path(candidate) == chain_path:
+            return status(candidate, *args, **kwargs)
+        return real_lstat(candidate, *args, **kwargs)
+
     def reserve(*args, **kwargs):
         seq = real_reserve(*args, **kwargs)
         monkeypatch.setattr(os, "stat", status)
+        monkeypatch.setattr(os, "lstat", lstatus)
         return seq
 
     monkeypatch.setattr(tw, "reserve_sequence", reserve)
@@ -205,9 +212,9 @@ def test_withdrawal_requires_proven_event_absence(record, monkeypatch, outcome):
     clock = path.stat().st_mtime_ns
     stats = []
     append_attempts = []
-    real_stat, real_read = os.stat, Path.read_bytes
+    real_stat, real_lstat, real_read = os.stat, os.lstat, Path.read_bytes
 
-    def status(candidate, *args, **kwargs):
+    def status(candidate, *args, real=None, **kwargs):
         if Path(candidate) == chain_path:
             gate = path.with_name(SESSION + policy.SESSION_WRITER)
             assert gate in _session_locks._locks.get()
@@ -216,7 +223,11 @@ def test_withdrawal_requires_proven_event_absence(record, monkeypatch, outcome):
                 code = {"enoent": errno.ENOENT, "enotdir": errno.ENOTDIR,
                         "eacces": errno.EACCES, "sharing": errno.EBUSY}[outcome]
                 raise OSError(code, "injected run stat failure")
-        return real_stat(candidate, *args, **kwargs)
+        return (real or real_stat)(candidate, *args, **kwargs)
+
+    # LEAD NOTE 2026-12-10 (w4c fu4 r2, ruling A): the seam models os.lstat as it models os.stat.
+    def lstatus(candidate, *args, **kwargs):
+        return status(candidate, *args, real=real_lstat, **kwargs)
 
     def read(candidate, *args, **kwargs):
         if candidate == chain_path and outcome == "unreadable":
@@ -224,6 +235,7 @@ def test_withdrawal_requires_proven_event_absence(record, monkeypatch, outcome):
         return real_read(candidate, *args, **kwargs)
 
     monkeypatch.setattr(os, "stat", status)
+    monkeypatch.setattr(os, "lstat", lstatus)
     monkeypatch.setattr(Path, "read_bytes", read)
     monkeypatch.setattr(record, "append", lambda candidate: append_attempts.append(candidate))
     with _session_locks.session_gate(path, session=SESSION):
