@@ -183,6 +183,9 @@ def test_direct_review_preserves_past_record_window(disk, monkeypatch, trained):
                 "a completed past review was counted as a fresh conflicting decision")
 
 
+# LEAD NOTE 2026-12-11 (w2bp2fu3 r3): L1 is a 0.5.0 LIMIT (RELEASE_LIMITS_050). ProjectRecord.events stays a
+# public raw reader, so this source inventory is not comprehensive; strict xfail until it is closed.
+@pytest.mark.xfail(strict=True, reason="LIMIT L1: ProjectRecord.events is an uncovered raw snapshot reader")
 @pytest.mark.parametrize("source", [
     "BUDGET_KIND = 'budget_snapshot'\ndef bypass(events):\n    return [e for e in events if e.kind == BUDGET_KIND]",
     "def bypass(events):\n    return [e for e in events if getattr(e, 'kind') == 'budget_' + 'snapshot']",

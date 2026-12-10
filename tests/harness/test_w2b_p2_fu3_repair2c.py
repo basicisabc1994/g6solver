@@ -230,9 +230,12 @@ def test_legacy_sink_without_annotations_keeps_fast_link(rig, door):
     assert scope.record_error is None
 
 
+# LEAD NOTE 2026-12-11 (w2bp2fu3 r3): want1 restated. Per the F1 ruling a link proves "not discarded" only
+# if it is this review's own original fast-mode link (bound to its mode_event and digest). This link has
+# no mode_event, so it is void: its fast snapshots are not effective meters, as with no link at all.
 @pytest.mark.parametrize("linked,discarded,session,slow,want", [
     (False, False, "a", False, []),
-    (True, False, "a", False, ["open", "close"]),
+    (True, False, "a", False, []),
     (True, True, "a", False, []),
     (True, False, "other", False, []),
     (False, False, "a", True, ["open", "close"]),
@@ -292,8 +295,10 @@ def test_review_meter_reader_inventory():
     # Audited exemptions cannot silently grow a review-counting branch. A source
     # change in one requires reviewing the exemption, including its scope guard.
     audited = {
+        # LEAD NOTE 2026-12-11 (w2bp2fu3 r3): re-audited. F2 changed Review.__init__: a directly built
+        # Review takes its baseline from durable history (an explicitly supplied Frame baseline is kept).
         ("src/g6/harness/session_frame.py", "__init__"):
-            "f84aba7a45923da90760483fdda2a8250add95b53383e9c6e4d85e335dedf5ac",
+            "fbfbd41d2cf5fcceb1e604c568b65c42e0e1d5b0984b9e41307b3abdf0d5e946",
         ("src/g6/harness/session_frame.py", "_discard_opening"):
             "ace3cbc2fdbd4a861a558544c0862ae6ad495b79b4c2eeb145d3dbf18217fc2a",
         ("src/g6/harness/self_view.py", "_budget"):
