@@ -532,7 +532,8 @@ def check_certificate(lean_source: bytes, certificate_json: bytes, *, lean: str 
     ``detail``, the per-declaration ``axioms`` collected from the compiled environment, and ``issued`` (always false
     in phase 1). G6's
     generation ``spec`` is required: the whole layout is compared byte for byte with the generator's output
-    before even the Lean version runs. An omitted spec is refused with ``G6_E_CERTIFICATE_LAYOUT``."""
+    before even the Lean version runs. An omitted spec is refused with ``G6_E_CERTIFICATE_LAYOUT``.
+    Isolation details use structured runner metadata; missing backend reasons direct the person to ``g6 doctor``."""
     supplied_execute = execute
     execute = execute or _default_execute
     result: dict[str, Any] = {"verdict": "refused", "reason_code": "", "detail": "", "axioms": {}, "issued": False,

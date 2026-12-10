@@ -48,29 +48,32 @@ _ENV_KEEP = ("SYSTEMROOT", "WINDIR", "LANG", "LC_ALL", "ELAN_HOME", "ELAN_TOOLCH
 _TAIL = 8000
 
 
-def isolation_reason(folder_count: int | None) -> str:
-    """Public isolation text from structured data only; never a backend's prose.
+def isolation_reason(folder_count: int | None, non_path_reason: str | None = None) -> str:
+    """Public isolation text from structured scalars only; never Plan.why.
 
     The bound backend exposes requested folders, not the unreadable subset.
     Say what this count measures rather than infer that subset from its text.
     """
     count = (f"{folder_count} read-only folders requested" if type(folder_count) is int and folder_count >= 0
              else "folder count unavailable")
+    reason = (non_path_reason if isinstance(non_path_reason, str) and non_path_reason
+              else "the isolation backend is unavailable; run `g6 doctor` to see why")
     return (f"[{ISOLATION_UNAVAILABLE}] {count}; <path> names withheld. "
-            "Isolation unavailable; Lean was not run. Run g6 doctor to check the isolation backend.")
+            f"Lean was not run. {reason}")[:400]
 
 
 class IsolationRefusal(Refusal):
     """Keep scalar diagnostic metadata outside the labelled-result keyword fields."""
 
-    def __init__(self, folder_count: int | None) -> None:
-        super().__init__(ISOLATION_UNAVAILABLE, isolation_reason(folder_count))
+    def __init__(self, folder_count: int | None, non_path_reason: str | None = None) -> None:
+        super().__init__(ISOLATION_UNAVAILABLE, isolation_reason(folder_count, non_path_reason))
         self.isolation_folder_count = folder_count
+        self.non_path_reason = non_path_reason
 
 
 def _isolation_refusal(plan: confine.Plan) -> IsolationRefusal:
     count = len(set(plan.confinement.read_only)) if plan.confinement is not None else None
-    return IsolationRefusal(count)
+    return IsolationRefusal(count, getattr(plan, "non_path_reason", None))
 
 
 def find_lean() -> str:

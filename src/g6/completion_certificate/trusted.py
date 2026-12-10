@@ -56,14 +56,15 @@ def _mask_paths(value: str) -> str:
     return re.sub(r'''([`"'])([^\r\n]*?)\1|[^\s`"'()\[\]{},;=<>]+''', mask, value)
 
 
-def format_detail(stage: str, identifier: str, message: str) -> str:
+def format_detail(stage: str, identifier: str, message: str, *, mask_paths: bool = True) -> str:
     """One public diagnostic format: context first, path-free, escaped, then capped.
 
     Reserve space for the explanation even for arbitrarily long legal names.
     The cap applies to the escaped *whole* string, not the raw compiler output.
     """
     def escape(value: str, budget: int) -> str:
-        value = _mask_paths(value)
+        if mask_paths:
+            value = _mask_paths(value)
         units, size = [], 0
         for char in value:
             unit = json.dumps(char, ensure_ascii=True)[1:-1]
@@ -75,7 +76,7 @@ def format_detail(stage: str, identifier: str, message: str) -> str:
 
     # Lean's text diagnostics start with file:line:column:. Remove that field
     # by its message structure, even when the file is a relative name.
-    position = re.match(r"^[^\r\n]+?:[0-9]+:[0-9]+:[ \t]*", message)
+    position = re.match(r"^[^\r\n]+?:[0-9]+:[0-9]+:[ \t]*", message) if mask_paths else None
     if position:
         message = message[position.end():]
     identifier = _mask_paths(identifier).rsplit(".", 1)[-1]
@@ -85,10 +86,14 @@ def format_detail(stage: str, identifier: str, message: str) -> str:
 
 
 def runner_detail(refusal: Refusal) -> str:
-    """Discard isolation prose even for older callers without a structured count."""
-    message = (runner.isolation_reason(getattr(refusal, "isolation_folder_count", None))
-               if refusal.code == ISOLATION_UNAVAILABLE else refusal.reason)
-    return format_detail("runner", "boundary", message)
+    """Use only structured isolation metadata, including for legacy refusals."""
+    if refusal.code == ISOLATION_UNAVAILABLE:
+        message = runner.isolation_reason(getattr(refusal, "isolation_folder_count", None),
+                                          getattr(refusal, "non_path_reason", None))
+        # Already separated by the producer: escape and cap without interpreting
+        # the public backend reason as compiler prose or a file position.
+        return format_detail("runner", "boundary", message, mask_paths=False)
+    return format_detail("runner", "boundary", refusal.reason)
 
 
 def inspector_detail(detail: str) -> str:
