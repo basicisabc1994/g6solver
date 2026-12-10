@@ -344,7 +344,7 @@ def owned_by(artifact, ledger: Path, owner):
                           "reservation": dict, "backup": str, "generation": int, "absent": bool,
                           "restore_sha256": str, "boundary": dict, "channel": str, "reason": str,
                           "published": bool, "dispatch_event": str, "step": str}
-        if (set(intent) - {"owed_answer"} != intent_keys
+        if (set(intent) - {"owed_answer", "settled_non_answer"} != intent_keys
                 or any(type(intent.get(key)) is not kind for key, kind in required_types.items())
                 or intent["version"] != 1
                 or intent.get("ledger") != os.path.normcase(os.path.abspath(ledger))
@@ -371,6 +371,10 @@ def owned_by(artifact, ledger: Path, owner):
                 or (intent["prior_owner"] is not None and not _owner(intent["prior_owner"]))
                 or intent.get("step") not in ("intent", "reserved", "publishing", "published", "starting",
                                               "restored", "cancelled", "started")):
+            raise RecoveryRefused(_RECOVERY_REFUSED)
+        if "settled_non_answer" in intent and (
+                intent["settled_non_answer"] is not True or intent["step"] != "started"
+                or "owed_answer" in intent):
             raise RecoveryRefused(_RECOVERY_REFUSED)
         if "owed_answer" in intent and (
                 intent["step"] != "started" or not _valid_owed(intent["owed_answer"])
@@ -762,7 +766,8 @@ def _promote_owed(path: Path, intent=None) -> None:
             live = _LIVE_STATES.get(path.resolve(), {})
             settled = any(start.get("request_id") == intent["request_id"] and start["settled"]
                           for start in live.get("starts", {}).values())
-            if (intent["step"] != "started" or settled or intent["channel"] != "scripted"
+            if (intent["step"] != "started" or settled or intent.get("settled_non_answer")
+                    or intent["channel"] != "scripted"
                     or not intent["dispatch_event"]):
                 return
         try:
@@ -925,6 +930,12 @@ def _publish_slots(path: Path, slots: dict) -> None:
         data = json.dumps(dict(slots, record_id=identity["record_id"],
                                generation=_slot_state(path)["generation"])).encode("utf-8")
         if "delivered" in slots:
+            # Bind the new primary generation while retaining its prior answer.
+            # A failed preparation still rolls back to the exact checked bytes;
+            # only the atomic publication below consumes/replaces pending.
+            preparing = _decode_evidence(previous) if previous else {"used": 0}
+            path.write_bytes(json.dumps(dict(preparing, record_id=identity["record_id"],
+                                            generation=_slot_state(path)["generation"])).encode("utf-8"))
             # Consumption/replacement and its fence are one durable publication.
             _atomic_slot_file(path, data)
         else:
@@ -1290,8 +1301,16 @@ def _dispatch(boundary, folder, question: str, *, candidate_event: str, pre_chec
                     raise
                 owned_by(("state", "owe", (intent, owed)), slot_path, intent["owner"])
                 merge_owed_answer(folder)
-            elif _recover_start(slot_path) == _RECOVERY_REFUSED:
-                raise RecoveryRefused(_RECOVERY_REFUSED)
+            else:
+                current = owned_by("intent", slot_path, None)
+                if not answer_sha256 and current is not None and current["owner"] == intent["owner"]:
+                    # A known non-answer needs no receipt replay. Retain that
+                    # terminal fact across a failed backup cleanup and restart,
+                    # including observers that have no readable event ledger.
+                    current["settled_non_answer"] = True
+                    _write_start(slot_path, current, "started")
+                if _recover_start(slot_path) == _RECOVERY_REFUSED:
+                    raise RecoveryRefused(_RECOVERY_REFUSED)
     except Exception as exc:  # noqa: BLE001 - cleanup cannot revoke a committed continuation
         if not callback_finished:
             raise

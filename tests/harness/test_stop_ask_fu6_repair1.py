@@ -302,3 +302,49 @@ def test_consumption_crash_preserves_pending_or_delivered(tmp_path, real_sink, m
     qt.checkpoint(boundary, tmp_path, "b" * 64)
     assert [e.data["answer_event"] for e in events() if e.kind == "answer_checkpoint"] == [answer.answer_event]
     assert read(tmp_path)["delivered"] == [answer.answer_event]
+
+
+@pytest.mark.parametrize("suffix", ["restore.state", "restore"])
+@pytest.mark.parametrize("delivered", [False, True], ids=["pending", "delivered"])
+def test_non_answer_cleanup_failure_keeps_spend_and_carried_answer(
+        tmp_path, attributed_sink, monkeypatch, suffix, delivered):
+    """A non-answer's retained intent must not turn a spent slot into the cap on restart."""
+    import threading
+
+    boundary, rows = attributed_sink
+    qt.mount(Respondent(qt.Reply("answered", b"keep this answer"), qt.Reply("not_stated")))
+    answer = send(boundary, tmp_path)
+    if delivered:
+        assert qt.checkpoint(boundary, tmp_path, "b" * 64) == "changed"
+    started = threading.Event()
+    original_start, original_unlink = threading.Thread.start, Path.unlink
+    failed = []
+
+    def start(worker):
+        result = original_start(worker)
+        started.set()
+        return result
+
+    def unlink(path, *args, **kwargs):
+        if started.is_set() and path.name == qt.SLOTS + "." + suffix:
+            failed.append(path)
+            raise OSError("started non-answer backup cleanup unavailable")
+        return original_unlink(path, *args, **kwargs)
+
+    with monkeypatch.context() as cut:
+        cut.setattr(threading.Thread, "start", start)
+        cut.setattr(Path, "unlink", unlink)
+        with pytest.raises(OSError):
+            send(boundary, tmp_path)
+    assert failed
+    importlib.reload(qt)  # Recovery must use durable evidence, with no live waiter.
+    assert [qt.used(tmp_path) for _ in range(3)] == [2, 2, 2]
+    if delivered:
+        assert read(tmp_path)["delivered"] == [answer.answer_event]
+        assert "pending" not in read(tmp_path)
+        assert qt.checkpoint(boundary, tmp_path, "c" * 64) == ""
+    else:
+        assert read(tmp_path)["pending"] == {"answer_event": answer.answer_event, "pre": H}
+        assert qt.checkpoint(boundary, tmp_path, "b" * 64) == "changed"
+    assert [r.data["answer_event"] for r in rows if r.kind == "answer_checkpoint"] == [answer.answer_event]
+    assert not [r for r in rows if r.kind == "question_dispatch_cancelled"]
