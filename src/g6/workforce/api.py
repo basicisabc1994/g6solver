@@ -70,12 +70,14 @@ def repository_dir(wf: service.Workforce) -> Path:
 
 
 def allow_execution(wf: service.Workforce, repo: str, approver: Approver, *, reason: str = "allowed",
-                    mission_id: str | None = None, files: dict[str, str] | None = None) -> dict:
+                    mission_id: str | None = None, files: dict[str, str] | None = None,
+                    before_record: Callable[[], None] | None = None) -> dict:
     """Show ``approver`` what running repository ``repo``'s code means, at its present revision and content, and record
     its permission (``NotConfirmed`` when it refuses). ``create_coding_mission`` runs nothing of a repository until a
     permission for exactly the revision and content it would run is recorded (audit 010 WF-007); a new commit needs a
     new one. With ``mission_id`` and ``files``, grant the mission's base HEAD and frozen snapshot plus patch instead.
-    Returns the repository, revision and content digest allowed."""
+    After approval, ``before_record`` runs immediately before recording; if it raises, nothing is recorded and the
+    error propagates. Returns the repository, revision and content digest allowed."""
     terms = (coding.execution_terms(wf, repo) if mission_id is None and files is None
              else coding.execution_terms(wf, repo, mission_id=mission_id, files=files))
     started = datetime.now(UTC)
@@ -84,6 +86,8 @@ def allow_execution(wf: service.Workforce, repo: str, approver: Approver, *, rea
     if not isinstance(who, str) or not who.strip():
         raise NotConfirmed("the approver did not allow G6 to run this repository's code; nothing was recorded")
     identity = f"approver:{who.strip()}"
+    if before_record is not None:
+        before_record()
     coding.allow_execution(wf, terms, reason=reason, decided_by=identity,
                            principal=principal(identity, channel="approver"), timing=(started, ended))
     return {key: terms[key] for key in ("repository", "revision", "digest")}

@@ -405,8 +405,11 @@ def submit(mission_id: str, repo: str, *, claim: str = "", timeout_s: int = 300,
             terms = patch["terms"]
             if digest(repo_tests.snapshot(root)) != artifact:
                 raise ValueError(PATCH_CHANGED)
-            if not lines and not coding.execution_allowed(wf, terms["repository"], terms["revision"], terms["digest"],
-                                                          mission_id=mission_id):
+            if lines:
+                if terms["lines"] != lines:
+                    raise ValueError(PATCH_CHANGED)
+            elif not coding.execution_allowed(wf, terms["repository"], terms["revision"], terms["digest"],
+                                              mission_id=mission_id):
                 raise ValueError(LINES_CHANGED)
             if digest(repo_tests.snapshot(root)) != artifact:
                 raise ValueError(PATCH_CHANGED)
@@ -431,10 +434,7 @@ def submit(mission_id: str, repo: str, *, claim: str = "", timeout_s: int = 300,
                     files=", ".join(shown(rel) for rel in unopened[:10])))
             files = {repo_tests._in(rel): paths[rel].read_bytes().decode("utf-8") for rel in changed}
             artifact = digest(repo_tests.snapshot(root))
-        requirements, tests = _stated(wf, mission_id, standard)
-        reviewed = review_reply.review(root, task=wf.missions.get(mission_id)["objective"], requirements=requirements,
-                                       tests=tests, claim=claim, base=base, timeout_s=timeout_s,
-                                       expected_artifact_digest=artifact)
+        reviewed = check_patch(wf, root, base, artifact, standard, patch is not None)
         if patch is not None and digest(repo_tests.snapshot(root)) != artifact:
             raise ValueError(PATCH_CHANGED)
         assessment = reviewed.get("assessment")
@@ -443,17 +443,16 @@ def submit(mission_id: str, repo: str, *, claim: str = "", timeout_s: int = 300,
         outcome = assessment.get("outcome")
         kept = {"outcome": outcome, "artifact_digest": reviewed.get("artifact_digest"), "held": outcome in HELD,
                 "reasons": [r.get("code") for r in assessment.get("reasons") or [] if isinstance(r, dict)]}
-        # Record consent only after review. Recheck freshness inside the approver,
-        # after allow_execution has prepared its terms but before it records a grant.
+        # Record consent only after review, with a fresh tree and the exact dialog binding.
         # Grant and submit the captured files; never rebuild the payload from disk.
         if patch is not None and lines:
-            def approve_patch(current_lines: list[str]) -> str | None:
+            def fresh() -> None:
                 if digest(repo_tests.snapshot(root)) != artifact:
                     raise ValueError(PATCH_CHANGED)
-                return _bound(lines, who)(current_lines)
 
-            api.allow_execution(wf, patch["repository"], approve_patch,
-                                reason="allowed in the client's dialog", mission_id=mission_id, files=patch["files"])
+            api.allow_execution(wf, patch["repository"], _bound(lines, who),
+                                reason="allowed in the client's dialog", mission_id=mission_id, files=patch["files"],
+                                before_record=fresh)
         mission = _guarded(lambda: reply(_reviewed(wf, mission_id, api.submit_patch(wf, mission_id, files, review=kept)),
                                          control_id=mission_id))
         if mission["completion_state"] == "blocked-escalated":
@@ -466,6 +465,14 @@ def submit(mission_id: str, repo: str, *, claim: str = "", timeout_s: int = 300,
             # finish retains the mission reply in both compact and full output.
             mission = {**mission, "captured_patch": {"digest": terms["digest"], "note": note}}
         return {**reviewed, "mission": mission}
+
+    def check_patch(wf: Any, root: Path, base: str, artifact: str, standard: dict, captured: bool) -> dict:
+        requirements, tests = _stated(wf, mission_id, standard)
+        task = wf.missions.get(mission_id)["objective"]
+        if captured and digest(repo_tests.snapshot(root)) != artifact:
+            raise ValueError(PATCH_CHANGED)
+        return review_reply.review(root, task=task, requirements=requirements, tests=tests, claim=claim,
+                                   base=base, timeout_s=timeout_s, expected_artifact_digest=artifact)
 
     return _guarded(work)
 
