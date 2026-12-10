@@ -2,6 +2,7 @@
 """Repair 2: ownership-only recovery, stable refusals and complete rollback."""
 import argparse
 import errno
+import json
 import os
 from pathlib import Path
 
@@ -59,16 +60,31 @@ def pending_remove(target):
     return stage
 
 
+def _strict_constant(name):
+    raise ValueError("non-standard JSON constant " + name)
+
+
+_AS_TEXT = dict(parse_int=str, parse_float=str, parse_constant=str)
+
+
 @pytest.mark.parametrize("number", [b"1e9999999", b"[1e9999999]", b'{"v":1e9999999}'])
 def test_recovery_preserves_unowned_opaque_numbers(number):
     # Comparing the whole restored object numerically wrongly rejects this save.
+    # Lead note 2026-12-11: "byte-exact" means every number token is kept
+    # verbatim (never re-formatted or converted) and the parsed structure is
+    # unchanged; whitespace may change. The builder's byte-substring check of
+    # the whole nested value missed only re-indentation.
     target = seed()
     stage = pending_remove(target)
     target.write_bytes(target.read_bytes().replace(b'"n": 1.0', b'"n": ' + number))
     messages = []
     assert setup.recover_statusline(messages.append), messages
-    assert number in target.read_bytes()
-    assert b'"command": "echo original"' in target.read_bytes()
+    after = target.read_bytes()
+    assert b"1e9999999" in after
+    expected = b'{"statusLine":{"type":"command","command":"echo original","opaque":1.0},"n":' + number + b"}"
+    assert json.loads(after, **_AS_TEXT) == json.loads(expected, **_AS_TEXT)
+    json.loads(after, parse_constant=_strict_constant)
+    assert b'"command": "echo original"' in after
     assert not stage.exists()
 
 
