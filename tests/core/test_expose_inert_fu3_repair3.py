@@ -60,8 +60,13 @@ def test_each_evidence_kind_refuses_missing_library(monkeypatch, fresh, tmp_path
     lib = server._library
     path = tmp_path / "active.json"
     key = os.path.normcase(os.path.realpath(path))
+    # LEAD NOTE 2026-12-10 (exfu3 fu3 repair 3 correction, per-path evidence): each evidence kind now concerns
+    # THE path being loaded (a generation seen at that path, a record naming that path, a write to that path),
+    # so each kind still refuses; global or other-path evidence is a first run in
+    # test_evidence_for_another_path_or_global_only_is_a_first_run below.
     if evidence == "generation":
         lib._generation = 1
+        lib._observed_state_paths = {key}
     elif evidence == "token":
         lib._saved_generations[key] = 1
     elif evidence == "state-file":
@@ -71,11 +76,13 @@ def test_each_evidence_kind_refuses_missing_library(monkeypatch, fresh, tmp_path
     elif evidence == "record":
         lib.domains = {"toy": ConcreteDomain.from_rows(
             [{"x": .2, "score": 1.}], objective="score", name="toy")}
+        lib._saved_digests[key] = "0" * 64
     else:
         monkeypatch.delenv(server.STATE_ENV)
-        saved = invoke(monkeypatch, server, door, "save_state", {"path": "receipt.json"})
-        assert saved.get("saved") == "receipt.json", saved
+        saved = invoke(monkeypatch, server, door, "save_state", {"path": "active.json"})
+        assert saved.get("saved") == "active.json", saved
         monkeypatch.setenv(server.STATE_ENV, str(path))
+        path.unlink()
     if missing == "member":
         path.write_text(json.dumps({"version": 1, "generation": 2, "domains": {}}), encoding="utf-8")
     before = lib.to_state(lib.domains)
@@ -86,6 +93,32 @@ def test_each_evidence_kind_refuses_missing_library(monkeypatch, fresh, tmp_path
         assert "Saved library missing" in reply["error"], reply
         assert lib.to_state(lib.domains) == before
         assert (path.read_bytes() if path.exists() else None) == damaged
+
+
+@pytest.mark.parametrize("door", ["handler", "mcp"])
+@pytest.mark.parametrize("evidence", ["generation", "record", "write"])
+def test_evidence_for_another_path_or_global_only_is_a_first_run(monkeypatch, fresh, tmp_path, door, evidence):
+    """LEAD NOTE 2026-12-10 (exfu3 per-path evidence): the twins of the kinds above, global or for another path."""
+    from g6.abstraction import ConcreteDomain
+
+    server = fresh
+    lib = server._library
+    path = tmp_path / "active.json"
+    if evidence == "generation":
+        lib._generation = 1
+    elif evidence == "record":
+        lib.domains = {"toy": ConcreteDomain.from_rows(
+            [{"x": .2, "score": 1.}], objective="score", name="toy")}
+    else:
+        monkeypatch.delenv(server.STATE_ENV)
+        saved = invoke(monkeypatch, server, door, "save_state", {"path": "receipt.json"})
+        assert saved.get("saved") == "receipt.json", saved
+        monkeypatch.setenv(server.STATE_ENV, str(path))
+    for _ in range(2):
+        reply = invoke(monkeypatch, server, door, "leaderboard", {})
+        assert "error" not in reply, reply
+        if evidence == "record":
+            assert len(lib.domains["toy"].records) == 1
 
 
 @pytest.mark.parametrize("door", ["handler", "mcp"])
@@ -136,9 +169,12 @@ def test_initial_absence_does_not_hide_unsaved_records(monkeypatch, fresh, door)
     server._library.domains = {"toy": ConcreteDomain.from_rows(
         [{"x": .2, "score": 1.}], objective="score", name="toy")}
     assert not server._library._saved_generations
-    reply = invoke(monkeypatch, server, door, "leaderboard", {})
-    blocked(reply, "leaderboard", cause="Saved library missing")
-    assert len(server._library.domains["toy"].records) == 1
+    # LEAD NOTE 2026-12-10 (exfu3 per-path evidence): unsaved in-session records are not evidence about the unseen
+    # active path, so this is a first run; the records must survive it (never dropped or overwritten).
+    for _ in range(2):
+        reply = invoke(monkeypatch, server, door, "leaderboard", {})
+        assert "error" not in reply, reply
+        assert len(server._library.domains["toy"].records) == 1
 
 
 @pytest.mark.parametrize("door", ["handler", "mcp"])
