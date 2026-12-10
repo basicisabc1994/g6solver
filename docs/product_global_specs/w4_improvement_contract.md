@@ -235,6 +235,29 @@ stored typed record.
 
 ## Stated limits
 
+The 2026-12-10 repair keeps unknown distinct from absent without letting housekeeping
+replace the person's main answer. Deletion with an unreadable task inventory, bound
+chain, session inventory or inspection file returns `incomplete`, with the full
+reliability envelope and `G6_E_WORKFLOW_RECORD_UNREADABLE`. Only explicit
+ENOENT/ENOTDIR for a name establishes absence. Session and expiry inventories use
+explicit directory listing; a listing failure cannot establish an empty inventory.
+
+Expiry is best effort: `unknown` counts skipped parts and `warnings` gives fixed
+diagnostics. It continues with independently readable sessions, decisions, feedback
+and exports. A bad decisions/feedback file does not stop later files. Export and
+correction keep their own result; expiry warnings are reported as housekeeping.
+An unstatable corrections file remains incomplete and is never overwritten.
+
+A named store link with an explicitly absent target stops improvement as unknown,
+with `G6_E_IMPROVEMENT_STORE_LINK_BROKEN` and a recovery step, while still recording
+`improvement_checked` with reason `unknown`. Unreadable improvement history or a
+dangling history link also stops with unknown counts; no counter is reset.
+
+Source capture skips a positively identified dangling link as contentless. Its
+`SourceCapture.not_captured` inventory lists the repository-relative name and
+`dangling link, not captured`; mapping entries keep identities over the remaining
+sources. Unknown metadata for the link itself still withholds the affected identity.
+
 - Without an existing bound receipt, a headless session records `draft_only` or
   `waiting_person` and nothing is activated. A same-user process's correctly bound
   receipt is accepted even without the dialog, as stated above.

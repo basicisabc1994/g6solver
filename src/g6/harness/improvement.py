@@ -17,6 +17,8 @@ from __future__ import annotations
 from g6.core import fs_probe as _fs_probe
 
 import os
+import errno
+import stat
 import time
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import contextmanager
@@ -58,6 +60,15 @@ class Outcome:
     reason: str = "none"
     event: WriteResult | None = None
     detail: Mapping[str, Any] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class _CheckResult(WriteResult):
+    """A stored observation can still carry a fixed diagnostic for the person."""
+
+    code: str = ""
+    why: str = ""
+    next_step: str = ""
 
 
 def enabled() -> bool:
@@ -242,10 +253,25 @@ def _workspace() -> Path:
     return state_path("metaharness", WORKFLOW)
 
 
+class StoreLinkBroken(OSError):
+    """The store name is present as a link, but its target is explicitly absent."""
+
+    code = "G6_E_IMPROVEMENT_STORE_LINK_BROKEN"
+    next_step = "Restore the improvement store link's target, or ask its owner to repair the link, then check again."
+
+
 def _enrolment() -> dict | None:
     workspace = _workspace()
-    if not _fs_probe.is_file(workspace / "store.jsonl"):
-        return None
+    try:
+        if not _fs_probe.is_file(workspace / "store.jsonl"):
+            return None
+    except OSError as failure:
+        if failure.errno in (errno.ENOENT, errno.ENOTDIR):
+            info = _fs_probe.named(workspace / "store.jsonl")
+            if info is not None and (stat.S_ISLNK(info.st_mode) or
+                                    getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+                raise StoreLinkBroken("the improvement store link has no target") from None
+        raise
     from g6.core.decoder_limits import json_value
     from g6.metaharness.api import confirmations_path, versions_path
 
@@ -339,7 +365,16 @@ def _standing(frame) -> dict:
     out: dict[str, Any] = dict(generation=0, status="not_enrolled", reason="none")
     if not enabled():
         return {**out, "status": "paused"}
-    found = _enrolment()
+    try:
+        found = _enrolment()
+    except StoreLinkBroken as failure:
+        return {**out, "status": "stopped", "reason": "unknown", "code": failure.code,
+                "why": "The improvement store link is broken; its standing is unknown.",
+                "next_step": failure.next_step}
+    except OSError:
+        return {**out, "status": "stopped", "reason": "unknown", "code": "G6_E_IMPROVEMENT_STORE_UNREADABLE",
+                "why": "The improvement store cannot be read; its standing is unknown.",
+                "next_step": "Check access to the improvement store, then check again."}
     if found is None:
         return out
     out.update(generation=found["generation"], workflow_sha256=found["workflow"])
@@ -348,7 +383,10 @@ def _standing(frame) -> dict:
     try:
         rows = _State().rows()
     except Exception:  # noqa: BLE001 - a damaged chain is never read as "nothing was counted"
-        return {**out, "status": "stopped", "reason": "unknown"}
+        return {**out, "status": "stopped", "reason": "unknown",
+                "code": "G6_E_IMPROVEMENT_STATE_UNREADABLE",
+                "why": "Improvement history or its checkpoint cannot be read; counts and standing are unknown.",
+                "next_step": "Ask the owner to restore readable improvement history and its checkpoint, then check again."}
     rounds = _of(rows, "round")
     if rounds:
         out["round_id"] = rounds[-1]["round_id"]
@@ -378,7 +416,11 @@ def check(frame) -> WriteResult:
         for name in ("workflow_sha256", "round_id"):
             if accepts("H", standing.get(name)):
                 data[name] = standing[name]
-        return _write(frame, "improvement_checked", data)
+        result = _write(frame, "improvement_checked", data)
+        if standing.get("code"):
+            return _CheckResult(result.status, result.event_id, result.occurrence_id, result.seq, result.missing,
+                                code=standing["code"], why=standing["why"], next_step=standing["next_step"])
+        return result
     except Exception:  # noqa: BLE001 - an observation never fails the hook that carries it
         return WriteResult("missing", missing=("internal_error",))
 

@@ -376,8 +376,10 @@ def _session_paths(record: ProjectRecord) -> list[tuple[str, Path]]:
     if _through_link(folder, record.root) or not _fs_probe.is_dir(folder):
         return []
     found = {}
-    paths = [*folder.glob("*" + policy.SESSION_SUFFIX),
-             *folder.glob("*" + policy.SESSION_SUFFIX + policy.PART)]
+    # glob suppresses listing failures on Python 3.12. Unknown inventory must reach
+    # deletion's incomplete boundary, and expiry's best-effort warning boundary.
+    paths = [path for path in folder.iterdir()
+             if path.name.endswith((policy.SESSION_SUFFIX, policy.SESSION_SUFFIX + policy.PART))]
     def rank(path):
         name = path.name
         return (name.endswith(policy.PART), 0 if name.endswith(policy.SESSION_STATE) else
@@ -651,6 +653,24 @@ def _expire_sessions(record: ProjectRecord, moment: datetime, before: dict[str, 
 
 def delete(project: str, *, scope: str, ident: str = "", by: str, now: datetime | None = None,
            _locked_record: ProjectRecord | None = None) -> dict:
+    """Keep unreadable deletion results complete enough for both Python and MCP callers."""
+    from g6.core.guidance_builders import envelope_fields, warning_card
+
+    try:
+        result = _delete(project, scope=scope, ident=ident, by=by, now=now, _locked_record=_locked_record)
+    except (RecordUnreadable, OSError):
+        result = {"status": "incomplete", "removed": 0,
+                  "why": "The record could not be read; deletion is incomplete. Ask again to finish the deletion."}
+    if result["status"] == "incomplete":
+        code = RecordUnreadable.code
+        return {**result, "code": code, **envelope_fields(
+            reliability_label="qualified-draft", warning_card=warning_card(
+                code, result["why"], "Ask again to finish the deletion."), evidence=[])}
+    return result
+
+
+def _delete(project: str, *, scope: str, ident: str = "", by: str, now: datetime | None = None,
+            _locked_record: ProjectRecord | None = None) -> dict:
     """Apply the storage policy to both repository identities; a failed removal never reports deletion."""
     if not isinstance(by, str) or not by.strip():
         return {"status": "refused", "removed": 0, "why": "a deletion names who asked for it"}
@@ -697,7 +717,7 @@ def delete(project: str, *, scope: str, ident: str = "", by: str, now: datetime 
                 return incomplete(result['why'])  # a failed legacy step leaves the current record untouched
             if one != project and scope == 'project' and result['status'] == 'deleted':
                 shutil.rmtree(root)  # only the current id keeps the policy's minimal receipt
-    except OSError:
+    except (OSError, RecordUnreadable):
         return incomplete('a record folder could not be removed; nothing is reported as deleted')
     done = [r for r in results if r['status'] == 'deleted']
     if not done:
@@ -728,7 +748,7 @@ def _delete_one(project: str, *, scope: str, ident: str = "", by: str, now: date
             raise OSError
         with _locked(_receipt_path(record)):
             return _delete_locked(record, scope=scope, ident=ident, moment=moment)
-    except OSError:
+    except (OSError, RecordUnreadable):
         return {"status": "incomplete", "removed": 0, "why":
                 "A file of the record is in use. Nothing was removed. Ask again to finish the deletion."}
 
@@ -812,7 +832,7 @@ def _delete_locked(record: ProjectRecord, *, scope: str, ident: str, moment: dat
             remaining = "the receipt update"
             receipt = _receipt(record, scope, ident, removed, moment, "deletion_requested")
             return completed(receipt)
-        except OSError as bad:
+        except (OSError, RecordUnreadable) as bad:
             removed += getattr(bad, "removed", 0)
             if getattr(bad, "unreadable_scan", False):
                 remaining = "session files because another part of the record cannot be read, and the receipt"
@@ -826,7 +846,7 @@ def _delete_locked(record: ProjectRecord, *, scope: str, ident: str, moment: dat
                 except OSError:
                     pass
             return incomplete()
-    except OSError:
+    except (OSError, RecordUnreadable):
         return incomplete()
 
 
@@ -835,26 +855,42 @@ def expire(project: str, *, now: datetime | None = None) -> dict:
     results = [_expire_one(one, now=now) for one in cleanup_ids(project)]
     removed = sum(r['removed'] for r in results)
     result = next((r for r in results if r['removed']), results[0])
-    return {**result, 'removed': removed}
+    warnings = [warning for result in results for warning in result.get("warnings", [])]
+    return {**result, 'removed': removed,
+            **({"unknown": len(warnings), "warnings": warnings} if warnings else {})}
+
+
+def _expiry_warning(warnings: list[dict]) -> None:
+    warnings.append({"code": RecordUnreadable.code,
+                     "message": "Part of expiry is unknown; the unreadable part was skipped.",
+                     "next_step": "Check access to the workflow record and retry expiry."})
 
 
 def _expire_one(project: str, *, now: datetime | None = None) -> dict:
     """Remove what is past its period under the storage policy: a chained file goes whole once its newest entry is
     past the period for its kind; the export and old receipts likewise. One receipt when anything was removed."""
     removed = 0
+    warnings: list[dict] = []
+
+    def result() -> dict:
+        return {"status": "expired" if removed else "nothing", "removed": removed,
+                **({"unknown": len(warnings), "warnings": warnings} if warnings else {})}
+
     try:
         record, moment = ProjectRecord(project), _now(now)
         if not _fs_probe.is_dir(record.root):
             return {"status": "nothing", "removed": 0}
-    except OSError:
-        return {"status": "nothing", "removed": 0}
+    except (OSError, RecordUnreadable):
+        _expiry_warning(warnings)
+        return result()
 
-    def attempt(operation, *args):
+    def attempt(operation, *args, **kwargs):
         nonlocal removed
         try:
-            removed += operation(*args)
-        except OSError as bad:
+            removed += operation(*args, **kwargs)
+        except (OSError, RecordUnreadable) as bad:
             removed += getattr(bad, "removed", 0)
+            _expiry_warning(warnings)
 
     def old(entries_at: list[str], kind: str) -> bool:
         return bool(entries_at) and _age_days(max(entries_at), moment) > policy.RETENTION_DAYS[kind]
@@ -868,18 +904,22 @@ def _expire_one(project: str, *, now: datetime | None = None) -> dict:
                 session_times = _session_times(record)
             except (RecordUnreadable, EventRefused, OSError):
                 session_times = None
+                _expiry_warning(warnings)
             retained = {session: list(times) for session, times in (session_times or {}).items()}
             try:
                 tasks = _safe_tasks(record)
-            except OSError:
+            except (OSError, RecordUnreadable):
                 tasks = ()
+                _expiry_warning(warnings)
             for task in tasks:
                 folder = record.root / "tasks" / task
                 try:
-                    runs = sorted((folder / "runs").glob("*" + policy.RUN_SUFFIX)) if not _through_link(
+                    runs = sorted(p for p in (folder / "runs").iterdir()
+                                  if p.name.endswith(policy.RUN_SUFFIX)) if not _through_link(
                         folder / "runs", record.root) and _fs_probe.is_dir(folder / "runs") else ()
                 except OSError:
                     runs = ()
+                    _expiry_warning(warnings)
                 for run_file in runs:
                     run = run_file.name.removesuffix(policy.RUN_SUFFIX)
                     try:
@@ -898,6 +938,7 @@ def _expire_one(project: str, *, now: datetime | None = None) -> dict:
                                             if not retained[session]:
                                                 del retained[session]
                     except (RecordUnreadable, EventRefused, OSError):
+                        _expiry_warning(warnings)
                         continue
                 try:
                     chain = record.annotation_chain(task)
@@ -908,9 +949,9 @@ def _expire_one(project: str, *, now: datetime | None = None) -> dict:
                         if old([e.at for e in notes], "annotations"):
                             attempt(_remove, [p for p in chain.files() if p.name != chain.path.name + policy.LOCK])
                 except (RecordUnreadable, EventRefused, OSError):
-                    pass
+                    _expiry_warning(warnings)
             for name, kind in ((policy.DECISIONS, "decisions"), (policy.FEEDBACK, "feedback")):
-                attempt(_expire_chain_files, record, name, kind, moment)
+                attempt(_expire_chain_files, record, name, kind, moment, warnings=warnings, tasks=tasks)
             attempt(_drop_export, record, moment)
             try:
                 _prune(record)
@@ -918,7 +959,7 @@ def _expire_one(project: str, *, now: datetime | None = None) -> dict:
                 pass
             attempt(_expire_sessions, record, moment, session_times,
                     (retained if session_times is not None else None, snapshot_at))
-            result = {"status": "expired" if removed else "nothing", "removed": removed}
+            reply = result()
             try:
                 rows, dropped = _receipt_lines(record)
                 kept = [row for row in rows if _age_days(row["at"], moment) <= policy.RETENTION_DAYS["receipts"]]
@@ -928,23 +969,32 @@ def _expire_one(project: str, *, now: datetime | None = None) -> dict:
                 pass
             if removed:
                 try:
-                    result["receipt"] = _receipt(record, "project", project, removed, moment, "expired")
+                    reply["receipt"] = _receipt(record, "project", project, removed, moment, "expired")
                 except OSError:
-                    pass
-            return result
-    except OSError:
-        return {"status": "expired" if removed else "nothing", "removed": removed}
+                    _expiry_warning(warnings)
+            return {**reply, **({"unknown": len(warnings), "warnings": warnings} if warnings else {})}
+    except (OSError, RecordUnreadable):
+        _expiry_warning(warnings)
+        return result()
 
 
-def _expire_chain_files(record: ProjectRecord, name: str, kind: str, moment: datetime) -> int:
+def _expire_chain_files(record: ProjectRecord, name: str, kind: str, moment: datetime, *,
+                        warnings: list[dict] | None = None, tasks: tuple[str, ...] | None = None) -> int:
     """Chained stores later slices keep (decisions, feedback): each goes whole once its newest entry is past its
     period. Their entries carry ``at`` in the body."""
     removed = 0
-    for path in [record.root / name, *(record.root / "tasks" / task / name for task in _safe_tasks(record))]:
-        if not _fs_probe.exists(path):
-            continue
-        chain = Chain(path, head=True)
+    warnings = warnings if warnings is not None else []
+    if tasks is None:
         try:
+            tasks = _safe_tasks(record)
+        except (OSError, RecordUnreadable):
+            tasks = ()
+            _expiry_warning(warnings)
+    for path in [record.root / name, *(record.root / "tasks" / task / name for task in tasks)]:
+        try:
+            if not _fs_probe.exists(path):
+                continue
+            chain = Chain(path, head=True)
             with chain.open(write=False) as held:
                 times = [entry["body"].get("at", "") for entry in held.entries()]
                 if times and all(times) and _age_days(max(times), moment) > policy.RETENTION_DAYS[kind]:
@@ -952,9 +1002,12 @@ def _expire_chain_files(record: ProjectRecord, name: str, kind: str, moment: dat
                         removed += _remove([p for p in chain.files() if p.name != chain.path.name + policy.LOCK])
                     except OSError as bad:
                         removed += getattr(bad, "removed", 0)
+                        _expiry_warning(warnings)
         except OSError as bad:
             removed += getattr(bad, "removed", 0)
+            _expiry_warning(warnings)
         except (RecordUnreadable, ValueError, TypeError, AttributeError):
+            _expiry_warning(warnings)
             continue
     return removed
 

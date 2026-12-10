@@ -10,6 +10,8 @@ from g6.core import fs_probe as _fs_probe
 
 import ast
 import builtins
+import errno
+import stat
 from collections.abc import Iterable, Mapping
 from pathlib import Path
 import re
@@ -44,7 +46,46 @@ def source_digests(root, checks: Iterable[str]) -> dict[str, str]:
     return found
 
 
-def capture_sources(root, checks: Iterable[str]) -> dict[str, str]:
+class SourceCapture(dict):
+    """Check identities, with an explicit inventory of links that supplied no content.
+
+    Mapping entries remain check identities for existing callers. ``not_captured``
+    is capture metadata and never contributes invented bytes to those identities.
+    """
+
+    def __init__(self, identities: dict[str, str], not_captured: tuple[dict, ...]):
+        super().__init__(identities)
+        self.not_captured = not_captured
+
+
+class _CaptureProbe:
+    """Only source capture treats a positively named dangling link as having no content."""
+
+    def __init__(self, root):
+        self.root = Path(root).resolve()
+        self.dangling: set[str] = set()
+
+    def is_file(self, path) -> bool:
+        try:
+            return _fs_probe.is_file(path)
+        except OSError as failure:
+            if failure.errno in (errno.ENOENT, errno.ENOTDIR):
+                info = _fs_probe.named(path)
+                if info is not None and (stat.S_ISLNK(info.st_mode) or
+                                        getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+                    self.dangling.add(Path(path).relative_to(self.root).as_posix())
+                    return False
+            raise
+
+
+def capture_sources(root, checks: Iterable[str]) -> SourceCapture:
+    probe = _CaptureProbe(root)
+    identities = _capture_sources(root, checks, _fs_probe=probe)
+    return SourceCapture(identities, tuple({"path": path, "reason": "dangling link, not captured"}
+                                           for path in sorted(probe.dangling)))
+
+
+def _capture_sources(root, checks: Iterable[str], *, _fs_probe) -> dict[str, str]:
     """Bind test machinery before execution, without importing repository code.
 
     R3'/R5: follow collection code and every referenced in-repo callable body;
@@ -928,7 +969,13 @@ def capture_sources(root, checks: Iterable[str]) -> dict[str, str]:
             return ""
 
     by_file = {n.partition("::")[0]: None for n in checks}
-    by_file = {file: identity(file) for file in by_file}
+    for file in by_file:
+        try:
+            by_file[file] = identity(file)
+        except OSError:
+            # Discovery (including conftest probes) also belongs to this file's
+            # unknown boundary; one unreadable collector cannot sink other checks.
+            by_file[file] = ""
     return {n: by_file[n.partition("::")[0]] for n in checks}
 
 

@@ -363,7 +363,8 @@ def _reply(project: str, item: str, result: dict, summary: str, next_step: str) 
     from g6.core.guidance_builders import envelope_fields, warning_card
 
     reply = {"ok": True, "result": result, **envelope_fields(
-        reliability_label="qualified-draft", warning_card=warning_card(CODE, summary, next_step), evidence=[])}
+        reliability_label="qualified-draft", warning_card=warning_card(result.get("code", CODE), summary, next_step),
+        evidence=[])}
     source = cloud.Source.text(workflow_source(project), item, json.dumps(result, sort_keys=True, default=str))
     return cloud.bind_output(reply, (source,), metadata={"workflow_files": FILES})
 
@@ -439,12 +440,22 @@ def _self_changes(repo) -> list[str]:
     return lines
 
 
+def _expiry(project: str) -> dict:
+    """Best-effort housekeeping cannot replace the requested export or correction answer."""
+    try:
+        return lifecycle.expire(project)
+    except (OSError, RecordUnreadable):
+        warnings = []
+        lifecycle._expiry_warning(warnings)
+        return {"status": "nothing", "removed": 0, "unknown": 1, "warnings": warnings}
+
+
 def export(repo: str) -> dict:
     project = _project(repo)
     if project is None:
         return _refused("repo must be the full path of the repository's folder")
+    expiry = _expiry(project)
     try:
-        lifecycle.expire(project)
         path = lifecycle.export(project, self_lines=_self_changes(repo))
         record = ProjectRecord(project)
         tasks = record.tasks()
@@ -463,7 +474,8 @@ def export(repo: str) -> dict:
         "status": "written", "file": str(path), "tasks": len(tasks), "runs": len({e.run for e in events}),
         "record_file": str(path.with_name(policy.RECORD_MD)), "counts": record_md.counts(events) if on else {},
         "events": len(events), "recording": on, **({"recording_note": why} if why else {}),
-        "policy_version": policy.POLICY_VERSION, "expires_after_days": policy.RETENTION_DAYS["exports"]},
+        "policy_version": policy.POLICY_VERSION, "expires_after_days": policy.RETENTION_DAYS["exports"],
+        **({"housekeeping": expiry} if expiry.get("unknown") else {})},
         "inspection.json and RECORD.md were written for the person to open. They describe G6's own review work. "
         + ("No task text or code is in the event record." if on else
            "No record is kept. G6_WORKFLOW_RECORD=on where the server is registered turns it on."),
@@ -474,8 +486,8 @@ def correct(repo: str) -> dict:
     project = _project(repo)
     if project is None:
         return _refused("repo must be the full path of the repository's folder")
+    expiry = _expiry(project)
     try:
-        lifecycle.expire(project)
         result = lifecycle.apply_corrections(project)
     except RecordUnreadable as exc:
         return _unreadable(project, exc)
@@ -483,6 +495,8 @@ def correct(repo: str) -> dict:
         return _reply(project, "correct", {"status": "incomplete"},
                       "A file of the record is open or in use elsewhere; corrections could not be applied now.",
                       "Ask again to apply the corrections.")
+    if expiry.get("unknown"):
+        result = {**result, "housekeeping": expiry}
     if result.get("applied"):
         adapters.observe_project(repo, "correction_applied", cloud.sha256(json.dumps(result) + now()), at=now(),
                                  data={"applied": result["applied"]})
