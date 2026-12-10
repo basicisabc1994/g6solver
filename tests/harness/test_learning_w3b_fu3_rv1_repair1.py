@@ -235,3 +235,16 @@ def test_collection_message_naming_an_installed_location_keeps_the_owned_defect(
     assert readings['base']['result'] == 'passed', readings['base']
     verdict = vs.classify('preserve', readings['patch'], readings['base'])
     assert verdict['result'] == vs.COUNTEREXAMPLE, (verdict, runs['patch']['verdict'])
+
+
+def test_namespace_package_removed_export_uses_patch_deletion(tmp_path):
+    base = {'pkg/__init__.py': 'NAME = 1\n', 'pkg/keep.py': 'X = 1\n'}
+    patch = {'pkg/keep.py': 'X = 1\n'}
+    source = 'from pkg import NAME\n\ndef test_added():\n    assert NAME == 1\n'
+    readings, runs = pair(tmp_path, base, patch, source)
+    assert readings['base']['result'] == 'passed', readings['base']
+    assert (tmp_path / 'patch/pkg').is_dir()
+    assert not (tmp_path / 'patch/pkg/__init__.py').exists()
+    readings['patch']['absent_changed_paths'] = ['pkg/__init__.py']
+    verdict = vs.classify('preserve', readings['patch'], readings['base'])
+    assert (verdict['result'], verdict.get('reason')) == (vs.COUNTEREXAMPLE, None), verdict
