@@ -3321,6 +3321,7 @@ def _counts(report: Path, repo: Path, roots: tuple[Path, ...], *, capture_nonce:
     total = dict.fromkeys(("tests", "passed", "failures", "errors", "skipped", "collection", "placed", "outside"), 0)
     unresolved, importing_failure, environment_import, unclassifiable = set(), False, False, False
     uncaptured = {}
+    uncaptured_collection = False
     unclassifiable_root = False
     for key, children in tests.items():
         failures = [child for child in children if child.tag == "failure"]
@@ -3347,6 +3348,7 @@ def _counts(report: Path, repo: Path, roots: tuple[Path, ...], *, capture_nonce:
             local_unknown = not context and not custody_error
             if local_unknown:
                 uncaptured[json.dumps(key)] = "check_error"
+                uncaptured_collection |= collection
             unclassifiable |= facts.get("reason") == "check_error" and not local_unknown
             # An agreeing complete legacy capture has custody, but no
             # structured exception authority. Another unclassifiable root
@@ -3370,6 +3372,10 @@ def _counts(report: Path, repo: Path, roots: tuple[Path, ...], *, capture_nonce:
     if uncaptured and total.get("import_failure_reason") != "check_error":
         total["import_failure_reason"] = {**uncaptured,
                                           **({"": "environment"} if environment_import else {})}
+    if uncaptured_collection:
+        # Run ownership alone cannot authorize an uncaptured collection failure.
+        # Retain its scoped reason so other nodes cannot borrow or lose authority.
+        total["import_custody_error"] = custody_error or "no classifiable root failure-point capture"
     return total
 
 

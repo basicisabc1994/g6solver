@@ -248,3 +248,34 @@ def test_namespace_package_removed_export_uses_patch_deletion(tmp_path):
     readings['patch']['absent_changed_paths'] = ['pkg/__init__.py']
     verdict = vs.classify('preserve', readings['patch'], readings['base'])
     assert (verdict['result'], verdict.get('reason')) == (vs.COUNTEREXAMPLE, None), verdict
+
+
+def test_removed_package_export_without_context_refuses_custody(tmp_path):
+    base = {'pkg/__init__.py': 'NAME = 1\n', 'pkg/keep.py': 'X = 1\n'}
+    patch = {'pkg/keep.py': 'X = 1\n'}
+    source = 'from pkg import NAME\n\ndef test_added():\n    assert NAME == 1\n'
+    readings, runs = pair(tmp_path, base, patch, source)
+    readings['patch']['absent_changed_paths'] = ['pkg/__init__.py']
+    assert vs.classify('preserve', readings['patch'], readings['base'])['result'] == vs.COUNTEREXAMPLE
+
+    # collect() already bound these real child artifacts to its parent's nonce
+    # and observed pid. Damage only the context, retaining that accepted owner.
+    report = tmp_path / 'run-patch/junit.xml'
+    capture_path = Path(str(report) + '.imports.json')
+    owner_path = Path(str(report) + '.imports-owner.json')
+    original_owner = owner_path.read_bytes()
+    capture = json.loads(capture_path.read_text(encoding='utf-8'))
+    assert 'test_added.py' in capture['contexts'], capture
+    capture['contexts'] = {}
+    write(capture_path, json.dumps(capture))
+    assert owner_path.read_bytes() == original_owner
+    counts = rt._counts(report, tmp_path / 'patch', (tmp_path / 'patch',),
+                        capture_nonce=capture['nonce'], capture_pid=capture['pid'])
+    assert counts.get('import_custody_error'), counts
+    assert rt._judge(2, counts, '', []) == 'collection_error', counts
+    progress = rt._progress(counts, tmp_path / 'run-patch/counted.json')
+    refused = {**runs['patch'], 'verdict': rt._judge(2, progress, '', []),
+               'unresolved_imports': counts.get('unresolved_imports', []),
+               'import_failure_reason': counts.get('import_failure_reason', '')}
+    verdict = vs.classify('preserve', vs.reading(refused, NODE), readings['base'])
+    assert (verdict['result'], verdict.get('reason')) == (vs.CHECK_ERROR, 'check_error'), verdict
