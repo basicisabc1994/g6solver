@@ -938,6 +938,8 @@ def _ledger_file(text: str) -> Iterator[Path]:
     state = _ScratchCleanup()
 
     def delete() -> BaseException | None:
+        if state.delete_completed or state.delete_attempts >= 3:
+            return None
         try:
             if scratch_path is not None:
                 return _remove_scratch(scratch_path, failures, state)
@@ -1043,9 +1045,12 @@ def _ledger_file(text: str) -> Iterator[Path]:
         finally:
             cleanup()
     except BaseException as failure:
-        # Recovery here means journalling unfinished work in the finalizer
-        # below, never starting another cleanup pass in this invocation.
+        # Entry is not a step attempt. Finish steps the interrupted finalizer
+        # never reached; its state skips completed or exhausted steps and keeps
+        # the same per-step budgets when this is a second entry.
         original = _first_cleanup_failure(original, failure)
+        with _cleanup_io(original, failures):
+            cleanup()
         if original is not None:
             raise original
         raise
