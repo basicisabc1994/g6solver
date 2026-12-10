@@ -395,7 +395,10 @@ def test_damaged_state_is_unknown_only_for_its_session(record):
         assert unknown.value.code == "G6_E_WORKFLOW_RECORD_UNREADABLE"
     assert hook(record, run).missing == ("record_unreadable",)
     started(record, "other", task=OTHER_TASK)
-    assert lifecycle.delete(PROJECT, scope="task", ident=OTHER_TASK, by="P")["status"] == "deleted"
+    # LEAD NOTE 2026-12-10 (w4c fu4 repair 2, ruling 3): damaged state may hide a current-task binding with no
+    # event, so a task deletion is never "deleted" while it remains; it is incomplete with deletion_unfinished.
+    assert lifecycle.delete(PROJECT, scope="task", ident=OTHER_TASK, by="P")["status"] == "incomplete"
+    assert lifecycle.receipts(PROJECT)[0]["reason"] == "deletion_unfinished"
     old = datetime.now(UTC) - timedelta(days=1000)
     os.utime(state_path(record), (old.timestamp(), old.timestamp()))
     assert lifecycle.expire(PROJECT, now=datetime.now(UTC) + timedelta(days=1000))["status"] == "expired"

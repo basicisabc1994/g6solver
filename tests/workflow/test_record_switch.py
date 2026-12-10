@@ -175,6 +175,10 @@ WRITERS = {
     # LEAD NOTE (fu4): back to "read" (the fu3 r3 "removal" was for the journalled restore, now removed).
     ("lifecycle", "_session_holds"): "read",         # the session locks, to see whether a deleted scope is still named
     ("lifecycle", "apply_corrections"): "read",     # the lock beside the person's own corrections.json
+    # LEAD NOTE 2026-12-10 (w4c fu4 repair 2): the locator hint written before every positioned append admits the
+    # chain and uses write_whole; deletion's damaged-state preflight only reads under the session lock.
+    ("record", "_write_session_hint"): "admitted",
+    ("lifecycle", "_check_session_deletion"): "read",
 }
 
 
@@ -219,6 +223,9 @@ def test_every_writer_in_the_package_is_classified_and_the_admitted_ones_pass_th
             assert found[(module, name)] <= {"_locked", "ChainLedger"}, name
         if kind != "admitted":
             assert "admit(" not in source, name
+    # LEAD NOTE 2026-12-10 (w4c fu4 repair 2): each new writer passes the switch by its exact calls.
+    assert found[("record", "_write_session_hint")] == {"write_whole"}
+    assert found[("lifecycle", "_check_session_deletion")] == {"_locked"}
     # a ledger is built in the store module only, so every entry is appended through Chain.open or Chain.keep
     assert {module for (module, name), calls in found.items() if "ChainLedger" in calls} == {"_store"}
     assert set(policy.WRITTEN_WHEN_OFF) == {policy.INSPECTION, policy.RECORD_MD, policy.RECEIPTS}
