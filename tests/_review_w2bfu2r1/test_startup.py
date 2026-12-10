@@ -80,7 +80,9 @@ def test_cleanup_fault_is_armed_at_the_right_phase(tmp_path, sink, monkeypatch, 
             faults.setattr(Path, "unlink", unlink)
             first = loop.advance(tmp_path, TASK, "HEAD", tmp_path)
         assert first.action == loop.STOP and first.code == "question_recovery_unknown"
-        assert control._load(tmp_path)["recovery_failures"] == 1
+        # LEAD NOTE 2026-12-10 (w2b fu5 r2, F3/Q4): this cleanup fault is a pre-spend transient (T15, not T9):
+        # non-sticky and uncounted, so the durable retry count stays 0.
+        assert control._load(tmp_path).get("recovery_failures", 0) == 0
         assert control._load(tmp_path).get("used", 0) == 0 and loop._load(tmp_path).get("check_repairs", 0) == 0
         assert not sink[1] and not respondent.calls and slot.read_bytes() == OLD
         # LEAD NOTE (w2b fu4 r1, 2026-12-10): the NEXT Stop retries; with the fault removed it asks once.
