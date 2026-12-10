@@ -108,6 +108,8 @@ def test_corrupt_envelope_survives_reply_builder_fault(monkeypatch, setup, tmp_p
     assert path.read_bytes() == damaged
 
 
+# LEAD NOTE 2026-12-10 (expose-fu3 step 4): abstraction is a registry component, so its LIBRARY_CORRUPT
+# ownership is counted by the component census (its declaration), not by the LAYERS layer census.
 def test_library_corrupt_inventory_includes_abstraction():
     from g6.abstraction import server
     from g6.core import refusals
@@ -115,5 +117,6 @@ def test_library_corrupt_inventory_includes_abstraction():
 
     fix_by, layers = refusals.LAYERS["G6_E_LIBRARY_CORRUPT"]
     assert fix_by == "none"
-    assert set(layers.split()) == {"workspace", "abstraction"}
+    assert set(layers.split()) == {"workspace"}
+    assert refusals.component_declarations()["abstraction"]["G6_E_LIBRARY_CORRUPT"].fix_by == "none"
     assert "G6_E_LIBRARY_CORRUPT" in written(Path(server.__file__))
