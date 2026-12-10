@@ -184,6 +184,18 @@ def _identity(result):
             and accepts("H", getattr(result, "event_id", None)) and accepts("U", getattr(result, "seq", None)))
 
 
+def _record_invocation(boundary, data):
+    """An optional review-only marker never changes matching of older record envelopes.
+
+    Entry invocations remain required and exact. A sink that records the internal
+    review marker must return that marker; a sink that omits it retains the
+    boundary's original attribution, as before review-local ambiguity scoping.
+    """
+    if data.get("invocation_id") is None:
+        return getattr(boundary, "_record_invocation_id", boundary.invocation_id)
+    return boundary.invocation_id
+
+
 def _recorded(boundary, result, kind, expected, before):
     """Read the acknowledged identity, schema and payload; a second fresh mode decision is ambiguous."""
     if before is None or not _identity(result) or result.event_id in before:
@@ -195,7 +207,7 @@ def _recorded(boundary, result, kind, expected, before):
                       kind == "mode_selected" and e.event_id not in before and e.kind == "mode_selected"
                       and e.task == boundary.task and e.run == boundary.run
                       and e.data.get("session_id") == boundary.session_id
-                      and e.data.get("invocation_id") == boundary.invocation_id)]
+                      and e.data.get("invocation_id") == _record_invocation(boundary, e.data))]
         if len(events) != 1:
             return None
         event, = events
@@ -203,7 +215,7 @@ def _recorded(boundary, result, kind, expected, before):
         if (event.event_id != result.event_id or event.kind != kind or event.task != boundary.task
                 or event.run != boundary.run or data.get("seq") != result.seq
                 or data.get("session_id") != boundary.session_id or data.get("phase") != boundary.phase
-                or data.get("invocation_id") != boundary.invocation_id or validate(kind, data)
+                or data.get("invocation_id") != _record_invocation(boundary, data) or validate(kind, data)
                 or any(data.get(key) != value for key, value in expected.items())):
             return None
         return event
@@ -245,7 +257,7 @@ def _cold_recorded(boundary, result, expected, before):
             and getattr(event, "task", boundary.task) == boundary.task
             and getattr(event, "run", boundary.run) == boundary.run
             and event.data.get("session_id") == boundary.session_id
-            and event.data.get("invocation_id") == boundary.invocation_id)]
+            and event.data.get("invocation_id") == _record_invocation(boundary, event.data))]
         if len(matches) != 1:
             return None
         event, = matches
@@ -253,7 +265,8 @@ def _cold_recorded(boundary, result, expected, before):
         # remain unknown, as do conflicting decisions or unreadable stores.
         attribution = ((getattr(event, "task", boundary.task), boundary.task),
                        (getattr(event, "run", boundary.run), boundary.run),
-                       (event.data.get("invocation_id", boundary.invocation_id), boundary.invocation_id),
+                       (event.data.get("invocation_id", _record_invocation(boundary, event.data)),
+                        _record_invocation(boundary, event.data)),
                        (event.data.get("phase", boundary.phase), boundary.phase))
         if (event.event_id == result.event_id and event.kind == "mode_selected"
                 and all(actual == wanted for actual, wanted in attribution)
@@ -365,7 +378,7 @@ def cold_select(boundary, risk, known, *, competence_event, reason, unavailable=
     stored = _cold_recorded(boundary, result, data, before)
     attributed = (stored is not None and getattr(stored, "task", None) == boundary.task
                   and getattr(stored, "run", None) == boundary.run
-                  and stored.data.get("invocation_id") == boundary.invocation_id
+                  and stored.data.get("invocation_id") == _record_invocation(boundary, stored.data)
                   and stored.data.get("phase") == boundary.phase)
     if stored is None:
         mode = "slow"

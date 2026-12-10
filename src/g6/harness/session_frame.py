@@ -130,6 +130,13 @@ class _Boundary(EventBoundary):
         return write(self, kind, data)
 
 
+@dataclass(frozen=True)
+class _ReviewBoundary(_Boundary):
+    # A review-only identity isolates fresh decisions when the sink records it.
+    # It must not change the attribution expected from older optional envelopes.
+    _record_invocation_id: str | None = None
+
+
 def current() -> Frame | None:
     return _CURRENT.get()
 
@@ -374,10 +381,12 @@ class Review:
 
     def __init__(self, boundary, trigger, checkpoint_sha256, *, cell_inputs=None,
                  minimum_seconds=0.0, cleanup_confirmed=False):
-        # Direct review callers need an identity too: None is not a shared
-        # invocation for every review in the session. Preserve entry identities.
+        # Keep the record's original attribution separate from the identity
+        # that distinguishes this review's fresh decisions from another's.
         if boundary.invocation_id is None:
-            boundary = replace(boundary, invocation_id=digest(["g6.session_frame.review.v1", uuid.uuid4().hex]))
+            boundary = _ReviewBoundary(boundary.record, boundary.task, boundary.run,
+                boundary.session_id, boundary.phase,
+                digest(["g6.session_frame.review.v1", uuid.uuid4().hex]), boundary.invocation_id)
         self.boundary = boundary
         self.mode = "slow"
         self.competence = self.mode_result = self.invoked = None
