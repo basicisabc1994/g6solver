@@ -1,0 +1,99 @@
+"""Offline named-revision review runner (review wlearn-fu 3).
+
+    python tests/_review_wlearnfu3/run_review.py REV [--suite=fu3|fu2|fu1|lane|r1|r2|r3] [--only=NAME] [pytest args]
+
+fu3 (default) runs this review's cases; fu2/fu1 run reviews 2 and 1's cases; lane runs the lane's own
+tests/harness/test_wire_learn_repair{1,2,3}.py and test_wire_learn_fu_repair{1,2,3,3c,3f,3g}.py as they are at REV;
+r1..r3 run the earlier reviewers' cases (regression evidence only). fu1/fu2/r1..r3 cases are taken from REV's own
+tree, so a lead-note restatement at REV is what runs. Production is loaded from `git archive REV src tests
+pyproject.toml` extracted under this folder. Each test file runs in its own process (at most 300 s) with fresh
+CLAUDE_CONFIG_DIR, CODEX_HOME, G6_HOME, G6_WORKFORCE_DB_DIR, TMP and TEMP folders under runs/, G6_CLAUDE and G6_CODEX
+pointing at a missing program, G6_DISABLE_LLM=1, and git reading no user or system configuration.
+Logs: results_<suite>_<rev8>.txt.
+"""
+from pathlib import Path
+import os
+import shutil
+import subprocess
+import sys
+import tarfile
+import uuid
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parent.parent
+NO_HOST = r"C:\nonexistent\g6-no-host.exe"
+args = sys.argv[2:]
+suite, only = "fu3", ""
+for arg in args[:]:
+    if arg.startswith("--suite="):
+        suite = arg.split("=", 1)[1]
+        args.remove(arg)
+    elif arg.startswith("--only="):
+        only = arg.split("=", 1)[1]
+        args.remove(arg)
+assert suite in {"fu3", "fu2", "fu1", "lane", "r1", "r2", "r3"}, suite
+rev = subprocess.check_output(["git", "-C", str(ROOT), "rev-parse", "--verify", sys.argv[1] + "^{commit}"],
+                              text=True).strip()
+snapshot = HERE / ("snapshot_" + rev[:8])
+if not (snapshot / "pyproject.toml").exists():
+    snapshot.mkdir(exist_ok=True)
+    archive = HERE / (rev[:8] + ".tar")
+    with archive.open("wb") as output:
+        subprocess.run(["git", "-C", str(ROOT), "archive", rev, "src", "tests", "pyproject.toml"], stdout=output,
+                       check=True)
+    with tarfile.open(archive) as source:
+        source.extractall(snapshot, filter="data")
+    archive.unlink()
+
+paths = [str(snapshot / "src"), str(snapshot)]
+if suite == "lane":
+    harness = snapshot / "tests" / "harness"
+    files = [harness / name for name in ("test_wire_learn_repair1.py", "test_wire_learn_repair2.py",
+                                         "test_wire_learn_repair3.py", "test_wire_learn_fu_repair1.py",
+                                         "test_wire_learn_fu_repair2.py", "test_wire_learn_fu_repair3.py",
+                                         "test_wire_learn_fu_repair3c.py", "test_wire_learn_fu_repair3f.py",
+                                         "test_wire_learn_fu_repair3g.py")
+             if (harness / name).exists()]
+else:
+    case_dir = snapshot / "tests" / ("_review_wlearn" + suite + "_cases")
+    case_dir.mkdir(exist_ok=True)
+    source = HERE / "cases" if suite == "fu3" else snapshot / "tests" / ("_review_wlearn" + suite) / "cases"
+    for case in source.glob("*.py"):
+        shutil.copyfile(case, case_dir / case.name)
+    files = sorted(case_dir.glob("test_*.py"))
+    if suite in ("fu3", "fu2", "fu1"):
+        paths.append(str(case_dir))
+if only:
+    files = [f for f in files if only in f.name]
+
+log_lines = ["REVISION=" + rev, "SUITE=" + suite]
+worst = 0
+for test_file in files:
+    run = HERE / "runs" / uuid.uuid4().hex[:6]  # short: git refuses long paths
+    for sub in ("claude", "codex", "home", "tmp", "wfdb"):
+        (run / sub).mkdir(parents=True)
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("G6_", "CLAUDE", "CODEX", "ANTHROPIC", "OPENAI"))}
+    env.update(PYTHONPATH=os.pathsep.join(paths), PYTHONDONTWRITEBYTECODE="1",
+               TEMP=str(run / "tmp"), TMP=str(run / "tmp"), TMPDIR=str(run / "tmp"), G6_HOME=str(run / "home"),
+               G6_WORKFORCE_DB_DIR=str(run / "wfdb"),
+               CLAUDE_CONFIG_DIR=str(run / "claude"), CODEX_HOME=str(run / "codex"),
+               G6_CLAUDE=NO_HOST, G6_CODEX=NO_HOST, G6_DISABLE_LLM="1", G6_LLM_PROVIDER="", G6_LLM_MODEL="",
+               GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
+    command = [sys.executable, "-X", "utf8", "-B", "-m", "pytest", str(test_file), "-q", "-ra", "-p", "no:cacheprovider",
+               "--basetemp", str(run / "bt"), "--confcutdir=" + str(snapshot), *args]
+    try:
+        result = subprocess.run(command, cwd=snapshot, env=env, text=True, encoding="utf-8", errors="replace",
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=300)
+        out, code = result.stdout, result.returncode
+    except subprocess.TimeoutExpired as exc:
+        out, code = (exc.stdout or "") if isinstance(exc.stdout, str) else "", 124
+        out += "\nTIMEOUT after 300 s"
+    worst = max(worst, code)
+    block = f"===== {test_file.relative_to(snapshot).as_posix()} (exit {code}, runs/{run.name})\n{out}"
+    print(block)
+    log_lines.append(block)
+log = HERE / f"results_{suite}_{rev[:8]}.txt"
+with log.open("w", encoding="utf-8", newline="\n") as handle:
+    handle.write("\n".join(log_lines) + "\n")
+print("Saved:", log)
+sys.exit(worst)
