@@ -61,7 +61,7 @@ from .diagnostics import diagnose as _diagnose
 from .domain import ConcreteDomain
 from .g6_adapter import attach_abstraction_envelope
 from .gate import run_gate
-from .library import Library, STALE_WARN, SupersededEvidenceError
+from .library import Library, STALE_WARN, SavedLibraryCorruptError, SupersededEvidenceError
 from .pruning import advise_pruning as _advise
 
 # The mcp SDK's FastMCP builds its settings with env_file=".env", read from the folder the server starts in, which is
@@ -186,6 +186,7 @@ FILE_TOOLS = ("load_dataset", "save_state", "load_state")
 DENIED = "G6_E_SENSITIVE_COMPONENT_DENIED"
 PATH_REFUSED = "G6_E_ABSTRACTION_PATH_REFUSED"
 NOT_TIGHTENED = "G6_E_ABSTRACTION_NOT_TIGHTENED"
+LIBRARY_CORRUPT = "G6_E_LIBRARY_CORRUPT"
 #: The setting g6-mcp reads (``g6.mcp.SENSITIVE_ENV``). A component may not import g6.mcp, the surface above the
 #: components, so it is parsed here by the same rule; a test keeps the two in step.
 SENSITIVE_ENV = "G6_MCP_SENSITIVE"
@@ -671,6 +672,21 @@ _MINIMAL_BLOCKED_JSON = {name: json.dumps(reply) for name, reply in _MINIMAL_BLO
 
 def _failure_reply(operation: str, exc: Exception | KeyboardInterrupt) -> str:
     """Formatting the exception and serializing the refusal can fail too."""
+    if isinstance(exc, SavedLibraryCorruptError):
+        # Keep the historical diagnostic text, while making the refusal's cause
+        # machine-readable. Never mutate the shared ordinary-refusal fallback.
+        message = "Saved library state cannot be trusted; repair or restore the current state file before retrying."
+        payload = {"error": f"ValueError: {exc}", "new_entry": None}
+        base = _MINIMAL_BLOCKED[operation]
+        warning = {**base["warning_card"], "code": LIBRARY_CORRUPT, "message": message}
+        fallback = {**base, **payload, "warning_card": warning}
+        try:
+            reply = _evidence_blocked(operation, payload, message)
+            return _j({**reply, **payload, "warning_card": {**reply["warning_card"], **warning}})
+        except (Exception, KeyboardInterrupt):
+            # The corruption code and original diagnostic survive verdict and
+            # serialization faults as part of the same complete envelope.
+            return json.dumps(fallback)
     return _guarded_reply(operation, lambda: _evidence_blocked(
         operation, {"error": f"{type(exc).__name__}: {exc}", "new_entry": None},
         "Fresh evidence is unavailable for this reply. Revalidate before relying on it."))

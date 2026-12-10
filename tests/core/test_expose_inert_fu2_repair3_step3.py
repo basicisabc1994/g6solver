@@ -298,8 +298,10 @@ def test_present_invalid_generation_is_corrupt_on_fresh_load(monkeypatch, setup,
     with pytest.raises(ValueError, match="invalid saved library generation"):
         Library.load(str(path))
     reply = call(monkeypatch, server, "load_state", {"path": str(path)})
-    blocked(reply, "load_state")
+    # LEAD NOTE 2026-12-10 (expose fu3 completion): observable corrupt outcome instead of the private _disk_error.
+    assert reply["completion_state"] == "blocked-escalated"
+    assert reply["warning_card"]["code"] == "G6_E_LIBRARY_CORRUPT"
+    assert reply["warning_card"]["message"]
     assert "loaded" not in reply
-    assert server._library._disk_error is not None
     assert not server._library.entries
     assert path.read_bytes() == saved

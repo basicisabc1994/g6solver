@@ -50,6 +50,10 @@ class SupersededEvidenceError(ValueError):
     """The successor read by an operation changed before publication."""
 
 
+class SavedLibraryCorruptError(ValueError):
+    """A saved generation is invalid or its confirmed content has changed."""
+
+
 @contextmanager
 def _state_lock(path: str):
     """One stable sibling lock serializes the disk CAS across server instances.
@@ -222,13 +226,14 @@ class Library:
         """A path's generation identifies exactly one immutable durable record."""
         generation = state.get("generation", 0)
         if type(generation) is not int or generation < 0:
-            raise ValueError("invalid saved library generation")
+            raise SavedLibraryCorruptError("invalid saved library generation")
         known = self._saved_generations.get(path)
         if known is not None and generation < known:
             raise SupersededEvidenceError("Saved library generation went backwards; restore the current state file.")
         if (generation == known and path in self._saved_digests
                 and self._state_digest(state) != self._saved_digests[path]):
-            raise ValueError("Saved library content changed without a new generation; restore the current state file.")
+            raise SavedLibraryCorruptError(
+                "Saved library content changed without a new generation; restore the current state file.")
 
     def refresh_from_disk(self, path: str | None) -> bool:
         try:
@@ -561,7 +566,7 @@ class Library:
                             disk = _decode_json(fh.read())
                         current = disk.get("generation", 0)
                         if type(current) is not int or current < 0:
-                            raise ValueError("invalid saved library generation")
+                            raise SavedLibraryCorruptError("invalid saved library generation")
                         if not restore:
                             self._check_saved_state(disk, path)
                             type(self)._from_state(disk, path)
@@ -669,7 +674,7 @@ class Library:
                   k_permutations=lib_s.get("k_permutations", 12))
         generation = state.get("generation", 0)
         if type(generation) is not int or generation < 0:
-            raise ValueError("invalid saved library generation")
+            raise SavedLibraryCorruptError("invalid saved library generation")
         key = os.path.normcase(os.path.realpath(path))
         lib._saved_generations[key] = generation
         lib._saved_digests[key] = cls._state_digest(state)
