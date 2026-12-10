@@ -896,11 +896,12 @@ def stop_or_ask(session, step):
         if state["action"] == "ask":
             try:
                 result = _ask(Path(session), state, owner, before_dispatch=finish)
-                if (state.get("pending") is True and result is not None
-                        and result.result in (RECOVERY_REFUSED, RECOVERY_UNKNOWN)):
+                if result is not None and result.result in (RECOVERY_REFUSED, RECOVERY_UNKNOWN):
                     error_type = (question_transport.RecoveryRefused if result.result == RECOVERY_REFUSED
                                   else question_transport.RecoveryUnknown)
-                    return _recovery_step(Path(session), step, error_type(result.result))
+                    # Dispatch also returns refusal from failed-start cleanup.
+                    # Let the confirmed-decision guard below record cleanup_error.
+                    raise error_type(result.result)
             except Exception as exc:  # noqa: BLE001 - committed outcomes survive every bookkeeping error
                 if state.get("decision_event") and state.get("pending") is False:
                     _post_spend_error(Path(session), exc)
