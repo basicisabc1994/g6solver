@@ -487,6 +487,7 @@ def replacement_is_independent(monkeypatch, target):
                      "_components", "_names", "_codex_hook", "_patch_review"):
             patch.setattr(doctor, name, lambda *a, **kw: doctor.Check("unrelated", "ok", "fixture"))
         patch.setattr(doctor, "_extras", lambda: [])
+        patch.setattr(doctor, "_components", lambda: [])  # run_checks unpacks it as a list
         patch.setattr(doctor, "_confined_git", lambda: None)
         patch.setattr(keys, "read", lambda: {})
         health = next(check for check in doctor.run_checks(env={}) if check.name == "status line")
