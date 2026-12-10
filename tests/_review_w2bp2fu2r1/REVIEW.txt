@@ -1,0 +1,184 @@
+Adversarial review 1: claude/050-w2b-p2-fu2
+Target: 929b24657aa93d0538f0b5a9acba1920675c3dea
+Base:   412493691565e192153b340f04878629af9c1d99
+
+1. Verdict
+
+Repair incomplete against the stated universal unproven-ack/no-invocation claim:
+one must-close inherited caller bypass remains. No newly introduced must-close
+defect was reproduced in this range. One additional inherited audit-uniqueness
+limit is demonstrated under a scripted multiappend writer fault.
+
+The carried unreadable-store defect IS repaired on the normal feature-cell path:
+the new fabricated/previous identity matrix passes all eight target rows; the
+four unreadable rows fail at the base. Cold routing, readable disk controls,
+store-damage controls and new readback stop checks otherwise pass as detailed below.
+
+2. Findings
+
+F1 (P2, must-close against the stated any-unproven-ack guarantee; inherited):
+An unavailable feature cell bypasses the cold audit gate and persists a false
+review_invoked linking a fabricated id or a previous review's mode id.
+
+Test node:
+tests/_review_w2bp2fu2r1/test_adversarial.py::test_unavailable_feature_cell_rejects_unproven_mode_identity[unreadable-fabricated-mcp]
+All eight rows fail: readable/unreadable x fabricated/previous x python/mcp.
+
+Failure line: test_adversarial.py:211, assert not invoked.
+Observed: no new mode_selected exists, yet a production-written review_invoked
+names the fabricated f*64 id (or the previous review's id). scope.mode_result
+retains the unproven ack. The allowance remains SLOW_REVIEW; mode_route is None.
+This is an audit/invocation overclaim, not an allowance increase.
+
+Cause: src/g6/harness/session_frame.py:83-90 returns early for cell_inputs=None,
+without trained_route.select or the new cold readback. Review accepts the ack at
+line 386 and persists review_invoked based on status at lines 429-433.
+control.cell_inputs returns None on real change-reading failures (control.py:238-239).
+
+The fixture mounts a policy, scripts only unavailable feature extraction and the
+bad ack, and otherwise uses the real disk writer, scope, budget, Python/MCP door,
+and reply. The unreadable rows fail the record.events reader after competence;
+an independently readable disk chain lets the test observe the false invocation.
+This is the same split-reader fault model as the repair's memory fixtures.
+
+41249369: FAILS all eight rows too. This is newly exposed inherited behavior,
+not a regression introduced by this patch. It contradicts the broad claim that
+any unproven ack yields no invocation; it does not impose trained schema proof
+on cold routing.
+
+F2 (limit, inherited): Cold readback does not establish exactly one new decision
+when a faulty writer durably appends two distinct mode_selected records.
+
+Test node:
+tests/_review_w2bp2fu2r1/test_adversarial.py::test_cold_readback_rejects_two_new_mode_decisions[opposite-ordinary-mcp]
+All twelve rows fail: same/opposite second mode x ordinary/high/novel x python/mcp.
+
+Failure line: test_adversarial.py:88 calls safe; its assertion fails at line 21.
+Observed: two independently identified, schema-valid records with different seq
+values are read back from the real disk store. Both belong to this review's
+competence/invocation. The ordinary conflicting row returns cold_rule/fast/invalid
+and FAST_REVIEW, accepting the first record despite the second saying slow.
+
+Cause: src/g6/harness/trained_route.py:237-239 counts only records matching the
+ack id or its session/seq, so an extra decision with another id and seq is ignored;
+line 331 uses that result to accept the allowance and invocation.
+
+41249369: FAILS all twelve rows too; _recorded used the same narrow match.
+Classification is LIMIT because the test deliberately injects an extra real
+append into the writer. No healthy production double-append path was reproduced.
+Normal single-write controls satisfy the exact-one-event contract. An unconditional
+claim that readback itself rejects every ambiguous multiappend audit is unsupported.
+
+3. Answers to (a)-(e)
+
+(a) Normal trained_route.select path: disk open denial, invalid UTF-8, truncated
+records, schema corruption and duplicate-id chain damage before/after mode write
+all fail safe (20 new rows pass). New fabricated/previous-id controls pass all 8
+target rows, including unreadable record readers. No normal-path allowance
+change without proof was reproduced. The unavailable-cell path violates the
+no-invocation claim (F1); multiappend uniqueness is limited (F2). Existing foreign
+session, duplicate id/seq, changed payload and partial/rewrite regressions pass.
+Cold attribution differs deliberately: prior fu4 task/run/invocation/phase rows
+now fail, as reported under (e), consistent with the lead's separation of cold
+audit agreement from trained attribution proof.
+
+Warning cards are present in the tested unreadable replies and survive compact().
+The fixtures use the real _reply, which also emits a generic warning for other
+review outcomes. Truthiness checks do not establish a storage-specific warning,
+or warning absence on readable stores. No stronger exclusivity claim is made.
+
+(b) Readable normal stores preserve the documented cold rule on both doors:
+ordinary FAST, high-risk/novel SLOW, with reply/allowance/single audit event and
+invocation links agreeing. Six new real-disk controls pass. The prior fu4 disk
+matrix covers hash failure, missing, wrong type, invalid, decode, digestless,
+open failure and source failure across all three cells and both doors (48 pass).
+The repair completion matrix covers both record and session readers and policy
+prerequisite faults; its runnable rows pass. F2 bounds the multiappend claim.
+
+(c) All 24 new stop rows pass at before/after cold readback, on record/session
+readers, through Python/MCP, for KeyboardInterrupt, CancelledError and GeneratorExit.
+No evaluation, reply or review_invoked occurs; context variables reset. An after-write
+stop may retain its already completed mode event, not a partial write. Existing
+real-disk stop/read/hash/clock tests also pass, including cancelled entry closure,
+complete JSONL and no .part residue. No stop regression was reproduced.
+
+(d) The repair tests exercise production readback; they do not stub _cold_recorded.
+Their singleton unpacking does check persisted audit counts. Their storage is a
+schema-checked memory sink, so it does not establish disk durability. Every fixture
+forces a usable feature dictionary, missing F1. They do not inject the independent
+second decision in F2. The 929b2465 lead note correctly checks slow/not_recorded,
+SLOW_REVIEW, reply/allowance agreement and warning truthiness for its four rows;
+it returns before checking mode_result/invoked absence. Other completion tests
+check that absence on their covered paths. Warning truthiness alone cannot show
+that a store fault caused the warning.
+
+(e) Regression evidence on the target:
+- Lane files test_w2b_part2 and test_w2b_p2_{repair1,repair2,repair3,
+  fu_repair1,fu_repair2,fu_repair3,fu_repair3c,fu_repair3e,fu_repair3f,
+  fu2_repair1,fu2_repair1c}: 718 passed, 30 safety skips.
+- fu review 3 + fu review 4 test_adversarial.py: 246 passed, 8 failed.
+  The failures are fu4::test_cold_mode_ack_is_read_back with task/run/invocation/phase
+  x python/mcp. All 26 rows of that node pass at the base. These are changed cold
+  attribution assertions, not charged as findings under the lead's relaxed ruling.
+- Prior r1/r2/r3/r4 and fu1/fu2 named test files: 305 passed, 28 safety skips,
+  4 stated-limit deselections, 26 sandbox setup errors, 3 failures. Two failures
+  are fu1::test_prerequisite_readback_rejects_foreign_or_changed_record[raises-
+  signal_calibration] and [raises-routing_policy]: they expect FAST on an unreadable
+  store; the target correctly returns SLOW under the new ruling. Both pass at base.
+  The third is the sandbox diagnostic listed in section 5.
+- New full suite: target 20 failed (F1's 8 plus F2's 12), 58 passed; base 36 failed,
+  42 passed. Extra base failures are the repaired unreadable-ack cases and absence
+  of the newly introduced session-reader cold-readback stop points. They are not
+  additional target findings. Final F1 diagnostic reruns fail all 8 on both revisions.
+
+No stated limit or pre-existing unrelated slow suite was charged as a finding.
+
+4. Unreproduced suspicions
+
+No additional defect is asserted. A source() ordinary exception is treated as
+unmounted; the inherited disk matrix explicitly omits a mode_route assertion for
+that row. Broader source-failure visibility was not established as a defect under
+the current mounted/unmounted contract. Warning specificity/exclusivity remains
+unestablished as described in (a)/(d).
+
+5. Tests stopped by sandbox/action constraints
+
+No new review test was stopped by the sandbox or timed out.
+Both revisions encounter the same sandbox failures in prior tests:
+- tests/_review_w2bp2fu1/test_adversarial.py::test_bind_diagnostic_preserves_hidden_sandbox_error:
+  WinError 5 entering a tempfile-created g6-git-* directory's hooks folder, surfaced
+  as RepoRefused. The existing diagnostic is retained unchanged.
+- 26 tests using mounted in tests/_review_w2bp2r1/test_consumer.py cannot bind a
+  frame (line 82). This includes test_decode_past_deadline_cannot_route,
+  test_validation_past_deadline_cannot_route, all 19 parametrized
+  test_invalid_unadmitted_or_novel_policy_cannot_route rows, both
+  test_missing_prerequisite_event_cannot_claim_trained_route rows,
+  test_off_does_not_read_policy_or_emit_policy_events,
+  test_successful_admission_precedes_mode_and_invocation, and
+  test_unmounted_default_keeps_cold_mode_events_and_reply. Same at base; no finding.
+  The retained diagnostic above exposes the underlying temp ACL failure.
+
+The 30 lane and 28 older-review skips are safety skips, not sandbox test failures:
+their original fixtures request git commit to create a synthetic HEAD baseline.
+The guard skips before starting that subprocess. New fixtures need no git history
+and use the production disk writer directly. No commits, model programs, model
+calls or network operations were performed.
+
+Rerun (every test has a 90-second hard process watchdog):
+python tests/_review_w2bp2fu2r1/run_review.py 929b2465 tests/_review_w2bp2fu2r1/test_adversarial.py -q --tb=short
+python tests/_review_w2bp2fu2r1/run_review.py 41249369 tests/_review_w2bp2fu2r1/test_adversarial.py -q --tb=short
+
+All runtime homes, snapshots, test writes and sanitised logs are below this review
+folder. Production is extracted by git archive from the named revision; only
+review test/support files are copied from the working review folder. No tracked
+production, documentation, prior tests or ignore files were modified.
+
+Evidence logs (relative to this folder):
+Final F1 target: result-929b24657aa9-runtime-929b2465-eeda7d6f.txt
+Final F1 base: result-412493691565-runtime-41249369-ae2d38af.txt
+Target full suite: result-929b24657aa9-runtime-929b2465-024f4edf.txt
+Base full suite: result-412493691565-runtime-41249369-be591282.txt
+Target lane: result-929b24657aa9-runtime-929b2465-b7fd120f.txt
+Target fu3/fu4: result-929b24657aa9-runtime-929b2465-076bcd74.txt
+Target earlier reviews: result-929b24657aa9-runtime-929b2465-2203f4dd.txt
+Base regression comparison: result-412493691565-runtime-41249369-e5fb8075.txt
