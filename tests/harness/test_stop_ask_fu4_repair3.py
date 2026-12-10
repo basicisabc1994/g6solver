@@ -145,7 +145,18 @@ def test_stop_sites_use_table_without_spending(tmp_path, attributed_sink, monkey
     if error in (RuntimeError, ValueError):
         assert control._load(tmp_path).get("status") not in (control.RECOVERY_UNKNOWN, control.RECOVERY_REFUSED) or site == "gate"
     ordinary(tmp_path, monkeypatch)
-    assert loop.advance(tmp_path, TASK, "HEAD", tmp_path).code == ""
+    following = loop.advance(tmp_path, TASK, "HEAD", tmp_path)
+    if site in ("decision", "decision-save") and error is qt.RecoveryRefused:
+        # Lead ruling: a definitive refusal is sticky until the operator reconciles
+        # (control._stop_error table; completion_loop.advance's status gate).
+        assert (following.action, following.code) == (loop.STOP, control.RECOVERY_REFUSED)
+        assert following.note == control._stop_note(control.RECOVERY_REFUSED)
+        assert "archive the session" in following.note.lower()
+        assert control._load(tmp_path).get("status") == control.RECOVERY_REFUSED
+        assert spent(tmp_path, rows) == (0, 0, [])
+        assert not [r for r in rows if r.kind == "control_decision"]
+    else:
+        assert following.code == ""
 
 
 @pytest.mark.parametrize("error", ERRORS)
