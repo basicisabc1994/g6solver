@@ -113,6 +113,9 @@ def test_nonimport_collection_error_keeps_change_outcome():
 # test_learning_w3b_fu3_repair2.py:122 (KeyError 'test_added.py') and PASS at c21a03a0.
 # parity[nonimport-collection] passes at both. Retirement of test_complete_legacy_bound_capture_keeps_owned_failure
 # was NOT accepted (lead 2026-12-10); that node stays below unchanged.
+# Companion (lead note): test_learning_w3b_fu3_repair2.py::test_owned_collection_retirement_requires_structured_root,
+# restated to raised_kind == "CollectError" with root failure.kind == "ImportError", FAILS with repo_tests.py from
+# 8ee44ddb (:237 KeyError 'raised_kind') and PASSES at de890c54 plus this note.
 
 
 def test_complete_legacy_bound_capture_keeps_owned_failure(tmp_path):

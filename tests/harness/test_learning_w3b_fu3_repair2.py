@@ -233,8 +233,10 @@ def test_owned_collection_retirement_requires_structured_root(tmp_path):
     found, _, raw = _launch(tree, tmp_path / "run")
     envelope = json.loads((tmp_path / "run/junit.xml.imports.json").read_text(encoding="utf-8"))
     context = envelope["contexts"]["test_added.py"]
-    assert context["raised_kind"] == "ImportError", context
+    # LEAD NOTE 2026-12-10: raised_kind is the delivered wrapper (pytest CollectError); the frozen root keeps ImportError.
+    assert context["raised_kind"] == "CollectError", context
     [root] = context["failures"]
+    assert root["failure"]["kind"] == "ImportError"
     assert root["complete"] is True
     assert root["failure"]["name"] == "helpers"
     assert "message" not in root["failure"]
@@ -299,28 +301,3 @@ def test_legacy_capture_cannot_hide_an_unclassifiable_structured_root(tmp_path):
     assert counts.get("import_custody_error"), counts
     assert counts["import_failure_reason"] == "check_error", counts
     assert not counts.get("unresolved_imports"), counts
-
-
-def test_collection_wrapper_preserves_structured_owned_import_root(tmp_path):
-    # Proposed correction of the earlier companion: pytest raises CollectError
-    # from the actual ImportError. Collapsing those facts would lose wrapper type.
-    from tests.harness.test_learning_w3b_fu2_repair3 import _launch
-
-    tree = tmp_path / "tree"
-    tree.mkdir()
-    (tree / "helpers.py").write_text("VALUE = 1\n", encoding="utf-8")
-    (tree / "test_added.py").write_text(
-        "from helpers import missing\n\ndef test_added():\n    pass\n", encoding="utf-8")
-    found, _, raw = _launch(tree, tmp_path / "run")
-    envelope = json.loads((tmp_path / "run/junit.xml.imports.json").read_text(encoding="utf-8"))
-    context = envelope["contexts"]["test_added.py"]
-    assert context["raised_kind"] == "CollectError", context
-    [root] = context["failures"]
-    assert root["complete"] is True
-    assert root["failure"]["kind"] == "ImportError"
-    assert root["failure"]["name"] == "helpers"
-    assert "message" not in root["failure"]
-    assert rt.read_report(raw).valid, raw
-    assert found["result"] == "failed" and found["collection"], found
-    assert vs._repository_noncollection(found)
-    assert vs.evidence_class(found) == vs.CHECK_ERROR
