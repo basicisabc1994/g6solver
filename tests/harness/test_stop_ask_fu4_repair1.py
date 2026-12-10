@@ -266,6 +266,7 @@ def test_unexpected_stop_exception_is_a_refusal(tmp_path, attributed_sink, monke
         qt.mount(Respondent(qt.Reply("not_stated")))
     pending_stop(tmp_path, boundary, monkeypatch)
     reached = []
+    real_load = control._load
 
     def explode(*args, **kwargs):
         reached.append(where)
@@ -297,15 +298,23 @@ def test_unexpected_stop_exception_is_a_refusal(tmp_path, attributed_sink, monke
         monkeypatch.setattr(control, "_save", save)
     else:
         monkeypatch.setattr(control, "_ask", explode)
+    before = {p.name: p.read_bytes() for p in tmp_path.iterdir() if p.is_file()}
     result = loop.advance(tmp_path, TASK, "HEAD", tmp_path)
     # LEAD NOTE 2026-12-10 (w2b fu4 r2c, ruling F-2): an exception raised inside the review step (admission helper,
     # ask, decision write, decision save) is an unrelated step error, not a definitive admission refusal: the
-    # nonsticky stop_step_error with no refusal status recorded (was question_recovery_refused). Failures before
-    # the step (load, gate) keep the refusal envelope.
+    # nonsticky stop_step_error with no refusal status recorded (was question_recovery_refused).
+    # LEAD NOTE 2026-12-10 (w2b fu4 r3, one classification table, Q2): an unrelated RuntimeError before the step
+    # (state load, recovery gate) is not a definitive refusal either: stop_step_error, nothing persisted (every
+    # existing session file byte-identical, any new file an empty lock) (was question_recovery_refused). A load that
+    # fails on definitively corrupt state stays definitive (test_stop_ask_fu4_repair2.py corrupt_stop_state).
     assert reached, "the injection must be reached"
-    assert result.code == ("stop_step_error" if step_error else REFUSED) and result.action == loop.STOP
+    assert result.code == "stop_step_error" and result.action == loop.STOP
     if step_error:
-        assert control._load(tmp_path).get("status") not in (REFUSED, UNKNOWN)
+        assert real_load(tmp_path).get("status") not in (REFUSED, UNKNOWN)
+    else:
+        after = {p.name: p.read_bytes() for p in tmp_path.iterdir() if p.is_file()}
+        assert {name: after.get(name) for name in before} == before
+        assert all(after[name] == b"" for name in after.keys() - before.keys()), sorted(after.keys() - before.keys())
     assert not [r for r in rows if r.kind == "control_decision"]
     assert loop._load(tmp_path).get("check_repairs", 0) == 0
 
