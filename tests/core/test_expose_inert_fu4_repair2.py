@@ -186,7 +186,14 @@ def test_mcp_junction_retarget_after_own_save_keeps_named_evidence(monkeypatch, 
     assert not (other / path.name).exists()
     assert list(other.iterdir()) == []
     assert path.read_bytes() == before
-    assert {k: server._library._saved_generations[k] for k in keys} == receipts
+    # LEAD NOTE 2026-12-10 (exfu4 fu4 repair 3, ruling EX4R2-2): was "both spellings' receipts kept". A confirmed
+    # retarget discards the retargeted spelling's receipt (unknown, never imported into the target); the unchanged
+    # spelling keeps its named evidence; the target entry keeps only its OWN receipt (here it has none).
+    unchanged, retargeted = server._library._state_key(str(path)), server._library._state_key(str(via_alias))
+    saved = server._library._saved_generations
+    assert saved.get(unchanged) == receipts[unchanged]
+    assert retargeted not in saved
+    assert server._library._state_key(str(other / path.name)) not in saved
 
 
 def test_mcp_own_save_exceeds_higher_joined_receipt(monkeypatch, held):
