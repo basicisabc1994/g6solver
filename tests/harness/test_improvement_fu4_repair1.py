@@ -332,6 +332,57 @@ def test_stored_approval_keeps_position_when_publication_fails_and_next_run_diff
         {TASK, OTHER_TASK} if next_write == "typed_other_run" else {TASK})
 
 
+
+@pytest.mark.parametrize("next_write", ["typed_first_run", "typed_other_run", "reserve"])
+def test_process_cut_between_approval_append_and_state_publish_recovers_exactly(record, monkeypatch, next_write):
+    """LEAD NOTE (fu4, the hint window): a real-disk process cut AFTER the candidate_approval ledger append and
+    BEFORE its one state publication. The next writer recovers exactly: the approval is in the chain once at its
+    own position, no approval is lost, counters are not double counted, the following reservation takes the next
+    sequence and the approval is still usable (an identical retry is a duplicate at its position)."""
+    first = started(record)
+    assert hook(record, first).status == "written"  # position 0, published
+    before = state_path(record).read_bytes()
+    approval_run = started(record, "approval-run")  # a run the published accounting does not name yet
+    other = started(record, "other-run", task=OTHER_TASK)
+    real_replace = os.replace
+
+    def replace(source, destination):
+        if Path(destination) == state_path(record):
+            raise Cut("process cut at the state publication")
+        return real_replace(source, destination)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "replace", replace)
+        with pytest.raises(Cut):
+            approval(record, approval_run)
+    assert state_path(record).read_bytes() == before, "the state was published despite the cut"
+    assert not state_path(record).with_name(state_path(record).name + policy.PART).exists()
+    stored = [e for e in record.events() if e.kind == "candidate_approval"]
+    assert len(stored) == 1 and stored[0].data["seq"] == 1 and stored[0].run == approval_run
+    if next_write == "reserve":
+        assert ss.reserve_sequence(record, SESSION, TASK) == 2
+    else:
+        task, run = (TASK, first) if next_write == "typed_first_run" else (OTHER_TASK, other)
+        following = append_typed(record, task, run, "hook_observed", session_id=SESSION, phase="unknown",
+                                 data=dict(event="prompt", input_schema="valid"))
+        assert following.status == "written" and following.seq == 2, following
+    positions = sorted(e.data["seq"] for e in record.events() if e.data.get("session_id") == SESSION)
+    assert positions == ([0, 1] if next_write == "reserve" else [0, 1, 2])
+    state, usage = ss.load_session(record, SESSION, TASK), ss.load_accounting(record, SESSION)
+    assert state["next_seq"] == 3 and usage["event_count"] == 3, (state, usage)
+    assert [TASK, int(approval_run, 16)] in usage["runs"]
+    # The approval is still usable and reported approved: an identical retry is a duplicate at its position.
+    approved = record.approval_events(APPROVAL["approval_sha256"], task=TASK)
+    assert len(approved) == 1 and approved[0].data["result"] == "approved" and approved[0].data["seq"] == 1
+    retry = approval(record, approval_run)
+    assert retry.status == "duplicate" and retry.seq == 1, retry
+    assert ss.load_session(record, SESSION, TASK)["next_seq"] == 3
+    assert ss.load_accounting(record, SESSION)["event_count"] == 3
+    assert len([e for e in record.events() if e.kind == "candidate_approval"]) == 1
+    # The following reservation takes the next sequence; nothing is counted twice.
+    assert ss.reserve_sequence(record, SESSION, TASK) == 3
+    assert ss.load_accounting(record, SESSION)["event_count"] == 4
+
 def test_damaged_state_is_unknown_only_for_its_session(record):
     run = started(record)
     assert hook(record, run).status == "written"

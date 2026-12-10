@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 """Pure writer decisions and injected failures; disk integration lives in test_typed_writer.py."""
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -24,19 +24,47 @@ def send(record=None, **kwargs):
 @pytest.fixture
 def memory_writer(monkeypatch):
     # No filesystem substitute for integration tests: this fixture isolates the writer's decisions and call order.
-    events, log = [], []
+    events, log, published = [], [], set()
     state = dict(next_seq=0, closed=False)
     usage = dict(schema="workflow_session_usage_v1", session_id=SESSION, event_count=0, new_bytes=0, runs=[])
+    def stored_approvals():
+        return {(e.data["session_id"], e.data["seq"]) for e in events if e.kind == "candidate_approval"}
     def append(event):
         log.append("append")
-        assert state["next_seq"] == event.data["seq"] + 1
+        if stored_approvals() - published:
+            # pytest.fail is a BaseException: the writer's own failure handling cannot absorb a broken invariant.
+            pytest.fail("a stored approval was not published before the next append")
+        if event.kind == "candidate_approval":
+            # Lead note (fu4): an approval reaches the ledger FIRST; its one atomic state publication follows.
+            if state["next_seq"] != event.data["seq"]:
+                pytest.fail("an approval is appended at the unpublished next position")
+        else:
+            assert state["next_seq"] == event.data["seq"] + 1  # ordinary events: reserve before append
         events.append(event)
         return True
+    def publish(path, index, accounting, *, admitted=False):
+        # Stands in for typed_writer.write_state: one atomic publication of index and accounting together.
+        log.append("publish")
+        if admitted:
+            # Only the approval path publishes an admitted proposal: exactly one per stored approval (whichever
+            # record stored it), none on a refusal (a refused approval stores nothing to publish).
+            position = (path.name[:64], index["next_seq"] - 1)
+            if position not in stored_approvals() - published:
+                pytest.fail("exactly one state publication per stored approval, and none on a refusal")
+            published.add(position)
+        state.update(next_seq=index["next_seq"], closed=index["closed"])
+        usage.update(accounting)
+    def entries():
+        return [{"id": e.event_id, "body": e.to_body()} for e in [start, *events]]
+    @contextmanager
+    def strict_read(write=False):
+        # The writer's strict absence proof for a failed approval append reads the same in-memory chain.
+        yield SimpleNamespace(entries=entries)
     from tests.workflow.kit import event as make_event
     start = make_event(RUN, "run_started")
     record = SimpleNamespace(project=PROJECT, root=Path("unused"), append=append,
-                             run_chain=lambda *args: SimpleNamespace(exists=lambda: True,
-                                 entries=lambda: [{"id": e.event_id, "body": e.to_body()} for e in [start, *events]]))
+                             run_chain=lambda *args: SimpleNamespace(exists=lambda: True, entries=entries,
+                                                                     path=Path("unused/run.jsonl"), open=strict_read))
     def lock(path):
         log.append("lock")
         return nullcontext()
@@ -53,6 +81,7 @@ def memory_writer(monkeypatch):
     monkeypatch.setattr(tw, "load_session", lambda *args: dict(state))
     monkeypatch.setattr(tw, "load_accounting", lambda *args: dict(usage))
     monkeypatch.setattr(tw, "reserve_sequence", reserve)
+    monkeypatch.setattr(tw, "write_state", publish)
     monkeypatch.setattr(tw, "_new_bytes", lambda *args: 1000)
     monkeypatch.setattr(tw, "close_session", lambda *args: state.update(closed=True))
     return record, events, state, log
@@ -511,16 +540,17 @@ def test_index_ahead_of_accounting_recovers_as_charged_gaps(memory_writer, monke
 def test_unappended_default_reservation_leaves_gap_and_allows_incomplete_close(memory_writer, monkeypatch):
     # V-6: the real helper must charge a no-append reservation without making the writer unusable.
     from g6.harness.workflow import session_store as ss
-    import json
     record, events, state, _ = memory_writer
     usage = tw.load_accounting(record, SESSION)
-    def write(path, text):
-        (usage if path.name.endswith(".usage.json") else state).update(json.loads(text))
+    def write(path, index, accounting, *, admitted=False):
+        # Lead note (fu4): one atomic state document replaces the index/usage pair (was ss.write_whole).
+        state.update(index)
+        usage.update(accounting)
     monkeypatch.setattr(ss, "admit", lambda path: None)
     monkeypatch.setattr(ss, "_locked", lambda path: nullcontext())
     monkeypatch.setattr(ss, "load_session", lambda *args: dict(state))
     monkeypatch.setattr(ss, "load_accounting", lambda *args: dict(usage))
-    monkeypatch.setattr(ss, "write_whole", write)
+    monkeypatch.setattr(ss, "write_state", write)
     monkeypatch.setattr(tw, "load_accounting", lambda *args: dict(usage))
     monkeypatch.setattr(tw, "reserve_sequence", ss.reserve_sequence)
     assert send(record).seq == 0

@@ -7,13 +7,13 @@ test_clean_refusal_restores_exact_prior_pair[absent, index_only, both] and
 test_held_accounting_keeps_exact_reserved_pair[both]. The repair's evidence is the other fourteen cases, which
 fail at the base.
 """
-import os
-from pathlib import Path
+import json
 
 import pytest
 
+from g6.core.ledger import canonical
 from g6.harness.workflow import policy
-from g6.harness.workflow._store import RecordUnreadable, _settlement_seen, _settling
+from g6.harness.workflow._store import _settlement_seen, _settling
 from g6.harness.workflow.record import EventRefused, ProjectRecord
 from g6.harness.workflow.session_store import load_accounting, load_session, session_path
 from g6.harness.workflow.typed_writer import append_typed
@@ -102,7 +102,15 @@ def test_same_id_same_body_keeps_reserved_position(record, monkeypatch):
         patch.setattr(record, "append", identical_first)
         result = approval(record, run)
     assert result.status == "missing" and result.missing == ("record_unreadable",)
-    assert snapshot(record) == reserved[0]
+    # LEAD NOTE (fu4, one atomic session state): the approval reaches the ledger BEFORE its one state publication,
+    # so the snapshot taken inside append is the prior (absent) state; the kept reserved position is the single
+    # published document (the same position 0 / next_seq 1 / event_count 1 the old reserved pair held).
+    assert reserved[0] == (None, None)
+    kept = json.loads(snapshot(record)[0])
+    assert snapshot(record)[1] is None
+    assert kept["index"] == dict(schema="workflow_session_v1", session_id=SESSION, next_seq=1, current_task=TASK,
+                                 closed=False)
+    assert kept["accounting"]["event_count"] == 1
     assert len(record.approval_events(APPROVAL["approval_sha256"], task=TASK)) == 1
     assert_next_write(record, run, 1)
 
@@ -110,15 +118,20 @@ def test_same_id_same_body_keeps_reserved_position(record, monkeypatch):
 @pytest.mark.parametrize("prior", ["absent", "index_only", "both"])
 def test_clean_refusal_restores_exact_prior_pair(record, monkeypatch, prior):
     run = started(record)
-    _, accounting = files(record)
+    state, _ = files(record)
+    legacy = state.with_name(SESSION + policy.SESSION_SUFFIX)
     if prior != "absent":
         assert hook(record, run).status == "written"
         if prior == "index_only":
-            accounting.unlink()
+            # LEAD NOTE (fu4, one atomic session state): the single document has no accounting half to unlink, so
+            # an index-only history is a genuine legacy index file (exact noncanonical bytes) with no usage file.
+            legacy.write_bytes(b" \n" + canonical(json.loads(state.read_bytes())["index"]).encode() + b" \n")
+            state.unlink()
         for path in files(record):
             if path.exists():
                 path.write_bytes(b" \n" + path.read_bytes() + b" \n")
     before = snapshot(record)
+    legacy_before = legacy.read_bytes() if legacy.exists() else None
 
     def refuse(candidate):
         raise EventRefused("a clean refusal before any record write")
@@ -128,162 +141,24 @@ def test_clean_refusal_restores_exact_prior_pair(record, monkeypatch, prior):
         result = approval(record, run)
     assert result.status == "missing" and result.missing == ("envelope_invalid",)
     assert snapshot(record) == before
+    assert (legacy.read_bytes() if legacy.exists() else None) == legacy_before
     # An index-only history has no usage file until the next writer rebuilds accounting from its events.
     following = hook(record, run)
     assert following.status == "written" and following.seq == (0 if prior == "absent" else 1)
 
 
-@pytest.mark.parametrize("step,prior", [
-    (step, prior) for step in ("move_aside", "accounting", "index_restore", "cleanup_aside")
-    for prior in ("absent", "index_only", "both") if (step, prior) != ("index_restore", "absent")
-])
-def test_each_restore_fault_keeps_exact_reserved_pair(record, monkeypatch, prior, step):
-    """Inject once at each OS mutation, retaining the real reservation, rollback and next writer."""
-    run = started(record)
-    index, accounting = files(record)
-    if prior != "absent":
-        assert hook(record, run).status == "written"
-        if prior == "index_only":
-            accounting.unlink()
-        # Exact bytes, including whitespace, must survive a successful withdrawal.
-        for path in files(record):
-            if path.exists():
-                path.write_bytes(b" \n" + path.read_bytes() + b" \n")
-    before = snapshot(record)
-    reserved, observations, fired = [], [], []
-    active = False
-    replace, unlink = os.replace, Path.unlink
-
-    def fail_once(stage):
-        if active and stage == step and not fired:
-            fired.append(stage)
-            observations.append(snapshot(record))
-            raise PermissionError("injected restore sharing violation")
-
-    def replace_fault(source, destination, *args, **kwargs):
-        source, destination = Path(source), Path(destination)
-        if source == index:
-            fail_once("move_aside")
-        elif destination == accounting:
-            fail_once("accounting")
-        elif destination == index:
-            fail_once("index_restore")
-        return replace(source, destination, *args, **kwargs)
-
-    def unlink_fault(path, *args, **kwargs):
-        if path == accounting:
-            fail_once("accounting")
-        elif path == index:
-            fail_once("index_restore")
-        elif path.name.endswith(policy.PART):
-            fail_once("cleanup_aside")
-        return unlink(path, *args, **kwargs)
-
-    def refuse(candidate):
-        nonlocal active
-        reserved.append(snapshot(record))
-        active = True
-        raise EventRefused("a clean refusal before any record write")
-
-    with monkeypatch.context() as patch:
-        patch.setattr(record, "append", refuse)
-        patch.setattr(os, "replace", replace_fault)
-        patch.setattr(Path, "unlink", unlink_fault)
-        result = approval(record, run)
-    assert fired == [step], "the required restore step was never attempted"
-    # The accounting changes behind the aside index; the index is published only after accounting is restored.
-    if step == "accounting":
-        assert observations[0][0] is None, "accounting was changed before moving the index aside"
-    elif step == "index_restore":
-        assert observations[0][1] == before[1], "index was restored before accounting"
-    assert result.status == "missing" and result.missing == ("record_unreadable",), result
-    assert snapshot(record) in (before, reserved[0]), "half withdrawn session"
-    assert snapshot(record) == reserved[0], "a failed restore must retain the exact reservation"
-    seq = 1 if prior == "absent" else 2
-    assert_next_write(record, run, seq)
-
-
-@pytest.mark.skipif(os.name != "nt", reason="Windows reader handles block replacement and removal")
-@pytest.mark.parametrize("prior", ["absent", "both"])
-def test_held_accounting_keeps_exact_reserved_pair(record, monkeypatch, prior):
-    run = started(record)
-    if prior == "both":
-        assert hook(record, run).status == "written"
-    before = snapshot(record)
-    _, accounting = files(record)
-    handles, reserved = [], []
-
-    def refuse(candidate):
-        reserved.append(snapshot(record))
-        handles.append(accounting.open("rb"))
-        raise EventRefused("a clean refusal with a concurrent accounting reader")
-
-    try:
-        with monkeypatch.context() as patch:
-            patch.setattr(record, "append", refuse)
-            result = approval(record, run)
-    finally:
-        for handle in handles:
-            handle.close()
-    assert snapshot(record) in (before, reserved[0]), "reader left a half withdrawn session"
-    assert snapshot(record) == reserved[0]
-    assert result.status == "missing" and result.missing == ("record_unreadable",)
-    assert_next_write(record, run, 1 if prior == "absent" else 2)
-
-
-@pytest.mark.skipif(os.name != "nt", reason="Windows reader handles also block renaming the aside copy")
-def test_held_aside_at_cleanup_keeps_exact_reserved_pair(record, monkeypatch):
-    run = started(record)
-    assert hook(record, run).status == "written"
-    index, accounting = files(record)
-    before = snapshot(record)
-    reserved, held = [], []
-    unlink = Path.unlink
-
-    def refuse(candidate):
-        reserved.append(snapshot(record))
-        raise EventRefused("a clean refusal before any record write")
-
-    def hold_aside(path, *args, **kwargs):
-        if (reserved and path not in (index, accounting) and path.name.endswith(policy.PART)
-                and path.exists() and path.read_bytes() == reserved[0][0] and not held):
-            held.append((path, path.open("rb")))
-        return unlink(path, *args, **kwargs)
-
-    # LEAD NOTE 2026-12-09 (w4c fu3 repair 3, ruling (b)): while the aside is held the restore is unresolved, so
-    # reads and typed writes give unknown with the stable code; once released, the next open recovers the exact
-    # whole reserved pair, the aside and the restore marker are gone, and writing and closing go on.
-    marker = index.with_name(index.name + ".restore-intent")
-    try:
-        with monkeypatch.context() as patch:
-            patch.setattr(record, "append", refuse)
-            patch.setattr(Path, "unlink", hold_aside)
-            result = approval(record, run)
-        assert held, "the aside cleanup was never reached"
-        assert snapshot(record) in (before, reserved[0]), "aside reader left a half withdrawn session"
-        assert snapshot(record) == reserved[0]
-        assert result.status == "missing" and result.missing == ("record_unreadable",)
-        assert marker.exists(), "an unresolved restore keeps its marker"
-        for read in (lambda: load_session(record, SESSION, TASK), lambda: load_accounting(record, SESSION)):
-            with pytest.raises(RecordUnreadable) as unknown:
-                read()
-            assert unknown.value.code == "G6_E_WORKFLOW_RECORD_UNREADABLE"
-        blocked = hook(record, run)
-        assert blocked.status == "missing" and blocked.missing == ("record_unreadable",), blocked
-        assert snapshot(record) == reserved[0]
-        for path, handle in held:
-            handle.close()
-        load_session(record, SESSION, TASK)
-        assert snapshot(record) == reserved[0], "the next open recovers the exact whole reserved pair"
-        assert not marker.exists()
-        assert [p for p in index.parent.iterdir() if ".withdraw-" in p.name] == []
-        assert_next_write(record, run, 2)
-        closed = append_typed(record, TASK, run, "session_close", session_id=SESSION, phase="unknown",
-                              data=dict(turn_count=0, entry_count=0, event_count=3, inventories_complete=True,
-                                        meter_complete=True, end="normal"))
-        assert closed.status == "written", closed
-    finally:
-        for path, handle in held:
-            handle.close()
-            if path.exists():
-                path.unlink()
+# LEAD NOTE (fu4, one atomic session state): RETIRED nodes. Their failure modes are impossible by design: a refused
+# approval stores nothing and now publishes nothing, so there is no restore, aside, marker or accounting file whose
+# move/write/cleanup could fault or be held. The same outcomes (no half-written session; exact whole state; the
+# next writer continues at the right position) are asserted in tests/harness/test_improvement_fu4_repair1.py:
+#   test_each_restore_fault_keeps_exact_reserved_pair[move_aside|accounting|index_restore|cleanup_aside-*] (11)
+#     -> test_refused_approval_writes_nothing (no state mutation, exact bytes, bound task kept) and
+#        test_every_atomic_write_boundary_keeps_exact_old_or_new[*] (a fault at each OS mutation of the one
+#        publication keeps exact old or new bytes, coupled counters, no temp, next reservation continues)
+#   test_held_accounting_keeps_exact_reserved_pair[absent|both]
+#     -> test_reader_holding_state_during_approval_never_observes_a_mix (a reader held across an approval: exact
+#        bytes kept, index and accounting coherent, next write works) and test_refused_approval_writes_nothing
+#   test_held_aside_at_cleanup_keeps_exact_reserved_pair
+#     -> test_reader_holding_state_during_approval_never_observes_a_mix and
+#        test_leftover_files_never_rewind_moved_on_session (leftover part/restore files never become authority;
+#        the next open keeps the exact current state and writing goes on)

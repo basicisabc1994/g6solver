@@ -212,9 +212,10 @@ def test_refused_approval_restores_bound_task_and_exact_index_bytes(record):
                                data=dict(result="approved", approval_sha256=RECEIPT)))
     bind_current_task(record, SESSION, OTHER_TASK)
     # A valid noncanonical index must also be restored byte for byte, without reserialization.
-    index, accounting = files(record)
+    # LEAD NOTE (fu4, one atomic session state): index and accounting are one <session>.state.json, so the
+    # noncanonical bytes are applied once to that file; there is no separate accounting file to write.
+    index, _ = files(record)
     index.write_bytes(b" \n" + index.read_bytes() + b" \n")
-    accounting.write_bytes(b" \n" + accounting.read_bytes() + b" \n")
     before = snapshot(record)
     result = approval(record, other, task=OTHER_TASK)
     assert result.missing == ("G6_E_WORKFLOW_APPROVAL_EXISTS",)

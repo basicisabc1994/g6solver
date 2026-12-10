@@ -107,7 +107,10 @@ def test_restore_is_whole_or_kept_when_a_reader_holds_the_new_accounting(record,
 
     def reader_holds_accounting(self, candidate):
         if candidate.kind == "candidate_approval" and candidate.data.get("session_id") == SESSION:
-            handles.append(open(accounting, "rb"))
+            # LEAD NOTE (fu4, one atomic session state): index and accounting are one <session>.state.json,
+            # published only AFTER the ledger append, so a first approval has no file yet at this point. The
+            # reader holds the single state when present; when absent it records that there was nothing to hold.
+            handles.append(open(index, "rb") if index.exists() else None)
         return real(self, candidate)
 
     try:
@@ -116,8 +119,9 @@ def test_restore_is_whole_or_kept_when_a_reader_holds_the_new_accounting(record,
             result = approval(record, other, task=OTHER_TASK)
     finally:
         for handle in handles:
-            handle.close()
-    assert handles, "the reader never opened the accounting"
+            if handle is not None:
+                handle.close()
+    assert handles, "the reader never reached the approval append"
     state, usage = load_session(record, SESSION, OTHER_TASK), load_accounting(record, SESSION)
     whole = snapshot(record) == before
     kept = state["next_seq"] == 1 and usage["event_count"] == 1 and result.missing == ("record_unreadable",)

@@ -428,8 +428,12 @@ def test_preserving_scrub_and_failed_stage_leave_the_existing_part(monkeypatch, 
         with pytest.raises(OSError):
             _store._replace_bytes(path, b"after", preserve_part=True)
     else:
-        lifecycle._change_session_files([path], [(path, "after")])
-        assert files[str(path)] == b"after"
+        # LEAD NOTE (fu4, one atomic session state): a retained session's scrub now publishes its single
+        # <session>.state.json; the unreadable legacy part beside it must still be left exactly as it was.
+        state = path.with_name("a" * 64 + policy.SESSION_STATE)
+        files[str(state)] = b"before"
+        lifecycle._change_session_files([state], [(state, "after")])
+        assert files[str(state)] == b"after"
     if failed != "normal_stop":
         assert files[str(part)] == b"unreadable existing part"
     assert not (set(opened) & set(files))
