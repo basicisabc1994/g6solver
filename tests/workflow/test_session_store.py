@@ -12,6 +12,10 @@ from g6.harness.workflow.lifecycle import _prune as prune_tasks
 from tests.workflow.kit import PROJECT, TASK
 
 SESSION = "a" * 64
+# LEAD NOTE (w4c fu5 ln3): the expiry warning repair 2 adds for each part it skips as unknown (rulings rows 5/7).
+EXPIRY_UNKNOWN = {"code": "G6_E_WORKFLOW_RECORD_UNREADABLE",
+                  "message": "Part of expiry is unknown; the unreadable part was skipped.",
+                  "next_step": "Check access to the workflow record and retry expiry."}
 
 
 class Index:
@@ -153,6 +157,10 @@ def session_lifetime(monkeypatch):
             return SimpleNamespace(st_mode=stat.S_IFREG)
         def glob(self, pattern):
             return [path]
+        # LEAD NOTE (w4c fu5 ln3): session and run listings moved from glob to iterdir (repair 2); the same
+        # members answer both.
+        def iterdir(self):
+            return [path]
     record = SimpleNamespace(root=Folder(), tasks=lambda: (TASK,))
     monkeypatch.setattr(lc, "_locked", lambda path: nullcontext())
     monkeypatch.setattr(lc, "_session_times", lambda record: {})
@@ -215,6 +223,7 @@ def test_orphan_accounting_expires_if_crash_preceded_first_index(session_lifetim
     orphan = SimpleNamespace(name=SESSION + ".usage.json", stat=lambda: SimpleNamespace(st_mtime=t0.timestamp()),
                              with_name=index.with_name)
     monkeypatch.setattr(record.root, "glob", lambda pattern: [orphan])
+    monkeypatch.setattr(record.root, "iterdir", lambda: [orphan])  # LEAD NOTE (w4c fu5 ln3): the iterdir listing
     # LEAD NOTE (w4c fu5 seamfix): the orphan's presence patch (S1) was dropped; the glob double and the faked
     # _remove decide this node, and no presence probe is reached. Outcome assertions unchanged.
     monkeypatch.setattr(ss, "load_accounting", lambda *args, **kwargs: {"runs": [[TASK, 1]]})
@@ -422,7 +431,10 @@ def test_expire_reads_session_times_once_for_all_indexes(session_lifetime, monke
     for n in range(8):
         assert ss.reserve_sequence(record, f"{n:064x}", TASK) == 0
     monkeypatch.setattr(record.root, "glob", lambda pattern: paths)
-    monkeypatch.setattr(lc, "_expire_chain_files", lambda *args: 0)
+    # LEAD NOTE (w4c fu5 ln3): the same members answer the iterdir listing; the chain-expiry double takes the
+    # new warnings/tasks keywords (repair 2).
+    monkeypatch.setattr(record.root, "iterdir", lambda: paths)
+    monkeypatch.setattr(lc, "_expire_chain_files", lambda *args, **kwargs: 0)
     monkeypatch.setattr(lc, "_drop_export", lambda *args: 0)
     monkeypatch.setattr(lc, "_prune", lambda *args: None)
     monkeypatch.setattr(lc, "receipts", lambda *args: ())
@@ -507,7 +519,13 @@ def test_expiry_snapshot_tracks_whole_run_removal(session_lifetime, monkeypatch,
     times = {SESSION: [old.at], **({"b" * 64: [recent.at]} if retained_run else {})}
     monkeypatch.setattr(lc, "_session_times", lambda record: times)
     monkeypatch.setattr(lc, "_run_files", lambda *args: [run_file])
-    monkeypatch.setattr(lc, "_expire_chain_files", lambda *args: 0)
+    # LEAD NOTE (w4c fu5 ln3): the run listing moved from glob to iterdir and now keeps only RUN_SUFFIX names
+    # (repair 2). The fixture's one folder answers both listings, so its pattern-blind glob had listed the session
+    # file as the run; the iterdir double lists the same session file plus one run name, which run_chain and
+    # _run_files above resolve to run_file as before.
+    listed = [*record.root.iterdir(), SimpleNamespace(name="b" * 32 + policy.RUN_SUFFIX)]
+    monkeypatch.setattr(record.root, "iterdir", lambda: listed)
+    monkeypatch.setattr(lc, "_expire_chain_files", lambda *args, **kwargs: 0)  # LEAD NOTE (w4c fu5 ln3): keywords
     monkeypatch.setattr(lc, "_drop_export", lambda *args: 0)
     monkeypatch.setattr(lc, "_prune", lambda *args: None)
     monkeypatch.setattr(lc, "receipts", lambda *args: ())
@@ -674,7 +692,8 @@ def deletion_disk(monkeypatch):
     monkeypatch.setattr(lc, "write_whole", replace)
     monkeypatch.setattr(lc, "_bound_chains", lambda *args: [])
     monkeypatch.setattr(lc, "_prune", lambda *args: None)
-    monkeypatch.setattr(lc, "_expire_chain_files", lambda *args: 0)
+    # LEAD NOTE (w4c fu5 ln3): expiry now passes warnings= and tasks= to this helper (repair 2).
+    monkeypatch.setattr(lc, "_expire_chain_files", lambda *args, **kwargs: 0)
     # _replace is the existing removal-only rewrite primitive, including when collection is off.
     from g6.harness.workflow import _store
     monkeypatch.setattr(_store, "_replace", replace)
@@ -1022,7 +1041,10 @@ def test_busy_receipts_prevents_expiry_reads_and_removals(deletion_disk, monkeyp
         raise TimeoutError
         yield
     monkeypatch.setattr(d.lc, "_locked", busy)
-    assert d.lc.expire(PROJECT, now=d.now + timedelta(days=400)) == {"status": "nothing", "removed": 0}
+    # LEAD NOTE (w4c fu5 ln3, rulings rows 5/7): the busy receipt lock makes the whole expiry pass unknown; it is
+    # skipped, counted once and warned (repair 2).
+    assert d.lc.expire(PROJECT, now=d.now + timedelta(days=400)) == {
+        "status": "nothing", "removed": 0, "unknown": 1, "warnings": [EXPIRY_UNKNOWN]}
     assert d.files == saved
     assert not any(row[0] == "read" for row in d.log)
 
@@ -1385,7 +1407,9 @@ def test_expiry_initial_file_errors_return_nothing(deletion_disk, monkeypatch, w
     else:
         monkeypatch.setattr(d.root, "is_dir", fail)
     saved = dict(d.files)
-    assert d.lc.expire(PROJECT) == {"status": "nothing", "removed": 0}
+    # LEAD NOTE (w4c fu5 ln3, rulings rows 5/7): the unopenable record (or root) is unknown, not absent; it is
+    # skipped, counted once and warned (repair 2).
+    assert d.lc.expire(PROJECT) == {"status": "nothing", "removed": 0, "unknown": 1, "warnings": [EXPIRY_UNKNOWN]}
     assert d.files == saved and not d.log
 
 

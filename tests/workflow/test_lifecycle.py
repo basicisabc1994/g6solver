@@ -209,6 +209,8 @@ def test_expiry_keeps_session_events_exactly_while_their_run_body_stays(monkeypa
     monkeypatch.setattr(lifecycle._fs_probe, "exists", lambda path: path in files)
     monkeypatch.setattr(lifecycle._fs_probe, "is_dir", lambda path, **kw: path in (root, runs))
     monkeypatch.setattr(Path, "glob", lambda path, pattern: [body] if path == runs else [])
+    # LEAD NOTE (w4c fu5 ln3): the run listing moved from glob to iterdir (repair 2); same predicate.
+    monkeypatch.setattr(Path, "iterdir", lambda path: iter([body] if path == runs else []))
     real_stat = Path.stat
     monkeypatch.setattr(Path, "stat", lambda path, *args, **kw: SimpleNamespace(
                             st_mtime=T0.timestamp(), st_mtime_ns=int(T0.timestamp()) * 1_000_000_000)
