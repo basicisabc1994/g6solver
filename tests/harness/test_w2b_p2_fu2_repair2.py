@@ -18,6 +18,17 @@ from tests._review_w2bp2fu4.test_adversarial import REAL_APPEND, cell_kind, disk
 from tests._review_w2bp2r4.test_adversarial import rig, route  # noqa: F401
 
 
+@pytest.fixture(autouse=True)
+def _isolated_homes(tmp_path, monkeypatch):
+    # Lead note (2026-12-10): each node gets its own G6_HOME, CLAUDE_CONFIG_DIR and
+    # CODEX_HOME, so records written by one node never reach the next (test isolation
+    # only; every assert is unchanged).
+    for name in ("G6_HOME", "CLAUDE_CONFIG_DIR", "CODEX_HOME"):
+        home = tmp_path / ("isolated-" + name.lower())
+        home.mkdir()
+        monkeypatch.setenv(name, str(home))
+
+
 def assert_unrecorded(reply, disk):
     scope = disk.host.observations[-1]
     assert scope.mode_result is None and scope.invoked is None
