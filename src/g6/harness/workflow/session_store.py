@@ -4,11 +4,13 @@ from __future__ import annotations
 
 from contextlib import nullcontext
 from contextvars import ContextVar
+import os
 from pathlib import Path
 
 from g6.core.ledger import canonical
 from g6.core.decoder_limits import json_value
 from g6.core.fs_probe import exists as named_exists
+from g6.core.fs_probe import on_disk
 from g6.harness.workflow import policy
 from g6.harness.workflow._store import RecordUnreadable, _replace, _rewrite_mtime, admit, plain
 from g6.harness.workflow._session_locks import held, session_gate
@@ -41,26 +43,27 @@ def _unique(pairs: list[tuple[str, object]]) -> dict:
 
 
 def session_path(record: ProjectRecord, session_id: str) -> Path:
-    if not accepts("H", session_id):
+    if not isinstance(session_id, str) or not accepts("H", os.path.normcase(session_id)):
         raise SessionRefused("session_invalid")
-    return record.root / policy.SESSIONS / (session_id + policy.SESSION_STATE)
+    return on_disk(record.root / policy.SESSIONS / (session_id + policy.SESSION_STATE))
 
 
 def legacy_paths(path: Path, session: str) -> tuple[Path, Path]:
-    return path.with_name(session + policy.SESSION_SUFFIX), path.with_name(session + policy.SESSION_ACCOUNTING)
+    return (on_disk(path.with_name(session + policy.SESSION_SUFFIX)),
+            on_disk(path.with_name(session + policy.SESSION_ACCOUNTING)))
 
 
 def session_mtime(path: Path) -> int | None:
     """Under the gate, retain the sweep's representative clock: state, legacy index, then usage."""
     try:
-        names = {entry.name for entry in path.parent.iterdir()}
+        names = {os.path.normcase(entry.name) for entry in path.parent.iterdir()}
     except FileNotFoundError:
         return None
     except OSError:
         raise RecordUnreadable("the session clock cannot be read") from None
-    session = path.name.removesuffix(policy.SESSION_STATE)
+    session = path.name[:-len(policy.SESSION_STATE)]
     for candidate in (path, *legacy_paths(path, session)):
-        if candidate.name in names:
+        if os.path.normcase(candidate.name) in names:
             if not plain(candidate):
                 raise RecordUnreadable("the session clock can no longer be read")
             return candidate.stat().st_mtime_ns
@@ -155,9 +158,9 @@ def write_state(path: Path, index: dict, accounting: dict, *, admitted: bool = F
 
 def _load_session(record: ProjectRecord, session_id: str, task: str, *, part: bool = False) -> dict:
     """Read only the index, while holding its lock; absence starts at zero, damage never does."""
-    path = session_path(record, session_id).with_name(session_id + policy.SESSION_SUFFIX)
+    path = on_disk(session_path(record, session_id).with_name(session_id + policy.SESSION_SUFFIX))
     if part:
-        path = path.with_name(path.name + policy.PART)
+        path = on_disk(path.with_name(path.name + policy.PART))
     if not accepts("H", task):
         raise SessionRefused("session_invalid")
     if not plain(path):
@@ -171,7 +174,9 @@ def _load_session(record: ProjectRecord, session_id: str, task: str, *, part: bo
 
 def _check_session(body: object, session_id: str) -> None:
     if (type(body) is not dict or set(body) != _FIELDS or body["schema"] != SESSION_SCHEMA
-            or body["session_id"] != session_id or not accepts("U", body["next_seq"])
+            or not isinstance(body["session_id"], str)
+            or os.path.normcase(body["session_id"]) != os.path.normcase(session_id)
+            or not accepts("U", body["next_seq"])
             or not accepts("H", body["current_task"]) or type(body["closed"]) is not bool):
         raise SessionRefused("session_invalid")
 
@@ -183,9 +188,9 @@ def load_accounting(record: ProjectRecord, session_id: str, *, part: bool = Fals
 
 def _load_accounting(record: ProjectRecord, session_id: str, *, part: bool = False) -> dict:
     """Closed conservative counters and touched identities, read under the writer gate; no event bodies."""
-    path = session_path(record, session_id).with_name(session_id + policy.SESSION_ACCOUNTING)
+    path = on_disk(session_path(record, session_id).with_name(session_id + policy.SESSION_ACCOUNTING))
     if part:
-        path = path.with_name(path.name + policy.PART)
+        path = on_disk(path.with_name(path.name + policy.PART))
     if not plain(path):
         return dict(schema=ACCOUNTING_SCHEMA, session_id=session_id, event_count=0, new_bytes=0, runs=[])
     if path.stat().st_size > 4 * 1024 * 1024:
@@ -198,7 +203,8 @@ def _load_accounting(record: ProjectRecord, session_id: str, *, part: bool = Fal
 def _check_accounting(body: object, session_id: str) -> None:
     """The same closed body is required at decoding and reservation."""
     if (type(body) is not dict or set(body) != {"schema", "session_id", "event_count", "new_bytes", "runs"}
-            or body["schema"] != ACCOUNTING_SCHEMA or body["session_id"] != session_id
+            or body["schema"] != ACCOUNTING_SCHEMA or not isinstance(body["session_id"], str)
+            or os.path.normcase(body["session_id"]) != os.path.normcase(session_id)
             or not accepts("U", body["event_count"]) or not accepts("U", body["new_bytes"])
             or type(body["runs"]) is not list or len(body["runs"]) > 20_000):
         raise SessionRefused("session_invalid")

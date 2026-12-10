@@ -89,20 +89,39 @@ def receipts(project: str) -> tuple[dict, ...]:
 
 
 def _write_receipts(record: ProjectRecord, rows: list[dict]) -> None:
-    write_whole(_receipt_path(record), "".join(json.dumps(row) + "\n" for row in rows))
+    path = _receipt_path(record)
+    try:
+        if _through_link(path, record.root.parent):
+            raise _ReceiptRefused(0)
+        # Observation may read hard links for their ages; it never admits either
+        # the destination or the O_TRUNC temporary name for writing.
+        plain(path)
+        plain(path.with_name(path.name + policy.PART))
+    except (OSError, RecordUnreadable):
+        raise _ReceiptRefused(0) from None
+    write_whole(path, "".join(json.dumps(row) + "\n" for row in rows))
 
 
-def _receipt_lines(record: ProjectRecord) -> tuple[list[dict], bool]:
-    """Writer-only lenient read. A bad line never destroys another deletion's retry."""
+def _receipt_lines(record: ProjectRecord, *, observe_only: bool = False) -> tuple[list[dict], bool]:
+    """Lenient read; expiry may observe a regular hard-linked file, but never authorise a write to it."""
     try:
         path = _receipt_path(record)
-        if not plain(path):
+        if observe_only:
+            if _through_link(path, record.root.parent):
+                raise _RemovalFailed(0)
+            info = _fs_probe.named(path)
+            if info is None:
+                return [], False
+            if (not stat.S_ISREG(info.st_mode)
+                    or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+                raise _RemovalFailed(0)
+        elif not plain(path):
             return [], False
         lines = path.read_bytes().split(b"\n")
     except OSError:
-        raise _RemovalFailed(0) from None
+        raise _ReceiptRefused(0) from None
     except RecordUnreadable:
-        raise _RemovalFailed(0) from None
+        raise _ReceiptRefused(0) from None
     rows, dropped = [], False
     for line in lines:
         if not line.strip():
@@ -149,6 +168,10 @@ class _RemovalFailed(OSError):
         super().__init__("removal unfinished")
 
 
+class _ReceiptRefused(_RemovalFailed):
+    """A receipt name or read was refused before its bytes could be changed."""
+
+
 def _remove(paths) -> int:
     """Remove files (and folders, whole); the number of record files removed, sidecars not counted."""
     removed = 0
@@ -156,7 +179,7 @@ def _remove(paths) -> int:
         for path in paths:
             if not _fs_probe.exists(path):
                 continue
-            counted = not path.name.endswith(policy.SIDECARS)
+            counted = not os.path.normcase(path.name).endswith(policy.SIDECARS)
             info = path.lstat()
             linked = stat.S_ISLNK(info.st_mode) or bool(
                 getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT)
@@ -226,8 +249,10 @@ def _drop_export(record: ProjectRecord, now: datetime | None = None, *, written_
     if written_before is not None and not _through_link(path, record.root):
         try:
             body = _decode_json(path.read_text(encoding="utf-8"))
-            unnamed = (scope == "task" and all(task["task"] != ident for task in body["tasks"]) or
-                       scope == "run" and all(run["run"] != ident for task in body["tasks"] for run in task["runs"]))
+            unnamed = (scope == "task" and all(os.path.normcase(task["task"]) != os.path.normcase(ident)
+                                               for task in body["tasks"]) or
+                       scope == "run" and all(os.path.normcase(run["run"]) != os.path.normcase(ident)
+                                              for task in body["tasks"] for run in task["runs"]))
             if unnamed and _age_days(body["written_at"], written_before) < 0:
                 return 0
         except (OSError, ValueError, KeyError, TypeError, RecursionError, MemoryError):
@@ -250,7 +275,7 @@ def _drop_export(record: ProjectRecord, now: datetime | None = None, *, written_
 
 
 def _run_files(record: ProjectRecord, task: str, run: str) -> tuple[Path, ...]:
-    return record.run_chain(task, run).files()
+    return tuple(_fs_probe.on_disk(path) for path in record.run_chain(task, run).files())
 
 
 def _decision_chains(record: ProjectRecord) -> list[Chain]:
@@ -280,7 +305,9 @@ def _unbound(scope: str, ident: str) -> Callable[[list[dict]], list[dict]]:
     """The entries not bound to that run or task: an entry is bound when its body names it, or when it closes an
     entry that is (a feedback invitation's close goes with the invitation)."""
     def kept(entries: list[dict]) -> list[dict]:
-        gone = {e["id"] for e in entries if isinstance(e["body"], dict) and e["body"].get(scope) == ident}
+        gone = {e["id"] for e in entries if isinstance(e["body"], dict)
+                and isinstance(e["body"].get(scope), str)
+                and os.path.normcase(e["body"][scope]) == os.path.normcase(ident)}
         gone |= {e["id"] for e in entries if isinstance(e["body"], dict) and e["body"].get("invitation") in gone}
         return [e for e in entries if e["id"] not in gone]
     return kept
@@ -370,8 +397,8 @@ def _session_times(record: ProjectRecord) -> dict[str, list[str]]:
     for event in record.events():
         session = _typed_session(event)
         if session:
-            times.setdefault(session, []).append(event.at)
-            times.tasks.setdefault(session, set()).add(event.task)
+            times.setdefault(os.path.normcase(session), []).append(event.at)
+            times.tasks.setdefault(os.path.normcase(session), set()).add(event.task)
     return times
 
 
@@ -399,8 +426,18 @@ def _session_paths(record: ProjectRecord) -> list[tuple[str, Path]]:
                   else policy.SESSION_SUFFIX)
         session = name[:-len(suffix)]
         if _HEX64.fullmatch(os.path.normcase(session)):
-            found.setdefault(session, path)
-    return sorted(found.items())
+            found.setdefault(os.path.normcase(session), (session, path))
+    return sorted(found.values())
+
+
+def _check_session_names(record: ProjectRecord) -> None:
+    """Unknown metadata cannot authorise any removal, including removal of the session's run."""
+    for _, path in _session_paths(record):
+        try:
+            if not _fs_probe.exists(path):
+                raise RecordUnreadable("a listed session name can no longer be stated")
+        except OSError:
+            raise RecordUnreadable("a session name cannot be stated") from None
 
 
 def _session_files(index: Path, session: str) -> list[Path]:
@@ -409,7 +446,7 @@ def _session_files(index: Path, session: str) -> list[Path]:
     # Remove obsolete representations first. If a Windows reader blocks them, keep the authority;
     # deleting it first could make a leftover legacy pair look like a session from before migration.
     return [candidate for path in (*legacy_paths(index, session), index)
-            for candidate in (path, path.with_name(path.name + policy.PART))]
+            for candidate in (path, _fs_probe.on_disk(path.with_name(path.name + policy.PART)))]
 
 
 def _change_session_files(paths: list[Path], replacements: list[tuple[Path, str]] | None = None,
@@ -429,9 +466,9 @@ def _change_session_files(paths: list[Path], replacements: list[tuple[Path, str]
                 _replace(path, text)
             finally:
                 _rewrite_mtime.reset(token)
-            session = path.name.removesuffix(policy.SESSION_STATE)
+            session = path.name[:-len(policy.SESSION_STATE)]
             removed += _discard_legacy(path, session, strict=True)
-        return removed + _remove([path for path in paths if path.name.endswith(policy.PART)])
+        return removed + _remove([path for path in paths if os.path.normcase(path.name).endswith(policy.PART)])
     except OSError as failure:
         failure.removed = removed + getattr(failure, "removed", 0)
         raise
@@ -449,7 +486,7 @@ def _read_session_files(record: ProjectRecord, session: str, index: Path) -> lis
         return []  # Damage to the authority cannot make obsolete legacy bytes authoritative.
     for suffix, loader in ((policy.SESSION_SUFFIX, _load_session), (policy.SESSION_ACCOUNTING, _load_accounting)):
         for part in (False, True):
-            path = index.with_name(session + suffix + (policy.PART if part else ""))
+            path = _fs_probe.on_disk(index.with_name(session + suffix + (policy.PART if part else "")))
             try:
                 if not plain(path):
                     continue
@@ -465,16 +502,17 @@ def _read_session_files(record: ProjectRecord, session: str, index: Path) -> lis
 def _names_scope(body: dict, scope: str, ident: str) -> bool:
     if "index" in body:
         return _names_scope(body["index"], scope, ident) or _names_scope(body["accounting"], scope, ident)
-    return (scope == "task" and body.get("current_task") == ident or any(
-        pair[0] == ident if scope == "task" else pair[1] == int(ident, 16) for pair in body.get("runs", [])))
+    return (scope == "task" and os.path.normcase(body.get("current_task", "")) == os.path.normcase(ident) or any(
+        os.path.normcase(pair[0]) == os.path.normcase(ident) if scope == "task" else pair[1] == int(ident, 16)
+        for pair in body.get("runs", [])))
 
 
 def _session_holds(record: ProjectRecord, scope: str, ident: str) -> bool:
     """Only readable session files naming the scope admit a session-only retry."""
     for session, path in _session_paths(record):
-        index = path.with_name(session + policy.SESSION_STATE)
+        index = _fs_probe.on_disk(path.with_name(session + policy.SESSION_STATE))
         try:
-            gate = path.with_name(session + policy.SESSION_WRITER)
+            gate = _fs_probe.on_disk(path.with_name(session + policy.SESSION_WRITER))
             with _locked(gate), held(gate), _locked(index), held(index):
                 if any(_names_scope(body, scope, ident) for _, body in _read_session_files(record, session, index)):
                     return True
@@ -500,7 +538,7 @@ def _check_session_deletion(record: ProjectRecord, scope: str, ident: str, *, se
     if scope == "project":
         return  # Whole-project removal needs no session decoding.
     for session, path in sessions:
-        index = path.with_name(session + policy.SESSION_STATE)
+        index = _fs_probe.on_disk(path.with_name(session + policy.SESSION_STATE))
         try:
             if _read_state(index, session, preserve_io_errors=True) is None and path == index:
                 raise RecordUnreadable("a listed session state can no longer be read")
@@ -508,7 +546,7 @@ def _check_session_deletion(record: ProjectRecord, scope: str, ident: str, *, se
         except (OSError, RecordUnreadable, ValueError, TypeError, RecursionError, MemoryError):
             pass
         # Recheck damage under the gate. A busy but readable unrelated session is not a blocker.
-        gate = path.with_name(session + policy.SESSION_WRITER)
+        gate = _fs_probe.on_disk(path.with_name(session + policy.SESSION_WRITER))
         with _locked(gate), held(gate), _locked(index), held(index):
             try:
                 if _read_state(index, session, preserve_io_errors=True) is None and path == index:
@@ -537,11 +575,11 @@ def _delete_sessions(record: ProjectRecord, scope: str, ident: str) -> int:
             raise _RemovalFailed(removed) from None
         for session, path in sessions:
             named = False
-            index = path.with_name(session + policy.SESSION_STATE)
+            index = _fs_probe.on_disk(path.with_name(session + policy.SESSION_STATE))
             paths = _session_files(index, session)
             acquired = False
             try:
-                gate = path.with_name(session + policy.SESSION_WRITER)
+                gate = _fs_probe.on_disk(path.with_name(session + policy.SESSION_WRITER))
                 with _locked(gate), held(gate), _locked(index), held(index):
                     acquired = True
                     if scope == "project":
@@ -563,11 +601,12 @@ def _delete_sessions(record: ProjectRecord, scope: str, ident: str) -> int:
                         continue
                     affected = named = True
                     authority = [(p, body) for p, body in readable if "index" in body]
-                    committed = authority or [(p, body) for p, body in readable if not p.name.endswith(policy.PART)]
-                    parts = [p for p, body in readable if p.name.endswith(policy.PART)
+                    committed = authority or [(p, body) for p, body in readable
+                                              if not os.path.normcase(p.name).endswith(policy.PART)]
+                    parts = [p for p, body in readable if os.path.normcase(p.name).endswith(policy.PART)
                              and _names_scope(body, scope, ident)]
                     if committed and not any(_names_scope(body, scope, ident) for _, body in committed):
-                        if authority and any(not p.name.endswith(policy.PART) and "index" not in body
+                        if authority and any(not os.path.normcase(p.name).endswith(policy.PART) and "index" not in body
                                              and _names_scope(body, scope, ident) for p, body in readable):
                             from g6.harness.workflow.session_store import _discard_legacy
 
@@ -580,11 +619,13 @@ def _delete_sessions(record: ProjectRecord, scope: str, ident: str) -> int:
                         # Already-published state remains the retry target if an obsolete peer is busy.
                         removed += _discard_legacy(index, session, strict=True)
                     # Unreadable/unrelated legacy parts are not deletion authority and remain untouched.
-                    paths = [p for p in paths if not p.name.endswith(policy.PART)
-                             or p.name == index.name + policy.PART or any(str(p) == str(part) for part in parts)]
+                    paths = [p for p in paths if not os.path.normcase(p.name).endswith(policy.PART)
+                             or os.path.normcase(p.name) == os.path.normcase(index.name + policy.PART)
+                             or p in parts]
                     staying = sorted({tuple(pair) for _, body in (authority or readable)
                                       for pair in body.get("accounting", body).get("runs", [])
-                                      if not (pair[0] == ident if scope == "task" else pair[1] == int(ident, 16))})
+                                      if not (os.path.normcase(pair[0]) == os.path.normcase(ident)
+                                              if scope == "task" else pair[1] == int(ident, 16))})
                     tasks = sorted({pair[0] for pair in staying})
                     # Only a session with no remaining task needs the project-wide retained-event scan.
                     if not tasks:
@@ -597,18 +638,19 @@ def _delete_sessions(record: ProjectRecord, scope: str, ident: str) -> int:
                         if retained is None:
                             failed = unreadable_scan = True
                             continue
-                        tasks = sorted(getattr(retained, "tasks", {}).get(session, set()))
+                        tasks = sorted(getattr(retained, "tasks", {}).get(os.path.normcase(session), set()))
                         if scope == "task":
-                            tasks = [task for task in tasks if task != ident]
-                    if not tasks and (retained is None or session not in retained):
+                            tasks = [task for task in tasks if os.path.normcase(task) != os.path.normcase(ident)]
+                    if not tasks and (retained is None or os.path.normcase(session) not in retained):
                         removed += _change_session_files(paths)
                         continue
                     from g6.harness.workflow.session_store import STATE_SCHEMA, load_pair
 
                     state, usage = load_pair(record, session, "0" * 64, cleanup=False)
                     runs = [pair for pair in usage["runs"] if not (
-                        pair[0] == ident if scope == "task" else pair[1] == int(ident, 16))]
-                    if scope == "task" and state["current_task"] == ident:
+                        os.path.normcase(pair[0]) == os.path.normcase(ident)
+                        if scope == "task" else pair[1] == int(ident, 16))]
+                    if scope == "task" and os.path.normcase(state["current_task"]) == os.path.normcase(ident):
                         if not tasks:
                             raise _RemovalFailed(0)
                         state = {**state, "current_task": tasks[0]}
@@ -646,15 +688,15 @@ def _expire_sessions(record: ProjectRecord, moment: datetime, before: dict[str, 
     removed = 0
     for session, path in _session_paths(record):
         try:
-            index = path.with_name(session + policy.SESSION_STATE)
-            gate = path.with_name(session + policy.SESSION_WRITER)
+            index = _fs_probe.on_disk(path.with_name(session + policy.SESSION_STATE))
+            gate = _fs_probe.on_disk(path.with_name(session + policy.SESSION_WRITER))
             with _locked(gate), held(gate), _locked(index), held(index):
                 index_time = datetime.fromtimestamp(path.stat().st_mtime, UTC)
-                if index_time >= snapshot_at or session in retained:
+                if index_time >= snapshot_at or os.path.normcase(session) in retained:
                     continue
                 if (moment - index_time).total_seconds() < policy.RETENTION_DAYS["sessions"] * 86400:
                     continue
-                times = (before or {}).get(session, [])
+                times = (before or {}).get(os.path.normcase(session), [])
                 newest = (max(datetime.strptime(at, TIME_FORMAT).replace(tzinfo=UTC) for at in times)
                           if times else index_time)
                 if (moment - newest).total_seconds() > policy.RETENTION_DAYS["sessions"] * 86400:
@@ -690,8 +732,8 @@ def _delete(project: str, *, scope: str, ident: str = "", by: str, now: datetime
     if not isinstance(by, str) or not by.strip():
         return {"status": "refused", "removed": 0, "why": "a deletion names who asked for it"}
     if not (scope == "project" and ident in ("", project)
-            or scope == "task" and isinstance(ident, str) and _HEX64.fullmatch(ident)
-            or scope == "run" and isinstance(ident, str) and _HEX32.fullmatch(ident)):
+            or scope == "task" and isinstance(ident, str) and _HEX64.fullmatch(os.path.normcase(ident))
+            or scope == "run" and isinstance(ident, str) and _HEX32.fullmatch(os.path.normcase(ident))):
         return {"status": "refused", "removed": 0,
                 "why": "a deletion names a run, a task of this project, or the project"}
     results = []
@@ -754,8 +796,8 @@ def _delete_one(project: str, *, scope: str, ident: str = "", by: str, now: date
         return refused("a deletion names who asked for it")
     if scope == "project" and ident in ("", project):
         ident = project
-    elif not (scope == "task" and isinstance(ident, str) and _HEX64.fullmatch(ident)
-              or scope == "run" and isinstance(ident, str) and _HEX32.fullmatch(ident)):
+    elif not (scope == "task" and isinstance(ident, str) and _HEX64.fullmatch(os.path.normcase(ident))
+              or scope == "run" and isinstance(ident, str) and _HEX32.fullmatch(os.path.normcase(ident))):
         return refused("a deletion names a run, a task of this project, or the project")
     record, moment = ProjectRecord(project), _now(now)
     if not _fs_probe.is_dir(record.root) and scope != "project":
@@ -786,7 +828,13 @@ def _delete_locked(record: ProjectRecord, *, scope: str, ident: str, moment: dat
                 "why": f"Removed {removed} record files or bound entries; {remaining} remain unfinished. "
                        + ("Part of the record cannot be read. " if isinstance(failure, RecordUnreadable) else
                           "A file may be open elsewhere. ") + "Ask again to finish the deletion.",
-                **({"code": failure.code} if isinstance(failure, RecordUnreadable) else {})}
+                **({"code": failure.code} if isinstance(failure, RecordUnreadable) else {}),
+                **({"warnings": [{"code": RecordUnreadable.code,
+                                  "message": "The receipts file was refused; its bytes were kept.",
+                                  "next_step": "Check access to the workflow record and retry deletion.",
+                                  "part": {"name": "receipts file", "root": "workflow record",
+                                           "path": policy.RECEIPTS}}]}
+                   if isinstance(failure, _ReceiptRefused) else {})}
 
     def completed(receipt: dict) -> dict:
         return {"status": "deleted", "removed": removed, "receipt": receipt, "kept": _kept(scope),
@@ -794,6 +842,22 @@ def _delete_locked(record: ProjectRecord, *, scope: str, ident: str, moment: dat
 
     try:
         # Admission and every step, including failure accounting, share this single hold.
+        try:
+            _check_session_names(record)
+        except RecordUnreadable as bad:
+            remaining = "session files because a session part cannot be checked, and the receipt"
+            return incomplete(bad)
+        if scope == "task":
+            try:
+                ident = _fs_probe.on_disk(record.root / "tasks" / ident).name
+            except OSError:
+                raise RecordUnreadable("the task directory cannot be read") from None
+        elif scope == "run":
+            for task in _safe_tasks(record):
+                path = record.run_chain(task, ident).path
+                if _fs_probe.exists(path):
+                    ident = path.name[:-len(policy.RUN_SUFFIX)]
+                    break
         if scope == "project":
             targets = [p for p in record.root.iterdir() if p.name not in (policy.RECEIPTS, policy.SESSIONS)
                        and not (_fs_probe.is_file(p) and p.name.endswith(policy.LOCK))]
@@ -884,6 +948,8 @@ def expire(project: str, *, now: datetime | None = None) -> dict:
 
 
 def _expiry_warning(warnings: list[dict], part: str, path: str) -> None:
+    if any(warning["part"] == {"name": part, "root": "workflow record", "path": path} for warning in warnings):
+        return
     warnings.append({"code": RecordUnreadable.code,
                      "message": "Part of expiry is unknown; the unreadable part was skipped.",
                      "next_step": "Check access to the workflow record and retry expiry.",
@@ -925,6 +991,11 @@ def _expire_one(project: str, *, now: datetime | None = None) -> dict:
         if _receipt_lock_unopenable(record):
             raise OSError
         with _locked(_receipt_path(record)):
+            try:
+                _check_session_names(record)
+            except (OSError, RecordUnreadable):
+                _expiry_warning(warnings, "sessions dir", policy.SESSIONS)
+                return result()
             snapshot_at = _now(None)
             try:
                 session_times = _session_times(record)
@@ -955,11 +1026,12 @@ def _expire_one(project: str, *, now: datetime | None = None) -> dict:
                             if old([e.at for e in events], "events"):
                                 paths = _run_files(record, task, run)
                                 attempt("run file", f"tasks/{task}/runs/{run_file.name}",
-                                        _remove, [p for p in paths if p.name != chain.path.name + policy.LOCK])
+                                        _remove, [p for p in paths if os.path.normcase(p.name)
+                                                  != os.path.normcase(chain.path.name + policy.LOCK)])
                                 # A sidecar failure must not keep references to a run whose body is gone.
                                 if not _fs_probe.exists(paths[0]):
                                     for event in events:
-                                        session = _typed_session(event)
+                                        session = os.path.normcase(_typed_session(event))
                                         if session in retained and event.at in retained[session]:
                                             retained[session].remove(event.at)
                                             if not retained[session]:
@@ -975,7 +1047,8 @@ def _expire_one(project: str, *, now: datetime | None = None) -> dict:
                         notes = [Event.from_body(e["body"]) for e in chain._ledger()[0].entries()]
                         if old([e.at for e in notes], "annotations"):
                             attempt("annotations file", f"tasks/{task}/{policy.ANNOTATIONS}",
-                                    _remove, [p for p in chain.files() if p.name != chain.path.name + policy.LOCK])
+                                    _remove, [p for p in chain.files() if os.path.normcase(p.name)
+                                              != os.path.normcase(chain.path.name + policy.LOCK)])
                 except Exception:
                     _expiry_warning(warnings, "annotations file", f"tasks/{task}/{policy.ANNOTATIONS}")
             for name, kind in ((policy.DECISIONS, "decisions"), (policy.FEEDBACK, "feedback")):
@@ -990,14 +1063,13 @@ def _expire_one(project: str, *, now: datetime | None = None) -> dict:
                     (retained if session_times is not None else None, snapshot_at))
             reply = result()
             try:
-                rows, dropped = _receipt_lines(record)
+                rows, dropped = _receipt_lines(record, observe_only=True)
                 kept = [row for row in rows if _age_days(row["at"], moment) <= policy.RETENTION_DAYS["receipts"]]
                 if dropped or len(kept) != len(rows):
                     _write_receipts(record, kept)
             except _RemovalFailed:
-                # A refused receipt read needs no warning until expiry has work to receipt.
-                if removed:
-                    _expiry_warning(warnings, "receipts file", policy.RECEIPTS)
+                # Unread bytes cannot establish that no receipt is due.
+                _expiry_warning(warnings, "receipts file", policy.RECEIPTS)
             except Exception:
                 _expiry_warning(warnings, "receipts file", policy.RECEIPTS)
             if removed:
@@ -1134,9 +1206,10 @@ def _deletion(record: ProjectRecord, row: dict, events: dict[str, Event], moment
         raise ValueError(f"it needs the name of who asked (at most {MAX_NAME} characters)")
     def held(scope: str) -> bool:     # a run's or task's files, or an entry bound to it in another file
         pattern = _HEX32 if scope == "run" else _HEX64
-        if not isinstance(ident, str) or not pattern.fullmatch(ident):
+        if not isinstance(ident, str) or not pattern.fullmatch(os.path.normcase(ident)):
             return False
-        if ((any(e.run == ident for e in events.values()) if scope == "run" else ident in _safe_tasks(record))
+        if ((any(os.path.normcase(e.run) == os.path.normcase(ident) for e in events.values()) if scope == "run" else
+             os.path.normcase(ident) in {os.path.normcase(t) for t in _safe_tasks(record)})
                 or _session_holds(record, scope, ident) or _unfinished(record, scope, ident)):
             return True
         try:

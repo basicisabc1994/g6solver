@@ -26,6 +26,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from g6.core import fs_probe as _fs_probe
 from g6.core.cloud_consent import repository_source, sha256
 from g6.core.ledger import LedgerError, canonical, digest
 from g6.core.storage import contained, plain_file, state_path
@@ -319,14 +320,14 @@ class ProjectRecord:
 
     # -- where things are ---------------------------------------------------------------------------------------
     def _task_dir(self, task: str):
-        if not isinstance(task, str) or not _HEX64.match(task):
+        if not isinstance(task, str) or not _HEX64.match(os.path.normcase(task)):
             raise EventRefused("a task id is the SHA-256 question_store.task_identity gives")
-        return self.root / "tasks" / task
+        return _fs_probe.on_disk(self.root / "tasks" / task)
 
     def run_chain(self, task: str, run: str) -> Chain:
-        if not isinstance(run, str) or not _HEX32.match(run):
+        if not isinstance(run, str) or not _HEX32.match(os.path.normcase(run)):
             raise EventRefused("a run id is the one start_run gave")
-        return Chain(self._task_dir(task) / "runs" / (run + policy.RUN_SUFFIX),
+        return Chain(_fs_probe.on_disk(self._task_dir(task) / "runs" / (run + policy.RUN_SUFFIX)),
                      lambda kind, ident, body, seen: self._rules(kind, ident, body, seen, task, run))
 
     def annotation_chain(self, task: str) -> Chain:
@@ -340,10 +341,11 @@ class ProjectRecord:
             event = Event.from_body(body)
         except EventRefused as refused:
             return [str(refused)]
-        if (event.project, event.task, event.kind, event.event_id) != (self.project, task, kind, ident):
+        if (event.project, os.path.normcase(event.task), event.kind, event.event_id) != (
+                self.project, os.path.normcase(task), kind, ident):
             return ["an entry bound to another project or task, or filed under another id: refused"]
         if run:
-            if event.run != run:
+            if os.path.normcase(event.run) != os.path.normcase(run):
                 return ["an entry bound to another run: refused"]
             if (kind == RUN_STARTED) != (not seen):
                 return ["a run's file begins with its one run_started entry"]
@@ -353,7 +355,8 @@ class ProjectRecord:
 
     def tasks(self) -> tuple[str, ...]:
         folder = self.root / "tasks"
-        return tuple(sorted(p.name for p in _directory_entries(folder) if _HEX64.match(p.name)))
+        return tuple(sorted({os.path.normcase(p.name): p.name for p in _directory_entries(folder)
+                             if _HEX64.match(os.path.normcase(p.name))}.values()))
 
     def _run_ids(self, task: str, *, paths: tuple[Path, ...] | None = None) -> list[str]:
         folder = self._task_dir(task) / "runs"
@@ -365,10 +368,10 @@ class ProjectRecord:
             if normal.endswith(policy.SIDECARS):
                 continue
             name = path.name[:-len(policy.RUN_SUFFIX)]
-            if not normal.endswith(policy.RUN_SUFFIX) or not _HEX32.match(name) or not plain(path):
+            if not normal.endswith(policy.RUN_SUFFIX) or not _HEX32.match(os.path.normcase(name)) or not plain(path):
                 raise RecordUnreadable("a run's place holds something that is not a run's file")
             found.append(name)
-        return found
+        return list({os.path.normcase(name): name for name in found}.values())
 
     # -- reading ------------------------------------------------------------------------------------------------
     def _read(self, chain: Chain) -> tuple[Event, ...]:
@@ -384,11 +387,12 @@ class ProjectRecord:
         """Recorded run events, by run (oldest first) and then in the order written."""
         if approval_task is not None:
             return tuple(event for event in self._approval_scan(task=approval_task)
-                         if (task is None or event.task == task) and (run is None or event.run == run))
+                         if (task is None or os.path.normcase(event.task) == os.path.normcase(task))
+                         and (run is None or os.path.normcase(event.run) == os.path.normcase(run)))
         found: list[Event] = []
         for one in (task,) if task is not None else self.tasks():
             for name in self.runs(one):
-                if run is None or name == run:
+                if run is None or os.path.normcase(name) == os.path.normcase(run):
                     found.extend(self._read(self.run_chain(one, name)))
         return tuple(found)
 
@@ -470,9 +474,11 @@ class ProjectRecord:
         try:
             self._task_dir(task)  # Validate the required task before scanning.
             tasks = listing(self.root / "tasks")
-            names = {path.name for path in tasks if _HEX64.match(path.name)} | {task}
+            names = {os.path.normcase(path.name): path.name for path in tasks
+                     if _HEX64.match(os.path.normcase(path.name))}
+            names.setdefault(os.path.normcase(task), task)
             found = []
-            for name in sorted(names):
+            for name in sorted(names.values()):
                 folder = self._task_dir(name)
                 listing(folder)
                 paths = listing(folder / "runs")

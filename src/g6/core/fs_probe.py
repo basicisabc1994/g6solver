@@ -9,6 +9,18 @@ from __future__ import annotations
 import errno
 import os
 import stat
+from pathlib import Path
+
+
+def on_disk(path: Path) -> Path:
+    """Use the listed spelling of a Windows name, without resolving links or inventing absence."""
+    if os.name != "nt":
+        return path
+    try:
+        return next((entry for entry in path.parent.iterdir()
+                     if os.path.normcase(entry.name) == os.path.normcase(path.name)), path)
+    except (FileNotFoundError, NotADirectoryError):
+        return path
 
 
 def named(path: str | os.PathLike[str]) -> os.stat_result | None:

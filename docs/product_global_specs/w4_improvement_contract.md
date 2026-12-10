@@ -244,9 +244,13 @@ explicit directory listing; a listing failure cannot establish an empty inventor
 
 Expiry is best effort: `unknown` counts skipped parts and `warnings` gives fixed
 diagnostics. It continues with independently readable sessions, decisions, feedback
-and exports. A bad decisions/feedback file does not stop later files. Export and
+and exports. An unknown session-name metadata probe prevents all removals in that pass.
+A bad decisions/feedback file does not stop later files. Export and
 correction keep their own result; expiry warnings are reported as housekeeping.
 An unstatable corrections file remains incomplete and is never overwritten.
+Expiry and deletion refuse non-plain receipt destinations and temporary names before
+writing, keep their bytes, and name the receipts part in a fixed warning. A readable
+receipt with no due rows and no other expiry work remains an exactly quiet no-op.
 
 A named store link with an explicitly absent target stops improvement as unknown,
 with `G6_E_IMPROVEMENT_STORE_LINK_BROKEN` and a recovery step, while still recording
