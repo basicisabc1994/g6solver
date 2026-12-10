@@ -213,7 +213,8 @@ setup.statusline(parser.parse_args(['--statusline']), lambda _: 'no', print)
             setup.statusline(args(['--statusline']), lambda _: 'no', said_old.append)
         assert entered and snapshots
         assert 'G6_E_STATUSLINE_DIRECTORY_CHANGED' in ' '.join(said_old), said_old
-        assert 'unknown' in ' '.join(said_old), said_old
+        # LEAD NOTE 2026-12-10 (wimp A fu2 r1, F4): the refusal names its cause; "G6 stopped writing" replaces "unknown".
+        assert 'G6 stopped writing' in ' '.join(said_old), said_old
         assert tree(moved) == snapshots[0][0]
         assert tree(target.parent) == snapshots[0][1]
         child = subprocess.run([sys.executable, '-c', child_code], env={**os.environ,

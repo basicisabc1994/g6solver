@@ -352,7 +352,8 @@ def exercise_mutation(monkeypatch, tmp_path, operation, boundary, occurrence, ed
         return
     assert before, "mutation boundary was not exercised"
     assert "G6_E_STATUSLINE_DIRECTORY_CHANGED" in " ".join(said), said
-    assert "unknown" in " ".join(said), said
+    # LEAD NOTE 2026-12-10 (wimp A fu2 r1, F4): the refusal names its cause; "G6 stopped writing" replaces "unknown".
+    assert "G6 stopped writing" in " ".join(said), said
     assert not calls_after_swap, calls_after_swap
     assert snapshot(target.parent if mode == "identity" else held) == before[0][0]
     assert snapshot(replacement if mode == "identity" else target.parent) == before[0][1]
@@ -441,7 +442,8 @@ def test_aborted_old_install_cannot_own_replacement(monkeypatch, tmp_path):
         setup.statusline(args("--statusline"), lambda _: "no", said.append)
     assert snapshots
     assert "G6_E_STATUSLINE_DIRECTORY_CHANGED" in " ".join(said), said
-    assert "unknown" in " ".join(said), said
+    # LEAD NOTE 2026-12-10 (wimp A fu2 r1, F4): the refusal names its cause; "G6 stopped writing" replaces "unknown".
+    assert "G6 stopped writing" in " ".join(said), said
     assert snapshot(held) == snapshots[0][0]
     assert snapshot(target.parent) == snapshots[0][1]
     # A fresh operation identifies and locks the replacement independently.
