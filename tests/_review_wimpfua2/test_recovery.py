@@ -190,6 +190,38 @@ parser = argparse.ArgumentParser()
 setup.add_arguments(parser)
 setup.statusline(parser.parse_args(['--statusline']), lambda _: 'no', print)
 '''
+    if ordinary is not None:
+        # LEAD NOTE 2026-12-10 (wimp A r3c): item 4 aborts at begin; the replacement installs after the abort.
+        moved = tmp_path / 'old-directory'
+        def tree(folder):
+            return {p.relative_to(folder).as_posix(): p.read_bytes() for p in folder.rglob('*') if p.is_file()}
+        snapshots = []
+
+        def replaced_before_begin(path, **fields):
+            if not entered:
+                entered.append(True)
+                path.parent.rename(moved)
+                path.parent.mkdir()
+                (moved / 'settings.json').rename(path)
+                snapshots.append((tree(moved), tree(path.parent)))
+            return ordinary(path, **fields)
+        said_old = []
+        with monkeypatch.context() as patch:
+            patch.setattr(setup, '_statusline_begin', replaced_before_begin)
+            setup.statusline(args(['--statusline']), lambda _: 'no', said_old.append)
+        assert entered and snapshots
+        assert 'G6_E_STATUSLINE_DIRECTORY_CHANGED' in ' '.join(said_old), said_old
+        assert 'unknown' in ' '.join(said_old), said_old
+        assert tree(moved) == snapshots[0][0]
+        assert tree(target.parent) == snapshots[0][1]
+        child = subprocess.run([sys.executable, '-c', child_code], env={**os.environ,
+            'REVIEW_NEW_SETTINGS': json.dumps(newer)}, capture_output=True, text=True, timeout=15)
+        assert child.returncode == 0 and 'now wraps' in child.stdout, child.stdout + child.stderr
+        said = []
+        assert setup.remove_statusline(said.append) == 0, said
+        assert json.loads(target.read_bytes()) == newer
+        return
+
     def replaced_directory(path, **fields):
         if not entered:
             entered.append(True)
