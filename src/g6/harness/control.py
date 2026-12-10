@@ -71,7 +71,7 @@ _HELD: ContextVar[Path | None] = ContextVar("g6_control_held", default=None)
 @contextmanager
 def held(session):
     """Mark the session lock already acquired by the caller; never acquire it here."""
-    token = _HELD.set(Path(session))
+    token = _HELD.set(Path(session).resolve())
     try:
         yield
     finally:
@@ -81,7 +81,7 @@ def held(session):
 def _store(session, payload, *, name=STATE) -> bool:
     """The only production writer of Stop state, including exact-byte rollback."""
     session = Path(session)
-    if _HELD.get() != session:
+    if _HELD.get() != session.resolve():
         raise RuntimeError("Stop state write requires the session lock")
     if payload is None:
         (session / name).unlink(missing_ok=True)
@@ -323,7 +323,7 @@ def stopping(session, said: str):
     """A Stop step: its session folder and the agent's closing words, for the review this step runs."""
     # Python observers also use this context directly. Give those callers the
     # same real lock as advance; an already locked Stop must never acquire twice.
-    if _HELD.get() != Path(session):
+    if _HELD.get() != Path(session).resolve():
         from g6.harness.completion_loop import _held
 
         Path(session).mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -859,6 +859,8 @@ def _recovery_failure(session: Path, *, error, owned=False) -> str:
     if current == StopState.CLEANUP_OWED and state.get("decision_event"):
         # T17 cannot revoke a committed decision, even when its cleanup fails.
         state["cleanup_error"] = code
+        if code == RECOVERY_REFUSED:
+            state["status"] = RECOVERY_REFUSED
     else:
         state["status"] = RECOVERY_REFUSED if code == RECOVERY_REFUSED else RECOVERY_UNKNOWN
         if code == RECOVERY_REFUSED:
@@ -871,8 +873,6 @@ def _recovery_failure(session: Path, *, error, owned=False) -> str:
 
 def _recovery_code(session: Path, error, *, review=False, owned=False) -> str:
     """Apply the table, persisting only recovery I/O and definitive evidence."""
-    from g6.harness.question_transport import RecoveryAttemptFailed
-
     stop = _STOP.get()
     if not review and stop is not None and stop[0] == Path(session):
         stop[2]["stop_error"] = True  # Do not expire/publish a failed step's pending decision.
@@ -880,7 +880,7 @@ def _recovery_code(session: Path, error, *, review=False, owned=False) -> str:
     if isinstance(error, StopStateUnreadable):
         return _unreadable_stop_state(Path(session))
     if code in (RECOVERY_UNKNOWN, RECOVERY_REFUSED):
-        return _recovery_failure(Path(session), error=error, owned=owned or isinstance(error, RecoveryAttemptFailed))
+        return _recovery_failure(Path(session), error=error, owned=owned)
     return code
 
 
@@ -918,16 +918,19 @@ def _stop_note(code: str) -> str:
 def _post_spend_error(session: Path, error, *, committed_state=None) -> str:
     """Record pending bookkeeping without changing the committed status or spend."""
     code = _stop_error(error, committed=True)
-    if _HELD.get() != Path(session):
-        return code  # Direct dispatch/late callers retain qt evidence, never Stop state.
+    if _HELD.get() != Path(session).resolve():
+        return _stop_error(error)  # Direct callers must observe their skipped write.
     try:
         state = dict(committed_state) if committed_state is not None else _load(Path(session))
         if state.get("decision_event"):
             row = _transition(StopState.COMMITTED, "after_commit_error")
             state[row.write] = _stop_error(error)
-            _store(Path(session), state)
-    except Exception:  # noqa: BLE001 - the owned intent also durably records unfinished cleanup
-        pass
+            if not _store(Path(session), state):
+                raise OSError("Stop cleanup state was not stored")
+        else:
+            return _stop_error(error)
+    except Exception as exc:  # noqa: BLE001 - return the recorder's failure, never silently skip it
+        return _stop_error(exc)
     return code
 
 
@@ -956,11 +959,15 @@ def _question_recovery_check(session: Path) -> str:
             _transition(StopState.CLEANUP_OWED, "cleanup_retry")
         path = session / question_transport.SLOTS
         with question_transport.recovery_lock():
-            # T9 includes an inventory attempt that fails before it can admit
-            # evidence. Busy locks and a returned primary_error stay at T8.
-            recovering = True
-            held = question_transport.owned_by("inventory", path, None)
-            recovering = False
+            # A sidecar read is a typed transient, not an owned recovery attempt.
+            # Keep the existing bound for an untyped inventory-seam failure.
+            try:
+                held = question_transport.owned_by("inventory", path, None)
+            except question_transport.RecoveryUnknown:
+                raise
+            except OSError:
+                recovering = True
+                raise
             if state.get("status") == RECOVERY_REFUSED and held["present"]:
                 return _transition(StopState.REFUSED, "evidence_present").code
             if held["primary_error"]:
@@ -983,7 +990,9 @@ def _question_recovery_check(session: Path) -> str:
                 _transition(StopState.REFUSED, "operator_reconciled")
             else:
                 _transition(StopState.CLEANUP_OWED if state.get("cleanup_error") else StopState.UNKNOWN, "recovered")
-            state.update(status="reconciled", pending=False, recovery_failures=0)
+            state.update(status="reconciled", recovery_failures=0)
+            if not state.get("review_event"):
+                state["pending"] = False
             state.pop("cleanup_error", None)
             if not _store(session, state):
                 raise OSError("Stop recovery state was not stored")

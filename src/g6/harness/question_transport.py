@@ -67,6 +67,10 @@ class Dispatch:
 
 _MOUNTED: Transport | None = None
 _MOUNT_LOCK = threading.RLock()
+# Only live dispatches retain a mirror of successful .state writes. It supplies
+# the redo write before any post-receipt read, never recovery admission. The
+# mount lock serializes this mirror with newer reservations and terminal cleanup.
+_LIVE_STATES: dict[Path, dict] = {}
 # Keep live observer boundaries available for retries; ordinary EventBoundary attribution is
 # also in the intent, so reopening in another process does not depend on this cache.
 _START_BOUNDARIES: dict[Path, object] = {}
@@ -85,7 +89,7 @@ class RecoveryUnknown(OSError):
 
 
 class RecoveryAttemptFailed(RecoveryUnknown):
-    """A locked cleanup attempt failed before a new reservation; count its retry."""
+    """A locked cleanup attempt failed; its caller decides the retry region."""
 
 
 class EvidenceCap(RecoveryRefused):
@@ -184,7 +188,9 @@ def owned_by(artifact, ledger: Path, owner):
         # A reply's redo record must precede the fallible primary read. These
         # state-only operations still live inside the single recovery I/O gate.
         try:
-            state = _decode_evidence(_evidence_bytes(paths["state"]))
+            live = _LIVE_STATES.get(ledger.resolve())
+            state = (dict(live["state"]) if artifact != "owed_answer" and live and live["state"] is not None
+                     else _decode_evidence(_evidence_bytes(paths["state"])))
         except FileNotFoundError:
             if artifact == "owed_answer":
                 return False
@@ -582,6 +588,12 @@ def _atomic_slot_file(path: Path, data: bytes) -> None:
         if temporary.read_bytes() != data:
             raise OSError("incomplete question ledger copy")
         temporary.replace(path)
+        if path.name.endswith(".state"):
+            ledger = path.with_name(path.name.removesuffix(".state")).resolve()
+            if (live := _LIVE_STATES.get(ledger)) is not None:
+                # The replace published these bytes even if its verification
+                # read is transiently unavailable. Mirror only actual writes.
+                live["state"] = json.loads(data)
         if _evidence_bytes(path) != data:
             raise OSError("incomplete question ledger publication")
     finally:
@@ -860,10 +872,11 @@ def _restore_slots(path: Path, previous: bytes | None) -> None:
 
 
 def has_owed_answer(folder: Path) -> bool:
-    """A cheap trigger only; the merge admits the whole evidence set before use."""
-    if not (Path(folder) / (SLOTS + ".state")).exists():
-        return False
-    return owned_by("owed_answer", Path(folder) / SLOTS, None)
+    """Read the trigger under the same lock as all owed-answer writes/merges."""
+    with recovery_lock():
+        if not (Path(folder) / (SLOTS + ".state")).exists():
+            return False
+        return owned_by("owed_answer", Path(folder) / SLOTS, None)
 
 
 def merge_owed_answer(folder: Path) -> None:
@@ -932,12 +945,21 @@ def _plain_reply(found) -> Reply:
 def dispatch(boundary, folder, question: str, *, candidate_event: str, pre_checkpoint_sha256: str,
              clock=None, _before_dispatch=None) -> Dispatch:
     """Dispatch after complete owned admission; retryable I/O raises RecoveryUnknown (an OSError)."""
+    path = (Path(folder) / SLOTS).resolve()
+    with (recovery_lock() if _before_dispatch is not None else _MOUNT_LOCK):
+        live = _LIVE_STATES.setdefault(path, {"users": 0, "state": None})
+        live["users"] += 1
     try:
         return _dispatch(boundary, folder, question, candidate_event=candidate_event,
                          pre_checkpoint_sha256=pre_checkpoint_sha256, clock=clock,
                          _before_dispatch=_before_dispatch)
     except RecoveryRefused:
         return Dispatch("unavailable", 0, result=_RECOVERY_REFUSED)
+    finally:
+        with _MOUNT_LOCK:
+            live["users"] -= 1
+            if not live["users"]:
+                del _LIVE_STATES[path]
 
 
 def _dispatch(boundary, folder, question: str, *, candidate_event: str, pre_checkpoint_sha256: str,
