@@ -7,9 +7,12 @@ Only the OS confinement boundary is doubled; both paths execute the production b
 """
 from __future__ import annotations
 
+import json
+from pathlib import Path
 import subprocess
 import sys
 import textwrap
+from xml.etree import ElementTree as ET
 
 import pytest
 
@@ -100,8 +103,30 @@ def test_nonimport_collection_error_keeps_change_outcome():
     assert vs.classify("change", base, unavailable)["result"] == "unconfirmed_failure"
 
 
-# LEAD-ACCEPTED 2026-12-10: structured outcome mappings from .build/r2_report.md.
+# LEAD-ACCEPTED 2026-12-10: structured outcome mapping from .build/r2_report.md.
 # | Old node | Structured replacement node | Equal or safer outcome |
 # | --- | --- | --- |
-# | tests/harness/test_learning_w3b_fu2_repair3c2.py::test_complete_legacy_bound_capture_keeps_owned_failure | tests/harness/test_learning_w3b_fu3_repair1.py::test_structured_owned_collection_stays_stale and ::test_parent_classification_and_report_parity[untouched-collection] | Preserve owned failed collection and retained stale with a real bound launch and frozen named owned import. Legacy text-only binding retains only failed/check_error, never ownership. Stronger evidence than the old no-custody-error assertion. |
 # | tests/harness/test_learning_w3b_fu2_repair3c2.py::test_nonimport_collection_needs_no_import_capture | tests/harness/test_learning_w3b_fu3_repair2.py::test_real_generated_bootstrap_compiles_and_runs[nonimport-run] and [nonimport-collection], plus repair1::test_parent_classification_and_report_parity[nonimport-collection] | Real structured ValueError preserves failed with no import reason, and direct/producer fails_on_base_too. Printed exception/custody phrases cannot change type. A capture-free text fixture stays check_error, safer when type is unestablished. |
+
+# REVERT PROOF (ops, 2026-12-10): with src/g6/workforce/repo_tests.py restored to 8ee44ddb (pre-fu3) the two
+# test_real_generated_bootstrap_compiles_and_runs[nonimport-run]/[nonimport-collection] nodes FAIL at
+# test_learning_w3b_fu3_repair2.py:122 (KeyError 'test_added.py') and PASS at c21a03a0.
+# parity[nonimport-collection] passes at both. Retirement of test_complete_legacy_bound_capture_keeps_owned_failure
+# was NOT accepted (lead 2026-12-10); that node stays below unchanged.
+
+
+def test_complete_legacy_bound_capture_keeps_owned_failure(tmp_path):
+    report = tmp_path / "report.xml"
+    _write(tmp_path / "calc.py", "VALUE = 1\n")
+    suite = ET.Element("testsuite")
+    case = ET.SubElement(suite, "testcase", name="test_added.py")
+    ET.SubElement(case, "error", message="collection failure").text = (
+        "ImportError: cannot import name 'added' from 'calc'")
+    ET.ElementTree(suite).write(report, encoding="utf-8")
+    owner = {"nonce": "parent-nonce", "pid": 12345, "ppid": 6789}
+    _write(Path(str(report) + ".imports-owner.json"), json.dumps(owner))
+    _write(Path(str(report) + ".imports.json"), json.dumps({**owner, "contexts": {
+        "test_added.py": {"complete": True, "paths": [str(tmp_path)], "modules": {}}}}))
+    counts = rt._counts(report, tmp_path, (tmp_path,), capture_nonce="parent-nonce", capture_pid=12345)
+    assert not counts.get("import_custody_error"), counts
+    assert rt._judge(2, counts, "", []) == "failed", counts
