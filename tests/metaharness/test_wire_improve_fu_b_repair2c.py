@@ -1,6 +1,5 @@
 """Repair 2 completion: measure reply additions before converting the full envelope."""
 import os
-from types import SimpleNamespace
 
 import pytest
 
@@ -78,17 +77,21 @@ def test_added_reply_field_is_inside_first_outbound_measure(tmp_path, monkeypatc
         monkeypatch.setattr(surface_module, "method_diagnosis", lambda runs: {"detail": payload})
     else:
         tool, code = "metaharness_approve", "G6_E_META_ACTIVATED"
-        arguments["decision_digest"] = "synthetic-decision"
-        decision = SimpleNamespace(candidate_digest=payload, proposal_digest="synthetic-proposal")
-        # Isolate reply assembly from decision validation and activation. The MCP
-        # handler, surface operation and both real wire boundaries stay in use.
-        monkeypatch.setattr(surface, "approval_check", lambda *args, **kwargs: (None, "Approve fixture?"))
-        monkeypatch.setattr(surface, "_approvable", lambda *args: (mh, decision, None))
+        # LEAD NOTE 2026-12-10 (wimp-fu-b completion step 2): real recorded decision, not stubs.
+        monkeypatch.setattr(mh, "_clock", rig.Clock())
+        proposal = mh.candidate({"routing": {"answer": "local"},
+                                 "prompt": "CAREFUL: add the two numbers digit by digit."},
+                                proposer="fixture")["proposal"]
+        report = mh.evaluate(proposal)["report"]
+        decision = mh.decide(report, proposal)["decision"]
+        assert decision.verdict == "recommend"
+        arguments["decision_digest"] = decision.digest()
         monkeypatch.setattr(mh, "activate", lambda *args, **kwargs: _envelope("qualified-draft", code, "activated"))
         from g6.mcp import consent
 
         async def accepted(ctx, question):
-            return consent.Consent("accepted", "Fixture person")
+            # Leave room for approve's arguments; adding the full consent envelope crosses the outbound cap.
+            return consent.Consent("accepted", payload[:CAP - 512] if oversized else payload)
 
         monkeypatch.setattr(consent, "request_consent", accepted)
 

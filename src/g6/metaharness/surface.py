@@ -25,6 +25,7 @@ from dataclasses import asdict, is_dataclass
 from pathlib import Path
 from typing import Any
 
+from g6.core.ledger import LedgerError
 from g6.metaharness.api import MetaHarness, _blocked, adapt
 from g6.metaharness.gate import GateDecision
 from g6.metaharness import level2
@@ -77,13 +78,23 @@ def wire_tool(handler):
         bound = signature.bind(*args, **kwargs)
         return wire_boundary({key: value for key, value in bound.arguments.items() if key != "ctx"})
 
+    def handler_refusal(exc):
+        message = ("the workflow ledger refused the operation; exception detail withheld"
+                   if isinstance(exc, LedgerError) else "the workflow handler failed; exception detail withheld")
+        return _blocked(WORKFLOW_INVALID, message,
+                        "Inspect the workflow's recorded decisions, consent and versions before retrying; "
+                        "restore valid workflow state.")
+
     if inspect.iscoroutinefunction(handler):
         @wraps(handler)
         async def invoke(*args, **kwargs):
             refused = inbound(args, kwargs)
             if refused is not None:
                 return refused
-            result = await handler(*args, **kwargs)
+            try:
+                result = await handler(*args, **kwargs)
+            except Exception as exc:  # BaseException interrupts and cancellation must propagate.
+                result = handler_refusal(exc)
             return wire_boundary(result) or result
     else:
         @wraps(handler)
@@ -91,7 +102,10 @@ def wire_tool(handler):
             refused = inbound(args, kwargs)
             if refused is not None:
                 return refused
-            result = handler(*args, **kwargs)
+            try:
+                result = handler(*args, **kwargs)
+            except Exception as exc:  # Same envelope rule for synchronous MCP handlers.
+                result = handler_refusal(exc)
             return wire_boundary(result) or result
     return invoke
 
