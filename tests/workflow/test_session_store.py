@@ -160,13 +160,11 @@ def session_lifetime(monkeypatch):
     monkeypatch.setattr(ss, "load_accounting", lambda *args, **kwargs: {**accounting(), "runs": []})
     monkeypatch.setattr(lc, "receipts", lambda *args: ())
     monkeypatch.setattr(lc, "plain", lambda path: False)  # this fixture supplies no temporary accounting body
-    # LEAD NOTE (w4c fu5, 2026-12-10): presence is now an lstat probe through g6.core.fs_probe (bound by value in
-    # session_store as named_exists), and the folder check is fs_probe.is_dir; the same synthetic presence moves
-    # to those seams (SL). Outcome assertions unchanged.
+    # LEAD NOTE (w4c fu5, 2026-12-10): the folder check is now fs_probe.is_dir; the same synthetic folder moves
+    # to that seam (SL). Seamfix: the Name presence patches were dropped; _remove is faked here, so no presence
+    # probe ever sees a Name. Outcome assertions unchanged.
     from g6.core import fs_probe
-    real_exists, real_is_dir = fs_probe.exists, fs_probe.is_dir
-    monkeypatch.setattr(fs_probe, "exists", lambda path: True if isinstance(path, Name) else real_exists(path))
-    monkeypatch.setattr(ss, "named_exists", lambda path: True if isinstance(path, Name) else real_exists(path))
+    real_is_dir = fs_probe.is_dir
     monkeypatch.setattr(fs_probe, "is_dir", lambda path, **kw: True if isinstance(path, Folder)
                         else real_is_dir(path, **kw))
     monkeypatch.setattr(lc, "_remove", lambda paths: removed.extend(paths) or len(paths))
@@ -217,8 +215,8 @@ def test_orphan_accounting_expires_if_crash_preceded_first_index(session_lifetim
     orphan = SimpleNamespace(name=SESSION + ".usage.json", stat=lambda: SimpleNamespace(st_mtime=t0.timestamp()),
                              with_name=index.with_name)
     monkeypatch.setattr(record.root, "glob", lambda pattern: [orphan])
-    # LEAD NOTE (w4c fu5, 2026-12-10): the same name predicate moves to the fs_probe presence seam (S1).
-    monkeypatch.setattr(lc._fs_probe, "exists", lambda path: getattr(path, "name", path) == SESSION + ".usage.json")
+    # LEAD NOTE (w4c fu5 seamfix): the orphan's presence patch (S1) was dropped; the glob double and the faked
+    # _remove decide this node, and no presence probe is reached. Outcome assertions unchanged.
     monkeypatch.setattr(ss, "load_accounting", lambda *args, **kwargs: {"runs": [[TASK, 1]]})
     lc._expire_sessions(record, t0 + timedelta(days=181), None, (lc._session_times(record), t0 + timedelta(seconds=1)))
     assert SESSION + ".usage.json" in removed
@@ -487,6 +485,7 @@ def test_unreadable_project_keeps_expired_session_files(session_lifetime, monkey
 
 @pytest.mark.parametrize("retained_run", [False, True])
 def test_expiry_snapshot_tracks_whole_run_removal(session_lifetime, monkeypatch, retained_run):
+    """Real absence, not a seam: a removed run's file is really gone when expiry probes it."""
     # Removing a run removes its references from the one scan; an old event in a live run still retains its index.
     from tests.workflow.kit import event
     from tests.workflow.w5_contract_fixture import sample

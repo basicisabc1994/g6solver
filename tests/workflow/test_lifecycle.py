@@ -389,9 +389,10 @@ def test_preserving_scrub_and_failed_stage_leave_the_existing_part(monkeypatch, 
     opened, clocks = [], {}
     class Stop(BaseException):
         pass
-    # LEAD NOTE (w4c fu5, 2026-12-10): presence (legacy peers and temp names included) is now an lstat probe
-    # through g6.core.fs_probe, bound by value in _store and session_store; the same predicate moves to all
-    # three seams (L5). Outcome assertions unchanged.
+    # LEAD NOTE (w4c fu5, 2026-12-10): presence is now an lstat probe bound in _store and session_store as
+    # named_exists; the same predicate moves to both seams (L5a, L5b). Seamfix: the lifecycle copy (L5c) was
+    # dropped (no lifecycle probe is reached here); L5b fakes the legacy peer present and the [False] branch
+    # now asserts its discard.
     from g6.harness.workflow import session_store as _session_store
     def unused_exists(original):
         return lambda p: str(p) in files if str(p).startswith("unused") else original(p)
@@ -399,7 +400,6 @@ def test_preserving_scrub_and_failed_stage_leave_the_existing_part(monkeypatch, 
     original_mkdir, original_unlink = Path.mkdir, Path.unlink
     monkeypatch.setattr(_store, "named_exists", unused_exists(_store.named_exists))
     monkeypatch.setattr(_session_store, "named_exists", unused_exists(_session_store.named_exists))
-    monkeypatch.setattr(lifecycle._fs_probe, "exists", unused_exists(lifecycle._fs_probe.exists))
     monkeypatch.setattr(lifecycle, "plain", lambda p: str(p) in files)
     monkeypatch.setattr(Path, "read_bytes", lambda p: files[str(p)] if str(p).startswith("unused") else original_read(p))
     monkeypatch.setattr(Path, "stat", lambda p, *a, **kw: SimpleNamespace(
@@ -454,18 +454,19 @@ def test_preserving_scrub_and_failed_stage_leave_the_existing_part(monkeypatch, 
         files[str(state)] = b"before"
         lifecycle._change_session_files([state], [(state, "after")])
         assert files[str(state)] == b"after"
+        assert str(path) not in files  # LEAD NOTE (w4c fu5 seamfix): the legacy peer is discarded (L5b)
     if failed != "normal_stop":
         assert files[str(part)] == b"unreadable existing part"
     assert not (set(opened) & set(files))
 
 
 def test_strip_counts_a_whole_removed_file_without_counting_its_entries_twice(monkeypatch):
+    """Real absence, not a seam: chain.path does not exist, so _strip's presence probe answers False."""
     from types import SimpleNamespace
     path = Path("unused") / policy.FEEDBACK
     chain = SimpleNamespace(path=path, keep=lambda predicate: 2)
-    # LEAD NOTE (w4c fu5, 2026-12-10): presence is now probed through g6.core.fs_probe (L6). Asserts unchanged.
-    exists = lifecycle._fs_probe.exists
-    monkeypatch.setattr(lifecycle._fs_probe, "exists", lambda p: False if p == path else exists(p))
+    # LEAD NOTE (w4c fu5 seamfix): chain.path is really absent, so _strip's fs_probe.exists answers False
+    # unaided; the redundant presence patch (L6) was dropped. Outcome assertions unchanged.
     assert lifecycle._strip("task", TASK, [(policy.FEEDBACK, chain)]) == (0, 1, [])
 
 
