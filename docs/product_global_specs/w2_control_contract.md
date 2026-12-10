@@ -329,7 +329,7 @@ If the final ask decision cannot be recorded or the worker cannot start,
 `question_dispatch_cancelled` corrects the dispatch with reason `decision_unrecorded` or `worker_not_started`,
 respectively; no question is sent or slot spent.
 Recovery checks every artifact's attempt owner and ledger identity together; `question_recovery_refused` retains unknown or legacy crash evidence without sending or writing events, and requires the operator to archive the session, reconcile the primary and backups while preserving spent slots, then remove only the reconciled recovery sidecars before retrying.
-A refused Stop spends no continuation or repair allowance and every later Stop returns `question_recovery_refused` without a `control_decision` until that operator step removes the reconciled sidecars.
+A refused Stop spends no continuation or repair allowance or `control_decision`; transient recovery I/O or a busy recovery lock returns `question_recovery_unknown` and retries on the next Stop, with a durable limit of three consecutive failures, while definitive admission failure or reaching that limit returns `question_recovery_refused` until the operator step removes the reconciled sidecars (the unchanged primary retains its generation); evidence reads are limited to 1 MiB and 64 nesting levels before JSON parsing, with primary cap failures retaining the `cap_refused` audit.
 `question_dispatched` is written before the send, `question_received` after it, and `answer_checkpoint`
 at the next review with the checkpoints before the question and after the answer. `ask_selected` sends the
 question that `behaviour_question.select` picks, the same selection `g6_confirm_behaviour` uses, as plain text. An

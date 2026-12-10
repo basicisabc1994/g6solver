@@ -1960,17 +1960,18 @@ def advance(repo: str | Path, task: str, base: str, session: str | Path, *, scou
 
     A step reads its round from the state and then writes that round's files, so two at once would undo each other: a call
     that finds another running does nothing, and says ``WAIT``."""
-    session = Path(session)
-    session.mkdir(parents=True, exist_ok=True, mode=0o700)
-    settle()
     from g6.harness import control
 
     try:
+        session = Path(session)
+        session.mkdir(parents=True, exist_ok=True, mode=0o700)
+        settle()
         with _held(session):
-            if (control._load(session).get("status") == "question_recovery_refused"
-                    and control._question_recovery_refused(session)):
-                return Step(STOP, "Archive the session and reconcile question recovery evidence before retrying.",
-                            "question_recovery_refused")
+            if (control._load(session).get("status") in (control.RECOVERY_REFUSED, control.RECOVERY_UNKNOWN)
+                    and (code := control._question_recovery_refused(session))):
+                return Step(STOP, ("Question recovery is temporarily unknown; retry Stop."
+                                   if code == control.RECOVERY_UNKNOWN else
+                                   "Archive the session and reconcile question recovery evidence before retrying."), code)
             # W2: the review this step runs reads what the agent said; an admitted ask or defer (none is admitted
             # by default) may continue the stop once.
             with control.stopping(session, said):
@@ -1978,6 +1979,10 @@ def advance(repo: str | Path, task: str, base: str, session: str | Path, *, scou
                 return control.stop_or_ask(session, step)
     except WorkspaceRefused:
         return Step(WAIT, ALREADY_RUNNING, BUSY)
+    except OSError:
+        return control._recovery_step(session, Step(STOP), definitive=False)
+    except Exception:  # noqa: BLE001 - no unexpected failure may escape a Stop hook
+        return control._recovery_step(session, Step(STOP))
 
 
 def _advance(repo: str | Path, task: str, base: str, session: Path, scout: Host | None, critic: LLMCaller | None,
