@@ -123,8 +123,8 @@ def _append(record: ProjectRecord, event: Event, usage: dict, entries: list[dict
     with _locked(index), held(index):
         previous_state = load_session(record, event.data["session_id"], event.task)
         previous_usage = load_accounting(record, event.data["session_id"])
-        existed = os.path.lexists(index) or any(os.path.lexists(p) for p in (
-            index.with_name(event.data["session_id"] + policy.SESSION_SUFFIX),
+        existed = any(_session_present(p) for p in (
+            index, index.with_name(event.data["session_id"] + policy.SESSION_SUFFIX),
             index.with_name(event.data["session_id"] + policy.SESSION_ACCOUNTING)))
     updated["runs"] = [list(pair) for pair in sorted(
         {tuple(pair) for pair in previous_usage["runs"]} | {tuple(pair) for pair in updated["runs"]})]
@@ -211,6 +211,20 @@ def _ordinary_stat(path):
     return current
 
 
+def _session_present(path) -> bool:
+    """A failed name probe is absence only for ENOENT/ENOTDIR, never for access or sharing errors."""
+    try:
+        named = os.lstat(path)
+    except OSError as failure:
+        if failure.errno in (errno.ENOENT, errno.ENOTDIR):
+            return False
+        raise RecordUnreadable("the session name cannot be stated") from None
+    if (not stat.S_ISREG(named.st_mode) or getattr(named, "st_nlink", 1) > 1
+            or getattr(named, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+        raise RecordUnreadable("the session name is not a regular file")
+    return True
+
+
 def _withdraw_reservation(record: ProjectRecord, event: Event, state: dict, usage: dict, *,
                           existed: bool = True, charge: int = 0) -> bool:
     """Under the writer gate, withdraw only on proven absence; unknown reads retain every position."""
@@ -233,7 +247,7 @@ def _withdraw_reservation(record: ProjectRecord, event: Event, state: dict, usag
                 _settling.reset(token)
         with _locked(index), held(index):
             # The old arguments describe the caller's reservation, never the publication to restore.
-            if not any(os.path.lexists(path) for path in (
+            if not any(_session_present(path) for path in (
                     index, index.with_name(session + policy.SESSION_SUFFIX),
                     index.with_name(session + policy.SESSION_ACCOUNTING))):
                 return True  # Deletion already removed it; withdrawal must never recreate it.
@@ -249,15 +263,61 @@ def _withdraw_reservation(record: ProjectRecord, event: Event, state: dict, usag
                        "new_bytes": accounting["new_bytes"] - (charge if reserved else 0)}
             if updated["event_count"] < 0 or updated["new_bytes"] < 0:
                 raise RecordUnreadable("the reservation charge cannot be established")
+            candidates = []
             # A removed task may be replaced by a retained run's task; a later accepted binding wins.
-            if current["current_task"] == event.task and runs:
+            if current["current_task"] == event.task:
                 try:
-                    os.stat(record.root / "tasks" / event.task)
+                    task_info = os.lstat(record.root / "tasks" / event.task)
                 except OSError as failure:
                     if failure.errno not in (errno.ENOENT, errno.ENOTDIR):
                         raise RecordUnreadable("the current task cannot be stated") from None
-                    current = {**current, "current_task": sorted(pair[0] for pair in runs)[0]}
-            # Only an otherwise empty newly-created session may disappear. Later bindings/closure survive.
+                    tasks = {pair[0] for pair in runs}
+                    if not tasks:
+                        candidates = [(task, run) for task, run in usage["runs"] if task != event.task]
+                    if tasks:
+                        current = {**current, "current_task": sorted(tasks)[0]}
+                else:
+                    if (not stat.S_ISDIR(task_info.st_mode)
+                            or getattr(task_info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+                        raise RecordUnreadable("the current task is not a directory")
+            if not candidates:
+                # Only an otherwise empty newly-created session may disappear. Later bindings/closure survive.
+                if (not existed and not next_seq and not runs and not current["closed"]
+                        and current["current_task"] == event.task):
+                    _remove([index, index.with_name(index.name + policy.PART)])
+                    return True
+                write_state(index, {**current, "next_seq": next_seq}, updated)
+                return True
+        # Prior accounting is a locator only. Check the named session events under the writer
+        # gate, with the index lock released before taking any chain lock. Never restore old
+        # counters, positions, closure or run inventory from that locator.
+        tasks = set()
+        for task, run in candidates:
+            chain = record.run_chain(task, f"{run:032x}")
+            observed = _ordinary_stat(chain.path)
+            if observed is None:
+                continue
+            token = _settling.set(True)
+            seen_token = _settlement_seen.set({chain.path})
+            try:
+                if any(e.project == record.project and e.task == task and e.run == f"{run:032x}"
+                       and e.kind in schema.REGISTRY and not schema.validate(e.kind, e.data)
+                       and e.data["session_id"] == session
+                       for e in record.events(task=task, run=f"{run:032x}")):
+                    tasks.add(task)
+                after = _ordinary_stat(chain.path)
+                if after is None or any(getattr(observed, key, None) != getattr(after, key, None)
+                                        for key in ("st_dev", "st_ino", "st_mode")):
+                    raise RecordUnreadable("a retained run changed during withdrawal")
+            finally:
+                _settlement_seen.reset(seen_token)
+                _settling.reset(token)
+        with _locked(index), held(index):
+            if (load_session(record, session, event.task) != current
+                    or load_accounting(record, session) != accounting):
+                raise RecordUnreadable("the session changed during withdrawal")
+            if tasks:
+                current = {**current, "current_task": sorted(tasks)[0]}
             if (not existed and not next_seq and not runs and not current["closed"]
                     and current["current_task"] == event.task):
                 _remove([index, index.with_name(index.name + policy.PART)])
@@ -360,8 +420,7 @@ def append_typed(record: ProjectRecord, task: str, run: str, kind: str, *, sessi
         path = session_path(record, session_id)
         admit(path)
         stage = "lock"
-        gate = path.with_name(session_id + policy.SESSION_WRITER)
-        with _locked(gate), held(gate):
+        with session_gate(path, session=session_id, locker=_locked):
             stage = "session"
             usage = load_accounting(record, session_id)
             stage = "read"

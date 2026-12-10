@@ -100,6 +100,9 @@ Stop, budget and protected or learning holds also hold approval: no approval row
 After releasing the harness operation lock, approval re-reads state under the state
 write lock and re-checks holds, receipt use, and the current file-backed harness head
 and versions. It never takes the harness operation lock while holding the state lock.
+The store is reloaded again after the recorded-version read. A changed store head requires a fresh
+snapshot (at most three attempts); corruption or continued movement returns `blocked` / `unknown`
+with `G6_E_WORKFLOW_RECORD_UNREADABLE`, publishes no approval and releases the state mutex.
 Its event and approval row are written
 under that same lock, so concurrent callers record one approval and one used receipt
 (`invalid`) outcome.
@@ -165,9 +168,15 @@ absence of that name. A dangling link, any link or non-regular chain, or a faile
 is unknown with `G6_E_WORKFLOW_RECORD_UNREADABLE`; its position is retained. Withdrawal reads the current state
 under the session writer gate, subtracts only its own reservation and accounting charge, and preserves later
 bindings, closure and other writers' positions. A later higher position is never renumbered; its gap remains.
+The append and withdrawal session-name probes also use explicit lstat: only ENOENT/ENOTDIR means absent;
+access/sharing errors and links or non-regular names are unknown, retain the position and publish nothing.
+If a removed current task needs replacement, prior accounting may locate a retained run, but only its
+checked matching session events establish a replacement task; old counters and run inventories are never restored.
 Task/run deletion cannot certify completion while a damaged session state could still own references to that
 scope. It returns the existing `incomplete` result and `deletion_unfinished` receipt reason until repair permits
-checked cleanup. Whole-project deletion can remove damaged state without decoding it.
+checked cleanup, including a retry after the scope files are already gone. Damage checks reuse each deletion
+pass's listing, retaining the three-pass bound and all removal progress. Whole-project deletion can remove damaged
+state without decoding it.
 Invalid receipts refused during event construction also carry `field_type`, before any store access.
 A closed original session cannot strand an unused receipt or block another project's approval. A crash after
 the event but before its approval row reuses that event on retry. A missing or off

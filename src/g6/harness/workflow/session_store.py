@@ -279,8 +279,7 @@ def bind_current_task(record: ProjectRecord, session_id: str, task: str) -> None
     """Bind an accepted prompt without consuming a sequence position or changing accounting."""
     path = session_path(record, session_id)
     admit(path)
-    gate = path.with_name(session_id + policy.SESSION_WRITER)
-    with _locked(gate), held(gate):
+    with session_gate(path, session=session_id, locker=_locked):
         observed = _approval_observations(record, session_id)
         with _locked(path), held(path):
             body = load_session(record, session_id, task)

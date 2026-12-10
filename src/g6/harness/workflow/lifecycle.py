@@ -476,17 +476,18 @@ def _session_holds(record: ProjectRecord, scope: str, ident: str) -> bool:
     return False
 
 
-def _check_session_deletion(record: ProjectRecord, scope: str, ident: str) -> None:
-    """Do not lose ownership evidence by deleting the task/run before checking damaged state.
+def _check_session_deletion(record: ProjectRecord, scope: str, ident: str, *, sessions: list) -> None:
+    """Check damage using this deletion pass's listing, without consuming another pass.
 
     Ledger events cannot exclude an accepted current-task binding with no event yet. No damaged
     bytes, unrelated event or obsolete legacy copy can prove that this scope owns no session file.
+    Scope files may already be gone; completion still requires checked session cleanup.
     """
     from g6.harness.workflow.session_store import _read_state
 
     if scope == "project":
         return  # Whole-project removal needs no session decoding.
-    for session, path in _session_paths(record):
+    for session, path in sessions:
         index = path.with_name(session + policy.SESSION_STATE)
         try:
             if _read_state(index, session) is None and path == index:
@@ -514,6 +515,7 @@ def _delete_sessions(record: ProjectRecord, scope: str, ident: str) -> int:
         affected = failed = unreadable_scan = False
         try:
             sessions = _session_paths(record)
+            _check_session_deletion(record, scope, ident, sessions=sessions)
         except OSError:
             raise _RemovalFailed(removed) from None
         for session, path in sessions:
@@ -785,8 +787,8 @@ def _delete_locked(record: ProjectRecord, *, scope: str, ident: str, moment: dat
         try:
             _receipt(record, scope, ident, 0, moment, "deletion_unfinished")
             started = True
-            _check_session_deletion(record, scope, ident)
             if line_only:
+                removed += _delete_sessions(record, scope, ident)
                 removed += _drop_export(record, written_before=datetime.strptime(
                     unfinished_at, TIME_FORMAT).replace(tzinfo=UTC), scope=scope, ident=ident)
                 remaining = "the receipt update"

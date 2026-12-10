@@ -738,6 +738,24 @@ def _consent(harness, decision) -> tuple[str, dict] | None:
     return None
 
 
+def _approval_head(harness) -> tuple[list[dict], list[dict]]:
+    """Read a stable store snapshot around the file-backed recorded-versions read.
+
+    The state mutex does not exclude a different process's harness operation. In particular,
+    _ours can intersect a completed activation after reload; its cached store rows then describe
+    the old head. Check the store again before accepting the snapshot, with a bounded retry.
+    """
+    chain = harness.store._chain
+    for _ in range(3):
+        chain.reload()
+        before = chain.head()
+        ours, versions = harness._ours(), harness.store.versions()
+        chain.reload()
+        if chain.head() == before:
+            return ours, versions
+    raise LedgerCorrupt("the approval head changed during its read")
+
+
 def approve(decision_digest: str, *, frame=None, harness=None) -> Outcome:
     """Validate the existing bound approval receipt for a decision gated here, then write ``candidate_approval``.
 
@@ -760,10 +778,15 @@ def approve(decision_digest: str, *, frame=None, harness=None) -> Outcome:
     from g6.core import stop
     from g6.metaharness.api import judging_sha256
 
-    with harness._operation():   # the client's dialog runs in another process: read what it wrote
-        decision, _ = harness._recorded("decision", decision_digest)
-        confirmed = harness.store.confirmed() or {}
-        receipt = _consent(harness, decision) if decision is not None else None
+    try:
+        with harness._operation():   # the client's dialog runs in another process: read what it wrote
+            decision, _ = harness._recorded("decision", decision_digest)
+            confirmed = harness.store.confirmed() or {}
+            receipt = _consent(harness, decision) if decision is not None else None
+    except (LedgerCorrupt, OSError, ValueError, RecursionError, MemoryError):
+        from g6.harness.workflow.record import CODE
+
+        return Outcome("blocked", "unknown", detail={"code": CODE})
     # Release the harness lock before taking the state lock, as activate does.
     # The receipt-use check and both writes must share this one critical section.
     with state.writing() as ledger:
@@ -782,11 +805,13 @@ def approve(decision_digest: str, *, frame=None, harness=None) -> Outcome:
         if not gated:
             return Outcome("invalid", "unknown")
         row = gated[-1]
-        # entries()/versions() cache their ledger snapshot. Reload the store from disk only
-        # after waiting for the state lock; _ours also re-reads the recorded versions file.
         # Never nest _operation here or retain a snapshot captured before this lock.
-        harness.store._chain.reload()
-        ours, versions = harness._ours(), harness.store.versions()
+        try:
+            ours, versions = _approval_head(harness)
+        except (LedgerCorrupt, OSError, ValueError, RecursionError, MemoryError):
+            from g6.harness.workflow.record import CODE
+
+            return Outcome("blocked", "unknown", detail={"code": CODE})
         generation = ours[-1]["version"] if ours else 0
         result, actor, consent_id = "invalid", "none", ""
         # Current: the head is this decision's own activation, or still the base the decision was made against.
