@@ -228,10 +228,15 @@ Every refusal detail uses the bridge's single `format_detail` function and
 for a long identifier), then the explanation. Compiler diagnostics select an
 actual error and its source declaration or clean guard, ignoring informational
 messages. The whole detail, including its prefix, is capped after escaping;
-escape sequences are never split and file paths are removed. The fixed Lean
-inspector also caps its detail at the source using that same bridge-supplied
-cap. The checker passes inspector details through unchanged. Diagnostic text
-does not change refusal codes or certificate acceptance.
+escape sequences are never split. Lean's leading `file:line:column:` position
+field is parsed and removed. Path masking operates on whole tokens: only
+absolute drive-letter paths, UNC paths, POSIX paths beginning with `/` and
+containing at least two segments, and `~` home-relative paths are masked.
+Quoted paths may contain spaces. Ordinary slash words such as `def/theorem`
+and relative tokens such as `a/b` remain intact, as does text after a path.
+The fixed Lean inspector also caps its detail at the source using that same
+bridge-supplied cap. The checker passes inspector details through unchanged.
+Diagnostic text does not change refusal codes or certificate acceptance.
 
 Independently, expected obligation statements, model types and receipt
 propositions are compiled in a separate Lean process. Its source contains the

@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import json
 import re
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Any, Callable
 
 from g6.completion_certificate import generator
@@ -27,6 +27,24 @@ _OPS = {"→": 1, "->": 1, "∨": 2, "∧": 3, "=": 4, "≤": 4, "<": 4,
         "+": 5, "-": 5, "*": 6, "/": 6}
 
 
+def _mask_paths(value: str) -> str:
+    def absolute(token: str) -> bool:
+        return (PureWindowsPath(token).is_absolute()
+                or (token.startswith("/") and len([p for p in token.split("/") if p]) >= 2)
+                or (token.startswith("~") and (token == "~" or "/" in token or "\\" in token)))
+
+    def mask(match: re.Match) -> str:
+        quoted, content = match.group(1, 2)
+        token = content if quoted else match.group()
+        if absolute(token):
+            return quoted + "<path>" + quoted if quoted else "<path>"
+        return quoted + _mask_paths(content) + quoted if quoted else token
+
+    # Quotes delimit one token (which can contain spaces); punctuation and
+    # whitespace delimit unquoted tokens. Slashes never create a token boundary.
+    return re.sub(r'''([`"'])([^\r\n]*?)\1|[^\s`"'()\[\]{},;=<>]+''', mask, value)
+
+
 def format_detail(stage: str, identifier: str, message: str) -> str:
     """One public diagnostic format: context first, path-free, escaped, then capped.
 
@@ -34,7 +52,7 @@ def format_detail(stage: str, identifier: str, message: str) -> str:
     The cap applies to the escaped *whole* string, not the raw compiler output.
     """
     def escape(value: str, budget: int) -> str:
-        value = re.sub(r"(?:[A-Za-z]:[\\/]|[/\\])[^\r\n`\"']*", "<path>", value)
+        value = _mask_paths(value)
         units, size = [], 0
         for char in value:
             unit = json.dumps(char, ensure_ascii=True)[1:-1]
@@ -44,7 +62,12 @@ def format_detail(stage: str, identifier: str, message: str) -> str:
             size += len(unit)
         return "".join(units)
 
-    identifier = identifier.rsplit(".", 1)[-1]
+    # Lean's text diagnostics start with file:line:column:. Remove that field
+    # by its message structure, even when the file is a relative name.
+    position = re.match(r"^[^\r\n]+?:[0-9]+:[0-9]+:[ \t]*", message)
+    if position:
+        message = message[position.end():]
+    identifier = _mask_paths(identifier).rsplit(".", 1)[-1]
     ident = escape(identifier, DETAIL_CAP // 4)
     prefix = f"{escape(stage, DETAIL_CAP // 4)}: `{ident}`: "
     return prefix + escape(message, DETAIL_CAP - len(prefix))

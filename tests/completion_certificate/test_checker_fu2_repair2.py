@@ -161,3 +161,74 @@ def test_legitimate_native_still_certifies_at_bounded_tier(real_lean, tmp_path):
     result = check(text, doc, tmp_path, real_lean, spec=bounded_spec())
     assert result["verdict"] == "accepted", result
     assert json.loads(json.dumps(doc))["known_discharged"][0]["strength"] == "bounded-checked"
+
+
+def test_refusal_keeps_def_theorem():
+    from tests.completion_certificate.test_checker import GOLDEN, spec_for
+
+    def never_start(*args):
+        pytest.fail("Lean started before the closed grammar refusal")
+
+    result = checker.check_certificate(
+        (GOLDEN / "extra_axiom/Certificate.lean").read_bytes(),
+        (GOLDEN / "extra_axiom/certificate.json").read_bytes(),
+        spec=spec_for("extra_axiom"), execute=never_start,
+    )
+    assert result["verdict"] == "refused" and result["reason_code"] == checker.LAYOUT, result
+    assert "only def/theorem declarations" in result["detail"], result
+
+
+@pytest.mark.parametrize("word", ["def/theorem", "a/b", "aliases/exports", "a/b/c", "/single"])
+def test_formatter_keeps_slash_words(word):
+    detail = trusted.format_detail("checker", "boundary", f"only {word} remains")
+    assert detail == f"checker: `boundary`: only {word} remains"
+
+
+@pytest.mark.parametrize("path", [
+    r"C:\probe\source.lean", "C:/probe/source.lean", r"\\server\share\source.lean",
+    "/probe/source.lean", "~/source.lean", r"~\source.lean", "~", "~fixture/source.lean",
+])
+def test_formatter_masks_absolute_path_token_only(path):
+    detail = trusted.format_detail("compiler", "broken", f"opened {path} then stopped")
+    assert detail == "compiler: `broken`: opened <path> then stopped"
+
+
+@pytest.mark.parametrize("file", ["Proof.lean", r"C:\probe\Proof.lean", "/probe/Proof.lean"])
+def test_formatter_removes_lean_position_prefix(file):
+    detail = trusted.format_detail("compiler", "broken", f"{file}:12:3: error: def/theorem refused")
+    assert detail == "compiler: `broken`: error: def/theorem refused"
+
+
+def test_formatter_removes_real_lean_position_prefix(real_lean, tmp_path):
+    code, output = direct(tmp_path)(real_lean, [FILE_NAME], "def broken : Nat := Bool.true\n")
+    assert code != 0 and re.match(re.escape(FILE_NAME) + r":\d+:\d+: error:", output), output
+    detail = trusted.format_detail("compiler", "broken", output)
+    assert detail.startswith("compiler: `broken`: error:"), detail
+    assert FILE_NAME not in detail
+    assert_detail(detail, "compiler", "broken", tmp_path)
+
+
+@pytest.mark.parametrize("quote", ['"', "'", "`"])
+def test_formatter_masks_quoted_path_with_spaces(quote):
+    detail = trusted.format_detail("runner", "boundary", f"opened {quote}/probe/with spaces.lean{quote} then stopped")
+    decoded = json.loads('"' + detail + '"')
+    assert decoded == f"runner: `boundary`: opened {quote}<path>{quote} then stopped"
+
+
+def test_formatter_masks_path_inside_quoted_explanation():
+    detail = trusted.format_detail("runner", "boundary", "'only def/theorem from /probe/source.lean then a/b'")
+    assert detail == "runner: `boundary`: 'only def/theorem from <path> then a/b'"
+
+
+def test_formatter_masks_identifier_before_shortening():
+    detail = trusted.format_detail("runner", r"C:\probe\source.lean", "stopped")
+    assert detail == "runner: `<path>`: stopped"
+
+
+def test_formatter_caps_escaped_whole_detail_without_partial_units():
+    detail = trusted.format_detail("compiler", "broken", ('é\n\t"' * CAP) + " /probe/source.lean")
+    assert detail.startswith("compiler: `broken`: ")
+    assert len(detail) <= CAP
+    decoded = json.loads('"' + detail + '"')
+    assert decoded.startswith('compiler: `broken`: é\n\t"')
+    assert "\n" not in detail and "\t" not in detail
