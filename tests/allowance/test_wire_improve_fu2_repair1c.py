@@ -1,0 +1,138 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Crash staging is evidence until successful recovery or removal retires it."""
+import io
+import json
+import os
+from contextlib import redirect_stdout
+from pathlib import Path
+import subprocess
+import sys
+
+import pytest
+
+from g6 import cli
+from g6.cli import doctor, setup
+
+
+@pytest.fixture(autouse=True)
+def isolated(tmp_path, monkeypatch, isolated_claude_config_dir, isolated_codex_home, no_real_host_program):
+    for name, child in (("HOME", "user"), ("USERPROFILE", "user"), ("G6_HOME", "state"),
+                        ("CLAUDE_CONFIG_DIR", "config"), ("CODEX_HOME", "client")):
+        folder = tmp_path / child
+        folder.mkdir(exist_ok=True)
+        monkeypatch.setenv(name, str(folder))
+    monkeypatch.setattr(Path, "home", lambda: tmp_path / "user")
+    for name in ("G6_CLAUDE", "G6_CODEX"):
+        monkeypatch.setenv(name, "C:" + r"\nonexistent\g6-no-host.exe")
+    monkeypatch.setenv("G6_DISABLE_LLM", "1")
+    monkeypatch.setenv("FASTMCP_CHECK_FOR_UPDATES", "off")
+    monkeypatch.setenv("FASTMCP_ENV_FILE", os.devnull)
+    monkeypatch.setattr(setup, "STEPS", ())
+    monkeypatch.setattr(doctor, "_isolation", lambda: doctor.Check("isolation", "ok", "fixture"))
+    monkeypatch.setattr(doctor, "_confined_git", lambda: None)
+
+
+CHILD = r'''
+import os
+from pathlib import Path
+from g6 import cli
+from g6.cli import setup
+setup.STEPS = ()
+target = setup._claude_settings()
+replace = os.replace
+def crash(source, destination):
+    if Path(destination) == target:
+        os._exit(77)
+    return replace(source, destination)
+os.replace = crash
+cli.main(['setup', os.environ['CRASH_OPERATION']])
+'''
+
+
+def command(*args):
+    output = io.StringIO()
+    with redirect_stdout(output):
+        result = cli.main(list(args))
+    return result, output.getvalue()
+
+
+def tree(root):
+    return {path.relative_to(root).as_posix(): path.read_bytes()
+            for path in root.rglob("*") if path.is_file()}
+
+
+def crash_staging(operation):
+    target = setup._claude_settings()
+    original = b'{"statusLine":{"type":"command","command":"echo original"},"theme":"dark"}'
+    target.write_bytes(original)
+    home = Path(os.environ["G6_HOME"])
+    (home / "keep.bin").write_bytes(b"unrelated state\x00\xff")
+    stage = home / "tmp" / "statusline"
+    stage.mkdir(parents=True)
+    (stage / "keep.bin").write_bytes(b"unrelated temporary state")
+    if operation == "remove":
+        result, output = command("setup", "--statusline")
+        assert result == 0 and "now wraps" in output
+    child = subprocess.run([sys.executable, "-X", "utf8", "-c", CHILD],
+                           env={**os.environ, "CRASH_OPERATION": "--remove-statusline" if operation == "remove"
+                                else "--statusline"}, capture_output=True, text=True, timeout=40)
+    assert child.returncode == 77, child.stdout + child.stderr
+    assert list(stage.glob(".g6-settings-*")), "real crash must leave staging"
+    assert not list(target.parent.glob(".g6-settings-*"))
+    return target, original, home
+
+
+@pytest.mark.parametrize("operation", ["install", "remove"])
+@pytest.mark.parametrize("edited", [False, True])
+def test_doctor_after_crash_preserves_every_home_byte(operation, edited):
+    target, _, home = crash_staging(operation)
+    if edited:
+        target.write_bytes(b'{"statusLine":{"type":"command","command":"echo saved"},"theme":"saved"}')
+    before = tree(home), tree(target.parent)
+    _, output = command("doctor", "--json")
+    check = next(check for check in json.loads(output)["checks"] if check["name"] == "status line")
+    assert check["status"] == ("warn" if edited else "ok")
+    if edited:
+        assert "G6_E_STATUSLINE_CHANGED" in check["detail"]
+    assert (tree(home), tree(target.parent)) == before
+
+
+@pytest.mark.parametrize("operation", ["install", "remove"])
+@pytest.mark.parametrize("action", ["setup", "remove", "save", "recover"])
+def test_refusal_after_crash_deletes_nothing(operation, action):
+    target, _, home = crash_staging(operation)
+    target.write_bytes(b'{"statusLine":{"type":"command","command":"echo saved"},"theme":"saved"}')
+    before = tree(home), tree(target.parent)
+    if action == "recover":
+        messages = []
+        assert not setup.recover_statusline(messages.append)
+        output = " ".join(messages)
+    else:
+        args = {"setup": ("--statusline",), "remove": ("--remove-statusline",), "save": ()}[action]
+        result, output = command("setup", *args)
+        assert result == 2
+    assert "G6_E_STATUSLINE_CHANGED" in output
+    assert (tree(home), tree(target.parent)) == before
+
+
+@pytest.mark.parametrize("operation", ["install", "remove"])
+@pytest.mark.parametrize("action", ["recover", "remove"])
+def test_success_after_crash_only_retires_own_transaction(operation, action):
+    target, original, home = crash_staging(operation)
+    record, _ = setup._statusline_record(target)
+    backup, journal = setup._statusline_files(target)
+    before = tree(home)
+    retired = {path.relative_to(home).as_posix() for path in (record, backup, journal)}
+    retired.update(path.relative_to(home).as_posix()
+                   for path in (home / "tmp" / "statusline").glob(".g6-settings-*"))
+    messages = []
+    if action == "recover":
+        assert setup.recover_statusline(messages.append), messages
+    else:
+        assert setup.remove_statusline(messages.append) == 0, messages
+    assert tree(home) == {name: data for name, data in before.items() if name not in retired}
+    assert json.loads(target.read_bytes()) == json.loads(original)
+    assert list(tree(target.parent)) == ["settings.json"]
+    if operation == "install":
+        assert target.read_bytes() == original
+    assert not list((home / "tmp" / "statusline").glob(".g6-settings-*"))

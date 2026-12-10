@@ -836,12 +836,9 @@ def _recover_statusline_locked(target, say):
         else:
             _statusline_check_unmanaged(target)
         return True
-    try:
-        seen, current, before, at_installed, at_before = _statusline_transaction(target, entry)
-    except ValueError:
-        if isinstance(entry, dict) and entry.get("staging"):
-            _statusline_unlink(_statusline_stage(target, entry))
-        raise
+    # Validate before any mutation: crash staging remains recovery evidence
+    # when the current settings or journal cause recovery to refuse.
+    seen, current, before, at_installed, at_before = _statusline_transaction(target, entry)
     # A crash immediately after the first intent may precede its epoch write.
     # Preserve that generation before any retirement can erase its journal.
     if entry.get("generation"):
@@ -895,8 +892,8 @@ def _recover_statusline_locked(target, say):
     raise _statusline_changed(target)
 
 
-def recover_statusline(say: Say) -> bool:
-    """Doctor and setup share recovery, serialized with installs and removals."""
+def recover_statusline(say: Say, *, read_only: bool = False) -> bool:
+    """Validate for doctor, or recover under the install/removal lock for setup."""
     from g6.cli._statusline_lock import settings_lock
 
     target = _claude_settings()
@@ -909,6 +906,19 @@ def recover_statusline(say: Say) -> bool:
         if (_statusline_journal(target) is None and _statusline_old_record(target) is None
                 and _statusline_check_receipt(target) is None):
             _statusline_check_unmanaged(target)
+            return True
+        if read_only:
+            # Doctor must not acquire a creating lock, migrate receipts, retire
+            # evidence or delete crash staging, even when recovery would succeed.
+            entry = _statusline_journal(target)
+            if entry is not None:
+                _statusline_transaction(target, entry)
+            else:
+                old = _statusline_old_record(target)
+                if old is not None:
+                    _, settings = _statusline_record(target)
+                    _statusline_matches(target, _statusline_saved_from(target, old, settings))
+                _statusline_check_receipt(target)
             return True
         with _statusline_attempt(progress), settings_lock(target):
             return _recover_statusline_locked(target, say)
