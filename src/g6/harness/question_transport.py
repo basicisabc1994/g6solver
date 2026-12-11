@@ -531,6 +531,9 @@ def _read_slots(path: Path) -> dict:
     if (not isinstance(delivered, list) or len(delivered) > MAX_QUESTIONS
             or any(not _hex(ident) for ident in delivered) or len(set(delivered)) != len(delivered)):
         raise RecoveryRefused(_RECOVERY_REFUSED)
+    ordinal = held.get("answer_ordinal", 0)
+    if type(ordinal) is not int or not 0 <= ordinal <= min(held["used"], MAX_QUESTIONS):
+        raise RecoveryRefused(_RECOVERY_REFUSED)
     return held
 
 
@@ -547,9 +550,30 @@ def mounted() -> Transport | None:
 
 
 def _slots(folder: Path) -> dict:
-    """A status observation retains the historical fail-closed spent-cap view."""
+    """Observe a confirmed spend even while receipt reconciliation is unknown.
+
+    This status-only fallback never admits a dispatch or consumes its intent.
+    Other uncertainty retains the historical fail-closed spent-cap view.
+    """
     try:
         return _open_slots(folder)
+    except OwedWriteFailed:
+        try:
+            with recovery_lock():
+                path = Path(folder) / SLOTS
+                held = owned_by("inventory", path, None)
+                intent, state = held["intent"], held["state"]
+                if (intent is not None and intent["step"] == "started"
+                        and not held["primary_error"] and not state["mid_write"]
+                        and state.get("start_outcome") == "started"
+                        and state.get("owner") == intent["owner"]):
+                    slots = _read_slots(path)
+                    if (slots.get("generation") == intent["generation"]
+                            and slots["used"] == intent["reservation"]["used"]):
+                        return slots
+        except (OSError, ValueError):
+            pass
+        return {"used": MAX_QUESTIONS}
     except OSError:
         return {"used": MAX_QUESTIONS}
 
@@ -1022,12 +1046,20 @@ def merge_owed_answer(folder: Path) -> None:
         pending = slots.get("pending") or {}
         already = (pending.get("answer_event") == owed["answer_event"]
                    or owed["answer_event"] in slots.get("delivered", []))
-        newer = bool(pending and slots["used"] > owed["ordinal"] and not already)
+        # A reply may never have been pending: it can arrive only after a newer
+        # answer's checkpoint was consumed. Keep the published ordinal in the
+        # primary across consumption and restart, alongside the id fences.
+        newer = (slots.get("answer_ordinal", 0) >= owed["ordinal"]
+                 or bool(pending and slots["used"] > owed["ordinal"] and not already))
         if not already and not newer:
             if pending:
                 slots["delivered"] = [*slots.get("delivered", []), pending["answer_event"]]
             slots.update(used=max(slots["used"], owed["ordinal"]),
                          pending={"answer_event": owed["answer_event"], "pre": owed["pre"]})
+            if owed["ordinal"] > 1:
+                # Slot one has no predecessor to fence. Preserve its historical
+                # primary shape, including a first answer delayed by non-answers.
+                slots["answer_ordinal"] = owed["ordinal"]
             if retained:
                 _atomic_slot_file(path, json.dumps(slots).encode("utf-8"))
             else:
@@ -1308,7 +1340,15 @@ def _dispatch(boundary, folder, question: str, *, candidate_event: str, pre_chec
                     # terminal fact across a failed backup cleanup and restart,
                     # including observers that have no readable event ledger.
                     current["settled_non_answer"] = True
-                    _write_start(slot_path, current, "started")
+                    try:
+                        _write_start(slot_path, current, "started")
+                    except RecoveryRefused:
+                        raise
+                    except OSError:
+                        # The live waiter still knows this is a non-answer. One
+                        # retry makes a single publication fault recoverable even
+                        # when an observer has no receipt ledger to replay later.
+                        _write_start(slot_path, current, "started")
                 if _recover_start(slot_path) == _RECOVERY_REFUSED:
                     raise RecoveryRefused(_RECOVERY_REFUSED)
     except Exception as exc:  # noqa: BLE001 - cleanup cannot revoke a committed continuation

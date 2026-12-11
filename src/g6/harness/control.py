@@ -905,12 +905,18 @@ def _gated(step, code, *, pending=False):
         if stop is not None:
             stop[2]["stop_error"] = True  # T13's gate owns the pending outcome, not expiry.
     if step.text or step.note:
-        return replace(step, action=STOP, code=code, gate=_stop_note(code))
+        # A report can have no note: expose retry guidance there too on the
+        # first unknown Stop, just as the pre-review gate does on later Stops.
+        note = step.note
+        if code == RECOVERY_UNKNOWN and not note:
+            note = _stop_note(code)
+        return replace(step, action=STOP, code=code, note=note, gate=_stop_note(code))
     return replace(step, action=STOP, code=code, note=_stop_note(code))
 
 
 def _stop_note(code: str) -> str:
-    return {RECOVERY_UNKNOWN: "Question recovery is temporarily unknown; retry Stop.",
+    return {RECOVERY_UNKNOWN: "Question recovery is temporarily unknown; check access to the session's "
+                             "question recovery files and receipt ledger, then retry Stop.",
             RECOVERY_REFUSED: "Archive the session and reconcile question recovery evidence before retrying."}.get(
                 code, "The Stop step failed internally; retry Stop.")
 
