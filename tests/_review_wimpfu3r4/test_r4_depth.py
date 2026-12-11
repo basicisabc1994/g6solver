@@ -139,7 +139,9 @@ def test_deep_mixed_foreign_value_within_parser_bound_is_kept_verbatim(door, mar
     else:
         target = seed()
         assert 'now wraps' in install()
-        target.write_bytes(target.read_bytes().replace(b'"foreign": 1.0', nested))
+        import re
+        target.write_bytes(re.sub(rb'"foreign"\s*:\s*1\.0', lambda _: nested, target.read_bytes()))
+        assert nested in target.read_bytes(), 'injection did not happen'
     try:
         ok, diagnostic = run(door)
     except RecursionError:
@@ -172,7 +174,9 @@ def test_beyond_parser_bound_refusal_names_the_exact_depth_and_keeps_state(door)
     else:
         target = seed()
         assert 'now wraps' in install()
-        target.write_bytes(target.read_bytes().replace(b'"foreign": 1.0', nested))
+        import re
+        target.write_bytes(re.sub(rb'"foreign"\s*:\s*1\.0', lambda _: nested, target.read_bytes()))
+        assert nested in target.read_bytes(), 'injection did not happen'
     before = (tree(state()), target.read_bytes())
     try:
         ok, diagnostic = run(door)

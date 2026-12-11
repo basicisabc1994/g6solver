@@ -357,7 +357,11 @@ def test_lead_note_detects_plain_float_round_trip(monkeypatch, number, float_mut
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     if float_mutant:
-        monkeypatch.setattr(setup, '_json_loads', json.loads)
+        ordinary = setup._statusline_restore_data
+        def float_round_trip(data, original, source=None):
+            restored = ordinary(data, original, source)
+            return json.dumps(json.loads(restored)).encode('utf-8')
+        monkeypatch.setattr(setup, '_statusline_restore_data', float_round_trip)
         with pytest.raises(AssertionError):
             module.test_recovery_preserves_unowned_opaque_numbers(number)
     else:
