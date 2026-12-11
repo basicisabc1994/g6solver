@@ -485,24 +485,137 @@ def _canonical_json(value):
 def _json_same(left, right):
     # Compare containers by their actual members so key order cannot force an
     # unchanged opaque number through arithmetic. Types remain significant.
-    if isinstance(left, dict) and isinstance(right, dict):
-        return left.keys() == right.keys() and all(_json_same(left[k], right[k]) for k in left)
-    if isinstance(left, (list, tuple)) and isinstance(right, (list, tuple)):
-        return len(left) == len(right) and all(_json_same(a, b) for a, b in zip(left, right))
-    if isinstance(left, _JsonNumber) and isinstance(right, _JsonNumber) and left.token == right.token:
-        return True
-    try:
-        return _canonical_json(left) == _canonical_json(right)
-    except _UnmanagedNumber:
-        raise
-    except ValueError:
-        return False
+    # Use an explicit stack: accepted JSON must not hit a shallower comparison
+    # recursion limit when removal or recovery checks the owned statusLine.
+    pending = [(left, right)]
+    while pending:
+        left, right = pending.pop()
+        if isinstance(left, dict) and isinstance(right, dict):
+            if left.keys() != right.keys():
+                return False
+            pending.extend((left[k], right[k]) for k in reversed(left))
+        elif isinstance(left, (list, tuple)) and isinstance(right, (list, tuple)):
+            if len(left) != len(right):
+                return False
+            pending.extend(zip(reversed(left), reversed(right)))
+        elif isinstance(left, _JsonNumber) and isinstance(right, _JsonNumber) and left.token == right.token:
+            continue
+        else:
+            try:
+                if _canonical_json(left) != _canonical_json(right):
+                    return False
+            except _UnmanagedNumber:
+                raise
+            except ValueError:
+                return False
+    return True
 
 
 def _write_json(target, value) -> None:
     expected = value.seen if isinstance(value, _SettingsChange) else None
     staging = value.staging if isinstance(value, _SettingsChange) else None
-    _write_bytes(target, _json_bytes(value), expected=expected, staging=staging)
+    data = (_statusline_install_data(expected[2], value["statusLine"]["command"])
+            if expected is not None else _json_bytes(value))
+    _write_bytes(target, data, expected=expected, staging=staging)
+
+
+def _json_member_spans(data):
+    """Locate members of a validated JSON object without descending recursively.
+
+    Byte offsets keep UTF-8, BOMs, CRLFs, escapes and whitespace untouched. The
+    standard parser validates the input before callers reach this scanner.
+    """
+    import json
+    import re
+
+    start = 3 if data.startswith(b"\xef\xbb\xbf") else 0
+    pattern = re.compile(rb'"(?:[^"\\]|\\.)*"|[^ \t\r\n"{}\[\]:,]+|[{}\[\]:,]')
+    tokens = iter(pattern.finditer(data, start))
+    if next(tokens).group() != b"{":
+        raise ValueError("the status-line settings are not a JSON object")
+    members = []
+    while True:
+        key = next(tokens)
+        if key.group() == b"}":
+            return members, key.start()
+        name = json.loads(key.group())
+        next(tokens)  # colon, already validated
+        value = next(tokens)
+        end = value.end()
+        depth = int(value.group() in (b"{", b"["))
+        while depth:
+            token = next(tokens)
+            if token.group() in (b"{", b"["):
+                depth += 1
+            elif token.group() in (b"}", b"]"):
+                depth -= 1
+            end = token.end()
+        separator = next(tokens)
+        members.append((name, key.start(), value.start(), end, separator.start()))
+        if separator.group() == b"}":
+            return members, separator.start()
+
+
+def _json_member_data(data, name):
+    members, _ = _json_member_spans(data)
+    for key, _, start, end, _ in reversed(members):
+        if key == name:
+            return data[start:end]
+    return None
+
+
+def _json_splice_member(data, name, replacement):
+    """Replace the last-wins value, or remove every pair for an absent key."""
+    members, closing = _json_member_spans(data)
+    if replacement is not None:
+        for key, _, start, end, _ in reversed(members):
+            if key == name:
+                return data[:start] + replacement + data[end:]
+        return (data[:closing] + (b"," if members else b"") + _json_text(name).encode("utf-8")
+                + b":" + replacement + data[closing:])
+    # Keep every foreign byte, including its whitespace. Commas belong to the
+    # removed pairs except for the one separating each surviving pair.
+    surviving = [index for index, member in enumerate(members) if member[0] != name]
+    keep_commas = set(surviving[:-1])
+    edits = []
+    for index, (key, start, _, end, comma) in enumerate(members):
+        if key == name:
+            edits.append((start, end))
+        if index < len(members) - 1 and index not in keep_commas:
+            edits.append((comma, comma + 1))
+    fragments = []
+    offset = 0
+    for start, end in sorted(edits):
+        fragments.append(data[offset:start])
+        offset = end
+    fragments.append(data[offset:])
+    return b"".join(fragments)
+
+
+def _statusline_install_data(data, command):
+    status = _json_member_data(data, "statusLine")
+    changed = _json_splice_member(status, "command", _json_text(command).encode("utf-8"))
+    return _json_splice_member(data, "statusLine", changed)
+
+
+def _statusline_restore_data(data, original, source=None):
+    """Splice the saved owned value into the current file, never its foreign data."""
+    replacement = None
+    if original is not None:
+        if source is not None:
+            saved = _json_loads(source)
+            if not isinstance(saved, dict) or not _statusline_at_original(saved, original):
+                raise ValueError("the status-line backup does not match its original command")
+            # This also restores duplicate owned pairs from older installations
+            # that collapsed them, but only if every surrounding byte matches.
+            if _json_splice_member(data, "statusLine", None) == _json_splice_member(source, "statusLine", None):
+                return source
+            replacement = _json_member_data(source, "statusLine")
+        else:
+            # Older receipts may have no source snapshot. Encode only the owned
+            # value; current settings still never pass through a serializer.
+            replacement = _json_text(original).encode("utf-8")
+    return _json_splice_member(data, "statusLine", replacement)
 
 
 def _statusline_record(target):
@@ -701,8 +814,8 @@ def _statusline_migrate_spelling(target):
     _, settings = _statusline_record(target)
     saved = _statusline_saved_from(target, source, settings)
     seen = _statusline_matches(target, saved)
-    current = _json_loads(seen[2].decode("utf-8-sig"))
-    restored = _json_bytes(_statusline_restore(current, saved["original"]))
+    restored = _statusline_restore_data(seen[2], saved["original"],
+                                       _statusline_prior_bytes(source.with_suffix(".backup.json")))
     entry = _statusline_begin(target, operation="migration", state="migrate_receipt", receipt=saved,
                               spelling_source=source.name, installed=saved["installed"],
                               installed_digest=_bytes_digest(seen[2]), before_digest=_bytes_digest(restored),
@@ -832,12 +945,11 @@ def _statusline_receipt(target):
     record, saved, legacy = _statusline_saved(target)
     seen = _statusline_matches(target, saved)
     if legacy:
-        config = _json_loads(seen[2].decode("utf-8-sig"))
-        restored = _statusline_restore(config, saved["original"])
+        restored = _statusline_restore_data(seen[2], saved["original"])
         entry = _statusline_begin(target, operation="migration", state="migrate_receipt", receipt=saved,
                                   installed=saved["installed"], installed_digest=_bytes_digest(seen[2]),
-                                  before_digest=_bytes_digest(_json_bytes(restored)),
-                                  before_data=_statusline_encoded(_json_bytes(restored)))
+                                  before_digest=_bytes_digest(restored),
+                                  before_data=_statusline_encoded(restored))
         _statusline_finish_migration(target, entry)
     return record, saved
 
@@ -1126,12 +1238,14 @@ def _recover_statusline_locked(target, say):
     if entry.get("operation") == "migration" and entry["state"] != "installed":
         _statusline_finish_migration(target, entry)
     if at_before:
-        if entry["state"] == "installed":
+        if entry["state"] in ("receipt", "installed"):
             # Hand restoration is the person's final decision. Record removal
             # intent at the first retirement step so a crash cannot turn this
             # completed install into rollback of a later shared allowance save.
+            # The receipt intent follows the owned settings replacement, even
+            # when the receipt itself has not yet been written.
             entry["operation"] = "remove"
-        if entry.get("operation") == "install" and entry["state"] != "installed" and "rollback_files" in entry:
+        if entry.get("operation") == "install" and "rollback_files" in entry:
             # A dead installer has not committed its owned settings change.
             # Persist rollback intent before retiring any evidence or restoring
             # ancillary bytes, so another crash resumes the same rollback.
@@ -1143,18 +1257,10 @@ def _recover_statusline_locked(target, say):
     removing = entry.get("operation") in ("remove", "rollback")
     if removing:
         if not at_before:
-            # Finish all ownership checks and serialization before retiring any
+            # Finish all ownership checks and byte splicing before retiring any
             # crash staging. Unowned numbers are exact tokens, never arithmetic.
             seen, current, before, _, at_before = _statusline_transaction(target, entry)
-            restored = _statusline_restore(current, before.get("statusLine"))
-            data = _statusline_before(target, entry)
-            # Normalize the owned key on both sides: replacing it collapses its
-            # duplicate pairs, while the saved bytes still carry every original
-            # pair. Foreign tokens must still compare exactly before using them.
-            original = before.get("statusLine")
-            baseline = _statusline_restore(before, _JsonObject(original) if original is not None else None)
-            if _json_bytes(restored) != _json_bytes(baseline):
-                data = _json_bytes(restored)
+            data = _statusline_restore_data(seen[2], before.get("statusLine"), _statusline_before(target, entry))
             state = "rollback_settings" if entry["operation"] == "rollback" else "remove_settings"
             _statusline_step(target, entry, state)
             stage = _statusline_stage(target, entry)
@@ -1264,7 +1370,11 @@ def statusline(args, ask: Ask, say: Say) -> None:
                 return
         allowances = state_path("allowances", "settings.json")
         allowance_before = _statusline_prior_bytes(allowances)
-        known = _json_loads(allowance_before) if allowance_before is not None else {}
+        try:
+            known = _json_loads(allowance_before) if allowance_before is not None else {}
+        except _JsonNestingError as why:
+            raise ValueError(f"{STATUSLINE_UNMANAGED}: allowance JSON nesting depth {why.depth} "
+                             "exceeds the supported bound; Edit $G6_HOME/allowances/settings.json by hand.") from None
         if not isinstance(known, dict) or not isinstance(known.get("profiles", {}), dict):
             raise ValueError("its allowance settings are not a JSON object")
         profile = known.get("profiles", {}).get("claude") or "claude"
@@ -1296,7 +1406,8 @@ def statusline(args, ask: Ask, say: Say) -> None:
             entry = _statusline_begin(target, operation="install", state="prepared",
                                       before_digest=_bytes_digest(seen[2]), before_data=_statusline_encoded(seen[2]),
                                       rollback_files=rollback_files, allowances_after=_statusline_encoded(allowance_after),
-                                      installed_digest=_bytes_digest(_json_bytes(changed)), installed=changed["statusLine"])
+                                      installed_digest=_bytes_digest(_statusline_install_data(seen[2], command)),
+                                      installed=changed["statusLine"])
             try:
                 _write_bytes(backup, seen[2])
                 _statusline_step(target, entry, "allowances")
@@ -1371,8 +1482,10 @@ def remove_statusline(say: Say) -> int:
                 return 0
             _, saved = _statusline_receipt(target)
             seen = _statusline_matches(target, saved)
-            current = _json_loads(seen[2].decode("utf-8-sig"))
-            restored = _json_bytes(_statusline_restore(current, saved["original"]))
+            prior = _statusline_journal(target)
+            backup, _ = _statusline_files(target)
+            source = _statusline_before(target, prior) if prior is not None else _statusline_prior_bytes(backup)
+            restored = _statusline_restore_data(seen[2], saved["original"], source)
             entry = _statusline_begin(target, operation="remove", state="remove_settings",
                                       before_digest=_bytes_digest(restored), before_data=_statusline_encoded(restored),
                                       installed=saved["installed"], installed_digest=_bytes_digest(seen[2]))

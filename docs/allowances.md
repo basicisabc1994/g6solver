@@ -143,7 +143,11 @@ A refusal before any write says "nothing was changed" and names the cause: setti
 statusLine is not managed by G6, or the directory was replaced. Only an OS error, a partial removal or recovery, or a failed
 rollback reports the state as unknown, since an earlier step may already have changed settings or evidence.
 A successfully rolled-back installation says nothing was installed. Identity checks still precede every write.
-An interrupted installation whose owned settings change never landed is rolled back from its journal's saved
+An installation is completed once its owned settings change has landed, even if its receipt has not been written
+yet. The journal's `receipt` intent follows that settings write; it counts as completed just like `installed`.
+If the person then restores the original statusLine by hand, that is their final decision: recovery retires the
+receipt, backup and journal together, keeps the restored settings and never undoes another writer's allowance save.
+Only an interrupted installation whose owned settings change never landed is rolled back from its journal's saved
 allowance, receipt, backup and generation bytes before that journal is retired. Rollback intent survives repeated
 interruptions. If rollback cannot finish, its inventory includes anonymous staging files allocated by that attempt
 and still present, using masked names under `$G6_HOME/tmp/statusline`; unrelated temporary files are never claimed.
@@ -178,14 +182,19 @@ Numeric normalization accepts exponents with at most six significant decimal dig
 Larger exponents refuse arithmetic comparison with `G6_E_STATUSLINE_UNMANAGED`; their values are never computed.
 Identical opaque number tokens still compare equal, including within reordered objects, so an unchanged owned entry
 can always be removed. Unrelated number tokens are preserved without ownership comparison, including every token
-under duplicate keys. Foreign string and key tokens keep their original escapes, including lone-surrogate escapes;
-only whitespace layout may change. Duplicate keys retain their order and last-wins parsed structure.
+under duplicate keys. Foreign string and key tokens keep their original escapes, including lone-surrogate escapes.
+Every status-line door splices the owned command or statusLine change into the existing settings bytes; foreign
+whitespace, the UTF-8 BOM and newline bytes stay unchanged. Duplicate keys retain their order and last-wins parsed structure.
 Foreign values nested 400 or 600 levels deep are preserved without blocking installation, removal, recovery or
-doctor. Lossless token traversal and serialization do not impose a shallower recursion limit than the JSON parser.
+doctor. Owned-value comparison, lossless token traversal and byte splicing do not impose a shallower recursion
+limit than the JSON parser.
 Nesting beyond the parser's real limit receives a coded refusal at every door that names the input's nesting depth;
 it preserves the input and never escapes as an uncaught recursion error or a "settings changed since read" refusal.
+If the allowance file exceeds that limit, installation names its depth and directs the person to edit
+`$G6_HOME/allowances/settings.json` by hand.
 When rollback can use the saved pre-install bytes, duplicate top-level statusLine pairs are restored byte-exactly;
-current foreign tokens are still compared exactly before those saved bytes may replace settings.
+current foreign bytes are still compared exactly before those saved bytes may replace settings. Older receipts
+without a source snapshot encode only their owned original statusLine value; surrounding settings bytes are preserved.
 
 All settings staging is under `$G6_HOME/tmp/statusline`, outside the Claude configuration directory. Installation
 and removal each use one atomic replace into settings.json. A G6 home whose temporary directory resolves inside
