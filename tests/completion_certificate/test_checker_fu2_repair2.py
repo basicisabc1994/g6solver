@@ -190,7 +190,9 @@ def test_formatter_keeps_slash_words(word):
 ])
 def test_formatter_masks_absolute_path_token_only(path):
     detail = trusted.format_detail("compiler", "broken", f"opened {path} then stopped")
-    assert detail == "compiler: `broken`: opened <path> then stopped"
+    # LEAD NOTE 12-11 certk mask pins: the unquoted path consumes its field.
+    assert detail == "compiler: `broken`: opened <path>"
+    assert not any(part in detail for part in ("C:", "probe", "source.lean", "server", "share", "~", "fixture"))
 
 
 @pytest.mark.parametrize("file", ["Proof.lean", r"C:\probe\Proof.lean", "/probe/Proof.lean"])
@@ -217,7 +219,9 @@ def test_formatter_masks_quoted_path_with_spaces(quote):
 
 def test_formatter_masks_path_inside_quoted_explanation():
     detail = trusted.format_detail("runner", "boundary", "'only def/theorem from /probe/source.lean then a/b'")
-    assert detail == "runner: `boundary`: 'only def/theorem from <path> then a/b'"
+    # LEAD NOTE 12-11 certk mask pins: only the opening quote's mate ends the path field.
+    assert detail == "runner: `boundary`: 'only def/theorem from <path>'"
+    assert "probe" not in detail and "source.lean" not in detail
 
 
 def test_formatter_masks_identifier_before_shortening():

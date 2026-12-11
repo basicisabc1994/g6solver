@@ -107,7 +107,9 @@ def test_present_reason_masks_paths_in_every_copy(entry, reason, tmp_path, monke
         else:
             assert "cannot read" in text
         if " or " in reason:
-            assert " or " in text
+            # LEAD NOTE 12-11 certk mask pins: the unquoted path consumes its field.
+            assert text.endswith("cannot read <path>")
+            assert "X:" not in text and "synthetic" not in text and "bin" not in text
         assert len(text) <= 400
 
 

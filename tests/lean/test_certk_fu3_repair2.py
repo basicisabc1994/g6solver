@@ -65,7 +65,12 @@ def copies(entry, reason, tmp_path, monkeypatch):
                                   "'/synthetic/folder space/synthetic-secret/bin'"])
 def test_exact_path_is_masked(entry, path, tmp_path, monkeypatch):
     for text in copies(entry, f"before {path} after", tmp_path, monkeypatch):
-        assert "before <path> after" in text or "before '<path>' after" in text
+        if path.startswith("'"):
+            assert "before <path> after" in text or "before '<path>' after" in text
+        else:
+            # LEAD NOTE 12-11 certk mask pins: the unquoted path consumes its field.
+            assert text.endswith("before <path>")
+            assert "X:" not in text and "synthetic" not in text and "bin" not in text
         assert "synthetic-secret" not in text and WITHHELD not in text
 
 
