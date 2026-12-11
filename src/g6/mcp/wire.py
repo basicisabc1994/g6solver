@@ -33,6 +33,8 @@ def install(server) -> None:
     from g6.mcp.cloud_consent import MiddlewareFailure
     from fastmcp.server.middleware import Middleware
     from fastmcp.tools.tool import ToolResult
+    from fastmcp.exceptions import ToolError
+    from pydantic import ValidationError
     from g6.mcp.consent_transport import install as install_transport, refusal_content, _request_key, prepare
 
     class OutputSchema(Middleware):
@@ -41,17 +43,19 @@ def install(server) -> None:
                 session = context.fastmcp_context.session
             except (AttributeError, RuntimeError):
                 session = None
-            supported = install_transport(session) if session is not None else False
-            key = _request_key(context.fastmcp_context.request_context.request_id) if supported else None
             tool = await server.get_tool(context.message.name)
-            if supported:
-                # Request/session scoped, including concurrent calls and stream clones.
-                # This is an output contract, never disclosure authority.
-                session._g6_output_schemas[key] = tool.output_schema
+            supported, key, downstream = False, None, False
             try:
                 # Middleware receives the caller's arguments before FastMCP's
-                # type validation. A handler wrapper cannot guard this boundary.
+                # type validation or transport setup. Setup exceptions must also
+                # become measured host envelopes before any framework echo.
                 refused = wire_boundary(context.message.arguments or {})
+                supported = install_transport(session) if session is not None else False
+                if supported:
+                    key = _request_key(context.fastmcp_context.request_context.request_id)
+                    # Request/session scoped, including concurrent calls and stream clones.
+                    # This is an output contract, never disclosure authority.
+                    session._g6_output_schemas[key] = tool.output_schema
                 if refused is not None:
                     result = ToolResult(structured_content=refusal_content(refused, tool.output_schema))
                     if supported:
@@ -59,17 +63,22 @@ def install(server) -> None:
                         # minted ids and counts. No producer or input is disclosed.
                         prepare(session, context.fastmcp_context.request_context.request_id, result, ())
                     return result
-                token = _wire_caller.set((context.message.name, deepcopy(context.message.arguments or {})))
+                # Published aliases share the wrapped function's canonical name.
+                # Keep its caller measurement rather than remeasuring defaults.
+                canonical = getattr(getattr(tool, "fn", None), "__name__", context.message.name)
+                token = _wire_caller.set((canonical, deepcopy(context.message.arguments or {})))
                 try:
+                    downstream = True
                     result = await call_next(context)
                 finally:
                     _wire_caller.reset(token)
             except Exception as exc:
-                # Only consent's own failures become measured envelopes. Other
-                # middleware can reject malformed input before validation (for
-                # example, a job lookup with an unhashable caller argument).
-                # Keep those failures on FastMCP's original error path as well.
-                if not isinstance(exc, MiddlewareFailure):
+                # Preserve the framework's input validation path. Consent tags
+                # its own validation-shaped failures; setup never validates tool
+                # arguments. All other recoverable failures get a safe envelope.
+                if downstream and not isinstance(exc, MiddlewareFailure) and (
+                        isinstance(exc, ValidationError) or (
+                            isinstance(exc, ToolError) and isinstance(exc.__cause__, ValidationError))):
                     if supported:
                         session._g6_output_schemas.pop(key, None)
                     raise

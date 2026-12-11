@@ -317,7 +317,9 @@ def install(server: Any) -> None:
                 repo, task = args.get("repo"), args.get("task")
                 frame = None
                 poll = name == "metaharness_job"
-                if poll:
+                # Observation precedes FastMCP validation. An unhashable caller
+                # value must reach that validator without a dictionary lookup.
+                if poll and isinstance(args.get("job_id"), str):
                     repo, task, frame = self._jobs.get(args.get("job_id"), (None, None, None))
                 entries = {"g6_review_patch": "tool_review_patch", "g6_review_until_clean": "tool_review_loop"}
                 if (name in entries or poll) and isinstance(repo, str) and isinstance(task, str):
