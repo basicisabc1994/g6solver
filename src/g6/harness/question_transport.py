@@ -550,7 +550,7 @@ def mounted() -> Transport | None:
 
 
 def _slots(folder: Path) -> dict:
-    """Observe a confirmed spend even while receipt reconciliation is unknown.
+    """Observe an admitted reservation even while receipt reconciliation is unknown.
 
     This status-only fallback never admits a dispatch or consumes its intent.
     Other uncertainty retains the historical fail-closed spent-cap view.
@@ -565,8 +565,11 @@ def _slots(folder: Path) -> dict:
                 intent, state = held["intent"], held["state"]
                 if (intent is not None and intent["step"] == "started"
                         and not held["primary_error"] and not state["mid_write"]
-                        and state.get("start_outcome") == "started"
+                        and state.get("start_outcome") in ("unconfirmed", "started")
                         and state.get("owner") == intent["owner"]):
+                    # The started intent precedes its started state and the
+                    # worker's send. That cut still owns exactly one reservation.
+                    # Observation neither confirms the send nor clears the intent.
                     slots = _read_slots(path)
                     if (slots.get("generation") == intent["generation"]
                             and slots["used"] == intent["reservation"]["used"]):
@@ -996,7 +999,10 @@ def _restore_slots(path: Path, previous: bytes | None) -> None:
                 _discard_slots_backup(path)
                 return
             if state.get("start_outcome") == "started":
-                raise RecoveryRefused(_RECOVERY_REFUSED)
+                # The completed publication and its checked backup are intact.
+                # Never roll a started publication back for a cleanup fault;
+                # retain its evidence so the next open can retry cleanup.
+                raise RecoveryUnknown(_RECOVERY_UNKNOWN)
             # Write-ahead rollback request: preserve ownership even if rebinding
             # the primary state is interrupted. This is the legacy rollback path.
             actor = dict(actor, rollback=True)
