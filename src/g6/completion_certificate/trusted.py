@@ -26,7 +26,10 @@ DETAIL_CAP = 400
 RAW_DETAIL_CAP = 65_536
 PATH_WITHHELD = "G6_E_DIAGNOSTIC_PATH_WITHHELD"
 WITHHELD_FIELD = f"[{PATH_WITHHELD}] [withheld: local path G6 could not mask exactly]"
+ISOLATION_GUIDANCE = "; run `g6 doctor` to see why"
+LIFTED_CODE_CAP = 64
 _G6_CODE = re.compile(r"G6_E_[A-Z0-9_]+")
+_BRACKETED_G6_CODE = re.compile(r"\[(G6_[A-Z0-9_]+)\]")
 _POSITION = re.compile(r"^[^\r\n]+?:[0-9]+:[0-9]+:[ \t]*", re.MULTILINE)
 _ROOTED_PATH = re.compile(
     r"[A-Za-z]:[^\s]|[/\\]{2}|(?i:file:[/]|[/\\](?:users|home)\b)"
@@ -35,7 +38,8 @@ _ROOTED_PATH = re.compile(
 _PATH_FIELD_EVENT = re.compile(
     r'''(?P<delimiter>[`"'\r\n])|(?P<root>[A-Za-z]:[/\\]|[/\\]{2}[^\s/\\]+[/\\]|'''
     r"(?<![A-Za-z0-9_./\\-])[/\\][^\s/\\]+[/\\](?=[^\s/\\])|"
-    r"(?<![\w.~\-])[\w.-]+~[\w.~\-]*[/\\]|(?P<home>(?<![\w./\\-])~))")
+    r"(?P<home>(?<![\w./\\-])~))|(?P<short>~)|(?P<separator>[/\\])")
+_PATH_TOKEN = re.compile(r'''[^\s/\\`"]+''')
 Execute = Callable[[str, list[str], str | None], tuple[int, str]]
 _TOKENS = re.compile(r"_root_\.[A-Za-z_][A-Za-z0-9_'.]*|[A-Za-z_][A-Za-z0-9_'.]*|\.[A-Za-z_][A-Za-z0-9_']*|"
                      r"[0-9]+|->|[∀→∧∨≤=+*/<(),:-]")
@@ -48,6 +52,7 @@ def _mask_paths(value: str) -> str:
     # _withhold_rooted_paths uses a narrower, root-dependent grammar and no reason
     # code; this boundary must also reject drive-relative/home forms anywhere.
     value = unicodedata.normalize("NFKC", value[:RAW_DETAIL_CAP])
+    value = "".join(char for char in value if unicodedata.category(char) != "Cf")
     # A Lean position field is structural: EVERYTHING before :line:column:
     # on each physical line belongs to the file name, including spaces.
     value = _POSITION.sub(lambda m: m.group() if _G6_CODE.search(m.group()) else "<path>: ", value)
@@ -56,37 +61,82 @@ def _mask_paths(value: str) -> str:
     # an absolute path. Consume the structural value before generic tokens.
     value = re.sub(r'''(?<=a setting named in G6's documentation names )"(?:\\.|[^"\\\r\n])*"''',
                    '"<path>"', value)
+    # Scan each token once. Searching again after every embedded apostrophe or
+    # tilde could otherwise turn a long diagnostic into quadratic work.
+    short_starts = {}
+    for token in _PATH_TOKEN.finditer(value):
+        if token.end() < len(value) and value[token.end()] in "/\\":
+            stem = token.group().lstrip("'")
+            begin = token.end() - len(stem)
+            tilde = value.find("~", begin, token.end())
+            if tilde > begin:
+                short_starts[tilde] = begin
 
     def replacement(marker: str, field: str) -> str:
-        # Codes are public structure even when their surrounding prose is private.
-        return marker + "".join(f" [{code}]" for code in _G6_CODE.findall(field))
+        # Only explicit bracketed codes are public structure. Bare or glued
+        # code-shaped path components must never be lifted out of a mask.
+        codes, size = [], 0
+        seen = {ISOLATION_UNAVAILABLE, PATH_WITHHELD}
+        for match in _BRACKETED_G6_CODE.finditer(field):
+            code = match[1]
+            unit = f" [{code}]"
+            if code not in seen and size + len(unit) <= LIFTED_CODE_CAP:
+                codes.append(unit)
+                size += len(unit)
+                seen.add(code)
+        return marker + "".join(codes)
 
     # One forward event scan: once a root starts, only its opening quote's
-    # closing mate, CR/LF or end of input can end the field. Spaces, punctuation
-    # and other quote kinds inside that field cannot expose a component tail.
+    # closing mate at a field boundary, CR/LF or end of input can end the field.
+    # An embedded quote cannot expose a component tail. A single token-start separator
+    # remains tentative until another separator confirms it in this same field.
     parts, start, path_start, quote = [], 0, None, ""
+    pending_root = None
     withheld = False
     for event in _PATH_FIELD_EVENT.finditer(value):
         delimiter = event["delimiter"]
+        short_start = short_starts.get(event.start())
+        home = event["home"] is not None and short_start is None
+        closes_quote = (quote and delimiter == quote
+                        and (event.end() == len(value) or value[event.end()].isspace()))
+        ends_field = delimiter in ("\r", "\n") or closes_quote
+        if pending_root is not None:
+            if ends_field:
+                pending_root = None
+            elif event["separator"] or (event["root"] and not event["home"]) or short_start is not None:
+                path_start, pending_root = pending_root, None
+                continue
+            elif home:
+                path_start, pending_root = event.start(), None
+                continue
+            else:
+                continue
         if path_start is not None:
-            if delimiter in ("\r", "\n") or (quote and delimiter == quote):
+            if ends_field:
                 parts.append(value[start:path_start])
                 parts.append(replacement("<path>", value[path_start:event.start()]))
                 start, path_start = event.start(), None
             else:
                 # A later home root remains ambiguous even inside the span we
                 # would mask. Do not erase that signal before the residual pass.
-                withheld |= event["home"] is not None
+                withheld |= home
                 continue
         if delimiter in ("\r", "\n"):
             quote = ""
         elif delimiter:
-            if delimiter == quote:
+            if closes_quote:
                 quote = ""
             elif not quote and (event.start() == 0 or not (
                     value[event.start() - 1].isalnum() or value[event.start() - 1] == "_")):
                 quote = delimiter
-        else:
+        elif event["separator"]:
+            index = event.start()
+            if (index == 0 or value[index - 1].isspace() or value[index - 1] in "`\"'") and (
+                    index + 1 == len(value) or value[index + 1] not in "/\\"):
+                pending_root = index
+        elif short_start is not None:
+            path_start = short_start
+        elif not event["short"]:
             path_start = event.start()
     if path_start is not None:
         parts.append(value[start:path_start])
@@ -114,6 +164,14 @@ def _escape_detail(value: str, budget: int, *, mask_paths: bool = True) -> str:
     return "".join(units)
 
 
+def _escape_isolation_reason(value: str, budget: int) -> str:
+    """Reserve withheld-field guidance before applying any public isolation cap."""
+    suffix = ISOLATION_GUIDANCE if PATH_WITHHELD in value else ""
+    if suffix:
+        value = value.removesuffix(suffix)
+    return _escape_detail(value, budget - len(suffix), mask_paths=False) + suffix
+
+
 def format_detail(stage: str, identifier: str, message: str, *, mask_paths: bool = True) -> str:
     """One public diagnostic format: context first, path-free, escaped, then capped.
 
@@ -137,12 +195,13 @@ def format_detail(stage: str, identifier: str, message: str, *, mask_paths: bool
 def runner_detail(refusal: Refusal) -> str:
     """Use only structured isolation metadata, including for legacy refusals."""
     if refusal.code == ISOLATION_UNAVAILABLE:
+        prefix = "runner: `boundary`: "
         message = runner.isolation_reason(getattr(refusal, "isolation_folder_count", None),
                                           getattr(refusal, "non_path_reason", None))
         # The runner has already escaped each character without splitting units.
         # Decode once before adding context, so the final pass escapes only once.
         message = json.loads('"' + message + '"')
-        return format_detail("runner", "boundary", message, mask_paths=False)
+        return prefix + _escape_isolation_reason(message, DETAIL_CAP - len(prefix))
     return format_detail("runner", "boundary", refusal.reason)
 
 

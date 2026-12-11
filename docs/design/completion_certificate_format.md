@@ -244,24 +244,42 @@ actual error and its source declaration or clean guard, ignoring informational
 messages. The whole detail, including its prefix, is capped after escaping;
 escape sequences are never split, including when search applies its smaller
 300-character candidate cap: escaped isolation text is decoded first and the
-cap admits only whole characters before escaping them again. Lean's leading
+cap admits only whole characters before escaping them again. Withheld isolation
+guidance has its room reserved before each cap; the primary isolation code and
+the statement that Lean was not run precede the optional diagnostic. Lean's leading
 `file:line:column:` position field is parsed and removed unless that prefix
 carries a `G6_E_*` code. Already sanitised isolation messages are not parsed
-again as Lean positions. Apply NFKC before detection, including fullwidth
-separators. Masking FAILS SAFE: once a rooted or UNC path starts, mask to the
-END OF ITS FIELD: the closing quote that opened it, a newline, or the end of
-the string. Never stop at a space or punctuation. Known absolute drive-letter
+again as Lean positions. Apply NFKC and strip Unicode format (`Cf`) characters
+before detection, including zero-width glue and fullwidth separators. Masking
+FAILS SAFE: once a rooted or UNC path starts, mask to the END OF ITS FIELD:
+the closing mate of its opening quote at a field boundary, a newline, or the
+end of the string. A quote followed by a component character never closes the
+span, including an apostrophe produced by NFKC. Whitespace or end of text after
+the quote establishes a boundary; ambiguous punctuation is masked further.
+Never stop at a space or punctuation inside the span. Known absolute drive-letter
 paths, double-separator UNC paths (including mixed separators), POSIX paths
 containing at least two segments, and any token-start `~` (bare, named-home,
 or followed by either separator) are masked to the end of the field; text
-before the root survives and no part of the home name is exposed. A word with
-an internal tilde followed by a separator, such as `FIXTUR~1/`, starts a
-masked span at the word's beginning. Tilde words without a following separator,
+before the root survives and no part of the home name is exposed. A single separator
+at token start (after start of text, whitespace, or a quote) begins a rooted
+span when another separator follows in the same field. The first component
+may contain spaces. A doubled separator never enters this tentative rule;
+unresolved double-separator roots withhold the whole field. A token with an internal tilde followed by a separator,
+such as `FIXTUR~1/`, starts a masked span at the token's beginning, including
+stem characters such as parentheses, ampersands, apostrophes and exclamation
+marks. Format characters are removed before finding that beginning.
+Tilde words without a following separator,
 such as `a~b`, stay unchanged. A later token-start home marker inside an active
 path span remains ambiguous and withholds the whole field, including its prefix.
 After masking, remaining rooted-path text withholds the
 whole field, including quoted subfields: the fixed replacement is
 `[G6_E_DIAGNOSTIC_PATH_WITHHELD] [withheld: local path G6 could not mask exactly]`.
+Only explicit bracketed `[G6_*]` codes may be lifted from a masked or withheld
+field. Bare and glued code-shaped path components stay hidden. Lifted codes
+are de-duplicated, omit the primary isolation and withholding codes already
+present as structure, and share a 64-character budget including brackets and
+spaces. A code that does not fit is omitted whole. Bracketed text inside a
+path is still treated as a code; this is a diagnostic masking limit.
 Residual checks include drive-letter paths (including drive-relative forms),
 device and UNC prefixes, file: URIs, `/Users` and `/home` (including those bare
 roots), token-start tilde home forms, dollar variables (including braced forms), percent
@@ -277,7 +295,9 @@ count of distinct read-only folders requested by the confinement plan, and its
 separately supplied `non_path_reason` when present. That reason is preserved
 only after it is masked and escaped; a withheld reason keeps the isolation
 code, the statement that Lean was not run, and the `g6 doctor` guidance outside
-the withheld field. The public detail stays capped at 400
+the withheld field. Room for that guidance is reserved before truncating the
+optional diagnostic, including in the 300-character search candidate copy.
+The public detail stays capped at 400
 characters. Neither consumer extracts a reason from `Plan.why`. Until the bound
 producer supplies that field, the refusal says "the isolation backend is
 unavailable; run `g6 doctor` to see why". Both branches state that Lean was not

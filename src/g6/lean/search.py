@@ -230,11 +230,11 @@ def _prove(statement: Any, *, check: Check, llm: LLMCaller | None = None, budget
                        **ids)
         ran = bool(result.evidence and result.evidence[0].get("external_program_ran"))
         if result.code == ISOLATION_UNAVAILABLE:
-            from g6.completion_certificate.trusted import _escape_detail
+            from g6.completion_certificate.trusted import _escape_isolation_reason
 
             # Isolation reasons already carry JSON-escaped characters. Decode
             # before applying this smaller cap, then emit only whole escapes.
-            reason = _escape_detail(json.loads('"' + result.reason + '"'), 300, mask_paths=False)
+            reason = _escape_isolation_reason(json.loads('"' + result.reason + '"'), 300)
         else:
             reason = result.reason[:300]
         tried.append({"origin": origin, "proof": proof, "code": result.code, "lean_ran": ran,
