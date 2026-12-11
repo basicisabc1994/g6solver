@@ -1,12 +1,17 @@
 # G6 0.3.0 known limits
 
 - `limit-wlearn-fu3r1-grant-state-atomicity` (FU3R1-3, lead ruling 2026-12-11 "wlearn-fu3 review 1"):
-  cancelling a mission between submit's awaiting re-read and the execution evidence record can leave a grant even
-  though the subsequent submission is refused. The re-read and record do not share a conditional transaction.
-  The leftover grant still authorizes learned probes only for this mission's exact frozen snapshot plus patch, but
-  cannot reopen or submit the cancelled mission, whose status is `cancelled` and whose submission reply is
-  `blocked-escalated`; there is no patch-grant revoke interface.
+  Widened by FU3R2-1, lead ruling 2026-12-11 "wlearn-fu3 review 2: LANE CLOSES":
+  any change of mission or unit state between submit's awaiting re-read and the execution evidence record can leave
+  a grant even though the subsequent submission is refused. The re-read and record do not share a conditional
+  transaction. The leftover grant still authorizes learned probes only for this mission's exact frozen snapshot
+  plus patch. It cannot reopen or submit a cancelled mission, whose status is `cancelled` and whose submission
+  reply is `blocked-escalated`. For a still-open mission, such as when another submission takes the patch unit,
+  the leftover grant lets a retry of that exact patch skip the grant dialog once the unit waits again.
+  The grant can be seen in the venture's saved `execution.allowed` evidence through the Python store interface;
+  mission status shows the waiting state rather than the grant. There is no patch-grant revoke interface.
   Evidence: `tests/_review_wlearnfu3r1/cases/test_fu3r1_grant_atomicity.py::test_a_cancel_between_the_awaiting_reread_and_the_record_leaves_no_grant[cancel]`.
+  Open-mission evidence: `tests/_review_wlearnfu3r2/cases/test_fu3r2_grant_window.py::test_a_unit_taken_between_the_reread_and_the_record_leaves_no_grant[taken]`.
 - `limit-wlearn-fu3r1-grant-withdrawal` (FU3R1-3, same lead ruling): a runtime failure after the execution evidence
   record and before an attempt opens can leave a grant for a submission that never happened. Evidence is append-only;
   the current grant and submission interfaces have no clean withdrawal transaction. Grant and attempt atomicity
@@ -15,6 +20,12 @@
   authorizes learned probes for that mission's exact frozen snapshot plus patch, while mission status shows the
   waiting state rather than the grant and no patch-grant revoke interface exists.
   Follow-up (after 0.5.0): append a "withdrawn" evidence record when a runtime failure is caught.
+- `limit-wlearn-fu3r2-unreadable-called-changed` (FU3R2-2, lead ruling 2026-12-11 "wlearn-fu3 review 2: LANE CLOSES"):
+  a captured file that is only unreadable at the record step is refused with
+  "The working tree changed after its patch was captured" wording, even when
+  its bytes have not changed. Nothing is granted or submitted. The "never differs" ruling covers the completed
+  submission only; this earlier refusal can still call an unreadable tree changed.
+  Evidence: `tests/_review_wlearnfu3r2/cases/test_fu3r2_refusal_replies.py::test_a_captured_file_unreadable_before_the_record_is_not_called_a_change`.
 
 Each line below is a finding reproduced on G6's own code. Most were found by an independent reviewer, who wrote a
 test that shows it; the `limit-` and `rc030-` lines were found in use, in G6's own tests, or in the release review.

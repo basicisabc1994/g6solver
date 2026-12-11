@@ -71,6 +71,7 @@ def test_a_tree_edited_before_the_record_keeps_the_review_and_mission(tmp_path, 
     _kept_refusal(helpers, rig, got, before, mid, "changed after its patch was captured")
 
 
+@pytest.mark.xfail(strict=True, reason="limit-wlearn-fu3r2-unreadable-called-changed: unreadable is refused as tree changed")
 def test_a_captured_file_unreadable_before_the_record_is_not_called_a_change(tmp_path, monkeypatch):
     helpers, rig, mid = h.ready(tmp_path, monkeypatch)
     armed = []

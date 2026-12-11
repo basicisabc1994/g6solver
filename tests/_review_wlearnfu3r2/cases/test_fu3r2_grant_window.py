@@ -25,7 +25,9 @@ import fu3r2_helpers as h
 pytestmark = pytest.mark.usefixtures("declared_mcp_grants")
 
 
-@pytest.mark.parametrize("taken", [False, True], ids=["control", "taken"])
+@pytest.mark.parametrize("taken", [False, pytest.param(True, marks=pytest.mark.xfail(
+    strict=True, reason="limit-wlearn-fu3r1-grant-state-atomicity: mission or unit state can change before the record"))],
+    ids=["control", "taken"])
 def test_a_unit_taken_between_the_reread_and_the_record_leaves_no_grant(tmp_path, monkeypatch, taken):
     helpers, rig, mid = h.ready(tmp_path, monkeypatch)
     state = {"taken": False}
