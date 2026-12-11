@@ -838,11 +838,14 @@ def _owned_dependency_change(missing: dict, other: dict) -> dict:
         if not relative:
             # Frozen IMPORT_FROM can name either a submodule or an export from
             # a deleted initializer. The surviving namespace has no origin;
-            # only the patch's own deletion can attribute the latter case.
+            # only this pair's own deletion can attribute the latter case.
+            # Search supplies an exact delta; report pairs use the owned
+            # counterpart load, vetoed by their source inventory when supplied.
             parent, _, _ = name.rpartition(".")
             initializer = loaded.get(parent)
+            changed = missing.get("absent_changed_paths")
             if (isinstance(initializer, str) and initializer.endswith("/__init__.py")
-                    and initializer in missing.get("absent_changed_paths", ())):
+                    and (changed is None or initializer in changed)):
                 name, relative = parent, initializer
         if not isinstance(relative, str) or not relative:
             owned.append(False)
