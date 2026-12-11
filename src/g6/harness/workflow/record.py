@@ -26,14 +26,13 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from g6.core import fs_probe as _fs_probe
 from g6.core.cloud_consent import repository_source, sha256
 from g6.core.ledger import LedgerError, canonical, digest
 from g6.core.storage import contained, plain_file, state_path
 from g6.harness.confirmed_expectation import TIME_FORMAT
 from g6.harness.workflow import policy
 from g6.harness.workflow._store import (
-    CODE, Chain, RecordOff, RecordUnreadable, _present, _settlement_seen, _settling, admit, plain,
+    CODE, Chain, RecordOff, RecordUnreadable, _present, _settlement_seen, _settling, admit, on_disk, plain,
 )
 from g6.workforce.receipt_store import _locked
 
@@ -322,12 +321,12 @@ class ProjectRecord:
     def _task_dir(self, task: str):
         if not isinstance(task, str) or not _HEX64.match(os.path.normcase(task)):
             raise EventRefused("a task id is the SHA-256 question_store.task_identity gives")
-        return _fs_probe.on_disk(self.root / "tasks" / task)
+        return on_disk(self.root / "tasks" / task)
 
     def run_chain(self, task: str, run: str) -> Chain:
         if not isinstance(run, str) or not _HEX32.match(os.path.normcase(run)):
             raise EventRefused("a run id is the one start_run gave")
-        return Chain(_fs_probe.on_disk(self._task_dir(task) / "runs" / (run + policy.RUN_SUFFIX)),
+        return Chain(on_disk(self._task_dir(task) / "runs" / (run + policy.RUN_SUFFIX)),
                      lambda kind, ident, body, seen: self._rules(kind, ident, body, seen, task, run))
 
     def annotation_chain(self, task: str) -> Chain:

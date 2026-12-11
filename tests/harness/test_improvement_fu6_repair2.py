@@ -265,3 +265,81 @@ def test_unrelated_state_unknown_lstat_keeps_run_then_readable_retry_deletes(con
     assert unrelated.read_bytes() == before[unrelated]
     assert other_chain.read_bytes() == before[other_chain]
 
+
+@windows
+@pytest.mark.parametrize("kind", ["approved", "declined", "invalid", "missing"])
+def test_unstatable_hinted_chain_spelling_is_unknown(context, monkeypatch, kind):
+    from g6.harness.workflow.session_store import load_session, session_path
+
+    class Cut(BaseException):
+        pass
+
+    run, _ = session_run(context)
+    approval_run = started(context, "approval")
+    chain = context.run_chain(TASK, approval_run).path
+    state = session_path(context, SESSION)
+    real_replace = os.replace
+
+    def cut(source, destination, *args, **kwargs):
+        if Path(destination) == state and b"candidate_approval" in chain.read_bytes():
+            raise Cut()
+        return real_replace(source, destination, *args, **kwargs)
+
+    data = dict(gate_event="b" * 64, candidate_sha256="c" * 64, actor="person", result=kind, generation=0)
+    if kind == "approved":
+        data["approval_sha256"] = "a" * 64
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "replace", cut)
+        with pytest.raises(Cut):
+            tw.append_typed(context, TASK, approval_run, "candidate_approval", session_id=SESSION,
+                            phase="unknown", occurrence_id="f" * 64, data=data)
+    assert load_session(context, SESSION, TASK)["next_seq"] == 1
+    before = {path: path.read_bytes() for path in (state, chain, context.run_chain(TASK, run).path)}
+    with monkeypatch.context() as patch:
+        _unstatable_spelling(patch, chain)
+        held = tw.append_typed(context, TASK, run, "hook_observed", session_id=SESSION, phase="unknown",
+                               data=dict(event="prompt", input_schema="valid"))
+    assert held.missing == ("record_unreadable",), held
+    assert all(path.read_bytes() == body for path, body in before.items())
+    later = tw.append_typed(context, TASK, run, "hook_observed", session_id=SESSION, phase="unknown",
+                            data=dict(event="prompt", input_schema="valid"))
+    assert later.status == "written" and later.seq == 2, later
+    positions = [event.data["seq"] for event in context.events() if event.data.get("session_id") == SESSION]
+    assert sorted(positions) == [0, 1, 2]
+
+
+def _unstatable_spelling(patch, path):
+    """Fail the two OS probes used by the review's ACL fixture, without changing ACLs."""
+    real_lstat, real_listdir = os.lstat, os.listdir
+
+    def lstat(candidate, *args, **kwargs):
+        if Path(candidate) == path:
+            raise PermissionError(errno.EACCES, "private name failure")
+        return real_lstat(candidate, *args, **kwargs)
+
+    def listdir(folder):
+        if Path(folder) == path.parent:
+            raise PermissionError(errno.EACCES, "private listing failure")
+        return real_listdir(folder)
+
+    patch.setattr(os, "lstat", lstat)
+    patch.setattr(os, "listdir", listdir)
+
+
+@windows
+def test_unstatable_session_spelling_is_unknown(context, monkeypatch):
+    run, state = session_run(context)
+    assert tw.append_typed(context, TASK, run, "hook_observed", session_id=SESSION, phase="unknown",
+                           data=dict(event="prompt", input_schema="valid")).seq == 1
+    chain = context.run_chain(TASK, run).path
+    before = {path: path.read_bytes() for path in (state, chain)}
+    with monkeypatch.context() as patch:
+        _unstatable_spelling(patch, state)
+        held = tw.append_typed(context, TASK, run, "hook_observed", session_id=SESSION, phase="unknown",
+                               data=dict(event="prompt", input_schema="valid"))
+    assert held.missing == ("record_unreadable",), held
+    assert all(path.read_bytes() == body for path, body in before.items())
+    later = tw.append_typed(context, TASK, run, "hook_observed", session_id=SESSION, phase="unknown",
+                            data=dict(event="prompt", input_schema="valid"))
+    assert later.status == "written" and later.seq == 2, later
+

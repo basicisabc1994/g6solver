@@ -10,9 +10,8 @@ from pathlib import Path
 from g6.core.ledger import canonical
 from g6.core.decoder_limits import json_value
 from g6.core.fs_probe import exists as named_exists
-from g6.core.fs_probe import on_disk
 from g6.harness.workflow import policy
-from g6.harness.workflow._store import RecordUnreadable, _replace, _rewrite_mtime, admit, plain
+from g6.harness.workflow._store import RecordUnreadable, _replace, _rewrite_mtime, admit, on_disk, plain
 from g6.harness.workflow._session_locks import held, session_gate
 from g6.harness.workflow.record import ProjectRecord
 from g6.harness.workflow.typed_schema import MAX_U, accepts

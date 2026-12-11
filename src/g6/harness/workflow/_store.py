@@ -18,6 +18,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from pathlib import Path
 
+from g6.core import fs_probe as _fs_probe
 from g6.core.ledger import ChainLedger as _CoreLedger, LedgerError
 from g6.core.fs_probe import exists as named_exists
 from g6.core.storage import PathRefused, plain_file
@@ -70,6 +71,14 @@ class RecordUnreadable(Exception):
 
 class RecordLockFailed(RecordUnreadable):
     """An opened chain lock timed out; existing readers retain their closed unreadable interface."""
+
+
+def on_disk(path: Path) -> Path:
+    """Keep spelling lookup failures inside the record's unreadable boundary."""
+    try:
+        return _fs_probe.on_disk(path)
+    except OSError:
+        raise RecordUnreadable("its on-disk name cannot be read") from None
 
 
 class _CheckedLedgerPath(type(Path())):
