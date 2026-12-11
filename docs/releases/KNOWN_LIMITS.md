@@ -515,7 +515,7 @@ except `review-split3#pbr` and the three `review-mvp-s14` lines is (repair lande
 - `review-s14b#15`: A session that ran can leave no row, and the cohort can then be started again.
 - `review-s14b#17`: A trial server imports whichever G6 the interpreter has installed, and no transcript says which.
 
-## Refusals, repair hints and the MCP transport (13)
+## Refusals, repair hints and the MCP transport (16)
 
 - `review-wrp1#6`: A call the MCP framework refuses on type validation, before the tool runs, carries no repair
   block.
@@ -543,6 +543,15 @@ except `review-split3#pbr` and the three `review-mvp-s14` lines is (repair lande
   JSON decoder's limits as a plain ValueError, not as a JSON decoding error, so a handler that catches only decoding
   errors does not turn it into G6's refusal. (fix needs a certificate-bound file)
 - `limit-refused-request-id`: A refused reply can carry an empty `request_id`.
+- `limit-wfb-middleware-failure-labelled-invalid`: During a valid call, an internal ValidationError (or a ToolError
+  caused by one) from middleware, the observer or consent's source wrapper is answered as the framework's
+  "Invalid tool call", with no code or envelope, instead of the measured internal-error envelope. The call is
+  refused either way; only the label is wrong. This is pre-existing in `src/g6/mcp/wire.py`'s type-based exemption.
+- `limit-wfb-prepare-fallback-masked`: If the transport's prepare step fails permanently, the fallback's second
+  prepare failure escapes and the client sees a masked "Invalid tool call". Nothing private leaks.
+- `limit-wfb-roots-callback-no-deadline`: `src/g6/mcp/cloud_consent.py` awaits the client's list_roots answer with no
+  deadline, so a call waits until the client answers; only that client's own call is held. Fix or restart the client
+  so it answers; G6 has no setting or command to put a deadline on this wait.
 
 ## Setup and first-use hints (8)
 

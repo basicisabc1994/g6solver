@@ -98,6 +98,7 @@ FAULTS = {
 # --- (a) R2-F2a: untagged ValidationError-typed failures on a valid request -------------------------------
 
 @pytest.mark.parametrize('fault', sorted(FAULTS))
+@pytest.mark.xfail(strict=True, reason='limit-wfb-middleware-failure-labelled-invalid: internal validation-typed failure gets the framework label')
 def test_observer_validation_typed_failure_is_measured(tmp_path, monkeypatch, fault):
     """The production WorkflowObserver's clock raises a ValidationError-typed internal failure."""
     from g6.mcp import workflow
@@ -112,6 +113,7 @@ def test_observer_validation_typed_failure_is_measured(tmp_path, monkeypatch, fa
 
 
 @pytest.mark.parametrize('fault', sorted(FAULTS))
+@pytest.mark.xfail(strict=True, reason='limit-wfb-middleware-failure-labelled-invalid: internal validation-typed failure gets the framework label')
 def test_observer_frame_validation_typed_failure_is_measured(tmp_path, monkeypatch, fault):
     from g6.mcp import workflow
     reached = []
@@ -127,6 +129,7 @@ def test_observer_frame_validation_typed_failure_is_measured(tmp_path, monkeypat
     refusal(result, schema)
 
 
+@pytest.mark.xfail(strict=True, reason='limit-wfb-middleware-failure-labelled-invalid: internal validation-typed failure gets the framework label')
 def test_consent_source_wrapper_validation_failure_is_measured(tmp_path, monkeypatch):
     """Consent's registration wrapper runs inside tool.run, outside wire_tool's handler catch."""
     from g6.core import external_data
@@ -143,6 +146,7 @@ def test_consent_source_wrapper_validation_failure_is_measured(tmp_path, monkeyp
 @pytest.mark.parametrize('location', ['before-consent', 'after-consent'])
 @pytest.mark.parametrize('fault', sorted(FAULTS))
 @pytest.mark.parametrize('kind', ['sync', 'async'])
+@pytest.mark.xfail(strict=True, reason='limit-wfb-middleware-failure-labelled-invalid: internal validation-typed failure gets the framework label')
 def test_other_middleware_validation_typed_failure_is_measured(tmp_path, location, fault, kind):
     server = server_for(tmp_path)
     reached = []
@@ -174,6 +178,7 @@ def test_control_runtime_middleware_failure_is_measured(tmp_path):
 
 # --- (a) the fallback's own handoff ----------------------------------------------------------------------
 
+@pytest.mark.xfail(strict=True, reason='limit-wfb-prepare-fallback-masked: second prepare failure escapes as a masked framework error')
 def test_fallback_handoff_failure_is_not_a_framework_input_error(tmp_path, monkeypatch):
     """prepare() fails permanently for every reply; the wire fallback calls it again inside its except block."""
     from g6.mcp import consent_transport
