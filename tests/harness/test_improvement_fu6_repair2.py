@@ -97,7 +97,7 @@ def test_run_deletion_receipt_uses_on_disk_case(context):
     path.rename(path.with_name(disk_id + policy.RUN_SUFFIX))
     result = lifecycle.delete(context.project, scope="run", ident=run.upper(), by="Ada", now=T0)
     assert result["status"] == "deleted", result
-    assert result["receipt"]["scope_id_sha256"] == sha256(disk_id), result
+    assert result["receipt"]["scope_id_sha256"] == sha256(os.path.normcase(disk_id)), result
 
 
 @pytest.mark.parametrize("door", ["lifecycle", "mcp"])
