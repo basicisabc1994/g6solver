@@ -445,31 +445,41 @@ def submit(mission_id: str, repo: str, *, claim: str = "", timeout_s: int = 300,
                 "reasons": [r.get("code") for r in assessment.get("reasons") or [] if isinstance(r, dict)]}
         # Record consent only after review, with a fresh tree and the exact dialog binding.
         # Grant and submit the captured files; never rebuild the payload from disk.
-        if patch is not None and lines:
-            def fresh() -> None:
-                if digest(repo_tests.snapshot(root)) != artifact:
-                    raise ValueError(PATCH_CHANGED)
-                # Re-read submit's awaiting boundary after review and confirmation. Do not require a plan here:
-                # admission belongs to awaiting(); the runtime still checks the final submission as before.
-                state = wf.missions.get(mission_id)["status"]
-                if state in ("closing", "done", "cancelled") or not any(
-                        spec.key == "patch" for spec in wf.runtime.awaiting(mission_id)):
-                    raise ValueError(NOT_WAITING)
+        captured_granted = patch is not None and not lines
 
-            api.allow_execution(wf, patch["repository"], _bound(lines, who),
-                                reason="allowed in the client's dialog", mission_id=mission_id, files=patch["files"],
-                                before_record=fresh)
-        mission = _guarded(lambda: reply(_reviewed(wf, mission_id, api.submit_patch(wf, mission_id, files, review=kept)),
-                                         control_id=mission_id))
+        def submit_patch() -> dict:
+            nonlocal captured_granted
+            # Grant-time refusals belong to the mission reply too: the review already ran.
+            if patch is not None and lines:
+                def fresh() -> None:
+                    if digest(repo_tests.snapshot(root)) != artifact:
+                        raise ValueError(PATCH_CHANGED)
+                    # Keep the base awaiting admission, including awaiting_plan.
+                    state = wf.missions.get(mission_id)["status"]
+                    if state in ("closing", "done", "cancelled") or not any(
+                            spec.key == "patch" for spec in wf.runtime.awaiting(mission_id)):
+                        raise ValueError(NOT_WAITING)
+
+                api.allow_execution(wf, patch["repository"], _bound(lines, who),
+                                    reason="allowed in the client's dialog", mission_id=mission_id, files=patch["files"],
+                                    before_record=fresh)
+                captured_granted = True
+            return reply(_reviewed(wf, mission_id, api.submit_patch(wf, mission_id, files, review=kept)),
+                         control_id=mission_id)
+
+        mission = _guarded(submit_patch)
         if mission["completion_state"] == "blocked-escalated":
             reviewed = {**reviewed, "ok": False, "completion_state": "blocked-escalated",
                         "reliability_label": "blocked-escalated"}
-        if patch is not None:
+        if captured_granted:
             note = "Results describe the granted captured patch."
             # This read only qualifies the disclosure; submission has already happened.
             # An unreadable live tree establishes neither equality nor a difference.
             try:
-                differs = digest(repo_tests.snapshot(root)) != artifact
+                live = repo_tests.snapshot(root)
+                if "unreadable" in live.values():
+                    raise OSError("The live snapshot contains unreadable files.")
+                differs = digest(live) != artifact
             except Exception:
                 note += " The live tree could not be read; comparison with the captured patch is unavailable."
             else:
