@@ -218,7 +218,10 @@ def _inside_dir(path: str) -> str:
     if not target.is_relative_to(base):
         raise FileRefused(PATH_REFUSED, f"{path!r} is outside the state directory {DIR_ENV} declares; give a path "
                                         "inside it")
-    return _library._state_key(named)
+    try:
+        return _library._state_key(named)
+    except ValueError:
+        raise FileRefused(PATH_REFUSED, "Ambiguous state file spelling; use an ordinary file name.") from None
 
 
 def _file_path(tool: str, path: str) -> str:
@@ -295,7 +298,8 @@ def _read_library() -> tuple[Library, Library]:
 
 def _read_reply(name: str, build: Callable[[Library], dict[str, Any]], *,
                 snapshot: tuple[Library, Library] | None = None,
-                rebuild: bool = True, path: str | None = None, export: bool = False) -> str:
+                rebuild: bool = True, path: str | None = None, export: bool = False,
+                pending_load: _Operation | None = None) -> str:
     """Build on one snapshot; retry once, then explicitly withdraw stale evidence."""
     library, view = snapshot if snapshot is not None else _read_library()
     for attempt in range(2):
@@ -323,13 +327,14 @@ def _read_reply(name: str, build: Callable[[Library], dict[str, Any]], *,
                     }
                 return payload
             except Exception as exc:
-                return _evidence_blocked(name, {"error": f"{type(exc).__name__}: {exc}"},
+                return _evidence_blocked(name, {"error": _exception_text(exc)},
                                          "Evidence unavailable; revalidate before relying on it.")
 
         result = _guarded_reply(name, guarded_build)
         with _commit_lock:
             reply_path = _state_path() if export else (path if path is not None else _state_path())
-            library.refresh_from_disk(reply_path)
+            if pending_load is None:
+                library.refresh_from_disk(reply_path)
             current = False
             try:
                 # Re-read the captured generation AFTER building/serializing.
@@ -346,20 +351,35 @@ def _read_reply(name: str, build: Callable[[Library], dict[str, Any]], *,
                         # own handle on Windows, including on a true first run.
                         export_path = None
                     with view.saved_current(export_path):
-                        if library is _library and library._publication is view._publication:
+                        expected = view._publication if pending_load is None else pending_load.pending_load
+                        if library is _library and library._publication is expected:
                             current = True
             except SupersededEvidenceError:
                 pass
             finally:
                 # Also covers a failure acquiring or releasing the final lock.
                 # Reconciliation retains trust only for the identical record.
-                if reply_path:
+                if reply_path and pending_load is None:
                     try:
                         library.reconcile_from_disk(reply_path)
                     finally:
                         library.reconcile_from_disk(reply_path)
-            if current and library._publication is view._publication and library._disk_error is None:
-                return result
+            expected = view._publication if pending_load is None else pending_load.pending_load
+            if current and library._publication is expected:
+                if pending_load is not None:
+                    # A read-only restore has no durable commit to recover.
+                    # Publish only after serialization AND both lock exits pass.
+                    # A guarded serializer fallback is a refusal, not a load.
+                    if "loaded" not in _decode_json(result):
+                        return result
+                    view._merge_evidence(library)
+                    library.mu, library.kappa = view.mu, view.kappa
+                    library.k_permutations = view.k_permutations
+                    library._publication = view._publication
+                    library._retained_disk_error = None
+                    return result
+                if library._disk_error is None:
+                    return result
         if not rebuild:
             return _superseded_reply(name, view._generation)
         if not attempt:
@@ -408,6 +428,8 @@ class _Operation:
                 self.staged = self.library.fork()
         self.trace_update: tuple[ConcreteDomain, ConcreteDomain] | None = None
         self.path: str | None = None
+        self.pending_load = None
+        self.defer_load = False
 
     def evaluate(self, abstraction, domain, **kwargs):
         # Call the real instance boundary (including host instrumentation), but
@@ -437,7 +459,7 @@ def _commit(operation: _Operation | None = None, *, target: str | None = None,
     so a stale independent server cannot publish even locally on a failed save.
     """
     path = target if target is not None else _state_path()
-    authority = _state_path() if export else path
+    authority = _state_path() if export or restore is not None else path
     with _commit_lock:
         # Short writers (trace append and explicit autosave) take their snapshot
         # here so evaluation cannot interleave between their read and CAS.
@@ -456,7 +478,7 @@ def _commit(operation: _Operation | None = None, *, target: str | None = None,
                 # A floor raised by an issued receipt survives a refused
                 # candidate and cannot be lost with its versioned evidence.
                 operation.library._raise_floors(operation.staged._receipt_floors)
-            if authority:
+            if authority and operation.pending_load is None:
                 # The receipt and the inner recovery are both interruptible.
                 # Before releasing the facade, reread every field from disk,
                 # even if an inner recovery swallowed its own finite fault.
@@ -477,7 +499,7 @@ def _commit(operation: _Operation | None = None, *, target: str | None = None,
 def _commit_locked(operation, path, restore, prepare, *, export=False):
     """Commit with the server lock held; notify only after releasing both locks."""
     library = operation.library
-    authority = _state_path() if export else path
+    authority = _state_path() if export or restore is not None else path
     try:
         with library._lock:
             if path and os.path.isdir(path):
@@ -560,10 +582,14 @@ def _commit_locked(operation, path, restore, prepare, *, export=False):
                     if fresh_legacy:
                         restored._generation = 0
                     restored._structure_generation = library._structure_generation + 1
-                    library.mu, library.kappa = restored.mu, restored.kappa
-                    library.k_permutations = restored.k_permutations
                     restored._merge_evidence(library)
-                    library._publication = restored._publication
+                    if operation.defer_load:
+                        operation.pending_load = library._publication
+                    else:
+                        library.mu, library.kappa = restored.mu, restored.kappa
+                        library.k_permutations = restored.k_permutations
+                        library._publication = restored._publication
+                        library._retained_disk_error = None
                     operation.path = path
                     return operation
             if prepare is not None:
@@ -622,6 +648,8 @@ def _commit_locked(operation, path, restore, prepare, *, export=False):
                     if staged is candidate:
                         candidate._merge_evidence(library)
                     library._publication = staged._publication
+                    if staged is candidate:
+                        library._retained_disk_error = None
                     if restore is not None and staged is candidate:
                         library.mu, library.kappa = candidate.mu, candidate.kappa
                         library.k_permutations = candidate.k_permutations
@@ -634,6 +662,7 @@ def _commit_locked(operation, path, restore, prepare, *, export=False):
                             and library._publication is not candidate._publication):
                         candidate._merge_evidence(library)
                         library._publication = candidate._publication
+                        library._retained_disk_error = None
         return operation
     except BaseException:
         # The swap's finally can itself fail, including a second finite fault.
@@ -740,6 +769,19 @@ _MINIMAL_BLOCKED = {
 _MINIMAL_BLOCKED_JSON = {name: json.dumps(reply) for name, reply in _MINIMAL_BLOCKED.items()}
 
 
+def _exception_text(exc: Exception | KeyboardInterrupt) -> str:
+    """OS diagnostics name only basenames, including two-path failures."""
+    if isinstance(exc, OSError):
+        names = [os.path.basename(os.fsdecode(name)) for name in (exc.filename, exc.filename2) if name]
+        detail = "State file operation failed"
+        if exc.errno is not None:
+            detail += f" (errno {exc.errno})"
+        if names:
+            detail += ": " + ", ".join(repr(name) for name in names)
+        return f"{type(exc).__name__}: {detail}"
+    return f"{type(exc).__name__}: {exc}"
+
+
 def _failure_reply(operation: str, exc: Exception | KeyboardInterrupt) -> str:
     """Formatting the exception and serializing the refusal can fail too."""
     if isinstance(exc, (SavedLibraryCorruptError, StatePathDirectoryError)):
@@ -762,7 +804,7 @@ def _failure_reply(operation: str, exc: Exception | KeyboardInterrupt) -> str:
             # serialization faults as part of the same complete envelope.
             return json.dumps(fallback)
     return _guarded_reply(operation, lambda: _evidence_blocked(
-        operation, {"error": f"{type(exc).__name__}: {exc}", "new_entry": None},
+        operation, {"error": _exception_text(exc), "new_entry": None},
         "Fresh evidence is unavailable for this reply. Revalidate before relying on it."))
 
 
@@ -1299,12 +1341,30 @@ def load_state(path: str) -> str:
         return _refused(exc, "load_state")
     try:
         operation = _Operation(load_path=source)
+        operation.defer_load = True
+        # Check corruption and the live spelling floor before ordinary field
+        # validation in Library.load. The commit rechecks the exact decoded
+        # receipt, including a source changed by a public load callback.
+        with open(source, encoding="utf-8") as fh:
+            state = _decode_json(fh.read())
+        with operation.library._lock:
+            try:
+                operation.library._check_saved_state(state, source)
+            except SupersededEvidenceError as exc:
+                active = _state_path()
+                if (state.get("generation", 0) == 0 and operation.library._generation > 0
+                        and active and operation.library._entry_relation(source, active) is True):
+                    # Quarantine the retained live evidence, never reconcile a
+                    # refused import into it or alter its saved tokens.
+                    operation.library._retained_disk_error = str(exc)
+                raise
         restored = Library.load(source)
         target = _state_path() or source
         _commit(operation, target=target, restore=restored)
         return _read_reply("load_state", lambda view: {
             "loaded": path, "n_entries": len(view.entries), "domains": list(view.domains)},
-            snapshot=(operation.library, operation.staged), rebuild=False, path=target)
+            snapshot=(operation.library, operation.staged), rebuild=False, path=target,
+            pending_load=operation if operation.pending_load is not None else None)
     except SupersededEvidenceError as exc:
         return _failure_reply("load_state", exc)
     except Exception as exc:

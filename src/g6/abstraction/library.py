@@ -171,6 +171,12 @@ class Publication:
 
 
 class Library:
+    @property
+    def _disk_error(self):
+        # A refused active-file load quarantines the facade without replacing
+        # its publication. Other recovery faults retain their published flag.
+        return self._retained_disk_error or self._publication._disk_error
+
     # Preserve the Python Library API while keeping MCP publication atomic.
     # Assignments here are used only in private staging or direct Python use.
     def __getattr__(self, name):
@@ -181,12 +187,15 @@ class Library:
     def __setattr__(self, name, value):
         if name in Publication.__dataclass_fields__:
             self._publication = replace(self._publication, **{name: value})
+            if name == "_disk_error":
+                self._retained_disk_error = None
         else:
             object.__setattr__(self, name, value)
 
     def __init__(self, mu: float = 0.5, kappa: float = 0.5,
                  k_permutations: int = 12) -> None:
         self._publication = Publication()
+        self._retained_disk_error = None
         self.entries: dict[str, LibraryEntry] = {}
         self.mu = mu
         self.kappa = kappa
@@ -236,6 +245,7 @@ class Library:
         view._state_path_names = dict(self._state_path_names)
         view._receipt_floors = deepcopy(self._receipt_floors)
         view._publication = self._publication
+        view._retained_disk_error = self._retained_disk_error
         return view
 
     def _state_key(self, path: str) -> str:
@@ -248,6 +258,17 @@ class Library:
         name = os.path.normcase(os.path.abspath(path))
         if os.name != "nt":
             return name
+        # Win32 strips trailing dots/spaces and interprets colons as streams.
+        # Refuse ambiguous spellings before filesystem expansion or floor lookup;
+        # a named stream must never acquire a separate state-file lineage.
+        drive, tail = os.path.splitdrive(name)
+        parts = tail.replace("/", "\\").split("\\")
+        devices = {"con", "prn", "aux", "nul", "conin$", "conout$"}
+        devices.update(prefix + digit for prefix in ("com", "lpt") for digit in "123456789¹²³")
+        if (drive.startswith(("\\\\?\\", "\\\\.\\"))
+                or any(":" in part or part.endswith((".", " "))
+                       or part.split(".", 1)[0] in devices for part in parts if part)):
+            raise ValueError("Ambiguous state file spelling; use an ordinary file name.")
         with self._lock:
             if not os.path.lexists(name) and name in self._state_path_names:
                 return self._state_path_names[name]
@@ -531,6 +552,7 @@ class Library:
             self.mu, self.kappa = restored.mu, restored.kappa
             self.k_permutations = restored.k_permutations
             self._publication = publication
+            self._retained_disk_error = None
             return not same
 
     def reconcile_from_disk(self, path: str) -> bool:
@@ -578,6 +600,7 @@ class Library:
                     self.mu, self.kappa = restored.mu, restored.kappa
                     self.k_permutations = restored.k_permutations
                     self._publication = publication
+                    self._retained_disk_error = None
                     break
                 except BaseException as exc:
                     if not isinstance(exc, Exception):
@@ -763,6 +786,8 @@ class Library:
 
     def promotable(self) -> list[str]:
         """Combinator kinds at the top status (``checked``) on >= 2 distinct domains."""
+        if self._disk_error is not None:
+            return []
         seen: dict[str, set[str]] = {}
         eligible = [e for e in self.entries.values() if e.entry_id not in self.loaded_unverified]
         assert self.loaded_unverified.isdisjoint(e.entry_id for e in eligible)
