@@ -456,9 +456,6 @@ review replies stays off unless the person names a level in `G6_WORKFLOW_VIEW` o
   a time do not overlap their prompt hooks.
 - `review-w4b4#2`: A Stop that asks for a repair in a session with no accepted prompt binds the transcript's last
   prompt as the task, so later MCP review entries are recorded under a task no prompt hook accepted.
-- `review-w4b4#3`: A `metaharness_job` call whose `job_id` is not a string makes the workflow observer raise before
-  the tool's own argument check, so the client gets an internal error instead of `G6_E_INPUT_VALIDATION`. Nothing
-  runs.
 - `review-lcfu2r4#R4-2`: Deleting a project whose pre-upgrade record holds only receipts removes that folder, yet the
   reply says `removed: 0` and "Nothing was deleted." It says less was deleted, never more.
 - `limit-session-observation-signals`: The session record treats any failure of an observation as missing data
