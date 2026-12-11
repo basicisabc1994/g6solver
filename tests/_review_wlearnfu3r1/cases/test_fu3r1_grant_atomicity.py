@@ -47,7 +47,24 @@ def _cancel_in_the_window(monkeypatch, rig, mid, landed):
     monkeypatch.setattr(coding, "allow_execution", record)
 
 
-@pytest.mark.parametrize("cancel", [False, True], ids=["control", "cancel"])
+@pytest.mark.parametrize(
+    "cancel",
+    [
+        pytest.param(False, id="control"),
+        pytest.param(
+            True,
+            id="cancel",
+            marks=pytest.mark.xfail(
+                strict=True,
+                reason=(
+                    "limit-wlearn-fu3r1-grant-state-atomicity: "
+                    "cancelling between the awaiting re-read and evidence record can leave a grant "
+                    "though the subsequent submission is refused"
+                ),
+            ),
+        ),
+    ],
+)
 def test_a_cancel_between_the_awaiting_reread_and_the_record_leaves_no_grant(tmp_path, monkeypatch, cancel):
     helpers, rig, mid = h.ready(tmp_path, monkeypatch)
     _runtime_status_check(monkeypatch, rig)
@@ -70,6 +87,14 @@ def test_a_cancel_between_the_awaiting_reread_and_the_record_leaves_no_grant(tmp
                      f"{[g['digest'][:12] for g in new]}")
 
 
+@pytest.mark.xfail(
+    strict=True,
+    reason=(
+        "limit-wlearn-fu3r1-grant-withdrawal: "
+        "a runtime failure after the evidence record and before an attempt opens can leave a grant "
+        "for a submission that never happened"
+    ),
+)
 def test_a_runtime_failure_after_the_record_leaves_no_grant(tmp_path, monkeypatch):
     helpers, rig, mid = h.ready(tmp_path, monkeypatch)
     tried = []

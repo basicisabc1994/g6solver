@@ -1,5 +1,21 @@
 # G6 0.3.0 known limits
 
+- `limit-wlearn-fu3r1-grant-state-atomicity` (FU3R1-3, lead ruling 2026-12-11 "wlearn-fu3 review 1"):
+  cancelling a mission between submit's awaiting re-read and the execution evidence record can leave a grant even
+  though the subsequent submission is refused. The re-read and record do not share a conditional transaction.
+  The leftover grant still authorizes learned probes only for this mission's exact frozen snapshot plus patch, but
+  cannot reopen or submit the cancelled mission, whose status is `cancelled` and whose submission reply is
+  `blocked-escalated`; there is no patch-grant revoke interface.
+  Evidence: `tests/_review_wlearnfu3r1/cases/test_fu3r1_grant_atomicity.py::test_a_cancel_between_the_awaiting_reread_and_the_record_leaves_no_grant[cancel]`.
+- `limit-wlearn-fu3r1-grant-withdrawal` (FU3R1-3, same lead ruling): a runtime failure after the execution evidence
+  record and before an attempt opens can leave a grant for a submission that never happened. Evidence is append-only;
+  the current grant and submission interfaces have no clean withdrawal transaction. Grant and attempt atomicity
+  remains open. Evidence: `tests/_review_wlearnfu3r1/cases/test_fu3r1_grant_atomicity.py::test_a_runtime_failure_after_the_record_leaves_no_grant`.
+  For a still-open mission, the leftover grant lets a retry of the same captured patch skip the grant dialog and
+  authorizes learned probes for that mission's exact frozen snapshot plus patch, while mission status shows the
+  waiting state rather than the grant and no patch-grant revoke interface exists.
+  Follow-up (after 0.5.0): append a "withdrawn" evidence record when a runtime failure is caught.
+
 Each line below is a finding reproduced on G6's own code. Most were found by an independent reviewer, who wrote a
 test that shows it; the `limit-` and `rc030-` lines were found in use, in G6's own tests, or in the release review.
 Each one ships as a known limit. It fails in the safe direction (G6 refuses, withholds or reports less, or raises a
