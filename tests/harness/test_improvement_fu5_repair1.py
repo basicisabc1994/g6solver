@@ -336,7 +336,6 @@ _CONVERTED_SITES = (
     ('src/g6/harness/workflow/lifecycle.py', 'record.root', 'is_dir', 0, 723),
     ('src/g6/harness/workflow/lifecycle.py', 'p', 'is_file', 0, 756),
     ('src/g6/harness/workflow/lifecycle.py', "record.root / 'tasks' / ident", 'exists', 0, 760),
-    ('src/g6/harness/workflow/lifecycle.py', 'record.run_chain(t, ident).path', 'exists', 0, 765),
     ('src/g6/harness/workflow/lifecycle.py', 'record.root', 'is_dir', 1, 846),
     ('src/g6/harness/workflow/lifecycle.py', "folder / 'runs'", 'is_dir', 0, 879),
     ('src/g6/harness/workflow/lifecycle.py', 'paths[0]', 'exists', 0, 892),
@@ -377,3 +376,22 @@ def test_each_converted_probe_refuses_eacces_instead_of_claiming_absence(monkeyp
         for absent in (errno.ENOENT, errno.ENOTDIR):
             patch.setattr(os, "lstat", fault(absent))
             assert evaluate() is False
+
+
+def test_lifecycle_run_chain_path_has_no_exists_probe():
+    file = "src/g6/harness/workflow/lifecycle.py"
+    root = Path(__file__).resolve().parents[2]
+    tree = ast.parse((root / file).read_text(encoding="utf-8"))
+    owners = [node for node in ast.walk(tree) if isinstance(node, ast.FunctionDef) and any(
+        isinstance(part, ast.Assign) and ast.unparse(part.value) == "record.run_chain(task, ident).path"
+        for part in ast.walk(node))]
+    assert len(owners) == 1, "the run-chain path assignment must have one enclosing function"
+    owner = owners[0]
+    probes = [(target, node.lineno) for target, kind, node in _site_calls(file)
+              if kind == "exists" and owner.lineno <= node.lineno <= owner.end_lineno and (
+                  target == "path" or any(
+                      isinstance(part, ast.Attribute) and part.attr == "path"
+                      and isinstance(part.value, ast.Call)
+                      and ast.unparse(part.value.func) == "record.run_chain"
+                      for part in ast.walk(ast.parse(target, mode="eval"))))]
+    assert not probes, f"run-chain path must have no exists probe in {owner.name}: {probes}"
