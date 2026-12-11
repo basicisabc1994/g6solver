@@ -255,6 +255,17 @@ def _statusline_attempt(progress):
     temps = _statusline_temps.set([])
     try:
         yield
+    except (_LeftAlone, OSError, ValueError, TypeError, KeyError, RecursionError):
+        # Capture while this attempt's allocated staging names are still in
+        # scope. Public recovery/removal report after the context has unwound.
+        try:
+            target = _claude_settings()
+            entry = _statusline_journal(target)
+            if isinstance(entry, dict) and entry.get("operation") == "rollback" and "rollback_files" in entry:
+                progress[1] = _statusline_rollback_note(target, entry)
+        except (_LeftAlone, OSError, ValueError, TypeError, KeyError, RecursionError):
+            pass
+        raise
     finally:
         _statusline_temps.reset(temps)
         _statusline_progress.reset(token)
@@ -338,6 +349,14 @@ class _UnmanagedNumber(ValueError):
     """An exact token can be retained without authorizing unbounded arithmetic."""
 
 
+class _JsonNestingError(RecursionError):
+    """The standard parser's real nesting limit, with the input depth retained."""
+
+    def __init__(self, depth):
+        self.depth = depth
+        super().__init__(f"JSON nesting depth {depth} exceeds the supported parser bound")
+
+
 def _json_loads(data):
     import json
     import re
@@ -346,23 +365,46 @@ def _json_loads(data):
         raise ValueError(f"non-JSON number: {token}")
 
     text = data.decode("utf-8-sig") if isinstance(data, (bytes, bytearray)) else data
-    value = json.loads(text, parse_int=_JsonNumber, parse_float=_JsonNumber,
-                       parse_constant=invalid, object_pairs_hook=_JsonObject)
+    try:
+        value = json.loads(text, parse_int=_JsonNumber, parse_float=_JsonNumber,
+                           parse_constant=invalid, object_pairs_hook=_JsonObject)
+    except RecursionError:
+        depth = maximum = 0
+        for match in re.finditer(r'"(?:[^"\\]|\\.)*"|[{}\[\]]', text):
+            token = match.group()
+            if token in ("{", "["):
+                depth += 1
+                maximum = max(maximum, depth)
+            elif token in ("}", "]"):
+                depth -= 1
+        raise _JsonNestingError(maximum) from None
     # Let the standard parser validate JSON first. Its pair hook keeps source
     # order, so a second traversal can attach string tokens without parsing a
     # second JSON grammar or confusing escaped quotes with token boundaries.
     strings = iter(match.group() for match in re.finditer(r'"(?:[^"\\]|\\.)*"', text))
 
-    def retain(item):
-        if isinstance(item, _JsonObject):
-            return _JsonObject((retain(key), retain(child)) for key, child in item.json_items())
-        if isinstance(item, list):
-            return [retain(child) for child in item]
-        if isinstance(item, str):
-            return _JsonString(item, next(strings))
-        return item
-
-    return retain(value)
+    # Traverse iteratively: generator/comprehension frames otherwise impose a
+    # much shallower limit than the standard parser on foreign settings values.
+    pending = [("visit", value)]
+    retained = []
+    while pending:
+        action, item = pending.pop()
+        if action in ("object", "array"):
+            children = retained[-item:] if item else []
+            if item:
+                del retained[-item:]
+            retained.append(_JsonObject(zip(children[::2], children[1::2])) if action == "object" else children)
+        elif isinstance(item, _JsonObject):
+            pairs = list(item.json_items())
+            pending.append(("object", len(pairs) * 2))
+            for key, child in reversed(pairs):
+                pending.extend((("visit", child), ("visit", key)))
+        elif isinstance(item, list):
+            pending.append(("array", len(item)))
+            pending.extend(("visit", child) for child in reversed(item))
+        else:
+            retained.append(_JsonString(item, next(strings)) if isinstance(item, str) else item)
+    return retained[0]
 
 
 def _json_text(value, *, canonical=False, level=0):
@@ -396,20 +438,36 @@ def _json_text(value, *, canonical=False, level=0):
         return sign + trimmed + ".0e" + str(exponent)
     if isinstance(value, float) and canonical:
         return _json_text(_JsonNumber(json.dumps(value, allow_nan=False)), canonical=True)
-    if isinstance(value, dict):
-        pairs = ([(key, value[key]) for key in sorted(value)] if canonical
-                 else value.json_items() if isinstance(value, _JsonObject) else value.items())
-        items = [_json_text(k, canonical=canonical) + (":" if canonical else ": ")
-                 + _json_text(v, canonical=canonical, level=level + 1) for k, v in pairs]
-        opening, closing = "{", "}"
-    if isinstance(value, (list, tuple)):
-        items = [_json_text(v, canonical=canonical, level=level + 1) for v in value]
-        opening, closing = "[", "]"
     if isinstance(value, (dict, list, tuple)):
-        if canonical or not items:
-            return opening + ",".join(items) + closing
-        indent = "  " * (level + 1)
-        return opening + "\n" + indent + (",\n" + indent).join(items) + "\n" + "  " * level + closing
+        fragments = []
+        pending = [(value, level, False)]
+        while pending:
+            item, depth, literal = pending.pop()
+            if literal:
+                fragments.append(item)
+                continue
+            mapping = isinstance(item, dict)
+            if not isinstance(item, (dict, list, tuple)):
+                fragments.append(_json_text(item, canonical=canonical))
+                continue
+            if mapping:
+                children = ([(key, item[key]) for key in sorted(item)] if canonical
+                            else list(item.json_items()) if isinstance(item, _JsonObject) else list(item.items()))
+            else:
+                children = item
+            opening, closing = ("{", "}") if mapping else ("[", "]")
+            fragments.append(opening)
+            pretty = not canonical and bool(children)
+            pending.append((("\n" + "  " * depth if pretty else "") + closing, depth, True))
+            for index in range(len(children) - 1, -1, -1):
+                child = children[index]
+                pending.append((child[1] if mapping else child, depth + 1, False))
+                if mapping:
+                    pending.append((":" if canonical else ": ", depth, True))
+                    pending.append((child[0], 0, False))
+                prefix = ("," if index else "") + ("\n" + "  " * (depth + 1) if pretty else "")
+                pending.append((prefix, depth, True))
+        return "".join(fragments)
     if isinstance(value, _JsonString) and not canonical:
         return value.token
     # Escaping also makes canonical comparison safe for lone surrogates.
@@ -680,7 +738,18 @@ def _statusline_failure(why):
     if isinstance(why, PathRefused):
         return (f"{STATUSLINE_UNMANAGED}: G6 cannot safely use its status-line state path. "
                 "Check the paths under G6_HOME/setup/statusline and G6_HOME/tmp/statusline by hand before retrying.")
-    return str(why)
+    if isinstance(why, RecursionError):
+        depth = f" {why.depth}" if isinstance(why, _JsonNestingError) else ""
+        return (f"{STATUSLINE_UNMANAGED}: JSON nesting depth{depth} exceeds the supported bound; "
+                f"{_statusline_operator_step(_claude_settings())}")
+    text = str(why)
+    if text.startswith("G6_E_STATUSLINE_"):
+        return text
+    if isinstance(why, _LeftAlone) and text == "it is hard-linked to another name":
+        return f"{STATUSLINE_CHANGED}: settings.json is hard-linked to another name; {_statusline_operator_step(_claude_settings())}"
+    # Parser, base64, snapshot and codec errors are untrusted evidence, never
+    # operator guidance. Do not expose their raw text or leave the cause uncoded.
+    return str(_statusline_changed(_claude_settings()))
 
 
 def _statusline_operator_step(target):
@@ -695,6 +764,8 @@ def _statusline_backup_note(target):
 
     try:
         backup, _ = _statusline_files(target)
+        if not backup.is_file():
+            return ""
     except (OSError, ValueError):
         return f" Inspect backups in {display_path(g6_home() / 'setup' / 'statusline', state=True)} by hand."
     # state_path may resolve a root alias; the evidence filename is still
@@ -819,10 +890,13 @@ def _statusline_clean(target, entry):
 
     record, _ = _statusline_record(target)
     backup, journal = _statusline_files(target)
-    _statusline_step(target, entry, "remove_receipt")
+    legacy = None
+    # Decide every evidence-based refusal before retiring the receipt/backup.
+    # An I/O failure restoring the shared allowance must keep the backup useful.
+    if entry.get("operation") == "rollback" and "rollback_files" in entry:
+        _statusline_restore_files(target, entry, True)
     if entry.get("staging"):
-        _statusline_unlink(_statusline_stage(target, entry))
-    _statusline_unlink(record)
+        _statusline_stage(target, entry)
     if entry.get("receipt") is not None:
         legacy = state_path("setup", "statusline.json")
         if legacy.exists():
@@ -832,7 +906,16 @@ def _statusline_clean(target, entry):
             if _statusline_belongs(target, old):
                 if not _json_same(_statusline_saved_from(target, legacy, entry["settings"]), entry["receipt"]):
                     raise ValueError("the legacy receipt changed during retirement")
-                _statusline_unlink(legacy)
+            else:
+                legacy = None
+        else:
+            legacy = None
+    _statusline_step(target, entry, "remove_receipt")
+    if entry.get("staging"):
+        _statusline_unlink(_statusline_stage(target, entry))
+    _statusline_unlink(record)
+    if legacy is not None:
+        _statusline_unlink(legacy)
     _statusline_step(target, entry, "remove_backup")
     _statusline_unlink(backup)
     if entry.get("operation") == "rollback" and "rollback_files" in entry:
@@ -875,8 +958,10 @@ def _statusline_rollback_state(target, entry):
     return snapshots, after
 
 
-def _statusline_restore_files(target, entry):
+def _statusline_restore_files(target, entry, allowances_only=False):
     snapshots, after = _statusline_rollback_state(target, entry)
+    if allowances_only:
+        snapshots = snapshots[:1]
     for index, (path, prior) in enumerate(snapshots):
         current = _statusline_prior_bytes(path)
         if current == prior:
@@ -959,6 +1044,8 @@ def _statusline_transaction(target, entry):
         raise _statusline_changed(target)
     if "rollback_files" in entry:
         _statusline_rollback_state(target, entry)
+    if entry.get("staging"):
+        _statusline_stage(target, entry)
     entry["settings"] = settings
     entry["identity"] = list(bound_identity(target))
     if isinstance(entry.get("receipt"), dict):
@@ -1039,7 +1126,12 @@ def _recover_statusline_locked(target, say):
     if entry.get("operation") == "migration" and entry["state"] != "installed":
         _statusline_finish_migration(target, entry)
     if at_before:
-        if entry.get("operation") == "install" and "rollback_files" in entry:
+        if entry["state"] == "installed":
+            # Hand restoration is the person's final decision. Record removal
+            # intent at the first retirement step so a crash cannot turn this
+            # completed install into rollback of a later shared allowance save.
+            entry["operation"] = "remove"
+        if entry.get("operation") == "install" and entry["state"] != "installed" and "rollback_files" in entry:
             # A dead installer has not committed its owned settings change.
             # Persist rollback intent before retiring any evidence or restoring
             # ancillary bytes, so another crash resumes the same rollback.
@@ -1056,7 +1148,12 @@ def _recover_statusline_locked(target, say):
             seen, current, before, _, at_before = _statusline_transaction(target, entry)
             restored = _statusline_restore(current, before.get("statusLine"))
             data = _statusline_before(target, entry)
-            if _json_bytes(restored) != _json_bytes(before):
+            # Normalize the owned key on both sides: replacing it collapses its
+            # duplicate pairs, while the saved bytes still carry every original
+            # pair. Foreign tokens must still compare exactly before using them.
+            original = before.get("statusLine")
+            baseline = _statusline_restore(before, _JsonObject(original) if original is not None else None)
+            if _json_bytes(restored) != _json_bytes(baseline):
                 data = _json_bytes(restored)
             state = "rollback_settings" if entry["operation"] == "rollback" else "remove_settings"
             _statusline_step(target, entry, state)
@@ -1091,7 +1188,7 @@ def recover_statusline(say: Say) -> bool:
     from g6.cli._statusline_lock import settings_lock
 
     target = _claude_settings()
-    progress = [False]
+    progress = [False, ""]
     try:
         if not target.parent.exists():
             return True
@@ -1103,13 +1200,13 @@ def recover_statusline(say: Say) -> bool:
             return True
         with _statusline_attempt(progress), settings_lock(target):
             return _recover_statusline_locked(target, say)
-    except (_LeftAlone, OSError, ValueError, TypeError, KeyError) as why:
+    except (_LeftAlone, OSError, ValueError, TypeError, KeyError, RecursionError) as why:
         if progress[0] or _statusline_io_error(why):
             say(f"Status line: recovery could not finish ({_statusline_failure(why)}); "
                 "the status-line state is unknown; the observer may still be installed."
-                + _statusline_backup_note(target))
+                + _statusline_backup_note(target) + progress[1])
         else:
-            say(f"Status line: nothing was changed ({_statusline_failure(why)}).")
+            say(f"Status line: nothing was changed ({_statusline_failure(why)})." + progress[1])
         return False
 
 
@@ -1120,7 +1217,7 @@ def statusline(args, ask: Ask, say: Say) -> None:
     from g6.core.storage import state_path
 
     target = _claude_settings()
-    progress = [False]
+    progress = [False, ""]
     if not recover_statusline(say):
         return
     try:
@@ -1215,21 +1312,21 @@ def statusline(args, ask: Ask, say: Say) -> None:
                                      "original": status, "installed": changed["statusLine"],
                                      "installed_digest": entry["installed_digest"]})
                 _statusline_step(target, entry, "installed")
-            except (_LeftAlone, ValueError, OSError) as why:
+            except (_LeftAlone, ValueError, OSError, RecursionError) as why:
                 # A rollback is an operation too: recovery must know it was requested
                 # even if this process dies while undoing the settings replacement.
                 try:
                     entry["operation"] = "rollback"
                     _statusline_step(target, entry, "rollback_settings")
                     _recover_statusline_locked(target, say)
-                except (_LeftAlone, ValueError, OSError, KeyError, TypeError) as rollback_error:
+                except (_LeftAlone, ValueError, OSError, KeyError, TypeError, RecursionError) as rollback_error:
                     say(f"Status line: installation did not finish ({_statusline_failure(why)}); "
                         f"rollback failed ({_statusline_failure(rollback_error)}). "
                         "The status-line state is unknown; the observer may still be installed. "
                         + _statusline_backup_note(target).lstrip() + _statusline_rollback_note(target, entry))
                     return
                 raise
-    except (_LeftAlone, ValueError, OSError, KeyError, TypeError) as why:
+    except (_LeftAlone, ValueError, OSError, KeyError, TypeError, RecursionError) as why:
         preserved = "nothing was changed; " if not progress[0] and not _statusline_io_error(why) else ""
         say(f"Status line: {preserved}nothing was installed ({_statusline_failure(why)}).")
         return
@@ -1243,7 +1340,7 @@ def remove_statusline(say: Say) -> int:
     from g6.cli._statusline_lock import display_path, settings_lock
 
     target = _claude_settings()
-    progress = [False]
+    progress = [False, ""]
     try:
         if not target.parent.exists():
             say("Status line: no G6 observer is installed for this settings file.")
@@ -1280,11 +1377,12 @@ def remove_statusline(say: Say) -> int:
                                       before_digest=_bytes_digest(restored), before_data=_statusline_encoded(restored),
                                       installed=saved["installed"], installed_digest=_bytes_digest(seen[2]))
             _recover_statusline_locked(target, say)
-    except (_LeftAlone, ValueError, KeyError, OSError, TypeError) as why:
+    except (_LeftAlone, ValueError, KeyError, OSError, TypeError, RecursionError) as why:
         if progress[0] or _statusline_io_error(why):
-            say(f"Status line: removal did not finish ({_statusline_failure(why)}); the status-line state is unknown.")
+            say(f"Status line: removal did not finish ({_statusline_failure(why)}); the status-line state is unknown."
+                + _statusline_backup_note(target) + progress[1])
         else:
-            say(f"Status line: nothing was changed ({_statusline_failure(why)}).")
+            say(f"Status line: nothing was changed ({_statusline_failure(why)})." + progress[1])
         return 2
     say(f"Status line: the original command is back in {display_path(target)}. Restart Claude Code to load it.")
     return 0

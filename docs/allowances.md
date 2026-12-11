@@ -108,8 +108,12 @@ prints a complete JSON object so the exact property, padding and quoting can be 
 `g6 setup --remove-statusline` restores the exact original `statusLine` value recorded in the receipt, or deletes
 the key if the receipt records that it was absent. Current unrelated settings survive removal. If the original
 value is already restored (including an originally absent key that is still absent), removal writes nothing to
-`settings.json`: its bytes and modification time stay unchanged. G6 retires the receipt, journal and backup,
-reports "already removed", and a following `g6 doctor` check is clean.
+`settings.json`: its bytes and modification time stay unchanged. Putting the original statusLine back by hand is
+the person's final decision, including after a completed installation (`state: installed`). Setup, removal,
+recovery and doctor retire the receipt, backup and journal together; recovery reports "already removed". A completed
+installation's saved pre-install allowance bytes never authorize undoing a later save. Retirement can resume
+after an interruption, and a following `g6 doctor` check is clean. An explicit `g6 setup --statusline` can then
+install a fresh observer.
 
 A changed `statusLine`, or a legacy receipt with only a digest and no installed value, is refused with the stable
 code `G6_E_STATUSLINE_CHANGED`. Setup and doctor both say `Edit statusLine in ~/.claude/settings.json by hand.`,
@@ -143,8 +147,14 @@ An interrupted installation whose owned settings change never landed is rolled b
 allowance, receipt, backup and generation bytes before that journal is retired. Rollback intent survives repeated
 interruptions. If rollback cannot finish, its inventory includes anonymous staging files allocated by that attempt
 and still present, using masked names under `$G6_HOME/tmp/statusline`; unrelated temporary files are never claimed.
-Missing original-command receipt evidence or an unknown journal state refuses with `G6_E_STATUSLINE_CHANGED`,
+This inventory is reported by installation, removal, recovery and doctor. Shared allowance restoration precedes
+receipt and backup retirement; a failed restoration keeps that evidence. A `Backup:` note names only a file still
+present when the diagnostic is built. Evidence validation precedes retirement, including legacy receipt checks.
+Malformed JSON, invalid snapshots or base64, invalid staging names, missing original-command receipt evidence,
+or an unknown journal state refuses with `G6_E_STATUSLINE_CHANGED`,
 keeps the evidence, and directs setup, recovery and doctor users to edit the settings file's statusLine by hand.
+Removal gives the same code and manual step. Owned command strings that cannot be encoded also refuse with a
+status-line code before installation writes, without displaying raw codec text.
 
 An absent Claude settings directory is "not installed", with no identity refusal or directory creation during
 setup, doctor or removal no-ops. A lock helper that needs a directory creates it before querying its identity.
@@ -170,6 +180,12 @@ Identical opaque number tokens still compare equal, including within reordered o
 can always be removed. Unrelated number tokens are preserved without ownership comparison, including every token
 under duplicate keys. Foreign string and key tokens keep their original escapes, including lone-surrogate escapes;
 only whitespace layout may change. Duplicate keys retain their order and last-wins parsed structure.
+Foreign values nested 400 or 600 levels deep are preserved without blocking installation, removal, recovery or
+doctor. Lossless token traversal and serialization do not impose a shallower recursion limit than the JSON parser.
+Nesting beyond the parser's real limit receives a coded refusal at every door that names the input's nesting depth;
+it preserves the input and never escapes as an uncaught recursion error or a "settings changed since read" refusal.
+When rollback can use the saved pre-install bytes, duplicate top-level statusLine pairs are restored byte-exactly;
+current foreign tokens are still compared exactly before those saved bytes may replace settings.
 
 All settings staging is under `$G6_HOME/tmp/statusline`, outside the Claude configuration directory. Installation
 and removal each use one atomic replace into settings.json. A G6 home whose temporary directory resolves inside
