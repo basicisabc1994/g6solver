@@ -139,14 +139,19 @@ def _receipt_lines(record: ProjectRecord, *, observe_only: bool = False) -> tupl
     return rows, dropped
 
 
+def _receipt_id(scope: str, ident: str) -> str:
+    """A run's receipt identity survives removal of its on-disk name."""
+    return sha256(os.path.normcase(ident) if scope == "run" else ident)
+
+
 def _unfinished(record: ProjectRecord, scope: str, ident: str) -> bool:
     return any((row["scope"], row["scope_id_sha256"], row["reason"]) ==
-               (scope, sha256(ident), "deletion_unfinished") for row in _receipt_lines(record)[0])
+               (scope, _receipt_id(scope, ident), "deletion_unfinished") for row in _receipt_lines(record)[0])
 
 
 def _receipt(record: ProjectRecord, scope: str, ident: str, removed: int, now: datetime, reason: str) -> dict:
     """One receipt with the policy's fields and nothing else: the scope's id is kept as a digest only."""
-    row = dict(zip(policy.RECEIPT_FIELDS, (policy.POLICY_VERSION, scope, sha256(ident), removed, _stamp(now), reason),
+    row = dict(zip(policy.RECEIPT_FIELDS, (policy.POLICY_VERSION, scope, _receipt_id(scope, ident), removed, _stamp(now), reason),
                    strict=True))
     kept = _receipt_lines(record)[0]
     if reason in ("deletion_unfinished", "deletion_requested"):
@@ -170,6 +175,17 @@ class _RemovalFailed(OSError):
 
 class _ReceiptRefused(_RemovalFailed):
     """A receipt name or read was refused before its bytes could be changed."""
+
+
+class _SessionInventoryUnreadable(RecordUnreadable):
+    """A failed session listing, distinct from an in-use file."""
+
+
+def _session_on_disk(path: Path) -> Path:
+    try:
+        return _fs_probe.on_disk(path)
+    except OSError:
+        raise _SessionInventoryUnreadable("the sessions inventory cannot be read") from None
 
 
 def _remove(paths) -> int:
@@ -413,7 +429,7 @@ def _session_inventory(record: ProjectRecord) -> list[tuple[str, Path]]:
         paths = [path for path in folder.iterdir()
                  if os.path.normcase(path.name).endswith((policy.SESSION_SUFFIX, policy.SESSION_SUFFIX + policy.PART))]
     except OSError:
-        raise RecordUnreadable("the sessions inventory cannot be read") from None
+        raise _SessionInventoryUnreadable("the sessions inventory cannot be read") from None
     found = []
     for path in paths:
         name = path.name[:-len(policy.PART)] if os.path.normcase(path.name).endswith(policy.PART) else path.name
@@ -495,7 +511,7 @@ def _read_session_files(record: ProjectRecord, session: str, index: Path) -> lis
         return []  # Damage to the authority cannot make obsolete legacy bytes authoritative.
     for suffix, loader in ((policy.SESSION_SUFFIX, _load_session), (policy.SESSION_ACCOUNTING, _load_accounting)):
         for part in (False, True):
-            path = _fs_probe.on_disk(index.with_name(session + suffix + (policy.PART if part else "")))
+            path = _session_on_disk(index.with_name(session + suffix + (policy.PART if part else "")))
             try:
                 if not plain(path):
                     continue
@@ -572,120 +588,129 @@ def _delete_sessions(record: ProjectRecord, scope: str, ident: str) -> int:
     removed = 0
     scanned = False
     retained = None
-    for _ in range(3):
-        affected = failed = unreadable_scan = False
-        try:
-            sessions = _session_paths(record)
-            _check_session_deletion(record, scope, ident, sessions=sessions)
-        except RecordUnreadable as bad:
-            bad.removed = removed
-            raise
-        except OSError:
-            raise _RemovalFailed(removed) from None
-        for session, path in sessions:
-            named = False
-            index = _fs_probe.on_disk(path.with_name(session + policy.SESSION_STATE))
-            paths = _session_files(index, session)
-            acquired = False
+    try:
+        for _ in range(3):
+            affected = failed = unreadable_scan = False
             try:
-                gate = _fs_probe.on_disk(path.with_name(session + policy.SESSION_WRITER))
-                with _locked(gate), held(gate), _locked(index), held(index):
-                    acquired = True
-                    if scope == "project":
-                        if any(_fs_probe.exists(p) for p in paths):
-                            affected = named = True
-                            removed += _remove(paths)
-                        continue
-                    # Recheck after scope removal too: damage between the preflight and this gate
-                    # must leave an unfinished receipt, never a false successful deletion.
-                    if path == index or _fs_probe.exists(index):
-                        from g6.harness.workflow.session_store import _read_state
+                sessions = _session_paths(record)
+                _check_session_deletion(record, scope, ident, sessions=sessions)
+            except RecordUnreadable as bad:
+                bad.removed = removed
+                raise
+            except OSError:
+                raise _RemovalFailed(removed) from None
+            for session, path in sessions:
+                named = False
+                try:
+                    index = _session_on_disk(path.with_name(session + policy.SESSION_STATE))
+                    paths = _session_files(index, session)
+                except OSError:
+                    raise _SessionInventoryUnreadable("the sessions inventory cannot be read") from None
+                acquired = False
+                try:
+                    gate = _session_on_disk(path.with_name(session + policy.SESSION_WRITER))
+                    with _locked(gate), held(gate), _locked(index), held(index):
+                        acquired = True
+                        if scope == "project":
+                            if any(_fs_probe.exists(p) for p in paths):
+                                affected = named = True
+                                removed += _remove(paths)
+                            continue
+                        # Recheck after scope removal too: damage between the preflight and this gate
+                        # must leave an unfinished receipt, never a false successful deletion.
+                        if path == index or _fs_probe.exists(index):
+                            from g6.harness.workflow.session_store import _read_state
 
-                        named = True
-                        if _read_state(index, session) is None:
-                            raise RecordUnreadable("a listed session state can no longer be read")
-                        named = False
-                    readable = _read_session_files(record, session, index)
-                    if not any(_names_scope(body, scope, ident) for _, body in readable):
-                        continue
-                    affected = named = True
-                    authority = [(p, body) for p, body in readable if "index" in body]
-                    committed = authority or [(p, body) for p, body in readable
-                                              if not os.path.normcase(p.name).endswith(policy.PART)]
-                    parts = [p for p, body in readable if os.path.normcase(p.name).endswith(policy.PART)
-                             and _names_scope(body, scope, ident)]
-                    if committed and not any(_names_scope(body, scope, ident) for _, body in committed):
-                        if authority and any(not os.path.normcase(p.name).endswith(policy.PART) and "index" not in body
-                                             and _names_scope(body, scope, ident) for p, body in readable):
+                            named = True
+                            if _read_state(index, session) is None:
+                                raise RecordUnreadable("a listed session state can no longer be read")
+                            named = False
+                        readable = _read_session_files(record, session, index)
+                        if not any(_names_scope(body, scope, ident) for _, body in readable):
+                            continue
+                        affected = named = True
+                        authority = [(p, body) for p, body in readable if "index" in body]
+                        committed = authority or [(p, body) for p, body in readable
+                                                  if not os.path.normcase(p.name).endswith(policy.PART)]
+                        parts = [p for p, body in readable if os.path.normcase(p.name).endswith(policy.PART)
+                                 and _names_scope(body, scope, ident)]
+                        if committed and not any(_names_scope(body, scope, ident) for _, body in committed):
+                            if authority and any(not os.path.normcase(p.name).endswith(policy.PART) and "index" not in body
+                                                 and _names_scope(body, scope, ident) for p, body in readable):
+                                from g6.harness.workflow.session_store import _discard_legacy
+
+                                removed += _discard_legacy(index, session, strict=True)
+                            removed += _remove(parts)
+                            continue
+                        if authority:
                             from g6.harness.workflow.session_store import _discard_legacy
 
+                            # Already-published state remains the retry target if an obsolete peer is busy.
                             removed += _discard_legacy(index, session, strict=True)
-                        removed += _remove(parts)
-                        continue
-                    if authority:
-                        from g6.harness.workflow.session_store import _discard_legacy
-
-                        # Already-published state remains the retry target if an obsolete peer is busy.
-                        removed += _discard_legacy(index, session, strict=True)
-                    # Unreadable/unrelated legacy parts are not deletion authority and remain untouched.
-                    paths = [p for p in paths if not os.path.normcase(p.name).endswith(policy.PART)
-                             or os.path.normcase(p.name) == os.path.normcase(index.name + policy.PART)
-                             or any(os.path.normcase(str(p)) == os.path.normcase(str(part)) for part in parts)]
-                    staying = sorted({tuple(pair) for _, body in (authority or readable)
-                                      for pair in body.get("accounting", body).get("runs", [])
-                                      if not (os.path.normcase(pair[0]) == os.path.normcase(ident)
-                                              if scope == "task" else pair[1] == int(ident, 16))})
-                    tasks = sorted({pair[0] for pair in staying})
-                    # Only a session with no remaining task needs the project-wide retained-event scan.
-                    if not tasks:
-                        if not scanned:
-                            scanned = True
-                            try:
-                                retained = _session_times(record)
-                            except (RecordUnreadable, EventRefused, OSError):
-                                retained = None
-                        if retained is None:
-                            failed = unreadable_scan = True
-                            continue
-                        tasks = sorted(getattr(retained, "tasks", {}).get(os.path.normcase(session), set()))
-                        if scope == "task":
-                            tasks = [task for task in tasks if os.path.normcase(task) != os.path.normcase(ident)]
-                    if not tasks and (retained is None or os.path.normcase(session) not in retained):
-                        removed += _change_session_files(paths)
-                        continue
-                    from g6.harness.workflow.session_store import STATE_SCHEMA, load_pair
-
-                    state, usage = load_pair(record, session, "0" * 64, cleanup=False)
-                    runs = [pair for pair in usage["runs"] if not (
-                        os.path.normcase(pair[0]) == os.path.normcase(ident)
-                        if scope == "task" else pair[1] == int(ident, 16))]
-                    if scope == "task" and os.path.normcase(state["current_task"]) == os.path.normcase(ident):
+                        # Unreadable/unrelated legacy parts are not deletion authority and remain untouched.
+                        paths = [p for p in paths if not os.path.normcase(p.name).endswith(policy.PART)
+                                 or os.path.normcase(p.name) == os.path.normcase(index.name + policy.PART)
+                                 or any(os.path.normcase(str(p)) == os.path.normcase(str(part)) for part in parts)]
+                        staying = sorted({tuple(pair) for _, body in (authority or readable)
+                                          for pair in body.get("accounting", body).get("runs", [])
+                                          if not (os.path.normcase(pair[0]) == os.path.normcase(ident)
+                                                  if scope == "task" else pair[1] == int(ident, 16))})
+                        tasks = sorted({pair[0] for pair in staying})
+                        # Only a session with no remaining task needs the project-wide retained-event scan.
                         if not tasks:
-                            raise _RemovalFailed(0)
-                        state = {**state, "current_task": tasks[0]}
-                    document = dict(schema=STATE_SCHEMA, version=1, index=state,
-                                    accounting={**usage, "runs": runs})
-                    # Publication replaces the entire state, then obsolete legacy peers are removed last.
-                    removed += _change_session_files(paths, [(index, canonical(document) + "\n")])
+                            if not scanned:
+                                scanned = True
+                                try:
+                                    retained = _session_times(record)
+                                except (RecordUnreadable, EventRefused, OSError):
+                                    retained = None
+                            if retained is None:
+                                failed = unreadable_scan = True
+                                continue
+                            tasks = sorted(getattr(retained, "tasks", {}).get(os.path.normcase(session), set()))
+                            if scope == "task":
+                                tasks = [task for task in tasks if os.path.normcase(task) != os.path.normcase(ident)]
+                        if not tasks and (retained is None or os.path.normcase(session) not in retained):
+                            removed += _change_session_files(paths)
+                            continue
+                        from g6.harness.workflow.session_store import STATE_SCHEMA, load_pair
 
-            except (OSError, RecordUnreadable, ValueError, TypeError) as bad:
-                removed += getattr(bad, "removed", 0)
-                if scope == "project" and not acquired and isinstance(bad, OSError) and not isinstance(bad, TimeoutError):
-                    # An unopenable lock cannot be held by a writer. Remove damage without reading it.
-                    try:
-                        affected = True
-                        removed += _remove(paths)
-                        continue
-                    except OSError as failure:
-                        removed += getattr(failure, "removed", 0)
-                if named or scope == "project" or any(
-                        _names_scope(body, scope, ident) for _, body in _read_session_files(record, session, index)):
-                    failed = True
-        if failed:
-            raise _RemovalFailed(removed, unreadable_scan=unreadable_scan)
-        if not affected:
-            return removed
-    raise _RemovalFailed(removed)
+                        state, usage = load_pair(record, session, "0" * 64, cleanup=False)
+                        runs = [pair for pair in usage["runs"] if not (
+                            os.path.normcase(pair[0]) == os.path.normcase(ident)
+                            if scope == "task" else pair[1] == int(ident, 16))]
+                        if scope == "task" and os.path.normcase(state["current_task"]) == os.path.normcase(ident):
+                            if not tasks:
+                                raise _RemovalFailed(0)
+                            state = {**state, "current_task": tasks[0]}
+                        document = dict(schema=STATE_SCHEMA, version=1, index=state,
+                                        accounting={**usage, "runs": runs})
+                        # Publication replaces the entire state, then obsolete legacy peers are removed last.
+                        removed += _change_session_files(paths, [(index, canonical(document) + "\n")])
+
+                except _SessionInventoryUnreadable:
+                    raise
+                except (OSError, RecordUnreadable, ValueError, TypeError) as bad:
+                    removed += getattr(bad, "removed", 0)
+                    if scope == "project" and not acquired and isinstance(bad, OSError) and not isinstance(bad, TimeoutError):
+                        # An unopenable lock cannot be held by a writer. Remove damage without reading it.
+                        try:
+                            affected = True
+                            removed += _remove(paths)
+                            continue
+                        except OSError as failure:
+                            removed += getattr(failure, "removed", 0)
+                    if named or scope == "project" or any(
+                            _names_scope(body, scope, ident) for _, body in _read_session_files(record, session, index)):
+                        failed = True
+            if failed:
+                raise _RemovalFailed(removed, unreadable_scan=unreadable_scan)
+            if not affected:
+                return removed
+        raise _RemovalFailed(removed)
+    except (OSError, RecordUnreadable) as bad:
+        bad.removed = max(removed, getattr(bad, "removed", 0))
+        raise
 
 
 def _expire_sessions(record: ProjectRecord, moment: datetime, before: dict[str, list[str]] | None,
@@ -831,6 +856,7 @@ def _delete_locked(record: ProjectRecord, *, scope: str, ident: str, moment: dat
     removed = 0
     remaining = "inspection files, scope files, bound entries, session files and the receipt"
     unreadable = []
+    warnings = []
 
     def incomplete(failure: Exception) -> dict:
         return {"status": "incomplete", "removed": removed,
@@ -838,15 +864,22 @@ def _delete_locked(record: ProjectRecord, *, scope: str, ident: str, moment: dat
                        + ("Part of the record cannot be read. " if isinstance(failure, RecordUnreadable) else
                           "A file may be open elsewhere. ") + "Ask again to finish the deletion.",
                 **({"code": failure.code} if isinstance(failure, RecordUnreadable) else {}),
-                **({"warnings": [{"code": RecordUnreadable.code,
+                **({"warnings": [*warnings, {"code": RecordUnreadable.code,
                                   "message": "The receipts file was refused; its bytes were kept.",
                                   "next_step": "Check access to the workflow record and retry deletion.",
                                   "part": {"name": "receipts file", "root": "workflow record",
                                            "path": policy.RECEIPTS}}]}
-                   if isinstance(failure, _ReceiptRefused) else {})}
+                   if isinstance(failure, _ReceiptRefused) else
+                   {"warnings": [*warnings, {"code": RecordUnreadable.code,
+                                            "message": "The sessions inventory cannot be read; deletion is unfinished.",
+                                            "next_step": "Check access to the workflow record and retry deletion.",
+                                            "part": {"name": "sessions inventory", "root": "workflow record"}}]}
+                   if isinstance(failure, _SessionInventoryUnreadable) else
+                   {"warnings": warnings} if warnings else {})}
 
     def completed(receipt: dict) -> dict:
         return {"status": "deleted", "removed": removed, "receipt": receipt, "kept": _kept(scope),
+                **({"warnings": warnings} if warnings else {}),
                 **({"unreadable_removed": unreadable} if unreadable else {})}
 
     try:
@@ -862,11 +895,28 @@ def _delete_locked(record: ProjectRecord, *, scope: str, ident: str, moment: dat
             except OSError:
                 raise RecordUnreadable("the task directory cannot be read") from None
         elif scope == "run":
+            tasks = []
             for task in _safe_tasks(record):
+                folder = record.root / "tasks" / task / "runs"
+                if _through_link(folder, record.root):
+                    continue
+                # An absent name needs no spelling lookup. Unknown metadata still blocks;
+                # an unrelated unreadable inventory is only a warning for this deletion.
+                if not _fs_probe.exists(folder / (ident + policy.RUN_SUFFIX)):
+                    try:
+                        tuple(folder.iterdir())
+                    except (FileNotFoundError, NotADirectoryError):
+                        pass
+                    except OSError:
+                        warnings.append({"code": RecordUnreadable.code,
+                                         "message": "Another task's runs inventory cannot be read; it was skipped.",
+                                         "next_step": "Check access to that task's workflow record and retry inspection.",
+                                         "part": {"name": "task runs inventory", "root": "workflow record", "task": task}})
+                    continue
                 path = record.run_chain(task, ident).path
-                if _fs_probe.exists(path):
+                if not tasks:
                     ident = path.name[:-len(policy.RUN_SUFFIX)]
-                    break
+                tasks.append(task)
         if scope == "project":
             targets = [p for p in record.root.iterdir() if p.name not in (policy.RECEIPTS, policy.SESSIONS)
                        and not (_fs_probe.is_file(p) and p.name.endswith(policy.LOCK))]
@@ -876,9 +926,6 @@ def _delete_locked(record: ProjectRecord, *, scope: str, ident: str, moment: dat
                 record.root / "tasks", record.root) and _fs_probe.exists(record.root / "tasks" / ident) else []
             chains = _bound_chains(record, scope, targets)
         else:
-            tasks = [t for t in _safe_tasks(record) if not _through_link(
-                record.root / "tasks" / t / "runs", record.root)
-                and _fs_probe.exists(record.run_chain(t, ident).path)]
             targets = [path for task in tasks for path in _run_files(record, task, ident)]
             chains = _bound_chains(record, scope, targets)
         line_only = False
@@ -896,7 +943,7 @@ def _delete_locked(record: ProjectRecord, *, scope: str, ident: str, moment: dat
             if line_only:
                 unfinished_at = next((row["at"] for row in _receipt_lines(record)[0]
                                       if (row["scope"], row["scope_id_sha256"], row["reason"]) ==
-                                      (scope, sha256(ident), "deletion_unfinished")), None)
+                                      (scope, _receipt_id(scope, ident), "deletion_unfinished")), None)
             if line_only and unfinished_at is None:
                 return refused("no such " + scope + " in this project's record")
         started = False
