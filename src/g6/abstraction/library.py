@@ -297,26 +297,30 @@ class Library:
                                          allow_nan=False).encode("utf-8")).hexdigest()
 
     def _initial_absence(self, path: str) -> bool:
-        """Only evidence about this path distinguishes first run from file loss.
+        """Evidence about the joined entry distinguishes first run from file loss.
 
-        Unsaved entries and other paths' receipts say nothing about this file.
+        Unsaved entries and unrelated entries' receipts say nothing about this file.
         Remember even an unreadable record, so deleting it cannot turn a known
         damaged authority into a first run when there is no durable token yet.
         """
-        self._discard_retargeted_receipts(path)
+        path = self._state_key(path)
+        aliases = self._entry_aliases(path)
         if os.path.isdir(path):
             raise StatePathDirectoryError("The state path is a directory; choose a state file path.")
         if os.path.exists(path):
             self._observe_path(path)
             return False
-        if (path in self._saved_generations or path in self._saved_digests
-                or path in self._observed_state_paths or path in self._receipt_floors):
+        if any(named in self._saved_generations or named in self._saved_digests
+               or named in self._observed_state_paths or named in self._receipt_floors
+               for named in aliases):
             raise SavedLibraryCorruptError("Saved library missing")
         return True
 
     def _check_saved_state(self, state: dict[str, Any], path: str) -> None:
-        """A path's generation identifies exactly one immutable durable record."""
-        self._discard_retargeted_receipts(path)
+        """A joined entry's generation identifies one immutable durable record."""
+        # Direct callers can hold a floor under the unnormalised spelling.
+        aliases = self._entry_aliases(path) | {path}
+        path = self._state_key(path)
         self._observe_path(path)
         generation = state.get("generation", 0)
         if type(generation) is not int or generation < 0:
@@ -325,12 +329,11 @@ class Library:
         # this facade has no durable token or in-session write yet.
         if "library" not in state:
             raise SavedLibraryCorruptError("Saved library missing")
-        floor = self._receipt_floors.get(path)
-        known = floor[0] if floor is not None else None
-        if (floor is not None and generation == known
-                and self._state_digest(state) != floor[1]):
+        floors = [self._receipt_floors[named] for named in aliases if named in self._receipt_floors]
+        if any(generation == known and self._state_digest(state) != digest for known, digest in floors):
             raise SavedLibraryCorruptError(
                 "Saved library content changed without a new generation; restore the current state file.")
+        known = max((floor[0] for floor in floors), default=None)
         if known is not None and generation < known:
             raise SupersededEvidenceError(
                 f"Saved library generation went backwards; the saved/export receipt for {os.path.basename(path)!r} "
