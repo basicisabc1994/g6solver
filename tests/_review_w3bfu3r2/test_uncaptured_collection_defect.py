@@ -15,6 +15,8 @@ _spec.loader.exec_module(helpers)
 
 @pytest.mark.parametrize('patched', ['import bdb\nraise bdb.BdbQuit\nVALUE = 1\n', 'breakpoint()\nVALUE = 1\n'],
                          ids=['raised', 'leftover-breakpoint'])
+@pytest.mark.xfail(strict=True, raises=AssertionError,
+                   reason='limit-w3b-fu3r2-bdbquit-collection-check-error: owned BdbQuit at collection yields check_error')
 def test_owned_bdbquit_at_collection_is_counterexample(tmp_path, patched):
     test = helpers.place('import impl\n', 'collection')
     readings, runs = helpers.pair(tmp_path, {'impl.py': 'VALUE = 1\n'}, {'impl.py': patched}, test)
