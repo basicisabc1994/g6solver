@@ -7,7 +7,8 @@ from __future__ import annotations
 
 import json
 import re
-from pathlib import Path, PureWindowsPath
+import unicodedata
+from pathlib import Path
 from typing import Any, Callable
 
 from g6.completion_certificate import generator
@@ -27,10 +28,14 @@ PATH_WITHHELD = "G6_E_DIAGNOSTIC_PATH_WITHHELD"
 WITHHELD_FIELD = f"[{PATH_WITHHELD}] [withheld: local path G6 could not mask exactly]"
 _G6_CODE = re.compile(r"G6_E_[A-Z0-9_]+")
 _POSITION = re.compile(r"^[^\r\n]+?:[0-9]+:[0-9]+:[ \t]*", re.MULTILINE)
-_PATH_CONTINUATION = re.compile(r'''\s+([^\s`"'()\[\]{},;=<>]+)''')
 _ROOTED_PATH = re.compile(
-    r"[A-Za-z]:[^\s]|\\\\|(?i:file://|/(?:users|home)\b|%HOME[^%\r\n]*%|%USERPROFILE%|\\Users\\)"
-    r"|~|(?<![\w./\\-])[/\\][^\s/\\]+[/\\](?=[^\s/\\])")
+    r"[A-Za-z]:[^\s]|[/\\]{2}|(?i:file:[/]|[/\\](?:users|home)\b)"
+    r"|(?<![\w./\\-])~|%[A-Za-z_][A-Za-z0-9_]*%|\$(?:\{[A-Za-z_][A-Za-z0-9_]*\}|[A-Za-z_][A-Za-z0-9_]*)"
+    r"|(?<![A-Za-z0-9_./\\-])\.\.[/\\]")
+_PATH_FIELD_EVENT = re.compile(
+    r'''(?P<delimiter>[`"'\r\n])|(?P<root>[A-Za-z]:[/\\]|[/\\]{2}[^\s/\\]+[/\\]|'''
+    r"(?<![A-Za-z0-9_./\\-])[/\\][^\s/\\]+[/\\](?=[^\s/\\])|"
+    r"(?<![\w.~\-])[\w.-]+~[\w.~\-]*[/\\]|(?P<home>(?<![\w./\\-])~))")
 Execute = Callable[[str, list[str], str | None], tuple[int, str]]
 _TOKENS = re.compile(r"_root_\.[A-Za-z_][A-Za-z0-9_'.]*|[A-Za-z_][A-Za-z0-9_'.]*|\.[A-Za-z_][A-Za-z0-9_']*|"
                      r"[0-9]+|->|[∀→∧∨≤=+*/<(),:-]")
@@ -42,7 +47,7 @@ def _mask_paths(value: str) -> str:
     # Bound work before tokenisation, on whole raw characters. The investigator's
     # _withhold_rooted_paths uses a narrower, root-dependent grammar and no reason
     # code; this boundary must also reject drive-relative/home forms anywhere.
-    value = value[:RAW_DETAIL_CAP]
+    value = unicodedata.normalize("NFKC", value[:RAW_DETAIL_CAP])
     # A Lean position field is structural: EVERYTHING before :line:column:
     # on each physical line belongs to the file name, including spaces.
     value = _POSITION.sub(lambda m: m.group() if _G6_CODE.search(m.group()) else "<path>: ", value)
@@ -52,38 +57,47 @@ def _mask_paths(value: str) -> str:
     value = re.sub(r'''(?<=a setting named in G6's documentation names )"(?:\\.|[^"\\\r\n])*"''',
                    '"<path>"', value)
 
-    def absolute(token: str) -> bool:
-        return (PureWindowsPath(token).is_absolute()
-                or (token.startswith("/") and len([p for p in token.split("/") if p]) >= 2)
-                or (token.startswith("~") and (token == "~" or "/" in token or "\\" in token)))
+    def replacement(marker: str, field: str) -> str:
+        # Codes are public structure even when their surrounding prose is private.
+        return marker + "".join(f" [{code}]" for code in _G6_CODE.findall(field))
 
+    # One forward event scan: once a root starts, only its opening quote's
+    # closing mate, CR/LF or end of input can end the field. Spaces, punctuation
+    # and other quote kinds inside that field cannot expose a component tail.
+    parts, start, path_start, quote = [], 0, None, ""
     withheld = False
-
-    def mask(match: re.Match) -> str:
-        nonlocal withheld
-        quoted, content = match.group(1, 2)
-        token = content if quoted else match.group()
-        if absolute(token):
-            # A following component can belong to an unquoted, space-bearing
-            # path. Leave its root for the fail-closed pass rather than mask a
-            # guessed prefix and expose the remaining private components.
-            continuation = _PATH_CONTINUATION.match(value, match.end()) if not quoted else None
-            if continuation and ("/" in continuation[1] or "\\" in continuation[1]):
-                return token
-            return quoted + "<path>" + quoted if quoted else "<path>"
-        if quoted:
-            inner = _mask_paths(content)
-            withheld |= inner == WITHHELD_FIELD
-            return quoted + inner + quoted
-        return token
-
-    # Quotes delimit one token. A Windows path's internal backslash-separated
-    # folders can contain spaces even when the backend did not quote the path.
-    # Keep following prose outside the final (whitespace-delimited) component.
-    masked = re.sub(r'''([`"'])([^\r\n]*?)\1|'''
-                    r'''[A-Za-z]:\\(?:[^\\\r\n`"'()\[\]{},;=<>]*\\)*[^\s\\`"'()\[\]{},;=<>]*|'''
-                    r'''[^\s`"'()\[\]{},;=<>]+''', mask, value)
-    return WITHHELD_FIELD if withheld or _ROOTED_PATH.search(masked) else masked
+    for event in _PATH_FIELD_EVENT.finditer(value):
+        delimiter = event["delimiter"]
+        if path_start is not None:
+            if delimiter in ("\r", "\n") or (quote and delimiter == quote):
+                parts.append(value[start:path_start])
+                parts.append(replacement("<path>", value[path_start:event.start()]))
+                start, path_start = event.start(), None
+            else:
+                # A later home root remains ambiguous even inside the span we
+                # would mask. Do not erase that signal before the residual pass.
+                withheld |= event["home"] is not None
+                continue
+        if delimiter in ("\r", "\n"):
+            quote = ""
+        elif delimiter:
+            if delimiter == quote:
+                quote = ""
+            elif not quote and (event.start() == 0 or not (
+                    value[event.start() - 1].isalnum() or value[event.start() - 1] == "_")):
+                quote = delimiter
+        else:
+            path_start = event.start()
+    if path_start is not None:
+        parts.append(value[start:path_start])
+        parts.append(replacement("<path>", value[path_start:]))
+    else:
+        parts.append(value[start:])
+    masked = "".join(parts)
+    # Recognised roots, including token-start tildes, are already consumed.
+    # Any unresolved rooted text still withholds the whole field.
+    withheld = withheld or _ROOTED_PATH.search(masked)
+    return replacement(WITHHELD_FIELD, value) if withheld else masked
 
 
 def _escape_detail(value: str, budget: int, *, mask_paths: bool = True) -> str:

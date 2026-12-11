@@ -247,16 +247,25 @@ escape sequences are never split, including when search applies its smaller
 cap admits only whole characters before escaping them again. Lean's leading
 `file:line:column:` position field is parsed and removed unless that prefix
 carries a `G6_E_*` code. Already sanitised isolation messages are not parsed
-again as Lean positions. Path masking operates on whole tokens: known
-absolute drive-letter paths, UNC paths, POSIX paths beginning with `/` and
-containing at least two segments, and `~` home-relative paths are masked.
-Quoted paths may contain spaces. Ambiguous unquoted paths are not partially
-masked. After exact masking, remaining multi-segment rooted-path text withholds the
+again as Lean positions. Apply NFKC before detection, including fullwidth
+separators. Masking FAILS SAFE: once a rooted or UNC path starts, mask to the
+END OF ITS FIELD: the closing quote that opened it, a newline, or the end of
+the string. Never stop at a space or punctuation. Known absolute drive-letter
+paths, double-separator UNC paths (including mixed separators), POSIX paths
+containing at least two segments, and any token-start `~` (bare, named-home,
+or followed by either separator) are masked to the end of the field; text
+before the root survives and no part of the home name is exposed. A word with
+an internal tilde followed by a separator, such as `FIXTUR~1/`, starts a
+masked span at the word's beginning. Tilde words without a following separator,
+such as `a~b`, stay unchanged. A later token-start home marker inside an active
+path span remains ambiguous and withholds the whole field, including its prefix.
+After masking, remaining rooted-path text withholds the
 whole field, including quoted subfields: the fixed replacement is
 `[G6_E_DIAGNOSTIC_PATH_WITHHELD] [withheld: local path G6 could not mask exactly]`.
 Residual checks include drive-letter paths (including drive-relative forms),
 device and UNC prefixes, file: URIs, `/Users` and `/home` (including those bare
-roots), tilde home forms, `%HOME*%`, `%USERPROFILE%`, and `\Users\`.
+roots), token-start tilde home forms, dollar variables (including braced forms), percent
+variables (including one following component), and parent traversals to a root.
 Single-segment slash words such as `/single` stay intact, as do relative slash
 words. Raw fields are limited to 65,536 whole characters before masking;
 masking and residual checks scan that bounded text in linear time.
