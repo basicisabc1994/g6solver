@@ -165,7 +165,7 @@ print(json.dumps(reply))
         if (frame.f_code is server._read_reply.__code__ and event == "line" and not fired
                 and linecache.getline(frame.f_code.co_filename, frame.f_lineno).strip()
                 == ("with _commit_lock:" if boundary == "post-serialization" else
-                    "if library is _library and library._publication is view._publication:")):
+                    "if library is _library and library._publication is expected:")):
             fired.append(True)
             run = subprocess.run([sys.executable, "-c", worker, str(path), original["entry_id"]],
                                  capture_output=True, text=True, timeout=25)
@@ -180,6 +180,7 @@ print(json.dumps(reply))
         reply = call(monkeypatch, server, operation, args)
     finally:
         sys.settrace(previous)
+    assert fired != []
     assert len(fired) == 2
     assert reply.get("generation_used") is not None
     if fired[1].get("completion_state") == "blocked-escalated":
