@@ -199,13 +199,17 @@ def test_exact_numbers_round_trip_or_refuse(token, location):
     install()
     installed = target.read_bytes()
     if location == "owned":
-        data = installed.replace(b'"padding": ' + initial.encode(), b'"padding": ' + token.encode())
+        import re
+        data = re.sub(rb'"padding"\s*:\s*' + re.escape(initial.encode()),
+                      lambda _: b'"padding": ' + token.encode(), installed)
     elif finite:
         assert token.encode() in installed
         data = installed
     else:
         data = b'{"userNumber":' + token.encode() + b',' + installed[1:]
     target.write_bytes(data)
+    if location == "owned":
+        assert token.encode() in target.read_bytes()
     said = []
     code = setup.remove_statusline(said.append)
     if location == "owned" or not finite:

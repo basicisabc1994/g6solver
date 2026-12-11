@@ -16,6 +16,7 @@ def test_full_install_preserves_foreign_string_and_number():
     # A parsed command must survive preview's deepcopy before any install write.
     target = setup._claude_settings()
     target.write_bytes(br'{"statusLine":{"type":"command","command":"echo original"},"foreign":"\ud800","number":1E+400}')
+    original = target.read_bytes()
     parser = argparse.ArgumentParser()
     setup.add_arguments(parser)
     messages = []
@@ -23,8 +24,8 @@ def test_full_install_preserves_foreign_string_and_number():
     assert "now wraps" in " ".join(messages), messages
     data = target.read_bytes()
     assert b"g6._allowance.statusline" in data
-    assert br'"foreign": "\ud800"' in data
-    assert b'"number": 1E+400' in data
+    command = json.dumps(json.loads(data)["statusLine"]["command"]).encode("utf-8")
+    assert data == original.replace(b'"echo original"', command, 1)
     parsed = json.loads(data, parse_int=str, parse_float=str)
     assert parsed["foreign"] == "\ud800"
     assert parsed["number"] == "1E+400"

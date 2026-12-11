@@ -198,8 +198,10 @@ def test_edited_huge_owned_number_refuses_as_unmanaged():
     target = seed()
     target.write_bytes(target.read_bytes().replace(b'"echo original"', b'"echo original","padding":1.0'))
     assert "now wraps" in install()
-    changed = target.read_bytes().replace(b'"padding": 1.0', b'"padding": 1e' + b"9" * 4400)
+    import re
+    changed = re.sub(rb'"padding"\s*:\s*1\.0', b'"padding": 1e' + b"9" * 4400, target.read_bytes())
     target.write_bytes(changed)
+    assert b"1e" + b"9" * 4400 in target.read_bytes()
     messages = []
     assert setup.remove_statusline(messages.append) == 2
     assert "G6_E_STATUSLINE_UNMANAGED" in " ".join(messages)

@@ -115,7 +115,9 @@ def test_duplicate_foreign_numbers_keep_every_token(operation):
         assert 'now wraps' in install()
         if operation in ('recover', 'doctor'):
             crash_remove()
-        target.write_bytes(target.read_bytes().replace(b'"foreign": 1.0', extra))
+        import re
+        target.write_bytes(re.sub(rb'"foreign"\s*:\s*1\.0', lambda _: extra, target.read_bytes()))
+        assert extra in target.read_bytes()
     before = strict(target.read_bytes())
     ok, diagnostic = run(operation)
     assert ok, diagnostic
@@ -153,7 +155,9 @@ def test_foreign_number_tokens_and_structure_survive(operation, token):
         assert 'now wraps' in install()
         if operation in ('recover', 'doctor'):
             crash_remove()
-        target.write_bytes(target.read_bytes().replace(b'"foreign": 1.0', b'"foreign":' + token))
+        import re
+        target.write_bytes(re.sub(rb'"foreign"\s*:\s*1\.0', lambda _: b'"foreign":' + token, target.read_bytes()))
+        assert token in target.read_bytes()
     before = strict(target.read_bytes())
     ok, diagnostic = run(operation)
     assert ok, diagnostic
@@ -189,7 +193,9 @@ def test_non_json_constants_and_comments_refuse_without_mutation(operation, bad)
     assert 'now wraps' in install()
     if operation in ('recover', 'doctor'):
         crash_remove()
-    target.write_bytes(target.read_bytes().replace(b'"foreign": 1.0', b'"foreign":' + bad))
+    import re
+    target.write_bytes(re.sub(rb'"foreign"\s*:\s*1\.0', lambda _: b'"foreign":' + bad, target.read_bytes()))
+    assert bad in target.read_bytes()
     before = tree(target.parent), tree(Path(os.environ['G6_HOME']))
     ok, diagnostic = run(operation)
     assert not ok

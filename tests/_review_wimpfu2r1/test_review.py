@@ -95,7 +95,9 @@ def crashed_remove(target):
     stage = (home / 'tmp/statusline' if hasattr(setup, '_statusline_temp') else target.parent) / entry['staging']
     assert stage.is_file(), 'real process death did not leave its staging'
     # Only a non-owned key changes after the crash. The owned entry is identical.
-    target.write_bytes(target.read_bytes().replace(b'"number": 1.0', b'"number": 1e9999999'))
+    import re
+    target.write_bytes(re.sub(rb'"number"\s*:\s*1\.0', b'"number": 1e9999999', target.read_bytes()))
+    assert b'1e9999999' in target.read_bytes()
     assert b'1e9999999' in target.read_bytes()
     return home, stage
 

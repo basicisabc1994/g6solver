@@ -280,7 +280,7 @@ None. Each must-close finding on code that ships was closed before the tag:
 - `review-kfu1#6`: A proxy variable set in the person's own process between the last check and the connection could
   send a loopback request off the machine (in-process race).
 
-## Allowances and the status line (8)
+## Allowances and the status line (10)
 
 - `review-allow1#1`: A profile name that starts with a hyphen stops the status-line renderer from starting.
 - `review-allow1#4`: Writing to a stalled observer can delay the renderer past its time budget.
@@ -295,6 +295,11 @@ None. Each must-close finding on code that ships was closed before the tag:
   not re-checked)
 - `review-allow2#6`: The tests guarding the observer list spellings and this platform's branch only, so a changed
   copy can still pass them. (repair landed, not re-checked)
+- `limit-wire-json-nesting`: The standard JSON parser's genuine nesting bound remains. Beyond that bound, install
+  refuses up front and names the depth.
+- `limit-wire-older-receipts`: Older receipts without raw original source bytes can reconstruct only the owned
+  statusLine value, while preserving every surrounding current byte. With an older receipt, remove restores only
+  the owned statusLine value and keeps all other current bytes.
 
 ## Context Engine, `g6_knowledge_*` (27)
 

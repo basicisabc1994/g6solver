@@ -76,7 +76,9 @@ def test_recovery_preserves_unowned_opaque_numbers(number):
     # the whole nested value missed only re-indentation.
     target = seed()
     stage = pending_remove(target)
-    target.write_bytes(target.read_bytes().replace(b'"n": 1.0', b'"n": ' + number))
+    import re
+    target.write_bytes(re.sub(rb'"n"\s*:\s*1\.0', lambda _: b'"n": ' + number, target.read_bytes()))
+    assert number in target.read_bytes()
     messages = []
     assert setup.recover_statusline(messages.append), messages
     after = target.read_bytes()
@@ -91,7 +93,9 @@ def test_recovery_preserves_unowned_opaque_numbers(number):
 def test_numeric_ownership_refusal_keeps_named_stage():
     target = seed()
     stage = pending_remove(target)
-    target.write_bytes(target.read_bytes().replace(b'"opaque": 1.0', b'"opaque": 1e9999999'))
+    import re
+    target.write_bytes(re.sub(rb'"opaque"\s*:\s*1\.0', b'"opaque": 1e9999999', target.read_bytes()))
+    assert b"1e9999999" in target.read_bytes()
     state = Path(os.environ["G6_HOME"])
     before = snapshot(state), target.read_bytes()
     messages = []
@@ -105,7 +109,9 @@ def test_numeric_ownership_refusal_keeps_named_stage():
 def test_changed_owned_opaque_number_has_manual_step(operation):
     target = seed()
     assert "now wraps" in install()
-    target.write_bytes(target.read_bytes().replace(b'"opaque": 1.0', b'"opaque": 1e9999999'))
+    import re
+    target.write_bytes(re.sub(rb'"opaque"\s*:\s*1\.0', b'"opaque": 1e9999999', target.read_bytes()))
+    assert b"1e9999999" in target.read_bytes()
     before = snapshot(Path(os.environ["G6_HOME"])), target.read_bytes()
     messages = []
     if operation == "install":
