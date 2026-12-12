@@ -274,6 +274,16 @@ and before any check runs. `G6_MODE_ROUTER=off` or `G6_METACOGNITION=off` record
 bounded slow fallback. A slow re-evaluation inside an open review gets the same `Review` and the same meter
 (`control.escalation_budget`); no second allowance starts.
 
+Review decision windows start from history captured before initialization, for
+direct callers as well as frame callers. An earlier decision remains past work
+even when its review never linked it; a decision appended during initialization
+still belongs to the current window only when its invocation matches.
+
+Effective review readings require readable `requests` and `max_seconds` fields
+and a boolean `complete` field. Both `true` and `false` are valid snapshots;
+missing fields or a non-boolean `complete` make the reading unknown. Counters
+and ceilings with invalid types or negative values are unreadable.
+
 `patch_review._reply` calls `control.review_observed` after the outcome and the report are fixed. Where a claim was
 given, or at a Stop where the agent said something as it stopped, the assessment gains two additive fields:
 `process` (the overclaim reading and the confidence reading) and `reasons_advisory` (at most

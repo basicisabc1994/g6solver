@@ -417,6 +417,9 @@ def effective_review_meters(held, task, run):
                 # Legacy rows may hold lists. Validate even unlinked/slow keys
                 # inside this fail-closed block, before returning any readings.
                 hash(meter_keys[event.event_id])
+                if (any(field not in event.data for field in ("requests", "max_seconds"))
+                        or type(event.data.get("complete")) is not bool):
+                    return (), "G6_E_WORKFLOW_RECORD_UNREADABLE"
                 for field in ("requests", "runs", "seconds", "max_requests", "max_runs", "max_seconds",
                               "input_tokens", "output_tokens", "max_input_tokens", "max_output_tokens"):
                     if (field in event.data and not typed_schema.accepts(
@@ -459,6 +462,22 @@ def effective_review_meters(held, task, run):
 class Review:
     """One review meter; product callers open readings without enforcing guards."""
 
+    def __new__(cls, boundary, *args, **kwargs):
+        instance = super().__new__(cls)
+        instance._direct_opened = None
+        if kwargs.get("_opened", _NO_OPENING_BASELINE) is _NO_OPENING_BASELINE:
+            # Direct callers need the same preconstruction history as Frame
+            # callers. Link status cannot tell when an unlinked decision ran.
+            try:
+                from g6.harness import trained_route
+
+                events = trained_route._cold_events(boundary)
+                if events is not None:
+                    instance._direct_opened = frozenset(event.event_id for event in events)
+            except Exception:
+                pass  # Unknown history cannot authorize a decision or link.
+        return instance
+
     def __init__(self, boundary, trigger, checkpoint_sha256, *, cell_inputs=None,
                  minimum_seconds=0.0, cleanup_confirmed=False, _opened=_NO_OPENING_BASELINE):
         self._owning_invocation = boundary.invocation_id
@@ -491,24 +510,10 @@ class Review:
             window_state = trained_route._WINDOW
             events = trained_route._cold_events(boundary)
             if events is not None:
-                # Frame callers already captured history before construction;
-                # retain that window so this read cannot hide a new decision.
-                # Direct callers have no preconstruction read. Only a later
-                # durable link proves a same-invocation decision is past work;
-                # an unfinished decision seen during this read stays in-window.
+                # Both entry paths captured history before this constructor;
+                # retain it so this read cannot hide a newly appended decision.
                 if _opened is _NO_OPENING_BASELINE:
-                    opened, linked = set(), set()
-                    for event in reversed(events):
-                        own = all(event.data.get(key) == value for key, value in (
-                            ("session_id", boundary.session_id),
-                            ("invocation_id", boundary.invocation_id)))
-                        if (event.kind == "review_invoked" and own
-                                and event.data.get("phase") == boundary.phase):
-                            linked.add(event.data.get("mode_event"))
-                        if event.kind == "mode_selected" and own and event.event_id not in linked:
-                            continue
-                        opened.add(event.event_id)
-                    self._opened = frozenset(opened)
+                    self._opened = self._direct_opened
                 else:
                     self._opened = _opened
         except Exception:
