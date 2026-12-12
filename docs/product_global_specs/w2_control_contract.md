@@ -279,10 +279,10 @@ direct callers as well as frame callers. An earlier decision remains past work
 even when its review never linked it; a decision appended during initialization
 still belongs to the current window only when its invocation matches.
 
-Effective review readings require readable `requests` and `max_seconds` fields
-and a boolean `complete` field. Both `true` and `false` are valid snapshots;
-missing fields or a non-boolean `complete` make the reading unknown. Counters
-and ceilings with invalid types or negative values are unreadable.
+Slow or committed snapshots count with `complete=True` or `complete=False`.
+Only missing `requests` or `max_seconds`, or non-bool `complete`, makes the
+whole record `G6_E_WORKFLOW_RECORD_UNREADABLE`. Counters and ceilings with
+invalid types or negative values are unreadable.
 
 `patch_review._reply` calls `control.review_observed` after the outcome and the report are fixed. Where a claim was
 given, or at a Stop where the agent said something as it stopped, the assessment gains two additive fields:
