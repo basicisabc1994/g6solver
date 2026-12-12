@@ -144,9 +144,11 @@ statusLine is not managed by G6, or the directory was replaced. Only an OS error
 rollback reports the state as unknown, since an earlier step may already have changed settings or evidence.
 A successfully rolled-back installation says nothing was installed. Identity checks still precede every write.
 An installation is completed once its owned settings change has landed, even if its receipt has not been written
-yet. The journal's `receipt` intent follows that settings write; it counts as completed just like `installed`.
+yet. Staging is filled and synced under `stage` intent before `ready`; `ready` with no staging file means the
+settings replacement consumed it and counts as completed, just like the later `receipt` and `installed` intents.
 If the person then restores the original statusLine by hand, that is their final decision: recovery retires the
-receipt, backup and journal together, keeps the restored settings and never undoes another writer's allowance save.
+receipt, backup and journal together, keeps the restored settings and both the installation's own allowance save
+and any later allowance save by another writer.
 Only an interrupted installation whose owned settings change never landed is rolled back from its journal's saved
 allowance, receipt, backup and generation bytes before that journal is retired. Rollback intent survives repeated
 interruptions. If rollback cannot finish, its inventory includes anonymous staging files allocated by that attempt

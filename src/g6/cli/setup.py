@@ -234,10 +234,11 @@ def _json_with(value, **changes):
 class _SettingsChange(_JsonObject):
     """JSON settings together with the snapshot this edit may replace."""
 
-    def __init__(self, value, seen, staging=None):
+    def __init__(self, value, seen, staging=None, before_replace=None):
         super().__init__(value)
         self.seen = seen
         self.staging = staging
+        self.before_replace = before_replace
 
 
 def _bytes_digest(data):
@@ -295,7 +296,7 @@ def _statusline_temp():
     return directory
 
 
-def _write_bytes(target, data, *, expected=None, staging=None) -> None:
+def _write_bytes(target, data, *, expected=None, staging=None, before_replace=None) -> None:
     import tempfile
 
     stage_dir = _statusline_temp()
@@ -313,6 +314,7 @@ def _write_bytes(target, data, *, expected=None, staging=None) -> None:
         fd = _statusline_mutate(os.open, name,
                                os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0),
                                expected[3] if expected else 0o600)
+    cleanup = staging is None
     try:
         # No buffered data may be flushed by close after an identity refusal.
         with os.fdopen(fd, "wb", buffering=0) as stream:
@@ -324,14 +326,21 @@ def _write_bytes(target, data, *, expected=None, staging=None) -> None:
                 pending = pending[written:]
             _statusline_mutate(stream.flush)
             _statusline_mutate(os.fsync, stream.fileno())
+        if before_replace is not None:
+            before_replace()
         if expected is not None:
             current = _read(target)
             if (current is None or _bytes_digest(current[2]) != _bytes_digest(expected[2])
                     or current[:2] != expected[:2] or current[3] != expected[3]):
                 raise _statusline_changed(target)
         _statusline_mutate(os.replace, name, target)
+    except Exception:
+        cleanup = True
+        raise
     finally:
-        if os.path.exists(name):
+        # Keep journal-named staging as recovery evidence on interruption;
+        # ordinary failures still clean up within this write.
+        if cleanup and os.path.exists(name):
             _statusline_mutate(os.unlink, name)
 
 
@@ -516,7 +525,10 @@ def _write_json(target, value) -> None:
     staging = value.staging if isinstance(value, _SettingsChange) else None
     data = (_statusline_install_data(expected[2], value["statusLine"]["command"])
             if expected is not None else _json_bytes(value))
-    _write_bytes(target, data, expected=expected, staging=staging)
+    if isinstance(value, _SettingsChange) and value.before_replace is not None:
+        _write_bytes(target, data, expected=expected, staging=staging, before_replace=value.before_replace)
+    else:
+        _write_bytes(target, data, expected=expected, staging=staging)
 
 
 def _json_member_spans(data):
@@ -1238,12 +1250,14 @@ def _recover_statusline_locked(target, say):
     if entry.get("operation") == "migration" and entry["state"] != "installed":
         _statusline_finish_migration(target, entry)
     if at_before:
-        if entry["state"] in ("receipt", "installed"):
+        if (entry["state"] in ("receipt", "installed")
+                or (entry.get("operation") == "install" and entry["state"] == "ready"
+                    and not _statusline_stage(target, entry).exists())):
             # Hand restoration is the person's final decision. Record removal
             # intent at the first retirement step so a crash cannot turn this
             # completed install into rollback of a later shared allowance save.
-            # The receipt intent follows the owned settings replacement, even
-            # when the receipt itself has not yet been written.
+            # Ready follows a filled staging file: its absence means replacement
+            # consumed it, even if the following receipt intent was never saved.
             entry["operation"] = "remove"
         if entry.get("operation") == "install" and "rollback_files" in entry:
             # A dead installer has not committed its owned settings change.
@@ -1375,8 +1389,12 @@ def statusline(args, ask: Ask, say: Say) -> None:
         except _JsonNestingError as why:
             raise ValueError(f"{STATUSLINE_UNMANAGED}: allowance JSON nesting depth {why.depth} "
                              "exceeds the supported bound; Edit $G6_HOME/allowances/settings.json by hand.") from None
+        except (ValueError, UnicodeError):
+            raise ValueError(f"{STATUSLINE_CHANGED}: allowance settings are not valid JSON; "
+                             "Edit $G6_HOME/allowances/settings.json by hand.") from None
         if not isinstance(known, dict) or not isinstance(known.get("profiles", {}), dict):
-            raise ValueError("its allowance settings are not a JSON object")
+            raise ValueError(f"{STATUSLINE_CHANGED}: allowance settings and profiles must be JSON objects; "
+                             "Edit $G6_HOME/allowances/settings.json by hand.")
         profile = known.get("profiles", {}).get("claude") or "claude"
         windows = os.name == "nt"
         # Preview generates only the command. Keep the actual settings values
@@ -1415,9 +1433,10 @@ def statusline(args, ask: Ask, say: Say) -> None:
                     _write_json(allowances, allowance_value)
                 stage = _statusline_stage(target, entry)
                 _statusline_step(target, entry, "stage")
-                # The ready intent precedes both staging creation and replacement.
-                _statusline_step(target, entry, "ready")
-                _write_json(target, _SettingsChange(changed, seen, stage))
+                # Fill and sync staging under stage intent, then persist ready
+                # immediately before the owned settings replacement consumes it.
+                _write_json(target, _SettingsChange(changed, seen, stage,
+                                                    lambda: _statusline_step(target, entry, "ready")))
                 _statusline_step(target, entry, "receipt")
                 _write_json(record, {"settings": settings, "identity": entry["identity"],
                                      "original": status, "installed": changed["statusLine"],
