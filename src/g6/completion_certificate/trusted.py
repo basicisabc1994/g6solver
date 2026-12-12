@@ -131,7 +131,8 @@ def _mask_paths(value: str) -> str:
                 quote = delimiter
         elif event["separator"]:
             index = event.start()
-            if (index == 0 or not (value[index - 1].isalnum() or value[index - 1] in "_.~-/\\")) and (
+            if (index == 0 or not ((value[index - 1].isascii() and value[index - 1].isalnum())
+                                   or value[index - 1] in "_.~-/\\")) and (
                     index + 1 == len(value) or value[index + 1] not in "/\\"):
                 pending_root = index
         elif short_start is not None:

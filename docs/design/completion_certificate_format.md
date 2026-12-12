@@ -261,8 +261,8 @@ paths, double-separator UNC paths (including mixed separators), POSIX paths
 containing at least two segments, and any token-start `~` (bare, named-home,
 or followed by either separator) are masked to the end of the field; text
 before the root survives and no part of the home name is exposed. A single separator
-at token start (start of text, or after any character other than a letter,
-digit, `_`, `.`, `~`, `-`, or another separator) begins a rooted
+at token start (start of text, or after any character other than an ASCII letter
+or digit, `_`, `.`, `~`, `-`, or another separator, after NFKC) begins a rooted
 span when another separator follows in the same field. The first component
 may contain spaces. A doubled separator never enters this tentative rule;
 unresolved double-separator roots withhold the whole field. A token with an internal tilde followed by a separator,
