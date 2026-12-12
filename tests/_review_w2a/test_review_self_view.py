@@ -458,7 +458,7 @@ def test_control_only_the_newest_two_thousand_are_read(tmp_path, monkeypatch):
     monkeypatch.setenv("G6_HOME", str(tmp_path / "home"))
     held = record.ProjectRecord(PROJECT)
     task, session = TASK, SESSION
-    run = held.start_run(task, "tool_calls", "n47-current-mode", baseline_sha256="")
+    run = held.start_run(task, "tool_calls", "current-mode", baseline_sha256="")
 
     def write(kind, invocation, **data):
         payload = {key: value for key, value in typed(kind, **data).data.items()
