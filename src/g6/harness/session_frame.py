@@ -323,7 +323,13 @@ def reviewing(trigger, *, repo=None, base="HEAD", task=None):
     try:
         frame = current()
         if frame is not None and _observation_allowed():
-            states = [e for e in frame._events() if e.kind == "state_bound" and e.task == frame.boundary.task]
+            try:
+                states = [e for e in frame._events() if e.kind == "state_bound" and e.task == frame.boundary.task]
+            except Exception:
+                # Checkpoint attribution may be unavailable while review work
+                # still runs. Open its scope so unreadable history reports the
+                # same slow/not_recorded route as the direct Python door.
+                states = []
             checkpoint = (max(states, key=lambda e: e.data["seq"]).data["checkpoint_sha256"]
                           if states else digest(["g6.review.no_checkpoint.v1", frame.boundary.task]))
             if _observation_allowed():
@@ -411,6 +417,11 @@ def effective_review_meters(held, task, run):
                 # Legacy rows may hold lists. Validate even unlinked/slow keys
                 # inside this fail-closed block, before returning any readings.
                 hash(meter_keys[event.event_id])
+                for field in ("requests", "runs", "seconds", "max_requests", "max_runs", "max_seconds",
+                              "input_tokens", "output_tokens", "max_input_tokens", "max_output_tokens"):
+                    if (field in event.data and not typed_schema.accepts(
+                            typed_schema.REGISTRY["budget_snapshot"][field], event.data[field])):
+                        return (), "G6_E_WORKFLOW_RECORD_UNREADABLE"
         committed = set()
         for event in events:
             if event.kind != "review_invoked":
@@ -482,9 +493,24 @@ class Review:
             if events is not None:
                 # Frame callers already captured history before construction;
                 # retain that window so this read cannot hide a new decision.
-                # Direct callers take the same durable baseline themselves.
-                self._opened = (frozenset(event.event_id for event in events)
-                                if _opened is _NO_OPENING_BASELINE else _opened)
+                # Direct callers have no preconstruction read. Only a later
+                # durable link proves a same-invocation decision is past work;
+                # an unfinished decision seen during this read stays in-window.
+                if _opened is _NO_OPENING_BASELINE:
+                    opened, linked = set(), set()
+                    for event in reversed(events):
+                        own = all(event.data.get(key) == value for key, value in (
+                            ("session_id", boundary.session_id),
+                            ("invocation_id", boundary.invocation_id)))
+                        if (event.kind == "review_invoked" and own
+                                and event.data.get("phase") == boundary.phase):
+                            linked.add(event.data.get("mode_event"))
+                        if event.kind == "mode_selected" and own and event.event_id not in linked:
+                            continue
+                        opened.add(event.event_id)
+                    self._opened = frozenset(opened)
+                else:
+                    self._opened = _opened
         except Exception:
             pass
         route_token = route_state.set(None) if route_state is not None else None
