@@ -122,7 +122,8 @@ def test_counts_require_executions_and_trace_uses_existing_ids():
     events[3].data["patch_check_event"] = events[2].event_id
     result = view(events)
     assert result.requirements.with_executed_check == 1
-    assert result.budget == "low" and result.mode == "fast" and result.outside_scope == "no"
+    # LEAD NOTE 2026-12-11 (w2b-p2-fu4 r1): L4 leaves mode unknown without an effective review meter.
+    assert result.budget == "low" and result.mode == "unknown" and result.outside_scope == "no"
     assert set(result.sources) <= {e.event_id for e in events}
 
 
@@ -197,7 +198,8 @@ def test_real_typed_event_and_all_nonzero_sources_are_traceable():
                  kind="mode_selected", at="2026-11-30T00:00:00Z", provenance="host_observed",
                  sources=(workflow_source("a" * 64),), baseline_sha256="", artifact_sha256="", data=data)
     result = view([real])
-    assert result.mode == "slow" and result.sources == (real.event_id,)
+    # LEAD NOTE 2026-12-11 (w2b-p2-fu4 r1): L4 leaves mode unknown without an effective review meter.
+    assert result.mode == "unknown" and result.sources == (real.event_id,)
 
 
 def recorded(kind, *, task="b" * 64, run="c" * 32, at="2026-11-30T00:00:00Z", **data):
@@ -718,7 +720,8 @@ def test_mutant_S03_newest_event_window():
                    max_runs=1, runs=1, max_seconds=1, seconds=1)
     rows = [oldest, *(event("hook_observed", index=n) for n in range(1999)), event("mode_selected", mode="slow")]
     got = view(rows)
-    assert got.budget == "unknown" and got.mode == "slow" and oldest.event_id not in got.sources
+    # LEAD NOTE 2026-12-11 (w2b-p2-fu4 r1): L4 leaves mode unknown without an effective review meter.
+    assert got.budget == "unknown" and got.mode == "unknown" and oldest.event_id not in got.sources
 
 
 def test_mutant_S04_exactly_two_thousand_has_no_bound():
@@ -922,8 +925,40 @@ def test_control_bound_order_events_time_record_storage_record_events():
     assert got.bounds == ("events", "time", "record_storage", "record_events") and unknown_counts(got)
 
 
-def test_control_the_current_mode_is_the_newest_mode_selected():
-    slow = event("mode_selected", mode="slow")
-    fast = event("mode_selected", mode="fast")
-    assert view([slow, fast]).mode == "fast" and view([fast, slow]).mode == "slow"
-    assert slow.event_id not in view([slow, fast]).sources and fast.event_id in view([slow, fast]).sources
+def test_control_the_current_mode_is_the_newest_mode_selected(tmp_path, monkeypatch):
+    # LEAD NOTE 2026-12-12 (w2b-p2-fu4 r1) completion: newest effective review wins in both entry orders.
+    from g6.harness.session_frame import effective_review_meters
+    from g6.harness.shared_budget import FAST_REVIEW, SLOW_REVIEW
+    from g6.harness.workflow import record, typed_writer
+
+    monkeypatch.setenv("G6_HOME", str(tmp_path / "home"))
+    held = record.ProjectRecord("a" * 64)
+    task, session = "b" * 64, "d" * 64
+    run = held.start_run(task, "tool_calls", "n47-current-mode", baseline_sha256="")
+
+    def write(kind, invocation, **data):
+        payload = {key: value for key, value in event(kind, **data).data.items() if key != "w_version"}
+        result = typed_writer.append_typed(held, task, run, kind, session_id=session, phase="repair",
+                                           invocation_id=invocation, data=payload)
+        assert result.status == "written", result
+        return next(row for row in held.events(task=task, run=run) if row.event_id == result.event_id)
+
+    entries = {}
+    for name, mode, ceilings, invocation in (
+            ("slow", "slow", SLOW_REVIEW, "1" * 64), ("fast", "fast", FAST_REVIEW, "2" * 64)):
+        decision = write("mode_selected", invocation, mode=mode, router_kind="cold_rule", risk="low",
+                         novelty="seen", competence_event="f" * 64, choice_reason="fallback")
+        meter = write("budget_snapshot", invocation, scope="review", meter_id=digest([name, invocation]),
+                      max_seconds=ceilings.seconds, max_requests=ceilings.requests, max_runs=ceilings.runs,
+                      requests=0, runs=0, seconds=0, complete=True)
+        invoked = write("review_invoked", invocation, checkpoint_sha256="e" * 64, trigger="mcp",
+                        budget_event=meter.event_id, mode_event=decision.event_id)
+        entries[name] = [decision, meter, invoked]
+    effective, status = effective_review_meters(held, task, run)
+    assert status is None and {row.event_id for row in effective} == {rows[1].event_id for rows in entries.values()}
+    slow, fast = entries["slow"][0], entries["fast"][0]
+    slow_then_fast = [*entries["slow"], *entries["fast"]]
+    fast_then_slow = [*entries["fast"], *entries["slow"]]
+    assert view(entries["slow"]).mode == "slow" and view(entries["fast"]).mode == "fast"
+    assert view(slow_then_fast).mode == "fast" and view(fast_then_slow).mode == "slow"
+    assert slow.event_id not in view(slow_then_fast).sources and fast.event_id in view(slow_then_fast).sources

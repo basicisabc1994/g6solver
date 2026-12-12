@@ -253,7 +253,8 @@ def test_control_each_writer_stores_exactly_one_event_and_the_view_reads_the_rea
     assert "self_view_event" not in stored()[-1].data
 
     second = sv.self_view(stored(), clock=time.monotonic)
-    assert second.status == "partial" and second.mode == "slow" and second.outside_scope == "unknown"
+    # LEAD NOTE 2026-12-11 (w2b-p2-fu4 r1): L4 leaves mode unknown without an effective review meter.
+    assert second.status == "partial" and second.mode == "unknown" and second.outside_scope == "unknown"
     assert "control" not in second.not_observed and second.events_read == 7
     assert set(second.sources) <= {one.event_id for one in stored()} and mode.event_id not in second.sources
     assert second.canonical_bytes == sv.self_view(stored(), clock=lambda: 0.0).canonical_bytes

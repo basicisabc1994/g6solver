@@ -297,14 +297,16 @@ def test_review_meter_reader_inventory():
     audited = {
         # LEAD NOTE 2026-12-11 (w2bp2fu3 r3): re-audited. F2 changed Review.__init__: a directly built
         # Review takes its baseline from durable history (an explicitly supplied Frame baseline is kept).
+        # LEAD NOTE 2026-12-11 (w2b-p2-fu4 r1): N1 changed Review.__init__; pin its re-audited AST digest.
         ("src/g6/harness/session_frame.py", "__init__"):
-            "fbfbd41d2cf5fcceb1e604c568b65c42e0e1d5b0984b9e41307b3abdf0d5e946",
+            "7d8d1fb641bbc7a657dfaeae7ec91fa77ea27b295e1ec5899f56f03ee8b3de4c",
         ("src/g6/harness/session_frame.py", "_discard_opening"):
             "ace3cbc2fdbd4a861a558544c0862ae6ad495b79b4c2eeb145d3dbf18217fc2a",
         ("src/g6/harness/self_view.py", "_budget"):
             "4c3c12e1116c0a448b34c471bf638956fa0acc1dc19bca49edcab5bf6b2b0b8c",
+        # LEAD NOTE 2026-12-11 (w2b-p2-fu4 r1): L4 changed _reduce to read effective review meters; pin its AST digest.
         ("src/g6/harness/self_view.py", "_reduce"):
-            "b93dbb8082003fa40197ab17798d4cd4d808000fee888e2af7e6238b2f83e754",
+            "269c2cc5adb9a184edcc717342efa0486f378537e25209b6ecb48baa31ae583f",
         ("src/g6/harness/workflow/typed_writer.py", "_limit"):
             "9d89b9c5a27a5df292cd86cf09fc1d892cde8b7d76e03cb1ccb15668ad1c1a72",
         ("src/g6/harness/workflow/typed_writer.py", "append_typed"):
