@@ -56,7 +56,9 @@ def isolation_reason(folder_count: int | None, non_path_reason: str | None = Non
     """
     from g6.completion_certificate.trusted import DETAIL_CAP, _escape_isolation_reason, _mask_paths
 
-    count = (f"{folder_count} read-only folders requested" if type(folder_count) is int and folder_count >= 0
+    # Bound the count before decimal conversion and reserve the fixed statement
+    # and guidance even at search's smaller public cap.
+    count = (f"{folder_count} read-only folders requested" if type(folder_count) is int and 0 <= folder_count <= 999_999_999
              else "folder count unavailable")
     interim = "the isolation backend is unavailable; run `g6 doctor` to see why"
     try:

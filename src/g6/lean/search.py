@@ -148,6 +148,19 @@ def _proof_body(reply: Any) -> tuple[str, str]:
     return body, ""
 
 
+def _cap_reason(value: str, budget: int) -> str:
+    """Preserve plain or already escaped text, cutting only at whole escapes."""
+    if len(value) <= budget:
+        return value
+    end = 0
+    for unit in re.finditer(r"\\u[dD][89aAbB][0-9a-fA-F]{2}\\u[dD][c-fC-F][0-9a-fA-F]{2}"
+                            r"|\\(?:u[0-9a-fA-F]{4}|.)|[^\\]", value, re.DOTALL):
+        if unit.end() > budget:
+            break
+        end = unit.end()
+    return value[:end]
+
+
 def _ask(llm: LLMCaller, statement: str, preamble: str, last: dict[str, Any] | None) -> str:
     shown = f"{preamble.strip()}\n\n" if preamble.strip() else ""
     user = f"{shown}theorem {GOAL} : {statement} := ?\n"
@@ -236,7 +249,7 @@ def _prove(statement: Any, *, check: Check, llm: LLMCaller | None = None, budget
             # before applying this smaller cap, then emit only whole escapes.
             reason = _escape_isolation_reason(json.loads('"' + result.reason + '"'), 300)
         else:
-            reason = result.reason[:300]
+            reason = _cap_reason(result.reason, 300)
         tried.append({"origin": origin, "proof": proof, "code": result.code, "lean_ran": ran,
                       "completion_state": result.completion_state, "reason": reason,
                       "messages": [m for m in result.messages if m.get("severity") == "error"][:3]})
