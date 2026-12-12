@@ -248,7 +248,8 @@ def test_reader_link_and_discard_semantics(linked, discarded, session, slow, wan
         return SimpleNamespace(kind=kind, event_id=ident, task="task", run="run", data=data)
 
     events = [event("budget_snapshot", ident, scope="review", meter_id="meter", session_id="a",
-                    max_seconds=ceilings.seconds, max_requests=ceilings.requests, max_runs=ceilings.runs)
+                    max_seconds=ceilings.seconds, max_requests=ceilings.requests, max_runs=ceilings.runs,
+                    requests=0, runs=0, seconds=0, complete=True)
               for ident in ("open", "close")]
     if linked:
         events.append(event("review_invoked", "link", budget_event="open", session_id=session))
@@ -299,7 +300,8 @@ def test_review_meter_reader_inventory():
         # Review takes its baseline from durable history (an explicitly supplied Frame baseline is kept).
         # LEAD NOTE 2026-12-11 (w2b-p2-fu4 r1): N1 changed Review.__init__; pin its re-audited AST digest.
         ("src/g6/harness/session_frame.py", "__init__"):
-            "7d8d1fb641bbc7a657dfaeae7ec91fa77ea27b295e1ec5899f56f03ee8b3de4c",
+            # LEAD NOTE: re-audited after fu4 repair 2 (opening baseline moved to __new__)
+            "f93d485a4bd0249b2d77862b14735b5c21c03c4e583e3d1aa3a3022b8f468ee2",
         ("src/g6/harness/session_frame.py", "_discard_opening"):
             "ace3cbc2fdbd4a861a558544c0862ae6ad495b79b4c2eeb145d3dbf18217fc2a",
         ("src/g6/harness/self_view.py", "_budget"):

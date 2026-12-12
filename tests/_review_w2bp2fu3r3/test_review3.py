@@ -400,4 +400,5 @@ def test_reaudited_init_digest_matches_this_revision():
              if isinstance(node, ast.FunctionDef) and node.name == "__init__"
              and "_NO_OPENING_BASELINE" in ast.unparse(node)]
     # LEAD NOTE 2026-12-11 (w2b-p2-fu4 r1): N1 changed Review.__init__; pin its re-audited AST digest.
-    assert found == ["7d8d1fb641bbc7a657dfaeae7ec91fa77ea27b295e1ec5899f56f03ee8b3de4c"]
+    # LEAD NOTE: re-audited after fu4 repair 2 (opening baseline moved to __new__)
+    assert found == ["f93d485a4bd0249b2d77862b14735b5c21c03c4e583e3d1aa3a3022b8f468ee2"]
