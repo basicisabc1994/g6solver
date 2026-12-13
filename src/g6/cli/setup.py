@@ -707,6 +707,16 @@ def _statusline_stage(target, entry):
     return _statusline_temp() / name
 
 
+def _statusline_file_identity(path):
+    """Only a readable, nonzero file identity can prove replacement."""
+    try:
+        info = os.stat(path)
+    except (OSError, ValueError):
+        return None
+    identity = [info.st_dev, info.st_ino]
+    return identity if all(type(value) is int and value > 0 for value in identity) else None
+
+
 def _statusline_data(entry, field):
     import base64
 
@@ -1249,15 +1259,27 @@ def _recover_statusline_locked(target, say):
     # its backup/epoch when the new migration journal is cleaned up.
     if entry.get("operation") == "migration" and entry["state"] != "installed":
         _statusline_finish_migration(target, entry)
+    ready_landed = False
+    if entry.get("operation") == "install" and entry["state"] == "ready":
+        if "staging_identity" in entry:
+            identity = entry["staging_identity"]
+            current_identity = _statusline_file_identity(target)
+            # Journal numbers retain their JSON tokens rather than becoming ints.
+            ready_landed = (current_identity is not None
+                            and _json_bytes(identity) == _json_bytes(current_identity))
+            if not ready_landed:
+                entry["operation"] = "rollback"
+                _statusline_step(target, entry, "rollback_settings")
+        elif at_before:
+            # Older journals did not record positive replacement evidence.
+            ready_landed = not _statusline_stage(target, entry).exists()
     if at_before:
-        if (entry["state"] in ("receipt", "installed")
-                or (entry.get("operation") == "install" and entry["state"] == "ready"
-                    and not _statusline_stage(target, entry).exists())):
+        if entry["state"] in ("receipt", "installed") or ready_landed:
             # Hand restoration is the person's final decision. Record removal
             # intent at the first retirement step so a crash cannot turn this
             # completed install into rollback of a later shared allowance save.
-            # Ready follows a filled staging file: its absence means replacement
-            # consumed it, even if the following receipt intent was never saved.
+            # Replacement preserves the staging identity through in-place edits,
+            # even if the following receipt intent was never saved.
             entry["operation"] = "remove"
         if entry.get("operation") == "install" and "rollback_files" in entry:
             # A dead installer has not committed its owned settings change.
@@ -1435,8 +1457,11 @@ def statusline(args, ask: Ask, say: Say) -> None:
                 _statusline_step(target, entry, "stage")
                 # Fill and sync staging under stage intent, then persist ready
                 # immediately before the owned settings replacement consumes it.
-                _write_json(target, _SettingsChange(changed, seen, stage,
-                                                    lambda: _statusline_step(target, entry, "ready")))
+                def ready():
+                    entry["staging_identity"] = _statusline_file_identity(stage)
+                    _statusline_step(target, entry, "ready")
+
+                _write_json(target, _SettingsChange(changed, seen, stage, ready))
                 _statusline_step(target, entry, "receipt")
                 _write_json(record, {"settings": settings, "identity": entry["identity"],
                                      "original": status, "installed": changed["statusLine"],

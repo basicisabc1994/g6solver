@@ -145,7 +145,7 @@ rollback reports the state as unknown, since an earlier step may already have ch
 A successfully rolled-back installation says nothing was installed. Identity checks still precede every write.
 An installation is completed once its owned settings change has landed, even if its receipt has not been written
 yet. Staging is filled and synced under `stage` intent before `ready`; `ready` with no staging file means the
-settings replacement consumed it and counts as completed, just like the later `receipt` and `installed` intents.
+settings replacement completed only if its recorded file identity matches settings.json; older journals use absence alone, and hand restoration below means an in-place edit.
 If the person then restores the original statusLine by hand, that is their final decision: recovery retires the
 receipt, backup and journal together, keeps the restored settings and both the installation's own allowance save
 and any later allowance save by another writer.
