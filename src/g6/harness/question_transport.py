@@ -550,20 +550,32 @@ def mounted() -> Transport | None:
 
 
 def _slots(folder: Path) -> dict:
-    """Observe an admitted reservation even while receipt reconciliation is unknown.
+    """Observe admitted spend even while receipt or cancellation reconciliation is unknown.
 
     This status-only fallback never admits a dispatch or consumes its intent.
     Other uncertainty retains the historical fail-closed spent-cap view.
     """
     try:
         return _open_slots(folder)
-    except OwedWriteFailed:
+    except RecoveryUnknown as exc:
         try:
             with recovery_lock():
                 path = Path(folder) / SLOTS
                 held = owned_by("inventory", path, None)
                 intent, state = held["intent"], held["state"]
-                if (intent is not None and intent["step"] == "started"
+                if (intent is not None and intent["step"] == "restored"
+                        and not held["primary_error"] and not state["mid_write"]
+                        and state.get("start_outcome") == "restored"
+                        and state.get("owner") == intent["owner"]
+                        and state["generation"] == intent["generation"]):
+                    # The prior primary is restored, but cancellation still needs
+                    # its audit row. Observe only its exact admitted bytes; the
+                    # retained intent continues to block dispatch through open.
+                    primary = _evidence_bytes(path) if path.exists() else b""
+                    if (hashlib.sha256(primary).hexdigest() == intent["restore_sha256"]
+                            and intent["absent"] == (not path.exists())):
+                        return _read_slots(path) if path.exists() else {"used": 0}
+                if (isinstance(exc, OwedWriteFailed) and intent is not None and intent["step"] == "started"
                         and not held["primary_error"] and not state["mid_write"]
                         and state.get("start_outcome") in ("unconfirmed", "started")
                         and state.get("owner") == intent["owner"]):
@@ -990,8 +1002,14 @@ def _restore_slots(path: Path, previous: bytes | None) -> None:
         held = owned_by("inventory", path, None)
         state, actor = held["state"], held["marker"]
         if (actor is None or actor["generation"] != state["generation"]
-                or actor["owner"] != state.get("owner")
-                or held["previous"] != (previous if previous is not None else b"")):
+                or actor["owner"] != state.get("owner")):
+            raise RecoveryRefused(_RECOVERY_REFUSED)
+        if (held["backup"] is None and held["intent"] is None and not actor.get("rollback")
+                and not state["mid_write"] and state.get("start_outcome") == "started"):
+            # Backup deletion succeeded; the admitted lone marker still owns
+            # cleanup of the completed publication. Retry without rolling back.
+            raise RecoveryUnknown(_RECOVERY_UNKNOWN)
+        if held["previous"] != (previous if previous is not None else b""):
             raise RecoveryRefused(_RECOVERY_REFUSED)
         unchanged = (not path.exists() and previous is None) or (path.exists() and _evidence_bytes(path) == previous)
         if not state["mid_write"]:
