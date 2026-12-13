@@ -38,6 +38,7 @@ def test_repeated_lost_cancellation_ack_is_idempotent(tmp_path, real_boundary, m
     def unavailable(worker):
         raise RuntimeError("no worker capacity")
 
+    real_start = threading.Thread.start
     with monkeypatch.context() as cuts:
         cuts.setattr(session_frame, "write", publish)
         cuts.setattr(threading.Thread, "start", unavailable)
@@ -48,7 +49,9 @@ def test_repeated_lost_cancellation_ack_is_idempotent(tmp_path, real_boundary, m
                 with pytest.raises(ProcessCrash):
                     qt.used(tmp_path)
             else:
-                assert qt.used(tmp_path) == qt.MAX_QUESTIONS
+                # LEAD NOTE 14 December 2026 (owner decision 9): the question was never sent, so status
+                # reports the prior spend; dispatch stays refused while the cancellation acknowledgement is unresolved.
+                assert qt.used(tmp_path) == 1
             assert slot.read_bytes() == OLD
             # LEAD NOTE 2026-12-09 (w2b fu3 r1, ruling A): the backup is an owned envelope; its decoded
             # payload is the same exact OLD bytes, bound to this session's own intent owner and ledger identity.
@@ -57,6 +60,34 @@ def test_repeated_lost_cancellation_ack_is_idempotent(tmp_path, real_boundary, m
             assert bytes.fromhex(envelope["payload"]) == OLD
             assert (envelope["owner"], envelope["ledger_id"]) == (own["owner"], own["ledger_id"])
             assert json.loads(slot.with_name(slot.name + ".intent").read_bytes())["step"] == "restored"
+        if fault is OSError:
+            retained_intent = slot.with_name(slot.name + ".intent").read_bytes()
+            rows_before_retry = held.events(task=boundary.task)
+            worker_starts = []
+
+            def retry_start(worker):
+                worker_starts.append(worker)
+                return real_start(worker)
+
+            def unresolved_ack(boundary, kind, data, **kwargs):
+                # Keep this dispatch probe separate from the status replay count above.
+                if kind == "question_dispatch_cancelled":
+                    raise OSError("lost durable cancellation acknowledgement")
+                return original(boundary, kind, data, **kwargs)
+
+            with monkeypatch.context() as retry:
+                retry.setattr(threading.Thread, "start", retry_start)
+                retry.setattr(session_frame, "write", unresolved_ack)
+                with pytest.raises(qt.RecoveryUnknown, match=(
+                        r"^question_recovery_unknown: question_recovery_unknown: "
+                        r"lost durable cancellation acknowledgement$")):
+                    send(boundary, tmp_path)
+            assert not worker_starts
+            assert not respondent.calls
+            assert not [r for r in held.events(task=boundary.task) if r.kind == "question_received"]
+            assert held.events(task=boundary.task) == rows_before_retry
+            assert slot.read_bytes() == OLD
+            assert slot.with_name(slot.name + ".intent").read_bytes() == retained_intent
     assert [qt.used(tmp_path) for _ in range(3)] == [1, 1, 1]
     assert len(attempts) == 4 and len({identity for identity, _ in attempts}) == 1
     assert [status for _, status in attempts] == ["written", "duplicate", "duplicate", "duplicate"]
