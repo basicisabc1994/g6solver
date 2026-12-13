@@ -140,8 +140,8 @@ def _receipt_lines(record: ProjectRecord, *, observe_only: bool = False) -> tupl
 
 
 def _receipt_id(scope: str, ident: str) -> str:
-    """A run's receipt identity survives removal of its on-disk name."""
-    return sha256(os.path.normcase(ident) if scope == "run" else ident)
+    """A scope's receipt identity survives removal of its on-disk name."""
+    return sha256(ident.casefold() if scope in ("run", "task") else ident)
 
 
 def _unfinished(record: ProjectRecord, scope: str, ident: str) -> bool:
@@ -398,11 +398,13 @@ class _SessionTimes(dict):
     def __init__(self):
         super().__init__()
         self.tasks: dict[str, set[str]] = {}
+        self.complete = True
 
 
-def _session_times(record: ProjectRecord) -> dict[str, list[str]]:
+def _session_times(record: ProjectRecord, *, unreadable_runs: set[str] | None = None) -> dict[str, list[str]]:
     """Only retained record facts bind a session to a task; no artifact is opened."""
     times = _SessionTimes()
+    times.complete = not unreadable_runs
     if hasattr(record, "root"):
         folder = record.root / "tasks"
         if _through_link(folder, record.root):
@@ -410,7 +412,9 @@ def _session_times(record: ProjectRecord) -> dict[str, list[str]]:
         for task in record.tasks():
             if _through_link(folder / task / "runs", record.root):
                 raise RecordUnreadable("a linked record folder cannot be scanned")
-    for event in record.events():
+    events = (event for task in record.tasks() if task.casefold() not in unreadable_runs
+              for event in record.events(task=task)) if unreadable_runs else record.events()
+    for event in events:
         session = _typed_session(event)
         if session:
             times.setdefault(os.path.normcase(session), []).append(event.at)
@@ -546,6 +550,8 @@ def _session_holds(record: ProjectRecord, scope: str, ident: str) -> bool:
             # every change still requires the writer gate and index lock, followed by a fresh read.
             if any(_names_scope(body, scope, ident) for _, body in _read_session_files(record, session, index)):
                 return True
+        except _SessionInventoryUnreadable:
+            raise
         except (RecordUnreadable, ValueError, TypeError, RecursionError, MemoryError):
             continue  # An unknown session cannot bind an unrelated deletion.
     return False
@@ -583,7 +589,7 @@ def _check_session_deletion(record: ProjectRecord, scope: str, ident: str, *, se
                 raise RecordUnreadable("the session state cannot be read") from None
 
 
-def _delete_sessions(record: ProjectRecord, scope: str, ident: str) -> int:
+def _delete_sessions(record: ProjectRecord, scope: str, ident: str, *, unreadable_runs: set[str] | None = None) -> int:
     """Scrub readable scope references, one session at a time, until an empty pass (at most three passes)."""
     removed = 0
     scanned = False
@@ -661,7 +667,8 @@ def _delete_sessions(record: ProjectRecord, scope: str, ident: str) -> int:
                             if not scanned:
                                 scanned = True
                                 try:
-                                    retained = _session_times(record)
+                                    retained = (_session_times(record, unreadable_runs=unreadable_runs)
+                                                if unreadable_runs else _session_times(record))
                                 except (RecordUnreadable, EventRefused, OSError):
                                     retained = None
                             if retained is None:
@@ -670,7 +677,8 @@ def _delete_sessions(record: ProjectRecord, scope: str, ident: str) -> int:
                             tasks = sorted(getattr(retained, "tasks", {}).get(os.path.normcase(session), set()))
                             if scope == "task":
                                 tasks = [task for task in tasks if os.path.normcase(task) != os.path.normcase(ident)]
-                        if not tasks and (retained is None or os.path.normcase(session) not in retained):
+                        if not tasks and (retained is None or (getattr(retained, "complete", True)
+                                                              and os.path.normcase(session) not in retained)):
                             removed += _change_session_files(paths)
                             continue
                         from g6.harness.workflow.session_store import STATE_SCHEMA, load_pair
@@ -681,7 +689,11 @@ def _delete_sessions(record: ProjectRecord, scope: str, ident: str) -> int:
                             if scope == "task" else pair[1] == int(ident, 16))]
                         if scope == "task" and os.path.normcase(state["current_task"]) == os.path.normcase(ident):
                             if not tasks:
-                                raise _RemovalFailed(0)
+                                if getattr(retained, "complete", True):
+                                    raise _RemovalFailed(0)
+                                # Keep an unproven-unbound session, without retaining the deleted task binding.
+                                # The index requires a hex task even when there is no known replacement task.
+                                tasks = ["0" * 64 if ident.casefold() != "0" * 64 else "f" * 64]
                             state = {**state, "current_task": tasks[0]}
                         document = dict(schema=STATE_SCHEMA, version=1, index=state,
                                         accounting={**usage, "runs": runs})
@@ -858,6 +870,11 @@ def _delete_locked(record: ProjectRecord, *, scope: str, ident: str, moment: dat
     unreadable = []
     warnings = []
 
+    def delete_sessions() -> int:
+        unknown = {warning["part"]["task"].casefold() for warning in warnings}
+        return (_delete_sessions(record, scope, ident, unreadable_runs=unknown) if unknown else
+                _delete_sessions(record, scope, ident))
+
     def incomplete(failure: Exception) -> dict:
         return {"status": "incomplete", "removed": removed,
                 "why": f"Removed {removed} record files or bound entries; {remaining} remain unfinished. "
@@ -894,6 +911,21 @@ def _delete_locked(record: ProjectRecord, *, scope: str, ident: str, moment: dat
                 ident = _fs_probe.on_disk(record.root / "tasks" / ident).name
             except OSError:
                 raise RecordUnreadable("the task directory cannot be read") from None
+            for task in _safe_tasks(record):
+                if task.casefold() == ident.casefold():
+                    continue
+                folder = record.root / "tasks" / task / "runs"
+                if _through_link(folder, record.root):
+                    continue
+                try:
+                    tuple(folder.iterdir())
+                except (FileNotFoundError, NotADirectoryError):
+                    pass
+                except OSError:
+                    warnings.append({"code": RecordUnreadable.code,
+                                     "message": "Another task's runs inventory cannot be read; it was skipped.",
+                                     "next_step": "Check access to that task's workflow record and retry inspection.",
+                                     "part": {"name": "task runs inventory", "root": "workflow record", "task": task}})
         elif scope == "run":
             tasks = []
             for task in _safe_tasks(record):
@@ -951,7 +983,7 @@ def _delete_locked(record: ProjectRecord, *, scope: str, ident: str, moment: dat
             _receipt(record, scope, ident, 0, moment, "deletion_unfinished")
             started = True
             if line_only:
-                removed += _delete_sessions(record, scope, ident)
+                removed += delete_sessions()
                 removed += _drop_export(record, written_before=datetime.strptime(
                     unfinished_at, TIME_FORMAT).replace(tzinfo=UTC), scope=scope, ident=ident)
                 remaining = "the receipt update"
@@ -962,7 +994,7 @@ def _delete_locked(record: ProjectRecord, *, scope: str, ident: str, moment: dat
             removed += entries + files
             removed += _remove(targets)
             remaining = "session files and the receipt"
-            removed += _delete_sessions(record, scope, ident)
+            removed += delete_sessions()
             if scope != "project":
                 removed += _drop_export(record)
             if scope == "project":
@@ -1262,10 +1294,10 @@ def _deletion(record: ProjectRecord, row: dict, events: dict[str, Event], moment
         raise ValueError(f"it needs the name of who asked (at most {MAX_NAME} characters)")
     def held(scope: str) -> bool:     # a run's or task's files, or an entry bound to it in another file
         pattern = _HEX32 if scope == "run" else _HEX64
-        if not isinstance(ident, str) or not pattern.fullmatch(os.path.normcase(ident)):
+        if not isinstance(ident, str) or not pattern.fullmatch(ident.casefold()):
             return False
-        if ((any(os.path.normcase(e.run) == os.path.normcase(ident) for e in events.values()) if scope == "run" else
-             os.path.normcase(ident) in {os.path.normcase(t) for t in _safe_tasks(record)})
+        if ((any(e.run.casefold() == ident.casefold() for e in events.values()) if scope == "run" else
+             ident.casefold() in {t.casefold() for t in _safe_tasks(record)})
                 or _session_holds(record, scope, ident) or _unfinished(record, scope, ident)):
             return True
         try:
@@ -1394,6 +1426,7 @@ def apply_corrections(project: str, *, now: datetime | None = None) -> dict:
                     "problems": ["corrections.json is not a plain file; nothing was applied", *cleanup_problems]}
         rows, problems = _read_corrections(path)
         writes: list[Callable[[], bool]] = []
+        unreadable = False
         if not problems:
             events = {e.event_id: e for e in record.events()}
             for number, row in enumerate(rows, 1):
@@ -1408,11 +1441,13 @@ def apply_corrections(project: str, *, now: datetime | None = None) -> dict:
                     problems.append(f"entry {number}: {bad}")
                 except RecordOff as off:                     # it would add to the record, which is off
                     problems.append(f"entry {number}: {off.why}; G6 adds nothing to it (a deletion still applies)")
-        if problems:
+                except RecordUnreadable as bad:
+                    unreadable = True
+                    problems.append(f"entry {number}: {bad.why}")
+        if problems and not unreadable:
             return {"status": "refused", "applied": 0, "already": 0, "problems": [*problems, *cleanup_problems][:20]}
         done = []
-        unreadable = False
-        for number, write in enumerate(writes, 1):
+        for number, write in enumerate(writes if not problems else (), 1):
             try:
                 done.append(write())
             except RecordUnreadable as bad:
