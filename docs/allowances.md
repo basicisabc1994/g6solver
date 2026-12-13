@@ -149,8 +149,12 @@ settings replacement completed only if its recorded file identity matches settin
 If the person then restores the original statusLine by hand, that is their final decision: recovery retires the
 receipt, backup and journal together, keeps the restored settings and both the installation's own allowance save
 and any later allowance save by another writer.
-Only an interrupted installation whose owned settings change never landed is rolled back from its journal's saved
-allowance, receipt, backup and generation bytes before that journal is retired. Rollback intent survives repeated
+An interrupted installation that its journal cannot prove landed is rolled back from the journal's saved
+allowance, receipt, backup and generation bytes before that journal is retired.
+This includes a settings change that landed before an editor, sync tool or another program saved settings.json
+atomically (replaced it with a new file) before recovery, including a hand restore saved that way: the file
+identity no longer matches, so recovery rolls the install back and removes any still-present observer without
+a message. Rollback intent survives repeated
 interruptions. If rollback cannot finish, its inventory includes anonymous staging files allocated by that attempt
 and still present, using masked names under `$G6_HOME/tmp/statusline`; unrelated temporary files are never claimed.
 This inventory is reported by installation, removal, recovery and doctor. Shared allowance restoration precedes
