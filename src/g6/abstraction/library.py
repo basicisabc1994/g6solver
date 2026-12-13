@@ -209,6 +209,9 @@ class Library:
         # Spelling aliases survive publication swaps, like the facade's lock.
         # A deleted short name can no longer be expanded by the filesystem.
         self._state_path_names: dict[str, str] = {}
+        # Positive record observations survive even refused private candidates.
+        # Unlike a requested spelling, they establish that a file existed.
+        self._recorded_state_paths: set[str] = set()
         # Monotonic spelling metadata is independent of publication identity.
         self._receipt_floors: dict[str, tuple[int, str]] = {}
         self._generation = 0
@@ -230,6 +233,7 @@ class Library:
         with self._lock:
             staged = Library(self.mu, self.kappa, self.k_permutations)
             staged._state_path_names = dict(self._state_path_names)
+            staged._recorded_state_paths = self._recorded_state_paths
             for name in ("entries", "_counter", "_evals_per_domain", "invalid_specs",
                          "loaded_unverified", "_generation", "_structure_generation",
                          "_saved_generations", "_saved_digests", "_observed_state_paths",
@@ -243,6 +247,7 @@ class Library:
         """Retain one publication for a reader; MCP never mutates its contents."""
         view = Library(self.mu, self.kappa, self.k_permutations)
         view._state_path_names = dict(self._state_path_names)
+        view._recorded_state_paths = self._recorded_state_paths
         view._receipt_floors = deepcopy(self._receipt_floors)
         view._publication = self._publication
         view._retained_disk_error = self._retained_disk_error
@@ -313,12 +318,17 @@ class Library:
         if os.path.isdir(path):
             raise StatePathDirectoryError("The state path is a directory; choose a state file path.")
         if os.path.exists(path):
+            self._recorded_state_paths.add(path)
             self._observe_path(path)
             return False
         evidence = (set(self._saved_generations) | set(self._saved_digests)
                     | self._observed_state_paths | set(self._receipt_floors))
-        # Related observations and floors refuse loss without importing receipts.
-        if any(named in aliases or self._entry_relation(path, named) is True for named in evidence):
+        recorded = (set(self._saved_generations) | set(self._saved_digests)
+                    | self._recorded_state_paths | set(self._receipt_floors))
+        # Only an actual record or receipt extends refusal to related spellings.
+        # Merely requesting an absent path retains its existing alias treatment.
+        if (evidence & aliases
+                or any(self._entry_relation(path, named) is True for named in recorded)):
             raise SavedLibraryCorruptError("Saved library missing")
         return True
 
@@ -327,6 +337,7 @@ class Library:
         # Direct callers can hold a floor under the unnormalised spelling.
         aliases = self._entry_aliases(path) | {path}
         path = self._state_key(path)
+        self._recorded_state_paths.add(path)
         self._observe_path(path)
         generation = state.get("generation", 0)
         if type(generation) is not int or generation < 0:
@@ -434,6 +445,7 @@ class Library:
 
     def _merge_evidence(self, other: Library) -> None:
         """Union live evidence before a swap, including versioned receipt deletions."""
+        self._recorded_state_paths.update(other._recorded_state_paths)
         self._raise_floors(other._receipt_floors)
         tokens, digests = dict(self._saved_generations), dict(self._saved_digests)
         versions, entries = dict(self._receipt_versions), dict(self._receipt_entries)
