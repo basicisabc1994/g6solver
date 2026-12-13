@@ -293,8 +293,13 @@ class Library:
 
     @staticmethod
     def _state_digest(state: dict[str, Any]) -> str:
-        return hashlib.sha256(json.dumps(state, sort_keys=True, separators=(",", ":"),
-                                         allow_nan=False).encode("utf-8")).hexdigest()
+        try:
+            encoded = json.dumps(state, sort_keys=True, separators=(",", ":"), allow_nan=False)
+        except ValueError as exc:
+            if str(exc).startswith("Out of range float values are not JSON compliant"):
+                raise SavedLibraryCorruptError("Saved library holds a non-finite number") from exc
+            raise
+        return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
 
     def _initial_absence(self, path: str) -> bool:
         """Evidence about the joined entry distinguishes first run from file loss.
@@ -310,9 +315,10 @@ class Library:
         if os.path.exists(path):
             self._observe_path(path)
             return False
-        if any(named in self._saved_generations or named in self._saved_digests
-               or named in self._observed_state_paths or named in self._receipt_floors
-               for named in aliases):
+        evidence = (set(self._saved_generations) | set(self._saved_digests)
+                    | self._observed_state_paths | set(self._receipt_floors))
+        # Related observations and floors refuse loss without importing receipts.
+        if any(named in aliases or self._entry_relation(path, named) is True for named in evidence):
             raise SavedLibraryCorruptError("Saved library missing")
         return True
 
