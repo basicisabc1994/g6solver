@@ -186,7 +186,8 @@ checked matching session events establish a replacement task; old counters and r
 Another task's unlistable runs inventory is named in a warning and does not block task/run deletion. A retained-event
 scan that skips such an inventory cannot authorize session removal: the session is kept with the deleted bindings
 scrubbed. If no replacement task is known, its required current-task field uses an all-zero hex placeholder
-(all-f when deleting the all-zero id); this placeholder establishes no retained task fact.
+(all-f when deleting the all-zero id); neither placeholder counts as a session task binding in either deletion door.
+Task/run id folding admits ASCII only; non-ASCII spellings cannot alias a valid id or its receipt identity.
 Task/run deletion cannot certify completion while a damaged session state could still own references to that
 scope. It returns the existing `incomplete` result and `deletion_unfinished` receipt reason until repair permits
 checked cleanup, including a retry after the scope files are already gone. Damage checks reuse each deletion

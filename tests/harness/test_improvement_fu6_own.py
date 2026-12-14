@@ -104,3 +104,63 @@ def test_corrections_persistent_sessions_listing_failure_answers_incomplete(reco
     assert result["applied"] == 0 and state.read_bytes() == before
     assert "no such" not in json.dumps(result) and "id is that run's or task's id" not in json.dumps(result)
     assert str(state.parent) not in json.dumps(result) and "synthetic inventory failure" not in json.dumps(result)
+
+
+def test_all_f_placeholder_is_refused_by_both_doors_and_real_task_deletes(record):
+    state = hook(record, started(record))
+    document = json.loads(state.read_text(encoding="utf-8"))
+    document["index"]["current_task"] = "f" * 64
+    document["accounting"]["runs"] = []
+    state.write_text(json.dumps(document), encoding="utf-8")
+    before = state.read_bytes()
+
+    result = lifecycle.delete(record.project, scope="task", ident="f" * 64, by="Fixture", now=T0)
+    assert result["status"] == "refused" and "no such task" in result["why"], result
+    (record.root / policy.CORRECTIONS).write_text(json.dumps({
+        "schema": lifecycle.CORRECTIONS_SCHEMA,
+        "corrections": [{"action": "delete", "scope": "task", "id": "f" * 64, "by": "Fixture"}],
+    }), encoding="utf-8")
+    result = lifecycle.apply_corrections(record.project, now=T0)
+    assert result["status"] == "refused" and result["applied"] == result["already"] == 0, result
+    assert lifecycle.receipts(record.project) == ()
+    assert state.read_bytes() == before
+
+    result = lifecycle.delete(record.project, scope="task", ident=TASK, by="Fixture", now=T0)
+    assert result["status"] == "deleted", result
+    assert not (record.root / "tasks" / TASK).exists()
+    assert len(lifecycle.receipts(record.project)) == 1
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows case-insensitive names")
+def test_ascii_mixed_case_deletes_and_non_ascii_is_refused_by_both_doors(record):
+    for door, suffix in (("delete", TASK[2:]), ("corrections", OTHER_TASK[2:])):
+        task = "ff" + suffix
+        started(record, task=task)
+        invalid = "\ufb00" + suffix
+        before = lifecycle.receipts(record.project)
+        result = lifecycle.delete(record.project, scope="task", ident=invalid, by="Fixture", now=T0)
+        assert result["status"] == "refused", result
+        (record.root / policy.CORRECTIONS).write_text(json.dumps({
+            "schema": lifecycle.CORRECTIONS_SCHEMA,
+            "corrections": [{"action": "delete", "scope": "task", "id": invalid, "by": "Fixture"}],
+        }), encoding="utf-8")
+        result = lifecycle.apply_corrections(record.project, now=T0)
+        assert result["status"] == "refused" and result["applied"] == result["already"] == 0, result
+        assert lifecycle.receipts(record.project) == before
+        assert (record.root / "tasks" / task).is_dir()
+
+        mixed = "".join(c.upper() if i % 2 else c for i, c in enumerate(task))
+        if door == "delete":
+            result = lifecycle.delete(record.project, scope="task", ident=mixed, by="Fixture", now=T0)
+            assert result["status"] == "deleted", result
+        else:
+            (record.root / policy.CORRECTIONS).write_text(json.dumps({
+                "schema": lifecycle.CORRECTIONS_SCHEMA,
+                "corrections": [{"action": "delete", "scope": "task", "id": mixed, "by": "Fixture"}],
+            }), encoding="utf-8")
+            result = lifecycle.apply_corrections(record.project, now=T0)
+            assert result["status"] == "applied" and result["applied"] == 1, result
+        assert not (record.root / "tasks" / task).exists()
+        rows = lifecycle.receipts(record.project)
+        assert len(rows) == len(before) + 1
+        assert rows[-1]["scope_id_sha256"] == hashlib.sha256(task.encode()).hexdigest()

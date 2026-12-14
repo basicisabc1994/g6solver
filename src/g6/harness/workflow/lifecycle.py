@@ -141,7 +141,7 @@ def _receipt_lines(record: ProjectRecord, *, observe_only: bool = False) -> tupl
 
 def _receipt_id(scope: str, ident: str) -> str:
     """A scope's receipt identity survives removal of its on-disk name."""
-    return sha256(ident.casefold() if scope in ("run", "task") else ident)
+    return sha256(ident.casefold() if scope in ("run", "task") and ident.isascii() else ident)
 
 
 def _unfinished(record: ProjectRecord, scope: str, ident: str) -> bool:
@@ -529,6 +529,8 @@ def _read_session_files(record: ProjectRecord, session: str, index: Path) -> lis
 
 
 def _names_scope(body: dict, scope: str, ident: str) -> bool:
+    if scope == "task" and os.path.normcase(ident) in ("0" * 64, "f" * 64):
+        return False  # Required current-task placeholders never establish a binding.
     if "index" in body:
         return _names_scope(body["index"], scope, ident) or _names_scope(body["accounting"], scope, ident)
     return (scope == "task" and os.path.normcase(body.get("current_task", "")) == os.path.normcase(ident) or any(
@@ -1294,7 +1296,7 @@ def _deletion(record: ProjectRecord, row: dict, events: dict[str, Event], moment
         raise ValueError(f"it needs the name of who asked (at most {MAX_NAME} characters)")
     def held(scope: str) -> bool:     # a run's or task's files, or an entry bound to it in another file
         pattern = _HEX32 if scope == "run" else _HEX64
-        if not isinstance(ident, str) or not pattern.fullmatch(ident.casefold()):
+        if not isinstance(ident, str) or not ident.isascii() or not pattern.fullmatch(ident.casefold()):
             return False
         if ((any(e.run.casefold() == ident.casefold() for e in events.values()) if scope == "run" else
              ident.casefold() in {t.casefold() for t in _safe_tasks(record)})
