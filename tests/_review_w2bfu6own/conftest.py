@@ -1,30 +1,28 @@
-from pathlib import Path
-
 import pytest
-
-_FILE = "tests/_review_w2bfu6own/test_marker_fault_after_cancelled_start.py"
 
 
 @pytest.hookimpl(tryfirst=True)
 def pytest_collection_modifyitems(config, items):
     known_limits = {
-        f"{_FILE}::test_marker_fault_after_cancelled_newer_start_is_not_sticky":
-            "known limit (L1, direct API only): a marker fault after a cancelled newer start is a sticky refusal",
+        "tests/_review_w2bfu6own/test_marker_fault_after_cancelled_start.py::test_marker_fault_after_cancelled_newer_start_is_not_sticky",
     }
-    review_file = (config.rootpath / _FILE).resolve()
     whole_file_requested = any(
-        "::" not in argument and review_file.is_relative_to(Path(config.invocation_params.dir, argument).resolve())
+        "::" not in argument and "test_marker_fault_after_cancelled_start.py" in argument
         for argument in config.args
     )
     if whole_file_requested:
-        missing = set(known_limits) - {item.nodeid for item in items}
+        missing = known_limits - {item.nodeid for item in items}
         if missing:
             raise pytest.UsageError("Missing expected review nodes:\n" + "\n".join(sorted(missing)))
 
     for item in items:
-        reason = known_limits.get(item.nodeid)
-        if reason:
-            item.add_marker(pytest.mark.xfail(strict=True, reason=reason))
+        if item.nodeid in known_limits:
+            item.add_marker(
+                pytest.mark.xfail(
+                    strict=True,
+                    reason="known limit (L1, direct API only): a marker fault after a cancelled newer start is a sticky refusal",
+                )
+            )
 
 
 @pytest.fixture(autouse=True)
