@@ -565,11 +565,12 @@ def _slots(folder: Path) -> dict:
                 intent, state = held["intent"], held["state"]
                 if (intent is not None and intent["step"] == "restored"
                         and not held["primary_error"] and not state["mid_write"]
-                        and state.get("start_outcome") == "restored"
+                        and state.get("start_outcome") in ("restored", "cancelled")
                         and state.get("owner") == intent["owner"]
                         and state["generation"] == intent["generation"]):
                     # The prior primary is restored, but cancellation still needs
-                    # its audit row. Observe only its exact admitted bytes; the
+                    # its audit row replay, even after the cancelled state was
+                    # written. Observe only its exact admitted bytes; the
                     # retained intent continues to block dispatch through open.
                     primary = _evidence_bytes(path) if path.exists() else b""
                     if (hashlib.sha256(primary).hexdigest() == intent["restore_sha256"]
