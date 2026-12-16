@@ -2,7 +2,9 @@
 """Host-bound session observations, used by completion_hook and MCP dispatch; no model calls or review decisions.
 
 Ordinary record and snapshot failures are observations with missing data, never hook failures.
-Exceptions from dispatched work (including interruption and containment) still escape.
+Exceptions from dispatched work (including interruption and containment) escape, and so do an operator stop
+and an unconfirmed process cleanup raised inside ``bind``, ``bound``, ``turn_close`` or ``_observation_allowed``
+(``LETS_THROUGH``). Their callers may catch those signals separately.
 A process running as the same user that rewrites both the memo and its digest is outside what G6 can detect here;
 the after-side fresh scan still records a protected breach.
 """
@@ -42,7 +44,6 @@ _REVIEW = ContextVar("g6_session_frame_review", default=None)
 _STORED = ("written", "duplicate")
 _MAX_MANIFEST_BYTES = 16 * 1024 * 1024
 PRE_LEARNING_REUSE_SECONDS = 5.0
-
 # Frozen bootstrap identities, relative to the running package's parent (normally src).
 # Never add a client home, a task argument, or a live secret/settings file here.
 INSTALL_ATTACHMENTS = (
@@ -357,7 +358,8 @@ def reviewing(trigger):
 
 
 def bind(session_id_raw, repo, task, base, *, client, phase, protection_root=None, attachments=None) -> Frame | None:
-    """Find the host session's tool_calls run. An unavailable record yields no frame."""
+    """Find the host session's tool_calls run. An unavailable record yields no frame. An operator stop or an unconfirmed
+    process cleanup raised inside it (its git command for the repository's top folder) is raised (``LETS_THROUGH``)."""
     try:
         if not policy.enabled()[0] or type(session_id_raw) is not str or not session_id_raw:
             return None

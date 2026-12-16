@@ -102,11 +102,22 @@ SOURCE_SITES = {
     'g6.core.semantic_proposals.model_json',
     'g6.core.semantic_proposals._admitted',
     'g6.harness.completion_hook._again',
-    'g6.harness.completion_hook._record',
     'g6.harness.completion_hook._task',
-    # The joined-task retained write moved under the prompt lock, without changing its custody.
-    # Planted case: tests/harness/test_hook_frame.py (prompt dispatch and frame binding).
-    'g6.harness.completion_hook._prompt_dispatch',
+    # lim-stop merge Repair 2: a damaged prompt-join journal records UNKNOWN before
+    # refusing; a checked journal grants nothing. Planted: test_damaged_join_journal_records_unknown.
+    'g6.harness.completion_hook._join_read',
+    # lim-stop merge Repair 3: 5a94e567 adds the exact-task retry receipt reader;
+    # damaged bytes record UNKNOWN and refuse, never treating damage as a fresh prompt.
+    # Planted: test_damaged_prompt_retry_receipt_records_unknown.
+    'g6.harness.completion_hook._same_prompt',
+    # 8c1faf9b extracts checked ordered handoff reads; damage records UNKNOWN and refuses.
+    # Planted: test_damaged_prompt_handoffs_record_unknown.
+    'g6.harness.completion_hook._prompt_handoffs',
+    # 984f01f4 moves _record and _prompt_dispatch's direct cloud.write_retained calls
+    # to this alias-safe successor. Both callers still exist; their retained-write
+    # duty now lives here. No origin or grant is added by writing bytes and a receipt.
+    # Planted: test_retained_writer_and_state_reader_preserve_sources.
+    'g6.harness.completion_record.write_retained',
     'g6.agents._runtime.consent.process_admission',
     'g6.core.consent_callers._Consent.complete',
     'g6.core.consent_callers._Consent.complete_with_images',
@@ -148,6 +159,18 @@ SOURCE_SITES = {
     'g6.harness.completion_loop._read',
     'g6.harness.completion_loop._load',
     'g6.harness.completion_loop._save',
+    # lim-stop merge Repair 2: a repeated completion report carries the saved state's
+    # origins, including UNKNOWN, after its task binding matches. Planted:
+    # test_ended_reply_keeps_the_retained_reports_sources (revoked and unknown origins).
+    'g6.harness.completion_loop._ended_reply',
+    # lim-stop merge Repair 3: 984f01f4 adds the checked completion reader; corrupt
+    # records yield no completion and record UNKNOWN. Planted:
+    # test_damaged_finish_record_records_unknown.
+    'g6.harness.completion_loop._finish_record',
+    # 19da4fd1 extracts the receipt-checked state reader. Typed reads retain serialized
+    # origins but grant nothing. Planted: test_retained_writer_and_state_reader_preserve_sources
+    # and test_retained_state_refuses_damaged_bytes_or_shape.
+    'g6.harness.completion_loop._retained_state',
     'g6.harness.completion_loop._snapshot_probe',
     'g6.harness.completion_loop.read_report',
     'g6.harness.completion_loop._scout',
@@ -317,6 +340,126 @@ def test_inventory_detects_a_scout_entry_without_source_annotations(tmp_path):
     path.write_text('from g6.harness.completion_loop import _scouts as enter\n'
                     'def unrecorded_entry():\n    return enter(private_context)\n')
     assert source_sites((path,)) - SOURCE_SITES == {'new.unrecorded_entry'}
+
+
+@pytest.mark.parametrize('unknown', [False, True])
+def test_ended_reply_keeps_the_retained_reports_sources(tmp_path, monkeypatch, unknown):
+    from dataclasses import asdict
+    from g6.harness import completion_loop as loop
+
+    marker = 'PRIVATE_RETAINED_COMPLETION_REPORT'
+    source = cloud.UNKNOWN if unknown else cloud.Source.text('document:completion-report', 'report', marker)
+    cloud.revoke(source.source_id, 'openai:codex')
+    binding = {'repo': str(tmp_path), 'task': 'synthetic task', 'base': 'base'}
+    record = {'state': {'consent_sources': [asdict(source)]},
+              'completion': {'binding': binding, 'report': marker, 'patch': ''}}
+    monkeypatch.setattr(loop, '_finish_record', lambda session: record)
+    with cloud.collect_sources() as capture:
+        reply = loop._ended_reply(tmp_path, {'task_binding': binding}, '', 'clean')
+        assert reply.text == marker and reply.note == loop.ALREADY_ENDED
+        assert source in capture.sources
+        with pytest.raises(LLMError, match=cloud.REQUIRED):
+            with cloud.admission('openai:codex', capture.sources, cloud.sha256(marker)):
+                pytest.fail('a repeated report lost its revoked or unknown origin')
+
+
+@pytest.mark.parametrize('damage', ['checksum', 'json'])
+def test_damaged_join_journal_records_unknown(tmp_path, damage):
+    from g6.harness import completion_hook as hook
+
+    path = tmp_path / 'prompt_join_task.json'
+    body = ('{"payload": {"task": "PRIVATE_JOIN_TASK"}, "sha256": "wrong"}'
+            if damage == 'checksum' else '{')
+    path.write_text(body, encoding='utf-8')
+    with cloud.collect_sources() as capture:
+        with pytest.raises(ValueError, match=cloud.REQUIRED):
+            hook._join_read(path, None)
+        assert cloud.UNKNOWN in capture.sources
+
+
+@pytest.mark.parametrize('damage', ['checksum', 'json'])
+def test_damaged_prompt_retry_receipt_records_unknown(tmp_path, damage):
+    from g6.harness import completion_hook as hook, completion_record
+
+    asked = {'repo': str(tmp_path), 'task': 'PRIVATE_PRIOR_TASK', 'base': 'base'}
+    prompt = 'PRIVATE_RETRY_PROMPT'
+    body = (completion_record.canonical(dict(binding=asked, prompt=prompt))
+            if damage == 'checksum' else b'{')
+    (tmp_path / 'prompt_input.json').write_bytes(body)
+    (tmp_path / 'prompt_input.sha256').write_text(
+        '0' * 64 if damage == 'checksum' else cloud.sha256(body), encoding='ascii')
+    with cloud.collect_sources() as capture:
+        with pytest.raises(ValueError, match=cloud.REQUIRED):
+            hook._same_prompt(tmp_path, asked, prompt)
+        assert cloud.UNKNOWN in capture.sources
+
+
+@pytest.mark.parametrize('damage', ['checksum', 'json', 'shape'])
+def test_damaged_prompt_handoffs_record_unknown(tmp_path, damage):
+    from g6.harness import completion_hook as hook, completion_record
+
+    payload = {'previous': 'PRIVATE_HANDOFF_TASK'}
+    body = (b'{' if damage == 'json' else completion_record.canonical(dict(
+        payload=payload, sha256='0' * 64 if damage == 'checksum' else cloud.sha256(
+            completion_record.canonical(payload)))))
+    (tmp_path / 'prompt_handoff.json').write_bytes(body)
+    with cloud.collect_sources() as capture:
+        with pytest.raises(ValueError, match=cloud.REQUIRED):
+            hook._prompt_handoffs(tmp_path)
+        assert cloud.UNKNOWN in capture.sources
+
+
+@pytest.mark.parametrize('damage', ['checksum', 'json'])
+def test_damaged_finish_record_records_unknown(tmp_path, damage):
+    from g6.harness import completion_loop as loop, completion_record
+
+    body = (b'{' if damage == 'json' else completion_record.canonical(dict(
+        payload={'report': 'PRIVATE_DAMAGED_COMPLETION_REPORT'}, sha256='0' * 64)))
+    (tmp_path / 'finish.json').write_bytes(body)
+    with cloud.collect_sources() as capture:
+        assert loop._finish_record(tmp_path) is None
+        assert cloud.UNKNOWN in capture.sources
+        with pytest.raises(LLMError, match=cloud.REQUIRED):
+            with cloud.admission('openai:codex', capture.sources, cloud.sha256(body)):
+                pytest.fail('a damaged completion was admitted without its unknown origin')
+
+
+@pytest.mark.parametrize('unknown', [False, True])
+def test_retained_writer_and_state_reader_preserve_sources(tmp_path, unknown):
+    from dataclasses import asdict
+    from g6.harness import completion_loop as loop, completion_record
+
+    marker = 'PRIVATE_RETAINED_STATE'
+    source = cloud.UNKNOWN if unknown else cloud.Source.text('document:retained-state', 'state', marker)
+    cloud.revoke(source.source_id, 'openai:codex')
+    state = {'stop': marker, 'consent_sources': [asdict(source)]}
+    path = tmp_path / 'state.json'
+    body = completion_record.canonical(state)
+    completion_record.write_retained(path, body)
+    assert path.read_bytes() == body
+    assert path.with_suffix('.sha256').read_text(encoding='ascii') == cloud.sha256(body)
+    restored = loop._retained_state(path)
+    assert restored == state
+    refs = loop.source_refs(restored)
+    assert source in refs
+    with pytest.raises(LLMError, match=cloud.REQUIRED):
+        with cloud.admission('openai:codex', refs, cloud.sha256(marker)):
+            pytest.fail('retained bytes lost their revoked or unknown origin')
+
+
+@pytest.mark.parametrize('damage', ['checksum', 'json', 'shape'])
+def test_retained_state_refuses_damaged_bytes_or_shape(tmp_path, damage):
+    from g6.harness import completion_loop as loop, completion_record
+
+    # Correct receipts do not make malformed JSON or typed state reusable.
+    body = b'{' if damage == 'json' else completion_record.canonical(dict(
+        stop='PRIVATE_DAMAGED_STATE', done='not a boolean'))
+    path = tmp_path / 'state.json'
+    path.write_bytes(body)
+    path.with_suffix('.sha256').write_text(
+        '0' * 64 if damage == 'checksum' else cloud.sha256(body), encoding='ascii')
+    with pytest.raises(ValueError):
+        loop._retained_state(path)
 
 
 def file_access_sites(extra=()):

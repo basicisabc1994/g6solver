@@ -7,7 +7,6 @@ behaviour belongs to completion_hook and completion_loop, shared with Claude.
 """
 from __future__ import annotations
 
-import json
 import os
 import shlex
 import subprocess
@@ -120,9 +119,9 @@ def handle(name: str, event: object) -> dict:
         except (OSError, ValueError):
             exists = False
         if exists:
-            output = {"systemMessage": output["systemMessage"] +
+            output["systemMessage"] = (output["systemMessage"] +
                       f"\n\nRead a completed review's saved report at {report}. "
-                      "Codex exec does not show systemMessage to the person or model."}
+                      "Codex exec does not show systemMessage to the person or model.")
     context = output.get("hookSpecificOutput", {}).get("additionalContext", "")
     if output.get("continue") is False or context.startswith(f"[{OUTPUT_UNSUPPORTED}]"):
         _record_ruling(normalized, OUTPUT_UNSUPPORTED)
@@ -148,7 +147,7 @@ def main(argv: list[str] | None = None) -> int:
             print(f"G6's Codex hook step did not finish: {type(exc).__name__}", file=sys.stderr)
             output = refusal(FAILED, "G6's hook step did not finish; no completed review is established. " + STEP,
                              name=name)
-    print(json.dumps(output, ensure_ascii=True))
+    shared._write_reply(output)
     return 0
 
 

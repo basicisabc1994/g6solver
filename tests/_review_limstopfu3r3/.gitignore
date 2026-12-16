@@ -1,0 +1,4 @@
+_snap*/
+*.txt
+*.log
+__pycache__/

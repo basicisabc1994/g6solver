@@ -393,9 +393,6 @@ OPEN: dict[tuple[str, str], str] = {
     ("session_frame.py", "reviewing"): (
         "LEAD NOTE 2026-12-06: 2a0d73ab opens the review's readings-only meter (record reads, one write): a failure is "
         "no meter; the review body is outside the try, and its exceptions escape (finally only exits the meter)"),
-    ("session_frame.py", "bind"): (
-        "LEAD NOTE 2026-12-06: cc88b5f2 starts the session's tool_calls run in the record (adapters.identities runs one "
-        "git rev-parse in its own window; record writes): a failure is no frame; the work runs unobserved"),
     ("session_frame.py", "__init__"): (
         "LEAD NOTE 2026-12-06: cc88b5f2 the review meter's mode and competence writes (_control: a registry read, "
         "record writes): a failure keeps the slow mode"),

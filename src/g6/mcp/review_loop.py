@@ -60,7 +60,9 @@ def _asked(repo: str, task: str, base: str, session: Path) -> dict:
                                                                   "call's task as it was, or name a new session")
         return asked
     asked = {"repo": str(root), "task": task, "base": repo_tests.change(root, base).base_commit}
-    cloud.write_retained(known, json.dumps(asked).encode('utf-8'))
+    from g6.harness import completion_record
+
+    completion_record.write_retained(known, json.dumps(asked).encode('utf-8'))
     return asked
 
 
@@ -96,19 +98,24 @@ def _step(repo: str, task: str, session: str, base: str = "HEAD", reason: str = 
     if done.action == loop.WAIT:      # the step that is running owns the state, so nothing of it is read here
         return {**blocked_reply(f"[{done.code}] {done.text}", request_id=request_id), "run_id": folder.name,
                 "action": done.action}
-    state = loop._load(folder)
-    evidence = _evidence(state, asked["base"])
+    state = loop._load(folder, binding=loop._task_binding(asked['repo'], asked['task'], asked['base']))
     text = done.text or loop.read_report(folder, state)
-    card_report = text
-    code, ending, why, note = done.code, done.ending, state.get("stop") or text or NOTHING, done.note
+    checked = loop.delivery_reply(folder, loop._task_binding(asked['repo'], asked['task'], asked['base']),
+        loop.Step(done.action, text, done.code, done.note, done.ending, completion_digest=done.completion_digest),
+        state=state)
+    evidence = _evidence(state, asked["base"])
+    text = checked.text
+    card_report = text.removeprefix('Repeated completion report:\n\n').removeprefix(f'{CHANGED}\n\n')
+    repeated = checked.note == loop.ALREADY_ENDED or text.startswith('Repeated completion report:\n\n')
+    code, ending, why, note = checked.code, checked.ending, state.get("stop") or text or NOTHING, checked.note
     unreadable = not loop.records.readable(state)
-    if unreadable:     # a record G6 cannot read is no review, whatever the step said: never clean, never repeated
+    if unreadable:     # No clean review or repetition can be inferred from unreadable state.
         code, ending = code or loop.NO_CLEAN_REVIEW, "untested"
-    if note == loop.ALREADY_ENDED:     # a repeat ran nothing: its report is of the patch as the session's loop ended
-        reviews = state.get("reviews") or []    # a stop with a code keeps it, as it says why the session's loop ended
-        ended = state.get("ended_patch") or (reviews[-1]["patch"] if reviews else "")    # a session ended before it was kept
-        if ended and loop._patch_now(Path(asked["repo"]), asked["base"]) != ended:
-            text, code, ending, why, note = f"{CHANGED}\n\n{text}", code or loop.NO_CLEAN_REVIEW, "untested", CHANGED, CHANGED
+        repeated = False
+    if note == CHANGED:
+        why = CHANGED
+    if note == loop.ALREADY_ENDED:
+        note = "Repeated completion report. " + note
     said = {"action": done.action, "text": text} if done.action == loop.CONTINUE else {
         "action": done.action, "report": text, "ending": ending, **({"note": note} if note else {})}
     if unreadable:
@@ -118,16 +125,16 @@ def _step(repo: str, task: str, session: str, base: str = "HEAD", reason: str = 
         from g6.harness.workflow import evidence as workflow_evidence
 
         loop_fields = {**state, "workflow_evidence": state.get("workflow_evidence")}
-        if done.note == loop.ALREADY_ENDED:
+        if repeated:
             loop_fields["workflow_evidence"] = workflow_evidence.read(
                 asked["repo"], asked["task"], origin_kind="loop_session", origin_id=folder.name)
         assessment = state.get("final_assessment") or {}
         if "- **Checked:**" not in text:
             loop_fields["unchecked_reason"] = text or note or why
         said["card"] = patch_report.card(assessment, loop_fields)
-        if done.note == loop.ALREADY_ENDED and "- **Checked:**" in card_report:
+        if repeated and "- **Checked:**" in card_report:
             refreshed = patch_report.with_card(card_report, said["card"])
-            said["report"] = f"{CHANGED}\n\n{refreshed}" if note == CHANGED else refreshed
+            said["report"] = loop._repeat_report(f"{CHANGED}\n\n{refreshed}") if note == CHANGED else refreshed
         if said["card"]["justification"]:
             from g6.core import cloud_consent as cloud
             from g6.harness.workflow.record import workflow_source

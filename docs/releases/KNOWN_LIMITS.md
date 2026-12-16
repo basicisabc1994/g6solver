@@ -233,11 +233,16 @@ None. Each must-close finding on code that ships was closed before the tag:
   be stopped over MCP. Write its `STOP` file locally instead.
 - `rc030-mustclose#stop-rereview`: Once the Stop hook's default model-free review has checked a patch, adding the
   reviewer line to the key file does not review that same patch again; the reviewer loop starts with the next change.
-- `limit-stop-rereview-after-boundary`: Where no operating-system boundary can confine tests, the Stop hook's
-  review still records the patch it read (src/g6/harness/completion_loop.py:2068). If the boundary returns in the
-  same session, the next Stop on that unchanged patch answers that a review of this session already read it
-  (:2053), so it is not reviewed again; a review starts with the next change. Checked in the code; no run with a
-  boundary lost and regained was made.
+- `limit-stop-rereview-after-boundary`: Closed in 0.5.0: a patch the Stop hook's model-free review read while no
+  operating-system boundary could confine tests is reviewed again, once, when a later Stop finds the boundary back
+  and the patch unchanged. The loop's state names that read (`reviewed_unconfined`); a state 0.4.0 wrote has no
+  such name and answers as before, and so do a boundary still missing, a changed patch and a patch first read with
+  a boundary. Checked through the Stop hook with a stand-in boundary: before the fix a later Stop of the same turn
+  answered that the loop had already ended, and one after a hook cut short in the loop's last step that a review
+  had already read the patch; a Stop after a new prompt already reviewed it again. Pinned by
+  `tests/harness/test_stop_rereview_after_boundary.py::test_a_patch_read_without_a_boundary_is_reviewed_again_once_when_the_boundary_returns` and
+  `tests/harness/test_stop_rereview_after_boundary.py::test_a_hook_cut_short_after_an_unconfined_read_reviews_the_patch_again_once_the_boundary_returns`.
+  No run with a real boundary lost and regained was made.
 
 ## Consent and cloud model calls (10)
 
@@ -461,18 +466,29 @@ review replies stays off unless the person names a level in `G6_WORKFLOW_VIEW` o
   runs.
 - `review-lcfu2r4#R4-2`: Deleting a project whose pre-upgrade record holds only receipts removes that folder, yet the
   reply says `removed: 0` and "Nothing was deleted." It says less was deleted, never more.
-- `limit-session-observation-signals`: The session record treats any failure of an observation as missing data
-  (b868fca2, 46c2178f, e4dc0454), and four of its handlers can catch an operator stop or a failed process cleanup
-  raised inside the observation itself (src/g6/harness/session_frame.py): `bound` (:281) and `bind` (:345), which
-  each run one git command, `rev-parse --show-toplevel`, for the repository's top folder; `turn_close` (:587), whose
-  changed-file count from the Stop hook (src/g6/harness/completion_hook.py:468) lists the change with several git
-  commands; and the allowance probe `_observation_allowed` (:64). Each git command runs in its own process window.
-  Checked in the code: the work's next checkpoint raises the signal again, because a stop is read again from its
-  control, an expired allowance stays expired, and a failed cleanup stays on its window, is copied to an enclosing
-  window when there is one, and is raised by that window's next checkpoint. Not checked: whether the hook and MCP
-  callers of `bind`, `bound` and `turn_close` run inside such an enclosing window (without one, a failed cleanup in
-  their git commands is kept nowhere), a stop control that could not be read once and then reads again, and any
-  end-to-end run. A hardening review is planned for 0.5.0.
+- `limit-session-observation-signals`: Narrowed in 0.5.0. In `src/g6/harness/session_frame.py`, `bind`, `bound`,
+  `turn_close` and the allowance probe `_observation_allowed` let `ExecutionInterrupted` and `ContainmentFailure`
+  through. Ordinary observation failures remain missing data. A host stop or unconfirmed process cleanup raised
+  inside these handlers is raised immediately, including a stop control that cannot be read once and would then
+  read as not stopped. The Stop hook ends on a signal raised while binding as on its own work's: one line naming
+  the signal, exit 1, and no review run after a cleanup G6 could not confirm. Pinned by
+  `tests/harness/test_session_observation_signals.py::test_the_stop_hook_ends_on_a_signal_raised_while_it_binds_its_record` and
+  `tests/harness/test_session_observation_signals.py::test_bind_lets_a_stop_and_a_containment_failure_through`.
+  The other handlers are pinned in the same file by `test_bound_raises_a_stop_and_a_containment_failure`,
+  `test_turn_close_raises_a_stop_and_a_containment_failure`,
+  `test_the_allowance_probe_raises_a_signal_and_the_next_checkpoint_raises_it_again` (each for stop and containment),
+  and `test_the_allowance_probe_raises_a_stop_whose_control_could_not_be_read_once`; the candidate's
+  `tests/harness/test_execution_signals_pass4.py::test_an_optional_observation_never_turns_a_host_signal_into_missing`
+  also pins the probe's propagation.
+  Still open at callers: the prompt and tool hooks catch what `bind` lets through where they start their observer,
+  as a prompt's task is written after it (prompt retention is pinned by
+  `tests/harness/test_session_observation_signals.py::test_the_prompt_hook_keeps_the_persons_prompt_when_binding_raises_a_signal`).
+  The MCP observer catches what `bound` raises before dispatch; the Stop hook catches what `turn_close` raises
+  after making its reply. Those caller catches are checked in the code, not pinned by the handler tests above.
+  The hooks and MCP observer run outside any process window, so no enclosing stop control reaches these handlers
+  and a failed cleanup from their git commands has no enclosing window to retain it; the review's own windows
+  have no stop control. Not checked: observations inside work run through the workforce Door, whose window polls
+  a stop control, and any end-to-end run.
 
 ## Tool routing, the skill and the routing instrument (27)
 
