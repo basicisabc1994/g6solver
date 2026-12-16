@@ -1,4 +1,4 @@
-﻿"""Offline revision loader: python -B tests/_review_w2bfu6r3/run.py REV [test_file.py | tests/x/y.py[::node] ...] [-- pytest args].
+"""Offline revision loader: python -B tests/_review_w2bfu6r3/run.py REV [test_file.py | tests/x/y.py[::node] ...] [-- pytest args].
 
 Archives REV's src/tests/docs/pyproject.toml into a scratch folder, copies this review's
 tests in, and runs ONE test file per pytest process (300 s wall-clock limit each).
