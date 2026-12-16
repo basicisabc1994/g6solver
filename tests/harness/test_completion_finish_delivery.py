@@ -69,8 +69,8 @@ class FinishDeliveryTests(unittest.TestCase):
         self.assertIn('PAID REPORT', got.text)
 
     def test_last_boundary_retry_guard_keeps_report_disclosure_and_retry(self):
-        self.state.update(done=True, reviewed_unconfined='patch', code='old-code', ending='untested')
-        self.finish(code='old-code', ending='untested')
+        self.state.update(done=True, reviewed_unconfined='patch', code=loop.NO_CLEAN_REVIEW, ending='untested')
+        self.finish(code=loop.NO_CLEAN_REVIEW, ending='untested')
         self.advance()
         def harness():
             self.identity = 'edited'
@@ -261,9 +261,9 @@ class FinishDeliveryTests(unittest.TestCase):
             self.assertIn('PAID REPORT', self.advance().text)
 
     def test_foreign_record_never_supplies_mcp_fields(self):
-        self.state.update(reviews=[{'verdict': 'SECRET', 'results': {'SECRET': 'passed'}, 'patch': 'SECRET'}],
+        self.state.update(reviews=[{'verdict': 'SECRET', 'file': 'SECRET', 'results': {'SECRET': 'passed'}, 'patch': 'SECRET'}],
                           final_assessment={'not_checked': ['SECRET']}, requests_sent=999, stop='SECRET')
-        self.finish(code='G6_E_SECRET')
+        self.finish(code=loop.NO_CLEAN_REVIEW)
         self.advance()
         with patch.object(hook, 'folder', lambda *a: self.run), \
                 patch.object(mcp, '_asked', lambda *a: {**self.binding, 'task': 'other'}), \
@@ -274,9 +274,9 @@ class FinishDeliveryTests(unittest.TestCase):
         self.assertNotIn('999', json.dumps(result))
 
     def test_undelivered_foreign_record_never_supplies_mcp_fields(self):
-        self.state.update(reviews=[{'verdict': 'SECRET', 'results': {'SECRET': 'passed'}, 'patch': 'SECRET'}],
+        self.state.update(reviews=[{'verdict': 'SECRET', 'file': 'SECRET', 'results': {'SECRET': 'passed'}, 'patch': 'SECRET'}],
                           final_assessment={'not_checked': ['SECRET']})
-        self.finish(code='G6_E_SECRET')
+        self.finish(code=loop.NO_CLEAN_REVIEW)
         with patch.object(hook, 'folder', lambda *a: self.run), \
                 patch.object(mcp, '_asked', lambda *a: {**self.binding, 'task': 'other'}), \
                 patch.object(loop, '_held', lambda *a: nullcontext()):
@@ -298,7 +298,7 @@ class FinishDeliveryTests(unittest.TestCase):
         self.assertEqual(got.note, loop.CHANGED)
 
     def test_edit_inside_replace_is_disclosed_and_keeps_retry(self):
-        self.state.update(done=True, code='old-code', ending='untested', reviewed_unconfined='patch')
+        self.state.update(done=True, code=loop.NO_CLEAN_REVIEW, ending='untested', reviewed_unconfined='patch')
         loop._save(self.run, self.state)
         candidate = dict(self.state)
         candidate.pop(loop.UNCONFINED_READ)

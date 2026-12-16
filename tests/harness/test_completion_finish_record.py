@@ -154,7 +154,7 @@ def test_ended_reply_keeps_blocking_off_behavior(run, monkeypatch):
 
 def test_publication_mismatch_keeps_its_code_and_never_applies_old_policy(run, monkeypatch):
     path, state = run
-    state.update(done=True, reviewed_unconfined='patch', code='old-code', ending='untested',
+    state.update(done=True, reviewed_unconfined='patch', code=loop.NO_CLEAN_REVIEW, ending='untested',
                  final_assessment={'completion': {'defects_reproduced': {'stated_and_repository_checks': [
                      {'code': 'check_failed', 'check': 'test_value',
                       'reproduction': {'command': 'pytest test_value.py'}}]}}})

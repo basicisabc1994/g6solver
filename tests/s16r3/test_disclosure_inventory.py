@@ -47,8 +47,10 @@ def test_all_receipt_consumers_render_snapshots_and_no_live_receipt_checks_remai
         # the end-of-task card's poll refresh (f7639fc9): it detaches the finished reply, then adds the card's fields
         'workflow.py:finishing.refresh'}
     assert {site for site, calls in found.items() if 'read_retained' in calls} == {
-        'completion_loop.py:_load', 'completion_loop.py:read_report', 'review_loop.py:_asked', 'digest.py:read',
-        'completion_hook.py:_task',
+        # R3: the lane moved the retained-state read into _retained_state and added
+        # _same_prompt's checked task read; each successor is inventoried explicitly.
+        'completion_loop.py:_retained_state', 'completion_loop.py:read_report', 'review_loop.py:_asked', 'digest.py:read',
+        'completion_hook.py:_task', 'completion_hook.py:_same_prompt',
         # Wave 4: exact-task premortem bytes are admitted only against their completion digest, then their saved
         # source custody is recorded before they become non-normative Stop-review input.
         'premortem_store.py:load'}
