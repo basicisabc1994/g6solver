@@ -1,0 +1,47 @@
+Adversarial review 1, ecd8ea1a..e80c0e09, 2026-12-09
+
+Rerun from the worktree root (offline, no real Claude/Codex programs):
+  python tests/_review_wimprover1/run_review.py e80c0e09 test_adversarial.py test_safety.py
+  python tests/_review_wimprover1/run_review.py ecd8ea1a test_adversarial.py test_safety.py
+
+The runner uses git archive REV src tests pyproject.toml and imports production
+from that revision's src and root. All settings, homes, temporary files, logs,
+and snapshots are under this review directory. Source files are not patched.
+
+Final results:
+  e80c0e09: 6 failed, 8 passed (result-e80c0e09-bd2ea5d2.txt)
+  ecd8ea1a: 1 failed, 5 passed, 8 skipped (result-ecd8ea1a-bd2ea5d2.txt)
+  Existing statusline and setup tests on e80c0e09:
+    16 passed, 1 skipped (result-e80c0e09-982b9cc5.txt)
+    Skip: test_real_sanitised_capture_admission, capture absent.
+
+Initial sandbox interruption:
+Pytest's built-in tmp_path fixture created an inaccessible mode-0700 basetemp.
+The first run ended with WinError 5 on scratch-e80c0e09/pytest, preventing all
+six then-present test_adversarial.py nodes from reaching their bodies:
+  test_remove_is_bound_to_the_settings_file_that_was_installed
+  test_installing_two_config_dirs_retains_both_originals
+  test_failed_install_does_not_leave_an_armed_rollback_receipt
+  test_repeat_install_and_remove_preserve_original_and_other_settings
+  test_without_opt_in_nonterminal_does_not_write
+  test_foreign_project_activations_do_not_count_as_approved_strategy_credit
+All six tests are retained and subsequently executed using review_fixtures.py's
+ordinary worktree directories; no review test remains stopped by the sandbox.
+The initial error output is in the conversation's tool transcript.
+
+Dependency limitation, not a patch finding:
+System Python has FastMCP 3.4.2; pyproject.toml requires >=2.14,<3.
+The unchanged families.install calls get_tools, absent in that installed API.
+The supplied wire suite (result-e80c0e09-74790115.txt) had six cases stop there:
+  tests/metaharness/test_wire_improve.py::test_diagnose_over_mcp_names_the_methods_own_causes_and_the_edits_to_test_and_applies_none
+  tests/metaharness/test_wire_improve.py::test_diagnose_with_no_tuning_runs_says_there_is_nothing_to_learn_from_yet
+  tests/metaharness/test_wire_improve.py::test_propose_over_mcp_chooses_its_strategy_by_approved_credit_and_the_person_still_approves
+  tests/metaharness/test_wire_improve.py::test_a_declared_search_space_races_beside_recovery_and_the_first_call_is_unchanged
+  tests/distill/test_wire_research_host.py::test_authority_off_keeps_the_refusal_and_names_the_next_step
+  tests/distill/test_wire_research_host.py::test_authority_on_attaches_the_host_runner_and_a_started_tick_runs_bounded
+The other six supplied cases passed.
+The review's separate research-handler test registers actual distill handlers
+with real consent middleware and an in-memory client, omitting families.install;
+it passed without changing any production code. This does not establish full
+build_server compatibility with FastMCP 3 or replace testing with the declared
+dependency range.

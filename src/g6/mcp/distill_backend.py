@@ -20,6 +20,8 @@ from g6.distill.records import CapabilityExtension, Concept, Evidence, FailureRe
 
 #: How long a measured reading of G6's own import graph and protected set stays fresh in this process.
 LOCAL_TTL_S = 3600.
+#: The owner's research authority file. Absent or malformed reads as every authority off; only owner issuance writes it.
+AUTONOMY = Path(__file__).parents[1] / 'self_training/autonomy.json'
 CASE_FIELDS = ('unit_id', 'provenance', 'files', 'target', 'changed_lines', 'before_tests', 'after_tests', 'known_wrong')
 NEEDS_CASE = ('Distillation learns only from independent training failures. Record the failure with '
               'g6_failure_record and a case_json object holding unit_id, provenance, files, target, changed_lines, '
@@ -134,16 +136,23 @@ def _named_steps(error, steps):
 
 class Service:
     def __init__(self, *, jobs=None, synthesizer=None, runners=None, snapshot=None,
-                 simulation_inputs=None, registration='', now=time.time, config=None):
+                 simulation_inputs=None, registration='', now=time.time, config=None, host=None):
         self.jobs, self.synthesizer = jobs, synthesizer
         self.runners = {} if runners is None else dict(runners)
         self.snapshot, self.simulation_inputs = snapshot, simulation_inputs
         self.registration, self.now = registration, now
         self._graph = None
-        self.config = config if config is not None else Path(__file__).parents[1] / 'self_training/autonomy.json'
+        self.config = config if config is not None else AUTONOMY
+        #: `host(config) -> Runner`: what g6-mcp attaches under the default key once research authority is on.
+        self.host = host
         for folder, runner in self.runners.items():
-            original = runner.stop
-            runner.stop = lambda prior=original, key=folder: prior() or self._stop_path(key).exists()
+            self._attach(folder, runner)
+
+    def _attach(self, folder, runner):
+        original = runner.stop
+        runner.stop = lambda prior=original, key=folder: prior() or self._stop_path(key).exists()
+        self.runners[folder] = runner
+        return runner
 
     def _local_snapshot(self, now):
         from g6.core import stop
@@ -426,16 +435,23 @@ class Service:
         return recorded.model_dump(mode='json')
 
     def _runner(self, folder):
-        return self.runners.get(folder)
+        runner = self.runners.get(folder)
+        if runner is None and folder == '' and self.host is not None:
+            from g6.self_training.autonomy_gate import authority
+            if authority(self.config).permits('research'):
+                runner = self._attach(folder, self.host(self.config))
+        return runner
 
     def research_admission(self, folder=''):
         from g6.self_training.autonomy_gate import authority
         runner = self._runner(folder)
         config = runner.config if runner is not None else self.config
         if not authority(config).permits('research'):
-            return refused('G6_E_RESEARCH_AUTHORITY', 'Owner research authority is off. The owner grants it in '
-                           'self_training/autonomy.json (level and research), a protected file that changes only '
-                           'through owner issuance; no MCP call grants it. g6_research_status reads it.')
+            return refused('G6_E_RESEARCH_AUTHORITY', 'Owner research authority is off, so no research runner is '
+                           'attached. Next step, for the owner only: grant level and research in the installed '
+                           "package's self_training/autonomy.json, a protected file that changes only through owner "
+                           'issuance; g6-mcp then attaches its research host on the next call. No MCP call grants '
+                           'it; g6_research_status reads it.')
         if runner is None:
             return refused('G6_E_RESEARCH_HOST_REQUIRED', 'No host research runner is attached to this server. The '
                            "owner's host service attaches one with its engineer missions, budget meter and "

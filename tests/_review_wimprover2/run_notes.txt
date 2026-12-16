@@ -1,0 +1,220 @@
+Adversarial review 2: claude/050-wire-improve, e80c0e09..96f20fd3
+2026-12-09
+
+1. VERDICT
+
+DEFECT DETECTED. Eight must-close findings below, grounded only in new tests
+written here and observed failing on the 96f20fd3 snapshot. Four are new
+regressions against e80c0e09; four also fail there. The 22 failing parametrized
+nodes on the target represent these eight findings, not 22 separate defects.
+
+Final commands, from the worktree root:
+  python tests/_review_wimprover2/run_review.py 96f20fd3 test_statusline.py test_credit.py test_malformed.py -rfs
+  python tests/_review_wimprover2/run_review.py e80c0e09 test_statusline.py test_credit.py test_malformed.py -rfs
+
+Final logs (earlier exploratory/harness runs are not the final evidence):
+  result-96f20fd3-bb9660b3.txt: 22 failed, 67 passed, 1 skipped
+  result-e80c0e09-bb9660b3.txt: 77 failed, 12 passed, 1 skipped
+
+The runner resolves the revision to its full commit id, uses git archive COMMIT
+src tests pyproject.toml, and runs pytest in that snapshot with PYTHONPATH set
+to its src and root. Its isolation plugin asserts g6 imports from that snapshot.
+Review files are copied to the snapshot root without changing production code.
+All settings, homes, state, temporary files, archives and logs stay here.
+No real Claude settings were read. No provider program or model was invoked;
+the metaharness uses only the repository's deterministic arithmetic stubs.
+Ordinary socket connections are denied; Windows asyncio's internal socketpair
+is permitted so the real in-memory MCP transport can operate.
+
+Regression evidence, distinct from the findings:
+  python tests/_review_wimprover2/run_review.py 96f20fd3 tests/allowance/test_wire_statusline_setup_repair1.py tests/metaharness/test_wire_improve_repair1.py tests/allowance/test_wire_statusline_setup.py tests/_review_wimprover1/test_adversarial.py
+  31 passed; result-96f20fd3-1da43af9.txt
+
+  python tests/_review_wimprover2/run_review.py 96f20fd3 tests/allowance/test_wire_improve_repair2.py test_credit.py -k "autouse or statusline_yes or forged_project"
+  3 passed, 6 deselected; result-96f20fd3-9bcdfc11.txt
+  Both archived repair-2 tests ran. The review plugin redirects Path.home() to
+  a worktree directory before either body runs and leaves CLAUDE_CONFIG_DIR
+  and CODEX_HOME to the archived autouse fixtures. Thus the guard's settings
+  snapshot is itself synthetic; it does not inspect the real user's settings.
+
+MCP dependency limit: this interpreter has FastMCP 3, while pyproject.toml pins
+FastMCP <3. As review 1 documented, unchanged families.install expects get_tools.
+The new MCP tests register the actual production _metaharness_tools handlers
+directly on FastMCP, with actual cloud-consent middleware and a real in-memory
+Client. No production handler is patched. This exercises the MCP handler path,
+not full build_server compatibility with the declared dependency range.
+
+2. FINDINGS
+
+All node ids below are relative to tests/_review_wimprover2/ in the worktree,
+or to the snapshot root after the runner copies them. Cause line numbers refer
+to 96f20fd3 production. Every item is must-close, not an accepted limit.
+
+R2-1 [P1, F3] Receipt failure rolls back over a newer user edit.
+  Node: test_statusline.py::test_failed_arming_does_not_overwrite_intervening_user_edit
+  Failure: test_statusline.py:126, assert read(target) == newer
+    "receipt rollback destroyed a newer user edit"
+  Cause: src/g6/cli/setup.py:262 writes the whole old config without comparing
+    it with the just-installed version. The test saves a new theme and command
+    after installation but before the injected receipt replacement failure.
+    Both are overwritten by the rollback.
+  e80c0e09: PASSES this same test (its receipt failure precedes settings install).
+  Classification: must-close, introduced regression.
+
+R2-2 [P2, F3] A crash between settings replacement and receipt arming strands
+the installed wrapper; retry and the advertised remove cannot recover it.
+  Node: test_statusline.py::test_crash_after_settings_replace_is_recoverable
+  Failure: test_statusline.py:111, assert read(target) == original
+    "crashed install cannot be removed: exit 2"
+  Cause: src/g6/cli/setup.py:257 replaces settings before :259 creates any
+    recovery receipt. After restart, :230 returns "already installed", and
+    remove at :279 has no receipt to read. The test injects an uncaught
+    BaseException immediately AFTER the real successful os.replace; this is
+    a deterministic simulation of that process-death boundary, not a power-loss
+    durability test. The original renderer remains encoded in the wrapper,
+    but setup's documented removal route cannot restore it.
+  e80c0e09: PASSES; the original receipt already exists at this crash boundary.
+  Classification: must-close, introduced regression.
+
+R2-3 [P2, F3] If receipt arming and the attempted settings rollback both fail,
+setup falsely says nothing was installed while the wrapper remains installed.
+  Node: test_statusline.py::test_failed_rollback_reports_the_observer_still_installed
+  Failure: test_statusline.py:148, assert not any('nothing was installed' in s for s in said)
+    "Status line: nothing was installed (settings rollback unavailable)."
+  Cause: src/g6/cli/setup.py:262 can itself fail, but the outer handler at :265
+    reports the same no-install message without accounting for the settings
+    replacement that already succeeded. There is no usable removal receipt.
+  e80c0e09: PASSES; receipt arming fails before settings are touched.
+  Classification: must-close, introduced regression.
+
+R2-4 [P2, F1] Existing installations using the old global receipt become
+unremovable after upgrading to the per-settings receipt format.
+  Node: test_statusline.py::test_pre_repair_global_receipt_remains_removable
+  Failure: test_statusline.py:92, assert read(target) == original
+    "legacy installation stranded: removal returned 2"
+  Cause: src/g6/cli/setup.py:278 selects only the new hashed receipt and :279
+    reads it, with no fallback/migration for setup/statusline.json. The fixture
+    uses the exact old receipt shape, a matching settings path and a real preview
+    wrapper. This does not request consuming a legacy receipt for another path.
+  e80c0e09: PASSES; its removal restores this legacy installation.
+  Classification: must-close, introduced regression.
+
+R2-5 [P2, F2] Editing project-local activation metadata can transfer approved
+strategy credit to a proposal the person never activated.
+  Node: test_credit.py::test_edited_activation_cannot_transfer_credit_to_unapproved_proposal
+  Failure: test_credit.py:99, assert counts['brief']['approved'] == 0; actual 1
+    "edited activation credited a proposal that Ada never activated"
+  Cause: src/g6/metaharness/level2.py:38 reads a decision row without rebuilding
+    or validating it, and :40 trusts its proposal_digest. The local approval
+    anchor at api.py:179 binds only (version, profile_digest); it does not bind
+    decision_digest. The test changes only project-local chain data, preserves
+    the approved version/profile and scope fields, and leaves all G6_HOME
+    approval receipts untouched. A fresh Surface.propose exposes brief.approved=1
+    via strategy_choice even though its candidate differs from the approved one.
+    This finding concerns credit, not execution of an unapproved candidate.
+  e80c0e09: FAILS too.
+  Classification: must-close, pre-existing defect not closed by repair 1.
+
+R2-6 [P2, F4] Deep workflow data escapes adaptation's invalid-workflow handler.
+  Representative node: test_malformed.py::test_deep_workflow_data_mcp_envelope[metaharness_inspect]
+  Failure: test_malformed.py:35, assert not reply.is_error
+    MCP returns is_error=True, no structured_content, and only
+    "Invalid tool call; check the declared arguments."
+  Cause: src/g6/metaharness/surface.py:168 catches AttributeError, TypeError and
+    ValueError, but not RecursionError from workflow validation/digesting.
+    The fixture puts at least 4096 nested lists in one held-out expected value.
+  All 11 operation variants fail on the target: inspect, propose, diagnose,
+    confirm, propose_code, evaluate, decide, approve, rollback, run and
+    evaluate_start. Most lose the G6 envelope through an MCP tool error;
+    propose_code instead returns G6_E_INPUT_VALIDATION; the two job variants
+    finish with G6_E_JOB_FAILED rather than G6_E_META_WORKFLOW_INVALID.
+    Job exception text remains withheld by the real consent machinery; that
+    withholding is not itself reported as a defect.
+  e80c0e09: FAILS the representative node and all other variants too.
+  Classification: must-close, pre-existing defect not closed by repair 1.
+
+R2-7 [P2, F4] A malformed WORKFLOWS collection raises TypeError through MCP.
+  Representative node: test_malformed.py::test_malformed_workflow_collection_mcp_envelope[None]
+  Failure: test_malformed.py:35, assert not reply.is_error
+    MCP tool error with no structured G6 envelope.
+  Cause: src/g6/metaharness/surface.py:143 calls dict(WORKFLOWS); the load handler
+    at :152 does not catch TypeError. None, 42 and [None] each reproduce it.
+  e80c0e09: FAILS too, all three variants.
+  Classification: must-close, pre-existing defect not closed by repair 1.
+
+R2-8 [P2, F4] A Workflow whose oracle is None or another non-callable is
+accepted by adaptation and inspection rather than refused as invalid.
+  Representative node: test_malformed.py::test_noncallable_workflow_oracle_mcp_envelope[None]
+  Failure: test_malformed.py:52, assert reply['completion_state'] == 'blocked-escalated'
+    Actual qualified-draft, G6_E_META_INSPECT, not G6_E_META_WORKFLOW_INVALID.
+  Cause: src/g6/metaharness/schema.py:304, Workflow.problems(), never validates
+    that oracle is callable; Surface.harness at surface.py:160 checks only
+    that the object is a Workflow. None, 'not-callable' and 42 all reproduce it.
+  e80c0e09: FAILS too, all three variants.
+  Classification: must-close, pre-existing defect within the F4 claim.
+
+3. ANSWERS TO THE REQUESTED AREAS
+
+(a) Pass on target: case alias, trailing separator, relative path, explicit
+default versus unset CLAUDE_CONFIG_DIR, NTFS junction and 8.3 spelling, an
+uninstalled different config directory, unchanged second install with an armed
+receipt, and concurrent Python-process installs into two different directories.
+The supplied repair tests also restore two directories in both orders.
+Legacy global-format removal fails (R2-4). Symlink alias is unestablished due
+to the retained privilege-blocked test below.
+
+(b) Pass on target: missing project_id, missing workflow_digest, a changed
+workflow, a foreign copied project, a forged caller-project id in a foreign
+activation, and an appended activation with no local approval receipt all earn
+no approved credit. The stored activation supplies project_id, checked against
+the caller; no caller id is substituted into a missing record field. An edited
+decision reference still transfers credit (R2-5). After a person manually rolls
+back to version 0, historical approval credit remains 1; the test records this
+without declaring it a violation, since the ruling does not explicitly revoke
+historical credit on manual rollback. The implementation/documentation exclude
+monitor demotions; that is different from a person's manual rollback.
+
+(c) Settings-before-receipt ordering is present, and the supplied ordinary write
+and arming-failure tests pass. A partial write to the actual staged settings
+stream does not replace settings or arm a receipt. An unchanged second install
+keeps its receipt. The simulated crash, competing user save, and failed rollback
+still fail as R2-1 through R2-3 describe. Hard power-loss durability was not tested.
+
+(d) The new tests exercise all 11 existing MCP workflow operations listed above,
+including polling completed/failed jobs in the same real client session.
+44 cases covering null/missing/wrong-type workflow entries pass on the target.
+Six malformed strategy variants, including nesting and 10000 invalid entries,
+pass with the invalid-workflow envelope. A 5001-digit expected integer also
+gets that envelope. Deep data, malformed top-level collections and non-callable
+oracles fail as R2-6 through R2-8 describe. No observed reply claims verified.
+Handled invalid replies pass check_envelope; escaping synchronous exceptions
+lose the cross-surface fields entirely.
+
+The production diff changes no MCP registration file and adds no tool name.
+No finding is raised for the frozen GUI/TUI/CLI features or stated limits.
+
+4. UNREPRODUCED SUSPICIONS / NOT ESTABLISHED
+
+Not findings: retargeting a directory link between key resolution and file
+replacement; hard OS termination/power-loss durability beyond the deterministic
+post-replace crash simulation; same-settings-file concurrent reinstalls; and
+reinstall after a user replaces the wrapped command while an old receipt remains.
+The symlink spelling case remains unestablished because creation was blocked.
+
+5. TESTS STOPPED BY THE SANDBOX
+
+test_statusline.py::test_directory_link_alias_restores_same_original[symlink]
+  Both revisions: WinError 1314, required privilege not held, at symlink_to.
+  Retained in test_statusline.py:64; skipped after recording the exact OS error.
+  Junction and 8.3 tests did execute and pass on the target.
+No test remains stopped by WinError 5 or pytest temporary-directory ACLs.
+
+Review-harness corrections (not production findings): the first exploratory
+run's network guard also blocked asyncio's own Windows socketpair, and a later
+run hit cp1252 subprocess-output decoding. The final plugin permits only the
+internal socketpair and the runner explicitly captures UTF-8. Earlier logs are
+retained for transparency; use the final bb9660b3 logs above.
+
+Only this review directory was edited. No commit was made. The repository's
+existing .git/info/exclude ignores tests/_review_*/; the files remain on disk
+and the runner can be invoked directly without changing that exclusion.

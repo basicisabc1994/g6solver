@@ -54,7 +54,6 @@ def disk_hooks(tmp_path, monkeypatch):
 # instead of a validation code). They stay strict xfail so a later fix shows as XPASS; their controls still pass.
 W4B4_1 = pytest.mark.xfail(strict=True, reason="known limit review-w4b4#1: overlapping prompt hooks")
 W4B4_2 = pytest.mark.xfail(strict=True, reason="known limit review-w4b4#2: Stop-only repair binds the task")
-W4B4_3 = pytest.mark.xfail(strict=True, reason="known limit review-w4b4#3: observer raises before validation")
 
 
 @pytest.mark.parametrize("retarget", [False, True], ids=["same_task_control", "different_task"])
@@ -184,7 +183,7 @@ def test_failure_after_prompt_acceptance_preserves_binding(disk_hooks, monkeypat
     assert sf.current() is None
 
 @pytest.mark.parametrize("job_id", [pytest.param("unknown-job", id="string_control"),
-                                    pytest.param(["malformed-job"], id="invalid_job_id_list", marks=W4B4_3)])
+                                    pytest.param(["malformed-job"], id="invalid_job_id_list")])
 def test_poll_observer_preserves_dispatch_validation_reply(monkeypatch, job_id):
     """Optional poll lookup must not preempt the MCP tool's own argument validation."""
     import asyncio

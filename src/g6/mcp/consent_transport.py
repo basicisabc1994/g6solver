@@ -16,7 +16,7 @@ import json
 import threading
 import weakref
 from contextlib import contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from types import MethodType
 from typing import Callable
 
@@ -70,6 +70,34 @@ class Ticket:
     #: (``g6.mcp.cloud_consent.CATALOGUE_TOOLS``). Admission reads it once it takes that mark (the issuance hunk);
     #: until then such a reply is withheld, as any reply to ``cloud:unknown`` is.
     requester: bool = False
+    #: This request's registered output contract; carries no source authority.
+    output_schema: dict | None = None
+
+
+def refusal_content(value, schema):
+    """Shape a refusal by its declared contract, retaining its structured G6 code.
+
+    Codes come from structured envelope fields, never parsed diagnostic text.
+    A wrapped contract carries the envelope in result and the same code outside.
+    Ordinary results, including the help string, pass through unchanged.
+    """
+    if not isinstance(value, dict):
+        return value
+    envelope = value
+    if envelope.get('completion_state') != 'blocked-escalated':
+        envelope = value.get('result')
+        if not isinstance(envelope, dict) or envelope.get('completion_state') != 'blocked-escalated':
+            return value
+    card = envelope.get('warning_card')
+    code = envelope.get('code') or (card.get('code') if isinstance(card, dict) else None)
+    if not isinstance(code, str) or not code.startswith('G6_E_'):
+        return value
+    refused = {**envelope, 'code': code}
+    if envelope is value:
+        if schema and schema.get('x-fastmcp-wrap-result'):
+            return {'result': refused, 'code': code}
+        return refused
+    return {**value, 'result': refused, 'code': code}
 
 
 class Witness:
@@ -305,6 +333,22 @@ def prepare(session, request_id, result, sources, supplied=(), job=None, *, meta
     if key is None:
         return
     body = call_body(result) if body is None else body
+    # FastMCP wraps union/list contracts even when the frozen return is a dict.
+    # Consent's snapshot matcher predates that wrapper. Recover its receipt only
+    # when the exact content and unwrapped structure match the frozen return;
+    # the ticket still binds the complete, actually rendered body below.
+    capture = policy.current_capture()
+    schema = getattr(session, '_g6_output_schemas', {}).get(key)
+    structured = body.get('structuredContent')
+    if schema and schema.get('x-fastmcp-wrap-result') and isinstance(structured, dict) \
+            and set(structured) == {'result'} and isinstance(structured['result'], dict) \
+            and capture is not None and capture.client == (provider(session), session):
+        from g6.mcp.cloud_consent import _matches_return
+        unwrapped = {**body, 'structuredContent': structured['result']}
+        if _matches_return(capture.returned, result, unwrapped):
+            returned = capture.returned
+            sources = () if returned[3] else returned[2] if returned[2] is not None else (policy.UNKNOWN,)
+            metadata = returned[4]
     # Refusal controls and retained-job metadata must not retain live aliases.
     try:
         controls = _decode_json(json.dumps({'job': job, 'metadata': metadata}))
@@ -322,8 +366,9 @@ def _refused(message, ticket, recipient='cloud:unknown', session=None):
         refused = withheld_reply(original, job=ticket.job if ticket else None,
                                  metadata=ticket.control if ticket else None,
                                  provider=recipient, sources=ticket.sources if ticket else (), session=session)
-        result = types.CallToolResult(content=[types.TextContent(type='text', text=json.dumps(refused))],
-                                      structuredContent=refused)
+        structured = refusal_content(refused, ticket.output_schema if ticket else None)
+        result = types.CallToolResult(content=[types.TextContent(type='text', text=json.dumps(structured))],
+                                      structuredContent=structured)
         root = types.JSONRPCResponse(jsonrpc='2.0', id=root.id,
             result=result.model_dump(mode='json', by_alias=True, exclude_none=True))
         return SessionMessage(types.JSONRPCMessage(root), metadata=message.metadata)
@@ -359,7 +404,8 @@ class _Stream:
         if isinstance(root, types.JSONRPCResponse | types.JSONRPCError):
             body = root.result if isinstance(root, types.JSONRPCResponse) else root.error.model_dump(exclude_none=True)
             if ticket is None or ticket.body_sha256 != digest(body):
-                ticket = Ticket((policy.UNKNOWN,), provider(self.session), frozenset(), digest(body))
+                ticket = Ticket((policy.UNKNOWN,), provider(self.session), frozenset(), digest(body),
+                                output_schema=ticket.output_schema if ticket else None)
         else:
             control = _CONTROL.get() or (root.method in ('ping', 'roots/list', 'notifications/tools/list_changed',
                 'notifications/prompts/list_changed', 'notifications/resources/list_changed') and not root.params)
@@ -407,7 +453,9 @@ class _Stream:
 
 class _Session:
     async def _send_response(self, request_id, response):
-        ticket = self._g6_tickets.pop(_request_key(request_id), None)
+        key = _request_key(request_id)
+        ticket = self._g6_tickets.pop(key, None)
+        schema = self._g6_output_schemas.pop(key, None)
         if isinstance(response, types.ErrorData):
             response = types.ErrorData(code=response.code, message=WITHHELD)
             ticket = Ticket((), provider(self), frozenset(), digest(response.model_dump(exclude_none=True)))
@@ -427,6 +475,17 @@ class _Session:
         elif ticket is None and isinstance(response.root, (types.InitializeResult, types.ListToolsResult, types.EmptyResult)):
             ticket = Ticket((), provider(self), frozenset(), digest(response.model_dump(
                 mode='json', by_alias=True, exclude_none=True)))
+        if not isinstance(response, types.ErrorData) and isinstance(response.root, types.CallToolResult):
+            before = response.root.model_dump(mode='json', by_alias=True, exclude_none=True)
+            structured = refusal_content(response.root.structuredContent, schema)
+            response = types.ServerResult(response.root.model_copy(update={'structuredContent': structured}))
+            after = response.root.model_dump(mode='json', by_alias=True, exclude_none=True)
+            if ticket is not None and ticket.body_sha256 == digest(before):
+                # Only this exact rendered reply may retain its existing sources
+                # and delivery effects when its refusal gains the schema wrapper.
+                ticket = replace(ticket, body_sha256=digest(after), output_schema=schema)
+            else:
+                ticket = Ticket((policy.UNKNOWN,), provider(self), frozenset(), digest(after), output_schema=schema)
         token = _OUTBOUND.set(ticket)
         try:
             await self._g6_original_response(request_id, response)
@@ -443,6 +502,7 @@ def install(session) -> bool:
         stream = session._write_stream
         session._g6_original_response = original
         session._g6_tickets = {}
+        session._g6_output_schemas = {}
         session._write_stream = _Stream(stream, session)
         session._send_response = MethodType(_Session._send_response, session)
         return True
