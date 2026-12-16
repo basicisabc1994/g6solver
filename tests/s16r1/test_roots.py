@@ -285,6 +285,10 @@ SOURCE_SITES = {
     # component_catalogue. Planted cases: tests/core/test_catalogue_exemption.py (without the grant an extension is
     # left out of g6_components and g6_find and g6_describe of it is withheld; with it, shown and disclosed).
     'g6.mcp.catalogue.carry',
+    # b62cfd80: a withheld extension catalogue keeps only shipped entries, even
+    # if an earlier result included extensions. Planted:
+    # test_catalogue_refusal_keeps_only_shipped_results.
+    'g6.mcp.catalogue.catalogue_reply',
     # 3d45b793: a withheld reply's repair block reads its sources' ids to keep a sharing dialog the person declined
     # closed in that session; it builds no source and sends nothing. Planted cases: tests/core/test_mcp_repair.py (a
     # withheld reply carries the person's dialog) and tests/core/test_repair_boundaries_review1.py.
@@ -915,6 +919,11 @@ def operational_factories():
 
 
 OPERATIONAL_FACTORIES = {
+    # b62cfd80: only shipped catalogue entries and fresh wire-guard refusals are
+    # public. Planted: test_catalogue_refusal_keeps_only_shipped_results and
+    # test_catalogue_wire_refusal_contains_no_input_or_producer_text.
+    'g6.mcp.catalogue.catalogue_reply',
+    'g6.metaharness.surface.wire_tool.boundary_reply',
     'g6.mcp.__init__.invoke_reply',
     'g6.mcp.__init__._metaharness_tools.g6_review_patch',
     'g6.mcp.__init__._metaharness_tools.g6_review_until_clean',
@@ -956,6 +965,41 @@ def test_extension_catalogue_requires_its_own_dialog_grant(monkeypatch, registry
         async with Client(build_server(), client_info=Implementation(name='codex', version='repair')) as client:
             return await client.call_tool('g6_components', {})
     assert (marker in str(asyncio.run(listing()))) is granted
+
+
+def test_catalogue_refusal_keeps_only_shipped_results(monkeypatch):
+    from g6.mcp import catalogue
+
+    marker = 'PRIVATE_EXTENSION_IN_EARLIER_RESULT'
+    monkeypatch.setattr(catalogue.registry, 'get_registry', lambda: SimpleNamespace(names=lambda: [marker]))
+    monkeypatch.setattr(catalogue, 'extension', lambda name: name == marker)
+    monkeypatch.setattr(catalogue, 'built_in', lambda name: name == 'shipped')
+    monkeypatch.setattr(catalogue, '_granted', lambda *args: False)
+    with cloud.collect_sources() as capture:
+        capture.client = 'openai:codex', None
+        reply = catalogue.catalogue_reply(['shipped', marker])
+        assert reply['result'] == ['shipped']
+        assert marker not in str(reply)
+        assert cloud.output_sources(reply) == ()
+
+
+def test_catalogue_wire_refusal_contains_no_input_or_producer_text():
+    from g6.metaharness.surface import wire_tool
+
+    marker, calls = 'PRIVATE_CATALOGUE_WIRE_ARGUMENT', []
+
+    def g6_find(query: str) -> dict:
+        calls.append(query)
+        return {'text': marker}
+
+    nested = marker
+    for _ in range(66):
+        nested = [nested]
+    with cloud.collect_sources():
+        reply = wire_tool(g6_find)(nested)
+        assert not calls and marker not in str(reply)
+        assert reply['code'] == 'G6_E_META_WORKFLOW_INVALID'
+        assert cloud.output_sources(reply) == ()
 
 
 def test_every_pointer_is_denied_at_mcp_egress(monkeypatch, tmp_path):
