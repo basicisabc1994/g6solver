@@ -202,7 +202,7 @@ def test_prompt_entry_surrounds_task_writes(wired, monkeypatch, operation, failu
     frame, events, _, _, event = wired
     if operation != "record":
         (frame.repo / "task.json").write_text("{}", encoding="utf-8")
-        monkeypatch.setattr(loop, "_load", lambda *args: {"done": True} if operation == "rearm" else {})
+        monkeypatch.setattr(loop, "_load", lambda *args, **_: {"done": True} if operation == "rearm" else {})
     calls = []
 
     def dispatch(*args, **kwargs):
@@ -268,7 +268,7 @@ def test_existing_prompt_has_exactly_one_entry(wired, monkeypatch, rearmed):
     """An early return for an existing or rearmed task must still finish its entry."""
     frame, events, _, _, event = wired
     (frame.repo / "task.json").write_text("{}", encoding="utf-8")
-    monkeypatch.setattr(loop, "_load", lambda *args: {"done": rearmed})
+    monkeypatch.setattr(loop, "_load", lambda *args, **_: {"done": rearmed})
     monkeypatch.setattr(hook, "_again", lambda *args: True)
     assert hook.on_prompt(event) == {}
     assert_entry_pair(events, "prompt")
@@ -288,7 +288,7 @@ def test_rearmed_prompt_observer_binding_failure_preserves_reply(wired, monkeypa
         return value
 
     monkeypatch.setattr(hook, "_task", task)
-    monkeypatch.setattr(loop, "_load", lambda *args: {"done": True})
+    monkeypatch.setattr(loop, "_load", lambda *args, **_: {"done": True})
     monkeypatch.setattr(hook, "_again", lambda *args: True)
     monkeypatch.setattr(hook, "_hint", lambda *args: "existing hint")
     assert hook.on_prompt(event) == {"hookSpecificOutput": {
@@ -310,7 +310,7 @@ def test_rearmed_prompt_observer_failure_closes_started_entry(wired, monkeypatch
         return value
 
     monkeypatch.setattr(hook, "_task", task)
-    monkeypatch.setattr(loop, "_load", lambda *args: {"done": True})
+    monkeypatch.setattr(loop, "_load", lambda *args, **_: {"done": True})
     dispatched = []
     monkeypatch.setattr(hook, "_again", lambda *args: dispatched.append(True) or True)
     monkeypatch.setattr(hook, "_hint", lambda *args: "existing hint")

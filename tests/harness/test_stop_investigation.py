@@ -488,7 +488,7 @@ def test_stop_allowance_starts_at_entry_and_retains_fresh_final_review(
     # identity here; tests/_review_w3fur3/test_clock_*.py cover the conversion between different origins.
     monkeypatch.setattr(loop, "_monotonic_end", lambda end: end)
 
-    def load(*args):
+    def load(*args, **_):
         if preparation_stage == "load":
             now[0] += preparation
         return {}

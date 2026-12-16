@@ -26,7 +26,7 @@ def test_real_mcp_loop_boundary_records_only_new_reports(record, tmp_path, monke
     monkeypatch.setattr(completion_hook, "folder", lambda _: session)
     monkeypatch.setattr(completion_loop, "_held", lambda _: nullcontext())
     monkeypatch.setattr(review_loop, "_asked", lambda *args: {"repo": str(tmp_path), "task": "task", "base": "HEAD"})
-    monkeypatch.setattr(completion_loop, "_load", lambda _: state)
+    monkeypatch.setattr(completion_loop, "_load", lambda _, **__: state)
     monkeypatch.setattr(completion_loop, "read_report", lambda *_: "saved report")
     monkeypatch.setattr(completion_loop, "_patch_now", lambda *_: ("b" if replay == "changed" else "a") * 64)
     monkeypatch.setattr(workflow, "_viewed", lambda result, *args, **kw: result)
