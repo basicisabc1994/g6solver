@@ -240,22 +240,24 @@ def test_static_scratch_link_is_not_followed(listed, tmp_path):
 
 def test_scratch_link_swap_does_not_write_outside_home(listed, monkeypatch, tmp_path):
     # Deterministic filesystem race: directory is replaced after state_path's check,
-    # just before mkstemp opens it. All destinations stay inside this review.
+    # just before open creates the file. All destinations stay inside this review.
+    # LEAD NOTE 2026-12-17 (Repair 4): target _ledger_file's current creation call;
+    # tempfile.mkstemp was replaced. Keep the link swap and outside-write check.
     from g6.research import component
     home = Path(os.environ["G6_HOME"])
     outside = tmp_path / "outside-home"
     outside.mkdir()
     assert not outside.is_relative_to(home)
-    real = component.tempfile.mkstemp
+    real = open
     wrote_outside = []
-    def swapped(*args, **kwargs):
-        folder = Path(kwargs["dir"])
+    def swapped(path, *args, **kwargs):
+        folder = Path(path).parent
         folder.rmdir()
         junction(outside, folder)
-        fd, name = real(*args, **kwargs)
+        stream = real(path, *args, **kwargs)
         wrote_outside.extend(outside.iterdir())
-        return fd, name
-    monkeypatch.setattr(component.tempfile, "mkstemp", swapped)
+        return stream
+    monkeypatch.setattr(component, "open", swapped, raising=False)
     reply = invoke("echa_verify_ledger", {"ledger_jsonl": "bad"})
     assert_refusal(reply, "G6_E_RESEARCH_LEDGER_BROKEN")
     assert not wrote_outside, f"scratch created outside G6_HOME: {wrote_outside}"
