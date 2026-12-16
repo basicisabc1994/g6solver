@@ -2,7 +2,6 @@
 """Final wire repair: settings transactions, activation credit and bounded MCP refusals."""
 import argparse
 import asyncio
-import hashlib
 import json
 import os
 import subprocess
@@ -74,6 +73,9 @@ def test_edit_after_build_before_replace_is_preserved(monkeypatch):
 
         def write(self, value):
             result = self.stream.write(value)
+            # LEAD NOTE 2026-12-10 (wimp A r3c): the staging write passes memoryview chunks; the hook inspects bytes(value).
+            if isinstance(value, (bytes, bytearray, memoryview)):
+                value = bytes(value)
             marker = b"g6._allowance.statusline" if isinstance(value, bytes) else "g6._allowance.statusline"
             if marker in value:
                 target.write_text(json.dumps(newer), encoding="utf-8")
@@ -92,11 +94,11 @@ class ProcessDied(BaseException):
 @pytest.mark.parametrize("boundary", ["installed", "prepared", "settings"])
 def test_transaction_state_stays_in_g6_home_through_recovery_and_removal(monkeypatch, boundary):
     target, original = settings()
-    key = hashlib.sha256(os.path.normcase(str(target.resolve())).encode("utf-8")).hexdigest()
-    state = Path(os.environ["G6_HOME"]) / "setup" / "statusline"
-    backup = state / f"{key}.backup.json"
-    journal = state / f"{key}.journal.json"
-    record = state / f"{key}.json"
+    original_bytes = target.read_bytes()
+    # LEAD NOTE 2026-12-09 (wimp-fu A fu repair 2, P1 identity keys): evidence is keyed by the settings
+    # directory's filesystem identity, not a spelling hash; take the paths from setup's own helpers. Asserts unchanged.
+    record, _ = setup._statusline_record(target)
+    backup, journal = setup._statusline_files(target)
     ordinary = setup.os.replace
 
     def die_after(source, destination):
@@ -115,9 +117,26 @@ def test_transaction_state_stays_in_g6_home_through_recovery_and_removal(monkeyp
             with pytest.raises(ProcessDied):
                 install()
     assert {path.name for path in target.parent.iterdir()} == {"settings.json"}
-    assert read(backup) == original
+    if boundary == "prepared":
+        # LEAD NOTE 2026-12-09 (wimp-fu A, item c): ruling 2026-12-09 (c). Under the journalled design
+        # nothing is mutated at "prepared", so there is no backup yet: settings stay byte-identical, and
+        # recovery (doctor, then the next setup) clears the journal. The same node also checks the order
+        # backup-then-mutate: at the first crash point after the settings write a backup exists. Was: a
+        # backup of the original exists at "prepared".
+        assert not backup.exists()
+        assert target.read_bytes() == original_bytes
+    else:
+        assert read(backup) == original
     assert read(journal)["state"] == {"settings": "ready"}.get(boundary, boundary)
     assert read(journal)["settings"] == os.path.normcase(str(target.resolve()))
+    if boundary == "prepared":
+        from g6.cli import doctor
+        monkeypatch.setattr(doctor, "_isolation", lambda: doctor.Check("isolation", "ok", "fixture"))
+        monkeypatch.setattr(doctor, "_confined_git", lambda: None)
+        checks = {check.name: check for check in doctor.run_checks()}
+        assert checks["status line"].status == "ok", checks["status line"]
+        assert not journal.exists()
+        assert target.read_bytes() == original_bytes
 
     parser = argparse.ArgumentParser()
     setup.add_arguments(parser)
@@ -127,6 +146,23 @@ def test_transaction_state_stays_in_g6_home_through_recovery_and_removal(monkeyp
         assert read(target) == original
         assert not journal.exists()
         assert not record.exists()
+        backed_up = []
+
+        def die_after_settings(source, destination):
+            destination = Path(destination)
+            if destination == target:
+                backed_up.append(backup.exists())
+            ordinary(source, destination)
+            if destination == target:
+                raise ProcessDied()
+
+        with monkeypatch.context() as patch:
+            patch.setattr(setup.os, "replace", die_after_settings)
+            with pytest.raises(ProcessDied):
+                install()
+        assert backed_up == [True], "settings were replaced before the backup existed"
+        assert "g6._allowance.statusline" in read(target)["statusLine"]["command"]
+        assert read(backup) == original
         install()
     assert read(journal)["state"] == "installed"
     assert read(record)["original"] == original["statusLine"]
@@ -209,7 +245,8 @@ def test_failed_rollback_reports_installed_wrapper_and_backup(monkeypatch):
     assert "nothing was installed" not in said
     assert "rollback failed" in said.lower()
     backup = record.with_suffix(".backup.json")
-    assert str(backup) in said
+    # LEAD NOTE 2026-12-10 (wimp fu r3 step 4): the operator step names the file relative to its root, never an absolute path
+    assert f"$G6_HOME/setup/statusline/{backup.name}" in said
     assert read(backup) == original
     install()
     assert setup.remove_statusline(lambda _: None) == 0
@@ -225,11 +262,20 @@ def test_legacy_global_receipt_can_be_removed(monkeypatch, retry):
     target.write_text(made["settings_line"], encoding="utf-8")
     legacy = Path(os.environ["G6_HOME"]) / "setup/statusline.json"
     setup._write_json(legacy, {"settings": str(target), "original": original["statusLine"]})
+    # LEAD NOTE 2026-12-09 (wimp-fu A, item b): ruling R-A, as item 1. This legacy receipt has no
+    # installed-value evidence, so (with or without a setup retry first) removal refuses with
+    # G6_E_STATUSLINE_CHANGED plus the operator step and changes nothing: settings bytes and the legacy
+    # receipt stay as they were. Was: removal restores the original and retires the legacy receipt.
+    installed, receipt = target.read_bytes(), legacy.read_bytes()
     if retry:
         install()
-    assert setup.remove_statusline(lambda _: None) == 0
-    assert read(target) == original
-    assert not legacy.exists()
+    said = []
+    assert setup.remove_statusline(said.append) == 2, said
+    # LEAD NOTE 2026-12-10 (wimp fu r3 step 4): the operator step names the file relative to its root, never an absolute path
+    assert any("G6_E_STATUSLINE_CHANGED" in line and "Edit statusLine in $CLAUDE_CONFIG_DIR/settings.json by hand." in line
+               for line in said), said
+    assert target.read_bytes() == installed
+    assert legacy.read_bytes() == receipt
 
 
 def test_parallel_directories_keep_independent_originals(tmp_path, monkeypatch):

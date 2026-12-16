@@ -88,8 +88,19 @@ def test_pre_repair_global_receipt_remains_removable(tmp_path):
     setup._write_json(target, json.loads(wrapped['settings_line']))
     legacy = Path(os.environ['G6_HOME']) / 'setup/statusline.json'
     setup._write_json(legacy, {'settings': str(target), 'original': original['statusLine']})
-    code = setup.remove_statusline(lambda _: None)
-    assert read(target) == original, f'legacy installation stranded: removal returned {code}'
+    # LEAD NOTE 2026-12-09 (wimp-fu A, item 1): ruling R-A. G6 owns only the statusLine value, and this
+    # legacy receipt carries no installed-value evidence (unknown legacy evidence). Removal now refuses
+    # with G6_E_STATUSLINE_CHANGED plus the operator step naming the key, and changes nothing. Was:
+    # removal restores the original.
+    installed, receipt = target.read_bytes(), legacy.read_bytes()
+    said = []
+    code = setup.remove_statusline(said.append)
+    assert code == 2, said
+    # LEAD NOTE 2026-12-10 (wimp-fu A, ruled (A)/(B) text): a pre-write refusal says "nothing was changed" and names the operator path relative to $CLAUDE_CONFIG_DIR, never absolute.
+    assert any('G6_E_STATUSLINE_CHANGED' in line and 'nothing was changed' in line
+               and 'Edit statusLine in $CLAUDE_CONFIG_DIR/settings.json by hand.' in line for line in said), said
+    assert target.read_bytes() == installed
+    assert legacy.read_bytes() == receipt
 
 class ProcessDied(BaseException):
     pass

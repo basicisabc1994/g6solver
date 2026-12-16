@@ -280,6 +280,26 @@ the original and `g6 setup --remove-statusline` puts it back. `--statusline-shel
 `--statusline-invocation-shell` name the shells when the defaults (PowerShell inside cmd on Windows, sh elsewhere) do
 not match yours.
 
+Removal restores the receipt's original `statusLine` value, or deletes the key if it was originally absent, while
+preserving your current other settings. If you already restored that value yourself, removal leaves `settings.json`
+bytes and modification time unchanged, retires G6's receipt, journal and backup, and reports "already removed".
+The following `g6 doctor` check is clean. If `statusLine` differs from both the installed and original values, or a
+legacy receipt has only a digest and no installed value, setup and doctor report `G6_E_STATUSLINE_CHANGED` and the
+same step: `Edit statusLine in <settings path> by hand.` G6 keeps the receipts and journal for that refusal.
+
+An unmanaged G6 wrapper without installation evidence produces `G6_E_STATUSLINE_UNMANAGED` together with
+`G6_E_STATUSLINE_CHANGED` and that same manual step; doctor reports a warning. `G6_E_STATUSLINE_IDENTITY` means
+G6 could not establish the settings directory's filesystem identity or safely migrate old spelling-keyed evidence.
+Check access to the named settings directory and inspect `G6_HOME/setup/statusline` by hand before retrying.
+An old spelling-keyed receipt with an interrupted journal, or ambiguous records, is preserved with that refusal.
+
+A missing Claude settings directory is a clean "not installed" state. Installation records store its device and
+inode (volume and file index on Windows); the saved path is a hint. Renaming a directory retains its receipt;
+a replacement at its old path cannot inherit it. Evidence for other directory identities is ignored. Before each
+write or retirement step, G6 checks the locked directory again. A replacement or lost identity stops writes with
+`G6_E_STATUSLINE_DIRECTORY_CHANGED`; inspect the settings directory and `G6_HOME/setup/statusline` before retrying.
+JSON numbers retain their original tokens, including large decimals and exponents; NaN and Infinity are refused.
+
 If the client already has an entry called `g6`, setup leaves it as it is and stops. See it with `claude mcp get g6` (or
 `codex mcp get g6`). To replace it, remove it with `claude mcp remove --scope user g6` (or `codex mcp remove g6`), then
 run `g6 setup` again.
