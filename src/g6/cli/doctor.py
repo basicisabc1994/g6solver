@@ -1,9 +1,9 @@
 # SPDX-License-Identifier: Apache-2.0
-"""``g6 doctor``: a read-only check of this installation. It writes nothing and calls no network.
+"""``g6 doctor``: check this installation and sweep abandoned research scratch; call no network.
 
 Each check is ``ok``, ``warn`` (works, with a limitation) or ``fail`` (something the user must fix),
-with a plain-language fix. Importing components is the only code it runs, but for one test run on Linux: the
-isolation check starts bubblewrap's test run, in temporary folders it removes, as every first confined run does.
+with a plain-language fix. Checks import components and sweep only dead research owners. On Linux the isolation
+check also starts bubblewrap's test run, in temporary folders it removes, as every first confined run does.
 
 ``g6 doctor --report <traceback file>`` (merged from the archive's diagnostic collector) builds one local error report
 from a saved Python traceback: the exception's name, each frame's file, line and function, and this installation's
@@ -339,6 +339,31 @@ def _patch_review(setting: str | None = None) -> Check:
                  "to decline its default allowance.")
 
 
+def _research_cleanup() -> Check:
+    """Sweep only provably dead research owners, with path-free diagnostics."""
+    from g6.research.component import (
+        CLEANUP_FAILED, INPUT_INVALID, PathRefused, _STORAGE_PREFIX, _outbound_text,
+        _scratch_folder, _sweep_research_scratch,
+    )
+
+    try:
+        folder = _scratch_folder()
+    except PathRefused as refused:
+        detail = _outbound_text(f"{_STORAGE_PREFIX}{refused}")
+        return Check("research cleanup", "fail", f"{INPUT_INVALID}: {detail}",
+                     "Choose an available local state home and retry g6 doctor.")
+    completed, pending = _sweep_research_scratch(folder)
+    if pending:
+        return Check("research cleanup", "warn",
+                     f"{CLEANUP_FAILED}: abandoned research scratch cleanup pending; "
+                     f"{completed} swept, {pending} unresolved",
+                     "Retry g6 doctor after pending deletion or the storage fault resolves; "
+                     "live and unknown owners are left alone.")
+    return Check("research cleanup", "warn" if completed else "ok",
+                 f"swept {completed} abandoned research scratch run(s)" if completed else
+                 "no abandoned research scratch; live and unknown owners are left alone")
+
+
 def run_checks(env: dict[str, str] | None = None) -> list[Check]:
     """Every check; ``env`` replaces the environment for the settings (keys are read only from the key file)."""
     from g6.core import keys
@@ -346,7 +371,8 @@ def run_checks(env: dict[str, str] | None = None) -> list[Check]:
     filed = keys.read()
     settings = {**filed, **(os.environ if env is None else env)}
     git = _confined_git()
-    return [_python(), _package(), _home(), _sqlite(), *_extras(), _keys(), _model(settings, filed), _isolation(),
+    return [_python(), _package(), _home(), _research_cleanup(), _sqlite(), *_extras(), _keys(),
+            _model(settings, filed), _isolation(),
             *([git] if git else []), *_components(), _names(), _codex_hook(),
             _patch_review((os.environ if env is None else env).get("G6_MCP_SENSITIVE", ""))]
 

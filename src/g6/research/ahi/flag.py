@@ -12,10 +12,14 @@ AHI is not imported by any product module, and every entry point refuses with ``
 from __future__ import annotations
 
 import os
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
+from contextvars import ContextVar
 
 FLAG = "G6_ECHA_RESEARCH"
 _YES = frozenset({"1", "true", "yes", "on"})
+#: Set only inside :func:`component_call`: a call through the ``research`` component is the opt-in for that call.
+_COMPONENT_CALL: ContextVar[bool] = ContextVar("g6_research_component_call", default=False)
 
 
 class ResearchDisabled(RuntimeError):
@@ -28,6 +32,18 @@ def research_enabled(env: Mapping[str, str] | None = None) -> bool:
     return str(source.get(FLAG, "")).strip().lower() in _YES
 
 
+@contextmanager
+def component_call() -> Iterator[None]:
+    """Inside it, ``require_research`` lets the call through without the flag: the ``research`` component
+    (``g6_invoke``, ``g6.invoke``) enters it for one op, as that call's explicit opt-in. The flag and
+    ``research_enabled`` are unchanged, and a direct import still needs the flag."""
+    token = _COMPONENT_CALL.set(True)
+    try:
+        yield
+    finally:
+        _COMPONENT_CALL.reset(token)
+
+
 def require_research() -> None:
-    if not research_enabled():
+    if not research_enabled() and not _COMPONENT_CALL.get():
         raise ResearchDisabled(f"AHI's research code is off: set {FLAG}=1 to use it (research only)")
