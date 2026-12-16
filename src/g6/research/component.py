@@ -43,13 +43,19 @@ from contextvars import ContextVar
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any, Literal
-from urllib.parse import unquote
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from g6.core.ai_block import AIBlock
 from g6.core.block_contract import BlockContract
 from g6.core.maturity import component_maturity
+from g6.core.outbound_privacy import (
+    _OUTBOUND_FIELD_CHARS,
+    _STORAGE_FALLBACK,
+    _STORAGE_PREFIX,
+    _WITHHELD,
+    outbound_text as _outbound_text,
+)
 from g6.core.reliability_envelope import warning_card
 from g6.core.result import Result
 from g6.core.storage import PathRefused
@@ -185,39 +191,10 @@ def _validate_params(d: ResearchInput) -> None:
                 raise _Refused(INPUT_INVALID, "an 'in' guard condition's value must be a list")
 
 
-_STORAGE_PREFIX = "research scratch storage refused: "
 _CALL_SCRATCH_FOLDER: ContextVar[Path | None] = ContextVar("research_scratch_folder", default=None)
-_STORAGE_FALLBACK = _STORAGE_PREFIX + "the file system refused a scratch operation"
-_WITHHELD = "[withheld: possible private path]"
-# Conservatively include relative paths and drive-relative names. A separator
-# may be ordinary prose; withholding that field is safer than exposing a tail.
-_PATH_TEXT = re.compile(r"[\\/]|(?<!\w)[A-Za-z]:")
 _OUTBOUND_DEPTH = 64
 _OUTBOUND_ITEMS = 100_000
-_OUTBOUND_FIELD_CHARS = 100_000
 _OUTBOUND_CHARS = 2_000_000
-_DECODE_ROUNDS = 8
-
-
-def _outbound_text(value: str) -> str:
-    """Scan decoded candidates only; retain original evidence or withhold it.
-
-    Withholding a path-bearing field avoids guessing original byte positions
-    across mixed encoding depths, and never changes serialized JSON syntax.
-    No home or temporary-folder lookup is needed to serialize an answer.
-    """
-    fallback = _STORAGE_FALLBACK if value.startswith(_STORAGE_PREFIX) else _WITHHELD
-    if len(value) > _OUTBOUND_FIELD_CHARS:
-        return fallback
-    decoded = value
-    for _ in range(_DECODE_ROUNDS):
-        if _PATH_TEXT.search(decoded):
-            return fallback
-        plain = unquote(decoded)
-        if plain == decoded:
-            return value
-        decoded = plain
-    return fallback  # Unfinished decoding remains private, including at the cap.
 
 
 def _outbound(value: Any) -> Any:
