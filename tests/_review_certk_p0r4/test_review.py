@@ -1,5 +1,12 @@
-﻿"""Evidence for review 4 at acc83c1a. All mutations stay in this directory."""
+"""Evidence for review 4 at acc83c1a. All mutations stay in this directory."""
 from __future__ import annotations
+
+import os as _review_os
+import pytest as _review_pytest
+
+if not _review_os.environ.get("G6_LEAN"):
+    _review_pytest.skip("review-time test: needs G6_LEAN", allow_module_level=True)
+
 import copy
 import hashlib
 import importlib.util
@@ -10,7 +17,6 @@ import subprocess
 
 import pytest
 from g6.lean.lean_output import parse_axioms, parse_messages, parse_version_flag
-from g6.lean.runner import find_lean
 from g6.lean.screen import screen
 
 HERE = Path(__file__).resolve().parent
@@ -57,7 +63,7 @@ def oracle():
 
 @pytest.fixture(scope='module')
 def lean():
-    program = find_lean()
+    program = _review_os.environ["G6_LEAN"]
     result = subprocess.run([program, '--version'], capture_output=True, encoding='utf-8', timeout=15)
     assert result.returncode == 0 and parse_version_flag(result.stdout)['version'] == '4.32.0'
     return program

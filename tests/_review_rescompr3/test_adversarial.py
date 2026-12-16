@@ -290,12 +290,18 @@ def test_oversize_home_path_is_sanitized(listed, monkeypatch, door):
 
 def test_real_mcp_transport_storage_conflict(listed):
     from fastmcp import Client
+    from mcp.types import Implementation
+    from g6.core import cloud_consent
     from g6.mcp import build_server
+    # Same non-interactive grant API as tests/core/test_model_default.py's cross-provider fallback test.
+    source, provider = "component_data", "openai:codex"
+    revision = cloud_consent.preview(source, provider)[1]
+    assert cloud_consent._grant(source, provider, revision, "synthetic storage-conflict test") == "granted"
     scratch = Path(os.environ["G6_HOME"]) / "research" / "scratch"
     scratch.parent.mkdir(parents=True)
     scratch.write_text("occupied", encoding="utf-8")
     async def call():
-        async with Client(build_server()) as client:
+        async with Client(build_server(), client_info=Implementation(name="codex", version="test")) as client:
             reply = await client.call_tool("g6_invoke", {
                 "component": "research", "op": "echa_verify_ledger",
                 "params_json": json.dumps({"ledger_jsonl": "bad", "request_id": "r3-request", "run_id": "r3-run"})})

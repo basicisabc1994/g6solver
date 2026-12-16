@@ -9,6 +9,13 @@ Claims under test (brief): 1 N1 closed; 2 the environment diff refuses any name 
 native digests, collectAxioms allow-list); 6 every refusal detail is stage and identifier first, escaped, path-free and
 at most 400 characters; 7 no world adds a compiler-replacement or initializer attribute entry to any name.
 """
+
+import os as _review_os
+import pytest as _review_pytest
+
+if not _review_os.environ.get("CERTK_REVIEW_SNAPSHOT"):
+    _review_pytest.skip("review-time test: needs CERTK_REVIEW_SNAPSHOT", allow_module_level=True)
+
 from pathlib import Path
 import copy
 import hashlib

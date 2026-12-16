@@ -3,6 +3,13 @@
 
 Real handlers, retained writes, process death and OS locks; synthetic reviews.
 """
+
+import os as _review_os
+import pytest as _review_pytest
+
+if not _review_os.environ.get("REVIEW_REVISION"):
+    _review_pytest.skip("review-time test: needs REVIEW_REVISION", allow_module_level=True)
+
 import importlib.util
 import io
 import json

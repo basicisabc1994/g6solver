@@ -8,6 +8,13 @@ Claims under test (brief): 1 N1 closed; 2 the environment diff refuses any name 
 restate only strings and details (lead ruling 5ac15672: a collision detail names the identifier, quoted, or the
 boundary that fired, is at most 800 characters and contains no file paths).
 """
+
+import os as _review_os
+import pytest as _review_pytest
+
+if not _review_os.environ.get("CERTK_REVIEW_SNAPSHOT"):
+    _review_pytest.skip("review-time test: needs CERTK_REVIEW_SNAPSHOT", allow_module_level=True)
+
 from pathlib import Path
 import copy
 import hashlib

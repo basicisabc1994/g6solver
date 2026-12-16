@@ -58,7 +58,8 @@ def wired(memory_writer, monkeypatch, tmp_path):
         return loop.Step(loop.STOP, "REPORT")
 
     monkeypatch.setattr(loop, "advance", dispatch)
-    return frame, events, manifests, calls, dict(session_id="host-session", cwd=str(tmp_path), prompt="task")
+    # Exercise a new instruction: lim-stop deliberately skips joins for an exact retry.
+    return frame, events, manifests, calls, dict(session_id="host-session", cwd=str(tmp_path), prompt="next instruction")
 
 
 def typed(events, kind):
@@ -217,7 +218,15 @@ def test_prompt_entry_surrounds_task_writes(wired, monkeypatch, operation, failu
     if operation == "rearm":
         monkeypatch.setattr(hook, "_again", dispatch)
     elif operation == "retain":
-        monkeypatch.setattr(hook.cloud, "write_retained", dispatch)
+        retained = hook.cloud.write_retained
+
+        def task_write(path, body):
+            # The join also retains its input receipt; intercept the task write.
+            if path.name == "task.json":
+                return dispatch(path, body)
+            return retained(path, body)
+
+        monkeypatch.setattr(hook.cloud, "write_retained", task_write)
     else:
         monkeypatch.setattr(hook, "_record", dispatch)
     if failure:
@@ -279,7 +288,8 @@ def test_rearmed_prompt_observer_binding_failure_preserves_reply(wired, monkeypa
     frame, events, _, _, event = wired
     (frame.repo / "task.json").write_text("{}", encoding="utf-8")
     first = hook._task(frame.repo)
-    reads = iter((first, None))
+    # Join recovery and dispatch read first; both optional observer reads fail.
+    reads = iter((first, first, None, None))
 
     def task(*args):
         value = next(reads)
@@ -301,7 +311,8 @@ def test_rearmed_prompt_observer_failure_closes_started_entry(wired, monkeypatch
     frame, events, _, _, event = wired
     (frame.repo / "task.json").write_text("{}", encoding="utf-8")
     first = hook._task(frame.repo)
-    reads = iter((first, first, None))
+    # Join recovery precedes dispatch, entry observation and the accepted-task reread.
+    reads = iter((first, first, first, None))
 
     def task(*args):
         value = next(reads)

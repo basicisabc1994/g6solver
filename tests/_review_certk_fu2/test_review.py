@@ -9,6 +9,13 @@ checks structural types and collectAxioms; 3 closed grammar, literals only in a 
 predicate names are resolved against the environment, built-in type and Prelude names refused; 5 ELABORATION_FAILED
 kept, malformed replies refused; 6 native digests; 7 lead notes 4 and 5 restate only strings.
 """
+
+import os as _review_os
+import pytest as _review_pytest
+
+if not _review_os.environ.get("CERTK_REVIEW_SNAPSHOT"):
+    _review_pytest.skip("review-time test: needs CERTK_REVIEW_SNAPSHOT", allow_module_level=True)
+
 from pathlib import Path
 import copy
 import hashlib

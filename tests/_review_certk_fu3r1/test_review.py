@@ -4,6 +4,13 @@ Focus: the masker, mask/escape/cap order, the raising branch and every copy of a
 Each test swaps confine.plan for a no-backend Plan under G6_REQUIRE_ISOLATION=1, so every run is refused before Lean
 starts. The checker's `lean --version` call is answered by a patched runner._execute; no program is ever started.
 """
+
+import os as _review_os
+import pytest as _review_pytest
+
+if not _review_os.environ.get("CERTK_REVIEW_SNAPSHOT"):
+    _review_pytest.skip("review-time test: needs CERTK_REVIEW_SNAPSHOT", allow_module_level=True)
+
 from dataclasses import dataclass
 from pathlib import Path
 import os

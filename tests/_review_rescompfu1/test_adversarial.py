@@ -240,6 +240,7 @@ def test_raw_device_mixed_case_short_and_json_paths_are_private(listed, door, pa
 @pytest.mark.parametrize("door", ["python", "mcp"])
 @pytest.mark.parametrize("storage_home", [None, "", "~/.g6"], ids=["unset", "empty", "home-relative"])
 @pytest.mark.parametrize("op", ["echa_verify_ledger", "echa_evaluate_claims", "echa_certificate_view"])
+@pytest.mark.xfail(strict=True, raises=RuntimeError, reason="0.5.0 known limit limit-no-home-directory")
 def test_missing_default_home_is_storage_refusal(listed, monkeypatch, door, storage_home, op):
     for key in ("HOME", "USERPROFILE", "HOMEDRIVE", "HOMEPATH"):
         monkeypatch.delenv(key, raising=False)

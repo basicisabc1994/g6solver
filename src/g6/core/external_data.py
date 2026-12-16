@@ -453,7 +453,8 @@ class ComponentRegistryIngress:
 def component_failure_reply(message, *, request_id=""):
     """Keep the raw diagnostic in data; envelope errors and cards are guidance."""
     from g6.core.door import blocked_reply
-    text = exception_text(message)
+    from g6.core.outbound_privacy import outbound_text
+    text = outbound_text(exception_text(message))
     reply = blocked_reply(text, request_id=request_id)
     reply["detail"] = external_value(text)
     return reply_for_agent(reply)

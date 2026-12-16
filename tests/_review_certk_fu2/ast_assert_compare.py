@@ -1,4 +1,4 @@
-﻿"""Compare assert / pytest.raises nodes of each changed test file between two revisions, string constants masked."""
+"""Compare assert / pytest.raises nodes of each changed test file between two revisions, string constants masked."""
 import ast, subprocess, sys
 ROOT = sys.argv[1]
 old, new = sys.argv[2], sys.argv[3]

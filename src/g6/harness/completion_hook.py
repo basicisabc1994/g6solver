@@ -901,7 +901,16 @@ def _prompt_dispatch(event, session, task, known, observed, entry, delivered, *,
                 with _accepted_prompt(event, asked, frame, client=client):
                     return context('')
             # Deliver all queued routes while still holding the prompt lock.
-            asked = _task(session)
+            from g6.core import component_process
+
+            try:
+                asked = _task(session)
+            except (component_process.ExecutionInterrupted, component_process.ContainmentFailure):
+                raise
+            except Exception:
+                # This reread binds optional observation, not the checked reports
+                # in the handoff routes. Do not reuse the pre-rearm binding.
+                asked = None
             with _accepted_prompt(event, asked, frame, client=client):
                 return context('', starting=True)
         else:

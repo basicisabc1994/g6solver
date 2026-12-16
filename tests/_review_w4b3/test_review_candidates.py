@@ -63,7 +63,7 @@ def test_rearmed_prompt_leaves_index_on_accepted_task(tmp_path, monkeypatch, ret
     monkeypatch.setattr(hook, "_task", lambda *args: dict(stored))
     monkeypatch.setattr(hook, "_here", lambda *args: (tmp_path, "fixture-base"))
     monkeypatch.setattr(hook, "_hint", lambda *args: "")
-    monkeypatch.setattr(loop, "_load", lambda *args: {"done": True})
+    monkeypatch.setattr(loop, "_load", lambda *args, **_: {"done": True})
     monkeypatch.setattr(loop, "_patch_now", lambda *args: digest("checkpoint"))
     # Skip installation hashing: this candidate concerns task/index attribution only.
     monkeypatch.setattr(sf.Frame, "snapshot", lambda *args: None)

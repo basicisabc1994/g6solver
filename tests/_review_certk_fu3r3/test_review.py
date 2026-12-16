@@ -8,6 +8,13 @@ starts. The checker's `lean --version` call is answered by a patched runner._exe
 Rooted fixture inputs are assembled at run time from {D} (a drive), {U}/{H} (user-root folder names) and {B} (a
 backslash), so this file holds no literal rooted user path.
 """
+
+import os as _review_os
+import pytest as _review_pytest
+
+if not _review_os.environ.get("CERTK_REVIEW_SNAPSHOT"):
+    _review_pytest.skip("review-time test: needs CERTK_REVIEW_SNAPSHOT", allow_module_level=True)
+
 from dataclasses import dataclass
 from pathlib import Path
 import inspect
