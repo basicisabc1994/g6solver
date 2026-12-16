@@ -21,24 +21,38 @@ def home(monkeypatch, tmp_path):
 def test_scratch_is_rechecked_inside_open(home, monkeypatch):
     """A path refused after entering open must never reach the OS creation."""
     entered = []
-    real_contained = storage.contained
+    rechecked = []
+    created = []
+    real_opened_inside = storage._opened_inside
+    real_os_open = os.open
 
-    def checked(root, path, **kwargs):
+    def checked(root, path):
         if entered:
-            raise storage.PathRefused("controlled path replacement", outside=True)
-        return real_contained(root, path, **kwargs)
+            rechecked.append(Path(path))
+            return None  # The current opener's containment check refuses this path.
+        return real_opened_inside(root, path)
 
-    def opening(*args, **kwargs):
-        entered.append(True)
-        return builtins.open(*args, **kwargs)
+    def opening(path, *args, **kwargs):
+        entered.append(Path(path))
+        return builtins.open(path, *args, **kwargs)
 
-    monkeypatch.setattr(storage, "contained", checked)
+    def creating(path, *args, **kwargs):
+        if Path(path).name == "ledger.jsonl":
+            created.append(Path(path))
+        return real_os_open(path, *args, **kwargs)
+
+    # contained is only used during initial folder setup. The current opener
+    # rechecks _opened_inside before os.open, then validates its OS descriptor.
+    monkeypatch.setattr(storage, "_opened_inside", checked)
     monkeypatch.setattr(component, "open", opening, raising=False)
+    monkeypatch.setattr(os, "open", creating)
     with pytest.raises(component._Refused) as refused:
         with component._ledger_file("untrusted text"):
             pytest.fail("a refused scratch path was yielded")
     assert refused.value.code == component.LEDGER_BROKEN
     assert entered
+    assert rechecked == entered
+    assert not created
     assert not list(home.rglob("ledger.jsonl"))
 
 
