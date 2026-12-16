@@ -102,6 +102,9 @@ __all__ = ["LEAN_ENV", "LeanBlock", "LeanInput", "LeanResult", "Refusal", "SENSI
 #: How each refusal this component writes is repaired (``g6.core.refusals``): code -> who fixes it, and
 #: G6's words where they are not the class's own. A census test holds every code it writes to one entry.
 __g6_refusals__ = {
+    "G6_E_ISOLATION_UNAVAILABLE": ("person", "No operating-system boundary can confine the run here. Tell the person: "
+                                   "g6 doctor says what this computer needs. Never allow an unconfined run yourself.",
+                                   "g6 doctor"),
     "G6_E_LEAN_NO_MODEL": ("tool:g6_select", "no_model"),
     "G6_E_LEAN_ATTRIBUTE_REFUSED": "person",
     "G6_E_LEAN_AXIOM_DECLARED": "person",
@@ -113,6 +116,7 @@ __g6_refusals__ = {
     "G6_E_LEAN_INPUT_INVALID": "input",
     "G6_E_LEAN_INPUT_TOO_LARGE": "person",
     "G6_E_LEAN_LEAN_MISSING": "person",
+    "G6_E_LEAN_VERSION_MISMATCH": "person",
     "G6_E_LEAN_MARKER_IN_SOURCE": "person",
     "G6_E_LEAN_MODEL_FAILED": "person",
     "G6_E_LEAN_NONSTANDARD_AXIOM": "person",

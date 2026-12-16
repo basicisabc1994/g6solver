@@ -1,0 +1,194 @@
+1. Verdict
+
+Request changes on 40ea417a230d1c51497a7147bcb78d932e336b7d.
+Lean 4.32.0 was available and executed. No accepted proof of a false proposition
+was demonstrated. The accepted benign declaration in a proof region violates
+the ownership boundary even with the original generation spec supplied.
+
+All review files and runtime writes are under tests/_review_certk_p1r1/.
+Production and regression tests load from git archives of named revisions,
+not the working tree. No production edits, commits, network or model calls.
+The directory is ignored by git; retain/copy it explicitly when sharing.
+
+Reproduction from the worktree root:
+  python tests/_review_certk_p1r1/run_review.py --rev 40ea417a
+  python tests/_review_certk_p1r1/run_review.py --rev ee4433be
+  python tests/_review_certk_p1r1/run_review.py --rev 40ea417a --baseline
+  python tests/_review_certk_p1r1/run_review.py --rev 40ea417a --prior-review
+  python tests/_review_certk_p1r1/run_review.py --rev 40ea417a --corpus
+
+Set G6_LEAN to the pinned executable when it is not at the conventional elan
+toolchain path or on PATH. G6_CLAUDE and G6_CODEX are forced to missing paths.
+The runner snapshots exactly: git archive REV src tests docs pyproject.toml.
+It redirects temp/home files inside this review and disables pytest's cache,
+external plugins, repository conftests and bytecode writes. Direct Lean runs
+are confined to trusted goldens and harmless conformance changes; transcript
+faults use synthetic output from a captured real valid-golden run.
+
+Results: review 21 failed / 10 passed; baseline 90 passed / 1 deselected;
+prior phase 0 review 4 regression 13 passed. Baseline deselection is solely
+test_format_and_timing_contract, since the requested archive excludes tools/.
+The old review tests are regression evidence, not findings from this review.
+
+2. Findings
+
+All nodes below are in tests/_review_certk_p1r1/test_review.py unless a different
+file is named. Failure lines refer to these retained tests. Production cause
+locations refer to 40ea417a. N/A on ee4433be means the module did not exist:
+the runner executed that snapshot and explicitly skipped the phase 1 module.
+
+F1. Must-close: model regions can contain additional top-level declarations.
+  Node: test_model_region_contains_one_term_even_with_spec
+  Failure: test_review.py:108, accepted instead of refused.
+  Cause: src/g6/completion_certificate/checker.py:469 only applies the general
+  source screen, which allows ordinary declarations; :446 copies the entire
+  region back into the generation spec. Regeneration cannot establish that
+  these bytes form a single term. The test adds only an unused Nat definition
+  after a valid proof. Real Lean succeeds and the checker accepts with SPEC.
+  ee4433be: N/A.
+
+F2. Must-close: the JSON schema is not closed/typed throughout its children.
+  Nodes: test_nested_unknowns_schema_is_closed[escape_rate-value0]
+         test_nested_unknowns_schema_is_closed[novelty_rate-None]
+         test_nested_unknowns_schema_is_closed[capture_recapture-value2]
+         test_nested_unknowns_schema_is_closed[distance-value3]
+  Failure: test_review.py:78, accepted instead of CERTIFICATE_MALFORMED.
+  Cause: src/g6/completion_certificate/checker.py:200 checks only the four
+  outer keys, not the nested schemas. Unexpected keys, null, wrong containers
+  and a negative similar_measured_tasks counter are accepted.
+  Nodes: test_open_row_schema_is_validated[class-C12]
+         test_open_row_schema_is_validated[claim_text-]
+         test_open_row_schema_is_validated[claim_text-42]
+  Failure: test_review.py:85, accepted instead of CERTIFICATE_MALFORMED.
+  Cause: checker.py:180 validates an open row's keys, reason and next_action,
+  but not its class or claim_text type/nonemptiness. All use real Lean.
+  ee4433be: N/A for both groups.
+
+F3. Must-close: lone Unicode surrogates survive canonical JSON validation.
+  Node: test_lone_surrogate_is_malformed
+  Failure: test_review.py:91, accepted instead of CERTIFICATE_MALFORMED.
+  Cause: src/g6/completion_certificate/checker.py:139 canonical reencoding
+  with ensure_ascii=True preserves an escaped lone surrogate; :114 only
+  requires a nonempty Python str. The normative format explicitly forbids
+  lone surrogates. Real Lean checks the unchanged valid source.
+  ee4433be: N/A.
+
+F4. Must-close: malformed array containers raise instead of returning refusal.
+  Nodes: test_wrong_container_type_is_refused_without_raising[not_established]
+         test_wrong_container_type_is_refused_without_raising[assumptions]
+  Failure: test_review.py:97, TypeError: 'NoneType' object is not iterable.
+  Cause: src/g6/completion_certificate/checker.py:180 and :184 iterate before
+  checking list types; :482 catches neither exception. Lean is not involved.
+  ee4433be: N/A.
+
+F5. Must-close: native canonical type text mistakes character quotes for strings.
+  Node: test_character_quotes_are_not_string_delimiters
+  Failure: test_review.py:201, multiline output retained instead of collapsed.
+  Node: test_native_character_digest_uses_the_canonical_type
+  Failure: test_review.py:221, refused instead of accepted; result reason is
+  G6_E_CERTIFICATE_DIGEST for the native axiom claim_sha256.
+  Cause: src/g6/completion_certificate/checker.py:83 and :88 enter string mode
+  on a double quote inside Lean's printed escaped quote character literal.
+  A harmless native proof about Char equality and discount prints such a
+  type. Its independent oracle removes the controlled header and collapses
+  whitespace: there are no strings at all in this type. The checker computes
+  different bytes and rejects the canonical digest. Both tests run Lean.
+  ee4433be: N/A (type_text/checker did not exist).
+
+F6. Must-close against claim 4: layout preflight happens after Lean starts.
+  Nodes: test_layout_refused_before_any_lean_run[missing_branch]
+         test_layout_refused_before_any_lean_run[spec_drift]
+  Failure: test_review.py:37, 'Lean was invoked before a required preflight
+  refusal', reached through the public check at :65.
+  Cause: src/g6/completion_certificate/checker.py:473 invokes Lean before
+  :477 checks explicit status branches and :481 compares generated bytes.
+  The first input is a wildcard replacing one inventory branch; the second
+  is a harmless extra definition outside regions, with the original spec.
+  These are ordering failures, not accepted unsound proofs. The document's
+  word 'finally' for regeneration conflicts with the lane's stronger claim
+  that layout refusals precede Lean; resolve that claim explicitly if the
+  ordering is intentional.
+  ee4433be: N/A.
+
+F7. Limit: generator validation is narrower than 'refuses unsafe specs'.
+  Nodes: test_generator_refuses_invalid_specs[duplicate_model]
+         test_generator_refuses_invalid_specs[trailing_comment_in_type]
+  Failure: test_review.py:117, DID NOT RAISE ValueError.
+  Cause: src/g6/completion_certificate/generator.py:70 checks names one at a
+  time, not uniqueness; :33 and :76 treat a model type as any single line,
+  allowing a trailing comment to consume the generated ':=' header suffix.
+  These cases generate invalid Lean. No end-to-end acceptance bypass is
+  claimed; Lean can reject the resulting file. Tighten validation or narrow
+  the generator's stated contract.
+  ee4433be: N/A.
+
+F8. Limit: malformed runner replies are accepted (synthetic transcripts).
+  Nodes: test_malformed_transcript_is_refused[wrong_file]
+         test_malformed_transcript_is_refused[extra_trailer_reply]
+         test_malformed_transcript_is_refused[empty_axiom_element]
+  Failure: test_review.py:161, accepted instead of LEAN_OUTPUT_UNRECOGNISED.
+  Cause: src/g6/completion_certificate/checker.py:345 drops file identity and
+  retains arbitrary information positions; :354 reads selected positions
+  without checking for extra trailer positions. src/g6/lean/lean_output.py:168
+  discards empty comma-separated elements rather than refusing malformed lists.
+  Each test changes a captured valid transcript through the injected execute
+  interface. No real Lean source causing these malformed replies was found;
+  this is a strict-output-recognition gap, not executable spoofing evidence.
+  ee4433be: checker integration N/A. The leaf defect DOES FAIL on ee4433be:
+    tests/_review_certk_p1r1/test_shared_parser.py::
+      test_axiom_reply_does_not_contain_empty_list_elements
+    failure test_shared_parser.py:9; returns ['propext', 'Quot.sound'] for a
+    list with a trailing empty element. It also fails on 40ea417a.
+
+3. Answers to requested focus areas
+
+(a) A harmless additional declaration is accepted in a model region even with
+    the generation spec. No new axiom/private-name/renaming/kernel-soundness
+    bypass is established. Existing extra_axiom, sorry, native ceiling,
+    private and universe-bearing native controls all pass their tests.
+(b) Real Lean quote-character types expose incorrect digest canonicalization
+    (F5). Escaped lone surrogates expose byte/schema rejection gap F3. Existing
+    string-spacing, private/universe header tests and new BOM/CRLF/invalid UTF-8/
+    trailing-blank controls pass. Nested-comment/raw-string differentials were
+    not exhaustively resolved; do not interpret passing goldens as that claim.
+(c) Valid and native goldens are reproduced exactly by existing tests. Invalid
+    specs F7 are accepted by generate, and its term boundary is F1. Changing
+    a valid nonce only changes its reserved trailer occurrences (passing
+    control). No nonce escaping bypass was reproduced.
+(d) Nonzero exit, timeout refusal, missing end marker, missing Lean and another
+    version are refused in passing controls (some failure controls use injected
+    runner output). F8 shows loose transcript recognition. No actual different
+    Lean version, crash or timeout was turned into an accepted proof.
+
+Claims 5/6: refusal declarations pass the new package test. Corpus source has
+the new entries. The previous phase 0 review 4 tests pass after the lead's
+oracle changes. Shared parsing remains correlated evidence: F5 uses its own
+controlled header extraction and a no-string type, rather than that parser.
+
+4. Unreproduced suspicions / limits
+
+No finding is claimed for executable-wrapper spoofing, a false theorem through
+private/auxiliary/renamed axioms, or additional unscreened command families.
+The current evidence establishes the benign term-boundary failure, not every
+possible effect of crossing it. Further Lean lexer differentials involving
+comments, quoted identifiers and raw strings remain unestablished.
+
+5. Tests stopped or limited by the environment
+
+No review test was stopped by WinError 5, temp ACLs, missing Lean or isolation.
+The corpus suite could not establish regeneration equality in this installed
+FastMCP runtime: 13 pass, 5 fail on BOTH 40ea417a and ee4433be with
+sniffio.AsyncLibraryNotFoundError from FastMCP list_tools/AnyIO.
+The affected existing tests are:
+  tests/skills/test_corpus.py::test_the_checked_in_corpus_is_what_the_code_builds
+  tests/skills/test_corpus.py::test_it_holds_every_tool_of_g6_mcp_every_route_and_every_runnable_built_in_op
+  tests/skills/test_corpus.py::test_the_hand_written_tool_data_covers_exactly_the_registered_tools
+  tests/skills/test_corpus.py::test_an_agent_facing_member_with_no_corpus_entry_is_a_problem
+  tests/skills/test_corpus.py::test_the_build_runs_in_a_scratch_home_and_leaves_the_persons_home_alone
+These are environment/dependency compatibility failures, not phase 1 findings.
+Keep them; rerun --corpus in the lead's supported dependency environment.
+No installation or dependency modification was attempted.
+
+Machine-readable evidence: review-40ea417a.json, review-ee4433be.json,
+baseline-40ea417a.json, prior-40ea417a.json, corpus-40ea417a.json,
+corpus-ee4433be.json. Each records the full revision, snapshot and failures.

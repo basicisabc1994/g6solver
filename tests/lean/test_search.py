@@ -221,7 +221,10 @@ def test_m1_lean_missing_says_how_to_install_lean(no_lean) -> None:
     _blocked(result, LEAN_MISSING)
     action = result.warning_card["suggested_action"]
     assert action == LEAN_ACTION
-    no_setup(result.model_dump(mode="json"))
+    # LEAD NOTE 2026-12-10 (certk fu2 r3c): the missing-Lean message names the setting, never the path.
+    no_setup(result.model_dump_json().replace(LEAN_ENV, "<setting>"))
+    dumped = result.model_dump_json()
+    assert "no-lean-here" not in dumped
     from g6.lean.envelope import INSTALL_LEAN
     from g6.lean import __g6_outside__
     assert "elan" in INSTALL_LEAN and LEAN_ENV in INSTALL_LEAN and "never installs" in INSTALL_LEAN

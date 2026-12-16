@@ -48,6 +48,8 @@ FILE_NAME = "Proof.lean"
 MAX_MESSAGES = 200
 _ANSWERS = ("version", "check", "explicit", "kind", "axioms")
 _SEVERITIES = frozenset({"information", "warning", "error"})
+_MESSAGE_KEYS = frozenset({"severity", "pos", "endPos", "data", "fileName", "kind", "caption", "keepFullRange",
+                           "isSilent"})
 
 
 def normalise(text: str) -> str:
@@ -108,11 +110,17 @@ def build_file(source: str, theorem: str, expected: str, nonce: str) -> tuple[st
 # --- reading Lean's messages -----------------------------------------------------------------------------------------
 
 def _position(value: Any) -> tuple[int | None, int | None]:
-    if isinstance(value, dict):
+    if isinstance(value, dict) and set(value) == {"line", "column"}:
         line, column = value.get("line"), value.get("column")
-        if isinstance(line, int) and isinstance(column, int) and not isinstance(line, bool):
+        if type(line) is int and type(column) is int and line >= 1 and column >= 0:
             return line, column
     return None, None
+
+
+def _unique_pairs(items: list[tuple[str, Any]]) -> dict[str, Any]:
+    if len({key for key, _ in items}) != len(items):
+        raise ValueError("duplicate Lean message key")
+    return dict(items)
 
 
 def parse_messages(output: str) -> tuple[list[dict[str, Any]], list[str]]:
@@ -124,12 +132,15 @@ def parse_messages(output: str) -> tuple[list[dict[str, Any]], list[str]]:
         if not raw.strip():
             continue
         try:
-            obj = _decode_json(raw)
+            obj = _decode_json(raw, object_pairs_hook=_unique_pairs)
         except (ValueError, RecursionError, MemoryError):
             obj = None
         line, column = _position(obj.get("pos")) if isinstance(obj, dict) else (None, None)
-        if (not isinstance(obj, dict) or obj.get("severity") not in _SEVERITIES or not isinstance(obj.get("data"), str)
-                or line is None):
+        if (not isinstance(obj, dict) or not set(obj) <= _MESSAGE_KEYS or not isinstance(obj.get("severity"), str)
+                or obj["severity"] not in _SEVERITIES or not isinstance(obj.get("data"), str) or line is None
+                or any(key in obj and not isinstance(obj[key], str) for key in ("fileName", "kind", "caption"))
+                or any(key in obj and type(obj[key]) is not bool for key in ("keepFullRange", "isSilent"))
+                or ("endPos" in obj and _position(obj["endPos"])[0] is None)):
             other.append(raw[:500])
             continue
         end_line, end_column = _position(obj.get("endPos"))
@@ -143,9 +154,13 @@ _CHECK = re.compile(r"\A@?(\S+) : (.+)\Z", re.DOTALL)
 _KIND = re.compile(r"\A(?:@\[[^\]\n]*\]\s*)*(?:(?:private|protected|noncomputable|unsafe|partial|nonrec)\s+)*"
                    r"(theorem|def|abbrev|instance|axiom|opaque|inductive|structure|class|constructor|recursor|quot)\s+"
                    r"(\S+?)(?:\.\{[^}]*\})?\s+:", re.DOTALL)
-_AXIOMS = re.compile(r"\A'(.+)' (?:does not depend on any axioms|depends on axioms: \[(.*)\])\Z", re.DOTALL)
+_NAME_PART = r"(?:[^\W\d][\w'!?]*|[0-9]+|«[^«»\r\n]+»)"
+_AXIOM_NAME = rf"{_NAME_PART}(?:\.{_NAME_PART})*"
+_AXIOMS = re.compile(rf"\A\s*'({_AXIOM_NAME})'\s+(?:does\s+not\s+depend\s+on\s+any\s+axioms|"
+                     rf"depends\s+on\s+axioms:\s+\[(.*)\])\s*\Z", re.DOTALL)
+_AXIOM_ELEMENT = re.compile(rf"\s*({_AXIOM_NAME})\s*(,|\Z)")
 _VERSION = re.compile(r"\ALean (\d+\.\d+\.\d+\S*)(?:\s*\nTarget: (.+?))?\s*\Z")
-_VERSION_FLAG = re.compile(r"Lean \(version (\d+\.\d+\.\d+\S*), ([^,]+), commit ([0-9a-f]+), (\w+)\)")
+_VERSION_FLAG = re.compile(r"Lean \(version (\d+\.\d+\.\d+\S*), ([^,\r\n]+), commit ([0-9a-f]+), (\w+)\)(?:\r?\n)?")
 
 
 def parse_check(text: str) -> str | None:
@@ -161,11 +176,25 @@ def parse_kind(text: str) -> tuple[str, str] | None:
 
 
 def parse_axioms(text: str) -> list[str] | None:
-    """The axioms in a ``#print axioms name`` answer (``[]`` for none), or ``None`` when it is not one."""
-    match = _AXIOMS.match(normalise(text or ""))
+    """The axioms in a ``#print axioms name`` answer, preserving quoted names; ``None`` when unreadable."""
+    match = _AXIOMS.match(text or "")
     if not match:
         return None
-    return [a.strip() for a in (match.group(2) or "").split(",") if a.strip()]
+    body = match.group(2)
+    if body is None or not body.strip():
+        return []
+    names, at = [], 0
+    while at < len(body):
+        element = _AXIOM_ELEMENT.match(body, at)
+        if not element:
+            return None
+        names.append(element.group(1))
+        at = element.end()
+        if element.group(2) == "," and not body[at:].strip():
+            return None
+    if len(set(names)) != len(names):
+        return None
+    return names
 
 
 def parse_version(text: str) -> tuple[str, str] | None:
@@ -175,8 +204,8 @@ def parse_version(text: str) -> tuple[str, str] | None:
 
 
 def parse_version_flag(text: str) -> dict[str, str] | None:
-    """What ``lean --version`` prints, read, or ``None``."""
-    match = _VERSION_FLAG.search(text or "")
+    """One complete ``lean --version`` reply, with an optional line ending, or ``None``."""
+    match = _VERSION_FLAG.fullmatch(text or "")
     if not match:
         return None
     return dict(zip(("version", "target", "commit", "build"), match.groups()))

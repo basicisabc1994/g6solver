@@ -32,6 +32,7 @@ PROOF_CHECKED = _P + "PROOF_CHECKED"
 VERSION_READ = _P + "VERSION_READ"
 # refused before Lean runs
 LEAN_MISSING = _P + "LEAN_MISSING"
+VERSION_MISMATCH = _P + "VERSION_MISMATCH"   # a completion certificate needs the pinned Lean
 SOURCE_REFUSED = _P + "SOURCE_REFUSED"
 SORRY = _P + "SORRY"
 CODE_EXECUTION = _P + "CODE_EXECUTION"
@@ -76,6 +77,8 @@ INSTALL_LEAN = (f"Install Lean 4 with elan, Lean's toolchain manager, as the Lea
 _ACTIONS = {
     ISOLATION_UNAVAILABLE: ISOLATION_ACTION,
     LEAN_MISSING: "Tell the person Lean is unavailable on this machine. Setting it up is the person's decision.",
+    VERSION_MISMATCH: "Tell the person a completion certificate needs Lean 4.32.0 and the Lean found is another "
+                      "version, so none was issued. Changing Lean is the person's decision.",
     SOURCE_REFUSED: "Remove the control and invisible characters at the places named: a person reading the proof must "
                     "see what Lean reads.",
     SORRY: "Finish the proof: sorry, admit and stop leave a goal unproved, and Lean accepts them with only a warning.",
@@ -243,7 +246,7 @@ def _proof_card(version: str, theorem: str, statement: str, explicit: str, axiom
 
 __all__ = ["ATTRIBUTE_REFUSED", "AXIOM_DECLARED", "CODE_EXECUTION", "COMMAND_REFUSED", "ELABORATION_FAILED",
            "ENGINE_ERROR", "IMPORT_REFUSED", "INPUT_INVALID", "INPUT_TOO_LARGE", "INSTALL_LEAN", "LEAN_ENV",
-           "LEAN_MISSING", "MARKER_IN_SOURCE", "NONSTANDARD_AXIOM", "NOT_A_THEOREM", "NOT_CHECKED", "OPTION_REFUSED",
+           "LEAN_MISSING", "MARKER_IN_SOURCE", "NONSTANDARD_AXIOM", "NOT_A_THEOREM", "NOT_CHECKED", "VERSION_MISMATCH", "OPTION_REFUSED",
            "OUTPUT_TOO_LARGE", "OUTPUT_UNRECOGNISED", "PROOF_CHECKED", "RUN_FAILED", "Refusal", "SCREEN_CODES",
            "SORRY", "SOURCE_REFUSED", "STANDARD_AXIOMS", "STATEMENT_MISMATCH", "STATEMENT_REFUSED", "SYNTAX_EXTENSION",
            "THEOREM_MISSING", "TIME_LIMIT", "TIME_LIMIT_TOO_LONG", "VERSION_READ", "finish", "labelled"]

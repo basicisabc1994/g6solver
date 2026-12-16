@@ -18,6 +18,7 @@ nothing, and nothing in it counts as a proof until ``check_proof`` or ``prove`` 
 """
 from __future__ import annotations
 
+import json
 import re
 import time
 from collections.abc import Callable
@@ -26,6 +27,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from g6.core.llm import CONFIGURE_MODEL, LLMCaller
+from g6.core.errors import ISOLATION_UNAVAILABLE
 from g6.core.reliability_envelope import WarningCard
 from g6.lean import runner
 from g6.lean.envelope import _ACTIONS as _LEAN_ACTIONS
@@ -146,6 +148,19 @@ def _proof_body(reply: Any) -> tuple[str, str]:
     return body, ""
 
 
+def _cap_reason(value: str, budget: int) -> str:
+    """Preserve plain or already escaped text, cutting only at whole escapes."""
+    if len(value) <= budget:
+        return value
+    end = 0
+    for unit in re.finditer(r"\\u[dD][89aAbB][0-9a-fA-F]{2}\\u[dD][c-fC-F][0-9a-fA-F]{2}"
+                            r"|\\(?:u[0-9a-fA-F]{4}|.)|[^\\]", value, re.DOTALL):
+        if unit.end() > budget:
+            break
+        end = unit.end()
+    return value[:end]
+
+
 def _ask(llm: LLMCaller, statement: str, preamble: str, last: dict[str, Any] | None) -> str:
     shown = f"{preamble.strip()}\n\n" if preamble.strip() else ""
     user = f"{shown}theorem {GOAL} : {statement} := ?\n"
@@ -227,8 +242,16 @@ def _prove(statement: Any, *, check: Check, llm: LLMCaller | None = None, budget
         result = check(source, GOAL, expected_statement=text, time_limit=min(time_limit, left), memory_mb=memory_mb,
                        **ids)
         ran = bool(result.evidence and result.evidence[0].get("external_program_ran"))
+        if result.code == ISOLATION_UNAVAILABLE:
+            from g6.completion_certificate.trusted import _escape_isolation_reason
+
+            # Isolation reasons already carry JSON-escaped characters. Decode
+            # before applying this smaller cap, then emit only whole escapes.
+            reason = _escape_isolation_reason(json.loads('"' + result.reason + '"'), 300)
+        else:
+            reason = _cap_reason(result.reason, 300)
         tried.append({"origin": origin, "proof": proof, "code": result.code, "lean_ran": ran,
-                      "completion_state": result.completion_state, "reason": result.reason[:300],
+                      "completion_state": result.completion_state, "reason": reason,
                       "messages": [m for m in result.messages if m.get("severity") == "error"][:3]})
         if _passed(result, text):
             message = (f"check_proof passed the {origin} proof {proof!r} of {GOAL} : {text} after {len(tried)} "
