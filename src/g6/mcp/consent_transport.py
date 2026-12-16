@@ -483,7 +483,12 @@ class _Session:
             if ticket is not None and ticket.body_sha256 == digest(before):
                 # Only this exact rendered reply may retain its existing sources
                 # and delivery effects when its refusal gains the schema wrapper.
-                ticket = replace(ticket, body_sha256=digest(after), output_schema=schema)
+                job = None
+                if ticket.job is not None and ticket.job.get('digest') == digest(before.get('structuredContent')):
+                    # The host's checked job controls follow this exact reshape.
+                    # Consent still withholds the result under its original sources.
+                    job = {**ticket.job, 'digest': digest(structured)}
+                ticket = replace(ticket, body_sha256=digest(after), output_schema=schema, job=job)
             else:
                 ticket = Ticket((policy.UNKNOWN,), provider(self), frozenset(), digest(after), output_schema=schema)
         token = _OUTBOUND.set(ticket)
