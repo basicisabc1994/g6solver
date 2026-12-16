@@ -20,7 +20,7 @@ def test_rearming_failure_has_its_prompt_entry_pair(wired, monkeypatch, failure,
     """Candidate: rearming dispatch currently precedes the new prompt scope."""
     frame, events, _, _, event = wired
     (frame.repo / "task.json").write_text("{}", encoding="utf-8")
-    monkeypatch.setattr(loop, "_load", lambda *args: {"done": True})
+    monkeypatch.setattr(loop, "_load", lambda *args, **_: {"done": True})
 
     def rearm(*args):
         raise failure("synthetic rearm failure")
@@ -38,7 +38,7 @@ def test_rearming_failure_has_its_prompt_entry_pair(wired, monkeypatch, failure,
 def test_control_successful_rearming_has_one_pair(wired, monkeypatch):
     frame, events, _, _, event = wired
     (frame.repo / "task.json").write_text("{}", encoding="utf-8")
-    monkeypatch.setattr(loop, "_load", lambda *args: {"done": True})
+    monkeypatch.setattr(loop, "_load", lambda *args, **_: {"done": True})
     monkeypatch.setattr(hook, "_again", lambda *args: True)
     assert hook.on_prompt(event) == {}
     starts, finishes = typed(events, "entry_started"), typed(events, "entry_finished")

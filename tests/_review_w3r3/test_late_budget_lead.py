@@ -30,7 +30,7 @@ def exercise(tmp_path, monkeypatch, elapsed):
     # identity here; tests/_review_w3fur3/test_clock_*.py cover the conversion between different origins.
     monkeypatch.setattr(loop, '_monotonic_end', lambda end: end)
 
-    def load(*args):
+    def load(*args, **_):
         now[0] += loop.STOP_S - loop.REVIEW_S - 10
         return {}
 

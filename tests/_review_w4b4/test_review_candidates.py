@@ -32,7 +32,7 @@ def disk_hooks(tmp_path, monkeypatch):
     monkeypatch.setattr(hook, "_here", lambda *args: (tmp_path, "fixture-base"))
     monkeypatch.setattr(hook, "_hint", lambda *args: "")
     monkeypatch.setattr(hook.cloud, "write_retained", lambda path, body: path.write_bytes(body))
-    monkeypatch.setattr(loop, "_load", lambda *args: {"done": True})
+    monkeypatch.setattr(loop, "_load", lambda *args, **_: {"done": True})
     monkeypatch.setattr(loop, "prepare", lambda *args: "")
     monkeypatch.setattr(loop, "_patch_now", lambda *args: digest("checkpoint"))
     # No installation discovery or hashing is needed to test task/index attribution.
@@ -168,7 +168,7 @@ def test_failure_after_prompt_acceptance_preserves_binding(disk_hooks, monkeypat
     """An accepted prompt stays current when its later context rendering fails."""
     held, sid, event, _ = disk_hooks
     if failure is not None:
-        def broken(*args):
+        def broken(*args, **_):
             raise failure("synthetic reply failure after acceptance")
         monkeypatch.setattr(hook, "_context", broken)
         with pytest.raises(failure, match="synthetic reply failure after acceptance"):
