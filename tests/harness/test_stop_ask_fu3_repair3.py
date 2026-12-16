@@ -129,7 +129,8 @@ def refused_session(folder, boundary, monkeypatch):
 def test_refused_stop_spends_no_allowance(tmp_path, attributed_sink, monkeypatch):
     respondent = refused_session(tmp_path, attributed_sink[0], monkeypatch)
     pending_stop(tmp_path, attributed_sink[0], monkeypatch)
-    loop._save(tmp_path, {"check_repairs": 1, "done": True, "reviewed": True, "started": True})
+    loop._save(tmp_path, {"check_repairs": 1, "done": True, "reviewed": "f" * 64, "started": 1.0,
+                          "code": "", "ending": ""})
     before, count, held = evidence(tmp_path), len(attributed_sink[1]), loop._load(tmp_path)
     result = loop.advance(tmp_path, TASK, "HEAD", tmp_path)
     assert (result.action, result.code) == (loop.STOP, REFUSED)
