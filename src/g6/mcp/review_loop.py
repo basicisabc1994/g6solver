@@ -114,8 +114,6 @@ def _step(repo: str, task: str, session: str, base: str = "HEAD", reason: str = 
         repeated = False
     if note == CHANGED:
         why = CHANGED
-    if note == loop.ALREADY_ENDED:
-        note = "Repeated completion report. " + note
     said = {"action": done.action, "text": text} if done.action == loop.CONTINUE else {
         "action": done.action, "report": text, "ending": ending, **({"note": note} if note else {})}
     if unreadable:

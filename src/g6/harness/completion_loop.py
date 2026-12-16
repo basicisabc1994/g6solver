@@ -1316,9 +1316,6 @@ def _load(session: Path, *, binding: dict | None = None) -> dict:
     """Read typed state, recovering a checked completion without losing its delivery obligations."""
     path = session / "state.json"
     record = _finish_record(session)
-    # Reject before loading either projection or recovery state.
-    if record is not None and binding is not None and record['completion']['binding'] != binding:
-        return {'binding_refused': True}
     if not path.is_file():
         spares = [name for name in _SPARES if (session / name).exists()]
         if not spares and record is None and not (session / 'finish.json').exists():
@@ -1333,9 +1330,14 @@ def _load(session: Path, *, binding: dict | None = None) -> dict:
             state = records.unreadable(str(exc), asdict(cloud.UNKNOWN))
         except (OSError, TypeError, ValueError, RecursionError, MemoryError):
             state = records.unreadable("its bytes do not match the receipt beside them", asdict(cloud.UNKNOWN))
-    # A readable reopened projection remains authoritative after delivery. With
-    # no readable projection, even an acknowledged record must retain its report.
-    if record is not None and (not record['delivered'] or not records.readable(state)):
+    # Damage is an unreadable run even if a surviving completion has another
+    # binding. Only readable state may be classified as a sharing refusal.
+    if (records.readable(state) and record is not None and binding is not None
+            and record['completion']['binding'] != binding):
+        return {'binding_refused': True}
+    # A damaged typed record is fail-closed even when a finish record survives.
+    # Only a readable projection can supply a pending completion's delivery.
+    if record is not None and not record['delivered'] and records.readable(state):
         state = records.StateRecord({**record['state'], 'finish_digest': record['digest']})
     cloud.record_sources(source_refs(state))
     return state
@@ -1486,6 +1488,8 @@ def _ended_reply(session: Path, state: dict, code: str, ending: str) -> Step:
 
 def post_reply_identity(repo: str | Path, base: str, state: dict, step: Step, *, record: dict | None = None) -> Step:
     """Recompute the live disclosure on every report delivery, using the original report."""
+    if not records.readable(state):
+        return Step(STOP, code=NO_CLEAN_REVIEW, note=state["stop"], ending="untested")
     report_in_note = record is not None and step.note == record['completion']['report']
     if step.action != STOP or not (step.text or report_in_note) or state.get('binding_refused'):
         return step
@@ -1504,6 +1508,10 @@ def post_reply_identity(repo: str | Path, base: str, state: dict, step: Step, *,
             return step
         # Text and identity always come from the same checked completion.
         text = saved['report']
+        policy = record['reply']
+        if (record['policy_applied'] and policy['action'] == STOP
+                and policy['text'].startswith(text)):
+            text = policy['text']
         ended = saved['patch']
         if step.note == CHANGED:
             code, ending = saved['code'], saved['ending']
@@ -1533,6 +1541,8 @@ def delivery_reply(session: Path, binding: dict, step: Step, *, state: dict | No
             if isinstance(state, records.StateRecord):
                 state.readable = records.readable(snapshot)
                 state.problem = getattr(snapshot, "problem", "")
+        if not records.readable(snapshot):
+            return Step(STOP, code=NO_CLEAN_REVIEW, note=snapshot["stop"], ending="untested")
         if (record is not None and record['completion']['binding'] == binding
                 and step.completion_digest and step.completion_digest != record['digest']):
             step = _attempt_finish(session, step, binding, expected_digest=step.completion_digest)
@@ -2285,7 +2295,8 @@ def _advance(repo: str | Path, task: str, base: str, session: Path, scout: Host 
     from g6.harness.completion_defaults import task_source
 
     with cloud.collect_sources() as capture:
-        cloud.record_sources((*source_refs(_load(session, binding=_task_binding(repo, task, base))),
+        initial_state = _load(session, binding=_task_binding(repo, task, base))
+        cloud.record_sources((*source_refs(initial_state),
             cloud.Source.text(cloud.repository_source(repo), 'repository', str(Path(repo).resolve())),
             task_source(repo, task)))
         if said.strip():
@@ -2300,6 +2311,8 @@ def _advance(repo: str | Path, task: str, base: str, session: Path, scout: Host 
                 try:
                     from g6.harness.completion_defaults import stop_policy
 
+                    if not records.readable(initial_state):
+                        return Step(STOP, code=NO_CLEAN_REVIEW, note=initial_state["stop"], ending="untested")
                     step = _advance_inner(repo, task, base, session, scout, critic, said, answered, agent)
                     if step.note == CHANGED:
                         # Never apply current-task repair policy to earlier evidence.

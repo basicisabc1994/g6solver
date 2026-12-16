@@ -232,15 +232,18 @@ def _prepare_joins(event: dict, session: Path, *, progress: set[str] | None = No
     while True:
         asked = _task(session)
         run = current(event['session_id'], asked)
-        record = loop._finish_record(run)
+        state = loop._load(run)
+        # A surviving finish must not route around damaged typed state before
+        # Stop has reported it. Only readable runs can repair old bindings.
+        record = loop._finish_record(run) if loop.records.readable(state) else None
         binding = loop._task_binding(asked['repo'], asked['task'], asked['base'])
         mismatch = record is not None and record['completion']['binding'] != binding
         if not pending and not mismatch:
             return True
         try:
             with loop._held(run):
-                record = loop._finish_record(run)
                 state = loop._load(run)
+                record = loop._finish_record(run) if loop.records.readable(state) else None
                 if record is not None and record['completion']['binding'] != binding:
                     # Repair an old Stop race by keeping the old record in its
                     # own run and carrying the full joined instruction forward.
@@ -324,7 +327,7 @@ def _again(event: dict, asked: dict, ended: dict, task: str, *, fresh_task: str 
     run.mkdir(parents=True, exist_ok=True, mode=0o700)
     from g6.harness.completion_defaults import task_source
 
-    record = loop._finish_record(current(session_id, asked))
+    record = loop._finish_record(current(session_id, asked)) if loop.records.readable(ended) else None
     undelivered = record is not None and not record['delivered']
     read = {"reviewed": read_last} if (same and read_last and not ended.get("code") and not undelivered
                                       and joined_sequence is None and fresh_task is None) else {}
@@ -850,7 +853,7 @@ def _prompt_dispatch(event, session, task, known, observed, entry, delivered, *,
                 with _accepted_prompt(event, asked, frame, client=client):
                     return context('')
             idle = "started" not in state and (run / TURN_ENDED).exists() and _moved(event, asked)
-            record = loop._finish_record(run)
+            record = loop._finish_record(run) if loop.records.readable(state) else None
             if record is None and not state.get('done') and not idle and not retry:
                 from g6.workspace._envelope import BUSY as WORKSPACE_BUSY, WorkspaceRefused
 
@@ -939,7 +942,10 @@ def on_stop(event: dict, *, client: str = "claude", provider: str = "anthropic:c
             progress.add('delivered report')
         # Draining a busy prompt can switch away from a finished owner here,
         # before any prompt reply has had a chance to carry its report.
-        session = folder(event['session_id'])
+        session_id = event.get('session_id')
+        if not isinstance(session_id, str) or not session_id:
+            return result
+        session = folder(session_id)
         receipts = []
         try:
             with _one_prompt(session):
@@ -949,7 +955,7 @@ def on_stop(event: dict, *, client: str = "claude", provider: str = "anthropic:c
                     current_report = bool(reported)
                     for handoff in handoffs:
                         previous, receipt = handoff['previous'], {}
-                        report = _prompt_finish_report(current(event['session_id'], previous), previous, receipt=receipt)
+                        report = _prompt_finish_report(current(session_id, previous), previous, receipt=receipt)
                         if not report:
                             continue
                         digest = receipt['digest']
