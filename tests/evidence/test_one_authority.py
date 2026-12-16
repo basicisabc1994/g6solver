@@ -73,6 +73,8 @@ PLACES: dict[str, tuple[str, str]] = {
     "research/echa/trace.py": ("analysis", "the trace of an ECHA claim"),
     "research/echa/example.py": ("analysis", "a synthetic worked example"),
     "research/echa/__init__.py": ("analysis", "ECHA's exports"),
+    "research/component.py": ("other meaning", "ECHA's research claim rule, not a requirement's status; product doctor "
+                                               "imports scratch cleanup only"),
     "research/mission_bridge/bundle.py": ("analysis", "research behind the mission bridge's own flag"),
     "causal/causal_block.py": ("other meaning", REFUTATION_TEST),
     "causal/envelope.py": ("other meaning", REFUTATION_TEST),
