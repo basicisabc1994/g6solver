@@ -557,7 +557,11 @@ def _ledger_file(text: str) -> Iterator[Path]:
     if not text.strip():
         raise _Refused(INPUT_INVALID, "ledger_jsonl is required: the ledger's JSON lines, one entry a line")
     run = None
+    run_info = None
     stream = None
+    created_path = None
+    created_info = None
+    creation_checked = False
     original: BaseException | None = None
     try:
         # infer owns the call's checked folder; direct helper users still gate
@@ -566,14 +570,86 @@ def _ledger_file(text: str) -> Iterator[Path]:
         if folder is None:
             folder = _scratch_folder()
         with _scratch_io():
+            from g6.core.semantic import _final_path
+            from g6.core.storage import _lstat, _opened_inside
+
+            # _scratch_folder inspected links before resolving the home once.
+            # Reuse that pinned home, even if its original spelling was a local
+            # junction. Later checks must never resolve the root again.
+            home = folder.parents[1]
+
+            def checked(path: Path) -> None:
+                try:
+                    if not path.is_absolute() or (path != home and home not in path.parents):
+                        raise PathRefused("research scratch is outside its pinned home")
+                    # Check from the drive root before traversing any reparse
+                    # point, including a replacement of the pinned home itself.
+                    for part in (*reversed(path.parents), path):
+                        found = _lstat(part)
+                        if found is not None and (
+                                stat.S_ISLNK(found.st_mode)
+                                or getattr(found, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+                            raise PathRefused("research scratch has a linked path component")
+                    # This checks open's spelling and root identity against the
+                    # already resolved home without calling Path.resolve again.
+                    if _opened_inside(home, path) is None:
+                        raise PathRefused("research scratch is outside its pinned home")
+                except PathRefused:
+                    raise _Refused(LEDGER_BROKEN, "research scratch path could not be kept inside home") from None
+
+            def opened_path(fd: int) -> Path:
+                final = _final_path(fd)
+                # The native handle API returns a verbatim path. Only a local
+                # drive prefix may be dropped; checked refuses other forms.
+                if re.match(r"^\\\\\?\\[A-Za-z]:\\", final):
+                    final = final[4:]
+                return Path(final)
+
+            def validate_opened(fd: int) -> None:
+                nonlocal created_path
+                if created_info is None or not os.path.samestat(created_info, os.fstat(fd)):
+                    raise _Refused(LEDGER_BROKEN, "research scratch stream changed during creation")
+                created_path = opened_path(fd)
+                checked(created_path)
+                checked(scratch_path)
+                if created_path != scratch_path or not os.path.samestat(created_info, scratch_path.lstat()):
+                    raise _Refused(LEDGER_BROKEN, "research scratch changed during creation")
+
+            def opener(path: str, flags: int) -> int:
+                nonlocal created_info
+                # builtin open calls this after any wrapper has run, immediately
+                # before OS creation. The mode still supplies O_EXCL.
+                checked(Path(path))
+                fd = os.open(path, flags, 0o600)
+                try:
+                    created_info = os.fstat(fd)
+                    validate_opened(fd)
+                    return fd
+                except BaseException as failure:
+                    try:
+                        os.close(fd)  # ownership has not yet passed to open
+                    except BaseException as cleanup:
+                        primary = _first_cleanup_failure(failure, cleanup)
+                        _note_cleanup(primary, cleanup)
+                        raise primary
+                    raise
+
             start = _process_start(os.getpid())
             if start is None or start <= 0:
                 raise PathRefused("research scratch owner could not be determined")
+            checked(folder)
             folder.mkdir(parents=True, exist_ok=True)
-            run = folder / f"{os.getpid()}-{start}-{uuid.uuid4().hex}"
-            run.mkdir()
+            candidate = folder / f"{os.getpid()}-{start}-{uuid.uuid4().hex}"
+            checked(candidate)
+            candidate.mkdir()
+            run = candidate  # cleanup owns only a directory this call made
+            run_info = run.lstat()
             scratch_path = run / "ledger.jsonl"
-            stream = open(scratch_path, "x", encoding="utf-8", newline="\n")
+            checked(scratch_path)
+            stream = open(scratch_path, "x", encoding="utf-8", newline="\n", opener=opener)
+            # The opener checks its OS descriptor before open owns it. Keep the
+            # returned stream's contract to write, flush and one close only.
+            creation_checked = True
             stream.write(text)
             stream.flush()  # ECHA reads the file while this object still owns it.
         yield scratch_path
@@ -595,7 +671,23 @@ def _ledger_file(text: str) -> Iterator[Path]:
         finally:
             if run is not None:
                 try:
-                    shutil.rmtree(run)
+                    if creation_checked:
+                        shutil.rmtree(run)
+                    else:
+                        # A refused open may have created a file outside home.
+                        # Remove only that same regular file, never a replacement
+                        # or a pre-existing file, and never traverse the run.
+                        if created_path is not None and created_info is not None:
+                            found = created_path.lstat()
+                            if (stat.S_ISREG(found.st_mode) and created_info.st_ino
+                                    and os.path.samestat(created_info, found)):
+                                created_path.unlink()
+                        found = run.lstat()
+                        if (run_info is not None and run_info.st_ino
+                                and os.path.samestat(run_info, found)
+                                and not getattr(found, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+                                and not stat.S_ISLNK(found.st_mode)):
+                            run.rmdir()
                 except BaseException as failure:
                     cleanup_failures.append(failure)
                     original = _first_cleanup_failure(original, failure)
