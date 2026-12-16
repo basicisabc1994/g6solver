@@ -1,10 +1,11 @@
 """Follow-up 2 repair 1: two independent boundaries, using the real pinned Lean."""
 from __future__ import annotations
 
-import os
 import subprocess
 
 import pytest
+
+from tests.completion_certificate.pinned_lean import require_pinned_lean
 
 from g6.completion_certificate import checker, generator, trusted
 from g6.lean.envelope import Refusal, TIME_LIMIT
@@ -12,14 +13,14 @@ from tests.completion_certificate.test_checker import direct
 from tests.completion_certificate.test_checker_fu_repair3 import NONCE, document, mini
 
 # The pinned Lean 4.32.0 comes from G6_LEAN, as in test_checker_fu_repair3.py (no machine path here).
-PINNED = os.environ.get("G6_LEAN", "lean")
 
 
 @pytest.fixture(scope="module")
 def real_lean():
-    run = subprocess.run([PINNED, "--version"], capture_output=True, encoding="utf-8", timeout=30)
+    program = require_pinned_lean()
+    run = subprocess.run([program, "--version"], capture_output=True, encoding="utf-8", timeout=30)
     assert run.returncode == 0 and "version 4.32.0," in run.stdout
-    return PINNED
+    return program
 
 
 def execute_without(tmp_path, disabled):

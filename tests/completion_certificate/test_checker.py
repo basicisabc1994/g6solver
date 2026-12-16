@@ -9,9 +9,10 @@ from pathlib import Path
 
 import pytest
 
+from tests.completion_certificate.pinned_lean import require_pinned_lean
+
 from g6.completion_certificate import checker, generator, trusted  # LEAD NOTE 5 (certk-p1-fu)
 from g6.lean.lean_output import FILE_NAME, parse_messages
-from g6.lean.runner import find_lean
 
 GOLDEN = Path(__file__).parent / "golden"
 FIELDS = ("known_discharged", "known_unknowns", "unknown_unknowns", "tier", "completion_state")
@@ -40,10 +41,7 @@ def direct(tmp: Path):
 
 @pytest.fixture(scope="module")
 def lean():
-    try:
-        return find_lean()
-    except Exception:
-        pytest.skip("Lean 4.32.0 is absent; G6 never installs Lean")
+    return require_pinned_lean()
 
 
 def pair(case: str) -> tuple[bytes, bytes]:

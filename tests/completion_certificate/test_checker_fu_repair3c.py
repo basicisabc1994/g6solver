@@ -9,6 +9,8 @@ import subprocess
 
 import pytest
 
+from tests.completion_certificate.pinned_lean import require_pinned_lean
+
 from g6.completion_certificate import checker, generator, trusted
 from g6.lean import runner
 from g6.lean.envelope import OUTPUT_TOO_LARGE, TIME_LIMIT
@@ -16,14 +18,15 @@ from g6.lean.lean_output import parse_messages
 from tests.completion_certificate.test_checker import GOLDEN, canonical, direct, sha, spec_for
 from tests.completion_certificate.test_checker_fu_repair3 import NONCE, document, mini
 
-PINNED = r"C:/Users/drdan/.elan/toolchains/leanprover--lean4---v4.32.0/bin/lean.exe"
+PINNED = os.environ.get("G6_LEAN")
 
 
 @pytest.fixture(scope="module")
 def real_lean():
-    run = subprocess.run([PINNED, "--version"], capture_output=True, encoding="utf-8", timeout=30)
+    program = require_pinned_lean()
+    run = subprocess.run([program, "--version"], capture_output=True, encoding="utf-8", timeout=30)
     assert run.returncode == 0 and "version 4.32.0," in run.stdout, run.stdout
-    return PINNED
+    return program
 
 
 @pytest.mark.parametrize("case, expected", [

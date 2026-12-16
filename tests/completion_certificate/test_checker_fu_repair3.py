@@ -9,6 +9,8 @@ import tempfile
 
 import pytest
 
+from tests.completion_certificate.pinned_lean import require_pinned_lean
+
 from g6.completion_certificate import checker, generator, spec_lean
 from tests.completion_certificate.test_checker import GOLDEN, canonical, direct, sha
 
@@ -67,7 +69,7 @@ def migrated_spec(case="valid"):
 
 @pytest.fixture(scope="module")
 def real_lean():
-    program = os.environ["G6_LEAN"]
+    program = require_pinned_lean()
     run = subprocess.run([program, "--version"], capture_output=True, text=True, timeout=30)
     assert run.returncode == 0 and "version 4.32.0," in run.stdout
     return program

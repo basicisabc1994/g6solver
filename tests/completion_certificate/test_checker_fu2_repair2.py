@@ -2,11 +2,12 @@
 from __future__ import annotations
 
 import json
-import os
 import re
 import subprocess
 
 import pytest
+
+from tests.completion_certificate.pinned_lean import require_pinned_lean
 
 from g6.completion_certificate import checker, generator, trusted
 from g6.lean.lean_output import FILE_NAME, parse_messages
@@ -21,7 +22,7 @@ CAP = 400
 
 @pytest.fixture(scope="module")
 def real_lean():
-    program = os.environ["G6_LEAN"]
+    program = require_pinned_lean()
     run = subprocess.run([program, "--version"], capture_output=True, encoding="utf-8", timeout=30)
     assert run.returncode == 0 and "version 4.32.0," in run.stdout
     return program
