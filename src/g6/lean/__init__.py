@@ -87,7 +87,7 @@ __g6_component__ = True
 __g6_block__ = "LeanBlock"
 __g6_model__ = "llm"  # the block's model keyword: g6_invoke passes the model the person configured, if any
 __g6_sensitive_ops__: tuple[str, ...] = SENSITIVE_OPS  # they run Lean on your source
-__g6_requires__: tuple[str, ...] = ()
+__g6_requires__: tuple[str, ...] = ("completion_certificate",)
 # Failure-mode codes (g6.core.failure_modes): what it guards against, and what its own use can cause.
 __g6_mitigates__: tuple[str, ...] = ("unfinished_proof", "misstated_theorem", "unchecked_maths_claim")
 __g6_introduces__: tuple[str, ...] = ()
