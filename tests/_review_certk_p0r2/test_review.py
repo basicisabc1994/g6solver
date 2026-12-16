@@ -6,6 +6,13 @@ small witnesses to the format's fixed-generated-text requirement, not a checker.
 """
 from __future__ import annotations
 
+import os as _review_os
+import pytest as _review_pytest
+
+if not _review_os.environ.get("G6_LEAN"):
+    _review_pytest.skip("review-time test: needs G6_LEAN", allow_module_level=True)
+
+
 import hashlib
 import importlib.util
 import json
@@ -16,7 +23,6 @@ import subprocess
 import pytest
 
 from g6.lean.lean_output import parse_axioms, parse_messages, parse_version_flag
-from g6.lean.runner import find_lean
 from g6.lean.screen import screen
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -58,7 +64,7 @@ def save_case(name, text, expected):
 
 @pytest.fixture(scope="module")
 def lean():
-    program = find_lean()
+    program = _review_os.environ["G6_LEAN"]
     run = subprocess.run([program, "--version"], capture_output=True, text=True, timeout=15)
     assert run.returncode == 0
     assert parse_version_flag(run.stdout)["version"] == "4.32.0"

@@ -1,6 +1,13 @@
 """Local, offline adversarial review of ec9c4db8; no issuance/model calls."""
 from __future__ import annotations
 
+import os as _review_os
+import pytest as _review_pytest
+
+if not _review_os.environ.get("G6_LEAN"):
+    _review_pytest.skip("review-time test: needs G6_LEAN", allow_module_level=True)
+
+
 import hashlib
 import json
 import os
@@ -11,7 +18,6 @@ import subprocess
 import pytest
 
 from g6.lean.lean_output import parse_axioms, parse_messages, parse_version_flag
-from g6.lean.runner import find_lean
 from g6.lean.screen import screen
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -33,7 +39,7 @@ def digest(raw):
 
 @pytest.fixture(scope="module")
 def lean():
-    program = find_lean()
+    program = os.environ["G6_LEAN"]
     result = subprocess.run([program, "--version"], capture_output=True, text=True, timeout=15)
     assert result.returncode == 0, result.stdout + result.stderr
     assert parse_version_flag(result.stdout)["version"] == "4.32.0"
