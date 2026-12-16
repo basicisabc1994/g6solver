@@ -580,7 +580,23 @@ except `review-split3#pbr` and the three `review-mvp-s14` lines is (repair lande
 - `review-entfu4#3`: Output written below Python during `g6 invoke` (direct writes to the console, C extensions,
   child processes) is not captured.
 
-## Paths and storage (10)
+## Paths and storage (11)
+
+- `limit-no-home-directory`: In 0.5.0, G6 needs `G6_HOME` or a resolvable user home. With neither (including
+  empty or home-relative `G6_HOME`), importing `g6` raises `RuntimeError: Could not determine home directory.`
+  from the home lookup instead of returning a coded refusal. This is core start-up behaviour before the research
+  component runs; `core/keys.py` is certificate-bound. Pinned by the 18 strict RuntimeError xfails in
+  `tests/_review_rescompfu1/test_adversarial.py::test_missing_default_home_is_storage_refusal`, with these parameter IDs:
+  `echa_verify_ledger-unset-python`, `echa_verify_ledger-unset-mcp`,
+  `echa_verify_ledger-empty-python`, `echa_verify_ledger-empty-mcp`,
+  `echa_verify_ledger-home-relative-python`, `echa_verify_ledger-home-relative-mcp`,
+  `echa_evaluate_claims-unset-python`, `echa_evaluate_claims-unset-mcp`,
+  `echa_evaluate_claims-empty-python`, `echa_evaluate_claims-empty-mcp`,
+  `echa_evaluate_claims-home-relative-python`, `echa_evaluate_claims-home-relative-mcp`,
+  `echa_certificate_view-unset-python`, `echa_certificate_view-unset-mcp`,
+  `echa_certificate_view-empty-python`, `echa_certificate_view-empty-mcp`,
+  `echa_certificate_view-home-relative-python`, `echa_certificate_view-home-relative-mcp`.
+  (fix needs a certificate-bound file)
 
 - `review-stid2#1`: A declared root's own name is not checked; it is taken as the person's declaration.
 - `review-stid2#4`: A path through an alias above the root is refused, never admitted.
