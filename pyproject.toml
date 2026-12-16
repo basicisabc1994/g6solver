@@ -179,7 +179,7 @@ source_modules = [
   "g6.cegis", "g6._agentic", "g6._allowance", "g6._context_engine",
   "g6.cli",
   "g6.coding_agent_gate", "g6.cognitive_bridge", "g6.complexity",
-  "g6.context", "g6.core", "g6.csf", "g6.datalog", "g6.debate", "g6.distillation", "g6.epistemic_integrity",
+  "g6.completion_certificate", "g6.context", "g6.core", "g6.csf", "g6.datalog", "g6.debate", "g6.distillation", "g6.epistemic_integrity",
   "g6.evidence",
   "g6.formal", "g6.goal_engine", "g6.graph_reasoning", "g6.grounding", "g6.guards", "g6.harness", "g6.integrity",
   "g6.intent_engine",
