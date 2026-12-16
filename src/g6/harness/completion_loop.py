@@ -87,7 +87,15 @@ from g6.harness import verification_search as vs
 from g6.harness.patch_review import _loaded_elsewhere, review_patch
 from g6.workforce import repo_tests
 from g6.workspace._coordination import Coordination
-from g6.workspace._envelope import BUSY as WORKSPACE_BUSY, WorkspaceRefused
+from g6.workspace._envelope import BUSY as WORKSPACE_BUSY
+from g6.workspace._envelope import WorkspaceRefused as _WorkspaceRefused
+
+
+class WorkspaceRefused(_WorkspaceRefused):
+    """Loop callers may supply a reason alone; native workspace refusals also pass through."""
+
+    def __init__(self, code: str, reason: str | None = None, **details):
+        super().__init__(WORKSPACE_BUSY if reason is None else code, code if reason is None else reason, **details)
 
 HARNESS = Path(__file__).with_name("data") / "completion_harness.json"
 #: The parts of the loop harness training can add to: never the sets, the scoring, the reply forms or the stop rule.
@@ -1277,12 +1285,14 @@ class Step:
     ``WAIT``, when this step did nothing, as another of the session was running or the person must answer first. ``code``: the
     stable code of a call that tested nothing or left no clean review, for a surface with G6's envelope. ``note``: with no
     loop report, the message a hook shows the person in its place, including a model-free default review.
-    ``ending``: on a stop, how the run ended, one of ``patch_report.ENDINGS``."""
+    ``ending``: on a stop, how the run ended, one of ``patch_report.ENDINGS``.
+    ``gate``: a separate recovery explanation; the review's text and note stay exact."""
     action: str
     text: str = ""
     code: str = ""
     note: str = ""
     ending: str = ""
+    gate: str = ""
     # Delivery provenance is process-local, never part of the persisted reply schema.
     completion_digest: str = field(default='', compare=False, repr=False)
 
@@ -1292,7 +1302,7 @@ _SPARES = ("state.sha256", "state.json.new", "state.sha256.new")
 
 
 def _reply_fields(step: Step) -> dict:
-    return {key: value for key, value in asdict(step).items() if key != 'completion_digest'}
+    return {key: value for key, value in asdict(step).items() if key not in ('completion_digest', 'gate')}
 
 
 def _retained_state(path: Path) -> dict:
@@ -2041,7 +2051,7 @@ def _write_row(session: Path, state: dict) -> None:
         del state["row_due"]
         state.pop("row", None)
         state_path(*OWING, session.name).unlink(missing_ok=True)
-    except (OSError, ValueError, WorkspaceRefused) as exc:
+    except (OSError, ValueError, _WorkspaceRefused) as exc:
         state["row"] = f"{type(exc).__name__}: {exc}"[:300]
 
 
@@ -2210,12 +2220,19 @@ def prepare(repo: str | Path, task: str, base: str, session: str | Path, *, scou
             _SOURCE_STATE.reset(token)
 
 
+@contextmanager
 def _held(session: Path) -> Any:
     """One step of a session at a time. The lock is the operating system's, so it dies with its process, and a hook that is
     killed leaves no session stuck. A call that cannot take it at once is refused (``WorkspaceRefused``): it does not wait
     its turn, as the step it found has not reached the agent yet, and a tree the agent never had the chance to touch would
     read as a finding it rejected."""
-    return Coordination(session / ".step").mutex(wait=0)
+    from g6.harness import control
+
+    if control._HELD.get() == Path(session):
+        yield  # A Python Stop observer can already hold this thread's session lock.
+        return
+    with Coordination(session / ".step").mutex(wait=0), control.held(session):
+        yield
 
 
 def settle() -> None:
@@ -2236,7 +2253,7 @@ def settle() -> None:
                     continue
                 _write_row(run, state)
                 _save(run, state)
-        except (WorkspaceRefused, OSError, ValueError):
+        except (_WorkspaceRefused, OSError, ValueError):
             continue
         if "row_due" in state:
             return
@@ -2266,13 +2283,13 @@ def advance(repo: str | Path, task: str, base: str, session: str | Path, *, scou
 
     A step reads its round from the state and then writes that round's files, so two at once would undo each other: a call
     that finds another running does nothing, and says ``WAIT``."""
-    session = Path(session)
-    session.mkdir(parents=True, exist_ok=True, mode=0o700)
-    settle()
     from g6.harness import control
 
     try:
-        with _held(session):
+        session = Path(session)
+        session.mkdir(parents=True, exist_ok=True, mode=0o700)
+        settle()
+        with _held(session), control.held(session):
             snapshot = _TASK_SNAPSHOT.get()
             if snapshot is not None:
                 from g6.harness.completion_hook import _task
@@ -2280,14 +2297,30 @@ def advance(repo: str | Path, task: str, base: str, session: str | Path, *, scou
                 # Compare the complete task version before either control or review work.
                 if completion_record.canonical(_task(snapshot[0])) != completion_record.canonical(snapshot[1]):
                     return Step(WAIT, 'The task changed before this review; the next Stop will include it.', BUSY)
-            # W2: an admitted ask or defer may continue this stop once.
+            if code := control.gate(session):
+                return Step(STOP, code=code, note=control._stop_note(code))
+            # W2: the review this step runs reads what the agent said; an admitted ask or defer (none is admitted
+            # by default) may continue the stop once.
             with control.stopping(session, said):
-                step = _advance(repo, task, base, session, scout, critic, said, answered, agent)
-            return control.stop_or_ask(session, step)
-    except WorkspaceRefused as exc:
+                try:
+                    step = _advance(repo, task, base, session, scout, critic, said, answered, agent)
+                except (component_process.ExecutionInterrupted, component_process.ContainmentFailure):
+                    raise
+                except _WorkspaceRefused:
+                    raise
+                except Exception as exc:  # noqa: BLE001 - review errors use the same Stop classification
+                    return control._recovery_step(session, Step(STOP), exc, review=True)
+                return control.stop_or_ask(session, step)
+    except (component_process.ExecutionInterrupted, component_process.ContainmentFailure):
+        raise
+    except _WorkspaceRefused as exc:
         if exc.code != WORKSPACE_BUSY:
             raise
-        return Step(WAIT, ALREADY_RUNNING, BUSY)
+        return Step(WAIT, ALREADY_RUNNING, control._transition(control.StopState.CLEAR, "workspace_busy").code)
+    except Exception as exc:  # noqa: BLE001 - no unexpected failure may escape a Stop hook
+        code = control._stop_error(exc, unlocked=True)
+        return Step(STOP, code=code, note=control._stop_note(code) +
+                    " This error was not persisted; the next Stop retries.")
 
 
 def _advance(repo: str | Path, task: str, base: str, session: Path, scout: Host | None, critic: LLMCaller | None,

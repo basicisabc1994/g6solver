@@ -1089,6 +1089,8 @@ def _stop_bound(event: dict, asked: dict, run: Path, *, provider: str, reported:
     said = step.text or step.note
     if step.text and step.note == loop.ALREADY_ENDED:
         said = loop._repeat_report(step.text)
+    if step.gate:
+        said = said + "\n\n" + step.gate if said else step.gate
     if said and notice:
         said += "\n\n" + notice
     if step.text and not unchecked and workflow_policy.enabled()[0]:    # the optional view of the reviewed task

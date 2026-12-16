@@ -1854,14 +1854,20 @@ def _assess(root, change, stated, ids, stated_ids, norm, before, artifact, task,
                     (a["reason"] for a in proposals.activities if a.get("reason")), "no model request was sent")
     structural = list(prepared.structural) if prepared is not None else []
     mf = None
-    from g6.harness import model_free_probes
+    from g6.harness import control, model_free_probes
+    # A Stop with an explicit owned change probe already has its question-producing experiment below.
+    # Do not spend a second patch/base/repeat experiment on automatically derived probes in that review.
+    stop_change = control._STOP.get() is not None and prepared is not None and any(
+        one.template == "differential.v1" and one.intent == "change" and one.id in prepared.origins
+        for one in instances)
     if model_free_probes.enabled(config):
 
         mf = model_free_probes.stage(root, change, config=config or {}, deadline=deadline, artifact=artifact,
             session_folder=session_folder,
             before=before, roots=roots, executed=[*present, *(derived if second else ())],
             room=20-len(instances)-len(proposed)-len(retained), skip="prior non-accept" if any(
-                r["stage"] in ("integrity", "tier_1", "tier_2") for r in reasons) else "")
+                r["stage"] in ("integrity", "tier_1", "tier_2") for r in reasons) else
+            "explicit change probe in Stop review" if stop_change else "")
     search = None
     if retained:
         # Earlier reproductions run before optional formal searches and newly proposed checks.
@@ -2069,7 +2075,7 @@ def _assess(root, change, stated, ids, stated_ids, norm, before, artifact, task,
                   issuer_inputs={"check_sha": check_sha, "written": lambda check: written.get(check, True),
                                  "again": again, "observed": observed,
                                  **({"investigation": investigation} if investigation else {})},
-                  confirmed=(confirmed, enforced) if confirmed is not None else None)
+                  confirmed=(confirmed, enforced) if confirmed is not None else None, question_instances=instances)
     if any(one.explanations for one in proposed):
         from g6.harness import discriminate, verification_search
 
@@ -2467,7 +2473,7 @@ def _reply(change, evaluated, reasons, unknowns, runs, skipped, receipts, ran, g
            sources, started, follow_ups=(), listed=(), assumed=(), search=None, defects=(), prepared=None,
            adequacy=None, config=None, counts=None, roots=(), stopped=(), proposer=None, first_action="",
            issuer_inputs=None, confirmed=None, neighbourhood=None, probe_notes=None, task="",
-           selection_audit=None) -> dict:
+           selection_audit=None, question_instances=()) -> dict:
     """The reply. ``first_action``: the next action that stands first for an insufficient-evidence outcome in place of
     the general one (the launch review's I6: a module the patch imports that is not installed here).
     ``selection_audit``: the selection audit's lines, each with its kind, for ``assessment.scope.selection_audit``
@@ -2630,7 +2636,7 @@ def _reply(change, evaluated, reasons, unknowns, runs, skipped, receipts, ran, g
     # words were read, after the report and the outcome are fixed. They decide nothing.
     from g6.harness import control
 
-    assessment.update(control.review_observed(assessment, claim, artifact))
+    assessment.update(control.review_observed(assessment, claim, artifact, question_instances=question_instances))
     card = warning_card(CODE, summary, next_actions[0])
     library_block = "library_defect_detected" in codes
     return {**envelope_fields(reliability_label="blocked-escalated" if library_block else "qualified-draft",

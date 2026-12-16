@@ -12,7 +12,7 @@ def schema():
 
 
 def test_registry_equals_the_five_transcribed_tables():
-    assert len(EXPECTED) == 63
+    assert len(EXPECTED) == 64  # LEAD NOTE 2026-12-09 (w2b fu r1, ruling 1): + question_dispatch_cancelled
     from tests.workflow.test_w2a_registry import ADDITIONS
     expected = {kind: {**fields, **ADDITIONS.get(kind, {})} for kind, fields in EXPECTED.items()}
     assert dict(schema().REGISTRY) == expected

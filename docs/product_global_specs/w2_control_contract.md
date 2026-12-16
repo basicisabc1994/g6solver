@@ -307,18 +307,96 @@ another model family than the session's client is not recorded and admits nothin
 where `advice` says `slow`: a measured confidence under 0.80, a change outside the demonstrated scope, or a
 contradiction (an open finding, or a review that found a defect or an integrity problem). An installation with
 nothing measured has an unknown scope, which is not "outside". With an admission, where the threshold is not met
-the action is `proceed`; where it is met the action is `ask` when a scripted transport is mounted and `defer`
-otherwise, and `completion_loop.advance` continues the stop once, as one of the loop's own repairs; the next
-decision is `cannot_complete` and the stop ends. `G6_UNCERTAINTY_CONTROL=off` or blocking off continues nothing. G6 never blocks
+the action is `proceed`; where it is met the action is `ask` when a scripted transport is mounted and
+`behaviour_question.select` returns a candidate, and `defer` otherwise. `completion_loop.advance` continues the
+stop once, as one of the loop's own repairs; the next decision is `cannot_complete` and the stop ends.
+The decision's `continuable` input includes blocking and the loop's
+remaining repair allowance. At the threshold, no available continuation means `cannot_complete` immediately, with
+`extra_continuations: 0`. A Stop decision stays pending under its producing `review_invoked` event id until that step
+returns; only that step can consume it. A failed step expires its pending decision and records zero continuations.
+A later step that reviewed nothing only expires stale state; it never continues or stops on that decision.
+The continuation count is written when the step's reply is known, and is one only for an actual continuation.
+`G6_UNCERTAINTY_CONTROL=off` or blocking off continues nothing. G6 never blocks
 a stop to deliver the summary: it is delivered only inside a block G6 already makes.
 
 `question_transport` is the scripted-question contract. A custodian mounts a transport in Python
 (`question_transport.mount`); none is mounted by any setting, tool or file. A session has three question slots,
 counted in its folder: a repeat, a `not_stated` reply, a late reply (over 10 seconds), an error and an unavailable
 transport each use one, a continuation resets nothing, and a fourth dispatch records `cap_refused` and sends
-nothing. `question_dispatched` is written before the send, `question_received` after it, and `answer_checkpoint`
+nothing. The transport runs on a daemon worker joined only until the 10-second deadline. A timeout records an
+`error` with its slot spent and releases the Stop session lock; a late worker reply cannot publish an answer.
+If the final ask decision cannot be recorded or the worker cannot start,
+`question_dispatch_cancelled` corrects the dispatch with reason `decision_unrecorded` or `worker_not_started`,
+respectively; no question is sent or slot spent.
+Recovery checks every artifact's attempt owner and ledger identity together; `question_recovery_refused` retains unknown or legacy crash evidence without sending or writing events, and requires the operator to archive the session, reconcile the primary and backups while preserving spent slots, then remove only the reconciled recovery sidecars before retrying.
+A refused Stop spends no continuation or repair allowance or `control_decision`. Stop recovery follows
+`control.TRANSITIONS` (T1–T19), with eight derived states: CLEAR, PENDING, COMMITTED, CLEANUP_OWED,
+UNKNOWN(n), REFUSED, CORRUPT and UNREAD. `control._store` is the only production writer of `control.json`,
+including exact-byte rollback, and requires the session lock; an unlocked call raises a programming error.
+Before that lock, an exception writes nothing, returns the nonsticky `stop_step_error` with a retry note,
+and the next Stop retries; workspace contention returns WAIT. The state read belongs to the locked gate.
+
+Transient recovery I/O or a busy recovery lock returns `question_recovery_unknown`. T9 counts locked gate inventory
+attempts that fail before admitting evidence, failures replaying admitted open owned evidence, and failures of
+the locked empty cleanup before a new reservation. The third counted failure returns `question_recovery_refused`;
+while that fault persists every later Stop also refuses. Busy locks, a returned unread primary and pre-commit
+reservation/decision I/O do not increment the count. Every written Stop record retains `recovery_failures` (zero
+when none). Only definitive admission/schema refusal, definitively corrupt Stop state or exhaustion of these
+bounded retries returns sticky `question_recovery_refused` with the operator step.
+
+| Transition | Fault site | Recovery failure count |
+|---|---|---|
+| T1/T2 | Before the session lock / workspace contention | No write |
+| T3 | Unread Stop state | Separate capped read-retry record; original bytes unchanged |
+| T8 | Busy recovery lock, returned primary_error, other transient outside an attempted recovery | Unchanged |
+| T9 | Locked gate inventory admission, owned evidence replay, or empty cleanup before reservation | Increment once per failed Stop, refuse at three |
+| T15 | Unconfirmed reservation/decision and its rollback | Unchanged; definitive RecoveryRefused still refuses |
+
+The unchanged primary retains its generation. A continuation requires a stored decision receipt and native ledger
+readback; a missing receipt restores the staged counters and returns unknown with no spend. Every bookkeeping
+exception after commitment preserves CONTINUE and retries only cleanup. Unrelated review errors return the
+nonsticky `stop_step_error` without recovery writes. Unreadable Stop state remains byte-identical with unknown
+and a separate `control.json.read-retry` count capped at three until readable; read exhaustion proves no corruption.
+Evidence reads are limited to 1 MiB and 64 nesting levels before JSON parsing, with primary cap failures retaining
+the `cap_refused` audit. BaseException retains its propagation and commit-boundary semantics.
+
+The worker records `question_received` before terminal cleanup, then durably records `owed_answer` in the existing
+single owned `question_slots.json.state` recovery record before reading the primary to merge the checkpoint.
+Its retained start intent carries the answer payload before that owed-record write. Replay consumes the intent
+only after the owed record is durable; a transient copy failure retains the intent and is uncounted (Q4).
+A missing live `.state` is unknown and is never recreated from the in-memory mirror. An unreadable intent returns
+unknown without writing question evidence. Only replay of a readable, admitted started intent without an owed
+answer may settle its own dispatch receipt from the ledger; a ledger read or owed-copy fault retains the intent,
+returns unknown with a retry step, and is uncounted (Q4). The intent and receipt are caches that can only promote
+debt into `.state`, the sole carrier of record. There is no new sidecar. `merge_owed_answer` alone delivers debt,
+restoring a newer failed reservation first, preserving a newer pending answer, and removing the owed field only
+after successful publication or finding the id already pending or delivered. The primary's `delivered` list keeps
+at most three answer ids, published atomically with consumption or replacement of pending. A retried
+`answer_checkpoint` uses the answer id as its ledger occurrence identity. Recovery rewrites
+carry the field forward. Every path clearing `cleanup_error` first merges the owed answer, before the next review's
+checkpoint read or decision staging. Staging carries `cleanup_error` forward rather than dropping it.
+A refused gate first promotes intent/receipt debt into `.state`, then merges it, retaining refusal and spend;
+a failed promotion or merge preserves the debt copies. Before removing recovery sidecars, the operator must
+preserve every owed answer by merging it into the primary or keeping its debt record, and must keep the primary
+and its delivered ids. If both owed writes fail on a boundary without a readable ledger, delivery remains owed
+as a release limit: the next Stop reports unknown with a recovery step and retains the intent.
+
+A gate preserves the exact review `text` and `note`, including ALREADY_ENDED, ALREADY_READ and NOTHING_CHANGED.
+`Step.gate` carries its separate explanation; the hook appends it after the report. MCP exposes the additive
+`gate_note` beside the unchanged review report and note. The top-level code belongs to what decided the reply:
+when a gate stops the step its code wins, with the review report retained; otherwise the review code stays and
+any gate note is informational.
+`reconciled`: a refused status was cleared with no remaining evidence.
+`expired`: a pending decision lapsed before a step of its own review acted on it (its step ended, a newer review replaced it, or a step from another review found it).
+`consumed`: a later step of the same review took up a pending decision, continuing it or closing it because it could not be continued, so it can't be used again.
+`question_dispatched` is written before the send, `question_received` after it, and `answer_checkpoint`
 at the next review with the checkpoints before the question and after the answer. `ask_selected` sends the
 question that `behaviour_question.select` picks, the same selection `g6_confirm_behaviour` uses, as plain text. An
+admitted Stop ask carries the current review's differential instances and owned probe activities into that selection.
+No selectable candidate means a recorded `defer`, no dispatch and no question slot spent; no fallback question or
+competing outcomes are invented. The one-step continuation still lets the author supply what is missing. The
+pre-answer checkpoint is a fresh tree reading when asking, and the post-answer checkpoint is a fresh tree reading at
+the first review after the answer. The asking Stop's own `resumed` binding is never used as the post-answer reading. An
 answer is inert bytes kept under their own digest: it is never a person's confirmation, never an expectation the
 review enforces, and nothing reaches the question store or a learning store from it. No path here opens a dialog.
 

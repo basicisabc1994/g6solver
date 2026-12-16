@@ -117,12 +117,31 @@ def test_an_admitted_ask_goes_through_the_mounted_transport_once_and_gets_both_c
     qt.mount(respondent)
     with session_frame.use(rig.frame):
         rig.frame.bind_state("a" * 64, "b" * 64, "a" * 64, "new")
+    # LEAD NOTE 2026-12-09 (w2b repair 2, ruling 1): "ask" means a question can actually be sent. A model-free Stop
+    # has no selection candidate and records defer with no dispatch (tests/harness/test_stop_ask_repair2.py), so the
+    # review here carries one caller candidate, and the Stop sends exactly that candidate's first question, once.
+    from tests.harness.test_stop_ask_repair1 import candidate
+
+    chosen, artifacts, observed = candidate(), [], control.review_observed
+
+    def with_caller_candidate(assessment, claim="", artifact="", **kwargs):
+        artifacts.append(artifact)
+        return observed(assessment, claim, artifact, **{**kwargs, "candidates": [*kwargs.get("candidates", ()), chosen]})
+
+    monkeypatch.setattr(control, "review_observed", with_caller_candidate)
     _, step = rig.observe()
     assert step.action == loop.CONTINUE and len(respondent.calls) == 1
     question, binding = respondent.calls[0]
-    assert "execution" in question and TASK not in question and len(binding) == 64
+    # LEAD NOTE 2026-12-09 (w2b repair 2, ruling 1): the sent text is the selected candidate's question, not a
+    # fixed sentence.
+    assert question == bq.question_text(chosen.questions(artifacts[0])[0])
+    assert TASK not in question and len(binding) == 64
     with session_frame.use(rig.frame):
         rig.frame.bind_state("d" * 64, "b" * 64, "d" * 64, "new")          # the author's next attempt
+    # LEAD NOTE 2026-12-09 (w2b r3, ruling 4): the author's next attempt really changes the tree, so the next Stop
+    # review binds a new checkpoint (a binding alone changes nothing the review reads).
+    calc = rig.root / "calc.py"
+    calc.write_bytes(calc.read_bytes() + b"\n# the author's next attempt\n")
     _, again = rig.observe()
     assert again.action == loop.STOP and len(respondent.calls) == 1        # asked once; the second stop ends
     found = events(rig.frame)
@@ -132,11 +151,20 @@ def test_an_admitted_ask_goes_through_the_mounted_transport_once_and_gets_both_c
     decided = of(found, "control_decision")
     assert [e.data["action"] for e in decided] == ["ask", "cannot_complete"]
     assert (sent.data["status"], sent.data["channel"], sent.data["ordinal"]) == ("sent", "scripted", 1)
-    assert sent.data["candidate_event"] == decided[0].event_id and sent.data["pre_checkpoint_sha256"] == "a" * 64
+    # LEAD NOTE 2026-12-09 (w2b r3, ruling 4): the dispatch's pre-checkpoint is the checkpoint the Stop review bound
+    # for this patch (its review_invoked event, the last one before the ask decision), not the earlier "a"*64 binding.
+    bound = max((e for e in of(found, "review_invoked") if e.data["seq"] < decided[0].data["seq"]),
+                key=lambda e: e.data["seq"]).data["checkpoint_sha256"]
+    assert sent.data["candidate_event"] == decided[0].event_id and sent.data["pre_checkpoint_sha256"] == bound
     assert received.data["dispatch_event"] == sent.event_id and received.data["result"] == "answered"
     assert received.data["custody_sha256"] == "9" * 64 and received.data["sentence_count"] == 1
-    assert checked.data == {**checked.data, "answer_event": received.event_id, "pre_checkpoint_sha256": "a" * 64,
-                            "post_checkpoint_sha256": "d" * 64, "status": "changed"}
+    # LEAD NOTE 2026-12-09 (w2b r3, ruling 4): pre and post are the checkpoints the Stop reviews bound before and
+    # after the change (the last review_invoked before each decision), not the "a"*64 and "d"*64 bindings.
+    after = max((e for e in of(found, "review_invoked") if e.data["seq"] < decided[1].data["seq"]),
+                key=lambda e: e.data["seq"]).data["checkpoint_sha256"]
+    assert after != bound
+    assert checked.data == {**checked.data, "answer_event": received.event_id, "pre_checkpoint_sha256": bound,
+                            "post_checkpoint_sha256": after, "status": "changed"}
 
 
 # --- W2 test 11 ---------------------------------------------------------------------------------------------------

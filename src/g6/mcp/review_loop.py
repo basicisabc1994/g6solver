@@ -118,6 +118,8 @@ def _step(repo: str, task: str, session: str, base: str = "HEAD", reason: str = 
         "action": done.action, "report": text, "ending": ending, **({"note": note} if note else {})}
     if unreadable:
         said["recovery"] = NEW_SESSION
+    if done.gate:
+        said["gate_note"] = done.gate
     if done.action == loop.STOP:
         from g6.harness import patch_report
         from g6.harness.workflow import evidence as workflow_evidence
