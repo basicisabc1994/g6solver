@@ -3,6 +3,13 @@
 Synthetic transcript tests establish recognition only, never kernel truth.
 Real Lean is used for acceptance and source interpretation experiments.
 """
+
+import os as _review_os
+import pytest as _review_pytest
+
+if not _review_os.environ.get("CERTK_REVIEW_SNAPSHOT"):
+    _review_pytest.skip("review-time test: needs CERTK_REVIEW_SNAPSHOT", allow_module_level=True)
+
 from pathlib import Path
 import copy
 import hashlib

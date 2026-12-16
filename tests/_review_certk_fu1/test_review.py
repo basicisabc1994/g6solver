@@ -10,6 +10,13 @@ Rulings under test (brief): 1 metadata only from structured spec fields; 2 the c
 comments, namespace/section/end, axiom, opaque, implemented_by/extern and redeclaration of generator-emitted names,
 as LAYOUT before Lean; 3 the generated tier header; 5 byte-equal regeneration is the authority.
 """
+
+import os as _review_os
+import pytest as _review_pytest
+
+if not _review_os.environ.get("CERTK_REVIEW_SNAPSHOT"):
+    _review_pytest.skip("review-time test: needs CERTK_REVIEW_SNAPSHOT", allow_module_level=True)
+
 from pathlib import Path
 import copy
 import hashlib

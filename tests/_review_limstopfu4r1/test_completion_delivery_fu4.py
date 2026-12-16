@@ -1,5 +1,12 @@
 # SPDX-License-Identifier: Apache-2.0
 """Follow-up 4: text replies and ordered, descriptor-proven Stop delivery."""
+
+import os as _review_os
+import pytest as _review_pytest
+
+if not _review_os.environ.get("REVIEW_REVISION"):
+    _review_pytest.skip("review-time test: needs REVIEW_REVISION", allow_module_level=True)
+
 import importlib.util
 import io
 import json

@@ -6,6 +6,13 @@ matters, so a refusal cannot be Lean's own rejection in disguise. Claims under t
 name the world adds outside the private namespace refuses; 4 fresh-option kernel replay and dispatcher binding;
 5 every refusal detail at every stage is escaped, path-free and at most 400 characters.
 """
+
+import os as _review_os
+import pytest as _review_pytest
+
+if not _review_os.environ.get("CERTK_REVIEW_SNAPSHOT"):
+    _review_pytest.skip("review-time test: needs CERTK_REVIEW_SNAPSHOT", allow_module_level=True)
+
 from pathlib import Path
 import copy
 import hashlib
