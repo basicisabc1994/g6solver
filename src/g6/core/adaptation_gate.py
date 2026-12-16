@@ -112,7 +112,12 @@ class AdaptationProposal:
         _hex64("baseline_hash", self.baseline_hash)
         if self.candidate_hash == self.baseline_hash:
             raise ValueError("candidate_hash equals baseline_hash: there is no change to evaluate")
-        if not (isinstance(self.cost_cap, (int, float)) and math.isfinite(self.cost_cap) and self.cost_cap > 0):
+        try:
+            valid_cost = (isinstance(self.cost_cap, (int, float))
+                          and math.isfinite(self.cost_cap) and self.cost_cap > 0)
+        except OverflowError:
+            valid_cost = False
+        if not valid_cost:
             raise ValueError("cost_cap must be a finite positive number")
         if self.status not in PROPOSAL_STATUSES:
             raise ValueError(f"status must be one of {', '.join(PROPOSAL_STATUSES)}")
