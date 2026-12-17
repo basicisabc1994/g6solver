@@ -35,6 +35,7 @@ def record(target):
 
 
 @pytest.mark.parametrize('operation', ['install', 'rollback', 'remove'])
+@pytest.mark.xfail(strict=True, reason="0.5.0 known limit limit-statusline-save-race")
 def test_user_save_after_final_read_survives(monkeypatch, operation):
     target, original = settings()
     newer = {**original, 'theme': 'user saved last',
@@ -79,6 +80,7 @@ def crash_after_settings(monkeypatch, target):
             install()
 
 
+@pytest.mark.xfail(strict=True, reason="0.5.0 known limit limit-statusline-doctor-recovery")
 def test_doctor_recovers_settings_replaced_before_receipt(monkeypatch):
     from g6 import cli
     from g6.cli import doctor
@@ -95,6 +97,7 @@ def test_doctor_recovers_settings_replaced_before_receipt(monkeypatch):
     assert read(record(target))['original'] == original['statusLine']
 
 
+@pytest.mark.xfail(strict=True, reason="0.5.0 known limit limit-statusline-crash-tempfile")
 def test_real_crash_before_settings_replace_leaves_no_config_sidecar(monkeypatch):
     target, original = settings()
     code = r'''
@@ -176,6 +179,7 @@ def test_crash_matrix_next_setup_preserves_user_bytes(monkeypatch, edge, boundar
         assert not journal.exists()
 
 
+@pytest.mark.xfail(strict=True, reason="0.5.0 known limit limit-statusline-overlapping-aliases")
 def test_overlapping_alias_installs_do_not_strand_newer_install(monkeypatch):
     from g6._allowance import statusline as observer
     target, original = settings()

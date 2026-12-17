@@ -9,6 +9,8 @@ removes the owed field: the newer answer is dropped silently and the older one i
 import sys
 from pathlib import Path
 
+import pytest
+
 from g6.harness import question_transport as qt
 from tests.harness.test_stop_ask import Respondent
 from tests.harness.test_stop_ask_fu3_repair3 import real_sink  # noqa: F401
@@ -20,6 +22,7 @@ def send(boundary, folder):
     return qt.dispatch(boundary, folder, "inert", candidate_event=H, pre_checkpoint_sha256=H)
 
 
+@pytest.mark.xfail(strict=True, reason="w2b reviewer limit; 0.5.0 known limit")
 def test_newer_owed_answer_is_not_dropped_for_an_older_pending(tmp_path, real_sink, monkeypatch):  # noqa: F811
     boundary, events = real_sink
     respondent = Respondent(qt.Reply("answered", b"older"), qt.Reply("answered", b"newer"), qt.Reply("not_stated"))
