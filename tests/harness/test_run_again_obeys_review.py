@@ -39,6 +39,52 @@ SIGNALS = [ExecutionInterrupted("operator stop", stopped=True),
            ContainmentFailure("owned process cleanup could not be confirmed")]
 
 
+@pytest.mark.parametrize("error", SIGNALS, ids=["operator-stop", "unconfirmed-cleanup"])
+def test_stop_error_never_classifies_execution_signals(error):
+    from g6.harness import control
+
+    with pytest.raises(type(error)) as caught:
+        control._stop_error(error)
+    assert caught.value is error
+
+
+@pytest.mark.parametrize("error", SIGNALS, ids=["operator-stop", "unconfirmed-cleanup"])
+@pytest.mark.parametrize("entry", ["gate", "_question_recovery_check", "_recovery_failure", "_post_spend_error"])
+def test_stop_recovery_state_reads_propagate_execution_signals(monkeypatch, error, entry):
+    from g6.harness import control
+
+    def interrupted(*args, **kwargs):
+        raise error
+
+    monkeypatch.setattr(control, "_load", interrupted)
+    session = Path.cwd()
+    arguments = {"error": RuntimeError("bookkeeping error")} if entry == "_recovery_failure" else {}
+    with control.held(session), pytest.raises(type(error)) as caught:
+        if entry == "_post_spend_error":
+            control._post_spend_error(session, RuntimeError("bookkeeping error"))
+        else:
+            getattr(control, entry)(session, **arguments)
+    assert caught.value is error
+
+
+@pytest.mark.parametrize("error", SIGNALS, ids=["operator-stop", "unconfirmed-cleanup"])
+@pytest.mark.parametrize("entry,dependency", [
+    ("_question_recovery_refused", "_question_recovery_check"), ("_recovery_step", "_recovery_code")])
+def test_stop_recovery_wrappers_propagate_execution_signals(monkeypatch, error, entry, dependency):
+    from g6.harness import control
+
+    def interrupted(*args, **kwargs):
+        raise error
+
+    monkeypatch.setattr(control, dependency, interrupted)
+    with pytest.raises(type(error)) as caught:
+        if entry == "_recovery_step":
+            control._recovery_step(Path.cwd(), object(), RuntimeError("bookkeeping error"))
+        else:
+            control._question_recovery_refused(Path.cwd())
+    assert caught.value is error
+
+
 # --- review 1's finding 5, brought in as this change's own ------------------------------------------------------------
 
 

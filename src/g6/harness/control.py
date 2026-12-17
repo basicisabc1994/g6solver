@@ -30,6 +30,7 @@ from dataclasses import dataclass, replace
 from enum import Enum
 from pathlib import Path
 
+from g6.core.component_process import ContainmentFailure, ExecutionInterrupted
 from g6.core.ledger import digest
 from g6.harness import control_data
 from g6.harness.precoding import requirement_id, switched_off
@@ -342,6 +343,8 @@ def stopping(session, said: str):
             if (not owner.get("stop_error") and state.get("pending") is True
                     and state.get("review_event") == owner.get("review_event")):
                 _finish_decision(Path(session), state, owner.get("boundary"), "expired")
+        except (ExecutionInterrupted, ContainmentFailure):
+            raise
         except Exception:  # noqa: BLE001 - an observer never replaces the step's exception
             pass
         finally:
@@ -656,6 +659,8 @@ def _stop_error(error, *, corrupt=False, exhausted=False, committed=False, revie
     """
     from g6.harness.question_transport import RecoveryRefused, RecoveryUnknown
 
+    if isinstance(error, (ExecutionInterrupted, ContainmentFailure)):
+        raise error
     if unlocked:
         return _transition(StopState.CLEAR, "unlocked_error").code
     if committed:
@@ -725,6 +730,8 @@ def _unreadable_stop_state(session: Path) -> str:
         except FileNotFoundError:
             failures = 0
         _store(session, {"recovery_failures": min(failures + 1, MAX_RECOVERY_FAILURES)}, name=READ_RETRY)
+    except (ExecutionInterrupted, ContainmentFailure):
+        raise
     except Exception:  # noqa: BLE001 - diagnostics cannot authorize overwriting unread counters
         pass
     return _transition(StopState.UNREAD, "unread").code
@@ -811,6 +818,8 @@ def _finish_decision(session: Path, state: dict, boundary, status: str, *, conti
                 from g6.harness.workflow.record import event_id
                 expected = event_id(boundary.run, "control_decision", occurrence_id)
                 event = read_back(expected)
+            except (ExecutionInterrupted, ContainmentFailure):
+                raise
             except Exception:  # noqa: BLE001 - an unavailable receipt cannot establish publication
                 pass
         state["decision_event"] = event or ""
@@ -818,6 +827,8 @@ def _finish_decision(session: Path, state: dict, boundary, status: str, *, conti
         try:
             if not _store(session, state):
                 raise RecoveryUnknown(RECOVERY_UNKNOWN)
+        except (ExecutionInterrupted, ContainmentFailure):
+            raise
         except Exception as exc:  # noqa: BLE001 - a confirmed decision's acknowledgement cannot revoke its spend
             if event:
                 _post_spend_error(session, exc, committed_state=state)
@@ -836,6 +847,8 @@ def _recovery_failure(session: Path, *, error, owned=False) -> str:
     """Record T7/T8/T9; locked admission and recovery attempts have a bound."""
     try:
         state = _load(session)
+    except (ExecutionInterrupted, ContainmentFailure):
+        raise
     except Exception as exc:  # noqa: BLE001 - never replace unread or unrelated state with defaults
         return (_unreadable_stop_state(session) if isinstance(exc, StopStateUnreadable)
                 else _stop_error(exc))
@@ -888,6 +901,8 @@ def _recovery_step(session: Path, step, error, *, review=False):
     """Never-crash Stop envelope; unrelated errors cannot write recovery state."""
     try:
         code = _recovery_code(Path(session), error, review=review)
+    except (ExecutionInterrupted, ContainmentFailure):
+        raise
     except Exception as exc:  # noqa: BLE001 - even a failure to record recovery cannot escape Stop
         code = _stop_error(exc)
     return _gated(step, code)
@@ -935,6 +950,8 @@ def _post_spend_error(session: Path, error, *, committed_state=None) -> str:
                 raise OSError("Stop cleanup state was not stored")
         else:
             return _stop_error(error)
+    except (ExecutionInterrupted, ContainmentFailure):
+        raise
     except Exception as exc:  # noqa: BLE001 - return the recorder's failure, never silently skip it
         return _stop_error(exc)
     return code
@@ -943,6 +960,8 @@ def _post_spend_error(session: Path, error, *, committed_state=None) -> str:
 def _question_recovery_refused(session: Path) -> str:
     try:
         return _question_recovery_check(session)
+    except (ExecutionInterrupted, ContainmentFailure):
+        raise
     except Exception as exc:  # noqa: BLE001 - classification applies to the gate's own errors too
         return _recovery_code(Path(session), exc)
 
@@ -970,6 +989,8 @@ def _question_recovery_check(session: Path) -> str:
             try:
                 held = question_transport.owned_by("inventory", path, None)
             except question_transport.RecoveryUnknown:
+                raise
+            except (ExecutionInterrupted, ContainmentFailure):
                 raise
             except OSError:
                 recovering = True
@@ -1011,6 +1032,8 @@ def _question_recovery_check(session: Path) -> str:
             if not _store(session, state):
                 raise OSError("Stop recovery state was not stored")
         return ""
+    except (ExecutionInterrupted, ContainmentFailure):
+        raise
     except Exception as exc:  # noqa: BLE001 - the shared table owns every failure class
         return _recovery_code(session, exc, owned=recovering and not isinstance(
             exc, question_transport.OwedWriteFailed))
@@ -1026,9 +1049,13 @@ def gate(session: Path) -> str:
                 or question_transport.has_owed_answer(Path(session))):
             return _question_recovery_refused(Path(session))
         return ""
+    except (ExecutionInterrupted, ContainmentFailure):
+        raise
     except Exception as exc:  # noqa: BLE001 - the state read is part of the locked gate
         try:
             return _recovery_code(Path(session), exc)
+        except (ExecutionInterrupted, ContainmentFailure):
+            raise
         except Exception as secondary:  # noqa: BLE001 - recording cannot escape the Stop envelope
             return _stop_error(secondary)
 
@@ -1109,6 +1136,8 @@ def stop_or_ask(session, step):
                                 path.unlink(missing_ok=True)
                             elif not path.exists() or path.read_bytes() != data:
                                 question_transport._atomic_slot_file(path, data)
+                    except (ExecutionInterrupted, ContainmentFailure):
+                        raise
                     except Exception:
                         if interrupted is None or isinstance(interrupted, Exception):
                             raise
