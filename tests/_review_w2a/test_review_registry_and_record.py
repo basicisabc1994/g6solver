@@ -58,8 +58,9 @@ def _sample(registry, kind, *, optional):
 # ---------------------------------------------------------------- the registry change
 
 def test_control_registry_change_is_add_only_and_exactly_the_briefed_additions(base):
-    assert len(base.REGISTRY) == 62 and len(head.REGISTRY) == 63
-    assert set(head.REGISTRY) - set(base.REGISTRY) == {"self_view"}
+    # LEAD NOTE 2026-12-18 group B review folders: w2b adds question_dispatch_cancelled.
+    assert len(base.REGISTRY) == 62 and len(head.REGISTRY) == 64
+    assert set(head.REGISTRY) - set(base.REGISTRY) == {"self_view", "question_dispatch_cancelled"}
     assert dict(head.REGISTRY["self_view"]) == {**dict(head.COMMON), **SELF_VIEW}
     assert dict(head.COMMON) == dict(base.COMMON)
     for kind, fields in base.REGISTRY.items():
@@ -126,7 +127,9 @@ def test_control_fixture_keeps_every_base_row_verbatim_and_adds_one():
         before, after = old.TABLES[table].strip().splitlines(), new.TABLES[table].strip().splitlines()
         assert [row for row in after if row in before] == before, table
         added += [row for row in after if row not in before]
-    assert len(added) == 1 and added[0].startswith("self_view|")
+    # LEAD NOTE 2026-12-18 group B review folders: include w2b's compensating record.
+    assert len(added) == 2
+    assert {row.split("|", 1)[0] for row in added} == {"self_view", "question_dispatch_cancelled"}
     assert dict(head.REGISTRY["self_view"]) == new.EXPECTED["self_view"]
 
 
@@ -154,7 +157,8 @@ def test_finding_r1_contract_says_63_kinds_and_its_list_of_registered_kinds_has_
 def test_control_r1_the_count_is_right_and_the_base_document_listed_every_base_kind(base):
     text = (TREE / "docs/product_global_specs/workflow_typed_contract.md").read_text(encoding="utf-8")
     stated = int(re.search(r"field catalogue: (\d+) closed kinds", text).group(1))
-    assert stated == len(head.REGISTRY) == 63
+    # LEAD NOTE 2026-12-18 group B review folders: the merged catalogue has 64 kinds.
+    assert stated == len(head.REGISTRY) == 64
     assert set(_listed(text)) <= set(head.REGISTRY) and len(_listed(text)) == len(set(_listed(text)))
     before = _show("docs/product_global_specs/workflow_typed_contract.md")
     assert sorted(_listed(before)) == sorted(base.REGISTRY)
