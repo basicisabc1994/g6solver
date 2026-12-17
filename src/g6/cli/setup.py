@@ -418,6 +418,8 @@ def remove_statusline(say: Say) -> int:
         seen = _read(target)
         current = json.loads(seen[2].decode("utf-8-sig")) if seen else {}
         status = current.get("statusLine") if isinstance(current, dict) else None
+        if not isinstance(saved.get("installed"), dict):
+            raise ValueError("the receipt has no installed snapshot; G6 cannot prove ownership of this wrapper")
         if (not isinstance(status, dict) or "g6._allowance.statusline" not in str(status.get("command", ""))
                 or ("installed" in saved and status != saved["installed"])):
             raise ValueError("the status line changed since installation; G6 left it unchanged")
