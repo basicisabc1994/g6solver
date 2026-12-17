@@ -103,6 +103,7 @@ class FinishDeliveryTests(unittest.TestCase):
         self.assertIn('PAID REPORT', first['systemMessage'])
         self.assertIn('Repeated completion report', second['systemMessage'])
         self.assertIn('Repeated completion report', json.dumps(repeated_mcp))
+        self.assertEqual(repeated_mcp['note'], 'Repeated completion report. ' + loop.ALREADY_ENDED)
         self.assertFalse(loop._finish_record(self.run)['delivered'])
 
     def test_failed_attempt_then_successful_ack_still_marks_retry(self):
@@ -223,7 +224,7 @@ class FinishDeliveryTests(unittest.TestCase):
     def test_ended_projection_without_digest_still_repeats_record(self):
         self.finish()
         self.advance()
-        loop._save(self.run, {'done': True})
+        loop._save(self.run, {'done': True, 'code': loop.NO_CLEAN_REVIEW, 'ending': 'untested'})
         self.assertIn('PAID REPORT', self.advance().text)
 
     def test_mcp_repeat_keeps_report_bytes_and_marks_repeat(self):
@@ -234,6 +235,8 @@ class FinishDeliveryTests(unittest.TestCase):
             first = mcp._step(str(self.run), 'task', 's', 'base')
             again = mcp._step(str(self.run), 'task', 's', 'base')
         self.assertEqual(first['report'], again['report'])
+        self.assertNotIn('note', first)
+        self.assertEqual(again['note'], loop.ALREADY_ENDED)
         self.assertIn('repeat', again['note'].lower())
 
     def test_repeated_open_result_does_not_rewrite_the_report(self):

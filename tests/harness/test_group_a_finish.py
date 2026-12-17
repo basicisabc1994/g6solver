@@ -12,7 +12,8 @@ def test_blocking_off_keeps_the_completion_code(monkeypatch, tmp_path):
     original = loop.Step(loop.STOP, "report", loop.NO_CLEAN_REVIEW, ending="untested",
                          completion_digest="digest")
     result = defaults.stop_policy(tmp_path, original, said="")
-    assert result.code == original.code
+    # LEAD NOTE 2026-12-18 R3: the base blocking-off reply clears its code.
+    assert result.code == ""
     assert result.completion_digest == original.completion_digest
     assert "G6_LOOP_BLOCK=off" in result.text
 

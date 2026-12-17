@@ -1295,6 +1295,7 @@ class Step:
     gate: str = ""
     # Delivery provenance is process-local, never part of the persisted reply schema.
     completion_digest: str = field(default='', compare=False, repr=False)
+    delivery_repeated: bool = field(default=False, compare=False, repr=False)
 
 
 #: Files left by an incomplete first retained-state write.
@@ -1302,7 +1303,8 @@ _SPARES = ("state.sha256", "state.json.new", "state.sha256.new")
 
 
 def _reply_fields(step: Step) -> dict:
-    return {key: value for key, value in asdict(step).items() if key not in ('completion_digest', 'gate')}
+    return {key: value for key, value in asdict(step).items()
+            if key not in ('completion_digest', 'delivery_repeated', 'gate')}
 
 
 def _retained_state(path: Path) -> dict:
@@ -1326,13 +1328,18 @@ def _load(session: Path, *, binding: dict | None = None) -> dict:
     """Read typed state, recovering a checked completion without losing its delivery obligations."""
     path = session / "state.json"
     record = _finish_record(session)
-    if not path.is_file():
+    if not path.exists() and not path.is_symlink():
         spares = [name for name in _SPARES if (session / name).exists()]
-        if not spares and record is None and not (session / 'finish.json').exists():
+        if record is not None:
+            # The checked finish is committed before its state projection. A
+            # crash here (also after acknowledgement) replays that typed state.
+            state = records.StateRecord({**record['state'], 'finish_digest': record['digest']})
+        elif not spares and not (session / 'finish.json').exists():
             return records.StateRecord()
-        state = records.unreadable(
-            f"its first write did not complete: {', '.join(spares) or 'completion'} without state.json",
-            asdict(cloud.UNKNOWN))
+        else:
+            state = records.unreadable(
+                f"its first write did not complete: {', '.join(spares) or 'completion'} without state.json",
+                asdict(cloud.UNKNOWN))
     else:
         try:
             state = _retained_state(path)
@@ -1340,25 +1347,32 @@ def _load(session: Path, *, binding: dict | None = None) -> dict:
             state = records.unreadable(str(exc), asdict(cloud.UNKNOWN))
         except (OSError, TypeError, ValueError, RecursionError, MemoryError):
             state = records.unreadable("its bytes do not match the receipt beside them", asdict(cloud.UNKNOWN))
+        if record is not None and not state:
+            state = records.unreadable("its state has no run fields beside a completion", asdict(cloud.UNKNOWN))
+        if (record is not None and records.readable(state)
+                and state.get('finish_digest') == record['digest']):
+            # A matching state projection is written after the report. Replacing
+            # that report is damage, not an interrupted first projection to replay.
+            try:
+                cloud.read_retained(session / 'report.md', state.get('report_sha256'))
+            except (OSError, TypeError, ValueError):
+                state = records.unreadable("its report does not match the checked completion", asdict(cloud.UNKNOWN))
     # Damage is an unreadable run even if a surviving completion has another
     # binding. Only readable state may be classified as a sharing refusal.
     if (records.readable(state) and record is not None and binding is not None
             and record['completion']['binding'] != binding):
+        cloud.record_sources((cloud.UNKNOWN,))
         return {'binding_refused': True}
-    # A damaged typed record is fail-closed even when a finish record survives.
-    # Only a readable projection can supply a pending completion's delivery.
-    if record is not None and not record['delivered'] and records.readable(state):
-        state = records.StateRecord({**record['state'], 'finish_digest': record['digest']})
     cloud.record_sources(source_refs(state))
     return state
 
 
 def read_report(session: Path, state: dict) -> str:
     """Read checked completions or legacy reports; unreadable state yields only G6's explanation."""
-    if not records.readable(state):
-        return state["stop"]
     if state.get('binding_refused'):
         return ''
+    if not records.readable(state):
+        return state["stop"]
     if state.get('finish_digest'):
         record = _finish_record(session)
         if record is not None and record['digest'] == state['finish_digest']:
@@ -1475,7 +1489,7 @@ def _attempt_finish(session: Path, step: Step, binding: dict, *, expected_digest
         return step
     if step.note == CHANGED:
         return replace(step, text=_repeat_report(step.text))
-    return replace(step, text=report, note=ALREADY_ENDED)
+    return replace(step, text=report, note=ALREADY_ENDED, delivery_repeated=not record['delivered'])
 
 
 def _repeat_report(report: str) -> str:
@@ -1498,6 +1512,8 @@ def _ended_reply(session: Path, state: dict, code: str, ending: str) -> Step:
 
 def post_reply_identity(repo: str | Path, base: str, state: dict, step: Step, *, record: dict | None = None) -> Step:
     """Recompute the live disclosure on every report delivery, using the original report."""
+    if state.get('binding_refused'):
+        return step
     if not records.readable(state):
         return Step(STOP, code=NO_CLEAN_REVIEW, note=state["stop"], ending="untested")
     report_in_note = record is not None and step.note == record['completion']['report']
@@ -1551,6 +1567,8 @@ def delivery_reply(session: Path, binding: dict, step: Step, *, state: dict | No
             if isinstance(state, records.StateRecord):
                 state.readable = records.readable(snapshot)
                 state.problem = getattr(snapshot, "problem", "")
+        if snapshot.get('binding_refused'):
+            return Step(STOP, code=NO_CLEAN_REVIEW, note=CHANGED, ending="untested")
         if not records.readable(snapshot):
             return Step(STOP, code=NO_CLEAN_REVIEW, note=snapshot["stop"], ending="untested")
         if (record is not None and record['completion']['binding'] == binding
@@ -2231,7 +2249,7 @@ def _held(session: Path) -> Any:
     if control._HELD.get() == Path(session):
         yield  # A Python Stop observer can already hold this thread's session lock.
         return
-    with Coordination(session / ".step").mutex(wait=0), control.held(session):
+    with Coordination(session / ".step").mutex(wait=0):
         yield
 
 
@@ -2344,7 +2362,7 @@ def _advance(repo: str | Path, task: str, base: str, session: Path, scout: Host 
                 try:
                     from g6.harness.completion_defaults import stop_policy
 
-                    if not records.readable(initial_state):
+                    if not records.readable(initial_state) and not initial_state.get('binding_refused'):
                         return Step(STOP, code=NO_CLEAN_REVIEW, note=initial_state["stop"], ending="untested")
                     step = _advance_inner(repo, task, base, session, scout, critic, said, answered, agent)
                     if step.note == CHANGED:
@@ -2401,6 +2419,9 @@ def _advance_inner(repo: str | Path, task: str, base: str, session: Path, scout:
         slot["loop_ends"] = ends
     binding = _task_binding(repo, task, base)
     state = _load(session, binding=binding)
+    if state.get('binding_refused'):
+        return Step(STOP, code=NO_CLEAN_REVIEW, note=CHANGED, ending="untested",
+                    text="The saved report belongs to an earlier task. " + CHANGED)
     if not records.readable(state):
         # Preserve unreadable bytes and never reuse their content or control fields.
         return Step(STOP, code=NO_CLEAN_REVIEW, note=state["stop"], ending="untested")
@@ -2457,13 +2478,15 @@ def _advance_inner(repo: str | Path, task: str, base: str, session: Path, scout:
     root = repo_tests.checked_repo(repo)
     change = repo_tests.change(root, base)
 
-    def refused(text: str, code: str, cause: str, *, untested: bool = False, reason: str = "", read_patch: str = "") -> Step:
+    def refused(text: str, code: str, cause: str, *, untested: bool = False, reason: str = "") -> Step:
         """``reason``, where given: what stopped a loop that reviewed, with ``text`` the patch review it stopped on, shown
         whole below the reviews' report, as the "Stopped:" line cuts a reason at 140 characters."""
         state["stop"] = text
         _owe_row(task, base, session, state, _patch_now(root, base), cause)
         _write_row(session, state)
-        now = read_patch or _patch_now(root, base)
+        # The untested refusal ends on the patch after the row's last wait. The
+        # earlier review identity remains in reviewed/reviewed_unconfined.
+        now = _patch_now(root, base)
         reviews = state.get("reviews") or []
         if not reviews or untested:
             return _finish(session, state, text, code, "untested", patch=now)
@@ -2502,7 +2525,7 @@ def _advance_inner(repo: str | Path, task: str, base: str, session: Path, scout:
         report += (f"\n\nThe model-free patch review ran in {seconds:.1f} seconds (limit {REVIEW_S} seconds).\n"
                    + NO_BOUNDARY.format(why=why))
         state["reviewed"] = state[UNCONFINED_READ] = reviewed
-        return refused(report, ISOLATION_UNAVAILABLE, UNCONFINED, reason=NO_BOUNDARY.format(why=why), read_patch=reviewed)
+        return refused(report, ISOLATION_UNAVAILABLE, UNCONFINED, reason=NO_BOUNDARY.format(why=why))
     state.pop(UNCONFINED_READ, None)     # from here the patch is read with the boundary
     scouts_selected = _scouts_chosen()
     critic = critic or (None if scouts_selected else critic_host())
