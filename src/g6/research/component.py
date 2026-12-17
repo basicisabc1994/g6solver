@@ -38,6 +38,7 @@ import sys
 import time
 import uuid
 from collections.abc import Callable, Iterator, Mapping
+from collections import Counter
 from contextlib import ExitStack, contextmanager
 from contextvars import ContextVar
 from dataclasses import asdict
@@ -201,7 +202,7 @@ def _outbound(value: Any) -> Any:
     """Iterative envelope privacy pass, bounded in depth, visits and text size.
 
     Over-budget subtrees are withheld without traversing them. Tuple values
-    become JSON arrays. Changed keys receive stable, collision-free indices so
+    become JSON arrays. Colliding keys receive stable, collision-free indices so
     masking cannot overwrite evidence. Home/temp lookup is never required.
     """
     root: list[Any] = [None]
@@ -229,12 +230,15 @@ def _outbound(value: Any) -> Any:
             entries = [(key, text(key) if isinstance(key, str) else _WITHHELD, child)
                        for key, child in item.items()]
             remaining -= len(entries)  # Keys consume visits too.
-            reserved = {masked for _, masked, _ in entries}
+            masked_counts = Counter(masked for _, masked, _ in entries)
+            original_keys = {key for key, _, _ in entries if isinstance(key, str)}
+            reserved = set(masked_counts) | original_keys
             result: dict[str, Any] = {}
             parent[slot] = result
             children = []
             for index, (key, masked, child) in enumerate(entries):
-                if key != masked or masked in result:
+                if (masked_counts[masked] > 1 or masked in result
+                        or (key != masked and masked in original_keys)):
                     stem = f"{masked}#{index}"
                     masked = stem
                     collision = 0

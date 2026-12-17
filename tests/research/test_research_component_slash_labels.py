@@ -20,6 +20,38 @@ def test_absent_slash_label_keeps_original_evidence(tmp_path, monkeypatch, label
     assert answer == {text: [text]}
 
 
+def test_different_path_keys_keep_both_entries():
+    detail = {"/private/first": "first", "/private/second": "second"}
+    expected = {"[withheld: possible private path]#0": "first", "[withheld: possible private path]#1": "second"}
+    assert component._outbound(detail) == expected
+    assert component._outbound(detail) == expected
+
+
+@pytest.mark.parametrize("literal_first", [False, True])
+def test_literal_withheld_key_beside_path_keeps_both_entries(literal_first):
+    entries = [("/private/first", "path"), ("[withheld: possible private path]", "literal")]
+    if literal_first:
+        entries.reverse()
+    answer = component._outbound(dict(entries))
+    assert answer == {f"[withheld: possible private path]#{index}": value for index, (_, value) in enumerate(entries)}
+
+
+@pytest.mark.parametrize("literal_first", [False, True])
+def test_masked_key_suffix_avoids_literal_suffix_keys(literal_first):
+    entries = [("/private/first", "path"), ("[withheld: possible private path]", "literal"),
+               ("[withheld: possible private path]#0", "suffix-zero"), ("[withheld: possible private path]#1", "suffix-one"),
+               ("[withheld: possible private path]#0:1", "suffix-colon")]
+    if literal_first:
+        entries.reverse()
+    answer = component._outbound(dict(entries))
+    assert len(answer) == len(entries)
+    assert set(answer.values()) == {value for _, value in entries}
+    for key, value in entries:
+        if key.startswith("[withheld: possible private path]#"):
+            assert answer[key] == value
+    assert "/private/first" not in answer
+
+
 @pytest.mark.parametrize("kind", ["file", "directory"])
 def test_existing_slash_label_is_private(tmp_path, monkeypatch, kind):
     monkeypatch.chdir(tmp_path)
