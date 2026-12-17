@@ -152,6 +152,29 @@ def test_check_never_enrols_and_reads_what_a_person_enrolled(session):
     assert data["workflow_sha256"] == harness.workflow.digest()
 
 
+@pytest.mark.parametrize("width", [2, 3])
+def test_enrolment_reads_both_recorded_version_formats(session, width):
+    from g6.metaharness.api import versions_path
+    import json
+
+    harness, _ = enrol(session.imp)
+    path = versions_path(harness.workspace)
+    rows = json.loads(path.read_text(encoding="utf-8"))
+    path.write_text(json.dumps([row[:width] for row in rows]), encoding="utf-8")
+    found = session.imp._enrolment()
+    assert found == {"workflow": harness.workflow.digest(), "generation": 0, "registered": True}
+
+
+def test_enrolment_does_not_register_an_unmatched_version(session):
+    from g6.metaharness.api import versions_path
+    import json
+
+    harness, _ = enrol(session.imp)
+    versions_path(harness.workspace).write_text(json.dumps([[99, "f" * 64, "e" * 64]]), encoding="utf-8")
+    found = session.imp._enrolment()
+    assert found["registered"] is False and found["generation"] == 0
+
+
 def test_prompt_stop_and_mcp_review_each_write_the_check(session, monkeypatch):
     from contextlib import nullcontext
 

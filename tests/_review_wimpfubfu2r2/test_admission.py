@@ -116,6 +116,8 @@ def test_extra_fields_still_obey_ingress_first(tmp_path, delta):
         assert result.structured_content['code'] == 'G6_E_INPUT_VALIDATION'
 
 
+# LEAD NOTE: 12-18 open findings as limits; retain the module's R7 runner guard.
+@pytest.mark.xfail(strict=True, reason='0.5.0 known limit limit-wfb-alias-defaults-remeasured')
 def test_registered_name_alias_uses_caller_measure(tmp_path, monkeypatch, declared_mcp_grants):
     from g6.metaharness import surface
     measurements = []

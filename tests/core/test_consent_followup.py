@@ -2063,6 +2063,7 @@ PATH_PLACES = {
     ('harness/investigator.py', '_exact_public_text'): (NOT_IMPORT, 2, 'absolute spellings of masking roots in public '
                                                                    'text; never a child import path'),
     ('workforce/verify.py', 'test_selection'): (NOT_IMPORT, 2, 'reject absolute candidate names while deriving static import roots; no child import path or interpreter is built'),
+    ('research/component.py', 'checked'): (NOT_IMPORT, 1, 'reject a research scratch path outside its pinned home; never a child import path'),
 }
 #: Each place that builds a G6 child's import path or names its interpreter, which decides by the rule.
 RULED = (("mcp/improve.py", "_import_path"), ("mcp/improve.py", "_pinned_python"),

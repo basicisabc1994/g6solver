@@ -116,7 +116,7 @@ __g6_maturity__ = "beta"  # no block: Python API only
 # ``coding`` (imported on its own, never by this package) is the only module that reaches workforce and the gate.
 __g6_requires__: tuple[str, ...] = ("action_gating", "align_prompt_library", "bundles", "coding_agent_gate", "context",
                                      "distillation", "guards", "harness", "integrity", "intent_engine", "invariants",
-                                     "learning", "llm_router", "navigator", "operator", "reasoning",
+                                     "learning", "llm_router", "mcp", "navigator", "operator", "reasoning",
                                      "self_maintenance", "self_training", "workforce", "workspace")
 # Failure-mode codes (g6.core.failure_modes): what it guards against, and what its own use can cause.
 __g6_mitigates__: tuple[str, ...] = (

@@ -65,3 +65,26 @@ def outbound_text(value: str) -> str:
             return value
         decoded = plain
     return fallback  # Unfinished decoding remains private, including at the cap.
+
+
+def component_diagnostic_text(value: str) -> str:
+    """Withhold path tokens while retaining diagnostic words, codes and HTTP help URLs."""
+    fallback = _STORAGE_FALLBACK if value.startswith(_STORAGE_PREFIX) else _WITHHELD
+    if len(value) > _OUTBOUND_FIELD_CHARS:
+        return fallback
+
+    def token(match: re.Match) -> str:
+        original = match.group()
+        decoded = original
+        for _ in range(_DECODE_ROUNDS):
+            plain = unquote(decoded)
+            if plain == decoded:
+                if decoded.startswith(("http://", "https://")):
+                    return original
+                if "/" in decoded or "\\" in decoded or decoded.startswith("~") or re.match(r"[A-Za-z]:", decoded):
+                    return "[withheld path]"
+                return original
+            decoded = plain
+        return "[withheld path]"  # Unfinished decoding remains private.
+
+    return re.sub(r"[^\s\"'\[\](){}<>=]+", token, value)

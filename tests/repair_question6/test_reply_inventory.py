@@ -317,12 +317,14 @@ def test_full_reply_and_report_each_outcome_keep_every_text_leaf(tmp_path, monke
     stated(monkeypatch)
     captured = []
     captured_audits = []
+    captured_questions = []
     original = patch_review._reply
     def capture(*a, **k):
         bound = inspect.signature(original).bind(*a, **k)
         bound.apply_defaults()
         captured.append(bound)
         captured_audits.append(copy.deepcopy(patch_review._SELECTION_AUDIT.get()))
+        captured_questions.append(patch_review._QUESTION_INSTANCES.get())
         return original(*a, **k)
     monkeypatch.setattr(patch_review, '_reply', capture)
     monkeypatch.setattr(patch_review, 'uuid', SimpleNamespace(uuid4=lambda: UUID(int=1)))
@@ -343,15 +345,21 @@ def test_full_reply_and_report_each_outcome_keep_every_text_leaf(tmp_path, monke
         # The merged producer carries the audit beside its historical signature.
         # Replay that input too; retain the exact audit and every text-leaf assertion below.
         audit = copy.deepcopy(captured_audits[-1])
+        questions = captured_questions[-1]
         audit_token = patch_review._SELECTION_AUDIT.set(audit)
+        question_token = patch_review._QUESTION_INSTANCES.set(questions)
         try:
             actual = original(*bound.args, **bound.kwargs)
         finally:
+            patch_review._QUESTION_INSTANCES.reset(question_token)
             patch_review._SELECTION_AUDIT.reset(audit_token)
         with monkeypatch.context() as old:
             old.setattr(patch_report, 'render', renderer_68ca0eb.render)
             historical = dict(bound.arguments)
             historical.pop("neighbourhood", None)
+            # Like the selection audit, owned questions travel in call context.
+            # This review has none; the frozen producer has no advisory observer.
+            assert not questions
             historical.pop("task", None)  # W5-2: new builder input; the frozen producer has no advisory calls.
             # W5-1: explicitly off above, so no probe_notes go to the frozen producer.
             assert historical.pop("probe_notes", None) is None

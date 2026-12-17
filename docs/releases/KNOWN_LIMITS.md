@@ -57,7 +57,11 @@ None. Each must-close finding on code that ships was closed before the tag:
 - `platform-trusted-host`: Local settings assume a trusted host. An agent with the account's unrestricted shell can
   change G6's settings, state and hooks.
 
-## Patch review and behaviour checks (22)
+## Patch review and behaviour checks (23)
+
+- `limit-review-wire-cap`: MCP replies are capped at 1 MiB. A full assessment above that cap is refused with
+  `G6_E_META_WORKFLOW_INVALID`; the complete value stays in the local review record. The compact reply preserves
+  the whole report when it fits the cap. A full fetch does not bypass the cap.
 
 - After exact masking, a field is withheld whole for (a) drive roots; (b) two or more separators followed by a non-separator, non-space character only at field start or after whitespace, one of `,;:([{<"'=|`, or `file:` (never after a letter, digit, `.`, `_` or `-`, and excluding non-file URL schemes); (c) residual `file:` text except prefixes before `[LOCAL PATH]` containing only separators (`/`, `\`, `%2f`, `%5c`, any case) and optionally `localhost` (any case) followed by separators, including when exact masking consumes the slash after `//localhost`; and (d) single-separator rooted paths whose first k components, compared case-folded on raw and decoded views, equal the first k components of a masking root after its drive or UNC anchor, where k = min(2, number of the root's components). The exact masking pass allows 128 * (n + 1) charged units for a field of length n. Exhausting that allowance replaces the whole field with WITHHELD_FIELD, even when no residual rooted path is present.
 - `limit-environmental-failure`: G6 now classifies a runner-start missing-file or permission error it catches itself,
@@ -144,7 +148,15 @@ None. Each must-close finding on code that ships was closed before the tag:
   and, over MCP,
   `tests/harness/test_selected_tests_field.py::test_over_mcp_the_limit_s_example_is_not_listed_and_a_real_audit_line_is`.
 
-## Completion loop and self-improvement loop (27)
+## Completion loop and self-improvement loop (34)
+
+- `limit-template-provenance-question`: A template dumped with its internal provenance field is refused before a question is delivered.
+- `limit-question-timeout-accounting`: A question timeout can finish before its full deadline is recorded.
+- `limit-real-review-question-delivery`: A real differential review can finish without delivering its question.
+- `limit-reply-validation-deadline`: In-process code returning a bytes subclass can stall reply validation and hold Stop beyond its deadline.
+- `limit-multi-input-review-experiment`: A differential review with multiple input cases can spend more than one experiment.
+- `limit-multi-input-headless-experiment`: A differential review without a workflow frame can also spend more than one experiment for multiple input cases.
+- `limit-refused-planned-continuation`: A refused Stop can retain a planned continuation while its spent-slot count stays zero. No continuation is authorized by that field.
 
 - `review-l4#3`: Through the plain Codex caller, a Codex usage limit during confirmation ends as a failed case and
   can spend an evaluation. The loop's watched Codex reads the limit and waits.
@@ -536,7 +548,7 @@ except `review-split3#pbr` and the three `review-mvp-s14` lines is (repair lande
 - `review-s14b#15`: A session that ran can leave no row, and the cohort can then be started again.
 - `review-s14b#17`: A trial server imports whichever G6 the interpreter has installed, and no transcript says which.
 
-## Refusals, repair hints and the MCP transport (16)
+## Refusals, repair hints and the MCP transport (17)
 
 - `review-wrp1#6`: A call the MCP framework refuses on type validation, before the tool runs, carries no repair
   block.
@@ -573,8 +585,26 @@ except `review-split3#pbr` and the three `review-mvp-s14` lines is (repair lande
 - `limit-wfb-roots-callback-no-deadline`: `src/g6/mcp/cloud_consent.py` awaits the client's list_roots answer with no
   deadline, so a call waits until the client answers; only that client's own call is held. Fix or restart the client
   so it answers; G6 has no setting or command to put a deadline on this wait.
+- `limit-wfb-alias-defaults-remeasured`: Tools registered under an alias can have their expanded defaults
+  measured again, so a call can be refused even when the caller's arguments fit the size limit.
 
-## Setup and first-use hints (8)
+## Setup and first-use hints (13)
+
+- `limit-statusline-save-race`: During status-line installation, rollback or removal, another program can save
+  settings after G6's final check and before G6 replaces the file. That save can be overwritten.
+- `limit-statusline-doctor-recovery`: Recovery before the removal receipt is written remains a known limit for
+  0.5.0. Doctor attempts locked journal recovery, but evidence it cannot validate is preserved and requires the
+  reported manual step. Do not assume every interrupted installation will acquire a receipt automatically.
+- `limit-statusline-crash-tempfile`: A crash during a status-line write can leave a temporary file. Journal-named
+  staging lives under G6_HOME/tmp/statusline and successful recovery cleans the staging it owns; unbound staging
+  or refused recovery can leave files for manual inspection. Complete crash cleanup remains a known limit for 0.5.0.
+- `limit-statusline-overlapping-aliases`: Overlapping status-line installations through different names for the
+  same configuration folder remain a known limit for 0.5.0. Directory-identity locks and generation checks refuse
+  stale installers; a refused overlap can require inspection of the retained installation evidence before retrying.
+- `limit-statusline-legacy-migration-crash`: A crash while migrating an old status-line removal receipt remains a
+  known limit for 0.5.0. Migration journals retirement steps, but interrupted or unprovable evidence can require
+  manual inspection. Legacy receipts without an installed-value snapshot are refused before migration or removal;
+  G6 preserves the receipt and current settings, including a user-edited wrapper, rather than inferring ownership.
 
 - `review-ent1#11`: There is no first-call hint outside a git repository that has a commit.
 - `review-ent2#6` (closed in 0.5.0): Accepting the `AGENTS.md` rewrite lost the file's hidden attribute and access
@@ -591,7 +621,10 @@ except `review-split3#pbr` and the three `review-mvp-s14` lines is (repair lande
 - `review-entfu4#3`: Output written below Python during `g6 invoke` (direct writes to the console, C extensions,
   child processes) is not captured.
 
-## Paths and storage (11)
+## Paths and storage (12)
+
+- `limit-ledger-growth-after-size-check`: A ledger file that grows after its size check can be read past the
+  size limit. (fix needs a certificate-bound file)
 
 - `limit-no-home-directory`: In 0.5.0, G6 needs `G6_HOME` or a resolvable user home. With neither (including
   empty or home-relative `G6_HOME`), importing `g6` raises `RuntimeError: Could not determine home directory.`

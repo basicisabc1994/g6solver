@@ -285,10 +285,8 @@ SOURCE_SITES = {
     # component_catalogue. Planted cases: tests/core/test_catalogue_exemption.py (without the grant an extension is
     # left out of g6_components and g6_find and g6_describe of it is withheld; with it, shown and disclosed).
     'g6.mcp.catalogue.carry',
-    # b62cfd80: a withheld extension catalogue keeps only shipped entries, even
-    # if an earlier result included extensions. Planted:
-    # test_catalogue_refusal_keeps_only_shipped_results.
-    'g6.mcp.catalogue.catalogue_reply',
+    # Round-7 A1: catalogue_reply silently filters to shipped results and no
+    # longer constructs an extension source; its public factory remains below.
     # 3d45b793: a withheld reply's repair block reads its sources' ids to keep a sharing dialog the person declined
     # closed in that session; it builds no source and sends nothing. Planted cases: tests/core/test_mcp_repair.py (a
     # withheld reply carries the person's dialog) and tests/core/test_repair_boundaries_review1.py.

@@ -119,7 +119,17 @@ def test_inventory_both_dialog_ingresses_require_probe_custody():
                     getattr(node.func, 'attr', '') == 'differential_candidates'
                     or getattr(node.func, 'id', '') == 'differential_candidates'):
                 producers.append(path.relative_to(root).as_posix())
-    assert producers == ['mcp/behaviour.py'], "every product producer must use the custody gate inventoried above"
+    # Stop review now consumes executor-owned Activity objects directly. Unlike
+    # the persisted MCP ingress, this path retains native run custody in memory.
+    assert sorted(producers) == ['harness/control.py', 'mcp/behaviour.py']
+    control_tree = ast.parse((root / 'harness/control.py').read_text(encoding='utf-8'))
+    observer = next(n for n in control_tree.body if isinstance(n, ast.FunctionDef) and n.name == 'review_observed')
+    observer_source = ast.unparse(observer)
+    assert 'isinstance(one, behaviour_runner.Activity)' in observer_source
+    assert 'one.owned_runs and all(one.owned_runs)' in observer_source
+    assert "one.get('template') == 'differential.v1'" in observer_source
+    assert "[one for one in activities if one.get('check') in owned]" in observer_source
+    assert 'owned_checks=owned' in observer_source
 
 
 def test_new_ask_cannot_bypass_current_admission_with_a_different_question(tmp_path):

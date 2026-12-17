@@ -36,11 +36,12 @@ def record(target):
 
 # LEAD NOTE 2026-12-09 (wimp-fu A, item 4): [install] and [remove] demonstrate the ruled 0.5.0 LIMIT F1
 # (one-syscall gap between the final compare and os.replace; RELEASE_LIMITS_050 wire-improve-fu F1), so
-# they are strict xfail. The assertion itself is unchanged.
-_F1 = pytest.mark.xfail(strict=True, reason="0.5.0 LIMIT F1: one-syscall compare/replace gap (release limits)")
+# they are strict xfail. The assertion itself is unchanged. Merge B into C: both sides marked this known
+# limit; the per-operation strictness is kept and the reason names the KNOWN_LIMITS entry.
+_F1 = pytest.mark.xfail(strict=True, reason="0.5.0 known limit limit-statusline-save-race (F1: one-syscall compare/replace gap)")
 # LEAD NOTE 2026-12-09 (wimp-fu A, F1 window): lead ruling: [rollback] is a timing race inside the
 # documented F1 window, so it is non-strict xfail. [install] and [remove] stay strict.
-_F1_TIMING = pytest.mark.xfail(strict=False, reason="0.5.0 LIMIT F1: one-syscall compare/replace gap, timing-dependent")
+_F1_TIMING = pytest.mark.xfail(strict=False, reason="0.5.0 known limit limit-statusline-save-race (F1 window, timing-dependent)")
 
 
 @pytest.mark.parametrize('operation', [pytest.param('install', marks=_F1), pytest.param('rollback', marks=_F1_TIMING),
@@ -226,7 +227,8 @@ def test_crash_matrix_next_setup_preserves_user_bytes(monkeypatch, edge, boundar
         kept = journal.read_bytes(), receipt.read_bytes() if receipt.exists() else None
         refused = []
         assert setup.remove_statusline(refused.append) == 2, refused
-        assert any('G6_E_STATUSLINE_CHANGED' in line and f'Edit statusLine in {target} by hand.' in line
+        # restated (lead ruling, path privacy)
+        assert any('G6_E_STATUSLINE_CHANGED' in line and 'Edit statusLine in $CLAUDE_CONFIG_DIR/settings.json by hand.' in line
                    for line in refused), refused
         assert target.read_bytes() == edited
         assert (journal.read_bytes(), receipt.read_bytes() if receipt.exists() else None) == kept

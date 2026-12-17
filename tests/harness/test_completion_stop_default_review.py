@@ -187,10 +187,20 @@ def test_a_review_that_fails_never_holds_the_turn(repo, no_model, reviewed, monk
         raise RuntimeError("the review broke")
 
     monkeypatch.setattr(loop, "review_patch", broken)
+    advance, steps = loop.advance, []
+
+    def observed(*args, **kwargs):
+        step = advance(*args, **kwargs)
+        steps.append(step)
+        return step
+
+    monkeypatch.setattr(loop, "advance", observed)
     hooked(monkeypatch, capsys, "prompt", prompt(repo))
     edit(repo)
     code, out, err = hooked(monkeypatch, capsys, "stop", stop(repo))
-    assert (code, out) == (1, "") and "the review broke" in err      # any exit but 2 ends the turn
+    # LEAD NOTE 2026-12-18 R2: w2b classifies review errors as a nonblocking Stop.
+    assert code != 2 and json.loads(out).get("decision") != "block"
+    assert steps[-1].code == "stop_step_error"
     assert no_model == []
 
 

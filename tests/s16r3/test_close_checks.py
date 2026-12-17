@@ -120,10 +120,11 @@ def test_every_ticket_is_cut_from_the_serialisation_its_sources_were_matched_aga
     cuts = {path.relative_to(root).as_posix(): found for path in root.rglob('*.py')
             if (found := ticket_cuts(path.read_text(encoding='utf-8')))}
     # The third cut is G6's envelope for an undeclared argument (wire-repair repair 1, F6); it is cut the same way.
-    assert cuts == {'mcp/cloud_consent.py': [True, True, True]}
+    # Wire's two fresh, content-free host envelopes have no matched source return; prepare serialises them.
+    assert cuts == {'mcp/cloud_consent.py': [True, True, True], 'mcp/wire.py': [False, False]}
     # The one place that cuts them serialises the rendered reply once and hands that to the match as well.
     handoff = next(node for node in ast.walk(ast.parse((root / 'mcp/cloud_consent.py').read_text(encoding='utf-8')))
-                   if isinstance(node, ast.AsyncFunctionDef) and node.name == 'on_call_tool')
+                   if isinstance(node, ast.AsyncFunctionDef) and node.name == '_call_tool')
     calls = [node for node in ast.walk(handoff) if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)]
     assert [ast.unparse(node) for node in calls if node.func.id == 'call_body'] == ['call_body(result)']
     assert [ast.unparse(node) for node in calls if node.func.id == '_matches_return'] == [

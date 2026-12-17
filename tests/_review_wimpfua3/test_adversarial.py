@@ -122,7 +122,10 @@ def test_real_process_contention(holder, contender, assertion):
         install()
     elif holder in ('recover', 'doctor'):
         legacy_seed(target, original)
-    child = subprocess.Popen([sys.executable, '-c', HOLDER], env={**os.environ, 'REVIEW_OPERATION': holder},
+    # restated (lead ruling, repair 2): child imports need the review module under pytest importlib mode
+    child_env = {**os.environ, 'PYTHONPATH': os.pathsep.join(
+        [str(Path(__file__).resolve().parent), os.environ.get('PYTHONPATH', '')])}
+    child = subprocess.Popen([sys.executable, '-c', HOLDER], env={**child_env, 'REVIEW_OPERATION': holder},
                              stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     try:
         assert child.stdout.readline().strip() == 'HELD'
@@ -130,7 +133,7 @@ def test_real_process_contention(holder, contender, assertion):
         before_evidence = durable_state(Path(os.environ['G6_HOME']))
         result = subprocess.run([sys.executable, '-c',
             'from test_adversarial import run; import os; print(run(os.environ["REVIEW_OPERATION"]))'],
-            env={**os.environ, 'REVIEW_OPERATION': contender}, capture_output=True, text=True, timeout=12)
+            env={**child_env, 'REVIEW_OPERATION': contender}, capture_output=True, text=True, timeout=12)
         assert result.returncode == 0, result.stderr
         assert durable_state(target.parent) == before_settings, 'contender changed settings or staging'
         assert durable_state(Path(os.environ['G6_HOME'])) == before_evidence, 'contender changed receipts/journal/backups'

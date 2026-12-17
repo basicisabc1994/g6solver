@@ -156,6 +156,6 @@ def test_code_derived_collector_entry_inventory():
     # above shows. The lead decides whether it needs its own entry case.
     assert found == {'harness/completion_loop.py': {'prepare', '_advance'},
                      'harness/completion_defaults.py': {'client_scope'},
-                     'mcp/cloud_consent.py': {'install.ConsentEgress.on_call_tool'},
+                     'mcp/cloud_consent.py': {'install.ConsentEgress._call_tool'},
                      'metaharness/jobs.py': {'Jobs._run'}}
     assert collector_sites('def missed():\n    with alias.collect_sources():\n        pass\n') == {'missed'}

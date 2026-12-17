@@ -23,8 +23,11 @@ from importlib import import_module
 from pathlib import Path
 
 from g6.core.cloud_consent import sha256
+from g6.core.component_process import ContainmentFailure, ExecutionInterrupted
 from g6.core.decoder_limits import json_value
 from g6.harness.workflow.typed_schema import accepts, validate
+
+LETS_THROUGH = (ExecutionInterrupted, ContainmentFailure)
 
 LEARNED_ROUTER = "G6_LEARNED_ROUTER"
 MAX_POLICY_BYTES = 1024 * 1024
@@ -69,6 +72,8 @@ def read(path, *, clock=time.monotonic) -> tuple[str | None, dict | None, str]:
         began = clock()
         if not math.isfinite(began):
             return None, None, "unreadable"
+    except LETS_THROUGH:
+        raise
     except Exception:  # noqa: BLE001 - without a start clock no deadline can be established
         return None, None, "unreadable"
     previous, clock_reason = began, None
@@ -87,6 +92,8 @@ def read(path, *, clock=time.monotonic) -> tuple[str | None, dict | None, str]:
         # The same captured monotonic deadline governs returns and exceptions.
         try:
             return "unreadable" if timely() else clock_reason or "deadline"
+        except LETS_THROUGH:
+            raise
         except Exception:  # noqa: BLE001 - a failed clock cannot establish elapsed time
             return "unreadable"
 
@@ -106,6 +113,8 @@ def read(path, *, clock=time.monotonic) -> tuple[str | None, dict | None, str]:
         if len(raw) > MAX_POLICY_BYTES:
             return None, None, "unreadable"
         digest = sha256(raw)
+    except LETS_THROUGH:
+        raise
     except Exception:  # noqa: BLE001 - an unusable policy keeps the cold rule, including a failed digest
         return None, None, failed()
     try:
@@ -119,6 +128,8 @@ def read(path, *, clock=time.monotonic) -> tuple[str | None, dict | None, str]:
             if clock_reason:
                 return None, None, clock_reason
             return digest, None, "deadline"
+    except LETS_THROUGH:
+        raise
     except Exception:  # noqa: BLE001
         return digest, None, failed()
     return (digest, value, "read") if validated else (digest, None, "invalid")
@@ -150,6 +161,8 @@ def valid(policy) -> bool:
                     return False
                 variants.add(one["variant_sha256"])
         return True
+    except LETS_THROUGH:
+        raise
     except Exception:  # noqa: BLE001
         return False
 
@@ -177,6 +190,8 @@ def _record_ids(boundary):
     """Snapshot before a decision's write, so an earlier review's record cannot stand in for this one."""
     try:
         return frozenset(e.event_id for e in boundary.record.events(task=boundary.task, run=boundary.run))
+    except LETS_THROUGH:
+        raise
     except Exception:  # noqa: BLE001 - no readable store means no proven decision
         return None
 
@@ -238,6 +253,8 @@ def _recorded(boundary, result, kind, expected, before):
                 or any(data.get(key) != value for key, value in expected.items())):
             return None
         return event
+    except LETS_THROUGH:
+        raise
     except Exception:  # noqa: BLE001 - an unreadable or unusable record proves no decision
         return None
 
@@ -254,6 +271,8 @@ def _cold_events(boundary):
         frame = session_frame.current()
         if frame is not None and frame.session_id == boundary.session_id:
             return tuple(frame._events())
+    except LETS_THROUGH:
+        raise
     except Exception:  # noqa: BLE001 - unreadable before or after the write keeps the slow allowance
         pass
     return None
@@ -288,6 +307,8 @@ def _cold_recorded(boundary, result, expected, before):
                 and event.data.get("session_id") == boundary.session_id and event.data.get("seq") == result.seq
                 and all(event.data.get(key) == value for key, value in expected.items())):
             return event
+    except LETS_THROUGH:
+        raise
     except Exception:  # noqa: BLE001 - an unusable audit event cannot change an allowance
         pass
     return None
@@ -334,6 +355,8 @@ def select(boundary, cell, risk, known, *, competence_event):
     _ROUTE.set(None)
     try:
         path = source()
+    except LETS_THROUGH:
+        raise
     except Exception:  # noqa: BLE001 - a host seam that fails mounts nothing
         path = None
     if path is None:
@@ -352,6 +375,8 @@ def select(boundary, cell, risk, known, *, competence_event):
             before = _record_ids(boundary)
             try:
                 recorded = boundary.write("routing_policy", data)
+            except LETS_THROUGH:
+                raise
             except Exception:  # noqa: BLE001 - a failed write keeps the cold rule
                 recorded = None
             if _recorded(boundary, recorded, "routing_policy", data, before) is None:
@@ -363,6 +388,8 @@ def select(boundary, cell, risk, known, *, competence_event):
         before = _record_ids(boundary)
         try:
             result = boundary.write("mode_selected", data)
+        except LETS_THROUGH:
+            raise
         except Exception:  # noqa: BLE001 - an unrecorded mode changes no allowance
             result = None
         if _recorded(boundary, result, "mode_selected", data, before) is not None:
@@ -388,6 +415,8 @@ def cold_select(boundary, risk, known, *, competence_event, reason, unavailable=
     if unavailable:
         try:
             result = boundary.write("mode_selected", data)
+        except LETS_THROUGH:
+            raise
         except Exception:  # noqa: BLE001 - a failed observation authorizes no link
             result = None
     stored = _cold_recorded(boundary, result, data, before)
@@ -418,5 +447,7 @@ def reply_fields() -> dict:
         active = session_frame._REVIEW.get()
         route = getattr(active, "route", None) if active is not None and active._depth > 0 else None
         return {"mode_route": dict(route)} if isinstance(route, dict) else {}
+    except LETS_THROUGH:
+        raise
     except Exception:  # noqa: BLE001 - a reply never fails for its route
         return {}

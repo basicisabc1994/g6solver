@@ -41,6 +41,10 @@ def rig(source_rig, monkeypatch):  # noqa: F811 - the fixture it builds on
     source_rig.session.mkdir(parents=True)
     source_rig.home.joinpath(*loop.OWING).mkdir(parents=True)
     completion_hook.folder("mcp:probe-repeat").mkdir(parents=True)
+    # This copy/identity fixture is local even with G6_DISABLE_LLM=1. Use the
+    # published wrapper around FakeLLM rather than the source rig's API transport.
+    source_rig.critic = Recorded()
+    source_rig.critic.sent = source_rig.calls
     return source_rig
 
 
@@ -204,6 +208,7 @@ def test_finding_4_a_refusals_ending_is_read_after_its_row_is_written(rig, monke
     # No file changes between the end of the first call and this retry.
     repeated = review_loop.step(*args, base=rig.base)
     assert repeated["report"] == first["report"], "unchanged ending patch was falsely reported as an earlier patch"
+    # Round-2 correction of R3(b): acknowledged endings keep the base wording.
     assert repeated["note"] == loop.ALREADY_ENDED
 
 

@@ -239,7 +239,7 @@ def stop_policy(run: Path, step, *, said: str):
     if not blocking_enabled():
         return loop.Step(loop.STOP, (step.text or step.note) +
                          f"\n\nBlocking is off ({BLOCK_LINE}=off in {keys.path()}).",
-                         code=step.code, note=step.note, ending=step.ending,
+                         code="", note=step.note, ending=step.ending,
                          completion_digest=step.completion_digest)
     if step.action != loop.STOP or step.note == loop.ALREADY_ENDED:
         return step

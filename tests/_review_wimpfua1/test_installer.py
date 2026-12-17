@@ -83,7 +83,8 @@ def test_doctor_warns_about_wrapper_without_any_receipt(monkeypatch):
     assert removal == 2
     assert 'G6_E_STATUSLINE_CHANGED' in ' '.join(said)
     assert 'G6_E_STATUSLINE_CHANGED' in check.detail
-    assert check.fix == f'Edit statusLine in {target} by hand.'
+    # restated (lead ruling, path privacy)
+    assert check.fix == 'Edit statusLine in $CLAUDE_CONFIG_DIR/settings.json by hand.'
     assert target.read_bytes() == before
 
 

@@ -936,10 +936,12 @@ def _statusline_config(target, seen):
 def _statusline_matches(target, saved):
     seen = _read(target)
     current = _statusline_config(target, seen)
+    if not isinstance(saved.get("installed"), dict):
+        raise ValueError(f"{_statusline_changed(target)} The receipt has no installed snapshot; "
+                         "G6 cannot prove ownership of this wrapper.")
     try:
-        matches = (isinstance(saved.get("installed"), dict)
-                   and (_json_same(current.get("statusLine"), saved["installed"])
-                        or _statusline_at_original(current, saved["original"])))
+        matches = (_json_same(current.get("statusLine"), saved["installed"])
+                   or _statusline_at_original(current, saved["original"]))
     except _UnmanagedNumber as why:
         raise ValueError(f"{_statusline_changed(target)} {why}") from None
     if not matches:

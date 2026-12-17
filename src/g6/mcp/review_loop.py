@@ -101,7 +101,8 @@ def _step(repo: str, task: str, session: str, base: str = "HEAD", reason: str = 
     state = loop._load(folder, binding=loop._task_binding(asked['repo'], asked['task'], asked['base']))
     text = done.text or loop.read_report(folder, state)
     checked = loop.delivery_reply(folder, loop._task_binding(asked['repo'], asked['task'], asked['base']),
-        loop.Step(done.action, text, done.code, done.note, done.ending, completion_digest=done.completion_digest),
+        loop.Step(done.action, text, done.code, done.note, done.ending, completion_digest=done.completion_digest,
+                  delivery_repeated=done.delivery_repeated),
         state=state)
     evidence = _evidence(state, asked["base"])
     text = checked.text
@@ -114,6 +115,8 @@ def _step(repo: str, task: str, session: str, base: str = "HEAD", reason: str = 
         repeated = False
     if note == CHANGED:
         why = CHANGED
+    if note == loop.ALREADY_ENDED and checked.delivery_repeated:
+        note = "Repeated completion report. " + note
     said = {"action": done.action, "text": text} if done.action == loop.CONTINUE else {
         "action": done.action, "report": text, "ending": ending, **({"note": note} if note else {})}
     if unreadable:

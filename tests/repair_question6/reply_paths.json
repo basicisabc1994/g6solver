@@ -41,6 +41,9 @@
     "_import_roots": [
       "tuple(dict.fromkeys(found))"
     ],
+    "_failure_excerpt/branches": [
+      "if control.get('scope') in ('baseline', 'patch')"
+    ],
     "_failure_excerpt": [
       "mask_paths(scrub(' '.join(verification_search._failure(ran, check).split())))[:MAX_FAILURE_EXCERPT]"
     ],
@@ -592,6 +595,10 @@
     "_assess.reason/branches": [
       "if node"
     ],
+    "_assess.environmental/branches": [
+      "if trusted",
+      "if raised"
+    ],
     "_assess.unusable/branches": [
       "if ran.get('verdict') not in repo_tests.RAN",
       "if found is None",
@@ -785,18 +792,11 @@
       "if assessment.get('mode_route') and getattr(active_review, 'mode_result', None) is None",
       "if library_block"
     ],
-    "_reply": [
-      "{**envelope_fields(reliability_label='blocked-escalated' if library_block else 'qualified-draft', warning_card=card, evidence=evidence, request_id=uuid.uuid4().hex[:12], degradation_reason=summary[:300]), 'ok': True, 'assessment': assessment, 'merge': {'status': 'requires_separate_approval', 'reason': MERGE_REASON, 'reasons': merge_reasons}, 'gate': gate, 'grounding': _grounding(claim, sources), 'artifact_digest': artifact}"
-    ],
     "_reply.investigator_detail": [
       "patch_report._investigator_text(text, reading)"
     ],
-    "_assess.environmental/branches": [
-      "if trusted",
-      "if raised"
-    ],
-    "_failure_excerpt/branches": [
-      "if control.get('scope') in ('baseline', 'patch')"
+    "_reply": [
+      "{**envelope_fields(reliability_label='blocked-escalated' if library_block else 'qualified-draft', warning_card=card, evidence=evidence, request_id=uuid.uuid4().hex[:12], degradation_reason=summary[:300]), 'ok': True, 'assessment': assessment, 'merge': {'status': 'requires_separate_approval', 'reason': MERGE_REASON, 'reasons': merge_reasons}, 'gate': gate, 'grounding': _grounding(claim, sources), 'artifact_digest': artifact}"
     ]
   },
   "src/g6/harness/patch_report.py": {
@@ -814,6 +814,15 @@
       "form.format(f\"the evidence issuer refused the review's inputs, so it counts nothing ({code('assessment.requirement_evidence')})\")",
       "''",
       "form.format(f'evidence {shown}, and the evidence issuer: {said}')"
+    ],
+    "_pytest_argument/branches": [
+      "if re.fullmatch('[A-Za-z0-9_@%+=:,./-]+', value)",
+      "if os.name == 'nt'"
+    ],
+    "_pytest_argument": [
+      "value",
+      "\"'\" + re.sub(\"['‘’‚‛]\", lambda match: match[0] * 2, value) + \"'\"",
+      "shlex.quote(value)"
     ],
     "_plain": [
       "code(f'python -m pytest {_pytest_argument(node)}', None)"
@@ -853,6 +862,14 @@
       "f'the agent reports {count} passed; G6 did not run it'",
       "f\"the agent reports {code(item.get('verdict', item.get('result', 'a result')))}; G6 did not run it\""
     ],
+    "_code_text/branches": [
+      "if isinstance(value, str)",
+      "if ch.isprintable()",
+      "if limit is not None and len(text) > limit"
+    ],
+    "_code_text": [
+      "text[:limit - 3] + '...' if limit is not None and len(text) > limit else text"
+    ],
     "code/branches": [
       "if literal or confirmed",
       "if limit is not None and len(text) > limit",
@@ -875,6 +892,12 @@
     ],
     "_headline": [
       "f'**{plain}** ({outcome}). Qualified draft: merging needs your separate approval.'"
+    ],
+    "_investigator_text": [
+      "_reproduction_omission_text([record]) or _model_display(value) if record else _model_display(value)"
+    ],
+    "_investigator_text/branches": [
+      "if record"
     ],
     "_findings/branches": [
       "if r['code'] in TO_DO",
@@ -1012,6 +1035,9 @@
     "_execution_limit": [
       "LIMIT"
     ],
+    "_investigated.model_text": [
+      "_investigator_text(value)"
+    ],
     "_investigated/branches": [
       "if omitted",
       "if results"
@@ -1055,6 +1081,9 @@
     "_set_lines": [
       "[f\"- Left out {code(one['label'])} ({kind}): {code(one['left_out'], 200)}\" if one.get('left_out') else f\"- Ran {code(one['label'])} ({kind}): {_inert(one.get('ran'))} probes.\", *[f'  - Refused: {code(why, 200)}' for why in (one.get('refused') or [])[:2]]]",
       "[f\"- Reported set {code(one.get('label'))}: {code(one.get('ran', 0))} probes; left out: {code(one.get('left_out', ''))}. Reported visibility: \" + ('hidden from the agent.' if one.get('hidden') else 'the agent could read it.') + ' G6 did not run it.' + ''.join((f' Reported refusal: {code(why, 200)}.' for why in (one.get('refused') or [])[:2]))]"
+    ],
+    "_timeout_lines": [
+      "['- Timeout disclosure: ' + code(notice, 300) + '.' for notice in record.get('timeout_not_enforced', [])]"
     ],
     "_loop_lines/branches": [
       "if critic is None",
@@ -1275,9 +1304,6 @@
       "[project(item) for item in value]",
       "value"
     ],
-    "probe_report/branches": [
-      "if not held"
-    ],
     "probe_report.display/branches": [
       "if isinstance(value, GitName)",
       "if isinstance(value, dict)",
@@ -1289,38 +1315,12 @@
       "[display(item) for item in value]",
       "value"
     ],
+    "probe_report/branches": [
+      "if not held"
+    ],
     "probe_report": [
       "''",
       "'\\n'.join(lines)"
-    ],
-    "_code_text": [
-      "text[:limit - 3] + '...' if limit is not None and len(text) > limit else text"
-    ],
-    "_code_text/branches": [
-      "if isinstance(value, str)",
-      "if ch.isprintable()",
-      "if limit is not None and len(text) > limit"
-    ],
-    "_investigated.model_text": [
-      "_investigator_text(value)"
-    ],
-    "_investigator_text": [
-      "_reproduction_omission_text([record]) or _model_display(value) if record else _model_display(value)"
-    ],
-    "_investigator_text/branches": [
-      "if record"
-    ],
-    "_pytest_argument": [
-      "value",
-      "\"'\" + re.sub(\"['‘’‚‛]\", lambda match: match[0] * 2, value) + \"'\"",
-      "shlex.quote(value)"
-    ],
-    "_pytest_argument/branches": [
-      "if re.fullmatch('[A-Za-z0-9_@%+=:,./-]+', value)",
-      "if os.name == 'nt'"
-    ],
-    "_timeout_lines": [
-      "['- Timeout disclosure: ' + code(notice, 300) + '.' for notice in record.get('timeout_not_enforced', [])]"
     ]
   },
   "src/g6/mcp/review_reply.py": {

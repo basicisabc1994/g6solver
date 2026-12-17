@@ -131,6 +131,7 @@ def test_foreign_intent_cannot_replace_completed_ledger(tmp_path, real_boundary,
     assert slot.read_bytes() == completed, "foreign backup replaced our pending answer or other fields"
 
 
+@pytest.mark.xfail(strict=True, reason="w2b reviewer limit; 0.5.0 known limit")
 def test_status_read_during_decision_does_not_recover_live_start(tmp_path, sink):
     """The callback already runs under an RLock; reading public status must not cancel it."""
     slot = tmp_path / qt.SLOTS

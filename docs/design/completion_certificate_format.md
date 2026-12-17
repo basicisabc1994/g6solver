@@ -358,7 +358,7 @@ identifiers, not receipt ids: `Change.r_obs1` can name a receipt whose id is
 a full SHA-256 digest. A receipt reused by several obligations keeps one
 axiom binding, not several invented evidence records.
 
-The minter resolves ids in the chained receipt store, verifies body hash
+The minter resolves ids in the chained receipt store, checks the body hash
 and chain, and requires artifact binding to this patch. Pasted receipt
 bodies and unknown ids are refused. Observation records alone do not count
 as test receipts. For requirement support, the existing issuer's grounding

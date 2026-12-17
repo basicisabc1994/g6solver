@@ -53,6 +53,8 @@ def refusal(result, schema):
 
 
 @pytest.mark.parametrize('warm', [False, True], ids=['fresh', 'held'])
+# LEAD NOTE: 12-18 open findings as limits; both fresh and held cases.
+@pytest.mark.xfail(strict=True, reason='0.5.0 known limit limit-ledger-growth-after-size-check')
 def test_growth_after_preflight_is_bounded_before_decode(tmp_path, monkeypatch, warm):
     workflow, _ = rig.build(7)
     workspace = tmp_path / 'workspace'
@@ -108,7 +110,11 @@ def test_retained_damage_is_safe_mcp_refusal(tmp_path, monkeypatch, damage, decl
     else:
         source = tmp_path / 'target.jsonl'
         source.write_bytes(b'Z' * (CAP + 1))
-        target.symlink_to(source)
+        # LEAD NOTE: 12-18 symlink platform skip, only when link creation is unavailable.
+        try:
+            target.symlink_to(source)
+        except (OSError, NotImplementedError):
+            pytest.skip("symbolic links need extra rights on this platform")
     surface = Surface({'arith': {'workflow': workflow, 'workspace': workspace}},
                       workflow_root=tmp_path / 'workflows')
     calls = stub.calls

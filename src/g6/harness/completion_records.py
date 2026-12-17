@@ -181,8 +181,8 @@ def unreadable(why: str, unknown_source: Mapping) -> StateRecord:
 
 
 def readable(state: Mapping) -> bool:
-    """Whether ``state`` was read in its shape (a plain mapping a caller built is)."""
-    return getattr(state, "readable", True)
+    """Whether state is usable: neither unreadable retained bytes nor a refused binding."""
+    return not state.get("binding_refused") and getattr(state, "readable", True)
 
 
 def encode_state(state: Mapping) -> bytes:

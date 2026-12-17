@@ -138,7 +138,8 @@ def test_error_transport_preserves_only_the_exact_public_input_envelope(authorit
     async def receive(request_id, response):
         sent.append(response.root)
 
-    session = SimpleNamespace(_g6_tickets={} if authority == "missing" else {(str, "r"): ticket},
+    # The output-schema middleware owns a second request-scoped map on an installed session.
+    session = SimpleNamespace(_g6_output_schemas={}, _g6_tickets={} if authority == "missing" else {(str, "r"): ticket},
                               _g6_original_response=receive)
     asyncio.run(_Session._send_response(session, "r", types.ServerResult(result)))
     assert sent[0].isError

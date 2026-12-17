@@ -136,10 +136,11 @@ def test_review_seam_guards_import_and_argument_reads(monkeypatch, setting, conf
     # Execute the real integration statements in isolation from earlier review stages.
     function = next(n for n in ast.parse(inspect.getsource(patch_review)).body
                     if isinstance(n, ast.FunctionDef) and n.name == "_assess")
+    # The merged Stop-owned explicit-probe guard adds stop_change, a dependency of the stage call.
     # LEAD NOTE 2026-12-06: cc88b5f2 sizes the stage's room by the retained checks too and builds the reply,
     # which reads the stage's notes, in one statement; the seam is the stage's guard, so the reply statement is left out.
     body = [n for n in function.body if any(
-        (isinstance(child, ast.Name) and child.id in {"mf", "model_free_probes"}) or
+        (isinstance(child, ast.Name) and child.id in {"mf", "model_free_probes", "stop_change"}) or
         (isinstance(child, ast.alias) and child.name == "model_free_probes") for child in ast.walk(n))
         and not isinstance(n, (ast.Return, ast.Try))
         and not (isinstance(n, ast.Assign) and [t.id for t in n.targets if isinstance(t, ast.Name)] == ["reply"])]
@@ -166,7 +167,7 @@ def test_review_seam_guards_import_and_argument_reads(monkeypatch, setting, conf
     monkeypatch.setattr(mf, "stage", lambda *a, **kw: mf.Result())
     namespace = dict(os=os, config=config, root=Path.cwd(), change=object(), deadline=1300,
                      artifact="e" * 64, before={}, roots=(), present=Present(), derived=[], second=None,
-                     instances=[], proposed=[], retained=[], reasons=[], session_folder=None)
+                     instances=[], proposed=[], retained=[], reasons=[], prepared=None, session_folder=None)
     exec(compile(ast.Module(body=body, type_ignores=[]), "review probe seam", "exec"), namespace)
     # LEAD NOTE 2026-12-06: 716a4b2f centralises the switch in model_free_probes.enabled, so the review imports
     # the module before it reads the switch, whatever the switch says; the stage's argument reads and its result stay

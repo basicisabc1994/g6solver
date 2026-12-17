@@ -66,6 +66,7 @@ def test_legacy_removal_preserves_user_edited_wrapper():
     assert read(target) == newer, f'legacy rollback overwrote a user-edited wrapper: code={code}; {said}'
 
 
+# LEAD NOTE: 12-18 open findings as limits.
 def test_crash_during_legacy_migration_does_not_leave_live_global_receipt(monkeypatch):
     if not hasattr(setup, '_statusline_receipt'):
         pytest.skip('legacy migration introduced by repair 3; no migration crash cut on baseline')
