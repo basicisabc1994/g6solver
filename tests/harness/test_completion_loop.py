@@ -364,7 +364,11 @@ def test_the_scouts_are_not_started_without_the_persons_approval(world, monkeypa
 def test_the_persons_line_in_the_key_file_approves_the_scouts(monkeypatch):
     monkeypatch.setattr(keys, "read", lambda: {"G6_LLM_PROVIDER": "claude_code", "G6_LLM_MODEL": "a-model"})
     host = loop.scout_host()
-    assert host.__self__.model == "a-model"
+    # Round-7 B4: the run's model kill switch outranks key-file host approval.
+    if os.environ.get("G6_DISABLE_LLM"):
+        assert host is None
+    else:
+        assert host.__self__.model == "a-model"
 
 
 def test_codex_as_the_critic_needs_its_own_line_in_the_key_file(monkeypatch):
@@ -3258,8 +3262,13 @@ def test_a_run_that_dies_in_its_final_review_already_owes_its_row(world, monkeyp
     world.edit()
     world.advance(critic=critic)
     monkeypatch.setattr(loop, "_final_review", dies)
-    with pytest.raises(failure):
-        world.advance(critic=critic, said="They misread the task.")
+    if failure is RuntimeError:
+        # Full-run R2: ordinary review failures produce the nonblocking Stop error.
+        step = world.advance(critic=critic, said="They misread the task.")
+        assert step.action == loop.STOP and step.code == "stop_step_error"
+    else:
+        with pytest.raises(failure):
+            world.advance(critic=critic, said="They misread the task.")
     assert not rows(world) and not world.state().get("done")
     world.edit(BASE)
     loop.advance(world.repo, TASK, world.base, world.session.parent / "s2", critic=reviewer("never"))
