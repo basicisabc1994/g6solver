@@ -41,7 +41,8 @@ def test_lean_is_registered_with_a_block_and_its_lean_ops_sensitive() -> None:
     info = discovery.describe("lean")
     assert info["block"] == "LeanBlock" and info["maturity"] == "beta"
     assert info["sensitive_ops"] == ["check_proof", "lean_version", "prove"] == sorted(g6.lean.__g6_sensitive_ops__)
-    assert info["requires"] == [] and info["ops"] == OPS
+    # The proof checker now reads the completion-certificate format and checker.
+    assert info["requires"] == ["completion_certificate"] and info["ops"] == OPS
     assert info["summary"].endswith(".") and len(info["summary"]) <= 170
     words = ((g6.lean.__doc__ or "") + maturity_reason(LeanBlock)).lower()
     assert "experimental" not in words and "winget" not in words and "poetry" not in words

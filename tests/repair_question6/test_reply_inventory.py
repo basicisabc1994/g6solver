@@ -338,6 +338,8 @@ def test_full_reply_and_report_each_outcome_keep_every_text_leaf(tmp_path, monke
             old.setattr(patch_report, 'render', renderer_68ca0eb.render)
             historical = dict(bound.arguments)
             historical.pop("neighbourhood", None)
+            # The merged Stop review supplies owned question instances to the additive observer.
+            assert not historical.pop("question_instances")
             historical.pop("task", None)  # W5-2: new builder input; the frozen producer has no advisory calls.
             # W5-1: explicitly off above, so no probe_notes go to the frozen producer.
             assert historical.pop("probe_notes", None) is None

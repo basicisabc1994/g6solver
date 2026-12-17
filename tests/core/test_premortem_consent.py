@@ -90,7 +90,7 @@ def test_loop_reply_discloses_the_omitted_premortem(tmp_path, monkeypatch):
     monkeypatch.setattr(loop, '_held', lambda *a: nullcontext())
     monkeypatch.setattr(review_loop, '_asked', lambda *a: {'repo': str(tmp_path), 'task': 'task', 'base': 'base'})
     monkeypatch.setattr(loop, 'advance', lambda *a, **kw: loop.Step(loop.STOP, text='SHARED REVIEW FINISHED'))
-    monkeypatch.setattr(loop, '_load', lambda *a, **_: state)
+    monkeypatch.setattr(loop, '_load', lambda *a, **_: dict(state))
     monkeypatch.setattr(patch_report, 'card', lambda *a: {'justification': False})
     result = review_loop._step(str(tmp_path), 'task', 'session')
     assert result['action'] == 'stop' and result['egress_notice'] == [notice]

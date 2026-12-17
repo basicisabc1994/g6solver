@@ -519,6 +519,7 @@
       "if model_free_probes.enabled(config)",
       "if second",
       "if any((r['stage'] in ('integrity', 'tier_1', 'tier_2') for r in reasons))",
+      "if stop_change",
       "if retained",
       "if any((r['stage'] == 'integrity' for r in reasons))",
       "if isinstance(before, verification_search.ExecutionSnapshot)",

@@ -33,7 +33,7 @@ def test_mcp_loop_route_keeps_the_same_card_bytes(tmp_path, monkeypatch):
     monkeypatch.setattr(completion_loop, "_held", lambda _: nullcontext())
     monkeypatch.setattr(review_loop, "_asked", lambda *a: {"repo": "fixture", "task": "task", "base": "base"})
     monkeypatch.setattr(completion_loop, "advance", lambda *a, **k: completion_loop.Step("stop", text, ending="open"))
-    monkeypatch.setattr(completion_loop, "_load", lambda _, **__: state)
+    monkeypatch.setattr(completion_loop, "_load", lambda _, **__: dict(state))
     result = review_loop._step("fixture", "task", "session")
     assert json.dumps(result["card"]) == json.dumps(expected)
     assert result["report"].splitlines()[1:6] == patch_report.card_lines(expected)
