@@ -321,6 +321,61 @@ def recorded(report: dict | None) -> dict | None:
     return out
 
 
+def _test_selection_error(nodeid: str) -> str:
+    """Closed ASCII grammar: relative path components and optional named pytest nodes.
+
+    Parameter ids use the same literal alphabet. No option, argument file, glob,
+    stream, drive, whitespace or alternate separator can reach pytest, even after ``--``.
+    """
+    component = r"[A-Za-z0-9_][A-Za-z0-9_.-]*"
+    name = r"[A-Za-z_][A-Za-z0-9_]*(?:\[[A-Za-z0-9_.-]+\])?"
+    prefix = "G6_E_INPUT_VALIDATION: A test selection must "
+    if not isinstance(nodeid, str):
+        return prefix + "be text."
+    head, sep, tail = nodeid.partition("::")
+    if (re.fullmatch(rf"{component}(?:/{component})*(?:::{name})*", nodeid) is not None
+            and not any(part.endswith(".") for part in head.split("/"))):
+        if any(re.fullmatch(r"(?:con|prn|aux|nul|com[1-9]|lpt[1-9])", part.partition(".")[0], re.IGNORECASE)
+               for part in head.split("/")):
+            return prefix + "contain no Windows device-name path components."
+        return ""
+    # The grammar above remains the authority. Diagnose a rejected spelling
+    # without normalizing it or consulting the disk, before any writer/runner.
+    if not nodeid:
+        return prefix + "not be empty."
+    if nodeid.startswith("-"):
+        return prefix + "be without a leading '-'."
+    if (head.startswith(("/", "\\")) or re.match(r"[A-Za-z]:", head)
+            or ".." in re.split(r"[/\\]", head)):
+        return prefix + "stay inside the repository."
+    if "\\" in nodeid or any(part.endswith((".", " ")) for part in head.split("/")):
+        return prefix + "use no alias spelling (trailing dot/space, backslash)."
+    if "@" in nodeid:
+        return prefix + "contain no '@'."
+    if any(char in nodeid for char in "*?") or any(char in head for char in "[]"):
+        return prefix + "contain no glob."
+    if any(ord(char) < 32 or ord(char) == 127 for char in nodeid):
+        return prefix + "contain no control characters."
+    if any(char.isspace() for char in nodeid):
+        return prefix + "contain no whitespace."
+    if not nodeid.isascii():
+        return prefix + "use only ASCII characters (no Unicode dashes)."
+    # A stream type's "::" is not a pytest node separator.
+    if ":" in head or "::$" in nodeid or any(":" in part for part in tail.split("::")):
+        return prefix + "contain no stream or single-colon spelling."
+    if re.fullmatch(rf"{component}(?:/{component})*", head) is None:
+        return prefix + ("use nonempty path components starting with a letter, digit or '_', followed only "
+                         "by letters, digits, '_', '.' or '-'.")
+    if sep:
+        for part in tail.split("::"):
+            identifier, bracket, parameter = part.partition("[")
+            if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", identifier) is None:
+                return prefix + "use ASCII identifiers for named nodes."
+            if bracket and re.fullmatch(r"[A-Za-z0-9_.-]+\]", parameter) is None:
+                return prefix + "use nonempty literal parameter ids containing only letters, digits, '_', '.' or '-'."
+    return prefix + "use ASCII identifiers for named nodes."
+
+
 def run_isolated(nodeid: str, repo: Path, timeout: float | None = None) -> bool:
     """One test node of code G6 did not write (the workforce's test bench): ``python -I`` (no PYTHONPATH, user
     site or current directory on the path), the real pytest imported before the repository joins the path, an
@@ -338,9 +393,21 @@ def run_isolated(nodeid: str, repo: Path, timeout: float | None = None) -> bool:
     process with the recorder, so code aimed at the recorder itself is not excluded.
     ``timeout``: a shorter limit than ``TIMEOUT_S`` (a learning round's replay of one probe, R3 review C1)."""
     LAST_RUN.clear()
+    problem = _test_selection_error(nodeid)
+    if problem:
+        LAST_RUN.update(nodeid=nodeid, rc=None, started=False, timed_out=False, tally=None, stdout="", stderr=problem,
+                        refused=problem)
+        return False
     # as the operating system names it, so --rootdir and --confcutdir name the folder the child starts in (macOS reaches
     # every temp folder through a link, /var to /private/var)
     repo = Path(repo).resolve()
+    from g6.workforce import repo_tests
+
+    try:
+        repo_tests.inside(repo, nodeid, "test")
+    except repo_tests.RepoRefused as exc:
+        LAST_RUN.update(nodeid=nodeid, rc=None, started=False, refused=str(exc))
+        return False
     if "::" not in nodeid or not (repo / nodeid.split("::")[0]).exists():
         return False
     limit = TIMEOUT_S if timeout is None else timeout
@@ -360,9 +427,9 @@ def run_isolated(nodeid: str, repo: Path, timeout: float | None = None) -> bool:
             return False
         if confined.backend is not None:
             env["TMPDIR"] = _own_temp(config_dir)
-        cmd = [python, "-I", "-c", _ISOLATED_BOOT, str(repo), str(result), nodeid, "-q", "-p",
+        cmd = [python, "-I", "-c", _ISOLATED_BOOT, str(repo), str(result), "-q", "-p",
                "no:cacheprovider", *no_null_device(config_dir), "--rootdir", str(repo), f"--confcutdir={repo}", "-c",
-               str(config), "--import-mode=prepend"]
+               str(config), "--import-mode=prepend", "--", nodeid]
         try:
             proc = _run_owned(cmd, repo, env, limit, confined)
         except component_process.ExecutionInterrupted as exc:

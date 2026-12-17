@@ -48,7 +48,7 @@ certificate that says, test by test, what the evidence supports.
 - `verify.weakened_tests`: compares test sources before and after a change and names each weakening.
 - `mutation_check.mutants`: small single-change versions of Python code (`<` to `<=`, a return value to `None`).
 - `repo_tests.run`: runs named tests of a repository in place, with git's view compared before and after.
-- `coding_learning.review`: opt-in: replays accepted probes on a closed mission's last patch; a disagreeing probe can
+- `coding_learning.review`: called at a coding mission's close (`at_close`) when a person approved a probe; replays accepted probes on a closed mission's last patch; a disagreeing probe can
   only lower the result.
 - `service.plan`: a mission whose plan you write yourself, instead of the compiled coding standard.
 

@@ -57,7 +57,11 @@ def bind(*, venture: str = DEFAULT_VENTURE, owner: str = service.LOCAL_OWNER, db
     if found is None:
         found = scope.create_venture(venture, budget_aud_month=0, model_cap_usd_month=0, task_cap_usd=0, max_turns=0)
     env = {**os.environ, ENV_DB_DIR: str(root), service.ENV_VENTURE: found["venture_id"], service.ENV_OWNER: owner}
-    return service.bind(env, invoke=invoke)
+    wf = service.bind(env, invoke=invoke)
+    from g6.workforce import coding_learning
+
+    coding_learning.recover(wf)
+    return wf
 
 
 def repository_dir(wf: service.Workforce) -> Path:
@@ -65,18 +69,28 @@ def repository_dir(wf: service.Workforce) -> Path:
     return Path(wf.db_dir) / REPOS / wf.venture_id
 
 
-def allow_execution(wf: service.Workforce, repo: str, approver: Approver, *, reason: str = "allowed") -> dict:
+def allow_execution(wf: service.Workforce, repo: str, approver: Approver, *, reason: str = "allowed",
+                    mission_id: str | None = None, files: dict[str, str] | None = None,
+                    before_record: Callable[[], None] | None = None) -> dict:
     """Show ``approver`` what running repository ``repo``'s code means, at its present revision and content, and record
     its permission (``NotConfirmed`` when it refuses). ``create_coding_mission`` runs nothing of a repository until a
     permission for exactly the revision and content it would run is recorded (audit 010 WF-007); a new commit needs a
-    new one. Returns the repository, revision and content digest allowed."""
-    terms = coding.execution_terms(wf, repo)
+    new one. With ``mission_id`` and ``files``, grant the mission's base HEAD and frozen snapshot plus patch instead.
+    After approval, ``before_record`` runs before recording; if it raises, nothing is recorded and the error
+    propagates. Mission patch grants also pass the runtime's size cap before recording.
+    Returns the repository, revision and content digest allowed."""
+    terms = (coding.execution_terms(wf, repo) if mission_id is None and files is None
+             else coding.execution_terms(wf, repo, mission_id=mission_id, files=files))
     started = datetime.now(UTC)
     who = approver(list(terms["lines"]))
     ended = datetime.now(UTC)
     if not isinstance(who, str) or not who.strip():
         raise NotConfirmed("the approver did not allow G6 to run this repository's code; nothing was recorded")
     identity = f"approver:{who.strip()}"
+    if before_record is not None:
+        before_record()
+    if mission_id is not None and files is not None:
+        wf.runtime.check_submission_size({"files": dict(files)})
     coding.allow_execution(wf, terms, reason=reason, decided_by=identity,
                            principal=principal(identity, channel="approver"), timing=(started, ended))
     return {key: terms[key] for key in ("repository", "revision", "digest")}
@@ -159,8 +173,18 @@ def status(wf: service.Workforce, mission_id: str, detail: str = "summary") -> d
     what it waits for; ``detail="full"`` adds every step, check, receipt and the harness pack."""
     if detail not in ("summary", "full"):
         raise ValueError('detail is "summary" or "full"')
+    from g6.workforce import activation, coding_learning
+    from g6.workforce.missions import MissionStore
+
+    coding_learning.recover(wf, mission_id)
     found = service.status(wf, mission_id, stages=detail == "full")
-    return found if detail == "full" else service.trim(found)
+    shown = found if detail == "full" else service.trim(found)
+    learned = coding_learning.closed(wf, mission_id)  # what the close learned and applied (additive)
+    if learned is not None:
+        shown["learning"] = learned
+    if detail == "full":  # §25's tracked rates for this owner's finished missions, read only (additive)
+        shown["activation"] = activation.report(MissionStore.reader(wf.missions.scope), wf.venture_id)
+    return shown
 
 
 def certificate(wf: service.Workforce, mission_id: str) -> dict:

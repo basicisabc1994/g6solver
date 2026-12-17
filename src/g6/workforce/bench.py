@@ -61,15 +61,18 @@ import importlib.util
 import os
 import re
 import shutil
+import stat
 import sys
+import tempfile
 import threading
 import time
-from pathlib import Path, PurePosixPath
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any
 
 from g6.core import component_process, confine
+from g6.core.git_name import shown_name
 from g6.core.outside import find_program
-from g6.core.storage import state_path
+from g6.core.storage import _DEVICES, state_path
 from g6.workforce import truth
 
 COMPONENT = "workforce"
@@ -97,7 +100,35 @@ _TEST_FILE = re.compile(r"(?:^|/)(?:tests?/|test_[^/]*\.py$|[^/]*_test\.py$|conf
 _RUNNER_CONFIG = frozenset({"pytest.ini", "pyproject.toml", "setup.cfg", "tox.ini"})
 _RUNNER_MODULES = frozenset({"pytest", "_pytest", "pluggy", "py", "sitecustomize", "usercustomize"})
 _PATTERNS = shutil.ignore_patterns(".git", "__pycache__", ".pytest_cache", "*.pyc")
-_IGNORED_PART = frozenset({".git", "__pycache__", ".pytest_cache"})
+
+
+class _IgnoredParts(frozenset):
+    """Keep existing MCP/certificate consumers' intersection checks consistent with Windows lookup."""
+
+    def intersection(self, *others):
+        if os.name == "nt":
+            others = tuple({part.lower() for part in parts} for parts in others)
+        return super().intersection(*others)
+
+
+_IGNORED_PART = _IgnoredParts({".git", "__pycache__", ".pytest_cache"})
+
+
+def _ignored_parts(parts) -> bool:
+    """Windows cache names are case insensitive, just like the paths the runner opens."""
+    return bool(_IGNORED_PART.intersection(parts))
+
+
+def _refuse_committed_caches(source: Path) -> None:
+    """Ignored generated caches are harmless; tracked bytecode cannot be silently dropped from a grant."""
+    from g6.workforce import repo_tests
+
+    if not (source / ".git").exists():
+        return
+    names = repo_tests._git(source, "ls-files", "-z").decode("utf-8", "surrogateescape").split("\0")
+    if any("__pycache__" in (part.lower() for part in name.split("/")) for name in names):
+        raise ValueError("G6_E_WORKFORCE_PROBE_CONTENT_CHANGED: A repository contains a committed bytecode cache; "
+                         "nothing was granted, written or run.")
 
 
 def _linked(path: Path) -> bool:
@@ -338,6 +369,10 @@ def _in_place(params: dict, venture: str | None) -> dict:
     if not isinstance(tests, list) or not tests:
         return _refused(repo_tests.SAID["no_tests"])
     try:
+        for nodeid in tests:
+            problem = truth._test_selection_error(nodeid)
+            if problem:
+                raise ValueError(problem)
         source = _repo(params.get("repo"), venture)
     except ValueError as exc:
         return _refused(str(exc))
@@ -369,18 +404,70 @@ def _refused(why: str, *, isolation: dict | None = None) -> dict:
 
 
 def _inside(relative: str) -> PurePosixPath:
-    """A relative path that stays inside the repository copy."""
-    path = PurePosixPath(str(relative).replace("\\", "/"))
-    if (not str(relative) or not path.parts or path.is_absolute() or ".." in path.parts
-            or re.match(r"[A-Za-z]:", str(relative))):
-        raise ValueError(f"{relative!r} must be a path inside the repository")
+    """Refuse inputs Windows would resolve outside the copy or under a different spelling."""
+    if not isinstance(relative, str):
+        raise ValueError("G6_E_INPUT_VALIDATION: A repository path must be text.")
+    path = PurePosixPath(relative.replace("\\", "/"))
+    _refuse_device_path(path)
+    if (not relative or not path.parts or path.is_absolute() or ".." in path.parts
+            or PureWindowsPath(relative).drive):
+        raise ValueError("G6_E_INPUT_VALIDATION: A path must stay inside the repository copy.")
+    _windows_key(path)
+    if path.as_posix() != relative:
+        raise ValueError("G6_E_WORKFORCE_PROBE_CONTENT_CHANGED: A path has a Windows alias; "
+                         "nothing was written or run.")
     return path
+
+
+def _windows_key(path: PurePosixPath) -> tuple[str, ...]:
+    """Classify dot/space and stream aliases without folding distinct Unicode filenames."""
+    parts = tuple(part.rstrip(". ") for part in path.parts)
+    if any(not key or part != key or ":" in part for part, key in zip(path.parts, parts, strict=True)):
+        raise ValueError("G6_E_WORKFORCE_PROBE_CONTENT_CHANGED: A path has a Windows alias or stream; "
+                         "nothing was written or run.")
+    return parts
+
+
+def _canonical_tree(files) -> list[tuple[str, Any]]:
+    """The one tree ordering: exact POSIX relative spellings, without filesystem normalization."""
+    entries, occupied = [], set()
+    for relative, data in files:
+        # Digests preserve exact POSIX names, even when the execution gates must refuse those names.
+        path = PurePosixPath(relative)
+        if not relative or not path.parts or path.is_absolute() or ".." in path.parts:
+            raise ValueError("G6_E_INPUT_VALIDATION: A tree path must stay inside the repository copy.")
+        name = path.as_posix()
+        if name != relative or name in occupied:
+            raise ValueError("G6_E_WORKFORCE_PROBE_CONTENT_CHANGED: A tree needs distinct POSIX relative paths; "
+                             "nothing was written or run.")
+        occupied.add(name)
+        entries.append((name, data))
+    return sorted(entries, key=lambda item: item[0])
+
+
+def _overlay_tree(baseline, files):
+    """Validate before merging: only an exactly spelled path can replace a baseline file."""
+    captured = dict(_canonical_tree(baseline))
+    captured.update(dict(_canonical_tree(files)))
+    return dict(_canonical_tree(captured.items()))
+
+
+def _replay_tree(source: Path, files) -> dict[str, bytes]:
+    """Capture once: the frozen snapshot plus checked patch, shared by grants and replay."""
+    checked = _files(dict(files), repo=source)
+    return _overlay_tree(
+        ((p.relative_to(source).as_posix(), _ReplaySource(p).read_bytes()) for p in source.rglob("*")
+         if not _ignored_parts(p.parts) and not _literal_path(p).is_dir()),
+        ((name, text.encode("utf-8")) for name, text in checked.items()))
 
 
 def _tests(tests: Any) -> list[str]:
     if not isinstance(tests, list) or not tests:
         raise ValueError("name at least one test to run ('<file>::<test>')")
     for nodeid in tests:
+        problem = truth._test_selection_error(nodeid)
+        if problem:
+            raise ValueError(problem)
         if not isinstance(nodeid, str) or "::" not in nodeid:
             raise ValueError(f"a test is '<file>::<test>', got {nodeid!r}")
         _inside(nodeid.split("::")[0])
@@ -397,18 +484,28 @@ def _is_test_path(relative: str, repo: Path | None = None) -> bool:
 def _files(files: Any, *, repo: Path | None = None) -> dict[str, str]:
     if not isinstance(files, dict):
         raise ValueError("files maps a path inside the repository to its new text")  # noqa: TRY004 - one refusal type
+    # Validate every input lexically before test discovery, repository reads or a partial overlay write.
+    for relative in files:
+        _inside(relative)
     out = {}
-    for relative, text in files.items():
+    for relative, text in _canonical_tree(files.items()):
         path = _inside(relative)
+        if ":" in relative:
+            raise ValueError("G6_E_WORKFORCE_PROBE_CONTENT_CHANGED: A patch may not name a filesystem stream; "
+                             "nothing was written or run.")
         if _is_test_path(path.as_posix(), repo):
-            raise ValueError(f"{relative!r} is a test file: a patch may not edit a test")
+            raise ValueError(f"{shown_name(relative)} is a test file: a patch may not edit a test")
         top = path.parts[0].lower().removesuffix(".py")
         if (path.name.lower() in _RUNNER_CONFIG or path.suffix.lower() == ".pth" or top in _RUNNER_MODULES
                 or top in sys.stdlib_module_names):
-            raise ValueError(f"{relative!r} would configure or replace the runner: a patch may not write it")
+            raise ValueError(f"{shown_name(relative)} would configure or replace the runner: a patch may not write it")
         if not isinstance(text, str):
-            raise ValueError(f"{relative!r}: a file's new content is text")  # noqa: TRY004 - one refusal type
-        out[str(path)] = text
+            raise ValueError(f"{shown_name(relative)}: a file's new content is text")  # noqa: TRY004 - one refusal type
+        out[path.as_posix()] = text
+    if repo is not None:
+        _refuse_committed_caches(repo)
+        _overlay_tree(((p.relative_to(repo).as_posix(), None) for p in repo.rglob("*")
+                       if p.is_file() and not _ignored_parts(p.parts)), out.items())
     return out
 
 
@@ -434,25 +531,32 @@ def _repo(name: Any, venture: str | None) -> Path | None:
     if name == PROBE:
         return None
     if not isinstance(name, str) or not _NAME.match(name):
-        raise ValueError(f"{name!r} is not a repository name (letters, digits, '_', '.', '-')")
+        raise ValueError("a repository name uses letters, digits, '_', '.', '-'")
     if not (isinstance(venture, str) and _NAME.match(venture)):
         raise ValueError("no venture is bound to this call: only the probe runs")
     repos = (_BOUND_ROOTS.get(venture) or workspace_root()) / REPOS / venture
     repos = repos.resolve()
     repo = (repos / name).resolve()
     if repo.parent != repos or not repo.is_dir():
-        raise ValueError(f"no repository {name!r} under the workspace's {REPOS}/")
+        raise ValueError(f"no repository {shown_name(name)} under the workspace's {REPOS}/")
     return repo
+
+
+def _tree_digest(files) -> str:
+    """Hash (POSIX relative path, bytes) pairs in case-sensitive path-string order, on every platform."""
+    digest = hashlib.sha256()
+    for name, data in _canonical_tree(files):
+        digest.update(name.encode("utf-8", "surrogateescape") + b"\0" + data + b"\0")
+    return digest.hexdigest()
 
 
 def _digest(repo: Path | None) -> str:
     """Every file's path and bytes (caches aside), to tell whether the original changed under a run."""
     if repo is None:
         return ""
-    digest = hashlib.sha256()
-    for path in sorted(p for p in repo.rglob("*") if p.is_file() and not _IGNORED_PART.intersection(p.parts)):
-        digest.update(path.relative_to(repo).as_posix().encode("utf-8") + b"\0" + path.read_bytes() + b"\0")
-    return digest.hexdigest()
+    repo = _literal_path(repo)
+    return _tree_digest((path.relative_to(repo).as_posix(), _literal_path(path).read_bytes()) for path in repo.rglob("*")
+                        if path.is_file() and not _ignored_parts(path.parts))
 
 
 def _tests_altered(source: Path | None, copy: Path) -> str:
@@ -461,7 +565,7 @@ def _tests_altered(source: Path | None, copy: Path) -> str:
         return ""
     for path in source.rglob("*"):
         relative = path.relative_to(source).as_posix()
-        if (path.is_file() and _is_test_path(relative, source) and not _IGNORED_PART.intersection(path.parts)
+        if (path.is_file() and _is_test_path(relative, source) and not _ignored_parts(path.parts)
                 and not _through_link(source, path) and (copy / relative).read_bytes() != path.read_bytes()):
             return relative
     return ""
@@ -476,7 +580,7 @@ def _through_link(root: Path, path: Path) -> bool:
 def _test_snapshot(repo: Path) -> dict[str, str]:
     """Freeze scratch test paths/bytes before execution, including additions and deletions."""
     return {p.relative_to(repo).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()
-            for p in repo.rglob("*") if p.is_file() and not _IGNORED_PART.intersection(p.parts)
+            for p in repo.rglob("*") if p.is_file() and not _ignored_parts(p.parts)
             and _is_test_path(p.relative_to(repo).as_posix(), repo)}
 
 
@@ -487,18 +591,138 @@ def _test_files(source: Path | None, copy: Path) -> int:
     so it reports none."""
     if source is None:
         return 0
-    return sum(1 for path in copy.rglob("*") if path.is_file() and not _IGNORED_PART.intersection(path.parts)
+    return sum(1 for path in copy.rglob("*") if path.is_file() and not _ignored_parts(path.parts)
                and _is_test_path(path.relative_to(copy).as_posix(), source))
 
 
 def _write(copy: Path, files: dict[str, str]) -> None:
+    # Check the POSIX paths of the whole overlay before the first write.
+    for relative in files:
+        _inside(relative)
+    _overlay_tree(((p.relative_to(copy).as_posix(), None) for p in copy.rglob("*") if p.is_file()), files.items())
     base = copy.resolve()
-    for relative, text in files.items():
-        target = (copy / relative).resolve()
-        if base not in target.parents:
-            raise ValueError(f"{relative!r} must be a path inside the repository")
+    targets = [(relative, (copy / relative).resolve()) for relative in files]
+    if any(base not in target.parents for _, target in targets):
+        raise ValueError("G6_E_INPUT_VALIDATION: A patch path must stay inside the repository copy.")
+    for relative, target in targets:
+        text = files[relative]
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(text, encoding="utf-8")
+
+
+def _literal_path(path: Path) -> Path:
+    """An absolute filesystem path; Windows must not translate device stems or trailing dots/spaces."""
+    absolute = os.fspath(path.absolute())
+    if os.name != "nt" or absolute.startswith("\\\\?\\"):
+        return Path(absolute)
+    return Path("\\\\?\\UNC\\" + absolute[2:] if absolute.startswith("\\\\") else "\\\\?\\" + absolute)
+
+
+class _ReplaySource(Path):
+    """Let Path.read_bytes consume one ordinary handle only after checking its literal identity."""
+
+    def open(self, *args, **kwargs):
+        stream = None
+        try:
+            _refuse_device_path(self)
+            literal = os.stat(_literal_path(self))
+            if not stat.S_ISREG(literal.st_mode):
+                raise ValueError("The literal source is not a regular file.")
+            stream = super().open(*args, **kwargs)
+            ordinary = os.fstat(stream.fileno())
+            if (not stat.S_ISREG(ordinary.st_mode)
+                    or (literal.st_dev, literal.st_ino) != (ordinary.st_dev, ordinary.st_ino)):
+                raise ValueError("The ordinary source opens a different file.")
+            return stream
+        except (OSError, ValueError) as exc:
+            if stream is not None:
+                stream.close()
+            raise ValueError("G6_E_WORKFORCE_PROBE_CONTENT_CHANGED: The ordinary source could not identify the literal "
+                             "regular file; nothing was granted, written or run.") from exc
+
+
+def _refuse_device_path(path: Path) -> None:
+    """Refuse Windows reserved device stems before any ordinary open on Windows."""
+    if os.name != "nt":
+        return
+    for part in path.parts:
+        stem = part.rstrip(" .").split(".", 1)[0].rstrip(" ").lower()
+        # Windows also reserves the superscript spellings of these device digits.
+        stem = stem.translate(str.maketrans("\u00b9\u00b2\u00b3", "123"))
+        if stem in _DEVICES or re.fullmatch(r"(?:com|lpt)\u00e2[123]", stem):
+            raise ValueError("G6_E_WORKFORCE_PROBE_CONTENT_CHANGED: A device path cannot be granted as a file.")
+
+
+def _probe_tree(files) -> None:
+    """Prove the full captured tree can be materialized and removed before asking for permission."""
+    directory = None
+    try:
+        captured = _canonical_tree(files)
+        for name, _ in captured:
+            _refuse_device_path(PurePosixPath(name.replace("\\", "/")))
+            if ":" in name:
+                raise ValueError("A tree may not name a filesystem stream.")
+        directory = Path(tempfile.mkdtemp(prefix="g6_execution_probe_"))
+        try:
+            _materialize(directory, captured)
+        finally:
+            # Use literal paths for cleanup too. Cleanup failure is a grant refusal, never a warning.
+            shutil.rmtree(_literal_path(directory))
+            if _literal_path(directory).exists():
+                raise OSError("Probe directory still exists after cleanup.")
+    except (OSError, ValueError) as exc:
+        raise ValueError("G6_E_WORKFORCE_PROBE_CONTENT_CHANGED: The full tree could not be created, identified and "
+                         "removed in scratch; nothing was granted or run.") from exc
+
+
+def _materialize(copy: Path, files) -> None:
+    """Write a captured tree exclusively. The filesystem decides aliases; roll back every created entry on failure."""
+    created, directories = [], []
+    try:
+        captured = _canonical_tree(files)
+        for name, _ in captured:
+            _refuse_device_path(PurePosixPath(name.replace("\\", "/")))
+        for name, data in captured:
+            # These characters introduce Windows namespace syntax even with the extended prefix.
+            # They remain ordinary POSIX digest bytes, but cannot be materialized as literal Windows entries.
+            if os.name == "nt" and ("\\" in name or ":" in name):
+                raise ValueError("G6_E_WORKFORCE_PROBE_CONTENT_CHANGED: A path cannot be written literally; "
+                                 "nothing ran.")
+            target = _literal_path(copy / name)
+            missing = []
+            parent = target.parent
+            while not parent.exists():
+                missing.append(parent)
+                parent = parent.parent
+            for parent in reversed(missing):
+                parent.mkdir()
+                directories.append(parent)
+            with open(target, "xb") as stream:
+                created.append(target)
+                # Execution opens copy/name without the literal prefix. Ask the filesystem
+                # whether that ordinary open reaches this exact file, before writing its bytes.
+                written = os.fstat(stream.fileno())
+                with open(copy / name, "rb") as ordinary:
+                    opened = os.fstat(ordinary.fileno())
+                if (written.st_dev, written.st_ino) != (opened.st_dev, opened.st_ino):
+                    raise ValueError("G6_E_WORKFORCE_PROBE_CONTENT_CHANGED: The ordinary path opens a different file.")
+                stream.write(data)
+        # Directory aliases can merge disjoint children without any file create failing.
+        # Compare the filesystem's own names and bytes before allowing execution too.
+        if _digest(copy) != _tree_digest(captured):
+            raise ValueError("G6_E_WORKFORCE_PROBE_CONTENT_CHANGED: The written tree differs from the granted tree.")
+    except (OSError, ValueError) as exc:
+        try:
+            for target in reversed(created):
+                target.unlink()
+            for parent in reversed(directories):
+                parent.rmdir()
+        except OSError:
+            raise ValueError("G6_E_WORKFORCE_PROBE_CONTENT_CHANGED: Exact-tree creation failed and cleanup did not "
+                             "finish; nothing ran.") from None
+        # Do not put the filesystem's raw filename in a client-visible exception.
+        raise ValueError("G6_E_WORKFORCE_PROBE_CONTENT_CHANGED: The filesystem could not create the exact tree; "
+                         "created entries were removed and nothing ran.") from exc
 
 
 __all__ = ["COMPONENT", "ENV_DB_DIR", "IN_PLACE", "IN_PLACE_PARAMS", "OPS", "PROBE", "PROBE_TEST", "REPOS", "missing", "ready",

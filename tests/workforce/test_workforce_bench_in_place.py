@@ -269,7 +269,8 @@ def test_property_the_counts_are_the_generated_suites_truth(root, seed):
 @pytest.mark.parametrize(("params", "why"), [
     ({"tests": []}, "name at least one test"),
     ({"tests": ["../x.py"]}, "inside the repository"),
-    ({"tests": ["-p"]}, "inside the repository"),
+    # LEAD NOTE 2026-12-10 (wlearn-fu2 step 3): ['-p'] is refused by the FU4-2 leading-dash rule first
+    ({"tests": ["-p"]}, "without a leading '-'"),
     ({"tests": ["tests/test_missing.py"]}, "does not exist"),
     ({"roots": ["/abs"]}, "inside the repository"),
     ({"repo": "../calc"}, "repository name"),

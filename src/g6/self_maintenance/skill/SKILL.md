@@ -34,6 +34,10 @@ plans to review: nothing runs, no budget is reserved, nothing is approved. Its b
 - `plan`: the `tickets` (each `id`, `title`, `evidence`, `files`, `tests`, `estimated_tokens`) that `ticket_stages`
   files against the constraint, ranked within the default token budget for `day` and `provider`; a simulation that
   reserves nothing.
+- `cycle`: the maintenance controller's next cycle as a dry run (`dry_run`, true by default), for the same
+  `stages`, `tickets`, `ticket_stages`, `day` and `provider`: the ticket it would select, the `budget` it reads and
+  would reserve, its `pacing` and the `approval` binding a person would decide; `engineer_started` is always false.
+  `dry_run: false` asks for a live cycle, refused with `G6_E_SELF_MAINTENANCE_NEEDS_CONTAINER`.
 
 ## Alone and composed
 
@@ -74,6 +78,8 @@ Composed:
   with the same code and `constraint: "unknown"` when a stage was not independently observed.
 - `plan` answers with `G6_E_SELF_MAINTENANCE_PLAN`: `selected`, `ranked`, `refusals` and the `rationale`;
   `blocked-escalated` when no ticket fits the constraint or the budget.
+- `cycle` answers with `G6_E_SELF_MAINTENANCE_CYCLE` (`qualified-draft` when a ticket is selected), or
+  `blocked-escalated` with `G6_E_SELF_MAINTENANCE_NEEDS_CONTAINER` and its `next_action` for a live cycle.
 - A refusal is `blocked-escalated` with `G6_E_SELF_MAINTENANCE_INPUT` (and why), or `G6_E_INPUT_VALIDATION`.
 
 ## Blind spots
@@ -100,6 +106,12 @@ Which of two measured stages limits the workflow:
 The next ticket for that stage, as a simulation:
 
 ```g6-example op=plan
+{"stages": [{"name": "review", "attempted": 20, "succeeded": 10, "capacity_per_day": 5, "independently_observed": true}, {"name": "coding", "attempted": 20, "succeeded": 19, "capacity_per_day": 20, "independently_observed": true}], "tickets": [{"id": "issue-1", "title": "Fix a user-visible error", "evidence": "failing regression fixture", "files": ["src/g6/code/swe_diagnostics/read.py"], "tests": ["tests/code/test_swe_diagnostics.py"], "estimated_tokens": 6000}], "ticket_stages": {"issue-1": "review"}, "day": "2026-10-29"}
+```
+
+The controller's next cycle for that ticket, as a dry run:
+
+```g6-example op=cycle
 {"stages": [{"name": "review", "attempted": 20, "succeeded": 10, "capacity_per_day": 5, "independently_observed": true}, {"name": "coding", "attempted": 20, "succeeded": 19, "capacity_per_day": 20, "independently_observed": true}], "tickets": [{"id": "issue-1", "title": "Fix a user-visible error", "evidence": "failing regression fixture", "files": ["src/g6/code/swe_diagnostics/read.py"], "tests": ["tests/code/test_swe_diagnostics.py"], "estimated_tokens": 6000}], "ticket_stages": {"issue-1": "review"}, "day": "2026-10-29"}
 ```
 

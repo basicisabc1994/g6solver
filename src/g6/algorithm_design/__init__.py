@@ -15,10 +15,13 @@ ontology and problem index are textbook-derived metadata, cited by book and sect
 ``resources.estimate`` and ``rank_options`` cost a candidate's steps for stated input sizes on a stated device, from
 hard-coded models (an algorithm with none is refused, never guessed). ``invocation.invoke`` is the one path to G6's 22
 fixed kernels: plain data in, an answer out with its witness and how that one answer was checked. ``autonomous`` holds
-the design mission's Python API (a bounded propose, test and repair loop over one file).
+the design mission's Python API (a bounded propose, test and repair loop over one file), and ``step`` its door: the
+calling agent's candidate through one step of that loop, each run confined.
 
 Over MCP, ``g6_invoke("algorithm_design", "primitives" | "ontology" | "search" | "estimate" | "fuse" |
 "list_kernels" | "run_kernel", ...)`` answers the same; nothing it returns approves or runs a change.
+``autonomous_step`` is sensitive (the person allows it in ``G6_MCP_SENSITIVE``): it runs the frozen tests on the
+calling agent's candidate, confined, and installs nothing.
 """
 from g6.algorithm_design.block import AlgorithmDesignBlock, AlgorithmDesignInput
 from g6.algorithm_design.catalog import primitives
@@ -28,7 +31,7 @@ from g6.algorithm_design.search import search_algorithms
 
 __g6_component__ = True
 __g6_block__ = "AlgorithmDesignBlock"
-__g6_sensitive_ops__: tuple[str, ...] = ()
+__g6_sensitive_ops__: tuple[str, ...] = ("autonomous_step",)
 __g6_requires__: tuple[str, ...] = ("coding_agent_gate", "complexity", "harness", "operator", "workforce")
 # Failure-mode codes (g6.core.failure_modes): what it guards against, and what its own use can cause (composition by
 # representation names alone leaves the meaning of each step's output an unchecked assumption).
@@ -56,4 +59,9 @@ __g6_refusals__ = {
     "G6_E_ALGO_LEDGER_CONFLICT": "person",
     "G6_E_ALGO_NO_ENGINEER": "person",
     "G6_E_OPERATOR_APPROVAL_MISMATCH": "person",
+    "G6_E_ALGO_CANDIDATE_PASSED": "none",
+    "G6_E_ALGO_COUNTEREXAMPLE": "input",
+    "G6_E_ALGO_CANDIDATE_REPEATED": "input",
+    "G6_E_ALGO_REPAIR_LIMIT": "person",
+    "G6_E_ISOLATION_UNAVAILABLE": "person",
 }

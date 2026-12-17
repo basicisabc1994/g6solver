@@ -506,6 +506,10 @@ CONSENT_ACTS = {
                              "Surface.rollback: rollback_check again under the workspace's mutex, compared"),
     "g6_mission_create": ("mission.execution: the revision's lines", "lines",
                           "g6.workforce.api.allow_execution; outside this change, its lock not examined here"),
+    "g6_mission_submit": ("mission.submission_execution: the named mission's base HEAD and exact patch-tree lines",
+                          "lines, mission_id",
+                          "mission.submit: _patch_execution again, then g6.workforce.api.allow_execution; "
+                          "its lock not examined here"),
     "g6_mission_confirm": ("mission.asked: the standard's lines and digest", "lines, sha",
                            "mission.confirm: the digest, then g6.workforce.api.confirm; its lock not examined here"),
 }
@@ -562,6 +566,41 @@ def test_each_loop_act_builds_its_dialog_from_its_binding_and_passes_that_bindin
     [built] = _calls(mcp["metaharness_confirm"], "question")
     [confirmed] = [c for c in _calls(mcp["metaharness_confirm"], "confirm")]
     assert ast.unparse(built.args[1]) == "bound" and "bound[" in ast.unparse(confirmed.args[1])
+    # Mission creation binds a clean revision; submission binds the named mission's frozen base plus patch.
+    mission = _functions(SRC / "mcp" / "mission.py")
+    for act, preflight, selected in (("create", "execution", "repo"),
+                                     ("submit", "submission_execution", "mission_id, repo")):
+        tool = f"g6_mission_{act}"
+        assert tool in CONSENT_ACTS, f"{tool} must list its shown, passed and checked binding"
+        handler = mcp[tool]
+        [found] = _calls(handler, preflight)
+        assert ast.unparse(found.func) == f"mission.{preflight}"
+        assert ", ".join(ast.unparse(a) for a in found.args) == selected
+        text = ast.unparse(handler)
+        assert f"found = mission.{preflight}({selected})" in text
+        # LEAD NOTE 2026-12-10 (wlearn-fu2 step 3): ast.unparse parenthesizes the assigned tuple.
+        assert "lines, who = (found.get('lines'" in text
+        [asked] = _calls(handler, "request_consent")
+        assert [ast.unparse(a) for a in asked.args] == ["ctx", "found['question']"]
+        [acted] = _calls(handler, act)
+        assert ast.unparse(acted.func) == f"mission.{act}"
+        passed = {kw.arg: ast.unparse(kw.value) for kw in acted.keywords}
+        assert passed["lines"] == "lines" and passed["who"] == "who"
+        assert "who = consent.answer" in text
+        assert text.index(f"mission.{preflight}(") < text.index("await request_consent(") < text.index(f"mission.{act}(")
+        if act == "submit":
+            assert [ast.unparse(a) for a in acted.args] == ["mission_id", "repo"]
+        else:
+            assert ast.unparse(acted.args[0]) == "found['name']"
+        # Both the dialog and the act take the very same lines, including every execution-term field.
+        preflight_text = ast.unparse(mission[preflight])
+        assert "'lines': terms['lines']" in preflight_text
+        assert "*terms['lines']" in preflight_text
+        assert "'question':" in preflight_text
+        if act == "submit":
+            assert "terms = _patch_execution(wf, repo_tests.checked_repo(repo), mission_id)['terms']" in preflight_text
+        else:
+            assert "terms = coding.execution_terms(wf, name)" in preflight_text
 
 
 def test_each_loop_act_reads_its_binding_again_holding_the_lock_before_it_records_or_runs():
@@ -580,6 +619,40 @@ def test_each_loop_act_reads_its_binding_again_holding_the_lock_before_it_record
     text = ast.unparse(confirm)
     assert "_serialized" in [ast.unparse(d) for d in confirm.decorator_list]
     assert text.index("digest_now != workflow_digest") < text.index("add_vault") < text.index("self.store.confirm(")
+    mission = _functions(SRC / "mcp" / "mission.py")
+    for act, first_run in (("create", "api.create_coding_mission("), ("submit", "review_reply.review(")):
+        assert f"g6_mission_{act}" in CONSENT_ACTS
+        body = ast.unparse(mission[act])
+        [allowed] = _calls(mission[act], "allow_execution")
+        assert ast.unparse(allowed.func) == "api.allow_execution"
+        assert ast.unparse(allowed.args[2]) == "_bound(lines, who)"
+        # LEAD NOTE 2026-12-10 (wlearn-fu2 correction 4): for submit, this textual order is restated as a RUNTIME call
+        # sequence (shown, review, confirm, precondition, grant, run) in tests/core/test_wire_learn_fu2_repair3c4.py::
+        # test_runtime_order_shown_review_confirm_precondition_grant_run. Case (b) needs the review before the grant
+        # at runtime, so the order of the source text no longer stands for it.
+        if act == "create":
+            assert body.index("api.allow_execution(") < body.index(first_run)
+        if act == "submit":
+            assert "patch = _patch_execution(wf, repo_tests.checked_repo(repo), mission_id)" in body
+            assert "terms = patch['terms']" in body
+            assert body.index("_patch_execution(") < body.index("api.allow_execution(")
+            assert ast.unparse(allowed.args[1]) == "patch['repository']"
+            passed = {kw.arg: ast.unparse(kw.value) for kw in allowed.keywords}
+            assert passed["mission_id"] == "mission_id" and passed["files"] == "patch['files']"
+            # A grant found before the dialog must still cover the freshly read terms when no dialog was needed.
+            # LEAD NOTE 2026-12-10 (wlearn-fu2 repair 2, FU2R1-2): the recheck passes mission_id.
+            assert "elif not coding.execution_allowed(wf, terms['repository'], terms['revision'], terms['digest'], mission_id=mission_id):" in body
+            assert body.index("raise ValueError(LINES_CHANGED)") < body.index(first_run)
+    # The workforce API recomputes the terms, compares them through the bound approver, then records them.
+    # As in the inventory, these mission checks make no claim about the workforce lock.
+    assert "return lambda lines: who if list(lines) == shown else None" in ast.unparse(mission["_bound"])
+    allow = _functions(SRC / "workforce" / "api.py")["allow_execution"]
+    body = ast.unparse(allow)
+    terms = _calls(allow, "execution_terms")
+    assert len(terms) == 2 and all(ast.unparse(c.func) == "coding.execution_terms" for c in terms)
+    assert {kw.arg: ast.unparse(kw.value) for kw in terms[1].keywords} == {"mission_id": "mission_id", "files": "files"}
+    assert body.index("coding.execution_terms(") < body.index("who = approver(list(terms['lines']))")
+    assert body.index("raise NotConfirmed(") < body.index("coding.allow_execution(wf, terms,")
 
 
 # Finding 5, undisclosed consent identity: a dialog shows every field its act binds --------------------------------------
