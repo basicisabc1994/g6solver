@@ -139,13 +139,15 @@ def _enrolment() -> dict | None:
     if not (workspace / "store.jsonl").is_file():
         return None
     from g6.core.decoder_limits import json_value
-    from g6.metaharness.api import confirmations_path, versions_path
+    from g6.metaharness.api import confirmations_path
 
     found = dict(workflow="", generation=0, registered=False)
     try:
         confirmed = json_value(confirmations_path(workspace).read_bytes())
-        versions = json_value(versions_path(workspace).read_bytes())
-        found.update(workflow=confirmed["workflow_digest"], generation=max(int(number) for number, _ in versions),
+        # The host writer records legacy pairs and anchored triples. Read only
+        # rows matching the real profile store through its shared reader.
+        versions = _heads()[1]
+        found.update(workflow=confirmed["workflow_digest"], generation=max(row["version"] for row in versions),
                      registered=accepts("H", confirmed["workflow_digest"]))
     except Exception:  # noqa: BLE001 - no confirmation G6 recorded: the workflow is there, and not registered
         found["registered"] = False
