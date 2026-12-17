@@ -30,7 +30,7 @@ def install(server) -> None:
         return
     from g6.metaharness.surface import _blocked, _wire_caller, wire_boundary, wire_tool
     from g6.metaharness.schema import WORKFLOW_INVALID
-    from g6.mcp.cloud_consent import MiddlewareFailure
+    from g6.mcp.cloud_consent import MiddlewareFailure, _is_consent_failure
     from fastmcp.server.middleware import Middleware
     from fastmcp.tools.tool import ToolResult
     from fastmcp.exceptions import ToolError
@@ -76,8 +76,10 @@ def install(server) -> None:
                 # Preserve the framework's input validation path. Consent tags
                 # its own validation-shaped failures; setup never validates tool
                 # arguments. All other recoverable failures get a safe envelope.
-                if downstream and not isinstance(exc, MiddlewareFailure) and (
-                        isinstance(exc, ValidationError) or (
+                # A foreign use of the exported class follows the framework's
+                # error path. Only ConsentEgress can mint the exemption marker.
+                if downstream and not _is_consent_failure(exc) and (
+                        isinstance(exc, (MiddlewareFailure, ValidationError)) or (
                             isinstance(exc, ToolError) and isinstance(exc.__cause__, ValidationError))):
                     if supported:
                         session._g6_output_schemas.pop(key, None)

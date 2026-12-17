@@ -370,3 +370,60 @@ def test_k_host_configuration_path_cannot_inherit_named_repository_scope(tmp_pat
         async with Client(server, client_info=Implementation(name='codex', version='test')) as client:
             return str(await client.call_tool('local_review', {'repo': str(tmp_path), 'task': 'task'}))
     assert 'PLANTED_UNSHARED_HOST_CONFIGURATION' not in asyncio.run(run())
+
+
+@pytest.mark.parametrize('location', ['before-consent', 'after-consent'])
+@pytest.mark.parametrize('subclass', [False, True])
+def test_foreign_middleware_failure_keeps_framework_error(location, subclass):
+    from fastmcp import Client
+    from fastmcp.server.middleware import Middleware
+    from g6.mcp import build_server, cloud_consent
+    server = build_server()
+    reached = []
+
+    class ForeignFailure(cloud_consent.MiddlewareFailure):
+        pass
+
+    class ForeignMiddleware(Middleware):
+        async def on_call_tool(self, context, call_next):
+            reached.append(True)
+            failure_type = ForeignFailure if subclass else cloud_consent.MiddlewareFailure
+            error = failure_type('synthetic diagnostic that must be withheld')
+            error._g6_consent_failure = True
+            raise error
+
+    index = next(i for i, item in enumerate(server.middleware) if type(item).__name__ == 'ConsentEgress')
+    server.middleware.insert(index + (location == 'after-consent'), ForeignMiddleware())
+
+    async def request():
+        async with Client(server, client_info=Implementation(name='codex', version='test')) as client:
+            return await client.call_tool('g6_find', {'query': {'wrong': [[]]}}, raise_on_error=False)
+
+    result = asyncio.run(request())
+    assert reached
+    assert result.is_error, 'a foreign failure pre-empted framework argument validation'
+    assert 'synthetic diagnostic' not in str(result)
+
+
+def test_internal_consent_validation_failure_remains_measured(monkeypatch):
+    from fastmcp import Client
+    from g6.mcp import build_server, cloud_consent
+    from pydantic import TypeAdapter
+
+    reached = []
+
+    async def failed_roots(session):
+        reached.append(True)
+        TypeAdapter(int).validate_python({'synthetic': []})
+
+    monkeypatch.setattr(cloud_consent, 'client_roots', failed_roots)
+
+    async def request():
+        async with Client(build_server(), client_info=Implementation(name='codex', version='test')) as client:
+            return await client.call_tool('g6_help', {}, raise_on_error=False)
+
+    result = asyncio.run(request())
+    assert reached
+    assert not result.is_error
+    assert result.structured_content['code'] == 'G6_E_META_WORKFLOW_INVALID'
+    assert 'synthetic' not in str(result)
