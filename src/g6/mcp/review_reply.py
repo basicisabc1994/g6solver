@@ -51,7 +51,7 @@ def review(repo: str | os.PathLike, **kwargs: Any) -> dict:
     from g6.harness import session_frame
 
     try:
-        with session_frame.reviewing("mcp"):
+        with session_frame.reviewing("mcp", repo=repo, base=kwargs.get("base", "HEAD"), task=kwargs.get("task")):
             return review_patch(repo, **kwargs)
     except component_process.ExecutionInterrupted as exc:
         if exc.stopped:
@@ -194,6 +194,7 @@ def compact(reply: dict, job_id: str, saved: str | None) -> dict:
         shown = {
             "assessment": {"report": report, "outcome": assessment.get("outcome"),
                            **({"card": assessment["card"]} if "card" in assessment else {}),
+                           **({"mode_route": assessment["mode_route"]} if "mode_route" in assessment else {}),
                            "reasons": [*integrity, *short(others, "assessment.reasons")],
                            "next_actions": short([*actions[:items - 1], *references, *actions[items - 1:]]
                                if references else actions,

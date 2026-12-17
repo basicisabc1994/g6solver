@@ -1,0 +1,178 @@
+Adversarial review 2: claude/050-w2b-p2, ced9e8cc..dce5aecd
+
+1. Verdict
+
+Request changes for two MCP surface gaps. Both also fail at ced9e8cc; neither is
+introduced by repair 1. Repair 1's record-before-act checks and post-decode /
+post-validation deadline checks hold in the exercised, well-formed writer cases.
+Three additional reproduced fault-model limits are listed separately below.
+
+Fresh reviewer suite: dce5aecd: 7 failed, 31 passed; ced9e8cc: 18 failed,
+20 passed. Seven failing nodes on the reviewed revision represent five issues
+(three clock parameters are one issue). No collection/setup errors in these runs.
+
+Rerun from the worktree:
+  python tests/_review_w2bp2r2/run_review.py dce5aecd
+  python tests/_review_w2bp2r2/run_review.py ced9e8cc
+Pass a pytest node after REV to isolate it. Every node below is prefixed with
+tests/_review_w2bp2r2/test_adversarial.py:: .
+
+Production is imported from git archive of the resolved commit, under this review
+folder. The fixture checks the imported router's location. All generated snapshots,
+logs, state and temporary files remain inside tests/_review_w2bp2r2/.
+
+The MCP job entry (g6.mcp.review_reply.review), real Frame, real control adapters,
+real policy reader/validator, real _reply and real compact adapter run. Only the
+evaluator body and event persistence are scripted. The persistence stand-in checks
+every event against the archived production schema. There is no claim of real
+ledger durability, JSON-RPC transport coverage, or repository-check execution.
+No model, network, codex/claude program or git commit was used.
+
+Final reviewer logs:
+  result-dce5aecdd0a7-runtime-dce5aecd-6d743f51.txt
+  result-ced9e8cca162-runtime-ced9e8cc-1e667c5a.txt
+
+2. Findings and reproduced limits
+
+F1. MCP review entry never supplies the cell needed to consult a mounted policy.
+Classification: must-close, P2, pre-existing.
+Node: test_mcp_review_entry_uses_mounted_policy_for_measured_cell
+Failure: test_adversarial.py:246, assert route(reply) == expected
+Observed: "MCP ignored mounted policy: None". Recorded attempts include competence,
+mode and review_invoked, but neither signal_calibration nor routing_policy.
+Cause: src/g6/harness/session_frame.py:317 calls frame.open_review(trigger,
+checkpoint) without cell_inputs. Its _control branch at :83 writes the absence
+identity and returns before trained_route.select. src/g6/mcp/review_reply.py:54
+uses that context for the MCP job. A correctly mounted, current policy for the
+fixture's measured cell therefore has no effect and the full reply has no route.
+ced9e8cc: FAIL, same missing mode_route and event attempts.
+
+F2. Default MCP compaction discards the route produced by _reply.
+Classification: must-close, P2, pre-existing.
+Node: test_default_mcp_reply_retains_route_from_real_reply_producer
+Failure: test_adversarial.py:254, assert route(compact) == expected
+Observed: "MCP compaction discarded mode_route={'router': 'trained', 'mode':
+'slow', 'reason': 'measured_cost', ...}"; compact assessment has no mode_route.
+Cause: src/g6/mcp/review_reply.py:186-193 rebuilds the assessment from selected
+fields, omitting mode_route. _reply adds it at src/g6/harness/patch_review.py:2468.
+The test first establishes a real trained route and real _reply in an active
+Stop review, then sends that exact result through the MCP compact adapter. This
+is distinct from F1: even a correctly produced route is lost at this adapter.
+Full-detail polling can retain the field; the default compact result cannot.
+ced9e8cc: FAIL, same loss.
+
+L1. A backwards/nonfinite injected clock can still admit a trained policy.
+Classification: limit, pre-existing; not a demonstrated failure of the default
+time.monotonic clock, whose normal contract excludes backwards readings.
+Nodes: test_backwards_clock_never_trains[before_start]
+       test_backwards_clock_never_trains[negative_infinity]
+       test_backwards_clock_never_trains[between_checks]
+Failure: test_adversarial.py:193, assert scope.mode == "fast" and
+route(reply)["router"] == "cold_rule"
+Observed: all three choose slow/trained/measured_cost. Clock traces are
+(10,9,9,9), (10,-inf,-inf,-inf), and (10,10.5,10.25,10.75).
+Cause: src/g6/harness/trained_route.py:70, :79, :82 only compare elapsed time's
+upper bound. They do not require finite, nonnegative, nondecreasing readings.
+In particular negative infinity passes despite :70's nonfinite-clock comment.
+ced9e8cc: FAIL for all three parameters.
+
+L2. The one-second deadline rejects late results but cannot interrupt a read.
+Classification: limit, pre-existing; no trained route is used after this stall.
+Node: test_blocked_policy_read_returns_by_deadline
+Failure: test_adversarial.py:381, assert returned_in_time
+Observed: the review does not return within 1.25 seconds after entering its read.
+Only releasing the synthetic filesystem stall lets it return cold/fast/unreadable.
+Cause: src/g6/harness/trained_route.py:69 calls stream.read synchronously; :70
+checks time only after it returns. The test always releases and joins its worker.
+The same general execution-bound limitation applies to synchronous decode and
+validation; the deadline checks establish admission of results, not cancellation.
+ced9e8cc: FAIL, same behavior.
+
+L3. A malformed None routing-policy acknowledgement loses fallback attribution.
+Classification: limit, injected violation of typed_writer's WriteResult contract;
+no production writer path returning None has been established. No trained route
+survives this case on the reviewed revision.
+Node: test_prerequisite_failure_cannot_train[none-routing_policy-not_recorded]
+Failure: test_adversarial.py:97 (called at :130), assert scope.mode == "fast"
+Observed: ('slow', None), rather than cold/fast/not_recorded.
+Cause: src/g6/harness/trained_route.py:177 dereferences recorded.status without
+guarding a malformed result. Review catches the resulting exception at
+src/g6/harness/session_frame.py:385, leaving its bounded slow default and no route.
+ced9e8cc: FAIL too, but the old implementation ignores the acknowledgement and
+actually reports trained/measured_cost. Repair 1 makes this safer, while losing
+the promised reason under this out-of-contract fault.
+
+3. Answers to (a)-(d)
+
+(a) Record then act: passing new tests cover raising writes, missing/off results,
+storage followed by an acknowledgement error, success then failure then success,
+simulated stored duplicate acknowledgements, failed mode_selected writes, and
+nested MCP review reuse. With valid WriteResult responses, no trained selection
+was reproduced with only one prerequisite stored. Failed mode writes leave the
+bounded slow review and no review_invoked. Every stored invocation references a
+mode event earlier in the sequence. Nested review opening adds no second routing
+or invocation sequence. None acknowledgements have the attribution limit L3.
+The real writer's disk append/retry durability is not established by this sink.
+
+(b) Deadline: forced decode and validation completion at 2 seconds fall back with
+deadline and write no admission/policy event. These tests fail at ced9e8cc and
+pass at dce5aecd. Zero and negative MAX_SECONDS with a stationary finite clock
+route cold. Deep nesting and an 800,003-byte array route cold. No case reported
+deadline while using a trained route. Backwards clocks and blocked reads have
+limits L1 and L2. A late initial byte read reports unreadable, consistent with
+the existing test_w2b_part2 expectations; only late decode/validation report
+deadline in the repaired code.
+
+(c) Reasons: the new AST/doc check passes and finds the same 12 reachable reply
+reasons as the contract: measured_cost, off, missing, unreadable, invalid,
+deadline, not_admitted, stale, novel_cell, not_in_policy, no_eligible_variant,
+not_recorded. The reader's internal success marker read is consumed by _judge
+and is not a reply reason. There is no mode_route schema in typed_schema:
+it validates ledger events, including the different mode_selected.choice_reason
+enum (risk, novelty, contradiction, measured_cost, fallback). A separate passing
+diagnostic pins that distinction. Consequently exact three-way agreement cannot
+be claimed: code/doc reply reasons agree, but no closed reply-reason schema is
+provided by the named module. This is not reported as an invented typed-event
+validation defect. All events emitted to the test sink validate successfully.
+
+(d) Review 1 regressions: no source and learned-router off cause no policy read,
+mode-policy admission lookup or policy/calibration write. These modes still have
+the ordinary competence/mode observations. Novel cells keep cold/slow even when
+the policy requests fast. Trained fast/slow use exactly FAST_REVIEW/SLOW_REVIEW;
+evidence-stage and integrity-stage outcomes/reasons and separate merge approval
+survive unchanged. The tests preserve a supplied protected-change reason, rather
+than claiming to have run OS/file protection. No cap increase or evidence waiver
+was reproduced. MCP-specific gaps are F1/F2.
+
+Regression evidence, not reviewer output:
+  python tests/_review_w2bp2r2/run_review.py dce5aecd
+    tests/_review_w2bp2r1/test_consumer.py
+    tests/_review_w2bp2r1/test_helper_baseline.py -q --tb=short
+  Result: 28 passed (result-dce5aecdd0a7-runtime-dce5aecd-52b58033.txt).
+
+  python tests/_review_w2bp2r2/run_review.py dce5aecd
+    -p tests._review_w2bp2r2.conftest tests/harness/test_w2b_p2_repair1.py
+    -q --tb=short
+  Result: 9 passed (result-dce5aecdd0a7-runtime-dce5aecd-fa3c8f5e.txt).
+
+4. Unreproduced suspicions / unestablished scope
+
+No reproduced disk-level partial append/retry defect. The new sink tests cannot
+establish filesystem atomicity/durability or interruption recovery. No production
+path returning None from append_typed was found. No production backwards clock
+was observed. No trained route after a reported deadline was reproduced. Real
+repository execution, protection enforcement and JSON-RPC transport were not run.
+The two specified lane-base Stop/Ask failures were not run or reported.
+
+5. Tests the sandbox stopped
+
+None in the final suites. Custom temporary fixtures kept the tests inside the
+review folder without changing production storage or ACL checks. An initial
+reviewer-harness error used the huge array as a pytest parameter id and exceeded
+Windows' environment-variable length limit; short explicit ids corrected that,
+and the same array test subsequently passed. This was not a production finding
+or an unresolved sandbox stop.
+
+Only tests/_review_w2bp2r2/ was edited. Ruff on its three Python files passes.
+The review directory is ignored by the repository's existing ignore rules; files
+are present on disk and deliberately uncommitted.

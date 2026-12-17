@@ -274,6 +274,16 @@ and before any check runs. `G6_MODE_ROUTER=off` or `G6_METACOGNITION=off` record
 bounded slow fallback. A slow re-evaluation inside an open review gets the same `Review` and the same meter
 (`control.escalation_budget`); no second allowance starts.
 
+Review decision windows start from history captured before initialization, for
+direct callers as well as frame callers. An earlier decision remains past work
+even when its review never linked it; a decision appended during initialization
+still belongs to the current window only when its invocation matches.
+
+Slow or committed snapshots count with `complete=True` or `complete=False`.
+Only missing `requests` or `max_seconds`, or non-bool `complete`, makes the
+whole record `G6_E_WORKFLOW_RECORD_UNREADABLE`. Counters and ceilings with
+invalid types or negative values are unreadable.
+
 `patch_review._reply` calls `control.review_observed` after the outcome and the report are fixed. Where a claim was
 given, or at a Stop where the agent said something as it stopped, the assessment gains two additive fields:
 `process` (the overclaim reading and the confidence reading) and `reasons_advisory` (at most
@@ -399,6 +409,33 @@ pre-answer checkpoint is a fresh tree reading when asking, and the post-answer c
 the first review after the answer. The asking Stop's own `resumed` binding is never used as the post-answer reading. An
 answer is inert bytes kept under their own digest: it is never a person's confirmation, never an expectation the
 review enforces, and nothing reaches the question store or a learning store from it. No path here opens a dialog.
+
+### The trained route (`g6.harness.trained_route`, part 2)
+
+A review's mode can come from a frozen routing policy in place of the cold rule. A host mounts the policy file in
+Python (`trained_route.source`); none is shipped or mounted by any setting, tool or file, so by default the cold rule
+routes every review and nothing is read. `G6_LEARNED_ROUTER=off` reads nothing. The file is read once a review, at most
+1 MiB within one second, as strict JSON with every key exact (`version` 1, `objective`, `schema_sha256`,
+`candidate_sha256`, `family`, `dataset_sha256`, `policy_version`, `trials`, and per feature cell its variants, each a
+`variant_sha256`, a mode, an `eligible` flag and a frozen cost).
+
+The policy routes a review only when all of these hold: the host's `mode_policy` admission passes for the session's
+model family and names the SHA-256 of this policy's bytes and its dataset (recorded as `signal_calibration` first); the
+policy's feature schema, candidate identity and family are this review's; the cell's competence is measured (a novel
+cell keeps the cold rule, which routes it slow); and the policy holds an eligible variant for the cell. Then the review
+takes the cheapest eligible variant; equal costs take fast, then the lower variant digest. `routing_policy` is written
+(`used`; `rejected` when not admitted or stale; `admitted` when admitted but not applicable), then `mode_selected` with
+`router_kind: trained`, the policy's digest and `choice_reason: measured_cost`, before `review_invoked`. In every other
+case the cold rule's `mode_selected` is written as before. Record, then act: the trained route takes effect only after
+BOTH writes return a successful stored result. A `signal_calibration` write that fails or is refused means
+`not_admitted`; a `routing_policy` write that fails or is refused means `not_recorded`; either way the cold rule routes.
+The deadline is checked again after decoding and after validation; late work never routes (`deadline`). With a policy
+mounted, the reply's assessment gains `mode_route`: the router (`trained` or `cold_rule`), the mode, and why
+(`measured_cost`, `off`, `missing`, `unreadable`, `invalid`, `deadline`, `not_admitted`, `stale`, `novel_cell`,
+`not_in_policy`, `no_eligible_variant`, `not_recorded`).
+
+The mode only chooses the review's existing fast or slow allowance: no check is waived and no cap is raised. Nothing
+is fitted here, no model is called, and a used policy is no evidence that its route was right for this change.
 
 ### Stated limits of W2b
 

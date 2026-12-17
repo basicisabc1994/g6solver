@@ -186,6 +186,7 @@ import stat
 import time
 import tokenize
 import uuid
+from contextvars import ContextVar
 from collections.abc import Collection, Sequence
 from dataclasses import replace
 from pathlib import Path, PurePosixPath
@@ -214,6 +215,9 @@ SUPPORTED, DEFECT = "supported_within_scope", "defect_detected"
 INTEGRITY, INSUFFICIENT = "test_integrity_compromised", "insufficient_evidence"
 PASSED_ON_CHECKS, FAILED, NOT_ESTABLISHED = "passed_on_stated_checks", "failed", "not_established"
 CODE = "G6_E_PATCH_REVIEW"
+# Advisory inputs belong to this reply call, without extending its replayed signature.
+_QUESTION_INSTANCES = ContextVar("g6_reply_question_instances", default=())
+_SELECTION_AUDIT = ContextVar("g6_reply_selection_audit", default=None)
 #: A stated check's verdict in a replay of its test file on the patch, in a copy, whose per-test results the replay did
 #: not keep (its tests did not match the base commit's): it ran, and nothing says how; the issuer reads it as unknown.
 NOT_READ = "not_read"
@@ -2063,19 +2067,25 @@ def _assess(root, change, stated, ids, stated_ids, norm, before, artifact, task,
     skipped.extend({**entry, "check": _one_line(entry["check"]), "reason": _one_line(entry["reason"])}
                    for entry in neighbourhood["skipped"])
     environment_run = first or next((out for out in selected_runs.values() if out.get("verdict") != "not_run"), second)
-    reply = _reply(change, evaluated, reasons, unknowns, runs, skipped, receipts, environment_run, gate, merge_reasons,
-                  artifact, claim, sources, started, follow_ups, listed, assumed, search=search, defects=defects, task=task,
-                  first_action=(MISSING_IMPORT_ASK.format(name=missing[0]) if missing else
-                                SELF_CHECKED_ASK.format(ids=self_checked) if self_checked else ""),
-                  prepared=prepared, adequacy=adequacy, config=config,
-                  counts={"template_instances": len(instances), "proposed_checks": len(proposed),
-                          "model_calls": (proposals.calls if proposals else 0) + candidate_calls}, roots=roots,
-                  stopped=stopped, proposer=proposals, neighbourhood=neighbourhood, selection_audit=selection_audit,
-                  probe_notes=model_free_probes.notes(mf) if mf is not None else None,
-                  issuer_inputs={"check_sha": check_sha, "written": lambda check: written.get(check, True),
-                                 "again": again, "observed": observed,
-                                 **({"investigation": investigation} if investigation else {})},
-                  confirmed=(confirmed, enforced) if confirmed is not None else None, question_instances=instances)
+    question_token = _QUESTION_INSTANCES.set(tuple(instances))
+    selection_token = _SELECTION_AUDIT.set(selection_audit)
+    try:
+        reply = _reply(change, evaluated, reasons, unknowns, runs, skipped, receipts, environment_run, gate, merge_reasons,
+                      artifact, claim, sources, started, follow_ups, listed, assumed, search=search, defects=defects, task=task,
+                      first_action=(MISSING_IMPORT_ASK.format(name=missing[0]) if missing else
+                                    SELF_CHECKED_ASK.format(ids=self_checked) if self_checked else ""),
+                      prepared=prepared, adequacy=adequacy, config=config,
+                      counts={"template_instances": len(instances), "proposed_checks": len(proposed),
+                              "model_calls": (proposals.calls if proposals else 0) + candidate_calls}, roots=roots,
+                      stopped=stopped, proposer=proposals, neighbourhood=neighbourhood,
+                      probe_notes=model_free_probes.notes(mf) if mf is not None else None,
+                      issuer_inputs={"check_sha": check_sha, "written": lambda check: written.get(check, True),
+                                     "again": again, "observed": observed,
+                                     **({"investigation": investigation} if investigation else {})},
+                      confirmed=(confirmed, enforced) if confirmed is not None else None)
+    finally:
+        _SELECTION_AUDIT.reset(selection_token)
+        _QUESTION_INSTANCES.reset(question_token)
     if any(one.explanations for one in proposed):
         from g6.harness import discriminate, verification_search
 
@@ -2472,15 +2482,15 @@ def _report_evidence(runs: list[dict], gate: dict, *, g6_observed: bool = False)
 def _reply(change, evaluated, reasons, unknowns, runs, skipped, receipts, ran, gate, merge_reasons, artifact, claim,
            sources, started, follow_ups=(), listed=(), assumed=(), search=None, defects=(), prepared=None,
            adequacy=None, config=None, counts=None, roots=(), stopped=(), proposer=None, first_action="",
-           issuer_inputs=None, confirmed=None, neighbourhood=None, probe_notes=None, task="",
-           selection_audit=None, question_instances=()) -> dict:
+           issuer_inputs=None, confirmed=None, neighbourhood=None, probe_notes=None, task="") -> dict:
     """The reply. ``first_action``: the next action that stands first for an insufficient-evidence outcome in place of
     the general one (the launch review's I6: a module the patch imports that is not installed here).
-    ``selection_audit``: the selection audit's lines, each with its kind, for ``assessment.scope.selection_audit``
-    (0.5.0); when not given, the field is left out and the report reads the reply as one written before the field.
+    The call-scoped selection audit supplies lines with their kinds for ``assessment.scope.selection_audit``
+    (0.5.0); when absent, the field is left out, as for replies written before the field.
     ``issuer_inputs``: each stated check's SHA-256 and whether the patch wrote it, every other run that observed a
     stated check on the patch and the run again, for ``assessment.requirement_evidence``
     (``g6.harness.requirement_evidence``), the issuer's statement for each requirement beside the review's own reading."""
+    selection_audit = _SELECTION_AUDIT.get()
     # Keep the historical positional arguments and no-investigation inputs exact. The optional
     # review-only context travels beside issuer inputs, and is removed before issuance.
     issuer_inputs = dict(issuer_inputs) if issuer_inputs is not None else None
@@ -2636,8 +2646,17 @@ def _reply(change, evaluated, reasons, unknowns, runs, skipped, receipts, ran, g
     # words were read, after the report and the outcome are fixed. They decide nothing.
     from g6.harness import control
 
-    assessment.update(control.review_observed(assessment, claim, artifact, question_instances=question_instances))
-    card = warning_card(CODE, summary, next_actions[0])
+    assessment.update(control.review_observed(assessment, claim, artifact, question_instances=_QUESTION_INSTANCES.get()))
+    # W2b part 2: the consulted route, also exposed for missing features or an unrecorded cold decision.
+    from g6.harness import session_frame, trained_route
+
+    assessment.update(trained_route.reply_fields())
+    active_review = session_frame._REVIEW.get()
+    route_warning = (" G6 could not establish one fresh mode record for this review; "
+                     "any unproven mode acknowledgement was ignored."
+                     if assessment.get("mode_route")
+                     and getattr(active_review, "mode_result", None) is None else "")
+    card = warning_card(CODE, summary + route_warning, next_actions[0])
     library_block = "library_defect_detected" in codes
     return {**envelope_fields(reliability_label="blocked-escalated" if library_block else "qualified-draft",
                               warning_card=card, evidence=evidence,

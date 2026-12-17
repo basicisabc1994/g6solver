@@ -1,0 +1,215 @@
+1. VERDICT
+
+Changes requested: three reproduced must-close gaps in the stated rulings.
+F1 and F3 are inherited at both requested baselines. F2 is a regression in
+af4c2b6c..a5d3c69f. No production edits or repairs were made.
+
+Reviewer-written evidence at a5d3c69f: 102 nodes, 60 passed, 42 failed.
+The adversarial file alone has 42 failures at a5d3c69f, versus 38 failures
+and 4 passes at each of af4c2b6c and 41249369. Logs: head-own.txt,
+base-own.txt, initial-own.txt. All failures reach behavioral assertions.
+
+The runner archives the named revision's production, copies the review
+Python support files, isolates homes and temporary files under this folder,
+and runs explicitly named files. Every node, including its fixtures, has
+a 90-second process watchdog. No network, model call, provider executable,
+or git commit is permitted. The outer run has a 1200-second timeout.
+
+2. FINDINGS
+
+F1 [must-close] The uniqueness window is a single mode write, not the review
+invocation. Earlier decisions in that invocation, and decisions arriving
+after read-back but before the invocation link, are accepted as unambiguous.
+
+Representative nodes:
+tests/_review_w2bp2fu2r3/test_adversarial.py::test_decision_before_final_write_snapshot_is_still_in_this_invocation[entry-slow-trained-mcp]
+tests/_review_w2bp2fu2r3/test_adversarial.py::test_decision_before_final_write_snapshot_is_still_in_this_invocation[entry-slow-no-cell-mcp]
+tests/_review_w2bp2fu2r3/test_adversarial.py::test_second_decision_before_invocation_link_is_not_accepted[slow-trained-mcp]
+
+Failure lines: test_adversarial.py:69 and :187, respectively, both assert
+that no review_invoked was written. Instead the diagnostic reports:
+  ('two fresh decisions in this invocation were linked',
+   {'mode': 'fast', 'reason': 'measured_cost', 'router': 'trained', ...})
+or:
+  ('second decision was present before the invocation link',
+   {'mode': 'fast', 'reason': 'measured_cost', 'router': 'trained', ...})
+The unavailable-cell cases likewise get review_invoked despite two fresh
+mode_selected events. Their route stays slow/invalid without the ignored-ack
+warning; the ordinary/trained cases keep FAST_REVIEW rather than failing safe.
+
+Causes at a5d3c69f:
+- src/g6/harness/trained_route.py:348 and :364 snapshot immediately before
+  the final mode write, after competence and prerequisite recording.
+- src/g6/harness/trained_route.py:207 and :256 explicitly exclude all ids
+  already in those local snapshots, even when they were written by this
+  invocation earlier in this same call.
+- src/g6/harness/session_frame.py:465 accepts the saved acknowledgement
+  without rechecking after the opening budget snapshot, then :467 links it.
+
+The early probe injects a fresh mode during the completed competence write;
+the normal router subsequently writes the second mode. The late probe
+injects the second mode during the first budget snapshot, before the link.
+All decisions use production append_typed and ProjectRecord; the reader is
+not stubbed. Both modes have matching task, run, session, invocation, phase
+and competence links. The late trained probe also preserves the same policy
+binding and router kind. Both equal and opposite modes reproduce the gap.
+
+36 nodes fail: 24 early and 12 late, covering Python/MCP, cold/trained/no-cell,
+and same/opposite modes; early probes cover entry-less and explicit entries.
+af4c2b6c: FAIL all 36. 41249369: FAIL all 36. Inherited; not a stated limit.
+
+F2 [must-close] Concurrent legacy-envelope reviews count each other's fresh
+decision, regressing the supported optional-attribution behavior.
+
+Node:
+tests/_review_w2bp2fu2r3/test_adversarial.py::test_concurrent_legacy_reviews_do_not_count_each_others_decision[cold-mcp]
+Also reproduces for Python and for trained routes (4 nodes).
+
+Failure: test_adversarial.py:122:
+  assert all(scope.mode_result is not None and scope.invoked is not None ...)
+  AssertionError: ('another review was counted as a second decision',
+                   [{'mode': 'slow', 'reason': 'not_recorded',
+                     'router': 'cold_rule'}, None])
+For trained reviews, one reply loses its trained route and invocation link.
+For cold reviews, one incorrectly gets the slow allowance instead of fast.
+
+Cause: src/g6/harness/trained_route.py:194-195 maps an absent invocation field
+to the entry-less boundary's original None. The ambiguity predicates at :210
+and :260 therefore match the other legacy review as well. The internal unique
+review ids do not isolate that count when the sink omits the optional field.
+
+This deliberately uses the exact legacy sink from r2 that repair3c2's
+test_past_record_still_routes_a_later_entryless_review declares supported.
+A lock preserves unique sequences; a barrier after each completed mode write
+forces overlap. There are two distinct competence records, one decision per
+review, with no invocation fields in the stored envelopes. It is consumer
+compatibility evidence using a memory sink, not a disk-durability claim.
+The repair3c2 concurrent test instead uses the r4 sink, which preserves the
+internal invocation id; it does not test concurrency with its legacy sink.
+
+af4c2b6c: PASS all 4. 41249369: PASS all 4. New regression; not a stated limit.
+
+F3 [must-close] A new invocation in an inherited context takes the enclosing
+review's route, allowance and link, without making its own decision.
+
+Node:
+tests/_review_w2bp2fu2r3/test_adversarial.py::test_new_entry_in_inherited_context_gets_its_own_route[mcp]
+The Python variant also fails (2 nodes).
+
+Failure: test_adversarial.py:148:
+  assert child_scope.boundary.invocation_id == entries[1].data['invocation_id']
+  AssertionError: ('new invocation reused the enclosing review and its fast route',
+                   {'mode': 'fast', 'reason': 'measured_cost',
+                    'router': 'trained', ...})
+The event store proves that the child has a different entry invocation id.
+Its active review still carries the parent's invocation and FAST_REVIEW.
+The mounted, admitted policy for the child has been changed to slow, but
+the child never reads it or writes its own decision/link.
+
+Cause: src/g6/harness/session_frame.py:695-697 reuses an active review solely
+by project and session, without checking the current invocation (or task/run).
+The reused Review.__enter__ at :451-453 increments depth and returns before
+selection or invocation recording. Constructor-local _ROUTE isolation is
+never reached. Context inheritance is real host behavior: Jobs.start uses
+copy_context at src/g6/metaharness/jobs.py:73 and runs it on its worker at :85.
+
+The probe opens a real parent review, copies its context into a worker, and
+opens a distinct production Frame.entry before the Python/MCP child review.
+It uses the production disk writer and reader. Both routes report fast and
+use the same fast meter: this is foreign ownership, not a claimed mismatch
+between the child's reported word and its inherited meter. It is not the
+excluded advisory receipt-links test, nor the excluded unscoped Python door.
+
+af4c2b6c: FAIL both. 41249369: FAIL both. Inherited; not a stated limit.
+
+3. ANSWERS TO (a)-(e)
+
+(a) No, review_invoked is not always withheld for two decisions. F1 reproduces
+the gap before the final write snapshot and after final read-back, including
+unavailable cells, same modes, opposite modes and both public doors. The
+repair's original within-write different/missing-competence probes now pass.
+Clean-context, fully attributed independent reviews pass the repair's same-
+session sequential/interleaved coverage. The boundary is still not exact:
+F2 fails for concurrent supported legacy envelopes, and F3 reuses another
+invocation's active review when the worker inherits its context.
+
+(b) Not always unknown: F1's late probe has two fully bound same-key decisions,
+including opposite trained modes, before review_invoked is written. The
+reply, allowance and linked event instead retain the earlier fast decision.
+Within the final append/read-back window, independent acceptance probes for
+same-mode duplicates and partial legacy events pass (12 nodes); the prior
+rewrite, truncation, unreadable-store and opposite-mode probes also pass.
+
+(c) The pending _ROUTE cleanup repair is supported by local stop checks.
+Forty new nodes inject KeyboardInterrupt, CancelledError, GeneratorExit or a
+custom BaseException at taken(), budget writing, invocation writing,
+evaluation and reply-field production. All re-raise the same stop, clear
+contexts, and prevent a later review with failed control import from taking
+the stopped fast route. Eight more nodes cover evaluation RuntimeError,
+TimeoutError, ExecutionInterrupted deadline and host-stop responses, then
+a fresh slow trained review; all pass. MCP converts the two declared
+ExecutionInterrupted cases to refusals. These are synchronous boundary fault
+injections, not an end-to-end transport cancellation test. F3 nevertheless
+shows that a concurrent reply can use a foreign active Review rather than
+foreign pending _ROUTE state. The report and meter in that case agree with
+each other but belong to the enclosing invocation.
+
+(d) The repair's 86 nodes pass. Repair3's disk fixtures exercise real mode
+writes/read-back. Repair3c's and repair3c2's concurrency coverage uses a
+schema-checked memory writer and scripted evaluator, not disk persistence.
+All repair second-decision injections occur inside the final mode append,
+after the local before-read, so none covers F1's earlier/later windows.
+Repair3c2 tests the legacy sink sequentially, but tests concurrency only
+with the sink that retains invocation ids, missing F2. Thread workers start
+in clean contexts, missing F3's inherited active Review. The assertions
+are useful within those fixture scopes; they do not establish the broader
+invocation-wide rulings.
+
+(e) Eighteen explicitly named prior-review files: 802 passed, 28 skipped,
+4 deselected, 4 failed, 26 setup errors. Twenty lane/control/session files:
+1125 passed, 15 skipped, 34 setup errors. The three repair3 files' 86 passes
+are included in the lane count (also run separately). No new failure among
+the previously passing executed regression nodes was observed. This is not
+an all-green integration result; sandbox binding checks remain unestablished.
+The two declared prerequisite-readback failures are excluded from findings.
+The four stated limit nodes were deselected.
+
+4. UNREPRODUCED SUSPICIONS
+
+None promoted from reading alone. End-to-end transport cancellation and
+binding-dependent integration remain unestablished by these probes. The
+new cancellation evidence is fault injection through the public MCP review
+wrapper, not a connected MCP client cancelling an actual server task.
+
+5. SANDBOX-STOPPED TESTS
+
+No reviewer-written node was sandbox-stopped or timed out.
+
+Prior-review diagnostics hit WinError 5 in the production temporary git
+directory's hooks creation/cleanup, then RepoRefused:
+- tests/_review_w2bp2fu1/test_adversarial.py::test_bind_diagnostic_preserves_hidden_sandbox_error
+- tests/_review_w2bp2fu2/test_sandbox.py::test_bind_setup_diagnostic
+
+26 nodes in tests/_review_w2bp2r1/test_consumer.py fail fixture setup at :82
+(no workflow record could be bound). 34 nodes in
+tests/harness/test_session_frame.py fail bound setup at :271. Exact nodes and
+diagnostics are retained in regression-prior.txt and regression-lane.txt;
+the original tests are retained unchanged. These are not product findings.
+
+43 skips are chiefly fixtures that require prohibited git commits and
+platform/link cases. No git commit was made, even inside a snapshot.
+An initial reviewer fixture naming collision caused WinError 183 in the
+three repair files; changing only this review's home-folder prefix resolved
+it, and all 86 then passed. It was not a production or sandbox finding.
+
+REPRODUCTION
+
+python tests/_review_w2bp2fu2r3/run_review.py a5d3c69f tests/_review_w2bp2fu2r3/test_acceptance.py tests/_review_w2bp2fu2r3/test_adversarial.py -q --tb=short
+python tests/_review_w2bp2fu2r3/run_review.py af4c2b6c tests/_review_w2bp2fu2r3/test_adversarial.py -q --tb=short
+python tests/_review_w2bp2fu2r3/run_review.py 41249369 tests/_review_w2bp2fu2r3/test_adversarial.py -q --tb=short
+
+All edits are confined to tests/_review_w2bp2fu2r3/. Existing git exclude
+rules hide new review folders from ordinary git status; they were not edited.
+Generated snapshots, archives, runtime folders and intermediate result logs
+remain: automatic approval review rejected their recursive cleanup as
+"blocked by policy". This affected cleanup only, not execution of the tests.

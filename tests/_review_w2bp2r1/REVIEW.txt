@@ -1,0 +1,155 @@
+1. Verdict
+
+Request changes on 9bc66bcc..ced9e8cc. Three contract gaps reproduced in the real
+consumer code: use despite missing calibration event, use despite missing routing
+policy event, and use after the decode/validation deadline. The calibration helper
+weakness predates this range; its use by the trained consumer is new.
+
+Consumer suite on ced9e8cc: 4 failed, 23 passed.
+Consumer suite on 9bc66bcc: 1 passed, 26 skipped (no trained_route module).
+Shared-helper diagnostic: 1 failed on EACH revision.
+
+These are consumer-level reproductions using a schema-checked in-memory persistence
+sink. Production read, strict decoder, policy validator, loaded Admission, _judge,
+_control, Review, SharedBudget and reply_fields execute from the revision snapshot.
+The deadline tests advance an injected clock after the actual decode or validation;
+they do not claim to demonstrate naturally slow decoding on this machine.
+Disk-backed Stop integration could not be established in this sandbox (section 5).
+
+2. Findings
+
+F1 [P2, must-close for the trained consumer] A failed calibration append does not
+prevent a trained decision, review invocation, or a trained reply claim.
+
+Node:
+tests/_review_w2bp2r1/test_consumer.py::test_missing_prerequisite_event_cannot_claim_trained_route[signal_calibration]
+Assertion failure: tests/_review_w2bp2r1/test_review.py:94
+  trained mode stored and invoked with no signal_calibration: mode=slow,
+  reply mode_route.router=trained, invoked=True
+The cold rule for the measured medium-risk cell is fast. The host admission is
+loaded through signal_admission.load with matching real policy bytes and dataset.
+Only append_typed for signal_calibration returns missing/append_failed; later
+writes succeed. The mode actually changes without the prerequisite event.
+Cause: src/g6/harness/trained_route.py:137 accepts control._admitted's result;
+src/g6/harness/control.py:464 discards signal_admission.record's WriteResult and
+line 465 returns the passing admission regardless of whether it was recorded.
+9bc66bcc: trained consumer test is inapplicable/skipped. The underlying helper
+weakness IS pre-existing and fails there too, independently reproduced by:
+tests/_review_w2bp2r1/test_helper_baseline.py::test_admitted_helper_does_not_return_success_when_calibration_record_is_refused
+That assertion fails at test_helper_baseline.py:23 on both revisions:
+  _admitted returned a passing admission although signal_calibration was not stored
+This is not presented as a new defect in control.py or a re-review of stop-or-ask.
+The new consumer must enforce its stated calibration-before-decision condition.
+
+F2 [P2, must-close] A failed routing_policy append is ignored.
+
+Node:
+tests/_review_w2bp2r1/test_consumer.py::test_missing_prerequisite_event_cannot_claim_trained_route[routing_policy]
+Assertion failure: tests/_review_w2bp2r1/test_review.py:94
+  trained mode stored and invoked with no routing_policy: mode=slow,
+  reply mode_route.router=trained, invoked=True
+Cause: src/g6/harness/trained_route.py:167 discards boundary.write's result, then
+line 172 writes trained mode_selected and line 175 accepts that write alone.
+9bc66bcc: not applicable/skipped; the trained consumer is absent.
+
+F3 [P2, must-close] The reader checks time before decoding and validation, but
+never checks it again. A policy finishing either operation at 1.5 seconds still
+chooses slow instead of cold fast and is reported as trained/measured_cost.
+
+Nodes:
+tests/_review_w2bp2r1/test_consumer.py::test_decode_past_deadline_cannot_route
+tests/_review_w2bp2r1/test_consumer.py::test_validation_past_deadline_cannot_route
+Assertion failures: tests/_review_w2bp2r1/test_review.py:113 and :131 respectively.
+  policy finishing decode after 1.5s selected slow: mode_route.router=trained
+  policy finishing validation after 1.5s selected slow: mode_route.router=trained
+Cause: src/g6/harness/trained_route.py:69 is the last deadline check;
+line 77 decodes and line 80 validates/returns the policy without a further check.
+9bc66bcc: both tests inapplicable/skipped; no trained consumer exists.
+This finding concerns acceptance after expiry. It is not a reproduced indefinite
+OS-read stall or a claim that an arbitrary callback can be preempted synchronously.
+
+3. Answers to (a)-(d)
+
+(a) In the consumer tests, no admission, rejected admission, mismatched bytes,
+dataset or family, stale candidate/schema, duplicate JSON keys, NaN, oversize,
+missing/malformed JSON, missing row and no eligible variant all keep the cold
+rule without crashing Review. A late byte read also falls back. Decode/validation
+crossing the deadline can still route: F3. Recorded admission prerequisites can
+be absent while the consumer still routes: F1/F2.
+
+(b) Novel/unmeasured, low-sample and below-threshold cells stayed slow. Unknown
+variant fields such as skip_checks are rejected. Cheapest eligible selection,
+fast cost ties and the lower digest tie all passed. The successful slow route
+uses the existing SLOW_REVIEW ceilings. Code inspection shows only fast/slow
+is applied; variant digests do not apply executable variants. No reproduced
+evidence/protection/check/cap relaxation. Full Stop review check-equivalence
+was not established due to the disk/frame sandbox failure.
+
+(c) With successful writes, signal_calibration < routing_policy < mode_selected
+< review_invoked passed, including a rejected calibration admission's order.
+No unadmitted policy produced a trained claim in the tested binding cases.
+With a single prerequisite append refusal, F1/F2 violate that event contract.
+
+(d) With no source mounted: cold fast, no policy read, no routing_policy or
+signal_calibration and no reply field; the check passes on both revisions.
+With source mounted and G6_LEARNED_ROUTER=off: no policy read or policy/calibration
+events and cold fast; the reply DOES gain mode_route={router:cold_rule,mode:fast,
+reason:off}. This matches the lane test and the mounted-policy reply contract;
+off is therefore not total reply equivalence. With no source, off also has no
+source to report. Inspection found no shipped source mount, and the diff leaves
+control.decide, behaviour_question and question_transport unchanged.
+
+4. Unreproduced suspicions and limits
+
+- A synchronous blocked filesystem read could overrun wall time before fallback;
+  no genuinely stalled OS read was reproduced. This is a limit, not a finding.
+- Full real Stop review reply wiring, mandatory-check equivalence and durable
+  ledger ordering remain unestablished here because the frame cannot bind.
+- No additional unadmitted-policy bypass, unsafe variant, novel-fast path or
+  malformed-policy crash was reproduced.
+
+5. Tests stopped by the sandbox
+
+All artifacts are retained. The first run's 18 then-existing integration cases
+stopped before their bodies with WinError 5 creating pytest basetemp; see
+result-ced9e8cca162.txt. conftest.py replaces only test temp-path fixtures with
+ordinary directories; no production permission checks or ACLs were changed.
+
+The final disk-backed run on ced9e8cc has 26 fixture errors, 1 environment
+diagnostic failure and 1 pure selection pass. Exact blocked nodes are listed
+in disk-ced9e8cc.txt. They are test_review.py's:
+  test_unmounted_default_keeps_cold_mode_events_and_reply
+  test_missing_prerequisite_event_cannot_claim_trained_route[signal_calibration]
+  test_missing_prerequisite_event_cannot_claim_trained_route[routing_policy]
+  test_decode_past_deadline_cannot_route
+  test_validation_past_deadline_cannot_route
+  test_off_does_not_read_policy_or_emit_policy_events
+  test_successful_admission_precedes_mode_and_invocation
+  test_invalid_unadmitted_or_novel_policy_cannot_route[CASE], where CASE is:
+    bytes,dataset,family,candidate,schema,rejected,duplicate,nonfinite,oversized,
+    novel,extra_check_key,unadmitted,no_row,no_eligible,low_sample,below_threshold,
+    missing,late_read,bad_json
+  test_disk_record_can_bind_in_this_sandbox
+
+The fixture stops at test_control_review.py:64 (frame is None). The diagnostic
+captures PermissionError(13, Access is denied) through git_env.py, repo_tests.py
+and tempfile operations while bind's nonfatal guard returns None; the trace is
+snapshot-ced9e8cca162/tests/_review_w2bp2r1/disk-errors.json. The diagnostic and
+default disk fixture fail on 9bc66bcc too (disk-9bc66bcc.txt); this is not counted
+as a branch defect. The consumer reproductions above use a memory sink and run
+past these environmental failures without patching production routing logic.
+
+Rerun from the worktree root (no network/model programs):
+  python tests/_review_w2bp2r1/run_review.py ced9e8cc tests/_review_w2bp2r1/test_consumer.py -q --tb=short
+  python tests/_review_w2bp2r1/run_review.py 9bc66bcc tests/_review_w2bp2r1/test_consumer.py -q --tb=short
+  python tests/_review_w2bp2r1/run_review.py REV tests/_review_w2bp2r1/test_helper_baseline.py -q --tb=short
+  python tests/_review_w2bp2r1/run_review.py REV tests/_review_w2bp2r1/test_review.py -q --tb=short
+
+Runner executes git archive REV src tests pyproject.toml, extracts below this
+review directory, copies only these review tests/fixtures into that snapshot,
+and runs pytest from there with PYTHONPATH=<snapshot>/src;<snapshot>. It binds
+the tests namespace to the snapshot to avoid an installed tests package shadow.
+TMP/TEMP/TMPDIR/G6_HOME stay below this review directory, bytecode is disabled,
+and G6_CLAUDE/G6_CODEX point at nonexistent paths. Logs: consumer-ced9e8cc.txt,
+consumer-9bc66bcc.txt, helper-ced9e8cc.txt, helper-9bc66bcc.txt and disk-*.txt.
+No tracked source changes or worktree commits were made.

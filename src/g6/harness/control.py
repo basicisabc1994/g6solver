@@ -507,21 +507,29 @@ def read_state(events) -> dict:
             "last_action": action}
 
 
-def _admitted(boundary, signal: str, artifact: str, family: str):
-    """The host's admission for ``signal`` when it passes, recorded as ``signal_calibration`` before the decision that
-    depends on it; a rejected one is recorded too and admits nothing. One measured for another model family is not
-    this session's: it is not recorded and admits nothing."""
+def _admission_record(boundary, signal: str, artifact: str, family: str):
+    """Record the host's family-bound admission and retain its acknowledgement for consumers that read it back."""
     try:
         found = admission(signal)
         if found is None or found.family != family or family == "unknown":
-            return None
+            return None, None
         from g6.harness import signal_admission
 
-        if artifact:
-            signal_admission.record(boundary, found, artifact_sha256=artifact)
-        return found if found.admitted is True and found.reason == "pass" and found.signal == signal else None
+        if not artifact:
+            return None, None
+        recorded = signal_admission.record(boundary, found, artifact_sha256=artifact)
+        if recorded.status not in _STORED:
+            return None, None
+        return found, recorded
     except Exception:  # noqa: BLE001 - an unreadable admission admits nothing
-        return None
+        return None, None
+
+
+def _admitted(boundary, signal: str, artifact: str, family: str):
+    """A passing host admission, recorded before the decision that depends on it; rejected ones admit nothing."""
+    found, _ = _admission_record(boundary, signal, artifact, family)
+    return found if (found is not None and found.admitted is True and found.reason == "pass"
+                     and found.signal == signal) else None
 
 
 def _fingerprints(frame, assessment: dict, receipts: list[str], confidence_event, artifact: str) -> None:

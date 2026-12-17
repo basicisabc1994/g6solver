@@ -1,0 +1,170 @@
+Adversarial review 4 (last): W2b part 2 follow-up, after repair 3 corrections
+Head: d9e9188a64b1c8c5522ba375a0b8fecd70fcef17
+Base: f07e3c20ac5cfb953690b003a09309360a3f123b
+
+1. Verdict
+
+No additional must-close finding reproduced. Supported within the exercised
+scope, subject to the user's stated exclusions and the sandbox gaps below.
+This does not close or re-report the already ruled fu-review-3 F2.
+No production repair or git commit was made.
+
+Final independent suite: head 112 passed; base 58 failed, 54 passed.
+All final independent head nodes ran, without sandbox errors or hard timeouts.
+Base-only failures establish sensitivity to the repaired behavior; they are
+not findings against this head.
+
+Other head evidence:
+  - Initial independent 68 plus prior fu reviews 1-3: 322 passed, 5 deselected.
+    The 5 exclusions are the four already-known F2 nodes and the bind diagnostic.
+    The final 112-node run supersedes the initial 68-node independent selection.
+  - Prior reviews 1-4, memory regression copies and known-boundary tests:
+    248 passed, 28 skipped, 4 stated-limit nodes deselected, 26 setup errors.
+  - Lane and all fu repair tests, including repair3/c/e/f:
+    528 passed, 30 skipped. Skips prohibit fixtures' git commits.
+  - Bind diagnostic: 1 sandbox failure, WinError 5, detailed in section 5.
+
+2. Findings
+
+None meeting the required failing-at-head counterexample standard.
+Consequently there is no new failure line, production cause line, base
+classification or must-close item to report.
+
+An exploratory assertion initially required gap-free sequence positions after
+interrupting a real mode append. It failed in 12 head cases. Source review then
+established that session_store.reserve_sequence explicitly permits a durable
+unused reservation after an interrupted append (session_store.py:94-98), and
+does not refill it on retry. A reservation gap alone is not malformed JSON or
+a partially acknowledged mode. That overstrict assertion was withdrawn, not
+reported as a defect. The retained test checks the intentional single reserved
+hole, cancelled/stopped entry, complete readable JSONL, absent mode/invocation,
+cleared route, and absence of session .part files. All 12 final nodes pass.
+The exploratory log is retained for transparency.
+
+3. Answers to (a)-(e)
+
+(a) The independent real-disk matrix has 48 cases: Python/MCP, ordinary/high-risk/
+novel, and hashing failure/missing/wrong type/invalid JSON value/undecodable/
+digest-less hash/open failure/source exception. All pass at head. Each checks
+exactly one cold mode_selected, its identity and linked review_invoked, the
+scope mode and applied budget; consulted-policy reply and compact reply agree.
+FAST applies to ordinary cells; high-risk/novel keep SLOW. A source exception
+mounts nothing and retains the documented omitted mode_route behavior.
+
+The lane's repair3f matrix additionally covers open/read/close exceptions,
+directory, oversize, validation exception, non-finite and backward clocks,
+and deadline stages, across all three cell classes and both doors. It passes.
+Prior review policy replacement and calibration tests pass: an in-flight
+review uses its captured bytes and matching calibration; a replacement does
+not authorize different captured bytes, and a later review refreshes the file.
+No extra event, missing event or conflicting cold mode reproduced at head.
+
+(b) 30 new stop cases pass: 12 interruptions inside the real writer's append,
+after durable sequence reservation, for trained and cold paths; 18 cases at
+exists/plain-file checking/cold ack read-back. KeyboardInterrupt,
+asyncio.CancelledError and GeneratorExit re-raise on both doors; no evaluation
+or reply occurs, the entry ends cancelled/stopped, and no allowance is applied.
+Prior fu3's 108 stop cases also pass: source/open/read/close/hash/decode/valid,
+calibration/policy/mode writes and read-back, four clock stages and exception
+handler clock. Whole records preceding a read-back stop can remain; there is
+no subsequently applied trained claim. These tests are fault injection at
+named boundaries, not exhaustive arbitrary-instruction crash atomicity.
+
+(c) 26 new cold ack cases pass, covering changed session/task/run/invocation/
+phase/schema/mode/competence, duplicate id, sequence collision, actual truncated
+or rewritten JSONL and read failure after append. They all retain SLOW,
+not_recorded, no accepted mode_result and no review_invoked. Eight further
+trained/cold mode-write None/exception cases pass. The earlier fu tests pass
+deadline precedence, exact-candidate/policy/calibration binding and trained
+read-back faults, including stale identities, duplicates and disk damage.
+The known unreadable-before-write cold store exception was excluded as directed.
+
+(d) The two hash-failure test groups changed by d9e9188a now require one cold
+mode_selected and its linked review_invoked, rather than accepting no mode.
+The 543add6b restatements correctly require SLOW for high-risk/novel cells.
+repair3f checks the mode event count, cold reason, reply/allowance agreement,
+mode/invocation identity and compaction across its full fallback matrix.
+repair3c/e/f use a schema-checked memory sink: they exercise consumer read-back
+where a reader is present, but do not establish production disk durability.
+repair3e deliberately deletes or breaks the reader in its fallback fixtures;
+that is a stated coverage limitation, and overlaps the already-known F2.
+The new independent suite uses real ProjectRecord and production typed writes
+and read-back to complement those fixtures. No additional weaker assertion
+was reproduced as a product failure.
+
+(e) Both doors agree in all independent head cases, and compaction preserves
+the route. All runnable selected prior-review and lane nodes pass. The
+regression selection has 26 sandbox binding setup errors, plus prohibited
+commit-based skips, so it is not claimed as an entirely green full suite.
+No whole-repository GREEN is claimed.
+
+Base classification of the 58 final independent failures:
+  6 hash fallback event failures;
+  16 CancelledError/GeneratorExit cancellation-status failures;
+  4 retained missing mode_result metadata failures after write exceptions;
+  26 cold ack read-back refusal failures;
+  6 cold ack read-back interruption failures (base did not perform that read).
+All 58 pass at head. None is a new head finding.
+
+4. Unreproduced suspicions / limits
+
+No additional defect asserted. Arbitrary interruption during individual OS
+partial writes, fsync or replace operations was not exhausted. The permitted
+reservation gap is documented above. The user's excluded tests, existing
+failures and known F2 are not promoted into new findings.
+
+5. Tests the sandbox stopped
+
+No new independent test was stopped (112/112 passed).
+
+The existing diagnostic
+tests/_review_w2bp2fu1/test_adversarial.py::test_bind_diagnostic_preserves_hidden_sandbox_error
+fails with PermissionError [WinError 5] at git_env.py:86 while creating
+runtime-d9e9188a-92907769/g6-git-emflhzhn/hooks. TemporaryDirectory cleanup
+also gets WinError 5; checked_repo ultimately raises RepoRefused.
+This is sandbox evidence, not a product finding. Its test and log are retained.
+
+The same unavailable bind manifests as 26 setup errors at
+tests/_review_w2bp2r1/test_consumer.py:82 (mounted asserts frame is not None).
+Their full node list is in result-...-14f62eba.txt. No fixture was rewritten to
+pretend that binding succeeded. Existing memory regression copies still run,
+with their memory-only limitations. Two further prior-review sandbox skips are
+test_linked_policy_is_refused_before_admission[file_symlink] and
+test_linked_policy_is_refused_before_admission[directory_symlink] in review 4:
+WinError 1314, the client lacks symlink privilege. Hardlink/junction rows pass.
+The 28 prior-review skips comprise these 2 plus 26 prohibited-commit fixtures.
+The lane's 30 skips are also prohibited-commit fixtures. Safety skips are not
+passing coverage. All original tests and the sandbox diagnostic remain kept.
+
+A supplemental broad '-k link' skip-diagnostic run inadvertently also selected
+the explicitly excluded receipt-link limit. It is ignored as directed, not a
+finding or new regression. The exact linked-policy node was then run separately.
+
+Reproduction / retained evidence
+
+Run from the worktree root, always naming a file:
+  python tests/_review_w2bp2fu4/run_review.py d9e9188a tests/_review_w2bp2fu4/test_adversarial.py -q --tb=short
+  python tests/_review_w2bp2fu4/run_review.py f07e3c20 tests/_review_w2bp2fu4/test_adversarial.py -q --tb=short
+
+Logs under this folder:
+  result-d9e9188a64b1-runtime-d9e9188a-2daef3f9.txt  final head 112
+  result-f07e3c20ac5c-runtime-f07e3c20-95b5f7db.txt  final base 112
+  result-d9e9188a64b1-runtime-d9e9188a-04001bc8.txt  combined follow-up run
+  result-d9e9188a64b1-runtime-d9e9188a-14f62eba.txt  reviews 1-4
+  result-d9e9188a64b1-runtime-d9e9188a-2c5484fd.txt  lane/repairs
+  result-d9e9188a64b1-runtime-d9e9188a-92907769.txt  sandbox diagnostic
+  result-d9e9188a64b1-runtime-d9e9188a-31f83b46.txt  exact link skip diagnostic
+  result-d9e9188a64b1-runtime-d9e9188a-710bd171.txt  withdrawn gap assertion
+
+run_review.py loads production exclusively from git archive of the explicitly
+resolved revision. It overlays review-only support on base, never production.
+The inherited rig asserts trained_route imports from the snapshot's src.
+Every node has a 90-second hard watchdog including setup/teardown, and each
+invocation a 1200-second subprocess bound. No timeout fired. Fresh G6_HOME,
+CODEX_HOME and CLAUDE_CONFIG_DIR are under this folder per run and per test.
+Missing provider paths, subprocess and socket guards prevent prohibited work.
+No network/model calls, provider executions, optional delegation, commits,
+real client-home access or new MCP tool names were used. All writes are
+contained in tests/_review_w2bp2fu4/; source and earlier tests are unchanged.
+Existing ignore rules hide this review folder from git status; files are kept
+on disk. No ignore rule or Git index was changed.

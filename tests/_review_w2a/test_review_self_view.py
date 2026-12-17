@@ -113,14 +113,16 @@ def test_control_fixture_rows_pass_the_registry_and_give_a_complete_view():
     # LEAD NOTE 2026-11-30 (R-S1, D-3): the view carries the full unrechecked count beside the capped id list.
     assert got.predictions == api().Predictions(1, 1, 0, (), 0) and got.hypotheses == api().Hypotheses(1, 0)
     assert got.checks == api().Checks(1, 0, 0, None) and got.retained == api().Retained(1, None, None)
-    assert (got.mode, got.outside_scope, got.action, got.budget) == ("fast", "no", "advise", "ample")
+    # LEAD NOTE 2026-12-11 (w2b-p2-fu4 r1): L4 leaves mode unknown without an effective review meter.
+    assert (got.mode, got.outside_scope, got.action, got.budget) == ("unknown", "no", "advise", "ample")
+    # LEAD NOTE 2026-12-11 (w2b-p2-fu4 r1): L4 reports the effective unknown mode in the summary.
     assert summary(got) == (
         "G6's record of this session.\n"
         "Status complete. Requirements 1; checked 1; not established 0.\n"
         "Predictions 1; checked 1; failed 0; unrechecked 0.\n"
         "Checks 1; open 0; repaired 0; repeated unknown.\n"
         "Hypotheses standing 1; refuted 0. Retained retrieved 1; executed unknown; findings unknown.\n"
-        "Mode fast; outside scope no; action advise; budget ample.\n"
+        "Mode unknown; outside scope no; action advise; budget ample.\n"
         "Not observed: none.")
 
 
@@ -439,7 +441,7 @@ def test_control_scope_reads_the_reason_before_the_boolean():
 
 # ---------------------------------------------------------------- bounds
 
-def test_control_only_the_newest_two_thousand_are_read():
+def test_control_only_the_newest_two_thousand_are_read(tmp_path, monkeypatch):
     oldest = typed("budget_snapshot", "oldest", scope="session", complete=True, max_requests=1, requests=1,
                    max_runs=1, runs=1, max_seconds=1, seconds=1)
     filler = [typed("hook_observed", str(n)) for n in range(2000)]
@@ -448,8 +450,48 @@ def test_control_only_the_newest_two_thousand_are_read():
     cut = view([oldest, *filler])
     assert cut.events_read == 2000 and cut.bounds == ("events",) and cut.status == "partial"
     assert cut.budget == "unknown" and oldest.event_id not in cut.sources
-    newest = typed("mode_selected", "newest", mode="slow")
-    assert view([oldest, *filler, newest]).mode == "slow"
+    # LEAD NOTE 2026-12-12 (w2b-p2-fu4 r1) completion: newest in-window effective review wins in both orders.
+    from g6.harness.session_frame import effective_review_meters
+    from g6.harness.shared_budget import FAST_REVIEW, SLOW_REVIEW
+    from g6.harness.workflow import record, typed_writer
+
+    monkeypatch.setenv("G6_HOME", str(tmp_path / "home"))
+    held = record.ProjectRecord(PROJECT)
+    task, session = TASK, SESSION
+    run = held.start_run(task, "tool_calls", "current-mode", baseline_sha256="")
+
+    def write(kind, invocation, **data):
+        payload = {key: value for key, value in typed(kind, **data).data.items()
+                   if key not in typed_schema.COMMON}
+        result = typed_writer.append_typed(held, task, run, kind, session_id=session, phase="repair",
+                                           invocation_id=invocation, data=payload)
+        assert result.status == "written", result
+        return next(row for row in held.events(task=task, run=run) if row.event_id == result.event_id)
+
+    entries = {}
+    for name, mode, ceilings, invocation in (
+            ("outside", "slow", SLOW_REVIEW, "3" * 64),
+            ("slow", "slow", SLOW_REVIEW, "1" * 64), ("fast", "fast", FAST_REVIEW, "2" * 64)):
+        decision = write("mode_selected", invocation, mode=mode, router_kind="cold_rule", risk="low",
+                         novelty="seen", competence_event="f" * 64, choice_reason="fallback")
+        meter = write("budget_snapshot", invocation, scope="review", meter_id=digest([name, invocation]),
+                      max_seconds=ceilings.seconds, max_requests=ceilings.requests, max_runs=ceilings.runs,
+                      requests=0, runs=0, seconds=0, complete=True)
+        invoked = write("review_invoked", invocation, checkpoint_sha256="e" * 64, trigger="mcp",
+                        budget_event=meter.event_id, mode_event=decision.event_id)
+        entries[name] = [decision, meter, invoked]
+    effective, status = effective_review_meters(held, task, run)
+    assert status is None and {row.event_id for row in effective} == {rows[1].event_id for rows in entries.values()}
+    assert view(entries["outside"]).mode == "slow"
+    assert view(entries["slow"]).mode == "slow" and view(entries["fast"]).mode == "fast"
+    prefix = [*entries["outside"], oldest, *filler]
+    for rows, expected in (([*entries["slow"], *entries["fast"]], "fast"),
+                           ([*entries["fast"], *entries["slow"]], "slow")):
+        got = view([*prefix, *rows])
+        assert got.mode == expected
+        assert got.events_read == 2000 and got.bounds == ("events",)
+        assert all(row.event_id not in got.sources for row in [*entries["outside"], oldest])
+        assert rows[-3].event_id in got.sources and rows[-2].event_id in got.sources
     full = [*complete_record(), *filler]
     got = view(full)                        # every inventory row is now outside the window
     assert got.status == "partial" and got.bounds == ("events",) and got.requirements.total is None

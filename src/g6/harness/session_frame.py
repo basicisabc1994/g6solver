@@ -16,6 +16,7 @@ import sys
 import threading
 import time
 import uuid
+import warnings
 from collections import Counter
 from collections.abc import Mapping
 from contextlib import contextmanager
@@ -43,6 +44,7 @@ _INVOCATION = ContextVar("g6_session_frame_invocation", default=None)
 _REVIEW = ContextVar("g6_session_frame_review", default=None)
 _STORED = ("written", "duplicate")
 _MAX_MANIFEST_BYTES = 16 * 1024 * 1024
+_NO_OPENING_BASELINE = object()
 PRE_LEARNING_REUSE_SECONDS = 5.0
 # Frozen bootstrap identities, relative to the running package's parent (normally src).
 # Never add a client home, a task argument, or a live secret/settings file here.
@@ -102,10 +104,13 @@ def _control(boundary, cell_inputs):
         # An absence identity, never a measured feature cell or calibration claim.
         assessed = write(boundary, "competence_assessed", dict(
             scope_id=digest(["g6.review_cell.unavailable.v1"]), outside_scope=True, n=0, reason="unknown"))
-        result = (write(boundary, "mode_selected", dict(mode="slow", router_kind="cold_rule", risk="unknown",
-                  novelty="unknown", competence_event=assessed.event_id, choice_reason="fallback"))
-                  if assessed.status in _STORED and _observation_allowed() else None)
-        return "slow", assessed, result
+        if assessed.status not in _STORED or not _observation_allowed():
+            return "slow", assessed, None
+        # Missing features do not authorize a trained claim or bypass the cold
+        # audit gate. Only this call's fresh, attributed decision can be linked.
+        mode, result = import_module("g6.harness.trained_route").cold_select(
+            boundary, "unknown", None, competence_event=assessed.event_id, reason="invalid", unavailable=True)
+        return mode, assessed, result
     risk = cell_inputs["risk"]
     cell = control_data.feature_cell(cell_inputs["language"], cell_inputs["ast_kind"],
                                     cell_inputs["test_loading"], risk, cell_inputs["oracle_mask"])
@@ -118,8 +123,14 @@ def _control(boundary, cell_inputs):
     known = control_data.competence(cell, registry)
     if not _observation_allowed():
         return "slow", assessed, None
-    result = control_data.write_mode(boundary, risk, known, False, competence_event=assessed.event_id)
-    return control_data.cold_mode(risk, control_data.novelty(known), False)[0], assessed, result
+    # W2b part 2: an admitted, current routing policy, where the host mounts one; otherwise the cold rule as before.
+    routed = import_module("g6.harness.trained_route").select(boundary, cell, risk, known,
+                                                              competence_event=assessed.event_id)
+    if routed is not None:
+        return routed[0], assessed, routed[1]
+    mode, result = import_module("g6.harness.trained_route").cold_select(
+        boundary, risk, known, competence_event=assessed.event_id, reason=None)
+    return mode, assessed, result
 
 
 def write(boundary, kind, data, *, artifact_sha256="", refs=(), occurrence_id=None) -> WriteResult:
@@ -139,6 +150,13 @@ def write(boundary, kind, data, *, artifact_sha256="", refs=(), occurrence_id=No
 class _Boundary(EventBoundary):
     def write(self, kind, data):
         return write(self, kind, data)
+
+
+@dataclass(frozen=True)
+class _ReviewBoundary(_Boundary):
+    # A review-only identity isolates fresh decisions when the sink records it.
+    # It must not change the attribution expected from older optional envelopes.
+    _record_invocation_id: str | None = None
 
 
 def current() -> Frame | None:
@@ -320,7 +338,7 @@ def use(frame):
 
 
 @contextmanager
-def reviewing(trigger):
+def reviewing(trigger, *, repo=None, base="HEAD", task=None):
     """Open the bound review's readings without changing work or suppressing its errors.
 
     The latest bound checkpoint is attribution, not fresh artifact evidence. With
@@ -333,11 +351,23 @@ def reviewing(trigger):
     try:
         frame = current()
         if frame is not None and _observation_allowed():
-            states = [e for e in frame._events() if e.kind == "state_bound" and e.task == frame.boundary.task]
+            try:
+                states = [e for e in frame._events() if e.kind == "state_bound" and e.task == frame.boundary.task]
+            except LETS_THROUGH:
+                raise
+            except Exception:
+                # Checkpoint attribution may be unavailable while review work
+                # still runs. Open its scope so unreadable history reports the
+                # same slow/not_recorded route as the direct Python door.
+                states = []
             checkpoint = (max(states, key=lambda e: e.data["seq"]).data["checkpoint_sha256"]
                           if states else digest(["g6.review.no_checkpoint.v1", frame.boundary.task]))
             if _observation_allowed():
-                scope = frame.open_review(trigger, checkpoint)
+                from g6.harness import control
+
+                inputs = control.cell_inputs(frame.repo if repo is None else repo, base,
+                                             frame.task if task is None else task)
+                scope = frame.open_review(trigger, checkpoint, cell_inputs=inputs)
                 scope.__enter__(readings_only=True)
     except LETS_THROUGH:
         raise
@@ -393,14 +423,117 @@ class Entry:
     finish: WriteResult | None = None
 
 
+def effective_review_meters(held, task, run):
+    """Return (effective review snapshots, read status), without writes or cached state.
+
+    A fast meter is presumed discarded until its own invocation links its
+    original fast decision and a snapshot. Labels alone never establish it.
+    Every consumer interpreting review meters must use this reader; raw event
+    listings remain audit history. Unreadable chains establish no effective meter.
+    """
+    try:
+        events = tuple(held.events(task=task, run=run))
+        labels = tuple(held.annotations(task))
+        events = tuple(event for event in events if event.task == task and event.run == run)
+        by_id = {event.event_id: event for event in events}
+        snapshots = {event.event_id: event for event in events
+                     if event.kind == "budget_snapshot" and event.data.get("scope") == "review"}
+        discarded = {event.data.get("target") for event in labels
+                     if event.task == task and event.kind == "annotation"
+                     and event.data.get("note") == "DISCARDED"}
+        latest_modes, original_modes, meter_keys = {}, {}, {}
+        for event in events:
+            if event.kind != "mode_selected" and event.event_id not in snapshots:
+                continue
+            attribution = tuple(event.data.get(key) for key in ("session_id", "phase", "invocation_id"))
+            if event.kind == "mode_selected":
+                latest_modes[attribution] = event
+            else:
+                # One entry may contain sequential reviews: invocation equality
+                # alone cannot make an earlier review's decision this one's.
+                original_modes[event.event_id] = latest_modes.get(attribution)
+                meter_keys[event.event_id] = (event.data.get("session_id"), event.data.get("meter_id"))
+                # Legacy rows may hold lists. Validate even unlinked/slow keys
+                # inside this fail-closed block, before returning any readings.
+                hash(meter_keys[event.event_id])
+                if (any(field not in event.data for field in ("requests", "max_seconds"))
+                        or type(event.data.get("complete")) is not bool):
+                    return (), "G6_E_WORKFLOW_RECORD_UNREADABLE"
+                for field in ("requests", "runs", "seconds", "max_requests", "max_runs", "max_seconds",
+                              "input_tokens", "output_tokens", "max_input_tokens", "max_output_tokens"):
+                    if (field in event.data and not typed_schema.accepts(
+                            typed_schema.REGISTRY["budget_snapshot"][field], event.data[field])):
+                        return (), "G6_E_WORKFLOW_RECORD_UNREADABLE"
+        committed = set()
+        for event in events:
+            if event.kind != "review_invoked":
+                continue
+            anchor = snapshots.get(event.data.get("budget_event"))
+            mode = by_id.get(event.data.get("mode_event"))
+            if (anchor is None or anchor.event_id in discarded or mode is None
+                    or mode.kind != "mode_selected" or mode.data.get("mode") != "fast"
+                    or original_modes[anchor.event_id] is not mode
+                    or not typed_schema.accepts("H", event.data.get("invocation_id"))
+                    or not typed_schema.accepts("H", event.data.get("session_id"))
+                    or any(anchor.data.get(key) != event.data.get(key)
+                           or mode.data.get(key) != event.data.get(key)
+                           for key in ("session_id", "phase", "invocation_id"))):
+                continue
+            # Both references must precede the original commit, in write order.
+            positions = [row.data.get("seq") for row in (mode, anchor, event)]
+            if (all(type(position) is int for position in positions)
+                    and positions[0] < positions[1] < positions[2]):
+                committed.add(meter_keys[anchor.event_id])
+        effective = []
+        for event in snapshots.values():
+            data = event.data
+            slow = (data.get("max_seconds"), data.get("max_requests"), data.get("max_runs")) == (
+                SLOW_REVIEW.seconds, SLOW_REVIEW.requests, SLOW_REVIEW.runs)
+            if event.event_id not in discarded and (slow or meter_keys[event.event_id] in committed):
+                effective.append(event)
+        return tuple(effective), None
+    except LETS_THROUGH:
+        raise
+    except Exception:
+        # Storage-readable legacy rows can still have unusable semantic keys.
+        # Ordinary interpretation failures prove no meter; host stops escape.
+        return (), "G6_E_WORKFLOW_RECORD_UNREADABLE"
+
+
 class Review:
     """One review meter; product callers open readings without enforcing guards."""
 
+    def __new__(cls, boundary, *args, **kwargs):
+        instance = super().__new__(cls)
+        instance._direct_opened = None
+        if kwargs.get("_opened", _NO_OPENING_BASELINE) is _NO_OPENING_BASELINE:
+            # Direct callers need the same preconstruction history as Frame
+            # callers. Link status cannot tell when an unlinked decision ran.
+            try:
+                from g6.harness import trained_route
+
+                events = trained_route._cold_events(boundary)
+                if events is not None:
+                    instance._direct_opened = frozenset(event.event_id for event in events)
+            except LETS_THROUGH:
+                raise
+            except Exception:
+                pass  # Unknown history cannot authorize a decision or link.
+        return instance
+
     def __init__(self, boundary, trigger, checkpoint_sha256, *, cell_inputs=None,
-                 minimum_seconds=0.0, cleanup_confirmed=False):
+                 minimum_seconds=0.0, cleanup_confirmed=False, _opened=_NO_OPENING_BASELINE):
+        self._owning_invocation = boundary.invocation_id
+        # Keep the record's original attribution separate from the identity
+        # that distinguishes this review's fresh decisions from another's.
+        if boundary.invocation_id is None:
+            boundary = _ReviewBoundary(boundary.record, boundary.task, boundary.run,
+                boundary.session_id, boundary.phase,
+                digest(["g6.session_frame.review.v1", uuid.uuid4().hex]), boundary.invocation_id)
         self.boundary = boundary
         self.mode = "slow"
         self.competence = self.mode_result = self.invoked = None
+        self.record_error = None
         self.trigger, self.checkpoint_sha256 = trigger, checkpoint_sha256
         self.minimum_seconds, self.cleanup_confirmed = minimum_seconds, cleanup_confirmed
         self._scope = None
@@ -408,18 +541,124 @@ class Review:
         self._depth = 0
         self._lock = threading.Lock()
         self._token = None
+        # Pending route state belongs to this constructor, including stops at
+        # the optional import immediately before taken(). Isolate it before
+        # _control can fail and restore the surrounding context on every exit.
+        route_state = window_state = None
+        self._opened = None
         try:
-            mode, self.competence, result = _control(boundary, cell_inputs)
-            if self.competence is not None and self.competence.status in _STORED:
-                self.mode_result = result
-                if result is not None and result.status in _STORED and mode in ("fast", "slow"):
-                    self.mode = mode
+            from g6.harness import trained_route
+
+            route_state = trained_route._ROUTE
+            window_state = trained_route._WINDOW
+            events = trained_route._cold_events(boundary)
+            if events is not None:
+                # Both entry paths captured history before this constructor;
+                # retain it so this read cannot hide a newly appended decision.
+                if _opened is _NO_OPENING_BASELINE:
+                    self._opened = self._direct_opened
+                else:
+                    self._opened = _opened
         except LETS_THROUGH:
             raise
         except Exception:
-            self.mode_result = None
-        # Exactly one meter, including the fallback. No session-wide meter exists.
+            pass
+        route_token = route_state.set(None) if route_state is not None else None
+        window_token = window_state.set((boundary, self._opened)) if window_state is not None else None
+        try:
+            try:
+                mode, self.competence, result = _control(boundary, cell_inputs)
+                if self.competence is not None and self.competence.status in _STORED:
+                    self.mode_result = result
+                    if result is not None and result.status in _STORED and mode in ("fast", "slow"):
+                        self.mode = mode
+            except LETS_THROUGH:
+                raise
+            except Exception:
+                self.mode_result = None
+            #: The route consumer's answer (healthy unmounted feature cells retain None).
+            self.route = None
+            try:
+                from importlib import import_module
+
+                self.route = import_module("g6.harness.trained_route").taken()
+                if (self.route is not None and self.route["router"] == "cold_rule"
+                        and self.competence is not None and self.competence.status in _STORED):
+                    # Cold routing and permission to link its audit event are separate.
+                    self.mode = self.route["mode"]
+            except LETS_THROUGH:
+                raise
+            except Exception:
+                pass
+            if self._opened is None:
+                self.mode, self.mode_result = "slow", None
+                self.route = dict(router="cold_rule", mode="slow", reason="not_recorded")
+        finally:
+            if window_state is not None:
+                window_state.reset(window_token)
+            if route_state is not None:
+                route_state.reset(route_token)
+        # Prove labels writable before any fast snapshot exists. A missing link
+        # still makes that meter void to every later effective_review_meters read.
+        if self.mode == "fast" and _observation_allowed() and hasattr(boundary.record, "annotate"):
+            if not self._annotate_meter(self.competence.event_id, "PROVISIONAL"):
+                self.mode, self.mode_result = "slow", None
+                self.route = dict(router="cold_rule", mode="slow", reason="not_recorded")
+                self._annotation_failed("fast review could not be marked PROVISIONAL")
+        # One effective meter. A late ambiguity discards this opening before work begins.
         self.budget = SharedBudget(FAST_REVIEW if self.mode == "fast" else SLOW_REVIEW, boundary)
+
+    def _annotate_meter(self, target, label):
+        """Both labels share the existing attributed annotation shape; stops escape."""
+        try:
+            held = self.boundary.record
+            note = dict(target=target, note=label, by="g6.review")
+            return held.annotate(record.Event(
+                project=held.project, task=self.boundary.task, run=self.boundary.run,
+                event_id=record.event_id(self.boundary.run, "annotation", digest(note)),
+                kind="annotation", at=record.now(), provenance="attributed_label",
+                sources=(record.workflow_source(held.project),), baseline_sha256="",
+                artifact_sha256=self.checkpoint_sha256, data=note)) is True
+        except LETS_THROUGH:
+            raise
+        except Exception:
+            return False
+
+    def _annotation_failed(self, detail):
+        self.record_error = "G6_E_WORKFLOW_RECORD_UNREADABLE"
+        warnings.warn("G6_E_WORKFLOW_RECORD_UNREADABLE: " + detail, RuntimeWarning, stacklevel=2)
+
+    def _mode_is_current(self):
+        """The final read closes this review's decision window immediately before its link."""
+        try:
+            from g6.harness import trained_route
+
+            events = trained_route._cold_events(self.boundary)
+            if events is None or self._opened is None:
+                return False
+            matches = [event for event in events if trained_route._fresh_mode(
+                self.boundary, event, self._opened, self.competence.event_id, self.mode_result.event_id)]
+            return len(matches) == 1 and matches[0].event_id == self.mode_result.event_id
+        except LETS_THROUGH:
+            raise
+        except Exception:
+            return False
+
+    def _discard_opening(self):
+        """Close the unused meter; a failed correction remains an explicit audit failure."""
+        self._scope.__exit__(None, None, None)
+        recorded = True
+        for result in self.budget.writes:
+            if not _observation_allowed():
+                recorded = False
+                break
+            if result.status not in _STORED:
+                continue
+            if not self._annotate_meter(result.event_id, "DISCARDED"):
+                recorded = False
+        if not recorded:
+            self._annotation_failed("unused review meter could not be marked DISCARDED")
+        return recorded
 
     @contextmanager
     def _readings(self):
@@ -449,12 +688,25 @@ class Review:
                 self._token = _REVIEW.set(self)
                 self._depth = 1
                 before = self.budget.writes[0] if self.budget.writes else None
-                if (_observation_allowed() and before and before.status in _STORED and self.mode_result
+                if (_observation_allowed() and self.mode_result
                         and self.mode_result.status in _STORED):
-                    self.invoked = write(self.boundary, "review_invoked", dict(
-                        checkpoint_sha256=self.checkpoint_sha256, trigger=self.trigger,
-                        budget_event=before.event_id, mode_event=self.mode_result.event_id),
-                        artifact_sha256=self.checkpoint_sha256)
+                    # An unreadable/missing budget is not an absent decision.
+                    # Always close the decision window before considering its
+                    # separate opening-budget prerequisite for the link.
+                    current_mode = self._mode_is_current()
+                    if current_mode and before and before.status in _STORED:
+                        self.invoked = write(self.boundary, "review_invoked", dict(
+                            checkpoint_sha256=self.checkpoint_sha256, trigger=self.trigger,
+                            budget_event=before.event_id, mode_event=self.mode_result.event_id),
+                            artifact_sha256=self.checkpoint_sha256)
+                    else:
+                        self.mode, self.mode_result = "slow", None
+                        self.route = dict(router="cold_rule", mode="slow", reason="not_recorded")
+                        self._discard_opening()
+                        self.budget = SharedBudget(SLOW_REVIEW, self.boundary)
+                        self._scope = (self._readings() if readings_only else self.budget.work(
+                            minimum_seconds=self.minimum_seconds, cleanup_confirmed=self.cleanup_confirmed))
+                        self._scope.__enter__()
                 entered = True
             finally:
                 if not entered:
@@ -660,7 +912,7 @@ class Frame:
             if exc is not None:
                 state.status, state.code = "error", "internal"
                 named = {cls.__name__ for cls in type(exc).__mro__}
-                if (isinstance(exc, (KeyboardInterrupt, SystemExit))
+                if (not isinstance(exc, Exception)
                         or "ExecutionInterrupted" in named and getattr(exc, "stopped", False) is True):
                     state.status, state.code = "cancelled", "stopped"
                 elif "ContainmentFailure" in named:
@@ -690,11 +942,25 @@ class Frame:
     def open_review(self, trigger, checkpoint_sha256, *, cell_inputs=None,
                     minimum_seconds=0.0, cleanup_confirmed=False) -> Review:
         active = _REVIEW.get()
+        boundary = self.boundary
         if (active is not None and active._depth > 0 and active.boundary.session_id == self.session_id
-                and active.boundary.record.project == self._boundary.record.project):
+                and active.boundary.record.project == boundary.record.project
+                and active.boundary.task == boundary.task and active.boundary.run == boundary.run
+                and active._owning_invocation == boundary.invocation_id):
             return active
-        return Review(self.boundary, trigger, checkpoint_sha256, cell_inputs=cell_inputs,
-                      minimum_seconds=minimum_seconds, cleanup_confirmed=cleanup_confirmed)
+        opened = None
+        try:
+            from g6.harness import trained_route
+
+            events = trained_route._cold_events(boundary)
+            if events is not None:
+                opened = frozenset(event.event_id for event in events)
+        except LETS_THROUGH:
+            raise
+        except Exception:
+            pass  # Unknown history cannot authorize a decision or link.
+        return Review(boundary, trigger, checkpoint_sha256, cell_inputs=cell_inputs,
+                      minimum_seconds=minimum_seconds, cleanup_confirmed=cleanup_confirmed, _opened=opened)
 
     def bind_state(self, checkpoint_sha256, base_sha256, candidate_sha256, status):
         try:

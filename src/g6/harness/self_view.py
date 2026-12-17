@@ -263,8 +263,37 @@ def self_view(events, history=_empty_history, *, clock) -> SelfView:
 
 
 def _reduce(events, bounds, checkpoint):
+    from g6.harness.session_frame import effective_review_meters
+    from g6.harness.shared_budget import FAST_REVIEW, SLOW_REVIEW
+    from g6.harness.workflow.record import ProjectRecord
+
     by_id = {event.event_id: event for event in events}
     positions = {event.event_id: index for index, event in enumerate(events)}
+    # Mode decisions are proposals. Only effective review readings establish
+    # what ran, including a slow replacement after a provisional fast decision.
+    # Read labels through the shared reader; never infer validity from raw rows.
+    review_modes, runs = {}, set()
+    for event in events:
+        if event.kind != "budget_snapshot" or event.data.get("scope") != "review":
+            continue
+        checkpoint()
+        binding = (event.project, getattr(event, "task", None), getattr(event, "run", None))
+        if binding in runs or None in binding:
+            continue
+        runs.add(binding)
+        try:
+            readings, status = effective_review_meters(ProjectRecord(binding[0]), binding[1], binding[2])
+        except Exception:
+            continue
+        if status is not None:
+            continue
+        for reading in readings:
+            checkpoint()
+            ceilings = tuple(reading.data.get(key) for key in ("max_seconds", "max_requests", "max_runs"))
+            if ceilings == (FAST_REVIEW.seconds, FAST_REVIEW.requests, FAST_REVIEW.runs):
+                review_modes[reading.event_id] = "fast"
+            elif ceilings == (SLOW_REVIEW.seconds, SLOW_REVIEW.requests, SLOW_REVIEW.runs):
+                review_modes[reading.event_id] = "slow"
     observed, sources = set(), set()
     prediction_counts, hypothesis_counts, prediction_sources, unreadable, prediction_observed = _prediction_counts(
         events, checkpoint)
@@ -354,7 +383,7 @@ def _reduce(events, bounds, checkpoint):
                     retained_findings.add(data["check_event"])
         elif kind == "mode_selected" and data.get("mode") in ("fast", "slow"):
             observed.add("control")
-            mode = data["mode"]
+            mode = "unknown"
             latest_source(event)
         elif kind == "competence_assessed":
             observed.add("control")
@@ -371,6 +400,11 @@ def _reduce(events, bounds, checkpoint):
             observed.add("budget")
             budget = _budget(data)
             latest_source(event)
+        elif kind == "budget_snapshot" and data.get("scope") == "review":
+            mode = review_modes.get(event.event_id, "unknown")
+            if mode != "unknown":
+                observed.add("control")
+                source(event)
         elif (kind == "loop_observed" and type(data.get("unchanged_patch")) is bool and
               accepts("U", data.get("repeats"))):
             repeated = data["repeats"] if data["unchanged_patch"] else 0

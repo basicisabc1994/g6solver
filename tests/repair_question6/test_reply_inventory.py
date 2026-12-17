@@ -61,6 +61,11 @@ def assert_inventory(source, expected, only=None):
 
 def test_every_return_path_is_named_and_an_unnamed_branch_fails():
     root = Path(__file__).resolve().parents[2]
+    # LEAD NOTE 2026-12-09 (w2b-p2, ruling 4): reply_paths.json names one more branch of review_reply.compact,
+    # "if 'mode_route' in assessment" = compact reply with mode_route, only when a policy source is mounted.
+    # LEAD NOTE 2026-12-10 (w2b-p2-fu2, completion ruling 3): reply_paths.json names one more branch of
+    # patch_review._reply, "if assessment.get('mode_route') and getattr(active_review, 'mode_result', None) is None"
+    # = a mode_route reply with no mode result (the route warning when no invocation link was proven).
     inventory = json.loads(Path(__file__).with_name('reply_paths.json').read_text(encoding='utf-8'))
     for path, expected in inventory.items():
         # LEAD NOTE 2026-12-06: 340653ba reviewed and bound moved, unchanged, from mcp/behaviour.py to
@@ -311,11 +316,13 @@ def test_full_reply_and_report_each_outcome_keep_every_text_leaf(tmp_path, monke
     root = repo(tmp_path)
     stated(monkeypatch)
     captured = []
+    captured_audits = []
     original = patch_review._reply
     def capture(*a, **k):
         bound = inspect.signature(original).bind(*a, **k)
         bound.apply_defaults()
         captured.append(bound)
+        captured_audits.append(copy.deepcopy(patch_review._SELECTION_AUDIT.get()))
         return original(*a, **k)
     monkeypatch.setattr(patch_review, '_reply', capture)
     monkeypatch.setattr(patch_review, 'uuid', SimpleNamespace(uuid4=lambda: UUID(int=1)))
@@ -333,7 +340,14 @@ def test_full_reply_and_report_each_outcome_keep_every_text_leaf(tmp_path, monke
             follow_ups=[text], first_action=text)
         for req in bound.arguments['evaluated']:
             req.update(text=text, reason=text, suggested_test=text)
-        actual = original(*bound.args, **bound.kwargs)
+        # The merged producer carries the audit beside its historical signature.
+        # Replay that input too; retain the exact audit and every text-leaf assertion below.
+        audit = copy.deepcopy(captured_audits[-1])
+        audit_token = patch_review._SELECTION_AUDIT.set(audit)
+        try:
+            actual = original(*bound.args, **bound.kwargs)
+        finally:
+            patch_review._SELECTION_AUDIT.reset(audit_token)
         with monkeypatch.context() as old:
             old.setattr(patch_report, 'render', renderer_68ca0eb.render)
             historical = dict(bound.arguments)
@@ -341,9 +355,8 @@ def test_full_reply_and_report_each_outcome_keep_every_text_leaf(tmp_path, monke
             historical.pop("task", None)  # W5-2: new builder input; the frozen producer has no advisory calls.
             # W5-1: explicitly off above, so no probe_notes go to the frozen producer.
             assert historical.pop("probe_notes", None) is None
-            # LEAD NOTE 2026-12-06: 63c7bd43 a new builder input (the selection audit with its kinds, for
-            # the additive scope.selection_audit); the frozen producer has none. Its value is asserted below.
-            audit = historical.pop("selection_audit")
+            # LEAD NOTE 2026-12-06: 63c7bd43's selection audit remains an additive builder input,
+            # now carried in call context. The frozen producer has none; its value is asserted below.
             expected = frozen(review_entry_68ca0eb._reply, patch_review)(**historical)
         actual = copy.deepcopy(actual)
         actual["assessment"]["completion"].pop("neighbourhood", None)
