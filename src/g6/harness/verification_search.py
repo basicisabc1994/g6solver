@@ -811,7 +811,16 @@ def reading(ran: dict, node: str) -> dict:
     ran = report.wire()
     verdict = report.verdict
     found = {"verdict": verdict, "seconds": float(ran.get("seconds") or 0.0),
-             "tree_digest": ran.get("source_before") or "", **{key: ran[key] for key in RAN_WITH if key in ran}}
+             "tree_digest": ran.get("source_before") or "", **{key: ran[key] for key in RAN_WITH if key in ran},
+             **({"unresolved_imports": ran["unresolved_imports"]} if ran.get("unresolved_imports") else {}),
+             **({"loaded_inside": ran["loaded_inside"]} if ran.get("loaded_inside") else {}),
+             **({"python_sources": ran["python_sources"]}
+                if ran.get("unresolved_imports") and ran.get("python_sources") is not None else {})}
+    import_reason = report.import_reason_for(node)
+    if import_reason in ("environment", "check_error"):
+        found["reason"] = import_reason
+    elif ran.get("unresolved_imports"):
+        found["reason"] = "environment"
 
     def error(why: str) -> dict:
         return {**found, "result": "error", "detail": why}
@@ -827,6 +836,8 @@ def reading(ran: dict, node: str) -> dict:
 
     if not report.valid:
         return error("the runner report is unknown")
+    if found.get("reason") == "check_error":
+        return error(_failure(ran, node) or "import capture custody unavailable or unclassifiable")
     if verdict == "timed_out":
         return error(f"it did not finish within its time limit ({ran.get('said') or 'timed out'})")
     if verdict == repo_tests.CHANGED:
@@ -870,13 +881,15 @@ def evidence_class(found: dict) -> str:
     """What one run's reading (``reading``, or one rebuilt from a receipt) is evidence of, the one rule every learning
     and reproduction consumer reads it by: ``defect`` (its check failed in a run whose verdict is failed), ``pass``
     (it passed in a run whose verdict is passed) or ``check_error``. A check whose own file was not collected
-    (``collection``), whatever the run's verdict, and any error, a probe's included, is ``check_error``: the cause can
-    be an import or a module this environment lacks, so it is never defect evidence (lead ruling, 2026-11-21). The
-    live search's classification (``classify``) is not this rule."""
+    (``collection``), and any error, a probe's included, is ``check_error`` unless the other tree's successful owned
+    load confirms a deleted repository dependency (lead ruling, 2026-12-09). Unresolved imports alone supply no
+    defect evidence. The live search's classification (``classify``) is not this rule."""
     result, verdict = found.get("result"), found.get("verdict")
     if result == "passed" and verdict == repo_tests.PASSED:
         return PASS
-    if result == "failed" and verdict == repo_tests.FAILED and found.get("collection") is not True:
+    if result == "failed" and (found.get("repository_dependency_change") or
+                              verdict == repo_tests.FAILED and found.get("collection") is not True
+                              and not found.get("unresolved_imports")):
         return DEFECT
     return CHECK_ERROR
 
@@ -932,8 +945,21 @@ def _stable(verdict: dict, first: dict, again: dict | None) -> dict:
 def classify(intent: str, on_patch: dict, at_base: dict | None) -> dict:
     """One check's result from its two runs (``reading``) and its intent (plan rule 3): ``{result, detail}``, with a
     ``note`` or the probe's ``differences`` where they apply."""
+    # An absent dependency is attributable to the change only when the other tree actually
+    # loaded that exact module from its own code. A path in the patch alone supplies no authority.
+    if at_base is not None:
+        on_patch, at_base = (_owned_dependency_change(on_patch, at_base),
+                             _owned_dependency_change(at_base, on_patch))
+    for where, found in (("on the patch", on_patch), ("at the base commit", at_base)):
+        if found is not None and found.get("reason") in ("environment", "check_error"):
+            return {"result": CHECK_ERROR, "reason": found["reason"], "detail": f"{where}: {found['detail']}"}
     if on_patch["result"] == "error":
         return {"result": CHECK_ERROR, "detail": f"on the patch: {on_patch['detail']}"}
+    if intent == "preserve":
+        for where, found in (("on the patch", on_patch), ("at the base commit", at_base)):
+            if found is not None and found.get("collection") and not _to_a_result(found):
+                return {"result": CHECK_ERROR, "detail": f"{where}: it could not be collected for a reason G6 cannot "
+                        f"place in the repository's own code: {found['detail']}"}
     if intent == "change" and on_patch["result"] == "failed":
         # review 1: what the change must bring fails on the patch, whatever the base gives (a new function cannot
         # even be imported there); the base result is detail only
@@ -969,6 +995,85 @@ def classify(intent: str, on_patch: dict, at_base: dict | None) -> dict:
                                                        f"patch ({on_patch['detail']})"}
     return {"result": NOT_REFUTED, "detail": "fails at the base commit and passes on the patch",
             "note": "it fails at the base commit, so it does not describe behaviour the base commit had"}
+
+
+def _owned_dependency_change(missing: dict, other: dict) -> dict:
+    names = missing.get("unresolved_imports", [])
+    if (missing.get("result") != "failed"
+            or missing.get("verdict") not in ("collection_error", repo_tests.FAILED) or not names):
+        return missing
+    loaded = other.get("loaded_inside", {})
+    owned = []
+    for name in names:
+        relative = loaded.get(name)
+        if not relative:
+            # Frozen IMPORT_FROM can name either a submodule or an export from
+            # a deleted initializer. The surviving namespace has no origin;
+            # only this pair's own deletion can attribute the latter case.
+            # Search supplies an exact delta; report pairs use the owned
+            # counterpart load, vetoed by their source inventory when supplied.
+            parent, _, _ = name.rpartition(".")
+            initializer = loaded.get(parent)
+            changed = missing.get("absent_changed_paths")
+            if (isinstance(initializer, str) and initializer.endswith("/__init__.py")
+                    and (changed is None or initializer in changed)):
+                name, relative = parent, initializer
+        if not isinstance(relative, str) or not relative:
+            owned.append(False)
+            continue
+        path = PurePosixPath(relative.replace("\\", "/"))
+        parts = tuple(part.casefold() for part in path.parts)
+        if (path.is_absolute() or ":" in relative or ".." in parts or not parts
+                or repo_tests._THEIRS.intersection(parts) or parts[0] in repo_tests._ENVIRONMENTS):
+            owned.append(False)
+            continue
+        # The loaded path must be a candidate for this complete dotted name on
+        # the run's repository import path. A different import path is not a deletion.
+        module = PurePosixPath(*name.split("."))
+        roots = missing.get("import_path", ["."])
+        candidates = {str(PurePosixPath(root) / candidate) for root in roots
+                      for candidate in (str(module) + ".py", str(module / "__init__.py"))}
+        identity = os.path.normcase(str(path))
+        if identity not in {os.path.normcase(candidate) for candidate in candidates}:
+            return {**missing, "result": "error", "reason": "check_error"}
+        # Production search has the parent's exact diff, including rename sources.
+        # Standalone report pairs also check their pre-run source inventories.
+        changed = missing.get("absent_changed_paths")
+        sources = missing.get("python_sources")
+        if (changed is not None and identity not in {os.path.normcase(p) for p in changed}
+                or sources is not None and relative in sources):
+            return {**missing, "result": "error", "reason": "check_error"}
+        owned.append(True)
+    if not all(owned):
+        if any(owned):
+            return {**missing, "result": "error", "reason": "check_error"}
+        return missing
+    if other.get("result") != "passed" or other.get("verdict") != repo_tests.PASSED:
+        return missing
+    return {**{key: value for key, value in missing.items() if key != "reason"},
+            "result": "failed", "repository_dependency_change": True}
+
+
+def _import_path_delta(change: repo_tests.Change) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """Parent-computed removed/added paths among the diff's files (renames include both).
+
+    Change.before/after hold test text only. Source membership must come from
+    the base tree and the current disk, without executing either tree's code.
+    """
+    base = set(repo_tests._paths(repo_tests._git(change.repo, "ls-tree", "-r", "-z", "--name-only",
+                                                change.base_commit)))
+    removed, added = [], []
+    for name in change.files:
+        if name in change.unseen or name in change.outside_links:
+            continue
+        path = repo_tests._disk(change.repo, name)
+        if path is None:
+            continue
+        if name in base and not repo_tests._exact_path_exists(path, change.repo):
+            removed.append(name)
+        elif name not in base and path.is_file():
+            added.append(name)
+    return tuple(removed), tuple(added)
 
 
 @dataclass
@@ -1042,8 +1147,39 @@ def not_run(checks: list[ProposedCheck], placed: dict[str, str], why: str,
             origins: dict[str, Origin] | None = None) -> Search:
     """The stage, not run: every check listed as skipped, with why."""
     listed = [(one, {**_activity(one, placed[one.id], _origin(one, origins)),
-                     "result": "skipped", "reason": why}) for one in checks]
+                     "result": "skipped", "reason": _module_reason(why, _origin(one, origins))}) for one in checks]
     return Search(activities=[activity for _, activity in listed], checked=listed)
+
+
+def _module_reason(reason: str, origin: Origin) -> str:
+    """Keep the absent legacy guard visible even when no replay is started."""
+    missing = origin.about.get('missing_modules')
+    return ((reason + '; ' if reason else '') + 'exercised module gone: ' + ', '.join(missing)
+            if missing else reason)
+
+
+def _repository_noncollection(found: dict) -> bool:
+    """Retained applicability only, never defect evidence: a repository collection failure.
+
+    The runner resolves import ownership while the tested tree still exists. Keep that tree's verdict: looking
+    up a base error in the patch can borrow a module added by the patch. A collection_error, including a legacy
+    bare 'cannot import name', supplies no repository authority. Errors (guarded loading and boundary refusals
+    included) can never establish staleness. The shortened display detail is never an ownership decision.
+    """
+    return (found.get('result') == 'failed' and not found.get('reason')
+            and bool(found.get('collection')) and _to_a_result(found))
+
+
+def _legacy_base_failure(base: dict | None, patch: dict) -> bool:
+    """A short legacy base diagnostic can retain a failed-body comparison, never establish stale.
+
+    Named dependencies, origins, custody diagnostics and any second collection failure are excluded.
+    """
+    return bool(base is not None and base.get("result") == "failed" and base.get("collection")
+                and base.get("verdict") == "collection_error" and patch.get("result") == "failed"
+                and patch.get("verdict") == repo_tests.FAILED and not patch.get("collection")
+                and re.fullmatch(r"could not be collected: ImportError: cannot import name (?:[A-Za-z_]\w*|'[A-Za-z_]\w*')",
+                                 base.get("detail", "")))
 
 
 def _summary(found: dict) -> dict:
@@ -1073,6 +1209,7 @@ def search(change: repo_tests.Change, checks: list[ProposedCheck], placed: dict[
     done = Search()
     # Execution records remain private to this invocation, never filled from tool arguments.
     observed_runs = {}
+    import_deltas = None
     budget_exhausted = False
     exhausted_reason = OUT_OF_TIME
     reuse_held = ''
@@ -1082,7 +1219,7 @@ def search(change: repo_tests.Change, checks: list[ProposedCheck], placed: dict[
             checks, patch_only=lambda ident: admitted_origins[ident].patch_only)
 
     def read(at_base: bool) -> dict | None:
-        nonlocal budget_exhausted, exhausted_reason, reuse_held
+        nonlocal budget_exhausted, exhausted_reason, reuse_held, import_deltas
         from g6.harness.session_frame import check_observer
 
         kind = ("retained" if origin.label == "retained" else "formal_replay" if origin.keep_observations
@@ -1118,6 +1255,11 @@ def search(change: repo_tests.Change, checks: list[ProposedCheck], placed: dict[
         if origin.note_only:
             activity.probe_runs.append({"on": "base" if at_base else "patch", "raw": ran})
         found = _guarded(change, ran, reading(ran, node))
+        if found.get("unresolved_imports") and isinstance(change, repo_tests.Change):
+            # Compute only when relevant. The inverse delta preserves restoration.
+            if import_deltas is None:
+                import_deltas = _import_path_delta(change)
+            found["absent_changed_paths"] = import_deltas[1 if at_base else 0]
         run_seconds[-1] = float(found.get("seconds", run_seconds[-1]))
         if origin.template == "differential.v1":   # the binding as the run's reading read it from its record
             activity.owned_runs.append(found.get("owned_probe") is True and bool(found.get('execution_artifact')))
@@ -1141,7 +1283,7 @@ def search(change: repo_tests.Change, checks: list[ProposedCheck], placed: dict[
             budget_exhausted = True
             reason = (f"{reuse_held} {exhausted_reason}"
                       if origin.label == 'retained' and reuse_held else exhausted_reason)
-            activity.update(result="skipped", reason=reason)
+            activity.update(result="skipped", reason=_module_reason(reason, origin))
             continue
         node = activity["node"]
         try:   # what G6's own reading of the runs raises is this check's error, never the review's (review I2)
@@ -1164,9 +1306,13 @@ def search(change: repo_tests.Change, checks: list[ProposedCheck], placed: dict[
                     activity.update(result="skipped", reason="budget")
                 continue
             activity["runs"].append({"on": "patch", **_summary(on_patch)})
-            if retained_base is not None and retained_base.get('collection') and on_patch.get('collection'):
+            both_uncollected = (retained_base is not None and retained_base.get('collection')
+                                and on_patch.get('collection'))
+            if (both_uncollected and _repository_noncollection(retained_base)
+                    and _repository_noncollection(on_patch)):
                 # One the base cannot collect still runs on the patch (a check of an API the change adds); one
-                # neither tree can collect no longer applies.
+                # neither tree can collect in repository code no longer applies. Environment failures and
+                # guarded loading errors say nothing about applicability, even if they keep collection flags.
                 activity.update(result='stale', reason='retained check no longer imports or applies at the base '
                                 'or on the patch', seconds=round(sum(run.get('seconds', 0.0)
                                                                      for run in activity['runs']), 3))
@@ -1186,8 +1332,18 @@ def search(change: repo_tests.Change, checks: list[ProposedCheck], placed: dict[
                     activity["runs"].append({"on": "base commit", **_summary(at_base)})
             if skip:
                 activity["runs"].append({"on": "base commit", "result": "skipped", "reason": skip})
-            verdict = origin.judge(one.intent, on_patch, at_base) if origin.judge else classify(one.intent, on_patch,
-                                                                                                 at_base)
+            if both_uncollected:
+                verdict = {'result': CHECK_ERROR,
+                           'detail': f"at the base commit: {retained_base['detail']}; on the patch: {on_patch['detail']}",
+                           'reason': ('environment' if on_patch.get('reason') == retained_base.get('reason')
+                                      == 'environment' else 'check_error')}
+            elif origin.label == "retained" and _legacy_base_failure(at_base, on_patch):
+                verdict = {"result": FAILS_ON_BASE_TOO,
+                           "detail": f"fails at the base commit ({at_base['detail']}) and on the patch "
+                                     f"({on_patch['detail']})"}
+            else:
+                verdict = origin.judge(one.intent, on_patch, at_base) if origin.judge else classify(one.intent, on_patch,
+                                                                                                     at_base)
             if verdict.get("differences") and not origin.judge:   # review I6: the base commit observed again
                 again = read(at_base=True) if deadline - _clock() >= MIN_RUN_S else None
                 repeat_held = reuse_held if origin.label == 'retained' else ''
@@ -1225,6 +1381,8 @@ def search(change: repo_tests.Change, checks: list[ProposedCheck], placed: dict[
                 done.notes.append({"check": one.id, "template": origin.template, "result": "error",
                                    "detail": activity["reason"]})
         finally:
+            if origin.about.get('missing_modules'):
+                activity['reason'] = _module_reason(activity.get('reason', ''), origin)
             # Skips and propagated stops still report the time of every run that returned.
             activity["seconds"] = round(sum(run_seconds), 3)
     return done
@@ -1288,6 +1446,10 @@ def _found(done: Search, one: ProposedCheck, activity: dict, on_patch: dict, at_
                                "approximate": origin.template == "differential.v1"}})
         return
     result, about = verdict["result"], f"{one.id} ({origin.label} for {one.requirement_id}, intent {one.intent})"
+    if at_base is not None:
+        on_patch = _owned_dependency_change(on_patch, at_base)
+    if result == CHECK_ERROR and verdict.get("reason") == "environment":
+        done.reasons.append(("environment", f"{about}: {verdict['detail']}"))
     if result in REASONS:
         node = activity["node"]
         reproduction = {"check": one.id, "file": activity["placed"], "text": one.source, "sha256": activity["sha256"],
@@ -1354,8 +1516,10 @@ ERROR_ON_PATCH_SAID = ("ends in a check error on the patch but {base} at the bas
 def _to_a_result(found: dict) -> bool:
     """Whether a run's reading (``reading``) ran to a pass or a failure, the check's own file failing to collect in the
     repository's own code included; a collection that failed outside it (a module this environment lacks) is not one."""
-    return found["result"] in ("passed", "failed") and not (found.get("collection")
-                                                            and found.get("verdict") != repo_tests.FAILED)
+    if found.get("repository_dependency_change"):
+        return found["result"] == "failed"
+    return (found["result"] in ("passed", "failed") and not found.get("unresolved_imports")
+            and not (found.get("collection") and found.get("verdict") != repo_tests.FAILED))
 
 
 def annotate(evaluated: list[dict], done: Search) -> None:

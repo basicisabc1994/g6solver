@@ -166,14 +166,17 @@ def test_stale_retained_check_displays_missing_name_by_the_git_rule(monkeypatch)
     from g6.core.git_name import GitName
     from g6.workforce.repo_tests import shown_name
 
+    # LEAD NOTE 2026-12-09 (w3b repair 2, rulings 1 and 2; repair 1 note 2 accepted): an absent exercised module no
+    # longer makes a check stale, and a row with no source is skipped as not admitted. Stale-name display is shown on
+    # a complete row (with source) whose original repository test file is gone.
     name = GitName(b'gone\nfile.py')
-    row = {'modules': [name], 'finding': 'edge', 'classification': 'defect_detected',
-           'check': {'sha256': 'b' * 64, 'file': 'test_edge.py'}}
+    row = {'modules': ['calc.py'], 'finding': 'edge', 'classification': 'defect_detected', 'origin': 'stated',
+           'check': {'sha256': 'b' * 64, 'file': name, 'source': 'def test_edge():\n    pass\n'}}
     monkeypatch.setattr(outcome_history, 'read', lambda root: outcome_history.History(rows=(row,)))
     change = SimpleNamespace(repo=Path('absent-fixture'), files=[])
     checks, origins, skipped = outcome_history.retained_checks(change, 'R')
     assert checks == [] and origins == {}
-    assert skipped[0]['reason'] == 'exercised file gone: ' + shown_name(name)
+    assert skipped[0]['reason'] == 'test file gone: ' + shown_name(name)
 
 
 FILE = NODE.partition('::')[0]

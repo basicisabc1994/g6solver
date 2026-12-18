@@ -244,8 +244,37 @@ that produced it.
 - **Retrieval.** Order: exact symbol keys of this repository, then module overlap, then
   structural overlap, then recency, then the row digest. A row of this repository comes
   before a carried one of the same class. At most five checks and ten base and patch
-  attempts per review. A check whose symbols are gone is stale and is not run. A
-  reproduction with no overlap still runs, last, inside the same limit of five.
+  attempts per review. Missing guarded symbols or modules never make a retained check
+  stale: it still reruns, its result counts as any rerun does, and its activity names
+  the absent symbols. A check is stale, with no outcome claimed, when its original
+  repository test file is gone, its retained bytes or placement no longer apply,
+  or both trees fail collection in repository-owned code, with import ownership
+  established from structured exception types and ImportError/ModuleNotFoundError name and path attributes,
+  never printed exception messages, traceback import text or a custody-marker phrase. Explicitly chained wrappers
+  preserve the original import; otherwise the raised import decides, excluding handled optional-import context.
+  Explicit wrapper causes and ExceptionGroup
+  members are walked structurally, retaining each import's first-raise snapshot, never a wrapper's later attributes.
+  Ownership uses the resolved module origin or the complete dotted name using
+  each collecting child's complete import path and loaded package origins captured at the import
+  failure, with custody bound to the parent's per-run nonce and parent-observed launched pid, matching either
+  the collecting child's pid or its parent pid, with the same pid/parent-pid pair in receipt and capture; missing,
+  changed, mismatched or unbound import
+  evidence or a root without a module name gives insufficient evidence with stable reason `check_error`,
+  never stale. Several distinct import roots of mixed ownership fail closed with that same reason.
+  A named missing third-party import gives
+  insufficient evidence with reason `environment`. A missing dependency the other tree successfully loaded
+  from its own repository is a counterexample when deleted or renamed by the patch (the parent computes the
+  path delta from the diff), during collection or lazily in the test body; package __init__ files and namespace
+  submodules are included. Restoring it is not refuted. An untouched owned import keeps its existing behavior.
+  A standalone report comparison uses the captured absence of module-file candidates and the other tree's
+  successful owned load, checking pre-run source inventories when supplied. It cannot establish a Git path delta
+  independently of its caller. Body-time environment failures retain a valid body report and the same
+  classification and reason as collection-time failures. Custody is conveyed structurally, never in failure text.
+  A proposed check replays
+  its stored bytes in an execution copy. A row with missing or nontext source is
+  not admitted and is skipped with a named reason. A reproduction with no overlap
+  still runs, last, inside the same limit of five: ranking orders the reruns and
+  drops no regression check.
 - **Scope.** A home's scope is an opaque identity made once from random bytes. A new home
   has none and starts with no history. An earlier repository's rows are read only through
   `outcome_history.ScopeManifest`, a Python-only argument the trusted bootstrap builds:
@@ -275,13 +304,21 @@ that produced it.
 
 Stated limits:
 
+- Code executing inside the collecting child (including repository code, conftest,
+  test modules and executable .pth files) can read the nonce, pid and parent pid and write an
+  imitation complete import capture carrying all three. G6 does not detect that
+  same-process forgery (the 11-24 same-process-imitation limit).
 - A count of reproduced defects is a proxy. It is not a count of real defects, and a
   passing rerun is not evidence that the code is correct.
 - Execution tallies are not calibration. They feed no competence registry and no
   confidence value.
 - The routing policy is untrained until a tuning artifact is admitted through the
   improvement gate between rounds. `core.selector.fit_mode_policy` only proposes one, from
-  paired trials an independent evaluator admits.
+  trials an independent evaluator admits for both current modes on at least 30
+  distinct paired cases, matching acceptance's `EvidencePolicy.min_cases` floor.
+  A pair shares context, cohort, case, split and frozen oracle; repeats count once
+  per cohort and case. Admission precedes pairing. Unpaired trials affect neither
+  ranking nor the trial count or dataset digest. Below that floor it returns `None`.
 - Structural overlap compares typed syntax features. It is not semantic equivalence and
   claims none between renamed APIs.
 - Reuse across repositories needs a custodian manifest and the same module paths, and may

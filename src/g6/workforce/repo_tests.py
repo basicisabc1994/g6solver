@@ -78,6 +78,7 @@ import json
 import math
 import os
 import re
+import secrets
 import shutil
 import stat
 import subprocess
@@ -394,6 +395,10 @@ REPORT_FIELDS = {
         predicate=lambda value: all(set(record) in ({"when", "kind", "module", "file"},
                                                    {"when", "kind", "module", "file", "assertion_from_test"})
                                     for records in value.values() for record in records)),
+    "unresolved_imports": ReportField([str], [], "unresolved names in a complete parent-bound import capture",
+                                     "absent owned search-path candidates; deletion needs parent path delta and other-tree load"),
+    "import_failure_reason": ReportField((str, {str: str}), "", "parent-bound root import disposition",
+                                        "environment until ownership is established; missing contexts are scoped by JUnit address"),
     "probe_observations": ReportField((list, str, type(None)), None, "G6 probe payload or its read error",
                                       "bounded exact JSON input/output pairs, or an error or no payload",
                                       predicate=_payload_shape),
@@ -572,6 +577,17 @@ def read_phases(raw: object) -> PhaseRecord:
     return PhaseRecord(items, bool(valid))
 
 
+def _junit_address(node: str) -> tuple[str, str]:
+    """Map a structured pytest identity to its JUnit address; parameters are opaque."""
+    path, separator, selected = node.partition("::")
+    if not separator:
+        return "", path.replace("/", ".").removesuffix(".py")
+    names, bracket, parameter = selected.partition("[")
+    address = names.split("::")
+    address[-1] += bracket + parameter
+    return ".".join([path.replace("/", ".").removesuffix(".py"), *address[:-1]]), address[-1]
+
+
 @dataclass(frozen=True)
 class RunReport:
     """A detached reading. Even an unknown report retains typed identity hints.
@@ -612,6 +628,36 @@ class RunReport:
         """A check's own failed collections, including a parent that could not collect it."""
         return frozenset(node for node in self.collection_errors
                          if node == "" or report_covers(check, node) or report_covers(node, check))
+
+    def import_reason_for(self, check: str) -> str:
+        """Uncaptured failures with valid run custody withhold only their own scope."""
+        reason = self.data.get("import_failure_reason", "")
+        if isinstance(reason, str):
+            return reason
+        addresses = {}
+        for key, value in reason.items():
+            if value not in ("environment", "check_error"):
+                return "check_error"
+            if key == "":
+                continue
+            if value != "check_error":
+                return "check_error"
+            try:
+                address = _decode_json(key)
+            except (ValueError, RecursionError, MemoryError):
+                return "check_error"
+            if not (type(address) is list and len(address) == 2 and all(type(p) is str for p in address)):
+                return "check_error"
+            addresses[tuple(address)] = value
+        prefix = self.rootdir + "/" if self.rootdir else ""
+        selected = {check, *self.phases, *self.collection_errors_for(check)}
+        for node in selected:
+            if report_covers(check, node) or report_covers(node, check):
+                relative = node.removeprefix(prefix)
+                if (addresses.get(_junit_address(relative)) == "check_error"
+                        or addresses.get(("", relative)) == "check_error"):
+                    return "check_error"
+        return reason.get("", "")
 
     def body_result(self, check: str) -> str:
         """A positive body match for this requested scope, or unknown. The one statement of what a run shows of a
@@ -721,7 +767,13 @@ def read_report(raw: object) -> RunReport:
     stopped_collecting = (value.get("collection_stopped") is True
                           and not any("setup" in record for record in phases.values())
                           and set(phases) | omitted <= collected)
-    consistent = ((collected == set(phases) | omitted or stopped_collecting) and not (set(phases) & omitted)
+    # Released progress can list collected tests before any phase starts. Only
+    # the explicit incomplete diagnostic may retain these unstarted identities;
+    # its verdict withholds every body result, including after wire projection.
+    unstarted_progress = (value.get("verdict") == "incomplete" and not phases
+                          and omitted <= collected)
+    consistent = ((collected == set(phases) | omitted or stopped_collecting or unstarted_progress)
+                  and not (set(phases) & omitted)
                   and not (set(listings["not_found_ids"]) & collected)
                   and not (failed & setup) and failed | setup == phase_failures
                   and all(phases[node].get("setup") == "failed" for node in setup if node in phases)
@@ -2290,8 +2342,9 @@ _RETURN_HEAD, _RETURN_TAIL = 2048, 6144
 #: outside the standard library, name to file, at most ``LOADED_LIMIT`` in each inventory: read from each module's dictionary,
 #: never through its attributes (a lazily loaded module would load), and any error makes the list incomplete, never the
 #: run fail. Modules of a subprocess or a forked child are not seen. Written for Python 3.8 and later.
+_IMPORT_NONCE = secrets.token_hex(32)
 _BOOT = r'''
-import json, os, socket, sys
+import importlib.machinery, json, os, socket, sys, zipimport
 sys.path[:] = [p for p in sys.path if p not in ("", os.getcwd())]
 with open(sys.argv[6], encoding="utf-8") as _g6_env:
     os.environ.update(json.load(_g6_env))
@@ -2301,6 +2354,16 @@ entries, network, target, source, counted = json.loads(sys.argv[1]), sys.argv[2]
 loaded, limit = sys.argv[7], int(sys.argv[8])
 args = sys.argv[9:]
 del sys.argv[1:9]
+_g6_nonce = _G6_CAPTURE_NONCE
+_g6_owner = {"nonce": _g6_nonce, "pid": os.getpid(), "ppid": os.getppid()}
+# A separate startup receipt distinguishes a real child from legacy fixture-only readers.
+# It precedes repository code, including executable .pth files loaded by conftest.
+for index, arg in enumerate(args):
+    if arg.startswith(("--junitxml=", "--junit-xml=")) or arg in ("--junitxml", "--junit-xml"):
+        xml = arg.split("=", 1)[1] if "=" in arg else args[index + 1]
+        with open(os.path.expanduser(os.path.expandvars(xml)) + ".imports-owner.json", "w", encoding="utf-8") as handle:
+            json.dump(_g6_owner, handle)
+        break
 if network != "1":
     _connect, _connect_ex = socket.socket.connect, socket.socket.connect_ex
     def _here(address):
@@ -2379,6 +2442,11 @@ class _Counted:
         self.unbound_git_errors = set()
         self.environment_observations, self.pending_environment_observations = {}, {}
         self.missing_modules, self.not_found_ids = set(), set()
+        self.import_context = {}
+        self.import_failures = {}
+        self.capture_active = False
+        self.previous_trace = None
+        self.tracing = False
         self.session = None
         self.collection_stopped = None
         # Repository plugins see detached diagnostic copies. Keep the working
@@ -2420,7 +2488,14 @@ class _Counted:
             setattr(self, name, copy(records[name]))
         self.records = {}
     def pytest_sessionstart(self, session):
+        import sys
         self.session = session
+        self.capture_active = True
+        self.previous_trace = sys.gettrace()
+        # Do not displace a debugger/coverage tracer; unavailable failure-point evidence fails closed.
+        if self.previous_trace is None:
+            self.tracing = True
+            sys.settrace(self.trace_imports)
     @staticmethod
     def _assertion_helpers():
         # Snapshot actual helper code before repository tests run. Names and paths supplied by a frame do not
@@ -2547,6 +2622,58 @@ class _Counted:
         from_test = kind in ("AssertionError", "Failed") and _Counted._test_origin(node, error, _helpers)
         return {"when": str(getattr(report, "when", "")), "kind": kind, "module": module, "file": place,
                 "assertion_from_test": from_test}
+    def trace_imports(self, frame, event, arg):
+        if event == "exception" and issubclass(type(arg[1]), ImportError):
+            import dis, importlib.machinery, os, sys, zipimport
+            error = arg[1]
+            if id(error) not in self.import_failures:
+                context = {"paths": [], "modules": {}, "complete": True,
+                           "failure": {"kind": "ModuleNotFoundError" if issubclass(type(error), ModuleNotFoundError)
+                                       else "ImportError", "name": error.name, "path": error.path}}
+                try:
+                    # IMPORT_FROM supplies the missing child name even for a namespace
+                    # package, whose ImportError has only the parent's .name and no .path.
+                    instruction = (next((item for item in dis.get_instructions(frame.f_code)
+                                         if item.offset == frame.f_lasti), None) if frame is not None else None)
+                    if instruction is not None and instruction.opname == "IMPORT_FROM":
+                        context["failure"]["from_name"] = instruction.argval
+                    def resolved(entries):
+                        paths = []
+                        for entry in entries:
+                            if not isinstance(entry, str):
+                                continue
+                            key = entry or os.getcwd()
+                            if key in sys.path_importer_cache:
+                                finder = sys.path_importer_cache[key]
+                                if finder is None:
+                                    continue
+                                if isinstance(finder, importlib.machinery.FileFinder):
+                                    entry = finder.path
+                                elif isinstance(finder, zipimport.zipimporter):
+                                    entry = os.path.join(finder.archive, finder.prefix)
+                                else:
+                                    context["complete"] = False
+                            paths.append(os.path.abspath(entry))
+                        return paths
+                    context["paths"] = resolved(sys.path)
+                    for name, module in list(sys.modules.items()):
+                        if module is None:
+                            context["modules"][name] = {"origin": None, "paths": []}
+                            continue
+                        try:
+                            attributes = object.__getattribute__(module, "__dict__")
+                        except AttributeError:
+                            context["complete"] = False
+                            continue
+                        origin, locations = attributes.get("__file__"), attributes.get("__path__")
+                        context["modules"][name] = {
+                            "origin": os.path.abspath(origin) if isinstance(origin, str) else None,
+                            "paths": resolved(locations) if locations is not None else []}
+                except Exception:
+                    context["complete"] = False
+                # Keep the exception alive: an id reused by a later failure is no evidence.
+                self.import_failures[id(error)] = (error, context, len(self.import_failures))
+        return self.trace_imports
     def pytest_exception_interact(self, node, call, report):
         exception = getattr(getattr(call, "excinfo", None), "value", None)
         diagnosis = self.git_error(exception, report.nodeid)
@@ -2560,23 +2687,75 @@ class _Counted:
         if not diagnosis and not isinstance(exception, AssertionError):
             self.unbound_git_errors.add(report.nodeid)
             self.git_errors.pop(report.nodeid, None)
-        error, seen = getattr(getattr(call, "excinfo", None), "value", None), set()
         # A subtest's failure is its parent's subtest count (``subtests``), not a phase of its own: it gets no record,
         # which would otherwise stand on a phase that passed (or repeat one) and make the whole report unknown.
         context = getattr(report, "context", None)
         subtest = (type(report).__name__ == "SubtestReport" or
                    hasattr(context, "msg") or hasattr(context, "kwargs"))
-        if error is not None and getattr(report, "failed", False) and not subtest:
-            self.records.setdefault(report.nodeid, []).append(self.record(node, report, error))
-        while error is not None and id(error) not in seen:
-            seen.add(id(error))
-            # by the real type, as ``record`` reads it: an overridden ``__class__`` names no missing module
-            if issubclass(type(error), ModuleNotFoundError) and type(error.name) is str:
-                self.missing_modules.add(error.name)
-            if issubclass(type(error), OSError):
+        if exception is not None and getattr(report, "failed", False) and not subtest:
+            self.records.setdefault(report.nodeid, []).append(self.record(node, report, exception))
+        self.capture_active = True
+        failure = getattr(getattr(call, "excinfo", None), "value", None)
+        # OS refusals keep their existing cause/context rule. Import ownership has
+        # a different rule: a handled optional import is not the raised failure.
+        pending = [(getattr(getattr(call, "excinfo", None), "value", None), True)]
+        seen = set()
+        while pending:
+            error, check_os = pending.pop()
+            if error is None or (id(error), check_os) in seen:
+                continue
+            seen.add((id(error), check_os))
+            if check_os and issubclass(type(error), OSError):
                 self.os_errors.add(report.nodeid)
-                break
-            error = error.__cause__ or error.__context__
+            pending.extend((parent, check_os) for parent in (error.__cause__, error.__context__))
+            if issubclass(type(error), BaseExceptionGroup):
+                # Expand import evidence only; keep the existing OS-error cause/context rule.
+                pending.extend((member, False) for member in error.exceptions)
+        pending, seen, roots, missing = [failure], set(), [], False
+        while pending:
+            error = pending.pop()
+            if error is None or id(error) in seen:
+                continue
+            seen.add(id(error))
+            if issubclass(type(error), BaseExceptionGroup):
+                pending.extend(error.exceptions)
+                continue
+            if issubclass(type(error), ImportError):
+                captured = self.import_failures.get(id(error))
+                if captured is None or captured[0] is not error:
+                    # This annotation records the exception object even if a debugger
+                    # prevented tracing. It grants no ownership without its snapshot.
+                    if issubclass(type(error), ModuleNotFoundError) and type(error.name) is str:
+                        self.missing_modules.add(error.name)
+                    missing = True
+                    continue
+                # Explicit wrappers retain the original import's FIRST snapshot.
+                # Otherwise this raised import decides, never its handled context.
+                if error.__cause__ is not None:
+                    parent = error.__cause__
+                    if issubclass(type(parent), (ImportError, BaseExceptionGroup)) or parent.__cause__ is not None:
+                        pending.append(parent)
+                    else:
+                        roots.append(captured[1])
+                else:
+                    roots.append(captured[1])
+            elif error.__cause__ is not None:
+                # An explicit re-raise carries its cause. Implicit handled context
+                # cannot turn an assertion (or a fallback) into an import failure.
+                pending.append(error.__cause__)
+        kind = type(failure).__name__ if failure is not None else ""
+        context = {"paths": [], "modules": {}, "complete": failure is not None and not missing,
+                   "failure": {"kind": kind}, "failures": roots, "raised_kind": kind}
+        if len(roots) == 1:
+            context.update(roots[0])
+            context["failures"] = roots
+        context["complete"] = context["complete"] and all(root.get("complete") is True for root in roots)
+        for root in roots:
+            first = root["failure"]
+            if first.get("kind") == "ModuleNotFoundError" and type(first.get("name")) is str:
+                self.missing_modules.add(first["name"])
+        # Neither a second phase nor cleanup may replace the first failure.
+        self.import_context.setdefault(report.nodeid, context)
         self.write()
     @_capture((
             __import__("subprocess").Popen.__init__.__code__,
@@ -2651,6 +2830,7 @@ class _Counted:
             self.test_outcomes[report.nodeid] = {"collection": "skipped"}
         elif report.failed:
             self.messages[report.nodeid] = str(report.longrepr)[-2000:]
+        self.write()
     def pytest_runtest_logreport(self, report):
         context = getattr(report, "context", None)
         subtest = (type(report).__name__ == "SubtestReport" or
@@ -2685,7 +2865,22 @@ class _Counted:
                 self.failed.append(report.nodeid)
         self.write()
     def pytest_sessionfinish(self, session):
+        import os, sys
+        if self.tracing and sys.gettrace() == self.trace_imports:
+            sys.settrace(self.previous_trace)
         status = getattr(session, "exitstatus", None)
+        # A failed collection prevented discovery; pytest's _notfound for a descendant selector says nothing
+        # about whether that test exists. Keep genuine missing selections, including in other files.
+        # This is report bookkeeping for every collection class, not an import-ownership decision (_blame).
+        broken_collections = set(self.messages) - set(self.test_outcomes)
+        self.not_found_ids = {node for node in self.not_found_ids
+                              if not any(node == parent or node.startswith(parent + "::")
+                                         for parent in broken_collections)}
+        xmlpath = getattr(getattr(getattr(session, "config", None), "option", None), "xmlpath", None)
+        if xmlpath and globals().get("_g6_owner") is not None:
+            with open(os.path.expanduser(os.path.expandvars(str(xmlpath))) + ".imports.json",
+                      "w", encoding="utf-8") as handle:
+                json.dump({**_g6_owner, "contexts": self.import_context}, handle)
         self.collection_stopped = (status in (2, 4) and bool(self.not_found_ids or
             set(self.messages) - set(self.test_outcomes))) if status is not None else None
         self.write()
@@ -2709,6 +2904,9 @@ class _Counted:
                 payload["git_errors"] = records["git_errors"]
             with _open(destination, "w", encoding="utf-8") as handle:
                 _dump(payload, handle)
+            # Keep lifecycle metadata separate from the released progress bytes.
+            with _open(str(destination) + ".capture-active.json", "w", encoding="utf-8") as handle:
+                _dump(self.capture_active, handle)
     del _environment, _capture
 class _Capture:
     @pytest.hookimpl(hookwrapper=True, tryfirst=True)
@@ -2745,7 +2943,9 @@ class _Loaded:
                         if len(inside) >= limit:
                             complete = False
                             break
-                        inside[name] = os.path.relpath(here, tree).replace(os.sep, "/")
+                        # Preserve the directory entry's spelling for source-inventory
+                        # vetoes; module identity comparisons normalize both operands.
+                        inside[name] = os.path.relpath(os.path.realpath(path), os.path.realpath(os.getcwd())).replace(os.sep, "/")
                         continue
                     if within(here, std):
                         continue
@@ -2765,7 +2965,7 @@ class _Loaded:
 _counted = _Counted()
 sys.path[:0] = [p for p in entries if p]
 sys.exit(pytest.main(args, plugins=[_counted, _Capture(), _Loaded()]))
-'''.replace("NETWORK_OFF", repr(SAID["network_off"]))
+'''.replace("NETWORK_OFF", repr(SAID["network_off"])).replace("_G6_CAPTURE_NONCE", repr(_IMPORT_NONCE))
 _BOOT = confine.CHILD_PRELUDE + _BOOT
 
 # Ordinary execution keeps its original bootstrap and progress schema. Only
@@ -3199,11 +3399,6 @@ def _opened(repo: Path, python: str, what: str, own: tuple[str, ...] = ()) -> st
 
 
 _ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
-#: The exception a report's text ends on: "E   ModuleNotFoundError: No module named 'x'" (or a message that starts so).
-_RAISED = re.compile(r"^(?:E\s+)?((?:[A-Za-z_]\w*\.)*[A-Za-z_]\w*(?:Error|Exception)): (.*)$", re.MULTILINE)
-#: The module an import error names: missing, a name it lacks, or a binary part that would not load.
-_MODULE = re.compile(r"No module named '([\w.]+)'|cannot import name .*? from (?:partially initialized module )?"
-                     r"'([\w.]+)'|while importing ([\w.]+)")
 #: A source location in a traceback: native style (and a syntax error's), or pytest's ``path:line: ...``.
 _PLACE = re.compile(r'File "([^"\n]+\.py)", line \d+|^(\S[^\n]*?\.py):\d+: ', re.MULTILINE)
 #: Folders inside a repository that hold other people's code: an installed package is not the repository's own.
@@ -3211,16 +3406,35 @@ _THEIRS = frozenset({"site-packages", "dist-packages"})
 _ENVIRONMENTS = frozenset({".venv", "venv", ".tox", ".nox"})
 
 
-def _module_here(name: str, roots: tuple[Path, ...]) -> bool:
-    """Whether module ``name``'s top package is the repository's own: a ``.py`` file or a package folder in one of the
-    folders the run puts on the import path (the top, ``src``, the roots named)."""
-    top = name.partition(".")[0]
-    for root in roots:
-        folder = root / top
-        if (root / f"{top}.py").is_file() or (folder / "__init__.py").is_file() or (
-                folder.is_dir() and any(folder.glob("*.py"))):
-            return True
-    return False
+def _module_here(name: str, roots: tuple[Path, ...], *, context: dict | None = None) -> bool:
+    """Resolve the complete name without executing packages; roots define ownership, not import precedence.
+
+    Real collections supply the child's paths and already loaded parents at the import failure. PathFinder
+    then applies regular-package precedence over namespace portions across that whole path. Explicit roots
+    remain the search path for legacy callers that supply their own collection evidence.
+    """
+    if not re.fullmatch(r"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*", name):
+        return False
+    paths = context.get("paths", []) if context is not None else [str(root) for root in roots]
+    loaded = context.get("modules", {}) if context is not None else {}
+    try:
+        parts = name.split('.')
+        for index, part in enumerate(parts):
+            previous = loaded.get('.'.join(parts[:index + 1]))
+            if previous is not None:
+                origin, paths = previous.get("origin"), previous.get("paths", [])
+            else:
+                spec = importlib.machinery.PathFinder.find_spec(part, paths)
+                if spec is None:
+                    return False
+                origin, paths = spec.origin, list(spec.submodule_search_locations or ())
+            if origin and not any(_file_here(origin, root.resolve()) for root in roots):
+                return False
+            if index < len(parts) - 1 and not paths:
+                return False
+        return bool(origin or any(_file_here(path, root.resolve()) for path in paths for root in roots))
+    except (OSError, ValueError, ImportError):
+        return False
 
 
 def _file_here(name: str, repo: Path) -> bool:
@@ -3231,29 +3445,133 @@ def _file_here(name: str, repo: Path) -> bool:
         rel = (path if path.is_absolute() else repo / path).resolve().relative_to(repo)
     except (OSError, ValueError, RuntimeError):
         return False
-    return not (_THEIRS & set(rel.parts) or rel.parts[:1] and rel.parts[0] in _ENVIRONMENTS)
+    parts = tuple(part.casefold() for part in rel.parts) if os.name == "nt" else rel.parts
+    return not (_THEIRS & set(parts) or parts[:1] and parts[0] in _ENVIRONMENTS)
 
 
-def _blame(problem: ElementTree.Element, repo: Path, roots: tuple[Path, ...], *, collection: bool) -> str:
-    """Where one failure or error in the report comes from, read from its own text: "outside" (an import of a module
-    that is not the repository's: a dependency this environment lacks; or, for a collection error, a failing file that
-    is not the repository's), "inside" (anything else in a test that ran; for a collection error, an import of the
-    repository's own module, a syntax error in its file, or its file raising), or "" (a collection error whose module
-    or file cannot be read from the text). A module the change deleted or renamed, still imported, reads "outside"."""
-    text = _ANSI.sub("", f"{problem.get('message') or ''}\n{problem.text or ''}")
-    raised = _RAISED.findall(text)
-    kind = raised[-1][0].rpartition(".")[2] if raised else ""
-    if kind in ("ModuleNotFoundError", "ImportError"):
-        named = _MODULE.search(raised[-1][1])
-        module = next((group for group in named.groups() if group), "") if named else ""
-        if module:
-            return "inside" if _module_here(module, roots) else "outside"
-    if not collection:
+def _exact_path_exists(path: Path, root: Path) -> bool:
+    """Check real entry spelling below an owned root on case-insensitive disks."""
+    here = root
+    for part in path.relative_to(root).parts:
+        try:
+            with os.scandir(here) as entries:
+                if not any(entry.name == part for entry in entries):
+                    return False
+        except (FileNotFoundError, NotADirectoryError):
+            return False
+        here /= part
+    return here.exists()
+
+
+def _absent_module_here(name: str, repo: Path, context: dict) -> bool | None:
+    """Whether standard module-file candidates are absent on an owned child search path.
+
+    An import path removed by repository code is not a file deletion. Resolve
+    parent packages in the frozen search context before testing any candidates.
+    Namespace portions include a possibly removed package __init__.
+    """
+    paths, loaded = context["paths"], context["modules"]
+    parts = name.split(".")
+    try:
+        for index, part in enumerate(parts[:-1]):
+            parent = loaded.get(".".join(parts[:index + 1]))
+            if parent is not None:
+                origin, paths = parent.get("origin"), parent.get("paths", [])
+            else:
+                spec = importlib.machinery.PathFinder.find_spec(part, paths)
+                if spec is None:
+                    return False
+                origin, paths = spec.origin, list(spec.submodule_search_locations or ())
+            if origin and not _file_here(origin, repo):
+                return False
+        owned = [Path(path) / parts[-1] for path in paths if _file_here(path, repo)]
+        candidates = [Path(str(path) + suffix) for path in owned for suffix in importlib.machinery.all_suffixes()]
+        candidates += [path / ("__init__" + suffix) for path in owned
+                       for suffix in importlib.machinery.all_suffixes()]
+        return bool(candidates) and not any(_exact_path_exists(path, repo) for path in candidates)
+    except (OSError, ValueError, ImportError):
+        return None
+
+
+def _blame(problem: ElementTree.Element, repo: Path, roots: tuple[Path, ...], *, collection: bool,
+           context: dict | None = None, facts: dict | None = None) -> str:
+    """Read import facts only from the parent-bound first-failure capture.
+
+    An unresolved name certifies absent module-file candidates on the child's
+    repository search path. The other tree's owned load and the parent's diff
+    decide whether this is a deletion. Display text supplies neither import nor
+    custody facts. Non-import collection failures keep their previous file rule.
+    """
+    def diagnostic() -> str:
+        # Only the process's diagnostic file/body class; a check_error reason
+        # prevents this location from granting stale or defect authority.
+        if not collection:
+            return "inside"
+        text = _ANSI.sub("", f"{problem.get('message') or ''}\n{problem.text or ''}")
+        places = list(_PLACE.finditer(text))
+        if not places:
+            return ""
+        return "inside" if _file_here(places[-1].group(1) or places[-1].group(2), repo) else "outside"
+
+    facts = facts if facts is not None else {}
+    if context and context.get("complete") is True and "failure" not in context:
+        # A complete, launch-bound legacy envelope retains its process diagnostic.
+        # It supplies no exception type or import ownership, regardless of its text.
+        facts.update(importing=True, reason="check_error", legacy=True)
         return "inside"
-    places = list(_PLACE.finditer(text))
-    if not places:
+    if not context or context.get("complete") is not True or not context.get("failure", {}).get("kind"):
+        facts.update(importing=True, reason="check_error")
         return ""
-    return "inside" if _file_here(places[-1].group(1) or places[-1].group(2), repo) else "outside"
+    failures = context.get("failures")
+    if failures is None:  # older bound structured captures (never text-only captures)
+        failures = [context] if context["failure"]["kind"] in ("ModuleNotFoundError", "ImportError") else []
+    facts["importing"] = bool(failures)
+    if failures:
+        decisions, unresolved = set(), set()
+        for captured in failures:
+            failure = captured.get("failure", {})
+            module, path = failure.get("name"), failure.get("path")
+            if (captured.get("complete") is not True
+                    or failure.get("kind") not in ("ModuleNotFoundError", "ImportError")
+                    or type(module) is not str or not re.fullmatch(r"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*", module)
+                    or path is not None and (type(path) is not str or not Path(path).is_absolute())):
+                facts["reason"] = "check_error"
+                return diagnostic()
+            namespace = captured.get("modules", {}).get(module, {})
+            child = failure.get("from_name")
+            if (namespace and not namespace.get("origin") and namespace.get("paths")
+                    and type(child) is str and re.fullmatch(r"[A-Za-z_]\w*", child)):
+                # The bytecode operand and frozen namespace search paths identify
+                # pkg.mod without interpreting an exception's printed wording.
+                module += "." + child
+            if path:
+                blame = "inside" if _file_here(path, repo) else "outside"
+            else:
+                owned = _module_here(module, roots, context=captured)
+                namespace = captured.get("modules", {}).get(module, {})
+                if owned and not (namespace and not namespace.get("origin") and namespace.get("paths")):
+                    blame = "inside"
+                else:
+                    absent = _absent_module_here(module, repo, captured)
+                    if absent is None:
+                        facts["reason"] = "check_error"
+                        return diagnostic()
+                    blame = "unresolved" if absent else "outside"
+                    if absent:
+                        unresolved.add(module)
+            decisions.add(blame)
+        # Several distinct roots cannot borrow each other's ownership. Even an
+        # unresolved name that later proves deleted cannot overrule an outside root.
+        if len(decisions) > 1:
+            facts["reason"] = "check_error"
+            return ""
+        if unresolved:
+            facts["unresolved"] = sorted(unresolved)
+        if decisions <= {"outside", "unresolved"}:
+            facts["reason"] = "environment"
+            return "unresolved" if unresolved else "outside"
+        return "inside"
+    return diagnostic()
 
 
 def _failure_records(counted: Path) -> dict[str, list[dict[str, str]]]:
@@ -3278,6 +3596,25 @@ def _placed(record: dict[str, str], repo: Path, roots: tuple[Path, ...]) -> str:
     if not record["file"]:
         return ""
     return "inside" if _file_here(record["file"], repo) else "outside"
+
+
+def _diagnostic_blame(problem: ElementTree.Element, repo: Path, roots: tuple[Path, ...], *, collection: bool) -> str:
+    """Released unbound report placement, for diagnostics only. Import authority still needs _import_capture."""
+    text = _ANSI.sub("", f"{problem.get('message') or ''}\n{problem.text or ''}")
+    raised = re.findall(r"^(?:E\s+)?((?:[A-Za-z_]\w*\.)*[A-Za-z_]\w*(?:Error|Exception)): (.*)$",
+                        text, re.MULTILINE)
+    if raised and raised[-1][0].rpartition(".")[2] in ("ModuleNotFoundError", "ImportError"):
+        named = re.search(r"No module named '([\w.]+)'|cannot import name .*? from (?:partially initialized module )?"
+                          r"'([\w.]+)'|while importing ([\w.]+)", raised[-1][1])
+        module = next((group for group in named.groups() if group), "") if named else ""
+        if module:
+            return "inside" if _module_here(module, roots) else "outside"
+    if not collection:
+        return "inside"
+    places = list(_PLACE.finditer(text))
+    if not places:
+        return ""
+    return "inside" if _file_here(places[-1].group(1) or places[-1].group(2), repo) else "outside"
 
 
 def _junit_case(node: str) -> tuple[str, str]:
@@ -3328,8 +3665,76 @@ JUNIT_BYTES = 1024 * 1024 * 1024
 JUNIT_ELEMENTS = 10_000_000
 
 
+def _import_capture(report: Path, nonce: str | None, pid: int | None) -> tuple[dict, str]:
+    """Bind both child artifacts to the parent's nonce and observed process identity.
+
+    A Windows venv launcher starts the interpreter as its direct child. Accept that one hop only.
+    Same-process code can imitate these values; this is not protection against that known limit.
+    Fixture readers have no roots-only exemption.
+    """
+    if type(nonce) is not str or not nonce or type(pid) is not int or pid <= 0:
+        return {}, "parent launch nonce or child pid unavailable"
+    capture, receipt = Path(str(report) + ".imports.json"), Path(str(report) + ".imports-owner.json")
+    try:
+        owner = _decode_json(receipt.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {}, "startup receipt missing"
+    except (OSError, ValueError):
+        return {}, "startup receipt unreadable"
+    if (type(owner) is not dict or owner.get("nonce") != nonce
+            or type(owner.get("pid")) is not int or owner["pid"] <= 0):
+        return {}, "startup owner does not match this run"
+    owner_ppid = owner.get("ppid")
+    if type(owner_ppid) is not int or owner_ppid <= 0:
+        owner_ppid = None
+    if owner["pid"] != pid and owner_ppid != pid:
+        return {}, "startup owner does not match this run"
+    try:
+        envelope = _decode_json(capture.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}, "capture missing or unreadable"
+    if (type(envelope) is not dict or envelope.get("nonce") != owner["nonce"]
+            or type(envelope.get("pid")) is not int or envelope["pid"] != owner["pid"]):
+        return {}, "capture nonce or child pid does not match this run"
+    capture_ppid = envelope.get("ppid")
+    if type(capture_ppid) is not int or capture_ppid <= 0:
+        capture_ppid = None
+    if capture_ppid != owner_ppid:
+        return {}, "capture parent pid does not match startup receipt"
+    def structured(context: dict) -> bool:
+        failure = context.get("failure")
+        return (type(failure) is dict and type(failure.get("kind")) is str
+                and ("raised_kind" not in context or type(context["raised_kind"]) is str)
+                and all(type(k) is str and (v is None or type(v) is str) for k, v in failure.items())
+                and ("failures" not in context or type(context["failures"]) is list
+                     and all(type(root) is dict and "failures" not in root and structured(root)
+                             and root.get("complete") is True
+                             and type(root.get("paths")) is list
+                             and all(type(p) is str for p in root["paths"])
+                             and valid_modules(root.get("modules")) for root in context["failures"])))
+
+    def valid_modules(modules) -> bool:
+        return type(modules) is dict and all(
+            type(name) is str and type(module) is dict
+            and (module.get("origin") is None or type(module["origin"]) is str)
+            and type(module.get("paths")) is list and all(type(p) is str for p in module["paths"])
+            for name, module in modules.items())
+
+    imports = envelope.get("contexts")
+    if type(imports) is not dict or not all(
+            type(node) is str and type(context) is dict and context.get("complete") is True
+            and type(context.get("paths")) is list and all(type(p) is str for p in context["paths"])
+            and valid_modules(context.get("modules"))
+            and (structured(context) or "failure" not in context
+                 and "failures" not in context and "raised_kind" not in context)
+            for node, context in imports.items()):
+        return {}, "failure-point capture incomplete or unavailable"
+    return imports, ""
+
+
 def _counts(report: Path, repo: Path, roots: tuple[Path, ...],
-            records: dict[str, list[dict[str, str]]] | None = None) -> dict[str, int] | None:
+            records: dict[str, list[dict[str, str]]] | None = None, *, capture_nonce: str | None = None,
+            capture_pid: int | None = None) -> dict | None:
     """pytest's own tallies from its JUnit report, or None when it wrote none that can be read. One outcome per test
     (its ``<testcase>`` elements, by class and name: pytest writes a second one for a test that failed and then
     errored in its teardown): a failure, else an error, else a skip, else a pass (review I1; a test interrupted before
@@ -3340,17 +3745,24 @@ def _counts(report: Path, repo: Path, roots: tuple[Path, ...],
     (``_junit_case``, behind the run's own ``--junit-prefix``: ``_junit_prefix``), so both sides count in the report's
     identity space. A record places only the failure or error of its own phase (``_junit_phase``); every other one
     (a run whose record holds none, a prefix the report leaves unknown, a phase pytest failed without an exception,
-    such as a strict XPASS) is read from the report's text by ``_blame``, as before the records, so an unknown
-    placement is never weaker than that reading and an own failure in any phase keeps the testcase inside. The report
+    such as a strict XPASS) keeps its diagnostic placement. Import ownership and disposition always come from the
+    launch-bound capture, ahead of typed placement; unbound diagnostic placement grants no import authority. The report
     is read with no document type (so no entity is ever expanded) and within ``JUNIT_BYTES`` and ``JUNIT_ELEMENTS``;
     past them, or unparseable, its tallies are unread (None: never a pass)."""
     try:
         root = read_xml(report, limit=JUNIT_BYTES, elements=JUNIT_ELEMENTS)
     except (OSError, ValueError):
         return None
+    imports, custody_error = _import_capture(report, capture_nonce, capture_pid)
+    contexts = {}
+    for node, context in imports.items():
+        # JUnit mangles a collector's path into its classname/name address, removing the .py suffix.
+        contexts[_junit_address(node)] = context
+        contexts[("", node)] = context
     tests: dict[tuple[str, str], list[ElementTree.Element]] = {}
     for case in root.iter("testcase"):
-        tests.setdefault((case.get("classname") or "", case.get("name") or ""), []).extend(case)
+        key = (case.get("classname") or "", case.get("name") or "")
+        tests.setdefault(key, []).extend(case)
     total = dict.fromkeys(("tests", "passed", "failures", "errors", "skipped", "collection", "placed", "outside"), 0)
     keys = {node: _junit_case(node) for node in records or {}}
     prefix = _junit_prefix(keys.values(), tests)
@@ -3358,7 +3770,15 @@ def _counts(report: Path, repo: Path, roots: tuple[Path, ...],
     for node, (cls, name) in keys.items() if prefix is not None else ():
         key = ((f"{prefix}.{cls}" if cls else prefix) if prefix else cls, name)
         reached.setdefault(key, []).extend(records[node])
-    for case, children in tests.items():
+    import_prefix = _junit_prefix((_junit_address(node) for node in imports), tests)
+    if import_prefix:
+        contexts = {((f"{import_prefix}.{cls}" if cls else import_prefix), name): context
+                    for (cls, name), context in contexts.items()}
+    unresolved, importing_failure, environment_import, unclassifiable = set(), False, False, False
+    uncaptured = {}
+    uncaptured_collection = False
+    unclassifiable_root = False
+    for key, children in tests.items():
         failures = [child for child in children if child.tag == "failure"]
         errors = [child for child in children if child.tag == "error"]
         skipped = [child for child in children if child.tag == "skipped"]
@@ -3369,15 +3789,66 @@ def _counts(report: Path, repo: Path, roots: tuple[Path, ...],
             total["skipped" if skipped else "passed"] += 1
             continue
         total["failures" if failures else "errors"] += 1
-        total["collection"] += collection
         blames = set()
         for problem in failures + errors:
+            context = contexts.get(key, {})
+            facts = {}
+            blame = _blame(problem, repo, roots, collection=collection, context=context, facts=facts)
+            importing = facts["importing"]
             phase = _junit_phase(problem)
-            own = [record for record in reached.get(case, ()) if phase and record["when"] == phase]
-            blames |= ({_placed(record, repo, roots) for record in own} if own
-                       else {_blame(problem, repo, roots, collection=collection)})
+            own = [record for record in reached.get(key, ()) if phase and record["when"] == phase]
+            if not importing:
+                placements = {_placed(record, repo, roots) for record in own} if own else {blame}
+            elif capture_nonce is None and capture_pid is None:
+                # Older diagnostic callers retain their placement, with the custody refusal below.
+                placements = ({_placed(record, repo, roots) for record in own} if own else
+                              {_diagnostic_blame(problem, repo, roots, collection=collection)})
+            else:
+                placements = {blame}
+            importing_failure |= importing
+            if importing and not blame and facts.get("reason") != "check_error":
+                custody_error = custody_error or "no classifiable root failure-point capture"
+            unresolved.update(facts.get("unresolved", []))
+            environment_import |= facts.get("reason") == "environment"
+            local_unknown = not context and not custody_error
+            if local_unknown:
+                # Scoped reasons use pytest identities, without the display-only JUnit prefix.
+                known_prefix = (import_prefix if imports and import_prefix is not None else
+                                prefix if records else None)
+                address = key
+                if known_prefix and (key[0] == known_prefix or key[0].startswith(known_prefix + ".")):
+                    address = (key[0][len(known_prefix):].removeprefix("."), key[1])
+                uncaptured[json.dumps(address)] = "check_error"
+                uncaptured_collection |= collection
+                if known_prefix is None:
+                    local_unknown = False  # No unique address binding: withhold the run rather than lose the reason.
+            unclassifiable |= facts.get("reason") == "check_error" and not local_unknown
+            # An agreeing complete legacy capture has custody, but no
+            # structured exception authority. Another unclassifiable root
+            # in the same run must still fail closed.
+            unclassifiable_root |= (facts.get("reason") == "check_error"
+                                    and not facts.get("legacy") and not local_unknown)
+            if facts.get("legacy"):
+                total["legacy_import_capture"] = True
+            blames.update(placements)
+        total["collection"] += collection
         total["placed"] += collection and "" not in blames
-        total["outside"] += blames == {"outside"}
+        total["outside"] += bool(blames) and blames <= {"outside", "unresolved"} and (collection or "outside" in blames)
+    if importing_failure and (custody_error or unclassifiable_root):
+        total["import_custody_error"] = custody_error or "no classifiable root failure-point capture"
+    if unresolved and not custody_error:
+        total["unresolved_imports"] = sorted(unresolved)
+    if total.get("import_custody_error") or unclassifiable:
+        total["import_failure_reason"] = "check_error"
+    elif environment_import and not custody_error:
+        total["import_failure_reason"] = "environment"
+    if uncaptured and total.get("import_failure_reason") != "check_error":
+        total["import_failure_reason"] = {**uncaptured,
+                                          **({"": "environment"} if environment_import else {})}
+    if uncaptured_collection:
+        # Run ownership alone cannot authorize an uncaptured collection failure.
+        # Retain its scoped reason so other nodes cannot borrow or lose authority.
+        total["import_custody_error"] = custody_error or "no classifiable root failure-point capture"
     return total
 
 
@@ -3391,8 +3862,9 @@ def _judge(exit_code: int | None, counts: dict[str, int] | None, output: str, mo
     its own tallies, which must agree with the exit code. Refined after the review of
     Tasks 4-5:
 
-    * failures and errors that all come from outside the repository (a dependency this environment lacks) are "could
-      not be collected", even when a test ran into one (I4);
+    * collection failures and errors that all come from outside the repository are "could not be collected".
+      Body failures retain their body verdict; their import disposition travels separately, so the report
+      remains valid and gives the same environment/check_error classification at either phase;
     * exit 2-4 (interrupted, internal error, usage error) is "failed" when the tallies hold a failure, or a collection
       error G6 places in the repository's own code (a syntax error, a broken import of its own module); a collection
       error G6 cannot place stays "could not be collected" (I2);
@@ -3429,8 +3901,13 @@ def _judge(exit_code: int | None, counts: dict[str, int] | None, output: str, mo
         return "no_tests_collected"
     if counts is None:
         return CRASHED if killed else "collection_error" if pytest_exit else "inconsistent_report"
+    if counts.get("import_custody_error") and counts.get("import_failure_reason") != "check_error":
+        # Another owned failure cannot lend authority to an unbound import. Body phases remain diagnostic,
+        # rather than claiming a collection-only process disposition that contradicts the phase record.
+        # A bound, unnamed root carries check_error separately; keep its original diagnostic verdict below.
+        return "collection_error" if counts.get("collection") else "incomplete"
     bad, outside = counts["failures"] + counts["errors"], counts.get("outside", 0)
-    if bad and outside == bad:
+    if bad and outside == bad and counts.get("collection", bad) == bad:
         return "collection_error"
     if exit_code == 0:
         if bad or counts["passed"] <= 0:
@@ -3453,16 +3930,22 @@ def _judge(exit_code: int | None, counts: dict[str, int] | None, output: str, mo
 
 
 def _bounded(cmd: list[str], *, cwd: Path, env: dict[str, str], timeout_s: int, log: Path,
-             confined: confine.Plan | None = None) -> int | None:
+             confined: confine.Plan | None = None, launched: dict | None = None) -> int | None:
     """Own the test tree while streaming merged output directly to its log.
 
     A local timeout returns None. Operator stop, an enclosing allowance or
     uncertain cleanup propagate as control failures, never test evidence.
     """
     try:
-        with open(log, "wb") as sink, component_process.window(timeout_s):
-            return component_process.run_process(cmd, cwd=cwd, env=env, stdout=sink, stderr=subprocess.STDOUT,
-                                                 confined=confined)
+        with open(log, "wb") as sink, component_process.window(timeout_s) as running:
+            try:
+                # run_process owns a Popen child (or the native confined equivalent), its timeout
+                # and descendant cleanup. The pid comes from that process object, never a child file.
+                return component_process.run_process(cmd, cwd=cwd, env=env, stdout=sink, stderr=subprocess.STDOUT,
+                                                     confined=confined)
+            finally:
+                if launched is not None:
+                    launched["pid"] = running.execution.get("pid")
     except component_process.ExecutionInterrupted as exc:
         if exc.stopped:
             raise
@@ -3546,10 +4029,37 @@ def _progress(counts: dict[str, int], counted: Path) -> dict:
     git_errors = raw.pop("git_errors", {}) if type(raw) is dict else {}
     if not _report_type(git_errors, {str: {str: str}}):
         git_errors = {}
+    counts = dict(counts)
+    try:
+        with Path(str(counted) + ".capture-active.json").open(encoding="utf-8") as handle:
+            capture_active = {"true": True, "false": False}.get(handle.read(6))
+    except (OSError, UnicodeError):
+        capture_active = None
+    if (capture_active is False
+            and counts.get("import_custody_error") == "parent launch nonce or child pid unavailable"):
+        # A standalone progress writer may supply phase diagnostics without ever
+        # starting the failure-capture hooks. Preserve that released report path;
+        # do not manufacture an import disposition from absent capture artifacts.
+        counts.pop("import_custody_error", None)
+        counts.pop("import_failure_reason", None)
+    # An agreeing legacy envelope keeps its failed collection diagnostic. Two
+    # such retained runs may be stale even through older projections. The full
+    # report still carries check_error, and collection alone is never owned
+    # defect evidence (verification_search.evidence_class).
+    counts.pop("legacy_import_capture", None)
     # Progress has no process verdict yet. An incomplete diagnostic reads its
     # dispositions without pretending the process has already failed.
     report = read_report({**raw, "verdict": "incomplete", "said": "", "output": ""} if type(raw) is dict else raw)
     found = report.wire()
+    if counts.get("import_custody_error"):
+        # Parent-produced display data only. No reader parses this phrase.
+        why = "import capture custody: " + counts["import_custody_error"]
+        if found.get("missing_modules"):
+            why += "; missing modules: " + ", ".join(found["missing_modules"])
+        # Keep the custody reason visible even when a display reader shortens
+        # the first line or otherwise selects a traceback's exception line.
+        found["messages"] = {node: why + "; " + text.replace("\n", " ")
+                             for node, text in found.get("messages", {}).items()}
     # JUnit attaches a subtest's skip to the parent's testcase, even when its
     # own phases passed. Keep that parent's disposition in the run's tallies.
     subtest_skips = min(counts.get("skipped", 0), sum(
@@ -4228,6 +4738,8 @@ def _run(repo: Path, tests: list[str], *, roots: tuple[str, ...], timeout_s: int
                 "os_errors": list(tally.get("os_errors") or []),
                 "missing_modules": list(tally.get("missing_modules") or []),
                 "failure_records": tally.get("failure_records") or {},
+                "unresolved_imports": list(tally.get("unresolved_imports") or []),
+                "import_failure_reason": tally.get("import_failure_reason", ""),
                 "not_found_ids": list(tally.get("not_found_ids") or []),
                 "probe_observations": probe_observations(output),
                 "collection_stopped": tally.get("collection_stopped"),
@@ -4266,7 +4778,10 @@ def _run(repo: Path, tests: list[str], *, roots: tuple[str, ...], timeout_s: int
         # the run's own log file, empty (truth.no_null_device): with none named, pytest's is the null device, which an
         # AppContainer may be refused; one the repository names could not be written into a repository in place
         own_config[:] = _config_args(repo, ids, own)
-        cmd = [python, "-I", "-B", "-X", "utf8", "-c", _COLLECTION_BOOT if collect_only else _BOOT,
+        capture_nonce = secrets.token_hex(32)
+        boot = (_COLLECTION_BOOT if collect_only else _BOOT).replace(
+            "_g6_nonce = " + repr(_IMPORT_NONCE), "_g6_nonce = " + repr(capture_nonce), 1)
+        cmd = [python, "-I", "-B", "-X", "utf8", "-c", boot,
                json.dumps(entries), "1" if network else "0",
                target, source, str(counted), str(variables), str(own / "loaded.json"), str(LOADED_LIMIT),
                *([str(repo)] if collect_only else []), "-q",
@@ -4290,11 +4805,12 @@ def _run(repo: Path, tests: list[str], *, roots: tuple[str, ...], timeout_s: int
             said = confine_refusal(confined)
         if said:
             raise RepoRefused(ISOLATION_UNAVAILABLE, said, isolation=isolation)
+        launched = {}
         try:
             if deadline is not None:
                 bound = min(bound, _copy_remaining(deadline))
             code = _bounded(cmd, cwd=repo, env=child_env(work, network=network), timeout_s=bound, log=log,
-                            confined=confined)
+                            confined=confined, launched=launched)
         except (component_process.ExecutionInterrupted, component_process.ContainmentFailure):
             raise
         except OSError as exc:
@@ -4308,7 +4824,8 @@ def _run(repo: Path, tests: list[str], *, roots: tuple[str, ...], timeout_s: int
                     "environment_checks": ids if control else [], "environment_control": control}
         else:
             output, counts = _output(log), _counts(report, repo, tuple(Path(entry) for entry in entries),
-                                                    _failure_records(counted))
+                                                  _failure_records(counted), capture_nonce=capture_nonce,
+                                                  capture_pid=launched.get("pid"))
             progress = _progress(counts or {}, counted)
             hints = environment_failure.candidates(progress.get("failure_messages") or {}) if not collect_only else {}
             observed = progress.pop("git_errors", {}) if not collect_only else {}

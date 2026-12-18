@@ -59,9 +59,11 @@ def test_a_cold_policy_is_untrained_and_says_so(rig):
 
 
 def trials(admitted=True):
+    # LEAD NOTE 2026-12-09 (w3b repair 2, ruling: repair 1 notes 3 and 4 accepted): a positive fit needs acceptance's
+    # floor of 30 admitted paired cases, so the stand-in trials are 30 paired cases, not 6. The assertions stay.
     fast, slow = selector.mode_variants()
     found = []
-    for case in range(6):
+    for case in range(30):
         for variant, resolved, cost in ((fast, case % 2 == 0, 6.0), (slow, True, 30.0)):
             found.append(EvaluatedTrial(digest(["trial", case, variant.id]), f"case-{case}", "tuning",
                                         CONTEXT.domain, CONTEXT.uncertainty, CONTEXT.claim_kind, variant.id,
@@ -79,7 +81,8 @@ def test_a_policy_is_fitted_only_from_trials_the_evaluator_admits():
     assert selector.fit_mode_policy(one_mode, CONTEXT, admit_trial=lambda t: True) is None   # unpaired: no comparison
 
     policy = selector.fit_mode_policy(trials(), CONTEXT, admit_trial=lambda t: True, feature_sha256="f" * 64)
-    assert sorted(policy["order"]) == ["fast", "slow"] and policy["trials"] == 12
+    # LEAD NOTE 2026-12-09 (w3b repair 2, ruling: repair 1 note 3 accepted): 30 paired cases are 60 trials.
+    assert sorted(policy["order"]) == ["fast", "slow"] and policy["trials"] == 60
     assert policy["objective"] == "cost_subject_to_catch_and_acceptance" == rm.OBJECTIVE
     assert policy["policy_sha256"] == digest({k: v for k, v in policy.items() if k != "policy_sha256"})
     assert policy == selector.fit_mode_policy(list(reversed(trials())), CONTEXT, admit_trial=lambda t: True,

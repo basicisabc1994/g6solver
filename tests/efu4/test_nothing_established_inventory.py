@@ -404,6 +404,14 @@ CLASSIFIED = {
     # the other harness readers
     ("harness/model_free_probes.py", "work"): "a proposed check's run",
     ("harness/verification_search.py", "reading"): "a proposed check's run",
+    ("harness/verification_search.py", "_owned_dependency_change"):
+        "not a run report: compares parent-owned structured readings of two runs; "
+        "reads python_sources only to veto a purported deletion when the missing "
+        "tree still contains that source. A counterexample additionally requires "
+        "a failed reading, exact owned counterpart load and successful counterpart "
+        "reading, with the parent's path delta when available; no report state "
+        "field alone establishes a pass or failure. python_sources may only VETO "
+        "a purported deletion and never grants ownership",
     ("harness/investigator.py", "_run"): "a proposed check's run",
     ("harness/verification_search.py", "read"): "a proposed check's run",
     ("harness/verification_search.py", "measure_adequacy"): "test adequacy: counts of mutants for the report only, "
@@ -471,7 +479,7 @@ def test_only_the_reader_and_the_producer_decide_from_a_state_field():
         ("algorithm_design/autonomous.py", "_observed"): {"degraded"},   # stricter: completed needs an explicit False
         ("bundles/agent_change.py", "run"): {"changed"},                 # words: the files a run changed
         ("workforce/bench.py", "_in_place"): {"changed"},                # words: the files a run changed
-        ("harness/verification_search.py", "reading"): {"changed"},      # words: the files a run changed
+        ("harness/verification_search.py", "reading"): {"changed", "python_sources"},
         ("harness/patch_review.py", "_untrusted"): {"changed"},          # words: the files a run changed
         ("harness/patch_review.py", "_record"): {"loaded_complete"},     # the reply's record of the run
         ("harness/patch_review.py", "_verdicts"): {"collection_stopped"},   # words: why a check did not run
