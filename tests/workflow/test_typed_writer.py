@@ -45,7 +45,8 @@ def test_occurrence_replay_is_idempotent_but_identical_calls_are_distinct(home):
     assert first.event_id == retry.event_id != second.event_id
     assert first.seq == retry.seq == 0 and second.seq == 1
     assert first.event_id == event_id(run, "hook_observed", "d" * 64)
-    assert json.loads(writer().session_path(record, SESSION).read_text())["next_seq"] == 2
+    # LEAD NOTE (fu4, one atomic session state): the index is a component of the single state document.
+    assert json.loads(writer().session_path(record, SESSION).read_text())["index"]["next_seq"] == 2
 
 
 def test_old_event_bytes_envelope_and_export_are_preserved(home):
@@ -166,9 +167,10 @@ def test_session_policy_body_and_shared_task_deletion(home):
     record, run = setup_record()
     assert send(record, run).status == "written"
     path = module.session_path(record, SESSION)
-    assert path.relative_to(record.root).as_posix() == f"sessions/{SESSION}.json"
-    assert json.loads(path.read_text()) == dict(schema="workflow_session_v1", session_id=SESSION,
-                                               next_seq=1, current_task=TASK, closed=False)
+    # LEAD NOTE (fu4, one atomic session state): one <session>.state.json holds the index; same index values.
+    assert path.relative_to(record.root).as_posix() == f"sessions/{SESSION}.state.json"
+    assert json.loads(path.read_text())["index"] == dict(schema="workflow_session_v1", session_id=SESSION,
+                                                        next_seq=1, current_task=TASK, closed=False)
     assert policy.FILES[policy.SESSION_SUFFIX] == "sessions"
     assert policy.RETENTION_DAYS["sessions"] == 180
     other_run = record.start_run(OTHER_TASK, "tool_calls", "other", baseline_sha256="")

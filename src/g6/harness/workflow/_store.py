@@ -18,7 +18,9 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from pathlib import Path
 
-from g6.core.ledger import ChainLedger, LedgerError
+from g6.core import fs_probe as _fs_probe
+from g6.core.ledger import ChainLedger as _CoreLedger, LedgerError
+from g6.core.fs_probe import exists as named_exists
 from g6.core.storage import PathRefused, plain_file
 from g6.harness.workflow import policy
 from g6.workforce.receipt_store import _locked
@@ -26,8 +28,12 @@ from g6.workforce.receipt_store import _locked
 CODE = "G6_E_WORKFLOW_RECORD_UNREADABLE"
 OFF_CODE = "G6_E_WORKFLOW_RECORD_OFF"
 _HEX64 = re.compile(r"[0-9a-f]{64}\Z")
-# A removal-only caller can preserve a session clock without changing the two-argument rewrite hook.
+# Preserve the expiry clock through a session publication without changing the two-argument rewrite hook.
 _rewrite_mtime: ContextVar[int | None] = ContextVar("workflow_rewrite_mtime", default=None)
+# Settlement and positively observed withdrawal chains must never turn a failed read into empty history.
+_settling: ContextVar[bool] = ContextVar("workflow_pending_settlement", default=False)
+# Positive observations belong to this scan only; a later missing name is a concurrent change.
+_settlement_seen: ContextVar[set[Path] | None] = ContextVar("workflow_settlement_seen", default=None)
 
 
 class RecordOff(Exception):
@@ -67,14 +73,86 @@ class RecordLockFailed(RecordUnreadable):
     """An opened chain lock timed out; existing readers retain their closed unreadable interface."""
 
 
+def on_disk(path: Path) -> Path:
+    """Keep spelling lookup failures inside the record's unreadable boundary."""
+    try:
+        return _fs_probe.on_disk(path)
+    except OSError:
+        raise RecordUnreadable("its on-disk name cannot be read") from None
+
+
+class _CheckedLedgerPath(type(Path())):
+    """Adapt the core loader without editing its certificate-bound implementation."""
+
+    def exists(self) -> bool:
+        return named_exists(self)
+
+
+class _RequiredLedgerPath(_CheckedLedgerPath):
+    """A positively observed path: a failed stat must never mean absence."""
+
+    def exists(self) -> bool:
+        self.stat()
+        return True
+
+
+class ChainLedger(_CoreLedger):
+    """Keep the core loader, but propagate failed name probes throughout its read.
+
+    The property adapts the path after the core constructor normalizes it with Path().
+    Its later stat and read still propagate disappearance, closing the check/read race.
+    All workflow loads use this constructor; requiring a name changes metadata checks,
+    not the number of ledger reads or the constructor seam used to observe them.
+    """
+
+    def __init__(self, path: str | Path | None = None, *, expect_head: str | None = None,
+                 validate: Callable | None = None, required: bool = False) -> None:
+        self._path_type = _RequiredLedgerPath if required else _CheckedLedgerPath
+        super().__init__(path, expect_head=expect_head, validate=validate)
+
+    @property
+    def _path(self) -> Path | None:
+        return self._required_path
+
+    @_path.setter
+    def _path(self, path: Path | None) -> None:
+        self._required_path = self._path_type(path) if path is not None else None
+
+
 def plain(path: Path) -> bool:
     """Whether ``path`` holds a plain file; False when nothing is there; ``RecordUnreadable`` for anything else."""
-    if not os.path.lexists(path):
+    if not (_present(path) if _settling.get() else _readable_name(path)):
         return False
     try:
         plain_file(path)
     except (PathRefused, OSError):
         raise RecordUnreadable("its place holds something that is not a plain file") from None
+    return True
+
+
+def _readable_name(path: Path) -> bool:
+    """Read-side absence only; cleanup keeps raw OSError so it cannot authorize deletion as damage."""
+    try:
+        return named_exists(path)
+    except OSError:
+        raise RecordUnreadable("its place cannot be stated") from None
+
+
+def _present(path: Path) -> bool:
+    """Settlement absence needs a readable parent and an unlisted name, never a failed stat."""
+    seen = _settlement_seen.get()
+    try:
+        names = {entry.name for entry in path.parent.iterdir()}
+        try:
+            os.lstat(path)
+        except FileNotFoundError:
+            if path.name not in names and (seen is None or path not in seen):
+                return False
+            raise RecordUnreadable("a listed file can no longer be read") from None
+    except OSError:
+        raise RecordUnreadable("its place cannot be read") from None
+    if seen is not None:
+        seen.add(path)
     return True
 
 
@@ -85,7 +163,8 @@ def write_whole(path: Path, text: str) -> None:
 
 
 def _replace(path: Path, text: str) -> None:
-    _replace_bytes(path, text.encode("utf-8"), mtime=_rewrite_mtime.get())
+    writer = _atomic_state_bytes if path.name.endswith(policy.SESSION_STATE) else _replace_bytes
+    writer(path, text.encode("utf-8"), mtime=_rewrite_mtime.get())
 
 
 def _replace_bytes(path: Path, data: bytes, *, preserve_part: bool = False, mtime: int | None = None) -> None:
@@ -107,7 +186,45 @@ def _replace_bytes(path: Path, data: bytes, *, preserve_part: bool = False, mtim
                 pass
         os.replace(part, path)
     finally:
-        if preserve_part and os.path.lexists(part):
+        if preserve_part and named_exists(part):
+            part.unlink()
+
+
+def _sync_directory(folder: Path) -> None:
+    """Persist the publication where directory fsync is supported (Windows has no directory fd)."""
+    if os.name == "nt":
+        return
+    import errno
+
+    descriptor = os.open(folder, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+    try:
+        try:
+            os.fsync(descriptor)
+        except OSError as failure:
+            if failure.errno not in (errno.EINVAL, errno.ENOTSUP, errno.EBADF):
+                raise
+    finally:
+        os.close(descriptor)
+
+
+def _atomic_state_bytes(path: Path, data: bytes, *, mtime: int | None = None) -> None:
+    """One publication under the session gate. A stranded temp is never read as committed state."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    part = path.with_name(path.name + policy.PART)
+    if plain(part):
+        part.unlink()
+    try:
+        descriptor = os.open(part, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(descriptor, "wb") as handle:
+            handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())
+        if mtime is not None:
+            os.utime(part, ns=(mtime, mtime))
+        os.replace(part, path)
+        _sync_directory(path.parent)
+    finally:
+        if named_exists(part):
             part.unlink()
 
 
@@ -154,7 +271,8 @@ class Chain:
         self.head = path.with_name(path.name.removesuffix(policy.RUN_SUFFIX) + policy.HEAD)
 
     def exists(self) -> bool:
-        return os.path.lexists(self.path) or self.keeps_head and os.path.lexists(self.head)
+        present = _present if _settling.get() else _readable_name
+        return present(self.path) or self.keeps_head and present(self.head)
 
     def _kept(self) -> str | None:
         if not self.keeps_head or not plain(self.head):
@@ -172,18 +290,22 @@ class Chain:
         its head: the next write puts the head right)."""
         kept = self._kept()
         present = plain(self.path)
+        if _settling.get() and not present:
+            raise RecordUnreadable("a previously present chain can no longer be read")
         # The kept head commits the staged body before its move. Read-only opens select it without writing.
         part = self.path.with_name(self.path.name + policy.PART)
         if self.keeps_head and kept and present:
             try:
                 if plain(part):
-                    staged = ChainLedger(part, validate=self._validate)
+                    staged = ChainLedger(part, validate=self._validate, required=True)
                     if staged.head() == kept:
                         return staged, False
             except (RecordUnreadable, LedgerError, OSError, UnicodeError, RecursionError, MemoryError):
                 pass  # An uncommitted or invalid stage is not authority for the chain.
         try:
-            ledger = ChainLedger(self.path, validate=self._validate)
+            # A positively observed path must also fail closed inside the core loader's
+            # existence check. Its Path.exists() would otherwise swallow a later EACCES.
+            ledger = ChainLedger(self.path, validate=self._validate, required=present or _settling.get())
         except (LedgerError, OSError, UnicodeError, RecursionError, MemoryError) as exc:
             if isinstance(exc, (RecursionError, MemoryError)):
                 exc = ValueError("a JSON record exceeds decoder limits")
@@ -255,7 +377,7 @@ class Chain:
                 staying = kept(entries)
                 if len(staying) == len(entries):
                     return 0
-                if os.path.lexists(part):
+                if named_exists(part):
                     part.unlink()
                 if staying:
                     fresh = ChainLedger(part)          # the entries passed the store's own rules when written
@@ -276,7 +398,7 @@ class Chain:
                         os.replace(part, self.path)
                 else:
                     for path in (self.path, self.head):
-                        if os.path.lexists(path):
+                        if named_exists(path):
                             path.unlink()
                             removed_file |= path == self.path
                 return len(entries) - len(staying)

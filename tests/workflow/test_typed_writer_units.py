@@ -1,6 +1,9 @@
 # SPDX-License-Identifier: Apache-2.0
 """Pure writer decisions and injected failures; disk integration lives in test_typed_writer.py."""
-from contextlib import nullcontext
+import errno
+import os
+import stat
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -16,6 +19,56 @@ RUN = "b" * 32
 REAL_HELD, REAL_NEW_BYTES = tw._held, tw._new_bytes
 
 
+class _ChainPath(type(Path())):
+    """An in-memory run chain's path: its stat follows the chain, not the disk."""
+
+
+def chain_path(exists, name="unused/run.jsonl", unreadable=lambda: False):
+    """LEAD NOTE (fu4 repair 1 completion): ordinary writers and withdrawals now prove a run by os.stat of its
+    chain path. This path answers that stat: a regular file while ``exists()``, ENOENT when the chain is absent,
+    and another errno (EACCES) when ``unreadable()``."""
+    path = _ChainPath(name)
+    path.chain_exists, path.chain_unreadable = exists, unreadable
+    return path
+
+
+class _OsWithChainStat:
+    """typed_writer's ``os`` with a path-aware stat for in-memory chains; everything else is the real module.
+
+    ``fake(path)`` may answer a stat for a test's injected file system (return a result or raise); it returns
+    None for paths it does not model, which then reach the real ``os.stat``."""
+
+    def __init__(self, fake=None):
+        self._fake = fake
+
+    def __getattr__(self, name):
+        return getattr(os, name)
+
+    def _answer(self, real, path, *args, **kwargs):
+        if isinstance(path, _ChainPath):
+            if path.chain_unreadable():
+                raise PermissionError(errno.EACCES, "injected unreadable run chain")
+            if not path.chain_exists():
+                raise FileNotFoundError(errno.ENOENT, "no such run chain")
+            return SimpleNamespace(st_mode=stat.S_IFREG | 0o600, st_size=0)
+        if self._fake is not None:
+            answer = self._fake(path)
+            if answer is not None:
+                return answer
+        return real(path, *args, **kwargs)
+
+    def stat(self, path, *args, **kwargs):
+        return self._answer(os.stat, path, *args, **kwargs)
+
+    # LEAD NOTE 2026-12-10 (w4c fu4 r2, ruling A): the doubles model os.lstat as they model os.stat.
+    def lstat(self, path, *args, **kwargs):
+        return self._answer(os.lstat, path, *args, **kwargs)
+
+
+def install_chain_stat(monkeypatch, fake=None):
+    monkeypatch.setattr(tw, "os", _OsWithChainStat(fake))
+
+
 def send(record=None, **kwargs):
     return tw.append_typed(record, TASK, RUN, "hook_observed", session_id=SESSION, phase="unknown",
                            data={"event": "stop", "input_schema": "valid"}, **kwargs)
@@ -24,19 +77,48 @@ def send(record=None, **kwargs):
 @pytest.fixture
 def memory_writer(monkeypatch):
     # No filesystem substitute for integration tests: this fixture isolates the writer's decisions and call order.
-    events, log = [], []
-    state = dict(next_seq=0, closed=False)
+    events, log, published = [], [], set()
+    # LEAD NOTE (fu4 repair 1 completion): a session index always names its current task; the withdrawal reads it.
+    state = dict(next_seq=0, closed=False, current_task=TASK)
     usage = dict(schema="workflow_session_usage_v1", session_id=SESSION, event_count=0, new_bytes=0, runs=[])
+    def stored_approvals():
+        return {(e.data["session_id"], e.data["seq"]) for e in events if e.kind == "candidate_approval"}
     def append(event):
         log.append("append")
-        assert state["next_seq"] == event.data["seq"] + 1
+        if stored_approvals() - published:
+            # pytest.fail is a BaseException: the writer's own failure handling cannot absorb a broken invariant.
+            pytest.fail("a stored approval was not published before the next append")
+        if event.kind == "candidate_approval":
+            # Lead note (fu4): an approval reaches the ledger FIRST; its one atomic state publication follows.
+            if state["next_seq"] != event.data["seq"]:
+                pytest.fail("an approval is appended at the unpublished next position")
+        else:
+            assert state["next_seq"] == event.data["seq"] + 1  # ordinary events: reserve before append
         events.append(event)
         return True
+    def publish(path, index, accounting, *, admitted=False):
+        # Stands in for typed_writer.write_state: one atomic publication of index and accounting together.
+        log.append("publish")
+        if admitted:
+            # Only the approval path publishes an admitted proposal: exactly one per stored approval (whichever
+            # record stored it), none on a refusal (a refused approval stores nothing to publish).
+            position = (path.name[:64], index["next_seq"] - 1)
+            if position not in stored_approvals() - published:
+                pytest.fail("exactly one state publication per stored approval, and none on a refusal")
+            published.add(position)
+        state.update(next_seq=index["next_seq"], closed=index["closed"])
+        usage.update(accounting)
+    def entries():
+        return [{"id": e.event_id, "body": e.to_body()} for e in [start, *events]]
+    @contextmanager
+    def strict_read(write=False):
+        # The writer's strict absence proof for a failed approval append reads the same in-memory chain.
+        yield SimpleNamespace(entries=entries)
     from tests.workflow.kit import event as make_event
     start = make_event(RUN, "run_started")
     record = SimpleNamespace(project=PROJECT, root=Path("unused"), append=append,
-                             run_chain=lambda *args: SimpleNamespace(exists=lambda: True,
-                                 entries=lambda: [{"id": e.event_id, "body": e.to_body()} for e in [start, *events]]))
+                             run_chain=lambda *args: SimpleNamespace(exists=lambda: True, entries=entries,
+                                                                     path=chain_path(lambda: True), open=strict_read))
     def lock(path):
         log.append("lock")
         return nullcontext()
@@ -53,8 +135,10 @@ def memory_writer(monkeypatch):
     monkeypatch.setattr(tw, "load_session", lambda *args: dict(state))
     monkeypatch.setattr(tw, "load_accounting", lambda *args: dict(usage))
     monkeypatch.setattr(tw, "reserve_sequence", reserve)
+    monkeypatch.setattr(tw, "write_state", publish)
     monkeypatch.setattr(tw, "_new_bytes", lambda *args: 1000)
     monkeypatch.setattr(tw, "close_session", lambda *args: state.update(closed=True))
+    install_chain_stat(monkeypatch)
     return record, events, state, log
 
 
@@ -333,7 +417,8 @@ def test_append_reads_target_once_and_never_unrelated_runs(memory_writer, monkey
             from tests.workflow.kit import event as make_event
             start = make_event(run, "run_started", task=task)
             return [{"id": start.event_id, "body": start.to_body()}]
-        return SimpleNamespace(exists=lambda: True, entries=entries)
+        # LEAD NOTE (fu4 repair 1 completion): the writer proves the run by os.stat of its chain path.
+        return SimpleNamespace(exists=lambda: True, entries=entries, path=chain_path(lambda: True))
     monkeypatch.setattr(record, "run_chain", chain)
     monkeypatch.setattr(record, "tasks", lambda: (TASK, "e" * 64), raising=False)
     monkeypatch.setattr(record, "runs", lambda task: (RUN,), raising=False)
@@ -511,16 +596,17 @@ def test_index_ahead_of_accounting_recovers_as_charged_gaps(memory_writer, monke
 def test_unappended_default_reservation_leaves_gap_and_allows_incomplete_close(memory_writer, monkeypatch):
     # V-6: the real helper must charge a no-append reservation without making the writer unusable.
     from g6.harness.workflow import session_store as ss
-    import json
     record, events, state, _ = memory_writer
     usage = tw.load_accounting(record, SESSION)
-    def write(path, text):
-        (usage if path.name.endswith(".usage.json") else state).update(json.loads(text))
+    def write(path, index, accounting, *, admitted=False):
+        # Lead note (fu4): one atomic state document replaces the index/usage pair (was ss.write_whole).
+        state.update(index)
+        usage.update(accounting)
     monkeypatch.setattr(ss, "admit", lambda path: None)
     monkeypatch.setattr(ss, "_locked", lambda path: nullcontext())
     monkeypatch.setattr(ss, "load_session", lambda *args: dict(state))
     monkeypatch.setattr(ss, "load_accounting", lambda *args: dict(usage))
-    monkeypatch.setattr(ss, "write_whole", write)
+    monkeypatch.setattr(ss, "write_state", write)
     monkeypatch.setattr(tw, "load_accounting", lambda *args: dict(usage))
     monkeypatch.setattr(tw, "reserve_sequence", ss.reserve_sequence)
     assert send(record).seq == 0
@@ -798,6 +884,8 @@ def test_rl_h_writer_takes_back_reservation_after_removal(memory_writer, monkeyp
     def chain(*args):
         result = original_chain(*args)
         result.exists = lambda: alive[0]
+        # LEAD NOTE (fu4 repair 1 completion): the removed run's chain stat gives ENOENT after the reservation.
+        result.path = chain_path(lambda: alive[0])
         return result
     monkeypatch.setattr(record, "run_chain", chain)
     def reserve(*args, **kwargs):
@@ -813,10 +901,36 @@ def test_rl_h_writer_checked_before_removal_has_files_for_deletion(memory_writer
     record, events, state, log = memory_writer
     checks = []
     chain = record.run_chain
+    # LEAD NOTE (fu4 repair 1 completion, ruling 3): after the reservation the writer proves the run by os.stat
+    # of its chain path (the stat seam), not exists(). Track the locks so the order can be checked: the chain
+    # read and the stat happen under the writer gate, so before any removal, which must take that gate.
+    order, held = [], []
     def observed(*args):
         value = chain(*args)
         value.exists = lambda: checks.append(state["next_seq"]) or True
+        value.path = chain_path(lambda: order.append(("stat", tuple(held))) or value.exists())
+        entries = value.entries
+        value.entries = lambda: order.append(("read", tuple(held))) or entries()
         return value
+    @contextmanager
+    def tracked(path):
+        held.append(path.name)
+        order.append(("lock", path.name))
+        try:
+            yield
+        finally:
+            held.pop()
+            order.append(("release", path.name))
     monkeypatch.setattr(record, "run_chain", observed)
+    monkeypatch.setattr(tw, "_locked", tracked)
     assert send(record).status == "written"
     assert checks[-1] == 1 and len(checks) >= 2
+    gate = SESSION + "writer"
+    with tw._locked(Path("unused") / gate):
+        order.append(("removal", tuple(held)))  # a deletion's removal takes the writer gate first
+    taken, released, removal = (order.index(("lock", gate)), order.index(("release", gate)),
+                                order.index(("removal", (gate,))))
+    stats = [i for i, row in enumerate(order) if row[0] == "stat"]
+    reads = [i for i, row in enumerate(order) if row[0] == "read"]
+    assert stats and reads
+    assert all(gate in order[i][1] and taken < i < released < removal for i in stats + reads), order

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -80,6 +81,21 @@ def test_retained_note_has_the_same_shell_in_both_exports(record, storage):
         text = shown.read_text(encoding="utf-8")
         assert note.event_id in text
     assert call.event_id not in json.dumps(body["tasks"][0]["runs"][0]["observed"])
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows case-insensitive run names")
+@pytest.mark.parametrize("storage", ["present", "empty"])
+def test_case_changed_run_name_keeps_one_retained_annotation_shell(record, storage):
+    run, _, note = noted(record)
+    path = record.run_chain(TASK, run).path
+    if storage == "empty":
+        path.write_text("", encoding="utf-8")
+    path.rename(path.with_name(path.name.upper()))
+    assert record.runs(TASK) == (run.upper(),)
+    inspection = lifecycle.export(PROJECT)
+    body = json.loads(inspection.read_text(encoding="utf-8"))
+    assert body["tasks"][0]["runs"] == [{"run": run.upper(), "rounds": 0, "rework_rounds": 0,
+                                        "observed": [], "derived": [lifecycle._shown(note)]}]
 
 
 def test_malformed_annotated_run_is_refused(record):

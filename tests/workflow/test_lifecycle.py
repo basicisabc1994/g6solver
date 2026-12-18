@@ -161,8 +161,10 @@ def test_lc4_expiry_keeps_the_chain_lock_through_removal(monkeypatch, name, kind
         if partial_failure:
             raise lifecycle._RemovalFailed(1)
         return 1
-    real_exists = os.path.lexists
-    monkeypatch.setattr(os.path, "lexists", lambda p: True if p == path else real_exists(p))
+    # LEAD NOTE (w4c fu5, 2026-12-10): presence is now probed by lstat through g6.core.fs_probe; the same
+    # predicate moves to that seam (L1). Outcome assertions unchanged.
+    real_exists = lifecycle._fs_probe.exists
+    monkeypatch.setattr(lifecycle._fs_probe, "exists", lambda p: True if p == path else real_exists(p))
     monkeypatch.setattr(lifecycle, "_safe_tasks", lambda record: ())
     monkeypatch.setattr(lifecycle, "_locked", locked)
     monkeypatch.setattr(_store, "_locked", locked)
@@ -202,9 +204,13 @@ def test_expiry_keeps_session_events_exactly_while_their_run_body_stays(monkeypa
     monkeypatch.setattr(lifecycle, "_session_paths", lambda record: [(session, index)])
     monkeypatch.setattr(lifecycle, "_prune", lambda record: None)
     monkeypatch.setattr(lifecycle, "plain", lambda path: path in files)
-    monkeypatch.setattr(os.path, "lexists", lambda path: path in files)
-    monkeypatch.setattr(Path, "is_dir", lambda path: path in (root, runs))
+    # LEAD NOTE (w4c fu5, 2026-12-10): presence and folder checks are now lstat probes through g6.core.fs_probe;
+    # the same files membership and root/runs predicates move to that seam (L2). Outcome assertions unchanged.
+    monkeypatch.setattr(lifecycle._fs_probe, "exists", lambda path: path in files)
+    monkeypatch.setattr(lifecycle._fs_probe, "is_dir", lambda path, **kw: path in (root, runs))
     monkeypatch.setattr(Path, "glob", lambda path, pattern: [body] if path == runs else [])
+    # LEAD NOTE (w4c fu5 ln3): the run listing moved from glob to iterdir (repair 2); same predicate.
+    monkeypatch.setattr(Path, "iterdir", lambda path: iter([body] if path == runs else []))
     real_stat = Path.stat
     monkeypatch.setattr(Path, "stat", lambda path, *args, **kw: SimpleNamespace(
                             st_mtime=T0.timestamp(), st_mtime_ns=int(T0.timestamp()) * 1_000_000_000)
@@ -226,6 +232,13 @@ def test_expiry_keeps_session_events_exactly_while_their_run_body_stays(monkeypa
     if blocked == "body":
         assert files[index] == b"index" and files[usage] == b"accounting"
         assert reply["status"] == "nothing"
+        # LEAD NOTE (w4c fu5 ln4): positive proof that the run was listed and its body's removal refused: expiry
+        # names that run file, not the runs folder.
+        assert reply.get("unknown") == 1 and reply.get("warnings") == [{
+            "code": "G6_E_WORKFLOW_RECORD_UNREADABLE",
+            "message": "Part of expiry is unknown; the unreadable part was skipped.",
+            "next_step": "Check access to the workflow record and retry expiry.",
+            "part": {"name": "run file", "root": "workflow record", "path": f"tasks/{TASK}/runs/{body.name}"}}]
     else:
         assert reply["receipt"]["reason"] == "expired" and reply["receipt"]["removed"] == 3
 
@@ -246,7 +259,8 @@ def test_inspection_cleanup_failure_does_not_escape_after_corrections(monkeypatc
     monkeypatch.setattr(lifecycle, "_locked", lambda path: nullcontext())
     monkeypatch.setattr(lifecycle, "plain", lambda path: True)
     monkeypatch.setattr(lifecycle, "admit", lambda path: None)
-    monkeypatch.setattr(os.path, "lexists", lambda path: True)
+    # LEAD NOTE (w4c fu5, 2026-12-10): presence is now probed through g6.core.fs_probe (L3). Asserts unchanged.
+    monkeypatch.setattr(lifecycle._fs_probe, "exists", lambda path: True)
     monkeypatch.setattr(lifecycle, "_safe_tasks", lambda record: ())
     monkeypatch.setattr(lifecycle, "receipts", lambda project: ())
     monkeypatch.setattr(lifecycle, "write_whole", lambda path, text: written.append(path))
@@ -315,8 +329,10 @@ def test_kept_chain_interruption_never_loses_other_entries(monkeypatch, boundary
     monkeypatch.setattr(_store, "ChainLedger", ledger)
     monkeypatch.setattr(_store, "_locked", lambda path: nullcontext())
     monkeypatch.setattr(_store, "plain", lambda path: str(path) in files)
-    exists = os.path.lexists
-    monkeypatch.setattr(os.path, "lexists", lambda p: str(p) in files if str(p).startswith("unused") else exists(p))
+    # LEAD NOTE (w4c fu5, 2026-12-10): the store's name and temp-name presence is now an lstat probe bound in
+    # _store as named_exists; the same predicate moves to that seam (L4). Outcome assertions unchanged.
+    exists = _store.named_exists
+    monkeypatch.setattr(_store, "named_exists", lambda p: str(p) in files if str(p).startswith("unused") else exists(p))
     monkeypatch.setattr(Path, "read_text", lambda p, **kw: files[str(p)] if str(p) in files else original_read(p, **kw))
     def unlink(p):
         if p == part and boundary.startswith("part_unlink") and not failed:
@@ -382,10 +398,17 @@ def test_preserving_scrub_and_failed_stage_leave_the_existing_part(monkeypatch, 
     opened, clocks = [], {}
     class Stop(BaseException):
         pass
-    original_exists = os.path.lexists
+    # LEAD NOTE (w4c fu5, 2026-12-10): presence is now an lstat probe bound in _store and session_store as
+    # named_exists; the same predicate moves to both seams (L5a, L5b). Seamfix: the lifecycle copy (L5c) was
+    # dropped (no lifecycle probe is reached here); L5b fakes the legacy peer present and the [False] branch
+    # now asserts its discard.
+    from g6.harness.workflow import session_store as _session_store
+    def unused_exists(original):
+        return lambda p: str(p) in files if str(p).startswith("unused") else original(p)
     original_read, original_stat = Path.read_bytes, Path.stat
     original_mkdir, original_unlink = Path.mkdir, Path.unlink
-    monkeypatch.setattr(os.path, "lexists", lambda p: str(p) in files if str(p).startswith("unused") else original_exists(p))
+    monkeypatch.setattr(_store, "named_exists", unused_exists(_store.named_exists))
+    monkeypatch.setattr(_session_store, "named_exists", unused_exists(_session_store.named_exists))
     monkeypatch.setattr(lifecycle, "plain", lambda p: str(p) in files)
     monkeypatch.setattr(Path, "read_bytes", lambda p: files[str(p)] if str(p).startswith("unused") else original_read(p))
     monkeypatch.setattr(Path, "stat", lambda p, *a, **kw: SimpleNamespace(
@@ -395,6 +418,12 @@ def test_preserving_scrub_and_failed_stage_leave_the_existing_part(monkeypatch, 
                         else original_mkdir(p, *a, **kw))
     monkeypatch.setattr(Path, "unlink", lambda p, *a, **kw: files.pop(str(p)) if str(p).startswith("unused")
                         else original_unlink(p, *a, **kw))
+    # LEAD NOTE (fu4 repair 1 completion): the publication's clock is found by listing the session folder.
+    from g6.harness.workflow import session_store
+    original_iterdir = Path.iterdir
+    monkeypatch.setattr(Path, "iterdir", lambda p: [Path(key) for key in sorted(files) if Path(key).parent == p]
+                        if str(p).startswith("unused") else original_iterdir(p))
+    monkeypatch.setattr(session_store, "plain", lambda p: str(p) in files)
     def create(p, *args):
         opened.append(str(p))
         files[str(p)] = b""
@@ -428,19 +457,25 @@ def test_preserving_scrub_and_failed_stage_leave_the_existing_part(monkeypatch, 
         with pytest.raises(OSError):
             _store._replace_bytes(path, b"after", preserve_part=True)
     else:
-        lifecycle._change_session_files([path], [(path, "after")])
-        assert files[str(path)] == b"after"
+        # LEAD NOTE (fu4, one atomic session state): a retained session's scrub now publishes its single
+        # <session>.state.json; the unreadable legacy part beside it must still be left exactly as it was.
+        state = path.with_name("a" * 64 + policy.SESSION_STATE)
+        files[str(state)] = b"before"
+        lifecycle._change_session_files([state], [(state, "after")])
+        assert files[str(state)] == b"after"
+        assert str(path) not in files  # LEAD NOTE (w4c fu5 seamfix): the legacy peer is discarded (L5b)
     if failed != "normal_stop":
         assert files[str(part)] == b"unreadable existing part"
     assert not (set(opened) & set(files))
 
 
 def test_strip_counts_a_whole_removed_file_without_counting_its_entries_twice(monkeypatch):
+    """Real absence, not a seam: chain.path does not exist, so _strip's presence probe answers False."""
     from types import SimpleNamespace
     path = Path("unused") / policy.FEEDBACK
     chain = SimpleNamespace(path=path, keep=lambda predicate: 2)
-    exists = os.path.lexists
-    monkeypatch.setattr(os.path, "lexists", lambda p: False if p == path else exists(p))
+    # LEAD NOTE (w4c fu5 seamfix): chain.path is really absent, so _strip's fs_probe.exists answers False
+    # unaided; the redundant presence patch (L6) was dropped. Outcome assertions unchanged.
     assert lifecycle._strip("task", TASK, [(policy.FEEDBACK, chain)]) == (0, 1, [])
 
 

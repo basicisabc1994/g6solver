@@ -12,6 +12,10 @@ from g6.harness.workflow.lifecycle import _prune as prune_tasks
 from tests.workflow.kit import PROJECT, TASK
 
 SESSION = "a" * 64
+# LEAD NOTE (w4c fu5 ln3): the expiry warning repair 2 adds for each part it skips as unknown (rulings rows 5/7).
+EXPIRY_UNKNOWN = {"code": "G6_E_WORKFLOW_RECORD_UNREADABLE",
+                  "message": "Part of expiry is unknown; the unreadable part was skipped.",
+                  "next_step": "Check access to the workflow record and retry expiry."}
 
 
 class Index:
@@ -36,6 +40,25 @@ def accounting():
     return dict(schema=ss.ACCOUNTING_SCHEMA, session_id=SESSION, event_count=1, new_bytes=1200, runs=[[TASK, 1]])
 
 
+def disk_stat(monkeypatch, d, calls=None, held=()):
+    """LEAD NOTE (fu4 repair 1 completion): the writer proves a run by os.stat of its chain path. Answer that stat
+    from deletion_disk's injected files (a folder, a file, or ENOENT), recording (path, errno, held locks)."""
+    import errno
+    import stat
+    from tests.workflow.test_typed_writer_units import install_chain_stat
+
+    def fake(path):
+        if not isinstance(path, type(d.root)):
+            return None
+        error = 0 if path.is_dir() or str(path) in d.files else errno.ENOENT
+        if calls is not None:
+            calls.append((str(path), error, tuple(held)))
+        if error:
+            raise FileNotFoundError(error, "no such injected file")
+        return SimpleNamespace(st_mode=stat.S_IFDIR if path.is_dir() else stat.S_IFREG, st_size=0)
+    install_chain_stat(monkeypatch, fake)
+
+
 @pytest.mark.parametrize("bad", ["duplicate", "extra", "missing", "bool_seq", "negative", "closed_int", "schema", "large"])
 def test_index_refuses_bad_body(monkeypatch, bad):
     data = body()
@@ -58,27 +81,34 @@ def test_index_refuses_bad_body(monkeypatch, bad):
         text = " " * 1025
     monkeypatch.setattr(ss, "session_path", lambda *args: Index(text))
     monkeypatch.setattr(ss, "plain", lambda path: True)
+    # LEAD NOTE (fu4, one atomic session state): this body is a legacy index/usage file; with no published
+    # <session>.state.json the unchanged legacy decoder reads it (the single-document decoder has its own matrix).
+    monkeypatch.setattr(ss, "_published", lambda *args, **kwargs: None)
     with pytest.raises(ValueError):
         ss.load_session(SimpleNamespace(project=PROJECT), SESSION, TASK)
 
 
 def test_reservation_is_synced_while_locked_and_returns_before_append(monkeypatch):
+    from pathlib import Path
     log, state = [], body()
     @contextmanager
     def lock(path):
         log.append("lock")
         yield
         log.append("release")
+    # LEAD NOTE (fu4, one atomic session state): index and accounting are published together by one replace of
+    # <session>.state.json (write_state admits, then one write), still inside the index lock and before return.
     def write(path, text):
         log.append("write")
-        assert json.loads(text) == (accounting() if len(log) == 3 else {**state, "next_seq": 1})
-    monkeypatch.setattr(ss, "session_path", lambda *args: Index(""))
+        assert json.loads(text) == dict(schema=ss.STATE_SCHEMA, version=1, index={**state, "next_seq": 1},
+                                        accounting=accounting())
+    monkeypatch.setattr(ss, "session_path", lambda *args: Path("unused") / (SESSION + policy.SESSION_STATE))
     monkeypatch.setattr(ss, "load_session", lambda *args: dict(state))
     monkeypatch.setattr(ss, "admit", lambda path: log.append("admit"))
     monkeypatch.setattr(ss, "_locked", lock)
-    monkeypatch.setattr(ss, "write_whole", write)
+    monkeypatch.setattr(ss, "_replace", write)
     assert ss.reserve_sequence(SimpleNamespace(project=PROJECT), SESSION, TASK, accounting=accounting()) == 0
-    assert log == ["admit", "lock", "write", "write", "release"]
+    assert log == ["admit", "lock", "admit", "write", "release"]
 
 
 def test_closing_an_index_checks_off_before_creating_a_lock(monkeypatch):
@@ -95,7 +125,7 @@ def test_closing_an_index_checks_off_before_creating_a_lock(monkeypatch):
 
 
 @pytest.fixture
-def session_lifetime(monkeypatch):
+def session_lifetime(monkeypatch, tmp_path):
     from g6.harness.workflow import lifecycle as lc
     from tests.workflow.kit import T0
     removed = []
@@ -127,6 +157,14 @@ def session_lifetime(monkeypatch):
             return SimpleNamespace(st_mode=stat.S_IFREG)
         def glob(self, pattern):
             return [path]
+        # LEAD NOTE (w4c fu5 ln3): session and run listings moved from glob to iterdir (repair 2); the same
+        # members answer both.
+        def iterdir(self):
+            return [path]
+        # LEAD NOTE (w4c fu5 ln4): expiry probes the receipt lock by name with os.lstat (repair 2 correction);
+        # the folder is path-like and names the real folder it stands for.
+        def __fspath__(self):
+            return str(tmp_path)
     record = SimpleNamespace(root=Folder(), tasks=lambda: (TASK,))
     monkeypatch.setattr(lc, "_locked", lambda path: nullcontext())
     monkeypatch.setattr(lc, "_session_times", lambda record: {})
@@ -134,8 +172,13 @@ def session_lifetime(monkeypatch):
     monkeypatch.setattr(ss, "load_accounting", lambda *args, **kwargs: {**accounting(), "runs": []})
     monkeypatch.setattr(lc, "receipts", lambda *args: ())
     monkeypatch.setattr(lc, "plain", lambda path: False)  # this fixture supplies no temporary accounting body
-    real_exists = lc.os.path.lexists
-    monkeypatch.setattr(lc.os.path, "lexists", lambda path: True if isinstance(path, Name) else real_exists(path))
+    # LEAD NOTE (w4c fu5, 2026-12-10): the folder check is now fs_probe.is_dir; the same synthetic folder moves
+    # to that seam (SL). Seamfix: the Name presence patches were dropped; _remove is faked here, so no presence
+    # probe ever sees a Name. Outcome assertions unchanged.
+    from g6.core import fs_probe
+    real_is_dir = fs_probe.is_dir
+    monkeypatch.setattr(fs_probe, "is_dir", lambda path, **kw: True if isinstance(path, Folder)
+                        else real_is_dir(path, **kw))
     monkeypatch.setattr(lc, "_remove", lambda paths: removed.extend(paths) or len(paths))
     monkeypatch.setattr(lc, "_change_session_files", lambda paths, replacements=None:
                         lc._remove(paths) if replacements is None else 0)
@@ -148,11 +191,16 @@ def test_expiry_does_not_keep_old_index_for_a_newer_task(session_lifetime):
     assert removed  # R-11: current task exists, index itself has expired
 
 
-def test_young_current_task_reservation_keeps_index(session_lifetime):
+def test_young_current_task_reservation_keeps_index(session_lifetime, monkeypatch):
     lc, record, state, removed, t0 = session_lifetime
+    # LEAD NOTE (w4c fu5 ln4): positive proof that the fixture's index was listed and reached its age check.
+    index_file, seen = next(iter(record.root.glob("*.json"))), []
+    real_stat = type(index_file).stat
+    monkeypatch.setattr(type(index_file), "stat", lambda self: seen.append(self.name) or real_stat(self))
     old_event = (t0 - timedelta(days=400)).strftime(lc.TIME_FORMAT)
     lc._expire_sessions(record, t0 + timedelta(days=100), {SESSION: [old_event]}, ({}, t0 + timedelta(seconds=1)))
     assert removed == []  # M36/M37: neither missing guard nor 18-day retention
+    assert seen == [SESSION + ".json"]
 
 
 def test_current_task_does_not_retain_index_at_the_period_boundary(session_lifetime):
@@ -184,7 +232,9 @@ def test_orphan_accounting_expires_if_crash_preceded_first_index(session_lifetim
     orphan = SimpleNamespace(name=SESSION + ".usage.json", stat=lambda: SimpleNamespace(st_mtime=t0.timestamp()),
                              with_name=index.with_name)
     monkeypatch.setattr(record.root, "glob", lambda pattern: [orphan])
-    monkeypatch.setattr(lc.os.path, "lexists", lambda path: getattr(path, "name", path) == SESSION + ".usage.json")
+    monkeypatch.setattr(record.root, "iterdir", lambda: [orphan])  # LEAD NOTE (w4c fu5 ln3): the iterdir listing
+    # LEAD NOTE (w4c fu5 seamfix): the orphan's presence patch (S1) was dropped; the glob double and the faked
+    # _remove decide this node, and no presence probe is reached. Outcome assertions unchanged.
     monkeypatch.setattr(ss, "load_accounting", lambda *args, **kwargs: {"runs": [[TASK, 1]]})
     lc._expire_sessions(record, t0 + timedelta(days=181), None, (lc._session_times(record), t0 + timedelta(seconds=1)))
     assert SESSION + ".usage.json" in removed
@@ -198,6 +248,9 @@ def test_index_refuses_foreign_identity_and_oversize_valid_json(monkeypatch, fau
     text = json.dumps(data) + (" " * 1025 if fault == "oversize_valid" else "")
     monkeypatch.setattr(ss, "session_path", lambda *args: Index(text))
     monkeypatch.setattr(ss, "plain", lambda path: True)
+    # LEAD NOTE (fu4, one atomic session state): this body is a legacy index/usage file; with no published
+    # <session>.state.json the unchanged legacy decoder reads it (the single-document decoder has its own matrix).
+    monkeypatch.setattr(ss, "_published", lambda *args, **kwargs: None)
     with pytest.raises(ss.SessionRefused):
         ss.load_session(None, SESSION, TASK)
 
@@ -208,7 +261,10 @@ def test_sequence_exhaustion_closed_index_and_durable_close(monkeypatch):
     monkeypatch.setattr(ss, "admit", lambda path: None)
     monkeypatch.setattr(ss, "_locked", lambda path: nullcontext())
     monkeypatch.setattr(ss, "load_session", lambda *args: state.copy())
-    monkeypatch.setattr(ss, "write_whole", lambda path, text: writes.append(json.loads(text)))
+    # LEAD NOTE (fu4, one atomic session state): a close republishes the index with its accounting in one document.
+    monkeypatch.setattr(ss, "load_accounting", lambda *args, **kwargs: accounting())
+    monkeypatch.setattr(ss, "write_state", lambda path, index, usage, **kwargs: writes.append(
+        dict(index=index, accounting=usage)))
     state["next_seq"] = 2**53 - 1
     with pytest.raises(ss.SessionRefused, match="sequence_exhausted"):
         ss.reserve_sequence(None, SESSION, TASK, accounting=accounting())
@@ -219,7 +275,7 @@ def test_sequence_exhaustion_closed_index_and_durable_close(monkeypatch):
     assert writes == []
     state["closed"] = False
     ss.close_session(None, SESSION, TASK)
-    assert writes[-1]["closed"] is True
+    assert writes[-1]["index"]["closed"] is True
 
 
 def test_accounting_is_durable_before_sequence_and_contains_no_events(monkeypatch):
@@ -227,13 +283,16 @@ def test_accounting_is_durable_before_sequence_and_contains_no_events(monkeypatc
     writes = []
     usage = dict(schema="workflow_session_usage_v1", session_id=SESSION, event_count=1, new_bytes=1200,
                  runs=[[TASK, 12]])
-    monkeypatch.setattr(ss, "session_path", lambda *args: Path("unused") / (SESSION + ".json"))
+    # LEAD NOTE (fu4, one atomic session state): accounting is durable together with the sequence, in the one
+    # <session>.state.json document; it still contains only counters and run identities, no events.
+    monkeypatch.setattr(ss, "session_path", lambda *args: Path("unused") / (SESSION + policy.SESSION_STATE))
     monkeypatch.setattr(ss, "admit", lambda path: None)
     monkeypatch.setattr(ss, "_locked", lambda path: nullcontext())
     monkeypatch.setattr(ss, "load_session", lambda *args: body())
-    monkeypatch.setattr(ss, "write_whole", lambda path, text: writes.append((path.name, json.loads(text))))
+    monkeypatch.setattr(ss, "_replace", lambda path, text: writes.append((path.name, json.loads(text))))
     assert ss.reserve_sequence(None, SESSION, TASK, accounting=usage) == 0
-    assert writes == [(SESSION + ".usage.json", usage), (SESSION + ".json", {**body(), "next_seq": 1})]
+    assert writes == [(SESSION + policy.SESSION_STATE, dict(schema=ss.STATE_SCHEMA, version=1,
+                                                            index={**body(), "next_seq": 1}, accounting=usage))]
 
 
 @pytest.mark.parametrize("next_seq,count", [(0, 0), (4, 1)])
@@ -248,18 +307,21 @@ def test_default_reservation_charges_gap_under_writer_gate_before_index(monkeypa
         held.append(path.name)
         yield
         held.pop()
+    # LEAD NOTE (fu4, one atomic session state): the charged gap and the index are one <session>.state.json
+    # publication, still under the writer gate and the index lock.
     def write(path, text):
-        assert held == [SESSION + "writer", SESSION + ".json"]
+        assert held == [SESSION + "writer", SESSION + policy.SESSION_STATE]
         writes.append((path.name, json.loads(text)))
-    monkeypatch.setattr(ss, "session_path", lambda *args: Path("unused") / (SESSION + ".json"))
+    monkeypatch.setattr(ss, "session_path", lambda *args: Path("unused") / (SESSION + policy.SESSION_STATE))
     monkeypatch.setattr(ss, "load_session", lambda *args: dict(state))
     monkeypatch.setattr(ss, "load_accounting", lambda *args, **kwargs: dict(usage))
     monkeypatch.setattr(ss, "admit", lambda path: None)
     monkeypatch.setattr(ss, "_locked", lock)
-    monkeypatch.setattr(ss, "write_whole", write)
+    monkeypatch.setattr(ss, "_replace", write)
     assert ss.reserve_sequence(None, SESSION, TASK) == next_seq
-    assert writes == [(SESSION + ".usage.json", {**usage, "event_count": next_seq + 1}),
-                      (SESSION + ".json", {**state, "next_seq": next_seq + 1})]
+    assert writes == [(SESSION + policy.SESSION_STATE, dict(schema=ss.STATE_SCHEMA, version=1,
+                                                            index={**state, "next_seq": next_seq + 1},
+                                                            accounting={**usage, "event_count": next_seq + 1}))]
     assert usage["event_count"] == count and held == []
 
 
@@ -271,7 +333,8 @@ def test_default_reservation_refuses_accounting_counter_overflow_before_writes(m
     monkeypatch.setattr(ss, "load_session", lambda *args: body())
     monkeypatch.setattr(ss, "load_accounting", lambda *args, **kwargs: {**accounting(), "event_count": 2**53 - 1})
     writes = []
-    monkeypatch.setattr(ss, "write_whole", lambda *args: writes.append(args))
+    # LEAD NOTE (fu4, one atomic session state): the one publication seam is write_state (was write_whole).
+    monkeypatch.setattr(ss, "write_state", lambda *args, **kwargs: writes.append(args))
     with pytest.raises(ss.SessionRefused, match="session_invalid"):
         ss.reserve_sequence(None, SESSION, TASK)
     assert writes == []
@@ -299,6 +362,9 @@ def test_accounting_decoder_refuses_each_closed_boundary(monkeypatch, fault):
     text = json.dumps(data) + (" " * (4 * 1024 * 1024) if fault == "oversize" else "")
     monkeypatch.setattr(ss, "session_path", lambda *args: Index(text))
     monkeypatch.setattr(ss, "plain", lambda path: True)
+    # LEAD NOTE (fu4, one atomic session state): this body is a legacy index/usage file; with no published
+    # <session>.state.json the unchanged legacy decoder reads it (the single-document decoder has its own matrix).
+    monkeypatch.setattr(ss, "_published", lambda *args, **kwargs: None)
     with pytest.raises(ss.SessionRefused, match="session_invalid"):
         ss.load_accounting(None, SESSION)
 
@@ -371,11 +437,15 @@ def test_expire_reads_session_times_once_for_all_indexes(session_lifetime, monke
     monkeypatch.setattr(ss, "_locked", lambda path: nullcontext())
     monkeypatch.setattr(ss, "load_accounting", lambda record, session, **kwargs: {
         **accounting(), "session_id": session, "event_count": 0, "new_bytes": 0, "runs": []})
-    monkeypatch.setattr(ss, "write_whole", lambda *args: None)
+    # LEAD NOTE (fu4, one atomic session state): the one publication seam is write_state (was write_whole).
+    monkeypatch.setattr(ss, "write_state", lambda *args, **kwargs: None)
     for n in range(8):
         assert ss.reserve_sequence(record, f"{n:064x}", TASK) == 0
     monkeypatch.setattr(record.root, "glob", lambda pattern: paths)
-    monkeypatch.setattr(lc, "_expire_chain_files", lambda *args: 0)
+    # LEAD NOTE (w4c fu5 ln3): the same members answer the iterdir listing; the chain-expiry double takes the
+    # new warnings/tasks keywords (repair 2).
+    monkeypatch.setattr(record.root, "iterdir", lambda: paths)
+    monkeypatch.setattr(lc, "_expire_chain_files", lambda *args, **kwargs: 0)
     monkeypatch.setattr(lc, "_drop_export", lambda *args: 0)
     monkeypatch.setattr(lc, "_prune", lambda *args: None)
     monkeypatch.setattr(lc, "receipts", lambda *args: ())
@@ -438,6 +508,7 @@ def test_unreadable_project_keeps_expired_session_files(session_lifetime, monkey
 
 @pytest.mark.parametrize("retained_run", [False, True])
 def test_expiry_snapshot_tracks_whole_run_removal(session_lifetime, monkeypatch, retained_run):
+    """Real absence, not a seam: a removed run's file is really gone when expiry probes it."""
     # Removing a run removes its references from the one scan; an old event in a live run still retains its index.
     from tests.workflow.kit import event
     from tests.workflow.w5_contract_fixture import sample
@@ -459,20 +530,39 @@ def test_expiry_snapshot_tracks_whole_run_removal(session_lifetime, monkeypatch,
     times = {SESSION: [old.at], **({"b" * 64: [recent.at]} if retained_run else {})}
     monkeypatch.setattr(lc, "_session_times", lambda record: times)
     monkeypatch.setattr(lc, "_run_files", lambda *args: [run_file])
-    monkeypatch.setattr(lc, "_expire_chain_files", lambda *args: 0)
+    # LEAD NOTE (w4c fu5 ln3): the run listing moved from glob to iterdir and now keeps only RUN_SUFFIX names
+    # (repair 2). The fixture's one folder answers both listings, so its pattern-blind glob had listed the session
+    # file as the run; the iterdir double lists the same session file plus one run name, which run_chain and
+    # _run_files above resolve to run_file as before.
+    listed = [*record.root.iterdir(), SimpleNamespace(name="b" * 32 + policy.RUN_SUFFIX)]
+    monkeypatch.setattr(record.root, "iterdir", lambda: listed)
+    monkeypatch.setattr(lc, "_expire_chain_files", lambda *args, **kwargs: 0)  # LEAD NOTE (w4c fu5 ln3): keywords
     monkeypatch.setattr(lc, "_drop_export", lambda *args: 0)
     monkeypatch.setattr(lc, "_prune", lambda *args: None)
     monkeypatch.setattr(lc, "receipts", lambda *args: ())
     monkeypatch.setattr(lc, "_receipt", lambda *args: {})
+    # LEAD NOTE (w4c fu5 ln4): positive proof that the fixture's index was listed and reached its age check, and
+    # that the run was listed and read.
+    index_file, seen = next(iter(record.root.glob("*.json"))), []
+    real_stat = type(index_file).stat
+    monkeypatch.setattr(type(index_file), "stat", lambda self: seen.append(self.name) or real_stat(self))
+    chains, run_chain = [], record.run_chain
+    monkeypatch.setattr(record, "run_chain", lambda *args: chains.append(args) or run_chain(*args))
     lc.expire(PROJECT, now=t0 + timedelta(days=181))
     assert (SESSION + ".json" in removed) is (not retained_run)
     assert ("run-file" in removed) is (not retained_run)
+    assert chains == [(TASK, "b" * 32)] and seen == [SESSION + ".json"]
 
 
-def test_expiry_defers_index_changed_since_snapshot(session_lifetime):
+def test_expiry_defers_index_changed_since_snapshot(session_lifetime, monkeypatch):
     lc, record, state, removed, t0 = session_lifetime
+    # LEAD NOTE (w4c fu5 ln4): positive proof that the fixture's index was listed and reached its age check.
+    index_file, seen = next(iter(record.root.glob("*.json"))), []
+    real_stat = type(index_file).stat
+    monkeypatch.setattr(type(index_file), "stat", lambda self: seen.append(self.name) or real_stat(self))
     lc._expire_sessions(record, t0 + timedelta(days=181), None, ({}, t0))
     assert removed == []
+    assert seen == [SESSION + ".json"]
 
 
 @pytest.mark.parametrize("usage", [None, {}, {"extra": 1}])
@@ -494,11 +584,12 @@ def test_bare_reservations_cannot_spend_marker_and_close_reserve(monkeypatch):
     monkeypatch.setattr(ss, "_locked", lambda path: nullcontext())
     monkeypatch.setattr(ss, "load_session", lambda *args: dict(state))
     monkeypatch.setattr(ss, "load_accounting", lambda *args, **kwargs: dict(usage))
-    def write(path, text):
-        data = json.loads(text)
-        (state if "next_seq" in data else usage).update(data)
-        writes.append(data)
-    monkeypatch.setattr(ss, "write_whole", write)
+    # LEAD NOTE (fu4, one atomic session state): one write_state publication carries both index and accounting.
+    def write(path, index, counters, **kwargs):
+        state.update(index)
+        usage.update(counters)
+        writes.append(dict(index=index, accounting=counters))
+    monkeypatch.setattr(ss, "write_state", write)
     assert [ss.reserve_sequence(None, SESSION, TASK) for _ in range(2)] == [0, 1]
     before = len(writes)
     with pytest.raises(ss.SessionRefused, match="storage_limit"):
@@ -612,9 +703,13 @@ def deletion_disk(monkeypatch):
     def replace(path, text):
         log.append(("replace", str(path), tuple(locks)))
         files[str(path)] = text.encode()
-    real_exists = lc.os.path.lexists
-    monkeypatch.setattr(lc.os.path, "lexists", lambda path: (str(path) in files or path.is_dir()) if isinstance(path, File)
-                        else real_exists(path))
+    # LEAD NOTE (w4c fu5, 2026-12-10): presence and type are now lstat probes through g6.core.fs_probe.named,
+    # which every fs_probe.exists/is_dir/is_file consumer reaches (including _store and session_store's
+    # named_exists). The same presence model moves there: a File's lstat when injected, else None (DD).
+    from g6.core import fs_probe
+    real_named = fs_probe.named
+    monkeypatch.setattr(fs_probe, "named", lambda path: (path.lstat() if str(path) in files or path.is_dir() else None)
+                        if isinstance(path, File) else real_named(path))
     monkeypatch.setattr(lc, "ProjectRecord", lambda project: record)
     monkeypatch.setattr(lc, "_locked", lock)
     monkeypatch.setattr(lc, "plain", lambda path: str(path) in files)
@@ -622,7 +717,8 @@ def deletion_disk(monkeypatch):
     monkeypatch.setattr(lc, "write_whole", replace)
     monkeypatch.setattr(lc, "_bound_chains", lambda *args: [])
     monkeypatch.setattr(lc, "_prune", lambda *args: None)
-    monkeypatch.setattr(lc, "_expire_chain_files", lambda *args: 0)
+    # LEAD NOTE (w4c fu5 ln4): the _expire_chain_files double was dropped: with it removed every node still
+    # passes (the real helper also removes nothing here), so it was inert.
     # _replace is the existing removal-only rewrite primitive, including when collection is off.
     from g6.harness.workflow import _store
     monkeypatch.setattr(_store, "_replace", replace)
@@ -970,7 +1066,12 @@ def test_busy_receipts_prevents_expiry_reads_and_removals(deletion_disk, monkeyp
         raise TimeoutError
         yield
     monkeypatch.setattr(d.lc, "_locked", busy)
-    assert d.lc.expire(PROJECT, now=d.now + timedelta(days=400)) == {"status": "nothing", "removed": 0}
+    # LEAD NOTE (w4c fu5 ln3, rulings rows 5/7): the busy receipt lock makes the whole expiry pass unknown; it is
+    # skipped, counted once and warned (repair 2).
+    # LEAD NOTE (w4c fu5 ln4): the warning names its part (repair 2 completion).
+    assert d.lc.expire(PROJECT, now=d.now + timedelta(days=400)) == {
+        "status": "nothing", "removed": 0, "unknown": 1, "warnings": [{**EXPIRY_UNKNOWN, "part": {
+            "name": "receipts file", "root": "workflow record", "path": "receipts.jsonl"}}]}
     assert d.files == saved
     assert not any(row[0] == "read" for row in d.log)
 
@@ -1097,9 +1198,17 @@ def test_scrub_and_restore_preserve_session_clock(deletion_disk, monkeypatch):
     replace = _store._replace
     def write(path, text):
         changed.append(str(path))
+        # LEAD NOTE (fu4, one atomic session state): the preserved clock now travels with the one publication
+        # (_store._rewrite_mtime, which the real primitive applies to the temp before its replace) instead of a
+        # utime after a rewrite; record it as the clock this publication restores.
+        mtime = _store._rewrite_mtime.get()
+        if mtime is not None:
+            restored.append((str(path), (mtime, mtime)))
         replace(path, text)
     monkeypatch.setattr(_store, "_replace", write)
-    monkeypatch.setattr(d.lc.os, "utime", lambda path, *, ns: restored.append((str(path), ns)))
+    # LEAD NOTE (w4c fu5, 2026-12-10): lifecycle no longer imports os; patch the same os module directly.
+    import os
+    monkeypatch.setattr(os, "utime", lambda path, *, ns: restored.append((str(path), ns)))
     d.files[str(d.usage)] = json.dumps({**accounting(), "runs": [[TASK, 1], [OTHER_TASK, 2]]}).encode()
     assert d.lc.delete(PROJECT, scope="task", ident=TASK, by="P")["status"] == "deleted"
     assert set(changed) <= {p for p, _ in restored}
@@ -1121,18 +1230,26 @@ def test_first_withdrawal_removes_files_absent_before_reservation(deletion_disk,
     monkeypatch.setattr(tw, "load_accounting", ss.load_accounting)
     monkeypatch.setattr(tw, "session_path", ss.session_path)
     monkeypatch.setattr(ss, "admit", lambda path: None)
-    monkeypatch.setattr(ss, "write_whole", _store._replace)
+    # LEAD NOTE (fu4, one atomic session state): the session store publishes through its own _replace binding.
+    monkeypatch.setattr(ss, "_replace", _store._replace)
     real = ss.reserve_sequence
     def reserve(*args, **kwargs):
         seq = real(*args, **kwargs)
         d.files.pop(str(d.run_file))
         return seq
     monkeypatch.setattr(tw, "reserve_sequence", reserve)
+    # LEAD NOTE (fu4 repair 1 completion): the run chain carries its path; the writer stats it (disk_stat).
     monkeypatch.setattr(d.record, "run_chain", lambda task, run: SimpleNamespace(exists=lambda:
-                        str(d.root / "tasks" / task / "runs" / (run + ".jsonl")) in d.files))
-    own = event(d.run, "hook_observed", data=sample("hook_observed"))
+                        str(d.root / "tasks" / task / "runs" / (run + ".jsonl")) in d.files,
+                        path=d.root / "tasks" / task / "runs" / (run + ".jsonl")))
+    disk_stat(monkeypatch, d)
+    # LEAD NOTE (fu4 R2): input only. _append now reserves at the event's own seq when it is above the persisted
+    # next_seq (minimum=). The sample's seq 1 was always ignored before; seq 0 (the session's next position, as
+    # append_typed supplies it) gives the same reservation at 0, the same withdrawal and the same files.
+    own = event(d.run, "hook_observed", data={**sample("hook_observed"), "seq": 0})
     with pytest.raises(tw.EventRefused):
         tw._append(d.record, own, {**accounting(), "event_count": 0}, [])
+    assert str(d.index.with_name(SESSION + policy.SESSION_STATE)) not in d.files
     assert str(d.index) not in d.files and str(d.usage) not in d.files
 
 
@@ -1180,13 +1297,24 @@ def test_lifecycle_lock_ranks_and_receipt_ownership(deletion_disk, monkeypatch, 
 def test_failed_pair_removal_restores_its_clock(deletion_disk, monkeypatch):
     d = deletion_disk
     times = []
-    monkeypatch.setattr(d.lc.os, "utime", lambda path, *, ns: times.append((str(path), ns[1])))
-    d.denied.add(str(d.usage))
+    # LEAD NOTE (w4c fu5, 2026-12-10): lifecycle no longer imports os; patch the same os module directly.
+    import os
+    monkeypatch.setattr(os, "utime", lambda path, *, ns: times.append((str(path), ns[1])))
+    # LEAD NOTE (fu4 R3, never restore): the session is one <session>.state.json; its refused removal leaves it
+    # byte-identical (same digest), with no publish (no replace) and no receipt or ledger entry for it.
+    import hashlib
+    state = d.index.with_name(SESSION + policy.SESSION_STATE)
+    d.files[str(state)] = json.dumps(dict(schema=ss.STATE_SCHEMA, version=1, index=json.loads(d.files.pop(str(d.index))),
+                                          accounting=json.loads(d.files.pop(str(d.usage))))).encode()
+    d.denied.add(str(state))
     before = dict(d.files)
+    digest = hashlib.sha256(d.files[str(state)]).hexdigest()
     with pytest.raises(OSError):
-        d.lc._change_session_files([d.index, d.usage])
+        d.lc._change_session_files([state])
     assert d.files == before
-    assert (str(d.index), int(d.now.timestamp()) * 1_000_000_000) in times
+    assert hashlib.sha256(d.files[str(state)]).hexdigest() == digest
+    assert not any(row[0] == "replace" for row in d.log)
+    assert times == []  # nothing was rewritten or put back, so its clock is untouched
 
 
 @pytest.mark.parametrize("damage", ["index_folder", "lock_folder"])
@@ -1248,37 +1376,28 @@ def test_withdrawal_replaces_current_task_by_a_retained_run(deletion_disk, monke
     d.files[str(d.other_file)] = b"retained run"
     monkeypatch.setattr(tw, "session_path", ss.session_path)
     monkeypatch.setattr(tw, "_locked", d.lc._locked)
+    # LEAD NOTE (fu4 repair 1 completion): the run chain carries its path; the writer stats it (disk_stat).
     monkeypatch.setattr(d.record, "run_chain", lambda task, run: SimpleNamespace(exists=lambda:
-                        str(d.root / "tasks" / task / "runs" / (run + ".jsonl")) in d.files))
+                        str(d.root / "tasks" / task / "runs" / (run + ".jsonl")) in d.files,
+                        path=d.root / "tasks" / task / "runs" / (run + ".jsonl")))
+    disk_stat(monkeypatch, d)
     usage = {**accounting(), "runs": [[TASK, int(d.run, 16)], [OTHER_TASK, int(d.other_run, 16)]]}
-    tw._withdraw_reservation(d.record, event(d.run, "hook_observed", data=sample("hook_observed")), body(), usage)
-    assert json.loads(d.files[str(d.index)])["current_task"] == OTHER_TASK
-
-
-def test_scrub_stop_between_files_keeps_them_readable_and_retryable(deletion_disk, monkeypatch):
+    # LEAD NOTE (fu4, one atomic session state): the withdrawal publishes one <session>.state.json through the
+    # session store's own _replace binding; the current task is read from its index component.
     from g6.harness.workflow import _store
-    from tests.workflow.kit import OTHER_TASK
-    d = deletion_disk
-    class Stop(BaseException):
-        pass
-    d.files[str(d.other_file)] = b"retained run"
-    d.files[str(d.usage)] = json.dumps({**accounting(), "runs": [[TASK, int(d.run, 16)],
-                                                                [OTHER_TASK, int(d.other_run, 16)]]}).encode()
-    original = _store._replace
-    def stopped(path, text):
-        if str(path) == str(d.usage):
-            raise Stop
-        original(path, text)
-    monkeypatch.setattr(_store, "_replace", stopped)
-    with pytest.raises(Stop):
-        d.lc.delete(PROJECT, scope="task", ident=TASK, by="P")
-    assert ss.load_session(d.record, SESSION, TASK)["current_task"] == OTHER_TASK
-    assert ss.load_accounting(d.record, SESSION)["runs"] == [[TASK, int(d.run, 16)],
-                                                            [OTHER_TASK, int(d.other_run, 16)]]
-    monkeypatch.setattr(_store, "_replace", original)
-    assert d.lc.delete(PROJECT, scope="task", ident=TASK, by="P")["status"] == "deleted"
-    assert ss.load_session(d.record, SESSION, TASK)["current_task"] == OTHER_TASK
-    assert d.files[str(d.other_file)] == b"retained run"
+    monkeypatch.setattr(ss, "_replace", _store._replace)
+    tw._withdraw_reservation(d.record, event(d.run, "hook_observed", data=sample("hook_observed")), body(), usage)
+    assert json.loads(d.files[str(d.index.with_name(SESSION + policy.SESSION_STATE))])["index"]["current_task"] == (
+        OTHER_TASK)
+
+
+# LEAD NOTE (fu4, one atomic session state): RETIRED test_scrub_stop_between_files_keeps_them_readable_and_retryable.
+# Its failure mode (a stop between the index rewrite and the accounting rewrite, leaving a readable mix) is
+# impossible by design: a scrub is one replace of <session>.state.json. The same outcome (a stop during the scrub's
+# publication leaves the session readable and never mixed; the retry finishes) is asserted in
+# tests/harness/test_improvement_fu4_repair1.py::test_migration_cut_never_mixes_representations[False|True]
+# (a cut at the one publication from a legacy pair: exact legacy or exact published, never a mix, readable, next
+# write continues) and ::test_lifecycle_removes_state_and_legacy[task|run] (the scoped deletion completes).
 
 
 def test_expiry_cleans_a_preserving_stage_left_by_process_death(deletion_disk):
@@ -1315,7 +1434,11 @@ def test_expiry_initial_file_errors_return_nothing(deletion_disk, monkeypatch, w
     else:
         monkeypatch.setattr(d.root, "is_dir", fail)
     saved = dict(d.files)
-    assert d.lc.expire(PROJECT) == {"status": "nothing", "removed": 0}
+    # LEAD NOTE (w4c fu5 ln3, rulings rows 5/7): the unopenable record (or root) is unknown, not absent; it is
+    # skipped, counted once and warned (repair 2).
+    # LEAD NOTE (w4c fu5 ln4): the warning names its part (repair 2 completion).
+    assert d.lc.expire(PROJECT) == {"status": "nothing", "removed": 0, "unknown": 1, "warnings": [{
+        **EXPIRY_UNKNOWN, "part": {"name": "record root", "root": "workflow record", "path": "."}}]}
     assert d.files == saved and not d.log
 
 
@@ -1406,37 +1529,13 @@ def test_later_chain_interruption_keeps_prior_progress_and_unbound_entries(delet
     assert all(d.files[str(path)] == b"unbound stays" for path in paths)
 
 
-def test_withdrawal_stop_keeps_both_files_readable_for_scoped_cleanup(deletion_disk, monkeypatch):
-    from g6.harness.workflow import typed_writer as tw, _store
-    from tests.workflow.kit import OTHER_TASK, event
-    from tests.workflow.w5_contract_fixture import sample
-    d = deletion_disk
-    class Stop(BaseException):
-        pass
-    d.files.pop(str(d.run_file))
-    d.files[str(d.other_file)] = b"retained"
-    previous = {**body(), "current_task": OTHER_TASK, "next_seq": 7}
-    usage = {**accounting(), "event_count": 7, "runs": [[OTHER_TASK, int(d.other_run, 16)]]}
-    d.files[str(d.index)] = json.dumps({**body(), "next_seq": 8}).encode()
-    d.files[str(d.usage)] = json.dumps({**usage, "event_count": 8,
-                                     "runs": [*usage["runs"], [TASK, int(d.run, 16)]]}).encode()
-    monkeypatch.setattr(tw, "session_path", ss.session_path)
-    monkeypatch.setattr(tw, "_locked", d.lc._locked)
-    monkeypatch.setattr(d.record, "run_chain", lambda task, run: SimpleNamespace(exists=lambda:
-                        str(d.root / "tasks" / task / "runs" / (run + ".jsonl")) in d.files))
-    original = _store._replace
-    def write(path, text):
-        if str(path) == str(d.index):
-            raise Stop
-        original(path, text)
-    monkeypatch.setattr(_store, "_replace", write)
-    with d.lc._locked(d.index.with_name(SESSION + "writer")), pytest.raises(Stop):
-        tw._withdraw_reservation(d.record, event(d.run, "hook_observed", data=sample("hook_observed")), previous, usage)
-    assert ss.load_session(d.record, SESSION, TASK)["next_seq"] == 8
-    assert ss.load_accounting(d.record, SESSION)["runs"] == usage["runs"]
-    monkeypatch.setattr(_store, "_replace", original)
-    assert d.lc.delete(PROJECT, scope="task", ident=TASK, by="P")["status"] == "deleted"
-    assert ss.load_session(d.record, SESSION, TASK)["current_task"] == OTHER_TASK
+# LEAD NOTE (fu4, one atomic session state): RETIRED test_withdrawal_stop_keeps_both_files_readable_for_scoped_cleanup.
+# Its failure mode (a stop after the accounting rewrite and before the index rewrite of a withdrawal) is impossible
+# by design: a withdrawal publishes one <session>.state.json. The same outcome (a stop at the withdrawal's
+# publication keeps the session readable, never mixed, and scoped cleanup then finishes) is asserted in
+# tests/harness/test_improvement_fu4_repair1.py::test_migration_cut_never_mixes_representations[False|True] and
+# ::test_every_atomic_write_boundary_keeps_exact_old_or_new[Cut-*-*] (a process cut at every boundary of the one
+# publication: exact old or new, readable, coupled counters) and ::test_lifecycle_removes_state_and_legacy[task].
 
 
 @pytest.mark.parametrize("case", [dict(scope="task", ident=TASK, by=""),
@@ -1479,19 +1578,36 @@ def test_empty_chain_head_failure_counts_its_removed_body(deletion_disk, monkeyp
 def test_partial_deletion_can_finish_with_one_truthful_receipt(deletion_disk, scope, failed):
     # D-1: zeroing partial progress, deleting usage separately, or refusing session-only targets fails this.
     d = deletion_disk
-    d.denied.add(str(getattr(d, failed)))
+    if failed == "usage":
+        # LEAD NOTE (fu4 R3, never restore): the session is one <session>.state.json; its refused removal leaves it
+        # byte-identical (same digest), with no publish (no replace) and no receipt or ledger entry for it.
+        import hashlib
+        state = d.index.with_name(SESSION + policy.SESSION_STATE)
+        d.files[str(state)] = json.dumps(dict(schema=ss.STATE_SCHEMA, version=1, index=json.loads(d.files.pop(str(d.index))),
+                                              accounting=json.loads(d.files.pop(str(d.usage))))).encode()
+        d.denied.add(str(state))
+        digest = hashlib.sha256(d.files[str(state)]).hexdigest()
+    else:
+        d.denied.add(str(getattr(d, failed)))
     ident = TASK if scope == "task" else d.run
     first = d.lc.delete(PROJECT, scope=scope, ident=ident, by="person", now=d.now)
     assert first["status"] == "incomplete" and first["removed"] == 1, (first, d.log)
     assert str(d.run_file) not in d.files
-    assert str(d.index) in d.files and str(d.usage) in d.files
+    if failed == "usage":
+        assert hashlib.sha256(d.files[str(state)]).hexdigest() == digest
+        assert not any(row[0] == "replace" and row[1] == str(state) for row in d.log)  # the receipt is written
+    else:
+        assert str(d.index) in d.files and str(d.usage) in d.files
     assert len(d.lc.receipts(PROJECT)) == 1
     d.denied.clear()
     second = d.lc.delete(PROJECT, scope=scope, ident=ident, by="person", now=d.now)
-    assert second["status"] == "deleted" and second["removed"] == 2
+    # The single state is one file where the legacy pair was two: one removal, and the receipt counts two, not three.
+    assert second["status"] == "deleted" and second["removed"] == (1 if failed == "usage" else 2)
     assert str(d.index) not in d.files and str(d.usage) not in d.files
+    if failed == "usage":
+        assert str(state) not in d.files
     receipt, = d.lc.receipts(PROJECT)
-    assert receipt["removed"] == 3
+    assert receipt["removed"] == (2 if failed == "usage" else 3)
 
 
 @pytest.mark.parametrize("scope", ["task", "run"])
@@ -1569,13 +1685,16 @@ def test_deletion_scrubs_every_retained_sessions_pair_under_writer_locks(deletio
     d.files[str(d.usage)] = json.dumps(usage).encode()
     ident = TASK if scope == "task" else d.run
     assert d.lc.delete(PROJECT, scope=scope, ident=ident, by="person", now=d.now)["status"] == "deleted"
-    kept = json.loads(d.files[str(d.usage)])
+    # LEAD NOTE (fu4, one atomic session state): a successful scrub publishes one <session>.state.json (and removes
+    # the obsolete legacy pair); the retained values are read from its index/accounting components.
+    state = d.index.with_name(SESSION + policy.SESSION_STATE)
+    kept = json.loads(d.files[str(state)])["accounting"]
     assert kept["runs"] == [[OTHER_TASK, int(d.other_run, 16)]]
     assert kept["event_count"] == 9 and kept["new_bytes"] == usage["new_bytes"]
     if scope == "task":
-        assert json.loads(d.files[str(d.index)])["current_task"] == OTHER_TASK
-    rewrites = [row for row in d.log if row[0] == "replace" and row[1] in (str(d.index), str(d.usage))]
-    assert rewrites and all(SESSION + "writer" in row[2] and row[2][-1] == SESSION + ".json"
+        assert json.loads(d.files[str(state)])["index"]["current_task"] == OTHER_TASK
+    rewrites = [row for row in d.log if row[0] == "replace" and row[1] in (str(d.index), str(d.usage), str(state))]
+    assert rewrites and all(SESSION + "writer" in row[2] and row[2][-1] == SESSION + policy.SESSION_STATE
                            and row[2].index(SESSION + "writer") < len(row[2]) - 1 for row in rewrites)
 
 
@@ -1664,8 +1783,11 @@ def test_retained_session_rewrite_failure_can_be_retried(deletion_disk, monkeypa
     original = {**accounting(), "runs": [[TASK, int(d.run, 16)], [OTHER_TASK, int(d.other_run, 16)]]}
     d.files[str(d.usage)] = json.dumps(original).encode()
     replace = _store._replace
+    # LEAD NOTE (fu4, one atomic session state): the scrub is one publication of <session>.state.json, so the
+    # injected rewrite failure is at that one replace; the legacy pair it would replace stays exactly as it was.
+    state = d.index.with_name(SESSION + policy.SESSION_STATE)
     def fail(path, text):
-        if str(path) == str(d.index):
+        if str(path) == str(state):
             raise PermissionError("injected second rewrite failure")
         return replace(path, text)
     monkeypatch.setattr(_store, "_replace", fail)
@@ -1675,7 +1797,7 @@ def test_retained_session_rewrite_failure_can_be_retried(deletion_disk, monkeypa
     assert json.loads(d.files[str(d.index)])["current_task"] == TASK
     monkeypatch.setattr(_store, "_replace", replace)
     assert d.lc.delete(PROJECT, scope="task", ident=TASK, by="person", now=d.now)["status"] == "deleted"
-    assert json.loads(d.files[str(d.index)])["current_task"] == OTHER_TASK
+    assert json.loads(d.files[str(state)])["index"]["current_task"] == OTHER_TASK
 
 
 def test_retained_sessions_stale_accounting_part_does_not_keep_deleted_identity(deletion_disk):
@@ -1709,11 +1831,12 @@ def test_unfinished_stale_accounting_part_remains_a_target_without_receipt_autho
     d.log.clear()
     assert d.lc._session_holds(d.record, scope, ident), "unfinished stale part must be held without receipt authority"
     reads = [row for row in d.log if row[0] == "read"]
-    assert reads and all(row[2] == (SESSION + "writer", SESSION + ".json") for row in reads)
+    # LEAD NOTE (fu4, one atomic session state): the session's index lock is now <session>.state.json's.
+    assert reads and all(row[2] == (SESSION + "writer", SESSION + policy.SESSION_STATE) for row in reads)
     second = d.lc.delete(PROJECT, scope=scope, ident=ident, by="person", now=d.now + timedelta(days=1))
     assert second["status"] == "deleted" and part not in d.files
     unlink, = [row for row in d.log if row[0] == "unlink"]
-    assert unlink[1] == part and unlink[2][-2] == SESSION + "writer" and unlink[2][-1] == SESSION + ".json"
+    assert unlink[1] == part and unlink[2][-2] == SESSION + "writer" and unlink[2][-1] == SESSION + policy.SESSION_STATE
     receipt, = d.lc.receipts(PROJECT)
     assert receipt["removed"] == 1
     saved = dict(d.files)
@@ -1803,7 +1926,9 @@ def test_rl_b_other_task_pairs_do_not_need_project_scan(deletion_disk, monkeypat
         raise d.lc.RecordUnreadable("private")
     monkeypatch.setattr(d.lc, "_session_times", unreadable)
     assert d.lc.delete(PROJECT, scope="task", ident=TASK, by="P")["status"] == "deleted"
-    assert json.loads(d.files[str(d.index)])["current_task"] == OTHER_TASK
+    # LEAD NOTE (fu4, one atomic session state): a successful scrub publishes one <session>.state.json (and removes
+    # the obsolete legacy pair); the retained values are read from its index/accounting components.
+    assert json.loads(d.files[str(d.index.with_name(SESSION + policy.SESSION_STATE))])["index"]["current_task"] == OTHER_TASK
 
 
 def test_rl_d_export_failure_leaves_scope_for_retry(deletion_disk, monkeypatch):
@@ -1961,10 +2086,12 @@ def test_rl_c_reparse_directory_is_unlinked_without_listing(deletion_disk):
         def rmdir(self):
             self.removed = True
     link = Link()
-    real = d.lc.os.path.lexists
+    # LEAD NOTE (w4c fu5, 2026-12-10): presence of this Link moves to the fs_probe seam (S3); Link.lstat stays
+    # the reparse/type decision.
+    real = d.lc._fs_probe.exists
     # lstat is the decision; a Windows directory reparse point is removed with rmdir, never recursed.
     with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(d.lc.os.path, "lexists", lambda path: True if path is link else real(path))
+        patch.setattr(d.lc._fs_probe, "exists", lambda path: True if path is link else real(path))
         assert d.lc._remove([link]) == 1
     assert link.removed
 
@@ -1999,7 +2126,9 @@ def test_rl_a_scrub_preserves_unreadable_part_beside_changed_accounting(deletion
     d.files[str(d.usage) + ".part"] = b"\xff"
     assert d.lc.delete(PROJECT, scope="task", ident=TASK, by="P")["status"] == "deleted"
     assert d.files[str(d.usage) + ".part"] == b"\xff"
-    assert json.loads(d.files[str(d.usage)])["runs"] == [[OTHER_TASK, 2]]
+    # LEAD NOTE (fu4, one atomic session state): a successful scrub publishes one <session>.state.json (and removes
+    # the obsolete legacy pair); the retained values are read from its index/accounting components.
+    assert json.loads(d.files[str(d.index.with_name(SESSION + policy.SESSION_STATE))])["accounting"]["runs"] == [[OTHER_TASK, 2]]
 
 
 def test_rl_b_unreadable_scan_still_scrubs_other_sessions(deletion_disk, monkeypatch):
@@ -2015,8 +2144,11 @@ def test_rl_b_unreadable_scan_still_scrubs_other_sessions(deletion_disk, monkeyp
         raise d.lc.RecordUnreadable("private")
     monkeypatch.setattr(d.lc, "_session_times", unreadable)
     assert d.lc.delete(PROJECT, scope="task", ident=TASK, by="P")["status"] == "incomplete"
-    assert json.loads(d.files[str(index)])["current_task"] == OTHER_TASK
-    assert json.loads(d.files[str(usage)])["runs"] == [[OTHER_TASK, 2]]
+    # LEAD NOTE (fu4, one atomic session state): a successful scrub publishes one <session>.state.json (and removes
+    # the obsolete legacy pair); the retained values are read from its index/accounting components.
+    state = index.with_name(second + policy.SESSION_STATE)
+    assert json.loads(d.files[str(state)])["index"]["current_task"] == OTHER_TASK
+    assert json.loads(d.files[str(state)])["accounting"]["runs"] == [[OTHER_TASK, 2]]
 
 
 def test_rl_i_failed_replacement_keeps_chain_instead_of_deleting_it(deletion_disk, monkeypatch):
@@ -2053,17 +2185,32 @@ def test_rl_h_withdrawal_removes_new_reservation_and_preserves_prior_positions(d
                                           "runs": [] if previous == "bare" else [[OTHER_TASK, int(d.other_run, 16)]]}).encode()
     else:
         del d.files[str(d.index)], d.files[str(d.usage)]
+    # LEAD NOTE (fu4 repair 1 completion): track the held locks so the run's os.stat can be checked under the
+    # writer gate; the run chain carries its path and the writer stats it (disk_stat).
+    held, base_lock, stats, appended = [], d.lc._locked, [], []
+    @contextmanager
+    def tracked(path):
+        held.append(path.name)
+        try:
+            with base_lock(path):
+                yield
+        finally:
+            held.pop()
+    monkeypatch.setattr(d.lc, "_locked", tracked)
+    disk_stat(monkeypatch, d, stats, held)
+    monkeypatch.setattr(d.record, "append", lambda event: appended.append(event) or True, raising=False)
     monkeypatch.setattr(ss, "_locked", d.lc._locked)
     monkeypatch.setattr(tw, "_locked", d.lc._locked)
     # Earlier unit fixtures can first import the writer while the session module is injected.
     monkeypatch.setattr(tw, "session_path", ss.session_path)
     monkeypatch.setattr(tw, "load_session", ss.load_session)
     monkeypatch.setattr(tw, "load_accounting", ss.load_accounting)
-    monkeypatch.setattr(ss, "write_whole", _store._replace)
+    # LEAD NOTE (fu4, one atomic session state): the session store publishes through its own _replace binding.
+    monkeypatch.setattr(ss, "_replace", _store._replace)
     monkeypatch.setattr(ss, "admit", lambda path: None)
     def chain(task, run):
         path = d.root / "tasks" / task / "runs" / (run + ".jsonl")
-        return SimpleNamespace(exists=lambda: str(path) in d.files)
+        return SimpleNamespace(exists=lambda: str(path) in d.files, path=path)
     monkeypatch.setattr(d.record, "run_chain", chain)
     real = tw.reserve_sequence
     def reserve(*args, **kwargs):
@@ -2074,18 +2221,42 @@ def test_rl_h_withdrawal_removes_new_reservation_and_preserves_prior_positions(d
             d.files.pop(str(d.other_file), None)
         return seq
     monkeypatch.setattr(tw, "reserve_sequence", reserve)
-    own = event(d.run, "hook_observed", data=sample("hook_observed"))
+    # LEAD NOTE (fu4 R2): input only. _append now reserves at the event's own seq when it is above the persisted
+    # next_seq (minimum=). The sample's seq 1 was always ignored before; seq 0 (the session's next position, as
+    # append_typed supplies it) gives the same reservation at 0, the same withdrawal and the same files.
+    own = event(d.run, "hook_observed", data={**sample("hook_observed"), **({} if previous else {"seq": 0})})
     usage = {**accounting(), "runs": [[TASK, int(d.run, 16)]], "event_count": 7 if previous else 0}
     with d.lc._locked(d.index.with_name(SESSION + "writer")), pytest.raises(
             tw.EventRefused, match="the run is no longer held"):
         tw._append(d.record, own, usage, [])
-    reads = [row for row in d.log if row[0] == "read" and row[1] == str(d.index)]
-    assert reads and all(row[2][-2:] == (SESSION + "writer", SESSION + ".json") for row in reads)
+    # LEAD NOTE (fu4, one atomic session state): the session index is the legacy file or <session>.state.json;
+    # its lock is the state file's; the kept prior positions are read from the one published document.
+    state = d.index.with_name(SESSION + policy.SESSION_STATE)
+    # LEAD NOTE (fu4 repair 1 completion, ruling 2): the withdrawal needs no session-byte read. The removed run's
+    # chain was os.stat'ed under the writer gate and gave ENOENT; the reservation was withdrawn; nothing appended.
+    import errno
+    assert any(path == str(d.run_file) and error == errno.ENOENT and SESSION + "writer" in locks
+               for path, error, locks in stats), stats
+    assert appended == []
     if previous and scope == "run":
-        assert json.loads(d.files[str(d.index)])["next_seq"] == 7
-        assert json.loads(d.files[str(d.usage)])["event_count"] == 7
-        assert json.loads(d.files[str(d.index)])["current_task"] == OTHER_TASK
+        kept = json.loads(d.files[str(state)])
+        assert kept["index"]["next_seq"] == 7
+        assert kept["accounting"]["event_count"] == 7
+        assert kept["index"]["current_task"] == OTHER_TASK
+    elif previous:
+        # LEAD NOTE 2026-12-10 (w4c fu4 r2c step 2, ruling P1): a withdrawal removes ONLY this reservation from the
+        # current state. The session existed with seven prior positions and OTHER_TASK's binding; removing the run
+        # files during project deletion does not authorize erasing them (was: the state file is gone). The new
+        # reservation is gone, the prior positions and binding survive, and no absent run stays listed.
+        kept = json.loads(d.files[str(state)])
+        assert kept["index"]["next_seq"] == 7
+        assert kept["index"]["current_task"] == OTHER_TASK
+        assert kept["accounting"]["event_count"] == 7
+        assert kept["accounting"]["new_bytes"] == accounting()["new_bytes"]
+        assert kept["accounting"]["runs"] == []
+        assert str(d.index) not in d.files and str(d.usage) not in d.files
     else:
+        assert str(state) not in d.files
         assert str(d.index) not in d.files and str(d.usage) not in d.files
 
 
@@ -2093,7 +2264,8 @@ def test_rl_h_project_deletion_waits_for_each_known_session_before_removing_it(d
     d = deletion_disk
     assert d.lc.delete(PROJECT, scope="project", by="P")["status"] == "deleted"
     writes = [row for row in d.log if row[0] == "unlink" and "/sessions/" in row[1]]
-    assert writes and all(row[2][-2:] == (SESSION + "writer", SESSION + ".json") for row in writes)
+    # LEAD NOTE (fu4, one atomic session state): the session's index lock is now <session>.state.json's.
+    assert writes and all(row[2][-2:] == (SESSION + "writer", SESSION + policy.SESSION_STATE) for row in writes)
     assert str(d.index) not in d.files and str(d.usage) not in d.files
 
 

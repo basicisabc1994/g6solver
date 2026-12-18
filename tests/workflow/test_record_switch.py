@@ -139,15 +139,26 @@ WRITERS = {
     ("_store", "_Open.append"): "admitted",          # only a chain Chain.open admitted for writing appends
     ("_store", "Chain.open"): "admitted",
     ("record", "ProjectRecord.start_run"): "admitted",
+    # LEAD NOTE 2026-12-09 (w4c fu2 repair 1, lead note 1): the receipt writer calls admit() itself.
+    ("record", "ProjectRecord._append_approval"): "admitted",
     ("lifecycle", "_write_receipts"): "admitted",   # receipts: written with the record off too, by name
     ("lifecycle", "_save_correction_checkpoint"): "admitted",   # replay progress passes write_whole's switch
     ("lifecycle", "export"): "admitted",            # the inspection file: likewise
     ("session_store", "reserve_sequence"): "admitted",   # the session index: a position is kept before an event
     ("session_store", "bind_current_task"): "admitted",  # an accepted prompt changes its task under the writer gate
     ("session_store", "close_session"): "admitted",
+    # LEAD NOTE (fu4, one atomic session state): the one publication of a session's index and accounting.
+    ("session_store", "write_state"): "admitted",
+    # LEAD NOTE (fu4): obsolete legacy index/accounting peers removed after the single state is published.
+    ("session_store", "_discard_legacy"): "removal",
     ("typed_writer", "append_typed"): "admitted",   # the one typed writer: the switch, then its two locks
-    ("typed_writer", "_append"): "read",            # reached only after append_typed's switch: the index lock, to read
+    # LEAD NOTE (fu4): was "read"; an approval's in-memory proposal is now admitted before its ledger append.
+    ("typed_writer", "_append"): "admitted",
     ("typed_writer", "_withdraw_reservation"): "removal",   # the writer takes back a reservation for a run that went
+    # LEAD NOTE (fu4, one atomic session state): the restore journal (_session_restore) and the refused approval's
+    # restore (_restore_approval_files) are removed: a refused approval publishes nothing. The writer gate's
+    # reentrant bookkeeping moved to _session_locks; it still only takes the lock.
+    ("_session_locks", "session_gate"): "read",      # the writer gate, reentrant within one call
     ("_store", "Chain.keep"): "removal",
     ("lifecycle", "_remove"): "removal",
     ("lifecycle", "_strip"): "removal",
@@ -158,11 +169,17 @@ WRITERS = {
     ("lifecycle", "_delete_one"): "removal",        # the locks that hold a deletion's one scan and its receipt together
     # LEAD NOTE 2026-12-02 (ruling LC2-1): delete also removes the folder under the repository's pre-RV4-2 id
     # (rmtree); it adds no entry.
-    ("lifecycle", "delete"): "removal",
+    ("lifecycle", "_delete"): "removal",
     ("_store", "_replace_bytes"): "primitive",
+    ("_store", "_atomic_state_bytes"): "primitive",   # LEAD NOTE (fu4): O_EXCL temp, fsync, one replace of the state
     ("_store", "Chain._ledger"): "read",
-    ("lifecycle", "_session_holds"): "read",        # the session locks, to see whether a deleted scope is still named
+    # LEAD NOTE (fu4): back to "read" (the fu3 r3 "removal" was for the journalled restore, now removed).
+    ("lifecycle", "_session_holds"): "read",         # the session locks, to see whether a deleted scope is still named
     ("lifecycle", "apply_corrections"): "read",     # the lock beside the person's own corrections.json
+    # LEAD NOTE 2026-12-10 (w4c fu4 repair 2): the locator hint written before every positioned append admits the
+    # chain and uses write_whole; deletion's damaged-state preflight only reads under the session lock.
+    ("record", "_write_session_hint"): "admitted",
+    ("lifecycle", "_check_session_deletion"): "read",
 }
 
 
@@ -207,6 +224,9 @@ def test_every_writer_in_the_package_is_classified_and_the_admitted_ones_pass_th
             assert found[(module, name)] <= {"_locked", "ChainLedger"}, name
         if kind != "admitted":
             assert "admit(" not in source, name
+    # LEAD NOTE 2026-12-10 (w4c fu4 repair 2): each new writer passes the switch by its exact calls.
+    assert found[("record", "_write_session_hint")] == {"write_whole"}
+    assert found[("lifecycle", "_check_session_deletion")] == {"_locked"}
     # a ledger is built in the store module only, so every entry is appended through Chain.open or Chain.keep
     assert {module for (module, name), calls in found.items() if "ChainLedger" in calls} == {"_store"}
     assert set(policy.WRITTEN_WHEN_OFF) == {policy.INSPECTION, policy.RECORD_MD, policy.RECEIPTS}
