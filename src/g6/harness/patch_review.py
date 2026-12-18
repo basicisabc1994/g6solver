@@ -2490,6 +2490,9 @@ def _reply(change, evaluated, reasons, unknowns, runs, skipped, receipts, ran, g
     ``issuer_inputs``: each stated check's SHA-256 and whether the patch wrote it, every other run that observed a
     stated check on the patch and the run again, for ``assessment.requirement_evidence``
     (``g6.harness.requirement_evidence``), the issuer's statement for each requirement beside the review's own reading."""
+    # Freeze review work before lazy imports and rendering: the first surface to
+    # build a reply must not include producer startup in the measured scope.
+    seconds = round(time.monotonic() - started, 3)
     selection_audit = _SELECTION_AUDIT.get()
     # Keep the historical positional arguments and no-investigation inputs exact. The optional
     # review-only context travels beside issuer inputs, and is removed before issuance.
@@ -2574,7 +2577,7 @@ def _reply(change, evaluated, reasons, unknowns, runs, skipped, receipts, ran, g
                   # with the number of model calls
                   "search": {**verification_search.shown_config(config or verification_search.search_config(None)),
                              **{"template_instances": 0, "proposed_checks": 0, "model_calls": 0, **(counts or {})}},
-                  "import_roots": list(roots), "seconds": round(time.monotonic() - started, 3),
+                  "import_roots": list(roots), "seconds": seconds,
                   # 0.5.0, additive: only when the review gave it, so a reply built without it is as it was
                   **({"selection_audit": selection_audit} if selection_audit is not None else {})},
         "unknowns": unknowns, "next_actions": next_actions, "not_checked": list(NOT_CHECKED),
