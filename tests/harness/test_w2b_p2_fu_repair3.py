@@ -14,7 +14,7 @@ import pytest
 
 from g6.harness import control, session_frame, trained_route
 from g6.harness.shared_budget import FAST_REVIEW, SLOW_REVIEW
-from g6.harness.workflow import policy, typed_writer
+from g6.harness.workflow import typed_writer
 from tests._review_w2bp2fu2.test_adversarial import disk  # noqa: F401
 from tests._review_w2bp2r4.test_adversarial import rig, route  # noqa: F401
 
@@ -165,9 +165,12 @@ def test_digest_interrupt_reraises_without_partial_state(disk, monkeypatch, door
     for line in chain_after.splitlines():
         json.loads(line)
     index = typed_writer.session_path(disk.held, disk.frame.session_id)
-    usage = index.with_name(disk.frame.session_id + policy.SESSION_ACCOUNTING)
-    for path in (index, usage):
-        json.loads(path.read_bytes())
+    document = json.loads(index.read_bytes())
+    assert document["schema"] == "workflow_session_state_v1"
+    assert document["version"] == 1
+    assert document["index"]["session_id"] == disk.frame.session_id
+    assert document["accounting"]["session_id"] == disk.frame.session_id
+    assert document["index"]["next_seq"] == document["accounting"]["event_count"]
     assert not list(index.parent.glob("*.part"))
 
 

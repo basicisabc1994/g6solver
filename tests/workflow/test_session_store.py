@@ -377,16 +377,17 @@ def test_reservation_updates_current_task_and_preserves_accounting_order(monkeyp
     state = {**body(), "next_seq": 4}
     usage = dict(schema=ss.ACCOUNTING_SCHEMA, session_id=SESSION, event_count=5, new_bytes=5000,
                  runs=[[TASK, 1], [OTHER_TASK, 2]])
-    monkeypatch.setattr(ss, "session_path", lambda *args: Path("unused") / (SESSION + ".json"))
+    monkeypatch.setattr(ss, "session_path", lambda *args: Path("unused") / (SESSION + policy.SESSION_STATE))
     monkeypatch.setattr(ss, "load_session", lambda *args: state.copy())
     monkeypatch.setattr(ss, "admit", lambda path: None)
     monkeypatch.setattr(ss, "_locked", lambda path: nullcontext())
-    monkeypatch.setattr(ss, "write_whole", lambda path, text: writes.append((path.name, json.loads(text))))
+    monkeypatch.setattr(ss, "_replace", lambda path, text: writes.append((path.name, json.loads(text))))
     assert ss.reserve_sequence(None, SESSION, OTHER_TASK, accounting=usage) == 4
     # LEAD NOTE 2026-12-06: 5e855798 (W4R3-1) a reservation keeps the accepted current task; an accepted prompt
-    # binds it through bind_current_task, so the index is written with only next_seq moved, after the accounting.
-    assert writes == [(SESSION + ".usage.json", usage),
-                      (SESSION + ".json", {**state, "next_seq": 5})]
+    # binds it through bind_current_task. The fu4 atomic publication preserves
+    # that same index and accounting together, in their existing run order.
+    assert writes == [(SESSION + policy.SESSION_STATE,
+                       dict(schema=ss.STATE_SCHEMA, version=1, index={**state, "next_seq": 5}, accounting=usage))]
 
 
 def test_session_removal_deletes_index_before_accounting(deletion_disk):

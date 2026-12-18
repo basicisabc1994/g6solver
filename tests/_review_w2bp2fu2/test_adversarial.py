@@ -11,7 +11,7 @@ import pytest
 
 from g6.harness import control, session_frame, trained_route
 from g6.harness.shared_budget import SLOW_REVIEW, FAST_REVIEW
-from g6.harness.workflow import record, typed_writer
+from g6.harness.workflow import policy, record, typed_writer
 from g6.harness.workflow_boundary import EventBoundary
 from g6.mcp import review_reply
 from tests._review_w2bp2r4.test_adversarial import rig, route  # noqa: F401
@@ -119,9 +119,10 @@ def test_baseexception_is_classified(disk, monkeypatch, door, stage, exception, 
     assert [k for k in before if after.get(k, b"") != before[k] and k != chain] == []
     assert after[chain].startswith(before[chain]) and after[chain].endswith(b"\n"), "run chain left half-written"
     new = sorted(set(after) - set(before))
+    # restated (lead ruling, repair 2): the session store keeps one atomic state file inside the record
     assert set(new) <= {workflow + "sessions", *(session + tail for tail in (
-        ".json", ".usage.json", ".json.lock", "writer.lock"))}, new
-    for name in (session + ".json", session + ".usage.json"):
+        policy.SESSION_STATE, policy.SESSION_STATE + ".lock", "writer.lock"))}, new
+    for name in (session + policy.SESSION_STATE,):
         if name in after:
             json.loads(after[name])
 
