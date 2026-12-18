@@ -2893,11 +2893,13 @@ class _Counted:
                        "setup_errors": self.setup_errors, "test_outcomes": self.test_outcomes,
                        "collected_ids": sorted(self.collected_ids), "omitted_ids": sorted(self.omitted_ids),
                        "rootdir": self.rootdir, "messages": self.messages,
-                       "environment_observations": records["environment_observations"],
                        "os_errors": sorted(self.os_errors), "missing_modules": sorted(self.missing_modules),
                        "not_found_ids": sorted(self.not_found_ids),
-                       "collection_stopped": self.collection_stopped,
-                       "failure_records": self.records}
+                       "collection_stopped": self.collection_stopped}
+            if records["environment_observations"]:
+                payload["environment_observations"] = records["environment_observations"]
+            if self.records:
+                payload["failure_records"] = self.records
             if self.subtests:
                 payload["subtests"] = self.subtests
             if records["git_errors"]:
@@ -3836,6 +3838,11 @@ def _counts(report: Path, repo: Path, roots: tuple[Path, ...],
         total["outside"] += bool(blames) and blames <= {"outside", "unresolved"} and (collection or "outside" in blames)
     if importing_failure and (custody_error or unclassifiable_root):
         total["import_custody_error"] = custody_error or "no classifiable root failure-point capture"
+        if not custody_error and imports:
+            # Private count metadata: a bound but unclassifiable exception keeps
+            # its released process diagnostic, never import or defect authority.
+            # Missing launch custody must instead withhold the process verdict.
+            total["structured_import_capture"] = True
     if unresolved and not custody_error:
         total["unresolved_imports"] = sorted(unresolved)
     if total.get("import_custody_error") or unclassifiable:
@@ -3901,7 +3908,7 @@ def _judge(exit_code: int | None, counts: dict[str, int] | None, output: str, mo
         return "no_tests_collected"
     if counts is None:
         return CRASHED if killed else "collection_error" if pytest_exit else "inconsistent_report"
-    if counts.get("import_custody_error") and counts.get("import_failure_reason") != "check_error":
+    if counts.get("import_custody_error") and not counts.get("structured_import_capture"):
         # Another owned failure cannot lend authority to an unbound import. Body phases remain diagnostic,
         # rather than claiming a collection-only process disposition that contradicts the phase record.
         # A bound, unnamed root carries check_error separately; keep its original diagnostic verdict below.
@@ -4781,7 +4788,9 @@ def _run(repo: Path, tests: list[str], *, roots: tuple[str, ...], timeout_s: int
         capture_nonce = secrets.token_hex(32)
         boot = (_COLLECTION_BOOT if collect_only else _BOOT).replace(
             "_g6_nonce = " + repr(_IMPORT_NONCE), "_g6_nonce = " + repr(capture_nonce), 1)
-        cmd = [python, "-I", "-B", "-X", "utf8", "-c", boot,
+        bootstrap = own / "bootstrap.py"
+        bootstrap.write_text(boot, encoding="utf-8")
+        cmd = [python, "-I", "-B", "-X", "utf8", str(bootstrap),
                json.dumps(entries), "1" if network else "0",
                target, source, str(counted), str(variables), str(own / "loaded.json"), str(LOADED_LIMIT),
                *([str(repo)] if collect_only else []), "-q",
@@ -4824,7 +4833,7 @@ def _run(repo: Path, tests: list[str], *, roots: tuple[str, ...], timeout_s: int
                     "environment_checks": ids if control else [], "environment_control": control}
         else:
             output, counts = _output(log), _counts(report, repo, tuple(Path(entry) for entry in entries),
-                                                  _failure_records(counted), capture_nonce=capture_nonce,
+                                                  records=_failure_records(counted), capture_nonce=capture_nonce,
                                                   capture_pid=launched.get("pid"))
             progress = _progress(counts or {}, counted)
             hints = environment_failure.candidates(progress.get("failure_messages") or {}) if not collect_only else {}

@@ -105,7 +105,9 @@ def _collect(tree, node, scratch, *, roots=()):
     entries = [*(str(tree / root) for root in roots), str(tree)]
     nonce = secrets.token_hex(32)
     boot = rt._BOOT.replace("_g6_nonce = " + repr(rt._IMPORT_NONCE), "_g6_nonce = " + repr(nonce), 1)
-    process = subprocess.Popen([sys.executable, "-I", "-B", "-X", "utf8", "-c", boot,
+    bootstrap = scratch / "bootstrap.py"
+    bootstrap.write_text(boot, encoding="utf-8")
+    process = subprocess.Popen([sys.executable, "-I", "-B", "-X", "utf8", str(bootstrap),
         json.dumps(entries), "0", "", "", str(counted), str(envfile), str(loaded), str(rt.LOADED_LIMIT),
         node, "-c", str(config), "--confcutdir", str(tree), "-q", "--junitxml=" + str(report)],
         cwd=tree, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
@@ -136,6 +138,10 @@ def _collect(tree, node, scratch, *, roots=()):
 
 @pytest.fixture
 def probes(monkeypatch):
+    # These imported probes use the reviewer archive's fixed repository identity
+    # and permission fixture. Importing its functions does not load conftest.
+    monkeypatch.setattr(history, "repository_id", lambda root: "a" * 64)
+    monkeypatch.setattr(history, "learning_reason", lambda **kwargs: "")
     monkeypatch.setenv("REVIEW_SNAPSHOT", str(ROOT))
     for folder in ("_review_w3bfur2", "_review_w3bfur3"):
         monkeypatch.syspath_prepend(str(ROOT / "tests" / folder))
@@ -218,11 +224,11 @@ def test_run_threads_launched_pid_to_capture_reader(monkeypatch, tmp_path):
     def launch(cmd, **kwargs):
         # Process/OS double only: the runner must pass this parent's observed identity onward.
         kwargs.get("launched", {})["pid"] = 24680
-        observed["boot"] = cmd[cmd.index("-c") + 1]
+        observed["boot"] = Path(cmd[5]).read_text(encoding="utf-8")
         kwargs["log"].write_text("", encoding="utf-8")
         return 2
 
-    def counts(report, tree, roots, *, capture_nonce=None, capture_pid=None):
+    def counts(report, tree, roots, records=None, *, capture_nonce=None, capture_pid=None):
         observed.update(nonce=capture_nonce, pid=capture_pid)
         return None
 

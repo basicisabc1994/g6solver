@@ -158,7 +158,9 @@ def test_real_windows_venv_launcher_owned_outcome_lands(probes, monkeypatch, tmp
         nonce = secrets.token_hex(32)
         boot = rt._BOOT.replace("_g6_nonce = " + repr(rt._IMPORT_NONCE), "_g6_nonce = " + repr(nonce), 1)
         # Production bootstrap, argv prefix, owned Popen launch and parent-side pid propagation.
-        cmd = [str(python), "-I", "-B", "-X", "utf8", "-c", boot, json.dumps([str(tree)]),
+        bootstrap = scratch / "bootstrap.py"
+        bootstrap.write_text(boot, encoding="utf-8")
+        cmd = [str(python), "-I", "-B", "-X", "utf8", str(bootstrap), json.dumps([str(tree)]),
                "0", "", "", str(counted), str(envfile), str(loaded), str(rt.LOADED_LIMIT),
                node, "-c", str(config), "--confcutdir", str(tree), "-q", "--junitxml=" + str(report)]
         launched = {}

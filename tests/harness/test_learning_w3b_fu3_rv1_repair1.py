@@ -34,7 +34,9 @@ def collect(tree, scratch, node=NODE, read_node=None):
     boot = rt._BOOT
     if hasattr(rt, '_IMPORT_NONCE'):
         boot = boot.replace('_g6_nonce = ' + repr(rt._IMPORT_NONCE), '_g6_nonce = ' + repr(nonce), 1)
-    process = subprocess.Popen([sys.executable, '-I', '-B', '-X', 'utf8', '-c', boot,
+    bootstrap = scratch / "bootstrap.py"
+    bootstrap.write_text(boot, encoding="utf-8")
+    process = subprocess.Popen([sys.executable, '-I', '-B', '-X', 'utf8', str(bootstrap),
         json.dumps(entries), '0', '', '', str(counted), str(envfile), str(loaded), str(rt.LOADED_LIMIT),
         node, '-c', str(tree / 'pytest.ini'), '--confcutdir', str(tree), '-q',
         '--junitxml=' + str(report), '--basetemp', str(scratch / 'child-temp')], cwd=tree,

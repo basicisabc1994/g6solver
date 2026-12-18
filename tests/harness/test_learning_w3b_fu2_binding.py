@@ -46,8 +46,10 @@ def _launch(python: Path, tree: Path, scratch: Path, nonce: str) -> SimpleNamesp
     envfile.write_text("{}", encoding="utf-8")
     boot = rt._BOOT.replace("_g6_nonce = " + repr(rt._IMPORT_NONCE), "_g6_nonce = " + repr(nonce), 1)
     assert boot != rt._BOOT
+    bootstrap = scratch / "bootstrap.py"
+    bootstrap.write_text(boot, encoding="utf-8")
     process = subprocess.Popen(
-        [str(python), "-I", "-B", "-X", "utf8", "-c", boot, json.dumps([str(tree)]), "0", "", "",
+        [str(python), "-I", "-B", "-X", "utf8", str(bootstrap), json.dumps([str(tree)]), "0", "", "",
          str(counted), str(envfile), str(loaded), str(rt.LOADED_LIMIT), "test_added.py",
          "-c", str(tree / "pytest.ini"), "--confcutdir", str(tree), "-p", "no:cacheprovider", "-q",
          "--junitxml=" + str(report)],

@@ -109,7 +109,9 @@ def test_real_generated_bootstrap_compiles_and_runs(tmp_path, collection_only, f
     args += ["test_added.py", "--junitxml=" + str(report), "--basetemp", str(scratch / "pytest-temp")]
     if collection_only:
         args += ["--collect-only"]
-    child = subprocess.Popen([sys.executable, "-I", "-B", "-X", "utf8", "-c", boot, *args], cwd=tree,
+    bootstrap = scratch / "bootstrap.py"
+    bootstrap.write_text(boot, encoding="utf-8")
+    child = subprocess.Popen([sys.executable, "-I", "-B", "-X", "utf8", str(bootstrap), *args], cwd=tree,
                              env=dict(os.environ), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     try:
         stdout, stderr = child.communicate(timeout=30)

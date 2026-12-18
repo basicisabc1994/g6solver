@@ -32,8 +32,10 @@ def _collect(tree, node, scratch):
     # so the capture is read with that nonce and the parent-observed child pid.
     nonce = secrets.token_hex(32)
     boot = rt._BOOT.replace("_g6_nonce = " + repr(rt._IMPORT_NONCE), "_g6_nonce = " + repr(nonce), 1)
+    bootstrap = scratch / "bootstrap.py"
+    bootstrap.write_text(boot, encoding="utf-8")
     process = subprocess.Popen(
-        [sys.executable, "-I", "-B", "-X", "utf8", "-c", boot,
+        [sys.executable, "-I", "-B", "-X", "utf8", str(bootstrap),
          json.dumps([str(tree)]), "0", "", "", str(counted), str(variables), str(loaded),
          str(rt.LOADED_LIMIT), node, "-q", "--tb=short", "--junitxml=" + str(junit),
          "--basetemp", str(scratch / "pytest-temp")],

@@ -387,8 +387,11 @@ def test_in_place_runner_places_separator_before_nodes(project, monkeypatch, col
         pass
 
     def run(cmd, **kwargs):
-        boot = repo_tests._COLLECTION_BOOT if collect_only else repo_tests._BOOT
-        args = cmd[cmd.index(boot) + (10 if collect_only else 9):]
+        bootstrap = Path(cmd[5])
+        boot = bootstrap.read_text(encoding="utf-8")
+        assert "_g6_nonce = " in boot
+        assert boot != (repo_tests._COLLECTION_BOOT if collect_only else repo_tests._BOOT)
+        args = cmd[6 + (9 if collect_only else 8):]
         assert args[-2:] == ["--", NODE], args
         assert "-q" in args[:-2]
         assert ("--collect-only" in args[:-2]) is collect_only
