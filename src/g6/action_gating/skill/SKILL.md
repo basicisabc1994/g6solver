@@ -30,6 +30,11 @@ checks tighten the gate; operation budgets reserve counts and do not authorise o
 - `budget_record`: preview by default; with `dry_run=false`, record an observation against an unrecorded reservation without spending another count. Sensitive.
 - `budget_report`: read used and remaining counts for `run_id`; creates no directory, ledger or lock file.
 - `budget_policy`: preview `policy={"limits": {operation: count}}`; `dry_run` defaults true. Applying a policy is sensitive and refused over MCP unless the host allows it.
+- After issuance (written, listed once the block's certificate is reissued), two single-use gate-token ops, both
+  sensitive, take `token={backend_id, op_name, args}`. `issue_gate_token` gates the action and records a ten-minute
+  token in the durable ledger; `consume_gate_token` (adding `gate_token`, `global_safety_approved`,
+  `audit_available`) consumes it once, for the same action. Nothing is executed: the executor is simulated, and the
+  two declarations are the caller's own statements.
 
 ## Reading the result
 

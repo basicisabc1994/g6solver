@@ -88,6 +88,12 @@ runs the server lists them (`abstraction.save_state`, ...) or `abstraction` in `
 must lie inside the directory that person names in `ABSTRACTION_MCP_DIR` (`G6_E_ABSTRACTION_PATH_REFUSED`
 otherwise). The agent can set neither.
 
+Abstraction MCP refusals for saved content changed at a confirmed generation, or an invalid saved generation,
+carry `G6_E_LIBRARY_CORRUPT`: the saved library state cannot be trusted. The reply stays `blocked-escalated`,
+with its full envelope, warning card and distinct error text. Repair or restore the current state file before
+retrying; no changed content is adopted. Ordinary failed attempts to establish tightening keep
+`G6_E_ABSTRACTION_NOT_TIGHTENED`.
+
 Composed: it imports no other G6 component. You run the evaluations and `append` each result to the domain. To claim
 that abstraction-guided search beats your current search, run both as `reasoning.compare` arms on held-out problems at
 equal evaluation budgets.

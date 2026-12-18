@@ -1,0 +1,50 @@
+Review 2, 2026-12-09
+
+Run: python tests/_review_exposer2/run_snapshot.py REV
+The runner archives the resolved named revision's production and original fixtures,
+then overlays only this suite. Both production snapshots and all test state stay
+under tests/_review_exposer2/. No production file was repaired; no commit was made.
+G6_DISABLE_LLM=1, missing G6_CLAUDE/G6_CODEX paths, and socket traps prevent
+provider/program use. token_worker.py starts only the same Python interpreter.
+MCP dispatch checks use the SDK's in-memory call_tool; no server listener is opened.
+The Windows event loop's internal socket-pair setup is allowed before the trap.
+
+5dd6a895: review 2 alone: 5 failed, 10 passed, 1 skipped.
+d93cd0d5: review 2 alone: 8 failed, 7 passed, 1 skipped.
+The five head failures represent three issues, not five independent findings:
+  - solver model object serialized after the Python door: fails head, passes base.
+    A Pydantic object cannot be supplied as such through MCP params_json; JSON
+    dictionaries with the same labels are held by both the Python and MCP reply doors.
+  - checked-in refusal corpus lacks both new codes: two resolver nodes plus
+    the real registered g6_select dispatch fail on both revisions. The codes
+    themselves were not emitted at the base. Busy is declared retry in source
+    but runtime guidance says person/unknown_code.
+  - no-op tightening reuses a previously checked entry after a new observation
+    makes it unsound: head labels it qualified-draft; a fresh revalidation rejects
+    it and returns blocked-escalated. Base fails because the envelope/state is absent.
+
+Process race: both consumers open independent SQLite connections before release;
+both read the unconsumed row before either conditional UPDATE. On head exactly
+one succeeds and the loser gets the already-consumed refusal. Real SQLite writer
+contention also leaves the token unconsumed on busy, then admits only one retry.
+A trigger-induced transaction exception does not leave the store's lock held.
+
+The full g6_invoke Client(build_server()) test is retained but skipped: installed
+FastMCP 3.4.2 lacks get_tools; pyproject requires >=2.14,<3. This is an environment
+limit, not a branch finding. The actual invoke_reply function is tested separately.
+The selector dispatch registers the unmodified production g6_select with the SDK;
+the abstraction check uses the production server's registered tighten_abstraction.
+Neither substitutes the implementation under test or bypasses a consent check.
+
+The initial directory-wide pytest collection hit WinError 5 scanning the root
+conftest's mode-0700 g6-test-home directory. The runner now names test files;
+collection and all unskipped review-2 test bodies complete. No review-2 body was
+stopped by the sandbox. No permissions were changed to run the tests.
+
+Prior-review evidence, kept separate from review-2 findings:
+  python tests/_review_exposer2/run_snapshot.py 5dd6a895 \
+    tests/_review_exposer1/test_review.py tests/_review_exposer1/test_surface.py \
+    -k 'not retired_detector_is_not_still_advertised_in_component_contract'
+Combined result: 5 failed (review 2 only), 42 passed, 3 skipped, 1 deselected.
+The added prior-review cases contribute 32 passes and 2 FastMCP compatibility skips.
+.build/bound_hunks_expose.patch was not present in this worktree or named head tree.

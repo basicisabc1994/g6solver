@@ -1,0 +1,178 @@
+Adversarial review 1: claude/050-expose-inert-fu2
+Range: 05815dc1..a879c49a. Review date: 2026-12-09.
+
+1. VERDICT
+
+Defects detected: four must-close findings, reproduced by seven failing cases
+on archived a879c49a. Eight new controls pass. No production changes or commits.
+
+Read all three range commit messages, the range diff, library.py, server.py,
+g6_adapter.py, the FU2 repair tests and the previous FU3 findings/tests.
+Intent: existing MCP tools must remain reachable, publish durable evidence
+without a split live state, preserve saved lineage while healing, and return
+coherent current evidence or an honest refusal. No new MCP tool is needed.
+
+Reproduce:
+  python tests/_review_expose2fu1/run_snapshot.py a879c49a
+  python tests/_review_expose2fu1/run_snapshot.py 05815dc1
+  python tests/_review_expose2fu1/run_snapshot.py a879c49a --focused-regressions
+
+The runner archives the named full revision under this review directory,
+copies the reviewer tests into that snapshot, and imports its src. Logs record
+the SHA, cwd and command. It isolates G6_HOME, CODEX_HOME, CLAUDE_CONFIG_DIR,
+temporary paths and missing host program paths under this review directory.
+No network, model calls, codex/claude programs or subagents were used.
+
+Final new suite:
+  a879c49a: 7 failed, 8 passed, 16.17 seconds (result_a879c49a.txt).
+  05815dc1: 6 failed, 7 passed, 2 applicability skips, 18.05 seconds
+            (result_05815dc1.txt).
+Two baseline failures are controls demonstrating repaired behavior, not head
+findings: selection-pressure cache invalidation and save-wrapper failure.
+
+Focused regression evidence, unchanged archived earlier reviews and core tests:
+  452 passed, 4 skipped, 8 deselected, 227.82 seconds
+  (result_a879c49a_regressions.txt).
+The four skips are earlier tests requiring get_tools absent in installed
+FastMCP 3.4.2 (the project specifies fastmcp>=2.14,<3). Scope exclusions are
+explicit in the runner. The new suite runs separately from those regressions.
+
+2. FINDINGS
+
+All test nodes below have prefix tests/_review_expose2fu1/test_fu2r1.py::.
+All cause locations refer to a879c49a.
+
+FU2R1-1 [P1, MUST-CLOSE]: a configured existing state prevents MCP startup.
+
+Node: test_configured_saved_state_can_restart_mcp_server
+Failure: test_fu2r1.py:37, subprocess return code 1 instead of 0.
+Cause: server.py:238 constructs _Operation for autoload; server.py:311-312
+heals the initially empty library and raises SupersededEvidenceError.
+server.py:1053 does not catch it, so main never calls mcp.run.
+05815dc1: PASSES. This is a regression.
+
+A fresh real Python process uses a valid state produced by this server, with
+ABSTRACTION_MCP_STATE and its directory configured. The test calls main and
+replaces only mcp.run with a transport-entry assertion that dispatches a real
+MCP leaderboard call. The transport-entry function is never reached on head;
+baseline reaches it and serves the saved entry. Saved bytes are unchanged.
+This failure needs no injected exception and makes the surface inaccessible.
+
+FU2R1-2 [P2, MUST-CLOSE]: ordinary exceptions after CAS leave disk/live split.
+
+Node: test_runtime_error_after_durable_cas_keeps_live_in_sync
+      [durable-token|candidate-selection|facade-swap]
+Failure: test_fu2r1.py:75 in all three variants; durable entries contain
+quotient-001 and quotient-002, but live contains only quotient-001. Counters
+and the parent's successor are correspondingly from the old publication.
+Cause: library.py:466-467 commits the rename before its success token is set;
+server.py:405 uses that token to decide whether to publish. A fault at :405
+also leaves staged pointing to the old library. A fault at the final swap
+(:413) skips the swap. The recovery at server.py:502 covers KeyboardInterrupt
+only, so an ordinary RuntimeError does not repair any of these cases.
+05815dc1: durable-token and facade-swap FAIL; candidate-selection is an
+applicability skip because that boundary was introduced by this repair.
+
+These are finite one-shot RuntimeError injections using a Python line trace
+at actual post-CAS statements; each injection is asserted to have fired and
+the durable generation is asserted to be 2. No evaluator/commit is faked.
+The real MCP tighten reply is fully blocked with no entry evidence, but live
+still diverges on return. A later read can heal; this finding concerns the
+claimed completion of publication before that failed operation returns.
+The control wrapping a fully completed save with RuntimeError PASSES head:
+that repaired boundary is distinct from the internal rename/token gap.
+
+FU2R1-3 [P2, MUST-CLOSE]: healing discards another saved path's CAS lineage
+and makes repeated MCP saves oscillate between snapshots.
+
+Node: test_healing_retains_other_saved_path_lineage
+Failure: test_fu2r1.py:122, no saved result after three retries.
+Cause: library.py:233-240 installs restored._publication wholesale, including
+its single-path _saved_generations dictionary. It loses the previously known
+backup path. server.py:370 then treats the older backup as a new publication
+and installs it while refusing save_state. The next attempt heals from the
+active file, drops the backup token again, and refuses in _Operation before
+reaching the target. The following attempt then reloads the backup again.
+05815dc1: applicability skip; it has no automatic refresh/healing mechanism.
+
+The setup saves an active file and a backup via the ordinary server API. A
+second independent server revalidates and durably publishes the active-file
+successor. The first server's real MCP leaderboard correctly heals to it.
+Three subsequent real MCP save_state calls to the existing backup all refuse.
+The observations alternate live_has_child=False/True/False and sole known
+path backup/active/backup (result_a879c49a_healing_detail.txt). The retries
+alternate restoration and rollback without completing the save. This is
+no-progress plus temporary live rollback; no claim that either
+durable file was deleted or its saved successor was overwritten is made.
+The single-server export/update/export control passes on both revisions.
+
+FU2R1-4 [P2, MUST-CLOSE under the requested successor-between-read/reply
+freshness condition]: a concurrent process commits past a read's last disk
+check, and the reader serves the superseded snapshot without a withdrawal.
+
+Node: test_process_successor_after_final_disk_read_is_not_served_as_current
+      [leaderboard|describe_domain]
+Failures: test_fu2r1.py:182, old quotient-001 instead of successor quotient-002;
+          test_fu2r1.py:185, n_records 40 instead of 41.
+Cause: server.py:275-278 refreshes without holding the durable lock through
+the decision to return; :277 compares only this process's in-memory identity.
+05815dc1: BOTH FAIL. Baseline has no final disk freshness check, so its
+equivalent pause is at _j after the complete reply dictionary is built;
+head pauses at :277 after refresh and before its final freshness decision.
+
+The trace only schedules a real independent Python process at that boundary.
+The process runs the actual record_evaluation and revalidate handlers, adds
+record 41 and publishes successor 002 at durable generation 3. It succeeds
+before the reader proceeds. The reader still returns its old active frontier
+and selection count, or its 40-record description. The test accepts a complete
+blocked reader reply or a blocked contender when a reader holds a durable
+lock. This establishes stale whole-snapshot replies, not mixed-generation
+fields, a fabricated generation or corruption of the Publication reference.
+
+3. ANSWERS TO (a)-(e)
+
+(a) Prior mixed-reader and re-entrant verdict regressions pass. No new torn
+Publication or mixed-field reply was reproduced. The independent-process
+read freshness gap remains (FU2R1-4). Cache controls re-evaluate after a
+supported MCP trace append and after selection pressure changes.
+
+(b) The save-wrapper RuntimeError control passes, as do the archived CAS,
+contention and no-loss regressions. Internal post-rename/token, candidate
+selection and final-swap RuntimeErrors still split live/disk (FU2R1-2).
+No publication of a generation that disk never stored was reproduced.
+
+(c) A stale facade now really observes the durable successor. Startup cannot
+use that mechanism without aborting (FU2R1-1); multiple saved paths lose
+tokens and oscillate (FU2R1-3). New repeated-tighten controls for broken JSON,
+malformed generation, missing library and invalid saved specs all refuse
+with full envelopes and leave file bytes unchanged.
+
+(d) No new cache-key omission reproduced on head. Basic option/content tests
+in repair 1 and prior reviews pass, including explicit budget, mu, kappa,
+k_permutations, domain specification and trace. The new MCP selection-pressure
+test fails baseline and passes head with n_candidates_tried=3. No new caller
+scope is introduced by this range; arbitrary future scopes are not established.
+
+(e) The existing 15 tighten failure-point cases and captured-view instantiate
+test pass in the focused run. New ordinary post-CAS failures and corrupt-state
+failures also preserve completion_state=blocked-escalated, nonempty request_id
+and run_id, warning_card code G6_E_ABSTRACTION_NOT_TIGHTENED, and empty entry/
+module evidence. Prior finite fallback-selector and serialization regressions
+pass. No tested blocked reply claims verified. The startup defect prevents a
+reply altogether. This is bounded fault evidence, not exhaustive totality.
+
+4. UNREPRODUCED SUSPICIONS
+
+Equal-generation file replacement/rollback; semantically inconsistent but
+syntactically valid saved counters/lineage; path aliases; power-loss durability;
+and multidimensional parameter iteration order affecting floating-point
+evaluation despite canonical JSON keys. None is counted as a finding.
+
+5. TESTS THE SANDBOX STOPPED
+
+None. All 15 new cases executed on head, including real subprocess work and
+Windows file locks. No WinError 5, temporary ACL or socket restriction stopped
+a new test. The four earlier regression skips are dependency compatibility,
+not sandbox failures. An initial regression collection hit a reviewer-module
+name collision; renamed reviewer modules resolved it before the successful
+452-pass run. All reviewer writes and snapshots remain in this directory.

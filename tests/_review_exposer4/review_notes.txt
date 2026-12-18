@@ -1,0 +1,181 @@
+Adversarial review 4 (last), 2026-12-09
+Branch/range requested: claude/050-expose-inert, 1d630955..7f3184f3
+
+1. VERDICT
+
+Defects detected. Three must-close findings, supported by seven failing cases
+written in this directory and executed against production archived from
+7f3184f3c95f046a4759ee823311b3e625df319c. Each finding also has failing
+baseline evidence against 1d630955 (the lock-only baseline case differs below).
+No production edits, commits, network requests, or model calls were made.
+Only tests/_review_exposer4/ was written. This folder is ignored by git here;
+an empty git status does not mean these review artifacts are absent.
+
+Rerun this suite alone on either named revision:
+  python tests/_review_exposer4/run_snapshot.py 7f3184f3
+  python tests/_review_exposer4/run_snapshot.py 1d630955
+
+Final head command, also running prior reviews as regression evidence:
+  python tests/_review_exposer4/run_snapshot.py 7f3184f3 tests/_review_exposer1/test_review.py tests/_review_exposer1/test_surface.py tests/_review_exposer2/test_review.py tests/_review_exposer3/test_review.py -k "not retired_detector_is_not_still_advertised_in_component_contract"
+
+Head combined: 7 failed, 153 passed, 4 skipped, 1 deselected (44.57s).
+Review 4 contributes 7 failures and 64 passes (71 cases).
+Prior reviews contribute 89 passes and 4 environment skips; the explicitly
+excluded test is the owner's certificate-reissue limit, not a finding.
+Final baseline command (review 4 alone): 62 failed, 9 passed (11.58s).
+The extra baseline failures are repaired regressions, not new findings.
+
+Full revision, snapshot cwd, exact pytest command, failures and summary are in
+result_7f3184f3.txt and result_1d630955.txt. The runner resolves REV to a SHA,
+git-archives production into snapshot_SHA, and overlays these reviewer tests.
+Imports use that snapshot's src. All snapshots, temp homes and logs stay here.
+G6_DISABLE_LLM=1; G6_CLAUDE/G6_CODEX name missing programs. Test fixtures block
+socket connections. The MCP helper permits only event-loop construction's
+Windows internal loopback socketpair before restoring the network guard.
+
+2. FINDINGS
+
+All node names below have prefix tests/_review_exposer4/test_review.py::.
+Production file/line references are at 7f3184f3.
+
+R4-1: publication is serialized, but is not compare-and-set. MUST-CLOSE (P1).
+
+Nodes:
+  test_older_tightening_cannot_overwrite_newer_parent_link
+    failure test_review.py:87
+  test_revalidation_read_before_tightening_cannot_overwrite_it
+    failure test_review.py:116
+Both fail on: assert parent.superseded_by == winner.
+Actual: quotient-003; expected: quotient-002. The stale operations also return
+qualified-draft (shown in the failed assertion's payload).
+
+In the first test a real tightening search reads quotient-001 and pauses before
+publication. A second MCP tightening reads the same parent, creates quotient-002,
+sets its parent's successor to 002, and returns. The first resumes, creates 003,
+overwrites the parent's successor with 003 and returns a positive verdict.
+The second test pauses a real MCP revalidation after its read and before entering
+evaluate, then lets an MCP tightening publish 002 before revalidation writes 003.
+Neither test fakes the evaluator, gate, status or verdict; event barriers wrap
+the real search/evaluate boundary to schedule shared-process concurrency.
+
+Cause: src/g6/abstraction/library.py:176 unconditionally assigns superseded_by,
+without comparing the parent's previously read successor/generation. The lock
+at :113 serializes that assignment, but does not reject a superseded read.
+src/g6/abstraction/server.py:500 samples generation only AFTER publication;
+the :504 check cannot detect changes that preceded that sample. Revalidate
+at server.py:437-443 has no compare-and-set or reply freshness guard either.
+The overwritten data is the parent's successor link; this is not a claim that
+the newer child's evidence payload itself was overwritten.
+
+1d630955: BOTH nodes fail at the same lines with 003 replacing 002 and a
+qualified-draft stale reply. This is an unclosed F2 claim, not a new regression.
+
+R4-2: domain replacement is invisible to the freshness guard. MUST-CLOSE (P1).
+
+Node: test_replacing_domain_before_tightening_reply_invalidates_evidence
+Failure: test_review.py:286, assert reply["completion_state"] == "blocked-escalated".
+Actual: qualified-draft, with quotient-002's prior trace/calibration evidence.
+
+At the post-evaluation autosave boundary the test makes a real registered MCP
+load_dataset call in another thread. It replaces the same domain name with the
+same trace plus x=0.05, score=100. The test host explicitly opts into that file
+tool and confines the file to its local temporary directory. No permission
+bypass is alleged. The tightening reply still reaffirms the old evidence.
+Then a real MCP revalidate on that child against the current domain returns
+status=rejected, establishing that the replacement is materially unsound for it.
+
+Cause: src/g6/abstraction/server.py:244 replaces _domains[name] without taking
+the library lock or advancing its generation. The guard at :504 compares the
+library identity/generation and child successor, but never the domain object or
+trace identity. Thus the before-reply replacement is not detected.
+1d630955: fails at the SAME test line with the same positive stale reply.
+
+R4-3: a BaseException can escape the tightening tool boundary. MUST-CLOSE (P2,
+against the explicit unrestricted F1 boundary guarantee).
+
+Nodes:
+  test_tightening_faults_are_translated_at_mcp_boundary[KeyboardInterrupt-search]
+  test_tightening_faults_are_translated_at_mcp_boundary[KeyboardInterrupt-evaluate]
+  test_tightening_faults_are_translated_at_mcp_boundary[KeyboardInterrupt-autosave]
+  test_tightening_faults_are_translated_at_mcp_boundary[KeyboardInterrupt-lock]
+Failure for all four: test_review.py:144, assert "escaped" not in reply.
+Actual: {"escaped": "KeyboardInterrupt"}, a test sentinel recorded by catching
+the exception OUTSIDE await server.mcp.call_tool. It is not a production reply.
+No blocked envelope or stable code reaches that caller.
+
+Cause: src/g6/abstraction/server.py:509 catches Exception only, so an injected
+KeyboardInterrupt from search, evaluation, persistence or lock acquisition
+passes through the registered MCP callable. The test catches it before it can
+interrupt pytest. This establishes an in-process dispatch escape, not an actual
+Ctrl-C/stdIO process crash or a recommendation to suppress all shutdown signals.
+
+1d630955: search/evaluate/autosave fail at :144 with the SAME escape. The lock
+case also fails there as a test, but at :145 with qualified-draft instead: that
+revision has no library lock and ignores the installed failing acquisition.
+The baseline lock case is NOT evidence of a baseline lock-acquisition escape.
+
+3. ANSWERS TO (a)-(e)
+
+(a) Ordinary RuntimeError faults from search, evaluate, autosave and lock
+acquisition produce the blocked-escalated NOT_TIGHTENED envelope at head, with
+new_entry=None and no current entry evidence. A persistence OSError is translated
+exactly once (spy on the real envelope attachment); a real save's failing atomic
+replacement also returns that envelope. No double translation reproduced on
+these tested paths. KeyboardInterrupt escapes all four locations (R4-3).
+Prior review's missing-input, budget-boundary and ordinary-exception checks pass.
+
+(b) Two tightening searches and a revalidation read interleaved with a new
+tightening both clobber the successor link (R4-1). A replaced named domain is
+not covered by generation checks (R4-2). Prior review's post-publication trace
+append plus revalidation interleaving now correctly blocks the tightening.
+The slow-gate characterization confirms the library lock is held throughout
+evaluation: record_evaluation waits until release, then completes. No deadlock
+after release reproduced; no latency requirement was invented for that test.
+An injected failure at os.replace followed by real Library.load keeps the old
+state intact, marks loaded entries untrusted, and allows a fresh reevaluation.
+That is a failed-commit/reload check, not proof about arbitrary real crashes or
+an outstanding writer from another process.
+
+(c) All ten documented answer keys, crossed with verified, VERIFIED,
+verified_ready and verified_ready_for_use, produce qualified-draft answer text
+BEFORE their contains check, which correctly fails. Label-only outputs,
+differently capitalized answer keys, nested answer mappings and candidate lists
+produce no fallback answer and block. Their support as structured answers is
+not asserted by this API; no label was promoted from them. Exact answer=verified
+is covered. No solver-side F3 counterexample reproduced.
+
+(d) Forged original_* and label_capped fields are removed in nested JSON,
+step-output records, BaseModels and custom serializers. Top-level forged MCP
+arguments are refused. Depths 0/1/10/28/40/75 were checked; values beyond the
+existing door depth bound are omitted with its note, not leaked. G6's genuine
+cap marker is retained only when a claim is replaced. The caller object is not
+mutated; ordinary fields such as originality and label_capped_reason survive.
+All original_* names are reserved and removed as F4 requires; removal of an
+application's original_other is therefore not reported as a defect. No F4
+counterexample reproduced on the exposed surface.
+
+(e) All runnable prior review checks passed: token contention/replay and busy
+recovery, corpus refusal-code coverage and deterministic refusal rebuilding,
+unsuccessful tightening's empty evidence and blocked envelope, recursive label
+capping, catalogue/route agreement and no new MCP tool name. The four FastMCP
+skips prevent a full corpus-build/MCP-transport compatibility claim. Boolean
+step-record verified keys and the owner's certificate-bound limits are excluded.
+
+4. UNREPRODUCED SUSPICIONS / REMAINING EVIDENCE LIMITS
+
+An actual process crash with an outstanding stale writer from another process
+could expose persistence behavior beyond the failed-atomic-replacement/reload
+test. No such trace was reproduced, and no finding is claimed for it.
+Actual OS signal delivery/stdIO shutdown was not tested; R4-3 is specifically
+the injected BaseException escaping registered in-memory MCP dispatch.
+An indefinitely slow evaluation holds the shared lock, but no independent
+bounded-wait/latency contract or permanent deadlock was established.
+
+5. TESTS THE SANDBOX STOPPED
+
+None. No WinError 5 or temporary-directory ACL stop occurred in these runs.
+Four existing tests skip for installed FastMCP 3.4.2 lacking get_tools:
+two review-1 MCP debate cases (test_review.py:137), review-2's
+test_mcp_g6_invoke_caps_all_json_labels (:225), and review-3's full corpus build
+(:197). These are dependency-version skips, not sandbox failures or findings.
+No stated certificate-reissue limit is reported as a defect.

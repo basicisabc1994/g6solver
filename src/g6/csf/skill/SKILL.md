@@ -85,8 +85,17 @@ cannot keep git from starting a program).
 
 ## Alone and composed
 
-It has no block, so over MCP `g6_invoke("csf", ...)` answers `G6_E_NO_BLOCK`; `g6_describe("csf")` serves this skill.
-From Python: `from g6.csf import BoundedAgent, ResourceTriple, reachability_bound`.
+Over MCP, after issuance (the block is written; until its certificate is reissued, `g6_invoke("csf", ...)` answers
+`G6_E_NO_BLOCK`), `g6_invoke("csf", op, params_json)` takes these ops, each `qualified-draft` at best:
+
+- `reachability_bound`: `model={states, transitions, initial_state, unsafe_states, horizon}`, `epsilon`.
+- `check_ltl`: `property`, `trace`, `pos=0`; whether a finite-trace LTL formula holds on the trace you supply.
+- `compose_bound`: `eps1`, `eps2`, `assume_independent=false`.
+- `rollback_feasibility`: `operations`, `horizon`.
+- `check_z3`: `model`, `property`, `timeout=10`; needs `g6[formal]`.
+
+`g6_describe("csf")` serves this skill. From Python: `from g6.csf import BoundedAgent, ResourceTriple,
+reachability_bound`.
 
 Composed:
 

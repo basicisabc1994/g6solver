@@ -1,0 +1,268 @@
+Adversarial review 4 (LAST): claude/050-expose-inert-fu2
+Range 05815dc1..35bced08; comparison 6ec0818a; 2026-12-09.
+
+1. VERDICT
+
+Defect detected: three NEW must-close findings, below. The five findings
+already ruled from review 3 are excluded. No production edits or commits.
+
+Intent: MCP is the usable surface. Saved evidence must follow the disk
+authority, keep remembered rollback protection across legitimate operations,
+and recover after finite faults. Readable restored evidence is advice with
+the explicit reload warning; it is never established promotion/pruning evidence.
+
+Reproduce the new suite:
+  python tests/_review_expose2fu4/run_snapshot.py 35bced08
+  python tests/_review_expose2fu4/run_snapshot.py 6ec0818a
+
+The runner git-archives the named revision (src, tests, pyproject.toml and
+regression resources) into a unique snapshot below this review directory.
+It adds only the reviewer harness/tests there; installed dependencies are
+shared. Every new test has a hard 60-second pytest-timeout thread deadline.
+The runner also defaults other nodes to 60 seconds and imposes an 1800-second
+subprocess deadline. Exhaustive matrix nodes are explicitly given 300 seconds.
+Homes, state, temporary files and logs are all inside this review directory.
+local_temps supplies an explicit archived tests namespace so an unrelated
+installed regular package named tests cannot shadow tests.core imports.
+
+No network, model calls, codex/claude programs, real host homes, subagents,
+permission changes, or writes outside tests/_review_expose2fu4/ were used.
+G6's model-review step was not run because this task expressly forbids models.
+
+2. FINDINGS
+
+All node names in this section have the prefix:
+  tests/_review_expose2fu4/test_fu2r4.py::
+Production source locations refer to archived 35bced08.
+
+FU2R4-1 [P1, MUST-CLOSE, R7]: explicit load erases other paths' rollback tokens.
+
+Nodes:
+  test_explicit_load_preserves_other_paths_rollback_tokens[older]
+  test_explicit_load_preserves_other_paths_rollback_tokens[legacy]
+Failure: test_fu2r4.py:107, quotient-002 is no longer in the live library.
+Both fail at 6ec0818a at the same data-loss assertion.
+
+MCP revalidate creates quotient-002 and confirms state.json generation 2.
+MCP save_state exports that same current evidence to second.json; MCP
+load_state(second.json) succeeds. It is not an explicit request to roll
+state.json back. Replacing state.json with its actual saved generation-1
+bytes (or generation-0 legacy form) then calling MCP leaderboard adopts
+that rollback and silently drops quotient-002. The head reply is even
+qualified-draft, rather than blocked-escalated. Local generation_used can
+still be 2 while the remembered state.json token has gone backwards.
+
+Cause: server.py:458 replaces the facade with Library.load's new facade.
+That facade contains only the loaded source's token; the old facade's
+tokens are not merged. library.py:239 therefore sees no known state.json
+generation, and its lower-generation check at :249 cannot protect the path.
+refresh/reconcile correctly preserve multiple tokens when healing, but
+the explicit-load door discards them. Preserve confirmed per-path high-water
+marks across explicit loads, without treating an ordinary later read as an
+authorized rollback or a fresh-facade legacy import.
+
+This differs from review 3's same-generation replacement: the replacement
+here is genuinely LOWER, and the new cause is losing the remembered token
+through an authorized MCP operation. No direct-Python trace append is used.
+
+FU2R4-2 [P2, MUST-CLOSE, R2]: final reply-lock faults bypass disk reconciliation.
+
+Nodes (all six combinations):
+  test_final_saved_current_fault_reconciles_authority[tighten_abstraction-newer]
+  test_final_saved_current_fault_reconciles_authority[tighten_abstraction-corrupt]
+  test_final_saved_current_fault_reconciles_authority[tighten_abstraction-unreadable]
+  test_final_saved_current_fault_reconciles_authority[describe_domain-newer]
+  test_final_saved_current_fault_reconciles_authority[describe_domain-corrupt]
+  test_final_saved_current_fault_reconciles_authority[describe_domain-unreadable]
+Failures: test_fu2r4.py:26 (domain records differ), or :79 (_disk_error is None).
+All six fail at 6ec0818a too; newer fails on the same records inequality,
+and corrupt/unreadable have no quarantine marker at that older revision.
+
+The test wraps the actual state lock, releases it normally, then injects
+one RuntimeError at its final saved_current exit. The newer case completes
+an actual record_evaluation through a second server's MCP before the fault.
+No Python append bypasses MCP. After tighten, disk is generation 3 with
+41 records, but live still has token 2 and 40 records. After describe_domain,
+the equivalent split is disk generation 2 versus live token 1. Corrupt and
+unreadable variants retain entries without entering blocked quarantine.
+
+Cause: server.py:520's saved_current exit is outside _commit's recovery;
+the handler at :528-529 only formats _failure_reply. The read analogue at
+:323-327 also has no reconciliation for a RuntimeError from lock release;
+describe_domain's handler routes it through _err, which only formats a
+failure. Reconciliation in _commit's finally covers neither boundary.
+Apply bounded disk reread/quarantine at these final fault boundaries too.
+
+The returned head request is already a complete blocked envelope; this
+finding does not claim that request serves verified/stale success. It is
+the explicit R2 invariant after ANY fault that remains false. No
+KeyboardInterrupt or process-death limit is used to establish the finding.
+
+FU2R4-3 [P2, MUST-CLOSE, MCP surface / R3 recovery]: explicit backup restore
+cannot become usable evidence when the autosave file is configured.
+
+Nodes:
+  test_successful_explicit_restore_remains_loaded_for_next_mcp_read[True]
+  test_healthy_backup_can_restore_quarantined_server_through_mcp[False]
+  test_healthy_backup_can_restore_quarantined_server_through_mcp[True]
+Failures: test_fu2r4.py:156 gets 41 records instead of restored 40; :185
+finds no successful load in three attempts at the healthy backup.
+The first and running-server nodes fail at 6ec0818a on the same assertions.
+The startup node also fails there, earlier: corrupt startup never reaches
+transport at server.main (:178 in the current test). That older startup
+failure is not counted as a new finding. Autosave-disabled restore is a
+passing head positive control, test_successful_explicit_restore...[False].
+
+With two healthy files, MCP save_state exports the 40-record backup,
+record_evaluation appends record 41 to the configured autosave file, and
+load_state(backup) reports success and briefly installs 40 records. The
+next MCP describe_domain unconditionally reads the autosave file and
+silently reinstalls 41 records. The successful restore has no usable MCP
+continuation. With corrupt autosave bytes, the situation is worse:
+load_state(healthy-backup) always refuses before even reading the healthy
+source, including after a startup that successfully reaches transport.
+
+Causes: server.py:360-363 chooses the configured autosave path ahead of
+load_path. load_state constructs that operation at :1127 before reading
+the requested source at :1128. For the healthy case, the restore branch
+at :452-459 merely swaps facades; subsequent reads at :276 always refresh
+the configured autosave path. There is no durable restore to the active
+authority or retained explicit-load authority that subsequent MCP tools use.
+
+Make the existing load_state restore usable while preserving disk authority,
+source/path authorization and per-path rollback protection. An explicit
+restore may need its own durable publication to the active path; the review
+does not require a new tool name or silently bypassing a corrupt-file guard.
+This is separate from R4's cached-evaluation caveat and from accepting bad
+typed fields. The requested backup is valid, decoded successfully in the
+positive precondition, and already inside the authorized directory.
+
+3. ANSWERS TO (a)-(f), AND (g)
+
+(a) No NEW missing-warning, verified-state, loaded promotion, or loaded
+pruning finding was reproduced. test_reload_pruning_guard_has_a_real_positive_control
+first proves the trusted candidate prunes at incumbent=100, then proves
+load_state disables that same pruning with the correct reload warning.
+record_evaluation preserves loaded_unverified; tighten produces a distinct
+fresh evaluated child. Those head controls pass. Review 3's already ruled
+cached-evaluation and domain-only reload findings remain regression evidence.
+
+(b) The repair-3 main and step3 selection passed all 136 cases, including
+all six unreadable-recovery cases. The previous hang does not recur.
+Both exhaustive RuntimeError matrix nodes (single/second fault) passed in
+261.62 seconds, each with its own 300-second hard deadline. Failed rename,
+receipt/facade recovery, second finite recovery faults, disk/live counters,
+retained blocked entries, rollback, legacy and newer-generation controls
+are exercised by those selections. FU2R4-2 adds the final reply-lock exit
+that is outside the existing matrix's commit/recovery boundary.
+All four corresponding KeyboardInterrupt/SystemExit matrix nodes also
+finished and passed (251.71 and 252.81 seconds per two-node selection).
+
+(c) Prior review structural controls and the repair tests show partial JSON,
+wrong-typed generation, root/list library and structurally damaged entry or
+domain state reaches the simulated transport and stays blocked. Quarantine
+is an in-memory marker; bytes remain at their original path, not moved to
+a healthy import location. Repeated reads do not heal those corrupt bytes.
+Review 3's known typed-field/counter validation gaps are excluded.
+FU2R4-3 shows that reaching transport is insufficient for loading a healthy
+backup through the existing MCP recovery door.
+
+(d) Fourteen additional corrupted-active-state handlers passed the full
+blocked-envelope checks: leaderboard, describe_domain, find_counterexamples,
+advise_pruning, refine_abstraction, tighten_abstraction, record_evaluation,
+revalidate, lift_abstraction, load_dataset, save_state, load_state, diagnose,
+self_debug. They include completion_state, warning_card, evidence, stable
+G6_E_ABSTRACTION_NOT_TIGHTENED, request_id and run_id. The known review-3
+propose/evaluate exception-tuple failures are excluded, not rediscovered.
+
+(e) fb75081b's advise_pruning branch checks only entry_id and candidate
+count; it does not establish prune=False for a candidate that could prune,
+nor the not-re-established note. The new positive/negative pruning control
+asserts both and passes at head. The weaker prior assertion is not itself
+a new production defect.
+
+(f) Nine prior suites were rerun with their own relocated run_snapshot.py
+scripts under this review, changing only each runner's repository ROOT
+binding. All nodes receive a hard 60-second timeout. Aggregate: 279 passed,
+4 installed-FastMCP compatibility skips, and exactly the 8 excluded failures
+(retired detector, six interrupt nodes, direct Python append). No NEW prior
+regression was reproduced. See prior_results.txt and prior_runs/*/runner_output.txt.
+Review 3's suite was also rerun as regression evidence alongside abstraction
+tests: 105 passed and 19 failed. Eighteen failures are exactly its known
+findings; the remaining isolated '-I' child cannot import archived g6 from
+PYTHONPATH. That archive-import limitation is not a production finding.
+
+(g) FU2R4-1 and FU2R4-3 exercise the explicit load door. FU2R4-2 uses a
+second server's actual MCP write after lock release. Prior racing-healer
+and process-lock controls pass. New dot/dotdot-folder and actual Windows
+directory-junction controls both pass and share one canonical path token.
+
+4. UNREPRODUCED SUSPICIONS / NON-FINDINGS
+
+Hard-link aliases, hard process death/power-loss durability, and persistent
+faults beyond bounded recovery are not established as findings. No model
+or external provider was used to investigate them. An initial autosave-OFF
+probe expected an imported in-memory snapshot to follow later file changes;
+that expectation is not treated as a contract finding because autosave-OFF
+supports an intentional independent in-memory branch. Its probe function
+is retained but is not collected by the final suite. No direct-Python
+append, excluded interrupt limit, L1/L2 limit, or known schema failure is
+reported as a new finding.
+
+5. TESTS THE SANDBOX STOPPED
+
+New reviewer-written tests: none. All 29 nodes ran at each revision, and the
+directory-junction setup succeeded. No new reviewer node timed out.
+
+The sandbox stopped this retained existing regression:
+  tests/core/test_expose_inert_fu2_repair2.py::
+  test_saved_superseded_startup_serves_successor_with_warning
+Its stdio child fails in asyncio.windows_utils.pipe -> _winapi.CreateFile
+with PermissionError [WinError 5] before establishing the transport. The
+unchanged test is retained in snapshot_35bced08_88cabd, whose exact cwd is
+recorded in result_35bced08_14638e.txt. No permission
+workaround was attempted. The '-I' isolated-child g6 import failure and
+installed-FastMCP get_tools failures are dependency/archive limitations,
+not sandbox denials and not new findings.
+
+VERIFICATION ADDENDUM
+
+Final reviewer suite, unchanged Python files:
+  result_35bced08_5b5f13.txt: 11 failed, 18 passed in 8.91 seconds.
+  result_6ec0818a_913cd8.txt: 28 failed, 1 passed in 8.09 seconds.
+Every one of the 11 head failures belongs to one of the three new findings.
+Comparison controls also fail for already known defects in the older revision;
+those controls are not additional findings. Each log starts with the resolved
+revision, unique snapshot cwd and exact pytest command.
+
+Repair-3 main and step3:
+  result_35bced08_2fcbf3.txt: 136 passed in 56.22 seconds.
+All six exhaustive single/second-fault nodes:
+  result_35bced08_99358b.txt: RuntimeError, 2 passed in 261.62 seconds.
+  result_35bced08_e34527.txt: KeyboardInterrupt, 2 passed in 251.71 seconds.
+  result_35bced08_a524c0.txt: SystemExit, 2 passed in 252.81 seconds.
+Each matrix node had a hard 300-second thread timeout; no node timed out.
+
+Other core test_expose_inert*.py files (excluding the separately run repair3):
+  result_35bced08_14638e.txt: 315 passed, 22 xfailed, 19 failed in 223.44 seconds.
+Twelve failures are the installed FastMCP 3.4.2 get_tools incompatibility;
+six concern the older token/issuance checks, including a missing unarchived
+.build/bound_hunks_expose.patch and gate refusals; one is the pipe denial
+listed above. These raw failures are not attributed to this branch by a
+new reviewer-written reproducer, and are not added to the findings.
+
+Abstraction plus review-3 regression:
+  result_35bced08_c6c15b.txt: 105 passed, 19 failed in 36.34 seconds.
+Eighteen are the known review-3 cases, and one is the '-I' archive import.
+Nine earlier review suites:
+  prior_results.txt, with per-suite runner_output.txt under prior_runs.
+  279 passed, 4 compatibility skips, 8 explicitly excluded failures.
+
+An initial repair-suite collection run hit an unrelated installed tests
+package shadowing the archive's tests namespace. The harness-only namespace
+binding described above resolved that collection issue. The archived
+production and regression test bodies were not modified.
+
+Earlier result files are intermediate probes. No model, real host program,
+network, production mutation, commit, or permission workaround was used.
+Final git diff checks for src, tests/core and tests/abstraction were empty.

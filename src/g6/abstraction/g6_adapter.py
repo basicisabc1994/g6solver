@@ -204,6 +204,7 @@ def _hard_blocked_envelope(operation: str, request_id: str = "", run_id: str = "
         },
         "evidence": {
             "source": "g6.abstraction.library",
+            "entry_id": None,
             "module_status": "",
             "oracle_strength": "",
         },
@@ -239,10 +240,11 @@ def attach_abstraction_envelope(
     """
     safe_operation = _safe_str(operation)
     ids = {"request_id": _safe_str(request_id), "run_id": _safe_str(run_id)}
+    fallback = _hard_blocked_envelope(safe_operation, **ids)
     try:
         return _build_envelope(safe_operation, entry, payload, **ids)
-    except Exception:  # noqa: BLE001 - belt: totality is a hard law
-        return _hard_blocked_envelope(safe_operation, **ids)
+    except (Exception, KeyboardInterrupt):  # shutdown exceptions deliberately propagate
+        return fallback
 
 
 def _build_envelope(

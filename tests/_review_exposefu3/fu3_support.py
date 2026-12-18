@@ -1,0 +1,88 @@
+"""Offline review 3 helpers, adapted from review 2's MCP/snapshot fixtures."""
+import asyncio
+from concurrent.futures import ThreadPoolExecutor
+import importlib.util
+import json
+import os
+from pathlib import Path
+import socket
+import sys
+
+import pytest
+
+REAL_CONNECT = socket.socket.connect
+
+
+def call(monkeypatch, server, name, arguments):
+    with monkeypatch.context() as patch:
+        # Only event-loop construction needs Windows' internal socketpair.
+        patch.setattr(socket.socket, "connect", REAL_CONNECT)
+        loop = asyncio.new_event_loop()
+
+    async def dispatch():
+        try:
+            return await server.mcp.call_tool(name, arguments)
+        except BaseException as exc:
+            # Test-only capture, so an escaped interrupt does not kill pytest.
+            return {"escaped": type(exc).__name__, "message": str(exc)}
+
+    try:
+        blocks = loop.run_until_complete(dispatch())
+    finally:
+        loop.close()
+    if isinstance(blocks, dict):
+        return blocks
+    if isinstance(blocks, tuple):
+        blocks = blocks[0]
+    return json.loads(next(block.text for block in blocks if hasattr(block, "text")))
+
+
+def nested(monkeypatch, server, name, arguments):
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        return pool.submit(call, monkeypatch, server, name, arguments).result(timeout=15)
+
+
+def other_instance(server):
+    spec = importlib.util.spec_from_file_location("g6.abstraction.fu2_other", server.__file__)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def blocked(reply, operation="tighten_abstraction"):
+    assert "escaped" not in reply, reply
+    assert reply["completion_state"] == "blocked-escalated", {
+        "state": reply.get("completion_state"), "evidence": reply.get("evidence"),
+        "new_entry": (reply.get("new_entry") or {}).get("entry_id")}
+    assert reply["warning_card"]["code"] == "G6_E_ABSTRACTION_NOT_TIGHTENED", reply
+    assert reply["request_id"] and reply["run_id"]
+    assert reply["evidence"]["entry_id"] is None
+    assert reply["evidence"]["module_status"] == ""
+    assert reply["verification_report"]["operation"] == operation
+
+
+@pytest.fixture
+def setup(monkeypatch):
+    from g6.abstraction import ConcreteDomain, Library, server
+    dom = ConcreteDomain.from_rows(
+        [{"x": k / 39, "score": -(k / 39 - .3) ** 2} for k in [(7 * i) % 40 for i in range(40)]],
+        objective="score", param_spec={"x": {"kind": "float", "low": 0., "high": 1.}}, name="toy")
+    monkeypatch.setattr(server, "_library", Library(k_permutations=4))
+    monkeypatch.setattr(server, "_domains", {"toy": dom})
+    original = call(monkeypatch, server, "evaluate_abstraction", {
+        "spec_json": json.dumps({"kind": "quotient", "radius": .1, "lipschitz": 2}),
+        "domain": "toy", "budget": 20})
+    assert original["status"] in {"checked", "provisional"}, original
+    return server, original, dom
+
+
+def persistence(monkeypatch, server, folder):
+    path = folder / "state.json"
+    monkeypatch.setenv(server.DIR_ENV, str(folder))
+    monkeypatch.setenv(server.STATE_ENV, str(path))
+    monkeypatch.setenv(server.SENSITIVE_ENV, "abstraction")
+    server._library.save(str(path), server._domains)
+    return path
+
+
+

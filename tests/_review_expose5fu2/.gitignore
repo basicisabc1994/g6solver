@@ -1,0 +1,5 @@
+snapshot_*/
+runs/
+review_tmp/
+result_*.txt
+__pycache__/

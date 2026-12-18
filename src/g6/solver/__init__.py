@@ -59,9 +59,12 @@ from g6.solver.schema import (
 from g6.solver.step_executor import StepContext, execute_step
 from g6.solver.step_profiles import ExecutionProfile, profile_for
 from g6.solver.step_registry import STEP_REGISTRY, StepMeta, StepRegistry
+from g6.solver.block import SolverBlock
 
 __g6_component__ = True
-__g6_maturity__ = "beta"  # no block: Python API only
+__g6_block__ = "SolverBlock"
+# research (0.5.0): reachable through g6_invoke; a 15-step run's benefit over one call is not established
+__g6_maturity__ = "experimental"
 __g6_requires__: tuple[str, ...] = ()
 # Failure-mode codes (g6.core.failure_modes): what it guards against, and what its own use can cause.
 __g6_mitigates__: tuple[str, ...] = ("unchecked_answer", "unnoticed_drift")
@@ -70,7 +73,7 @@ __g6_introduces__: tuple[str, ...] = ()
 __all__ = [
     "HistoryReport", "SolverHistory", "STEP_REGISTRY", "CategoryRegistry", "ComponentCategory", "ConstraintSpec", "Decision", "ExecutionProfile",
     "LLMQualityChecker", "NamedCheck", "QualityVerdict", "RedFlag", "RunPlan", "SolverDecisionError",
-    "SolverFailure", "SolverInput", "SolverOutput", "SolverPlanner", "StepContext", "StepMeta", "StepRegistry",
+    "SolverBlock", "SolverFailure", "SolverInput", "SolverOutput", "SolverPlanner", "StepContext", "StepMeta", "StepRegistry",
     "StepResult", "TaskComplexity", "classify_task", "derive_completion_state", "derive_solver_failures",
     "evaluate_constraints", "execute_step", "plan_run", "profile_for", "red_flags", "solve",
     "summarize_agentic_evidence",
@@ -92,8 +95,11 @@ __g6_refusals__ = {
     "G6_E_SOLVER_HISTORY_REGRESSION": "none",
     "G6_E_SOLVER_HISTORY_TREND": "none",
     "G6_E_SOLVER_INCOMPLETE": "none",
+    "G6_E_SOLVER_INPUT": "input",
     "G6_E_SOLVER_NO_ANSWER": "none",
+    "G6_E_SOLVER_PLAN_ONLY": "none",
     "G6_E_SOLVER_PRODUCTION_UNSUPPORTED": "person",
+    "G6_E_SOLVER_RED_FLAGS": "none",
     "G6_E_SOLVER_REFUSED": "none",
     "G6_E_SOLVER_SIGNATURE_UNVERIFIABLE": "person",
     "G6_E_SOLVER_STEP_FAILED": "none",

@@ -229,6 +229,7 @@ OVERLAY: dict[str, dict[str, Any]] = {
         "G6_E_GATE_OK": "none",
         "G6_E_GATE_TOKEN_EXPIRED": "person",
         "G6_E_GATE_TOKEN_INVALID": "person",
+        "G6_E_GATE_TOKEN_LEDGER_BUSY": "retry",
         "G6_E_GATE_TOKEN_REQUIRED": "person",
         "G6_E_GATE_TOKEN_SCOPE": "person",
         "G6_E_GLOBAL_POLICY_REQUIRED": "person",
@@ -292,6 +293,7 @@ OVERLAY: dict[str, dict[str, Any]] = {
     },
     "csf": {
         "G6_E_CSF_BOUND_EXCEEDED": "none",
+        "G6_E_CSF_COMPOSED_BOUND": "none",
         "G6_E_CSF_ENCODING_MISMATCH": "none",
         "G6_E_CSF_EPSILON_INVALID": "input",
         "G6_E_CSF_GIT_FAILED": "person",
@@ -300,6 +302,7 @@ OVERLAY: dict[str, dict[str, Any]] = {
         "G6_E_CSF_GIT_UNAVAILABLE": "person",
         "G6_E_CSF_GIT_UNSAFE": "person",
         "G6_E_CSF_INPUT_INVALID": "input",
+        "G6_E_CSF_LTL_HOLDS_ON_TRACE": "none",
         "G6_E_CSF_LTL_PARSE_ERROR": "input",
         "G6_E_CSF_MODEL_BOUND": "none",
         "G6_E_CSF_MODEL_INVALID": "input",
