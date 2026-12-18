@@ -92,6 +92,9 @@ def test_retained_producers_and_handoffs_are_inventoried():
                     readers[path.name + ':' + node.name] = methods
     assert readers == {'review_loop.py:_asked': {'read_text'}, 'mission.py:submit': {'read_bytes'},
                        'mission.py:work': {'read_bytes'},
+                       # Merged learning-lane submission previews hash the changed repository bytes
+                       # before the dialog; the grant names this exact tree, as submit does.
+                       'mission.py:_patch_execution': {'read_bytes'},
                        # Re-derived on the 0.3 integration line, each classified: G6's own saved review reply, read
                        # only when bound to the task (g6_confirm_behaviour declares source:jobs) and its digest check;
                        'behaviour.py:_review_candidates': {'read_bytes'}, 'review_binding.py:matches': {'read_bytes'},
