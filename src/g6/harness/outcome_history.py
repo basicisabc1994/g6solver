@@ -211,6 +211,36 @@ def _status(body: dict, node: str) -> tuple[bool, bool]:
     return decided == PASS, decided == DEFECT
 
 
+def _read_custody(row: dict) -> dict:
+    """Object custody, or no custody; receipt admission does not validate additive provenance."""
+    custody = row.get('custody')
+    return custody if isinstance(custody, dict) else {}
+
+
+def _lineage(row: dict, by_digest: dict):
+    """A replay and its available authenticated parents, newest first; missing parents and cycles stop the walk."""
+    def key(one):
+        return (one.get('repository_id'), one['check']['sha256'], one['check']['file'], _selector(one))
+
+    identity = key(row)
+    seen = set()
+    while row is not None:
+        yield row
+        parent = _read_custody(row).get('parent_row')
+        if type(parent) is not str or not parent or parent in seen:
+            break
+        seen.add(parent)
+        row = by_digest.get(parent)
+        if row is not None and key(row) != identity:
+            break
+
+
+def _repository_test(row: dict, by_digest: dict) -> str:
+    """The original repository test's path, including after replay; proposals have no live original to lose."""
+    return next((one['check']['file'] for one in _lineage(row, by_digest)
+                 if one.get('origin') in ('stated', 'derived')), '')
+
+
 @dataclass(frozen=True)
 class History:
     repository: str = ''
@@ -237,7 +267,8 @@ class History:
 
     def learned(self, activities=(), *, cut: int = 0) -> dict:
         retained = [a for a in activities if a.get('origin') == 'retained']
-        missing = sum(any(not (self.root / rel).is_file() for rel in row.get('modules', []))
+        by_digest = {digest(row): row for row in self.rows}
+        missing = sum(bool(file := _repository_test(row, by_digest)) and not (self.root / file).is_file()
                       for row in self.retained) if self.root is not None else 0
         return {'retained_checks': len(self.retained),
                 'stale_checks': max(missing, sum(a.get('result') == 'stale' for a in retained)),
@@ -316,7 +347,7 @@ def _rows(entries, repository: str, *, scope: str = '') -> tuple[list[dict], int
         row = entry['body']
         try:
             valid = (entry['kind'] == KIND and entry['id'] == digest(row) and _admitted(row, repository)
-                     and (not scope or row['custody']['scope_id'] == scope))
+                     and (not scope or _read_custody(row).get('scope_id') == scope))
         except (ValueError, TypeError, KeyError, AttributeError):
             valid = False
         if valid:
@@ -621,13 +652,10 @@ def record_stated(change, sources: dict[str, str], runs, *, artifact: str) -> No
                          None, classification, origin=run.get('provenance', 'stated'))
 
 
-#: Why a retained check whose symbols are gone is stale.
-UNBOUND = 'the symbols it exercised are no longer defined in the files it names: no outcome is claimed'
-
-
 def retained_checks(change, requirement: str, *, scope_manifest: ScopeManifest | None = None):
     """Exact symbols, then module overlap, then bounded structural overlap, then recency (``review_memory.rank``).
-    No execution at preflight; missing exercised files or symbols stay stale. A reproduction with no overlap still
+    No execution at preflight; a missing original repository test file or invalid replay bytes/placement is stale.
+    Missing guarded files or symbols still rerun and are named in the activity. A reproduction with no overlap still
     runs, last, inside the same limit of five: ranking orders the reruns and never drops a regression check.
     ``scope_manifest`` (Python only): see ``read``. Being retained gives a check no authority."""
     return _retrieve(change, requirement, scope_manifest=scope_manifest)[:3]
@@ -646,7 +674,7 @@ def _ranked(history, change) -> list[dict]:
         changed = set(change.files)
         rows = sorted(enumerate(history.retained),
                       key=lambda pair: (-len(set(pair[1].get('modules', [])) & changed), -pair[0]))
-        return [{'row': row, 'digest': digest(row), 'score': 0.0, 'stale': False,
+        return [{'row': row, 'digest': digest(row), 'score': 0.0,
                  'match': 'module' if set(row.get('modules', [])) & changed else 'none'} for _, row in rows]
 
 
@@ -658,6 +686,7 @@ def _retrieve(change, requirement: str, *, scope_manifest: ScopeManifest | None 
     from g6.workforce import repo_tests
 
     history = read(change.repo, scope_manifest=scope_manifest) if scope_manifest is not None else read(change.repo)
+    by_digest = {digest(row): row for row in history.rows}
     checks, origins, skipped, candidates = [], {}, [], []
     for rank, item in enumerate(_ranked(history, change)):
         row = item['row']
@@ -668,17 +697,23 @@ def _retrieve(change, requirement: str, *, scope_manifest: ScopeManifest | None 
                     'seconds': 0.0, 'finding': row['finding']}
         found = {'entry_sha256': item['digest'], 'check_sha256': check['sha256'], 'rank': rank, 'check': ident,
                  'match': item['match'], 'score': item['score'], 'admitted': False, 'reason': 'invalid',
-                 'origin_task_id': (row.get('custody') or {}).get('origin_task_id', '')}
+                 'origin_task_id': _read_custody(row).get('origin_task_id', '')}
         candidates.append(found)
-        missing = [rel for rel in row.get('modules', []) if not (change.repo / rel).is_file()]
-        if missing:
-            found['reason'] = 'stale'
-            skipped.append({**activity, 'result': 'stale', 'reason': 'exercised file gone: ' +
-                            ', '.join(repo_tests.shown_name(rel) for rel in missing)})
+        missing = {key: item[key] for key in ('missing_symbols', 'missing_modules') if item.get(key)}
+        activity.update(missing)
+        if 'custody' in row and not isinstance(row['custody'], dict):
+            skipped.append({**activity, 'result': 'skipped',
+                            'reason': 'retained row custody is not an object: read as no custody; row skipped'})
             continue
-        if item['stale']:
+        if not isinstance(check.get('source'), str):
+            skipped.append({**activity, 'result': 'skipped',
+                            'reason': 'retained check source is missing or invalid: row not admitted'})
+            continue
+        original = _repository_test(row, by_digest)
+        if original and not (change.repo / original).is_file():
             found['reason'] = 'stale'
-            skipped.append({**activity, 'result': 'stale', 'reason': UNBOUND})
+            skipped.append({**activity, 'result': 'stale', 'reason': 'test file gone: ' +
+                            repo_tests.shown_name(original)})
             continue
         if not check['source']:
             skipped.append({**activity, 'result': 'skipped',
@@ -716,7 +751,8 @@ def _retrieve(change, requirement: str, *, scope_manifest: ScopeManifest | None 
         instance = instance if isinstance(instance, dict) else None
         checks[-1]._instance = instance   # its own re-run's record keeps it too
         checks[-1]._judging = check.get('judging') if judged else None
-        origins[ident] = vs.Origin(activity='retained check', label='retained', about={'origin': 'retained'},
+        origins[ident] = vs.Origin(activity='retained check', label='retained',
+                                  about={'origin': 'retained', **missing},
                                   proposed_by='G6 retained a previously reproduced check',
                                   unconfirmed='a retained proposed check decides no requirement',
                                   template='differential.v1' if check.get('refuted_by_difference') else '',

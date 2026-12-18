@@ -198,7 +198,9 @@ def test_retained_check_the_base_cannot_collect_still_runs_on_the_patch(monkeypa
     activity = done.activities[0]
     assert [run['on'] for run in activity['runs']] == ['base commit', 'patch']
     # The live classification of a failure the base cannot collect; collected on neither tree, it no longer applies.
-    assert activity['result'] == ('fails_on_base_too' if patch_collects else 'stale'), activity
+    # LEAD NOTE 2026-12-09 (w3b fu r1, ruling 1: stale needs import-system evidence): a bare 'cannot import name'
+    # on both trees carries no import-system evidence, so it is check_error (was stale).
+    assert activity['result'] == ('fails_on_base_too' if patch_collects else 'check_error'), activity
 
 
 def test_observation_receipt_cannot_pass_a_stated_requirement():

@@ -348,6 +348,7 @@ def rank(history, change) -> list[dict]:
     candidates; it is not a confidence that a check is right, and it claims no equivalence between renamed APIs.
     """
     rows = list(enumerate(history.retained))
+    by_digest = {digest(row): row for row in history.rows}
     changed = set(change.files)
     try:
         tree = _Tree(change.repo)
@@ -361,22 +362,39 @@ def rank(history, change) -> list[dict]:
         tree, current = None, set()
     items = []
     for index, row in rows:
-        custody = row.get('custody') if isinstance(row.get('custody'), dict) else {}
+        custody = outcome_history._read_custody(row)
         own = row.get('repository_id', history.repository) == history.repository
-        match, score, hits, stale = 'none', 0.0, 0, False
-        symbols = [one for one in custody.get('symbols', []) if isinstance(one, dict) and all(
-            type(one.get(key)) is str for key in ('key', 'module', 'qualname', 'signature'))] if tree else []
+        match, score, hits = 'none', 0.0, 0
+        # A rerun may no longer resolve its guard. Its authenticated parents still name it; keep the newest
+        # signature for each name, without rewriting any row's custody or dropping an absent guard on the next review.
+        guarded = {}
+        for ancestor in outcome_history._lineage(row, by_digest) if tree else ():
+            prior = outcome_history._read_custody(ancestor)
+            prior_symbols = prior.get('symbols')
+            for one in prior_symbols if isinstance(prior_symbols, list) else ():
+                if isinstance(one, dict) and all(type(one.get(key)) is str
+                                                for key in ('key', 'module', 'qualname', 'signature')):
+                    guarded.setdefault((one['module'], one['qualname']), one)
+        symbols = list(guarded.values())[:MAX_SYMBOLS]
         # The modules a check is bound to: its resolved symbols' files; with none, the files its row names (which
         # for a check without a resolvable import are only the files that had changed when it last ran).
         overlap = len(({one['module'] for one in symbols} or set(row.get('modules', []))) & changed)
-        resolved = []
+        resolved, missing_symbols, missing_modules = [], [], []
+        from g6.workforce.repo_tests import shown_name
+
         if symbols:
             present = [one for one in symbols if tree.defined(one['module']) is not None]
             resolved = [one for one in present if one['qualname'] in tree.defined(one['module'])]
-            stale = bool(present) and not resolved
+            missing_symbols = sorted({shown_name(one['module']) + '::' + shown_name(one['qualname'])
+                                      for one in symbols if one not in resolved})
             hits = sum(own and one['module'] in changed and one['key'] == symbol_key(
                 history.repository, one['module'], one['qualname'],
                 tree.defined(one['module'])[one['qualname']]['signature']) for one in resolved)
+        else:
+            # Legacy rows have no symbol custody. Their exercised files still name an absent guard.
+            missing_modules = sorted({shown_name(module) for module in row.get('modules', [])
+                                      if (path := outcome_history.module_path(change.repo, module)) is not None
+                                      and not path.is_file()})
         if hits:
             match = 'symbol'
         elif overlap:
@@ -387,7 +405,8 @@ def rank(history, change) -> list[dict]:
             score = round(len(theirs & current) / len(union), 6) if union else 0.0
             if score > 0:
                 match = 'structure'
-        items.append({'row': row, 'digest': digest(row), 'match': match, 'score': score, 'stale': stale,
+        items.append({'row': row, 'digest': digest(row), 'match': match, 'score': score,
+                      'missing_symbols': missing_symbols, 'missing_modules': missing_modules,
                       'key': (_ORDER[match], not own, -hits, -overlap, -score, -index)})
     return sorted(items, key=lambda item: (*item['key'], item['digest']))
 
@@ -497,7 +516,7 @@ def failure_of(row: dict, *, round_number: int = 1):
             or not outcome_history._admitted(row, row.get('repository_id'))):
         raise ValueError('not an authenticated reproduced defect')
     body = outcome_history._receipt(row) or {}
-    ident, custody = digest(row), row.get('custody') if isinstance(row.get('custody'), dict) else {}
+    ident, custody = digest(row), outcome_history._read_custody(row)
     origin = row.get('origin') if type(row.get('origin')) is str and row.get('origin') else 'proposed'
     kept = {'v': 1, 'row': ident, 'repository_id': row['repository_id'], 'check_sha256': row['check']['sha256'],
             'receipt': row['receipt'], 'classification': row['classification'], 'origin': origin,
@@ -626,7 +645,8 @@ def _after(frame, results, retrieval: Retained) -> None:
     # rerun that reproduces a defect already taken in is the same failure seen again (a tally below); one that
     # reproduces after its last run passed is a new failure.
     def fresh(row):
-        parent = by_digest.get((row.get('custody') or {}).get('parent_row'))
+        reference = outcome_history._read_custody(row).get('parent_row')
+        parent = by_digest.get(reference) if type(reference) is str else None
         return parent is None or parent['classification'] not in outcome_history.REPRODUCED
 
     wanted = [ident for ident in pending if ident in by_digest]
@@ -643,7 +663,7 @@ def _after(frame, results, retrieval: Retained) -> None:
             unsaved.append(ident)
         if status == 'saved' and row.get('origin') != 'retained':
             novel.append(row)
-        custody = row.get('custody') if isinstance(row.get('custody'), dict) else {}
+        custody = outcome_history._read_custody(row)
         data = dict(source_event=events.get((row['check']['sha256'], 'patch'), ident),
                     check_sha256=row['check']['sha256'], source_class='executed_public',
                     finding_class='kept' if row.get('origin') == 'retained' else 'other', status=status,
@@ -772,7 +792,7 @@ def consolidate(frame, root, *, clock=time.monotonic) -> dict:
         counts['examined'] = len(rows)
         methods: dict[tuple, list[dict]] = {}
         for row in rows:
-            custody = row.get('custody') if isinstance(row.get('custody'), dict) else {}
+            custody = outcome_history._read_custody(row)
             if custody.get('scope_id') != scope:
                 counts['skipped'] += 1   # a row without this scope's custody stays local history
                 continue
@@ -789,7 +809,7 @@ def consolidate(frame, root, *, clock=time.monotonic) -> dict:
         def first(item):   # selective encoding: reproduced methods with symbols first, then newest
             (sha, judge, source_class), members = item
             reproduced = [m for m in members if m['classification'] in outcome_history.REPRODUCED]
-            return (not reproduced, not any((m.get('custody') or {}).get('symbols') for m in members),
+            return (not reproduced, not any(outcome_history._read_custody(m).get('symbols') for m in members),
                     -rows.index(members[-1]), sha, judge, source_class)
 
         validated = 0
