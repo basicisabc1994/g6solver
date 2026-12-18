@@ -19,8 +19,9 @@ pytestmark = pytest.mark.usefixtures("declared_mcp_grants")
 
 
 def _core():
+    # restated (lead ruling, repair 2): load the repository's own mission rig, as the check's setup names it.
     spec = importlib.util.spec_from_file_location(
-        "fu4_mcp_helpers", Path(__file__).resolve().parents[1] / "core" / "test_mcp_mission.py")
+        "fu4_mcp_helpers", Path(__file__).resolve().parents[2] / "core" / "test_mcp_mission.py")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
