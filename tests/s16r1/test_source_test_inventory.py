@@ -36,7 +36,7 @@ def named_fixtures(nodes):
 def scan(files=None):
     found = {}
     for path in files or sorted((ROOT / 'tests').rglob('*.py')):
-        source = path.read_text(encoding='utf-8')
+        source = path.read_text(encoding='utf-8-sig')
         tree = ast.parse(source)
         functions = {}
         for node in ast.walk(tree):
@@ -45,7 +45,7 @@ def scan(files=None):
             elif isinstance(node, ast.ImportFrom) and (node.module or '').startswith('tests.'):
                 helper = ROOT / (node.module.replace('.', '/') + '.py')
                 if helper.is_file():
-                    imported = ast.parse(helper.read_text(encoding='utf-8'))
+                    imported = ast.parse(helper.read_text(encoding='utf-8-sig'))
                     for alias in node.names:
                         for definition in imported.body:
                             if isinstance(definition, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)) \
@@ -133,3 +133,25 @@ def test_a_new_pointer_test_is_not_in_the_reviewed_inventory(tmp_path):
     assert scan([new])['test_new.py::test_private']['calls'] == ['mcp:g6_review_patch']
     recorded = json.loads(MANIFEST.read_text(encoding='utf-8')) if MANIFEST.exists() else {}
     assert 'test_new.py::test_private' not in recorded
+
+
+def test_utf8_bom_preserves_source_calls_and_fingerprints(tmp_path, monkeypatch):
+    """Python accepts a UTF-8 BOM in a source file, including an imported helper."""
+    monkeypatch.setattr(sys.modules[__name__], 'ROOT', tmp_path)
+    tests = tmp_path / 'tests'
+    tests.mkdir()
+    helper = tests / 'helper.py'
+    helper_source = ("async def send(client):\n"
+                     "    await client.call_tool('g6_review_patch', {'repo': 'synthetic'})\n")
+    helper.write_text(helper_source, encoding='utf-8')
+    path = tests / 'test_bom.py'
+    source = ("from tests.helper import send\n\n"
+              "async def test_private(client):\n"
+              "    await send(client)\n")
+    path.write_text(source, encoding='utf-8')
+    ordinary = scan([path])
+    path.write_text(source, encoding='utf-8-sig')
+    assert scan([path]) == ordinary
+    helper.write_text(helper_source, encoding='utf-8-sig')
+    assert scan([path]) == ordinary
+    assert ordinary['tests/test_bom.py::test_private']['calls'] == ['mcp:g6_review_patch']
