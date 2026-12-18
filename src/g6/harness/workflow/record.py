@@ -215,6 +215,17 @@ class Event:
     data: Mapping[str, Any] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
+        # Raw observations may be constructed before append validates the
+        # receipt. If another field already refuses construction, preserve the
+        # receipt's stable refusal code rather than replacing it with that fault.
+        try:
+            self._validate()
+        except EventRefused:
+            if isinstance(self.data, Mapping):
+                _check_approval_receipt(self.kind, self.data)
+            raise
+
+    def _validate(self) -> None:
         def hexes(pattern, *names):
             return all(isinstance(getattr(self, n), str) and pattern.match(getattr(self, n)) for n in names)
         if not hexes(_HEX64, "project", "task", "event_id") or not hexes(_HEX32, "run"):
@@ -436,13 +447,18 @@ class ProjectRecord:
         Unrelated or damaged locators do not widen this session's read scope.
         """
         from g6.core.decoder_limits import json_value
+        from g6.harness.workflow.session_store import load_accounting
 
+        # Ordinary appends reserve and publish these locators before touching
+        # the run chain. Reuse that record-owned inventory instead of creating
+        # an improvement-store hint for each ordinary event.
+        found = {(task, f"{run:032x}") for task, run in load_accounting(self, session_id)["runs"]}
         folder = state_path("improvement", "record_approvals")
         try:
             named = os.lstat(folder)
         except OSError as failure:
             if failure.errno in (errno.ENOENT, errno.ENOTDIR):
-                return ()
+                return tuple(sorted(found))
             raise RecordUnreadable("the session locator directory cannot be stated") from None
         if (not stat.S_ISDIR(named.st_mode)
                 or getattr(named, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
@@ -452,7 +468,6 @@ class ProjectRecord:
             paths = tuple(path for path in folder.iterdir() if path.name.endswith(".json"))
         except OSError:
             raise RecordUnreadable("the session locator directory cannot be read") from None
-        found = set()
         for path in paths:
             try:
                 os.lstat(path)
@@ -651,6 +666,20 @@ def _write_session_hint(chain: Chain, event: Event) -> None:
 
     if event.kind not in REGISTRY or validate(event.kind, event.data):
         return
+    # A bound ordinary observation has already published its run in the active
+    # session's accounting. Reuse that locator instead of mutating an unrelated
+    # store during a review. Standalone record callers retain their documented
+    # hint, and approvals still need discovery before state publication.
+    if event.kind != "candidate_approval":
+        from g6.harness.session_frame import current
+        from g6.harness.workflow.session_store import load_accounting
+
+        frame = current()
+        if (frame is not None and frame.session_id == event.data["session_id"]
+                and frame.boundary.record.project == event.project):
+            usage = load_accounting(ProjectRecord(event.project), event.data["session_id"])
+            if [event.task, int(event.run, 16)] in usage["runs"]:
+                return
     admit(chain.path)
     session = event.data["session_id"]
     name = "session-" + digest(["workflow.session_run", event.project, session, event.task, event.run]) + ".json"
