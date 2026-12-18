@@ -1373,9 +1373,6 @@ def search(change: repo_tests.Change, checks: list[ProposedCheck], placed: dict[
         except (component_process.ExecutionInterrupted, component_process.ContainmentFailure, repo_tests.RepoRefused):
             raise   # an operator stop, unconfirmed cleanup or a refusal (no boundary) still reaches the door
         except Exception as exc:
-            if not origin.note_only:
-                # 070c9285's local `stopped` boolean raised here. Preserve that stage output for ordinary checks.
-                raise TypeError("'bool' object is not callable") from exc
             activity.update(result="error", reason=stopped(exc), stopped=f"the check {one.id}")
             if origin.note_only:
                 done.notes.append({"check": one.id, "template": origin.template, "result": "error",
