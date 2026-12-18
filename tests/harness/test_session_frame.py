@@ -644,7 +644,9 @@ def test_t10_open_reader_preserves_observation(bound, monkeypatch):
     assert seen.snapshot.status == "written" and bound.learning_allowed()
 
 
-def test_t11_occurrence_replay_and_malformed_id(bound):
+def test_t11_occurrence_replay_and_malformed_id(bound, monkeypatch):
+    clock = iter((0, 1, 2, 4))
+    monkeypatch.setattr(module().time, "monotonic", lambda: next(clock, 4))
     hook = {"event": "stop", "occurrence_id": J}
     with bound.entry("stop", H, J, occurrence_id=H) as first:
         one = bound.hook(hook)
@@ -2070,8 +2072,9 @@ def test_control_stops_optional_writes_after_allowance(monkeypatch, cell):
     monkeypatch.setattr(sf, "write", append)
     boundary = SimpleNamespace()
     boundary.write = lambda kind, data: sf.write(boundary, kind, data)
-    with component_process.window(1.0):
+    with component_process.window(1.0), pytest.raises(component_process.ExecutionInterrupted) as expired:
         sf._control(boundary, cell)
+    assert expired.value.stopped is False
     assert starts == [("competence_assessed", 0.0)]
 
 

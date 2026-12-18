@@ -68,6 +68,8 @@ class _CaptureProbe:
     def is_file(self, path) -> bool:
         try:
             return _fs_probe.is_file(path)
+        except (component_process.ExecutionInterrupted, component_process.ContainmentFailure):
+            raise
         except OSError as failure:
             if failure.errno in (errno.ENOENT, errno.ENOTDIR):
                 info = _fs_probe.named(path)
@@ -972,6 +974,8 @@ def _capture_sources(root, checks: Iterable[str], *, _fs_probe) -> dict[str, str
     for file in by_file:
         try:
             by_file[file] = identity(file)
+        except (component_process.ExecutionInterrupted, component_process.ContainmentFailure):
+            raise
         except OSError:
             # Discovery (including conftest probes) also belongs to this file's
             # unknown boundary; one unreadable collector cannot sink other checks.

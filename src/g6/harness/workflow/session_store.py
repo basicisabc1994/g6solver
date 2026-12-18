@@ -112,6 +112,9 @@ def _read_state(path: Path, session: str, *, preserve_io_errors: bool = False) -
 
 
 def _published(path: Path, session: str, *, cleanup: bool = True) -> dict | None:
+    # Removing obsolete peers is a write: it takes the writer gate only when a
+    # published state and a legacy peer both exist, so the folder already does.
+    # Review-time reads (the frame's history and binding reads) turn it off.
     document = _read_state(path, session)
     if document is not None and cleanup and _cleanup_legacy.get():
         try:
@@ -289,6 +292,16 @@ def bind_current_task(record: ProjectRecord, session_id: str, task: str) -> None
     """Bind an accepted prompt without consuming a sequence position or changing accounting."""
     path = session_path(record, session_id)
     admit(path)
+    # An absent session already has this task as its default. A repeated prompt
+    # also needs no publication. Check approval recovery before taking this
+    # read-only exit; unpublished approval positions still require a real write.
+    body, usage = load_pair(record, session_id, task)
+    if body["closed"]:
+        raise SessionRefused("session_closed")
+    if body["current_task"] == task:
+        recovered, _ = _with_approval_positions(body, usage, _approval_observations(record, session_id))
+        if recovered == body:
+            return
     with session_gate(path, session=session_id, locker=_locked):
         observed = _approval_observations(record, session_id)
         with _locked(path), held(path):

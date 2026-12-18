@@ -292,6 +292,11 @@ def test_migration_cut_never_mixes_representations(record, monkeypatch, publishe
     assert ss.load_session(record, SESSION, TASK) == {**body, "next_seq": 8 if published else 7}
     assert ss.load_accounting(record, SESSION)["event_count"] == (8 if published else counters["event_count"])
     assert (index.exists(), usage.exists()) == ((False, False) if published else (True, True))
+    # The next actual write retains the atomic authority and finishes any remaining cleanup.
+    assert ss.reserve_sequence(record, SESSION, TASK) == (8 if published else 7)
+    assert not index.exists() and not usage.exists()
+    assert ss.load_session(record, SESSION, TASK)["next_seq"] == (9 if published else 8)
+    assert ss.load_accounting(record, SESSION)["event_count"] == (9 if published else 8)
 
 
 @pytest.mark.parametrize("failure", [OSError, Cut])

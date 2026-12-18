@@ -128,6 +128,8 @@ def _improvement_draft(frame):
         proposed = improvement.propose(tuning_round, delta, "rule", frame=frame, harness=harness)
         if proposed.status == "proposed" and _observation_allowed():
             improvement.gate(proposed.detail["proposal_digest"], frame=frame, harness=harness)
+    except LETS_THROUGH:
+        raise
     except Exception:
         pass  # Optional learning never changes the completion hook's result.
 
@@ -351,11 +353,12 @@ def bound(repo, task) -> Frame | None:
                     or event.data["w_version"] != 1):
                 continue
             sid = event.data["session_id"]
-            path = typed_writer.session_path(held, sid)
-            gate = path.with_name(sid + policy.SESSION_WRITER)
             try:
-                with typed_writer._locked(gate), typed_writer.held(gate):
+                token = typed_writer._cleanup_legacy.set(False)
+                try:
                     index = typed_writer.load_session(held, sid, task_id)
+                finally:
+                    typed_writer._cleanup_legacy.reset(token)
             except LETS_THROUGH:
                 raise
             except (typed_writer.RecordUnreadable, ValueError, OSError):
@@ -828,10 +831,13 @@ class Frame:
         held = boundary.record
         if not held.run_chain(boundary.task, boundary.run).exists():
             return []
-        path = typed_writer.session_path(held, self.session_id)
-        gate = path.with_name(self.session_id + policy.SESSION_WRITER)
-        with typed_writer._locked(gate), typed_writer.held(gate):
+        # The atomic document needs no writer lock to read. Opening an absent
+        # session must not create a sessions directory or a lock file.
+        token = typed_writer._cleanup_legacy.set(False)
+        try:
             usage = typed_writer.load_accounting(held, self.session_id)
+        finally:
+            typed_writer._cleanup_legacy.reset(token)
         runs = {(task, f"{run:032x}") for task, run in usage["runs"]} | {(boundary.task, boundary.run)}
         events = []
         for task, run in sorted(runs):
@@ -1103,10 +1109,11 @@ class Frame:
             if self._tool_protection is not None:
                 return self._tool_protection
             path = self._tool_inventory_path()
-            with typed_writer._locked(path.with_name(path.name + policy.SESSION_WRITER)):
-                binding = digest(["g6.session_frame.tool_inventory.v1", self.boundary.record.project,
-                    self.session_id, str(self.protection_root.absolute()),
-                    str(self.boundary.record.root.parent.absolute()), self.attachments or ()])
+            binding = digest(["g6.session_frame.tool_inventory.v1", self.boundary.record.project,
+                self.session_id, str(self.protection_root.absolute()),
+                str(self.boundary.record.root.parent.absolute()), self.attachments or ()])
+
+            def read():
                 present = plain(path)
                 inventory = None
                 if present:
@@ -1137,27 +1144,36 @@ class Frame:
                             tuple(body["paths"]), body["status"], tuple(body["unsafe"]))
                     except (ValueError, TypeError, KeyError):
                         pass  # Discard damage or a foreign binding and compose afresh below.
-                if inventory is None:
-                    saved = None if present else self._full_composition or self._composition or self._load_inventory()
-                    inventory = saved[0] if saved is not None else protection.compose_protected_set(
-                        self.protection_root, attachments=self.attachments or (),
-                        workflow_root=self.boundary.record.root.parent)
-                    # Preserve incomplete/unsafe observations too; retrying must not
-                    # repeatedly discover imports in the same bound session.
-                    payload = dict(binding=binding, policy=inventory.policy is not None,
-                        patterns=list(inventory.policy.patterns) if inventory.policy else [],
-                        bound=list(inventory.policy.bound) if inventory.policy else [],
-                        complete=inventory.policy.complete if inventory.policy else False,
-                        attachments=list(inventory.attachments), paths=list(inventory.paths),
-                        status=inventory.status, unsafe=list(inventory.unsafe))
-                    body = canonical(dict(payload, payload_sha256=digest(payload)))
-                    if len(body.encode("utf-8")) > _MAX_MANIFEST_BYTES:
-                        raise ValueError("oversized tool inventory")
-                    plain(path.with_name(path.name + ".part"))
-                    if _observation_allowed():
-                        write_whole(path, body)
-                self._tool_protection = inventory
-                return inventory
+                return inventory, present
+
+            inventory, present = read()
+            if inventory is None:
+                saved = None if present else self._full_composition or self._composition or self._load_inventory()
+                inventory = saved[0] if saved is not None else protection.compose_protected_set(
+                    self.protection_root, attachments=self.attachments or (),
+                    workflow_root=self.boundary.record.root.parent)
+                # Prepare the complete write before creating its lock. Reads of
+                # an existing memo and observations with no write allowance are inert.
+                payload = dict(binding=binding, policy=inventory.policy is not None,
+                    patterns=list(inventory.policy.patterns) if inventory.policy else [],
+                    bound=list(inventory.policy.bound) if inventory.policy else [],
+                    complete=inventory.policy.complete if inventory.policy else False,
+                    attachments=list(inventory.attachments), paths=list(inventory.paths),
+                    status=inventory.status, unsafe=list(inventory.unsafe))
+                body = canonical(dict(payload, payload_sha256=digest(payload)))
+                if len(body.encode("utf-8")) > _MAX_MANIFEST_BYTES:
+                    raise ValueError("oversized tool inventory")
+                plain(path.with_name(path.name + ".part"))
+                if _observation_allowed():
+                    with typed_writer._locked(path.with_name(path.name + policy.SESSION_WRITER)):
+                        # Another process may have published while we composed.
+                        saved, _ = read()
+                        if saved is not None:
+                            inventory = saved
+                        elif _observation_allowed():
+                            write_whole(path, body)
+            self._tool_protection = inventory
+            return inventory
 
     def _tool_inventory_path(self):
         return self._inventory_path().with_suffix(".tool.json")
@@ -1355,8 +1371,33 @@ class Frame:
         path = self._state_path()
         plain(path)
         plain(path.with_name(path.name + ".part"))
+        # Saves of one session's frames share that session's writer gate. A session
+        # that has stored nothing has no gate yet, and saving a frame must not create
+        # its folder or lock: the document's own lock serializes those saves. If the
+        # session stores a position meanwhile, the save repeats under its gate, so a
+        # gated save that read the hold before this write cannot drop it.
         session = typed_writer.session_path(self._boundary.record, self.session_id)
-        with typed_writer._locked(session.with_name(self.session_id + policy.SESSION_WRITER)):
+        gate = session.with_name(self.session_id + policy.SESSION_WRITER)
+        stored = self._session_stored()
+        self._save(gate if stored else path, path, write_whole)
+        if not stored and self._session_stored():
+            self._save(gate, path, write_whole)
+
+    def _session_stored(self) -> bool:
+        """Whether this frame's workflow session has published a position; a damaged one counts as stored."""
+        token = typed_writer._cleanup_legacy.set(False)
+        try:
+            index = typed_writer.load_session(self._boundary.record, self.session_id, self._boundary.task)
+            return index["next_seq"] > 0
+        except LETS_THROUGH:
+            raise
+        except Exception:
+            return True
+        finally:
+            typed_writer._cleanup_legacy.reset(token)
+
+    def _save(self, lock, path, write_whole):
+        with typed_writer._locked(lock):
             self._held = self._held or self._saved_held()
             self._breached = self._breached or self._held
             body = canonical(dict(schema="g6.session_frame.manifest.v1", baseline=self._encode_manifest(self._baseline),
