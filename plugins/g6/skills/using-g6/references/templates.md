@@ -6,6 +6,11 @@ repository, and the `id` and `requirement_id` of your review. Every binding a te
 refusal names the binding that is missing or misnamed, and its warning card gives the template's bindings and its
 line from here.
 
+`example.v1` and `differential.v1` can name a method of a class at a module's top level (`package.module.Class.method`):
+a class or static method is called through the class, and an ordinary method on a fresh instance built for each
+call from the bindings' `receiver`, the JSON arguments the class's `__init__` takes. Nested, decorated and inherited
+members are refused with the reason.
+
 - `example.v1`: a stated input gives a stated result (`returns`), error (`raises`) or effect (`effect`).
 - `relation.v1`: `relation` is `round_trip` (with `inverse`), `idempotence`, `invariance` (with `transformation`) or
   `monotonicity` (`inputs` in ascending order, and optionally `order` and `strict`); each input is the function's one

@@ -158,9 +158,9 @@ None. Each must-close finding on code that ships was closed before the tag:
 - `rc030-mustclose#B5`: Where pytest's console text and its JUnit report disagree, a run's class can follow one of
   them alone. Every such case gives a non-pass, and both come from the process under test.
 - `rc030-mustclose#B6`: Closed in 0.5.0: a caller's proposed check or template instance whose id starts `g6p-` (the
-  namespace G6's own proposer uses, compared after NFKC normalization and again as validated, so bytes or a string
-  subclass cannot slip past) is refused with `G6_E_INPUT_VALIDATION` before the repository is read. Case variants
-  such as `G6P-check-1` stay legal, distinct ids. Pinned by
+  namespace G6's own proposer uses, compared after NFKC normalization and case folding and again as validated, so
+  bytes or a string subclass cannot slip past) is refused with `G6_E_INPUT_VALIDATION` before the repository is read.
+  Case variants such as `G6P-check-1` are refused too (`proposer_id` folds case, lead ruling R1, f7eeff4a). Pinned by
   `tests/limits/test_review_honesty.py::test_caller_proposer_id_refuses_before_repository_access` and
   `tests/_review_limhon2/test_namespace_candidates.py`.
 - `limit-report-selected-tests-by-text`: Closed in 0.5.0: where the review adds the selection audit's lines to its
@@ -799,12 +799,24 @@ These findings belong to features that are not in 0.3.0. They ship with those fe
 - **Template behaviour checks for methods (9):** `review-tmfu3r1#3`, `review-tmfu3r1#4`, `review-tmfu3r1#5`,
   `review-tmfu3r3#3`, `review-tmfu3r3#4`, `review-tmfu3r3#5`, `review-tmfu3r3#6`, `review-tmfu3r3#7`,
   `review-tmfu3r3#8`.
-- **Typed completion-loop records and prompt reservations (6):** `review-wtffu4r4#1` to `review-wtffu4r4#6`.
-- **Tool families and optional-dependency routing (1):** `review-rfu6r4#1`.
-- **The record of which code each test depended on (1):** `review-evidfu3#5`.
+- **Typed completion-loop records and prompt reservations (6):** `review-wtffu4r4#1` to `review-wtffu4r4#6`. Not
+  applicable to 0.5.0: the code they test is not in this release (different implementation). They belong to
+  `claude/wire-typed-fu-4` (32c2c8a5: its completion storage, writer check and prompt reservation); 0.5.0's typed loop
+  records are a separate change (494963c4), and the review-4 tests do not import at the 0.5.0 code.
+- **Tool families and optional-dependency routing (1):** `review-rfu6r4#1`. Not applicable to 0.5.0: the code it
+  tests is not in this release (different implementation). It belongs to `claude/wire-route-fu-6` (86de4df1, its
+  `g6.mcp.dependencies`); 0.5.0's tool families (5e20a65a) do not include that module.
+- **The record of which code each test depended on (1):** `review-evidfu3#5`. Still open in 0.5.0, where this code
+  ships: `tests/_review_evidfu_3/test_graph.py::test_collection_graph_finishes[repeated_diamond]` still exceeds its
+  8-second limit, because `class_order` (src/g6/harness/workflow/evidence.py:257-271) recomputes each base's order
+  with no memoisation.
 - **Learning from recorded outcomes (1, not measured):** `release-030#learning-loop`.
 - **Model selection by meaning (1, must-close):** `review-wsemfu3#1`.
-- **A model by default through the person's own sign-in (1, must-close):** `review-mdr3#sdk-retries`.
+- **A model by default through the person's own sign-in (1, must-close):** `review-mdr3#sdk-retries`. Closed:
+  G6's Anthropic clients are built with `max_retries=0` (src/g6/core/llm.py:578,
+  src/g6/harness/verification_proposer.py:801). The unbound part landed in 874e6eb7, and the certificate-bound
+  `core/llm.py` hunk arrived with the 0.4.0 release candidate (c3137236). Pinned by
+  `tests/core/test_model_default_sdk_retry.py`.
 - **No open findings listed:** `g6_record`, the tool that reads back the record of what G6 checked, evidence custody,
   the tests a change touches with the ones not reached named, LangExtract grounding, clarity reports, intent
   candidates, typed test-output parsers, and unknown costs in graph reasoning.
