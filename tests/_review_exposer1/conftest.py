@@ -33,3 +33,25 @@ def offline(monkeypatch, tmp_path):
     monkeypatch.setattr(socket.socket, "connect", forbidden)
     monkeypatch.setattr(socket.socket, "connect_ex", forbidden)
     monkeypatch.setattr(subprocess.Popen, "__init__", forbidden)
+
+
+# Known limits: each node below fails on purpose and is held strict, so the run fails the moment it passes.
+KNOWN_LIMITS = {
+    ("test_review.py", "test_retired_detector_is_not_still_advertised_in_component_contract"):
+        "known limit (limit-expose-certificate-bound-review-fix): the line is in a certificate-bound file, so the "
+        "fix lands when the certificate is next issued",
+}
+
+
+@pytest.hookimpl(tryfirst=True)
+def pytest_collection_modifyitems(config, items):
+    here = Path(__file__).parent
+    seen = {(item.path.name, getattr(item, "originalname", item.name)) for item in items if item.path.parent == here}
+    if seen and all("::" not in argument for argument in config.args):
+        missing = {key for key in KNOWN_LIMITS if key[0] in {name for name, _ in seen}} - seen
+        if missing:
+            raise pytest.UsageError("Missing expected review nodes:\n" + "\n".join(sorted("::".join(k) for k in missing)))
+    for item in items:
+        reason = KNOWN_LIMITS.get((item.path.name, getattr(item, "originalname", item.name)))
+        if item.path.parent == here and reason:
+            item.add_marker(pytest.mark.xfail(strict=True, raises=AssertionError, reason=reason))
