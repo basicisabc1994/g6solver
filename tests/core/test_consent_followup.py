@@ -1967,11 +1967,15 @@ PATH_PLACES = {
     ("workforce/truth.py", "run_isolated"): (WORDS, 1, "says the test's child runs -I"),
     # 4 since the 0.3 merges: the three in the child's script, and a report field's check that a copy's Python names are
     # relative (``python_sources``), which is no import path
-    ("workforce/repo_tests.py", "<module>"): (MADE_WHOLE, 8, "a repository's tests (-I) put the resolved repository's "
+    ("workforce/repo_tests.py", "<module>"): (MADE_WHOLE, 11, "a repository's tests (-I) put the resolved repository's "
                                                              "folders first, after dropping '' and their own folder; "
                                                              "the collect-only bootstrap text records the runtime's "
                                                              "sys.path before any repository path and refuses absolute "
                                                              "or parent-relative collected definition paths"),
+    ("workforce/repo_tests.py", "_blame"): (NOT_IMPORT, 1,
+        "the frozen failure path must be absolute before attribution; it never builds an import path"),
+    ("harness/verification_search.py", "_owned_dependency_change"): (NOT_IMPORT, 1,
+        "a counterpart loaded-module identity must be repository-relative before it can establish deletion"),
     # since the certificate issuance window before 0.3.0 (review-cfu3, finding 1): no longer BOUND. The three are in
     # the bootstrap, the loop children's own text; its environment names no import path
     ("core/promotion_custody.py", "<module>"): (MADE_WHOLE, 3, "the evaluator child (-I) inserts the roots of its list "

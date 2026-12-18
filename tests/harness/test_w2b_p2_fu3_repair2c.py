@@ -313,7 +313,10 @@ def test_review_meter_reader_inventory():
         ("src/g6/harness/workflow/typed_writer.py", "_limit"):
             "9d89b9c5a27a5df292cd86cf09fc1d892cde8b7d76e03cb1ccb15668ad1c1a72",
         ("src/g6/harness/workflow/typed_writer.py", "append_typed"):
-            "b995350a3938e71833642675dc54836499b32faf9af845a496586f63b494d181",
+            # Group E merge audit: recovers candidate_approval positions before
+            # accounting, then retains the existing budget_snapshot producer
+            # and storage limits. It adds no effective-review meter reader.
+            "d1ab79e4137d52154e05c3b13789a81b9dc90bfe77162fa38ca9d59d473784e7",
         ("src/g6/harness/workflow/typed_schema.py", "envelope_missing"):
             "55f342598a2f66bbe5179a9abb3ab08912b094e53f8ef897d463ee704b1d5f82",
         ("src/g6/harness/shared_budget.py", "meter_id"):
