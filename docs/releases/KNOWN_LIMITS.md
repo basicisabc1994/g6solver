@@ -1,31 +1,4 @@
-# G6 0.3.0 known limits
-
-- `limit-wlearn-fu3r1-grant-state-atomicity` (FU3R1-3, lead ruling 2026-12-11 "wlearn-fu3 review 1"):
-  Widened by FU3R2-1, lead ruling 2026-12-11 "wlearn-fu3 review 2: LANE CLOSES":
-  any change of mission or unit state between submit's awaiting re-read and the execution evidence record can leave
-  a grant even though the subsequent submission is refused. The re-read and record do not share a conditional
-  transaction. The leftover grant still authorizes learned probes only for this mission's exact frozen snapshot
-  plus patch. It cannot reopen or submit a cancelled mission, whose status is `cancelled` and whose submission
-  reply is `blocked-escalated`. For a still-open mission, such as when another submission takes the patch unit,
-  the leftover grant lets a retry of that exact patch skip the grant dialog once the unit waits again.
-  The grant can be seen in the venture's saved `execution.allowed` evidence through the Python store interface;
-  mission status shows the waiting state rather than the grant. There is no patch-grant revoke interface.
-  Evidence: `tests/_review_wlearnfu3r1/cases/test_fu3r1_grant_atomicity.py::test_a_cancel_between_the_awaiting_reread_and_the_record_leaves_no_grant[cancel]`.
-  Open-mission evidence: `tests/_review_wlearnfu3r2/cases/test_fu3r2_grant_window.py::test_a_unit_taken_between_the_reread_and_the_record_leaves_no_grant[taken]`.
-- `limit-wlearn-fu3r1-grant-withdrawal` (FU3R1-3, same lead ruling): a runtime failure after the execution evidence
-  record and before an attempt opens can leave a grant for a submission that never happened. Evidence is append-only;
-  the current grant and submission interfaces have no clean withdrawal transaction. Grant and attempt atomicity
-  remains open. Evidence: `tests/_review_wlearnfu3r1/cases/test_fu3r1_grant_atomicity.py::test_a_runtime_failure_after_the_record_leaves_no_grant`.
-  For a still-open mission, the leftover grant lets a retry of the same captured patch skip the grant dialog and
-  authorizes learned probes for that mission's exact frozen snapshot plus patch, while mission status shows the
-  waiting state rather than the grant and no patch-grant revoke interface exists.
-  Follow-up (after 0.5.0): append a "withdrawn" evidence record when a runtime failure is caught.
-- `limit-wlearn-fu3r2-unreadable-called-changed` (FU3R2-2, lead ruling 2026-12-11 "wlearn-fu3 review 2: LANE CLOSES"):
-  a captured file that is only unreadable at the record step is refused with
-  "The working tree changed after its patch was captured" wording, even when
-  its bytes have not changed. Nothing is granted or submitted. The "never differs" ruling covers the completed
-  submission only; this earlier refusal can still call an unreadable tree changed.
-  Evidence: `tests/_review_wlearnfu3r2/cases/test_fu3r2_refusal_replies.py::test_a_captured_file_unreadable_before_the_record_is_not_called_a_change`.
+# G6 known limits (0.5.0)
 
 Each line below is a finding reproduced on G6's own code. Most were found by an independent reviewer, who wrote a
 test that shows it; the `limit-` and `rc030-` lines were found in use, in G6's own tests, or in the release review.
@@ -84,7 +57,10 @@ None. Each must-close finding on code that ships was closed before the tag:
 - `platform-trusted-host`: Local settings assume a trusted host. An agent with the account's unrestricted shell can
   change G6's settings, state and hooks.
 
-## Patch review and behaviour checks (23)
+## Patch review and behaviour checks (24)
+
+- `limit-python-mounted-route`: A direct Python call that opens no review scope leaves the mounted route out of its reply. MCP is the surface of record, and a Python call with an explicit scope matches it.
+- `limit-interleaved-review-links`: When two reviews overlap in one session, the first review's advisory check link can be dropped. Its outcome does not change.
 
 - `limit-review-wire-cap`: MCP replies are capped at 1 MiB. A full assessment above that cap is refused with
   `G6_E_META_WORKFLOW_INVALID`; the complete value stays in the local review record. The compact reply preserves
@@ -160,7 +136,7 @@ None. Each must-close finding on code that ships was closed before the tag:
 - `rc030-mustclose#B6`: Closed in 0.5.0: a caller's proposed check or template instance whose id starts `g6p-` (the
   namespace G6's own proposer uses, compared after NFKC normalization and case folding and again as validated, so
   bytes or a string subclass cannot slip past) is refused with `G6_E_INPUT_VALIDATION` before the repository is read.
-  Case variants such as `G6P-check-1` are refused too (`proposer_id` folds case, lead ruling R1, f7eeff4a). Pinned by
+  Case variants such as `G6P-check-1` are refused too (`proposer_id` folds case, f7eeff4a). Pinned by
   `tests/limits/test_review_honesty.py::test_caller_proposer_id_refuses_before_repository_access` and
   `tests/_review_limhon2/test_namespace_candidates.py`.
 - `limit-report-selected-tests-by-text`: Closed in 0.5.0: where the review adds the selection audit's lines to its
@@ -175,7 +151,36 @@ None. Each must-close finding on code that ships was closed before the tag:
   and, over MCP,
   `tests/harness/test_selected_tests_field.py::test_over_mcp_the_limit_s_example_is_not_listed_and_a_real_audit_line_is`.
 
-## Completion loop and self-improvement loop (34)
+## Completion loop and self-improvement loop (39)
+
+- `limit-w3b-fu3r2-bdbquit-collection-check-error`: When a module the repository owns raises `bdb.BdbQuit` during pytest collection (directly or from a leftover `breakpoint()`), the check reads as `check_error`, not as the counterexample it is. It never reads as a false pass.
+- `limit-improvement-approval-same-user`: A process running as your user can write an approval receipt straight into the local ledger. G6 records who approved but cannot authenticate it.
+
+- `limit-wlearn-fu3r1-grant-state-atomicity`:
+  any change of mission or unit state between submit's awaiting re-read and the execution evidence record can leave
+  a grant even though the subsequent submission is refused. The re-read and record do not share a conditional
+  transaction. The leftover grant still authorizes learned probes only for this mission's exact frozen snapshot
+  plus patch. It cannot reopen or submit a cancelled mission, whose status is `cancelled` and whose submission
+  reply is `blocked-escalated`. For a still-open mission, such as when another submission takes the patch unit,
+  the leftover grant lets a retry of that exact patch skip the grant dialog once the unit waits again.
+  The grant can be seen in the venture's saved `execution.allowed` evidence through the Python store interface;
+  mission status shows the waiting state rather than the grant. There is no patch-grant revoke interface.
+  Evidence: `tests/_review_wlearnfu3r1/cases/test_fu3r1_grant_atomicity.py::test_a_cancel_between_the_awaiting_reread_and_the_record_leaves_no_grant[cancel]`.
+  Open-mission evidence: `tests/_review_wlearnfu3r2/cases/test_fu3r2_grant_window.py::test_a_unit_taken_between_the_reread_and_the_record_leaves_no_grant[taken]`.
+- `limit-wlearn-fu3r1-grant-withdrawal`: A runtime failure after the execution evidence
+  record and before an attempt opens can leave a grant for a submission that never happened. Evidence is append-only;
+  the current grant and submission interfaces have no clean withdrawal transaction. Grant and attempt atomicity
+  remains open. Evidence: `tests/_review_wlearnfu3r1/cases/test_fu3r1_grant_atomicity.py::test_a_runtime_failure_after_the_record_leaves_no_grant`.
+  For a still-open mission, the leftover grant lets a retry of the same captured patch skip the grant dialog and
+  authorizes learned probes for that mission's exact frozen snapshot plus patch, while mission status shows the
+  waiting state rather than the grant and no patch-grant revoke interface exists.
+  Follow-up (after 0.5.0): append a "withdrawn" evidence record when a runtime failure is caught.
+- `limit-wlearn-fu3r2-unreadable-called-changed`:
+  a captured file that is only unreadable at the record step is refused with
+  "The working tree changed after its patch was captured" wording, even when
+  its bytes have not changed. Nothing is granted or submitted. The guarantee that a completed submission never calls an unchanged tree changed covers the completed
+  submission only; this earlier refusal can still call an unreadable tree changed.
+  Evidence: `tests/_review_wlearnfu3r2/cases/test_fu3r2_refusal_replies.py::test_a_captured_file_unreadable_before_the_record_is_not_called_a_change`.
 
 - `limit-template-provenance-question`: A template dumped with its internal provenance field is refused before a question is delivered.
 - `limit-question-timeout-accounting`: A question timeout can finish before its full deadline is recorded.
@@ -190,8 +195,8 @@ None. Each must-close finding on code that ships was closed before the tag:
 - `review-frzfu4#2`: A later pass that sent nothing can record an earlier refusal again and pause the loop again (a
   false pause). (repair landed, not re-checked)
 - `review-frzfu4#3`: If writing a provider-limit note fails with an unexpected error, the limit is lost and one more
-  request is sent into it. (closed as shown to hold by the lead's outside run, 2026-12-02;
-  lane: `tests/limits/test_loop_stop.py::test_provider_limit_precedes_its_optional_note`)
+  request is sent into it. (closed by an independent test run, 2026-12-02;
+  test: `tests/limits/test_loop_stop.py::test_provider_limit_precedes_its_optional_note`)
 - `review-frzfu4#4`: An interrupt that lands while a pause is written on a failing tick can leave neither a pause nor
   a stop on disk (narrowed race). (repair landed, not re-checked)
 - `review-frzfu4#5`: A file swapped for a folder between two reads is left out of the frozen-file listing, with no
@@ -203,8 +208,8 @@ None. Each must-close finding on code that ships was closed before the tag:
 - `review-refufu2r3#2`: Private-copy cleanup checks a folder's identity and then deletes by name, so a folder swapped
   in between by a program running as the same user is deleted.
 - `review-refufu2r4#2`: A reply whose outcome is unknown is recorded as a classifier refusal and pauses the loop; the
-  same inputs are later described as refused. (closed as shown to hold by the lead's outside run, 2026-12-02;
-  lane: `tests/limits/test_loop_stop.py::test_unknown_outcome_has_its_own_latch_record_and_replay_words`)
+  same inputs are later described as refused. (closed by an independent test run, 2026-12-02;
+  test: `tests/limits/test_loop_stop.py::test_unknown_outcome_has_its_own_latch_record_and_replay_words`)
 - `review-refufu2r4#3`: The test guarding admission outside the lock names two facts and would not notice a third
   fact read outside the lock. (repair landed, not re-checked)
 - `review-wksfu2#3`: An error raised while a usage callback's exception is rendered escapes the unread-account
@@ -213,13 +218,12 @@ None. Each must-close finding on code that ships was closed before the tag:
 - `review-wksfu2#9`: A process exception that cannot be rendered escapes the refusal reader as a RuntimeError.
 - `review-wksfu2#12`: An error rendering a reservation callback escapes budget-refusal handling as a RuntimeError.
 - `review-wksfu4#2`: A charge that another meter on the same file settles after a reading was taken is counted
-  inside that reading (110 of 100); it needs a second process or meter. (closed in 0.5.0 draft, 2026-12-06, review
-  pending: a charge counts inside a reading only when the reading's capture was announced as it was taken (the loop's
+  inside that reading (110 of 100); it needs a second process or meter. (closed in 0.5.0: a charge counts inside a reading only when the reading's capture was announced as it was taken (the loop's
   account reader does so; a caller's own reader calls `meter.tell`), bound to that one snapshot and to the settlement
   position its own fetch took before asking the account. Review 3's three candidates reproduced and are fixed: a figure
   kept through a reply with no week keeps its snapshot; overlapping fetches each keep their own position; two openers
   of an older table both migrate it. A callback's reading heard of only as it is delivered stays additive, high, never
-  low. Lanes: `tests/limits/test_loop_stop.py::test_capture_belongs_to_one_snapshot`,
+  low. Tests: `tests/limits/test_loop_stop.py::test_capture_belongs_to_one_snapshot`,
   `test_capture_requires_an_unchanged_settlement_position`, `test_a_retained_exact_figure_keeps_its_capture`,
   `test_each_fetch_announces_with_its_own_settlement_position`,
   `test_two_openers_of_an_old_provenance_table_both_migrate`)
@@ -228,8 +232,8 @@ None. Each must-close finding on code that ships was closed before the tag:
 - `review-wksfu4#4`: Amounts that overflow the exact sum raise OverflowError on every later reservation and reading,
   and the append-only ledger never clears it. (repair landed, not re-checked)
 - `review-wksfu4#5`: One reservation reads the account twice, decides on the first reading and records the second.
-  (closed as shown to hold by the lead's outside run, 2026-12-02;
-  lane: `tests/limits/test_loop_stop.py::test_one_reservation_decides_on_the_reading_it_records`)
+  (closed by an independent test run, 2026-12-02;
+  test: `tests/limits/test_loop_stop.py::test_one_reservation_decides_on_the_reading_it_records`)
 - `review-wksfu4#6`: A reading stamped at the largest representable time makes every later look at that provider
   raise. (repair landed, not re-checked)
 - `review-lr4#1`: A wrapped strategy's measured winner is counted as not kept, so the diagnosis can name tuning as
@@ -238,8 +242,8 @@ None. Each must-close finding on code that ships was closed before the tag:
 - `review-lr4#3`: Generated strategies with the same name overwrite each other's counts.
 - `review-lr4#4`: A refused later proposal hides the count of a valid earlier proposal.
 - `review-maskfu2r1#4`: In the meta-harness coding check, a folder whose name ends in a dot, beside one without
-  the dot, can make the mutation check read the wrong file version. (closed as shown to hold by the lead's outside run, 2026-12-02;
-  lane: `tests/limits/test_loop_stop.py::test_mutation_check_reads_only_the_listed_file`)
+  the dot, can make the mutation check read the wrong file version. (closed by an independent test run, 2026-12-02;
+  test: `tests/limits/test_loop_stop.py::test_mutation_check_reads_only_the_listed_file`)
 - `limit-record-tuple`: A test-run record handed to the reviewer loop in memory with a tuple where JSON has a list
   reads as valid; records that arrive as JSON cannot carry one.
 - `limit-import-contract-stop-review`: Closed in 0.5.0: reviewed, enforced, identity_of and bound live in
@@ -259,9 +263,9 @@ None. Each must-close finding on code that ships was closed before the tag:
 ## Stopping and starting the loop (7)
 
 - `review-cfufu2r1#1`: A stop reason that cannot be written can abort every stop write and leave the start live.
-  (closed as shown to hold by the lead's outside run, 2026-12-02, and through the MCP tools in 0.5.0 draft,
+  (closed by an independent test run, 2026-12-02, and through the MCP tools in 0.5.0,
   2026-12-06: a stop made while a start's dialog is open, or while the start holds its locks, stands and starts
-  nothing; lanes: `tests/limits/test_loop_stop.py::test_stop_reason_cannot_keep_an_approved_start_live`,
+  nothing; tests: `tests/limits/test_loop_stop.py::test_stop_reason_cannot_keep_an_approved_start_live`,
   `tests/limits/test_loop_stop_mcp.py`)
 - `review-stopfu4#2`: Printing a stop reason the terminal cannot show can replace the stop code with CANNOT_OPEN;
   the run still ends.
@@ -283,7 +287,12 @@ None. Each must-close finding on code that ships was closed before the tag:
   `tests/harness/test_stop_rereview_after_boundary.py::test_a_hook_cut_short_after_an_unconfined_read_reviews_the_patch_again_once_the_boundary_returns`.
   No run with a real boundary lost and regained was made.
 
-## Consent and cloud model calls (10)
+## Consent and cloud model calls (11)
+
+- `limit-catalogue-unshared-extensions`: A component catalogue reply leaves out every installed extension the person
+  has not shared with the calling client's provider, and does not say that anything was left out. A refusal code such
+  as `G6_E_CLOUD_CONSENT_REQUIRED` would itself reveal that a hidden extension exists. Shipped components are always
+  listed. Pinned by `tests/s16r1/test_roots.py::test_catalogue_refusal_keeps_only_shipped_results`.
 
 - `review-mvp-consent#2`: The native urllib send route is resolved twice, so code in G6's process can make a route
   other than the one checked send the request.
@@ -324,15 +333,17 @@ None. Each must-close finding on code that ships was closed before the tag:
 - `review-kfu1#6`: A proxy variable set in the person's own process between the last check and the connection could
   send a loopback request off the machine (in-process race).
 
-## Allowances and the status line (10)
+## Allowances and the status line (11)
+
+- `limit-meter-row-missing-fields`: A review meter row missing `runs`, `seconds`, `max_requests` or `max_runs` still reads as in effect. The writer check from 0.4.0 covers only `requests` and `max_seconds`.
 
 - `review-allow1#1`: A profile name that starts with a hyphen stops the status-line renderer from starting.
 - `review-allow1#4`: Writing to a stalled observer can delay the renderer past its time budget.
 - `review-allow1#6`: Under PowerShell, the renderer's own exit code is replaced by 1.
 - `review-allow2#2`: A renderer exit code of 2^31 or more is reported as 4294967295.
 - `review-allow2#3`: After the clock is set back, a reading dated ahead outranks every current observation, and a
-  later figure is discarded. (closed as shown to hold by the lead's outside run, 2026-12-02;
-  lane: `tests/limits/test_loop_stop.py::test_future_allowance_does_not_outrank_a_current_observation`)
+  later figure is discarded. (closed by an independent test run, 2026-12-02;
+  test: `tests/limits/test_loop_stop.py::test_future_allowance_does_not_outrank_a_current_observation`)
 - `review-allow2#4`: An interpreter in a folder whose name has a typographic quote passes the preview, but the
   installed PowerShell command does not parse and the renderer never starts. (repair landed, not re-checked)
 - `review-allow2#5`: With the interpreter removed, the PowerShell form exits 0 with nothing rendered. (repair landed,
@@ -347,8 +358,7 @@ None. Each must-close finding on code that ships was closed before the tag:
 
 ## Context Engine, `g6_knowledge_*` (27)
 
-All but the last are (repair landed, not re-checked), except the 14 rows marked Closed: the 0.5.0 Context Engine
-lane re-checked those with a test on the 0.4.0 tip, and closed the late-withdrawal and incomplete-search classes
+All but the last are (repair landed, not re-checked), except the 14 rows marked Closed: 0.5.0 re-checked those with a test on the 0.4.0 tip, and closed the late-withdrawal and incomplete-search classes
 its third review left unrun.
 
 - `review-s12a#5`: An interrupted complete deletion can never finish: deleted text stays in the index and nothing
@@ -444,7 +454,10 @@ its third review left unrun.
 - `review-rfu4#1`: A saved context pack nested deeper than the JSON decoder allows is not used, but the reply gives
   a plain decoding error instead of G6's usual refusal code.
 
-## Workflow record, on by default (21)
+## Workflow record, on by default (22)
+
+- `limit-unreadable-session-binding`: An unreadable session binding file reads as "no such task".
+- `limit-unreadable-run-blocks-deletion`: Another task's unreadable run file blocks deleting the project, and no warning names the file.
 
 The record is on by default; `G6_WORKFLOW_RECORD=off`, set where the server is registered, turns it off. Its view in
 review replies stays off unless the person names a level in `G6_WORKFLOW_VIEW` or sets `G6_WORKFLOW_RECORD=on`.
@@ -467,7 +480,7 @@ review replies stays off unless the person names a level in `G6_WORKFLOW_VIEW` o
   `test_workflow_record_surfaces.py`.
 - `limit-workflow-export-snapshot` (WF1-C6): An export is a snapshot dated when it was made and keeps its own
   30-day life, so it can show an event for up to 30 days after that event expires. A new export applies entry
-  retention when generated. The lead's strict xfail for C6 remains unchanged.
+  retention when generated. Its regression test records this limit with a strict xfail.
 - `limit-workflow-correction-checkpoint`: A decision or feedback correction whose write stopped part-way stays
   pending in the replay checkpoint, and later decision or feedback corrections are refused until the project's
   record is deleted; the checkpoint also refuses new choices once it reaches the corrections size cap. Both fail
@@ -542,13 +555,13 @@ except `review-split3#pbr` and the three `review-mvp-s14` lines is (repair lande
   the low-level server or a second construction is not seen.
 - `review-s14a#5`: Stale tool names are caught only with a `g6_` or `metaharness_` prefix, so the separate
   abstraction server's tools are outside the check.
-- `review-s14a#6`: The op inventory is each component's own reply, not the ops its typed input accepts.
+- `review-s14a#6`: The operation inventory is each component's own reply, not the operations its typed input accepts.
 - `review-s14a#7`: The routing manifest decides what a route's own section is, so one section can own every mention.
 - `review-s14a#9`: The routing manifest sets the ceiling its own version entries are checked against.
 - `review-s14a#11`: The dialog word list is six hand-kept words, not the dialogs' fields.
 - `review-s14b#11`: The server scan resolves names against four spelled module names.
 - `review-s14b#12`: The stale-name check for the second server reads one file and one written form.
-- `review-s14b#13`: Ops are checked against the typed input only where it is a plain literal; three shipped
+- `review-s14b#13`: Operations are checked against the typed input only where it is a plain literal; three shipped
   components rest on their own reply.
 - `review-s14b#14`: Two routing checks decide by different rules whether text names a tool.
 - `review-s14b#16`: The guidance checks read neither the tool descriptions nor the second server's instructions.
@@ -604,7 +617,7 @@ except `review-split3#pbr` and the three `review-mvp-s14` lines is (repair lande
   errors does not turn it into G6's refusal. (fix needs a certificate-bound file)
 - `limit-refused-request-id`: A refused reply can carry an empty `request_id`.
 - `limit-wfb-middleware-failure-labelled-invalid`: During a valid call, an internal ValidationError (or a ToolError
-  caused by one) from middleware, the observer or consent's source wrapper is answered as the framework's
+  caused by one) from middleware or the observer, other than G6's consent step, is answered as the framework's
   "Invalid tool call", with no code or envelope, instead of the measured internal-error envelope. The call is
   refused either way; only the label is wrong. This is pre-existing in `src/g6/mcp/wire.py`'s type-based exemption.
 - `limit-wfb-prepare-fallback-masked`: If the transport's prepare step fails permanently, the fallback's second
@@ -619,8 +632,7 @@ except `review-split3#pbr` and the three `review-mvp-s14` lines is (repair lande
 
 - `limit-statusline-save-race`: During status-line installation, rollback or removal, another program can save
   settings after G6's final check and before G6 replaces the file. That save can be overwritten.
-- `limit-statusline-doctor-recovery`: Recovery before the removal receipt is written remains a known limit for
-  0.5.0. Doctor attempts locked journal recovery, but evidence it cannot validate is preserved and requires the
+- `limit-statusline-doctor-recovery`: Recovery of settings replaced before the installation receipt is written remains a known limit for 0.5.0. Doctor attempts locked journal recovery, but evidence it cannot validate is preserved and requires the
   reported manual step. Do not assume every interrupted installation will acquire a receipt automatically.
 - `limit-statusline-crash-tempfile`: A crash during a status-line write can leave a temporary file. Journal-named
   staging lives under G6_HOME/tmp/statusline and successful recovery cleans the staging it owns; unbound staging
@@ -687,7 +699,7 @@ except `review-split3#pbr` and the three `review-mvp-s14` lines is (repair lande
   first switches the file's journal; opening again succeeds. Found by review 3 of the loop-stop limits. (fix needs a
   certificate-bound file)
 
-## Component door, composition and the cognitive bridge (22)
+## Component door, composition and the cognitive bridge (23)
 
 - `review-pr8fu3r4#1`: An estimator's feature count is expanded into default feature names before the visit budget
   applies.
@@ -729,8 +741,14 @@ except `review-split3#pbr` and the three `review-mvp-s14` lines is (repair lande
 - `limit-windows-confirmed-checks`: On the Windows machine the 0.3 line was tested on, confirmed behaviour checks
   ended `insufficient_evidence` or `not_run` in two test files, as they did before the line's changes; this has not
   been run on Linux.
+- `limit-expose-certificate-bound-review-fix`: `g6_describe` still lists a check named `adjudication_at_tests`
+  among the epistemic-integrity component's known failure modes, though no code registers that check any more. The
+  line is in a file G6's evidence certificates cover, so the fix lands when the certificate is next issued.
+  (fix needs a certificate-bound file)
 
-## Distillation and the learning library (12)
+## Distillation and the learning library (13)
+
+- `limit-learning-import-capture-forgery`: Code running inside the collecting child process can read its nonce and process id and imitate a complete import capture. G6 does not detect that same-process forgery.
 
 - `review-dfufu3r4#1`: After an interrupted restore, the reply can say recovery completed while G6's intent file is
   still on disk, so the next request is refused until it is cleared.
@@ -764,7 +782,9 @@ except `review-split3#pbr` and the three `review-mvp-s14` lines is (repair lande
   read and reply) runs on Linux CI only: on Windows its baseline child exceeds the 120 s step timeout on CI runners,
   so a Windows-only kill or restore defect would not be caught.
 
-## Release copy checks, repository tooling (4)
+## Release copy checks, repository tooling (5)
+
+- `limit-review-shallow-copy`: `copy.copy()` of a review object raises `TypeError`. It fails closed, and no G6 code copies a review this way.
 
 - `review-copy4#2`: An unquoted Mermaid state label is refused as a prose claim (false refusal).
 - `review-copy4#5`: A blank line hides later MkDocs extensions from the coverage guard.

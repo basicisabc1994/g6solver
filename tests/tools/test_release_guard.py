@@ -21,12 +21,33 @@ def test_stable_matching_tag_can_be_prepared():
 
 
 def test_the_launch_notes_name_the_stable_version_g6_reports():
-    # LEAD NOTE 2026-12-08: the owner set the release to 0.4.0 (2026-12-03, second beta), so the release tag must be
-    # v0.4.0 (tools/check_release.py). Earlier: 0.3.0, ruled 2026-11-16.
+    # The third beta's source, launch title and release tag must agree.
     import g6
     title = (ROOT / "docs/releases/launch.md").read_text(encoding="utf-8").splitlines()[0]
-    assert g6.__version__ == "0.4.0" and title.startswith(f"# G6 {g6.__version__}: "), title
+    assert g6.__version__ == "0.5.0" and title.startswith(f"# G6 {g6.__version__}: "), title
     assert runpy.run_path(str(ROOT / "tools/check_release.py"))["check"](f"v{g6.__version__}", g6.__version__) is None
+
+
+def test_current_release_tool_counts_match_the_registered_server():
+    import re
+
+    from g6.mcp.registrations import recorded
+
+    tools = recorded({'g6': 'g6.mcp:build_server'})['g6']
+    count = len(tools)
+    assert 'g6_record' in tools
+    patterns = {
+        'README.md': (r"tools \((\d+) after `g6 setup`\)", r"agent gets (\d+) tools"),
+        'docs/releases/v0.5.0.md': (r"server has (\d+) tools",),
+        'docs/releases/launch.md': (r"server has (\d+) tools",),
+        'site/docs/developers.md': (r"(\d+) MCP tools:",),
+        'src/g6/mcp/__init__.py': (r"(\d+) tools:",),
+    }
+    for name, expressions in patterns.items():
+        text = (ROOT / name).read_text(encoding='utf-8')
+        for expression in expressions:
+            found = re.findall(expression, text)
+            assert found == [str(count)], (name, expression, found, count)
 
 
 def test_bundle_workflow_guards_tags_and_does_not_overwrite_or_auto_publish():

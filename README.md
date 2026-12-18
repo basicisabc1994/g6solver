@@ -137,7 +137,7 @@ References:
 Two different things are easy to confuse here.
 
 - **Your agent drives G6.** This is how G6 is used. Over MCP, your agent:
-  - calls G6's tools (71 after `g6 setup`);
+  - calls G6's tools (72 after `g6 setup`);
   - builds each next call from G6's own replies: the server's instructions, the call templates `g6_select` returns,
     and the `repair` step a refusal carries;
   - stops and tells you whenever a reply says only you can decide.
@@ -349,7 +349,7 @@ Not a programmer? Ready-made **bundles** (double-click apps) are described in th
 
 ## Use it
 
-**From a coding agent (MCP), the main surface:** after `g6 setup`, the agent gets 71 tools.
+**From a coding agent (MCP), the main surface:** after `g6 setup`, the agent gets 72 tools.
 
 - Discovery and composition: `g6_help`, `g6_find`, `g6_components`, `g6_describe`, `g6_invoke`, `g6_compose`; `g6_agentic_run` lets a model stand in for a declared part after a declared limit or computation failure, or replace a successful answer when the caller names a part. Remote admission records provider consent; local admission records local model; process callers record allowed in code; refusal records refused by the consent check. The reply names the model and keeps the original answer beside it.
 - Patch review and missions: `g6_review_patch`, `g6_review_until_clean`, `g6_premortem`, `g6_mission_*` (six).
@@ -475,8 +475,7 @@ separate account to enforce that separation.
 
 The public `v0.1.0` tag is immutable. [The launch release notes](docs/releases/launch.md) say what ships, what does
 not, and its limits; [the v0.1.1 release gates](docs/releases/v0.1.1.md) list the checks required before
-recommending a new release. 0.4.0 is the second beta, installed from this repository (nothing on PyPI):
-[its release notes](docs/releases/v0.4.0.md) and [known limits](docs/releases/v0.4.0-known-limits.md).
+recommending a new release. 0.5.0 is the third beta, installed from this repository (nothing on PyPI): [its release notes](docs/releases/v0.5.0.md) and [known limits](docs/releases/KNOWN_LIMITS.md).
 Patch review and the completion loop refuse on macOS.
 
 ## What is in it
