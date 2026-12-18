@@ -381,8 +381,6 @@ def _standing(frame) -> dict:
     if found is None:
         return out
     out.update(generation=found["generation"], workflow_sha256=found["workflow"])
-    if not found["registered"]:
-        return {**out, "status": "draft_only", "reason": "unregistered"}
     try:
         rows = _State().rows()
     except Exception:  # noqa: BLE001 - a damaged chain is never read as "nothing was counted"
@@ -390,6 +388,8 @@ def _standing(frame) -> dict:
                 "code": "G6_E_IMPROVEMENT_STATE_UNREADABLE",
                 "why": "Improvement history or its checkpoint cannot be read; counts and standing are unknown.",
                 "next_step": "Ask the owner to restore readable improvement history and its checkpoint, then check again."}
+    if not found["registered"]:
+        return {**out, "status": "draft_only", "reason": "unregistered"}
     rounds = _of(rows, "round")
     if rounds:
         out["round_id"] = rounds[-1]["round_id"]
@@ -793,13 +793,28 @@ def _approval_head(harness) -> tuple[list[dict], list[dict]]:
     _ours can intersect a completed activation after reload; its cached store rows then describe
     the old head. Check the store again before accepting the snapshot, with a bounded retry.
     """
+    from g6.core.decoder_limits import json_value
+    from g6.metaharness.api import versions_path
+
     chain = harness.store._chain
     for _ in range(3):
         chain.reload()
         before = chain.head()
+        # _ours is a permissive display reader: an unreadable versions file
+        # becomes an empty list. Approval must establish a readable snapshot
+        # while holding its state mutex, before deciding or recording refusal.
+        path = versions_path(harness.workspace)
+        recorded = path.read_text(encoding="utf-8")
+        rows = json_value(recorded)
+        if type(rows) is not list:
+            raise ValueError("the recorded versions are not a list")
+        identities = {(int(row[0]), str(row[1])) for row in rows
+                      if isinstance(row, list) and len(row) in (2, 3)}
         ours, versions = harness._ours(), harness.store.versions()
+        expected = [row for row in versions if (row["version"], row["profile_digest"]) in identities]
         chain.reload()
-        if chain.head() == before:
+        if (chain.head() == before and path.read_text(encoding="utf-8") == recorded
+                and ours == expected):
             return ours, versions
     raise LedgerCorrupt("the approval head changed during its read")
 
